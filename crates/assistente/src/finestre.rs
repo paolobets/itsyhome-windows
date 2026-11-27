@@ -15,8 +15,8 @@ pub struct RettangoloFisico {
 }
 
 /// Distanza logica della finestra della pillola dal bordo alto dell'area di lavoro: negativa
-/// quanto il margine dell'aura, così la finestra sporge sopra lo schermo e il bordo superiore
-/// della pillola tocca il bordo alto, come il notch di macOS (la pillola resta tutta arrotondata).
+/// quanto il margine, così la finestra sporge sopra lo schermo e il bordo superiore della
+/// pillola (con le orecchie) tocca il bordo alto, come l'isola del pannello.
 pub const MARGINE_LOGICO: f32 = -MARGINE_AURA;
 
 /// Angolo in alto a sinistra (pixel fisici) di una finestra larga `larghezza_logica`,
@@ -33,11 +33,14 @@ pub fn posizione_pillola(
     (x, y)
 }
 
-/// Margine logico dell'aura attorno alla pillola (`margine-aura` in pillola.slint).
+/// Margine logico attorno alla pillola nella sua finestra (`margine-aura` in pillola.slint). Il
+/// nome viene dall'aura che c'era fino al ridisegno F4 (Task 3); resta per non toccare i test dei
+/// permessi che lo usano. Sopra sporge dallo schermo, ai lati e sotto è fuori dal ritaglio.
 pub const MARGINE_AURA: f32 = 8.0;
-/// Pillola a riposo (`Faccia.larghezza-pillola` × `Faccia.altezza-pillola` in pillola.slint).
+/// Pillola a riposo (`Faccia.larghezza-pillola` × `Faccia.altezza-pillola` in pillola.slint):
+/// 116 × 32 come TwoCode (ridisegno F4, spec §5.8).
 #[cfg_attr(not(test), allow(dead_code))] // confrontata con Slint in `test_ui`
-pub const LARGHEZZA_PILLOLA: f32 = 124.0;
+pub const LARGHEZZA_PILLOLA: f32 = 116.0;
 #[cfg_attr(not(test), allow(dead_code))] // confrontata con Slint in `test_ui`
 pub const ALTEZZA_PILLOLA: f32 = 32.0;
 /// Pillola che chiama (*attenzione*): icona della fonte, occhi, una riga, fino a 2 pulsanti.
@@ -49,14 +52,14 @@ pub const ALTEZZA_ATTENZIONE: f32 = 36.0;
 /// occhi a sinistra, «Claude · Modifica · 3:12» a destra; i lati si nascondono.
 #[cfg_attr(not(test), allow(dead_code))] // confrontata con Slint in `test_ui`
 pub const LARGHEZZA_ATTIVITA: f32 = 210.0;
-/// Pillola *bloccante*: più larga e più alta di quella che chiama, ferma, bordo più spesso.
-pub const LARGHEZZA_BLOCCANTE: f32 = 440.0;
+/// Pillola *bloccante*: 540 × 40, più larga e più alta di quella che chiama, ferma.
+pub const LARGHEZZA_BLOCCANTE: f32 = 540.0;
 #[cfg_attr(not(test), allow(dead_code))] // confrontata con Slint in `test_ui`
 pub const ALTEZZA_BLOCCANTE: f32 = 40.0;
 /// Finestra della pillola (`larghezza-finestra` × `altezza-finestra` in pillola.slint): la
-/// pillola più grande (bloccante) più l'aura tutt'intorno. Fissa: cambiando aspetto la pillola
-/// cresce o cala attorno al centro (in larghezza) e verso il basso (in altezza).
-pub const LARGHEZZA_FINESTRA_PILLOLA: f32 = LARGHEZZA_BLOCCANTE + 2.0 * MARGINE_AURA;
+/// pillola più grande (bloccante) con le orecchie, più il margine tutt'intorno. Fissa: cambiando
+/// aspetto la pillola cresce o cala attorno al centro (in larghezza) e verso il basso (in altezza).
+pub const LARGHEZZA_FINESTRA_PILLOLA: f32 = LARGHEZZA_BLOCCANTE + 2.0 * ORECCHIO + 2.0 * MARGINE_AURA;
 #[cfg_attr(not(test), allow(dead_code))] // confrontata con Slint in `test_ui`
 pub const ALTEZZA_FINESTRA_PILLOLA: f32 = ALTEZZA_BLOCCANTE + 2.0 * MARGINE_AURA;
 /// Centro degli occhi della pillola che chiama rispetto a quello degli occhi del pannello appena
@@ -68,7 +71,7 @@ pub const ALTEZZA_FINESTRA_PILLOLA: f32 = ALTEZZA_BLOCCANTE + 2.0 * MARGINE_AURA
 #[cfg_attr(not(test), allow(dead_code))] // confrontata con Slint in `test_ui`
 pub const SCARTO_OCCHI_ATTENZIONE: (f32, f32) = (-153.5, 2.0);
 #[cfg_attr(not(test), allow(dead_code))] // confrontata con Slint in `test_ui`
-pub const SCARTO_OCCHI_BLOCCANTE: (f32, f32) = (-173.5, 4.0);
+pub const SCARTO_OCCHI_BLOCCANTE: (f32, f32) = (-223.5, 4.0);
 /// Altezza della riga alta del pannello (`altezza-riga` in pannello.slint, ridisegno F1): 44,
 /// più alta della pillola a riposo (32). Gli occhi del pannello stanno a metà (22), quelli della
 /// pillola a 16: all'apertura partono da lì (`SCARTO_OCCHI_PANNELLO_Y`) e scendono al loro posto.
@@ -80,8 +83,17 @@ pub const SCARTO_OCCHI_PANNELLO_Y: f32 = ALTEZZA_PILLOLA / 2.0 - ALTEZZA_RIGA_PA
 /// Larghezza logica dell'isola nera del pannello (`larghezza-isola` in pannello.slint).
 #[cfg_attr(not(test), allow(dead_code))] // confrontata con Slint in `test_ui`
 pub const LARGHEZZA_PANNELLO: f32 = 800.0;
-/// Le orecchie dell'isola (raccordi concavi in alto, ai due lati): 10 logici per parte.
-const ORECCHIO: f32 = 10.0;
+/// Le orecchie dell'isola e della pillola (raccordi concavi in alto, ai due lati): 10 logici per
+/// parte (`orecchio` in pillola.slint).
+pub const ORECCHIO: f32 = 10.0;
+
+/// Il ritaglio della pillola larga `larghezza` × `altezza` (`larghezza-visibile` ×
+/// `altezza-visibile` in pillola.slint, che Rust legge da lì): le orecchie ai due lati, il margine
+/// che sporge sopra lo schermo e la pillola; nient'altro sotto (ridisegno F4, Task 3: senza aura).
+#[cfg_attr(not(test), allow(dead_code))] // confrontata con Slint in `test_ui`
+pub fn visibile_pillola(larghezza: f32, altezza: f32) -> (f32, f32) {
+    (larghezza + 2.0 * ORECCHIO, MARGINE_AURA + altezza)
+}
 /// Larghezza logica della finestra del pannello (`width` di pannello.slint): l'isola più le
 /// orecchie.
 pub const LARGHEZZA_FINESTRA_PANNELLO: f32 = LARGHEZZA_PANNELLO + 2.0 * ORECCHIO;
@@ -252,15 +264,14 @@ pub fn segui_schermo<C: ComponentHandle + 'static>(ui: &C, al_cambio: fn(&C)) {
 }
 
 /// Regione della finestra della pillola, `(sinistra, alto, destra, basso)` in pixel fisici della
-/// finestra larga `larghezza` e alta `altezza`: la pillola con la sua aura, cioè una fascia
-/// centrale larga `larghezza_logica` che parte sotto il margine dell'aura e arriva a
-/// `altezza_logica` dall'alto della finestra (pillola + aura sotto; la fascia vuota che resta
+/// finestra larga `larghezza` e alta `altezza`: la pillola con le sue orecchie, cioè una fascia
+/// centrale larga `larghezza_logica` che parte sotto il margine e arriva a `altezza_logica`
+/// dall'alto della finestra (`visibile_pillola`: margine + pillola; la fascia vuota che resta
 /// sotto una pillola piccola ruberebbe clic). La finestra sporge di quel margine sopra l'area di
 /// lavoro (`MARGINE_LOGICO`): quella striscia è fuori dallo schermo su un monitor solo, ma con un
 /// monitor sopra o con la barra delle applicazioni in alto disegnerebbe e prenderebbe clic lì.
-/// L'aura di sopra non si vede comunque, quindi non si perde nulla.
-/// Il taglio è netto a un margine dalla pillola: l'aura deve starci dentro (vincolo scritto
-/// accanto a `margine-aura` in pillola.slint).
+/// Il taglio è netto: tutto ciò che la pillola disegna (orecchie comprese) deve starci dentro
+/// (vincolo scritto accanto a `margine-aura` in pillola.slint).
 #[cfg_attr(not(windows), allow(dead_code))]
 pub fn regione_pillola(
     larghezza: i32,
@@ -277,7 +288,7 @@ pub fn regione_pillola(
 }
 
 /// Regione della finestra della pillola ritirata: la linea `LARGHEZZA_LINEA` × `ALTEZZA_LINEA`
-/// al centro, attaccata al bordo alto dello schermo (sotto il margine dell'aura che sporge).
+/// al centro, attaccata al bordo alto dello schermo (sotto il margine che sporge).
 #[cfg_attr(not(windows), allow(dead_code))]
 pub fn regione_linea(larghezza: i32, altezza: i32, scala: f32) -> (i32, i32, i32, i32) {
     use crate::sistema::ritirata::{ALTEZZA_LINEA, LARGHEZZA_LINEA};
@@ -514,7 +525,7 @@ mod test {
     fn centrata_con_scala_175() {
         let (x, y) = posizione_pillola(area(0, 0, 2560, 1528), 1.75, 456.0, MARGINE_LOGICO);
         assert_eq!(x, (2560 - 798) / 2);
-        // Margine dell'aura 8 × 1,75: la finestra sporge di 14 px sopra lo schermo.
+        // Margine 8 × 1,75: la finestra sporge di 14 px sopra lo schermo.
         assert_eq!(y, -14);
         // Un margine che non cade sul pixel (-10 × 1,75 = -17,5) si arrotonda lontano da zero.
         assert_eq!(posizione_pillola(area(0, 0, 2560, 1528), 1.75, 456.0, -10.0).1, -18);
@@ -531,13 +542,35 @@ mod test {
 
     #[test]
     fn misure_della_pillola_come_twocode() {
-        // Decisione di Paolo (13/11): pillola più piccola, sulle proporzioni di TwoCode.
-        assert_eq!((LARGHEZZA_PILLOLA, ALTEZZA_PILLOLA), (124.0, 32.0), "a riposo");
+        // Ridisegno F4, Task 3 (spec §5.8): riposo 116 × 32, altezze 32 / 36 / 40, bloccante 540.
+        assert_eq!((LARGHEZZA_PILLOLA, ALTEZZA_PILLOLA), (116.0, 32.0), "a riposo");
         assert_eq!((LARGHEZZA_ATTENZIONE, ALTEZZA_ATTENZIONE), (400.0, 36.0), "che chiama");
-        assert_eq!((LARGHEZZA_BLOCCANTE, ALTEZZA_BLOCCANTE), (440.0, 40.0), "bloccante");
-        // La finestra: la bloccante più l'aura (8) tutt'intorno.
-        assert_eq!(MARGINE_AURA, 8.0);
-        assert_eq!((LARGHEZZA_FINESTRA_PILLOLA, ALTEZZA_FINESTRA_PILLOLA), (456.0, 56.0));
+        assert_eq!((LARGHEZZA_BLOCCANTE, ALTEZZA_BLOCCANTE), (540.0, 40.0), "bloccante");
+        // La finestra: la bloccante più le orecchie (10) e il margine (8) tutt'intorno.
+        assert_eq!((ORECCHIO, MARGINE_AURA), (10.0, 8.0));
+        assert_eq!((LARGHEZZA_FINESTRA_PILLOLA, ALTEZZA_FINESTRA_PILLOLA), (576.0, 56.0));
+    }
+
+    /// Ridisegno F4, Task 3: il ritaglio è la pillola con le sue orecchie (10 per parte), dal
+    /// bordo alto dello schermo (sotto il margine che sporge) al fondo della pillola. Fuori, a
+    /// destra e a sinistra delle orecchie e sotto la pillola, i clic passano.
+    #[test]
+    fn regione_comprende_le_orecchie() {
+        assert_eq!(visibile_pillola(116.0, 32.0), (136.0, 40.0));
+        assert_eq!(visibile_pillola(540.0, 40.0), (560.0, 48.0));
+        // Finestra 576 × 56: a riposo la fascia va da 220 a 356 (116 + 2 × 10), alta fino a 40.
+        let (l, a) = visibile_pillola(116.0, 32.0);
+        assert_eq!(regione_pillola(576, 56, 1.0, l, a), (220, 8, 356, 40));
+        // L'orecchio sinistro (210..220 logici nella finestra, pillola da 230) sta dentro.
+        let (sinistra, _, destra, _) = regione_pillola(576, 56, 1.0, l, a);
+        let bordo = (576.0 - 116.0) / 2.0;
+        assert!(sinistra as f32 <= bordo - ORECCHIO && destra as f32 >= bordo + 116.0 + ORECCHIO);
+        // Bloccante: 560 di 576, i margini ai lati restano fuori.
+        let (l, a) = visibile_pillola(540.0, 40.0);
+        assert_eq!(regione_pillola(576, 56, 1.0, l, a), (8, 8, 568, 48));
+        // A 1,75 (finestra 1008 × 98): margine 14, riposo 238 × fino a 70.
+        let (l, a) = visibile_pillola(116.0, 32.0);
+        assert_eq!(regione_pillola(1008, 98, 1.75, l, a), (385, 14, 623, 70));
     }
 
     /// Ridisegno F1: finestra 820 × 340 (isola 800 più le orecchie di 10), centrata come la
@@ -580,7 +613,7 @@ mod test {
         let occhi_dal_bordo = 36.0 + (2.0 * 7.0 + 7.0) / 2.0;
         for (larghezza, altezza, scarto, nome) in [
             (400.0, 36.0, SCARTO_OCCHI_ATTENZIONE, "attenzione"),
-            (440.0, 40.0, SCARTO_OCCHI_BLOCCANTE, "bloccante"),
+            (540.0, 40.0, SCARTO_OCCHI_BLOCCANTE, "bloccante"),
         ] {
             for (a, scala) in aree() {
                 let (px, py) = posizione_pillola(a, scala, LARGHEZZA_FINESTRA_PILLOLA, MARGINE_LOGICO);
@@ -601,7 +634,7 @@ mod test {
 
     #[test]
     fn pillola_e_pannello_attaccati_al_bordo_alto() {
-        // Come il notch: il bordo superiore della pillola (sotto il margine dell'aura) tocca il
+        // Come il notch: il bordo superiore della pillola (sotto il margine) tocca il
         // bordo alto dell'area di lavoro e il pannello parte da lì. Entro mezzo pixel fisico.
         for (a, scala) in aree() {
             let (_, py) = posizione_pillola(a, scala, LARGHEZZA_FINESTRA_PILLOLA, MARGINE_LOGICO);
@@ -613,20 +646,15 @@ mod test {
     }
 
     #[test]
-    fn regione_della_pillola_sotto_il_margine_dell_aura() {
-        // Finestra 456 × 56 logici. La regione è la pillola più l'aura a destra, a sinistra e
-        // sotto: parte dove inizia lo schermo (sotto l'aura che sporge) e finisce sotto l'aura
-        // della pillola, non in fondo alla finestra (la fascia vuota sotto ruberebbe clic).
-        // A riposo: 124 + 16 = 140 di larghezza, fino a 8 + 32 + 8 = 48.
-        assert_eq!(regione_pillola(456, 56, 1.0, 140.0, 48.0), (158, 8, 298, 48));
-        // Che chiama: 400 + 16, fino a 8 + 36 + 8; pulsanti a destra compresi.
-        assert_eq!(regione_pillola(456, 56, 1.0, 416.0, 52.0), (20, 8, 436, 52));
-        // Bloccante: tutta la finestra sotto il margine.
-        assert_eq!(regione_pillola(456, 56, 1.0, 456.0, 56.0), (0, 8, 456, 56));
-        // A 1,75 (finestra 798 × 98): margine 14, riposo 245 × fino a 84.
-        assert_eq!(regione_pillola(798, 98, 1.75, 140.0, 48.0), (276, 14, 521, 84));
+    fn regione_della_pillola_sotto_il_margine() {
+        // Finestra 576 × 56 logici. La regione parte dove inizia lo schermo (sotto il margine che
+        // sporge) e finisce in fondo alla pillola, non in fondo alla finestra (la fascia vuota
+        // sotto ruberebbe clic). Che chiama: 400 + 20 di orecchie, fino a 8 + 36; pulsanti a
+        // destra compresi.
+        let (l, a) = visibile_pillola(400.0, 36.0);
+        assert_eq!(regione_pillola(576, 56, 1.0, l, a), (78, 8, 498, 44));
         // Mai fuori dalla finestra.
-        assert_eq!(regione_pillola(456, 56, 1.0, 600.0, 90.0), (0, 8, 456, 56));
+        assert_eq!(regione_pillola(576, 56, 1.0, 700.0, 90.0), (0, 8, 576, 56));
         // L'alto della regione coincide col bordo alto dell'area di lavoro.
         let (_, py) = posizione_pillola(area(0, 0, 2560, 1528), 1.75, LARGHEZZA_FINESTRA_PILLOLA, MARGINE_LOGICO);
         assert_eq!(py + 14, 0);
@@ -634,10 +662,10 @@ mod test {
 
     #[test]
     fn regione_della_linea_al_bordo_alto() {
-        // Finestra 456 × 56: linea 300 × 5 al centro, dal bordo alto dello schermo (y = 8).
-        assert_eq!(regione_linea(456, 56, 1.0), (78, 8, 378, 13));
-        // A 1,75 (798 × 98): 525 × 9, sotto i 14 px di aura che sporgono.
-        assert_eq!(regione_linea(798, 98, 1.75), (136, 14, 661, 23));
+        // Finestra 576 × 56: linea 300 × 5 al centro, dal bordo alto dello schermo (y = 8).
+        assert_eq!(regione_linea(576, 56, 1.0), (138, 8, 438, 13));
+        // A 1,75 (1008 × 98): 525 × 9, sotto i 14 px di margine che sporgono.
+        assert_eq!(regione_linea(1008, 98, 1.75), (241, 14, 766, 23));
     }
 
     fn monitor(nome: &str, principale: bool, x: i32, larghezza_px: u32, altezza_px: u32) -> InfoMonitor {

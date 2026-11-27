@@ -295,7 +295,8 @@ pub const INGOMBRO_OCCHI: f32 = 24.0;
 
 /// Larghezza della pillola a riposo con i lati larghi `l_sx` e `l_dx` (0 = vuoto). Due lati: occhi
 /// al centro e la pillola simmetrica sul lato più largo; un lato solo: occhi e valore affiancati al
-/// centro. Mai meno della pillola di M1 (124) né più della finestra (`LARGHEZZA_BLOCCANTE`).
+/// centro. Mai meno della pillola a riposo (116, ridisegno F4) né più della bloccante
+/// (`LARGHEZZA_BLOCCANTE`, 540).
 #[cfg_attr(not(test), allow(dead_code))]
 pub fn larghezza_riposo(l_sx: f32, l_dx: f32) -> f32 {
     let (sx, dx) = (l_sx.max(0.0), l_dx.max(0.0));
@@ -518,15 +519,16 @@ mod test {
 
     #[test]
     fn larghezza_con_uno_e_due_lati() {
-        assert_eq!(larghezza_riposo(0.0, 0.0), 124.0);
+        assert_eq!(larghezza_riposo(0.0, 0.0), 116.0);
         assert_eq!(larghezza_riposo(40.0, 40.0), 2.0 * (14.0 + 40.0 + 12.0 + 19.0));
         // Due lati diversi: simmetrica sul più largo.
         assert_eq!(larghezza_riposo(20.0, 40.0), larghezza_riposo(40.0, 40.0));
-        // Un lato: occhi e valore affiancati, mai meno di 124.
+        // Un lato: occhi e valore affiancati, mai meno di 116 (ridisegno F4).
         assert_eq!(larghezza_riposo(0.0, 60.0), 14.0 + 24.0 + 12.0 + 60.0 + 14.0);
-        assert_eq!(larghezza_riposo(10.0, 0.0), 124.0);
-        assert!(larghezza_riposo(400.0, 0.0) <= 440.0);
-        assert!(larghezza_riposo(400.0, 400.0) <= 440.0);
+        assert_eq!(larghezza_riposo(10.0, 0.0), 116.0);
+        // Mai più della bloccante (540).
+        assert_eq!(larghezza_riposo(600.0, 0.0), 540.0);
+        assert_eq!(larghezza_riposo(400.0, 400.0), 540.0);
         // Gli occhi: al centro con due lati o nessuno; dal lato opposto al valore con uno.
         assert_eq!(scarto_occhi_riposo(0.0, 0.0), 0.0);
         assert_eq!(scarto_occhi_riposo(30.0, 50.0), 0.0);

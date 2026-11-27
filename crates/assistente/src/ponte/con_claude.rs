@@ -1322,8 +1322,10 @@ impl Ponte {
         if ui.get_nome_attivita() != nome.as_str() {
             ui.set_nome_attivita(nome.as_str().into());
         }
-        // La pillola si allarga o si stringe: il ritaglio della finestra la segue.
+        // La pillola si allarga o si stringe: il ritaglio della finestra la segue; lo stato (e la
+        // luce) passa all'attività o torna al riposo.
         if cambiato {
+            pillola::scrivi_stato(&ui);
             pillola::lati_cambiati(&ui);
         }
     }

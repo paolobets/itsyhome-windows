@@ -1,21 +1,13 @@
 // La pillola: la faccia dell'assistente, sempre in alto al centro.
-// Pillola nera, due occhi di luce, aura con i colori dei petali lungo il bordo.
+// Ridisegno F4 (Task 3, linguaggio di TwoCode): la forma nera dell'isola del pannello, attaccata
+// al bordo alto con le orecchie, la luce che sale dal basso nel colore del tono, gli occhi bianchi
+// e i lati in mono. Niente aura né timer suoi: a riposo si muove solo il battito degli occhi.
 import { Tema, Movimento } from "tema.slint";
-import { PulsanteUi, UmoreUi, AspettoPillolaUi, LivelloUi, ContenutoLatoUi } from "voci.slint";
+import { PulsanteUi, UmoreUi, AspettoPillolaUi, LivelloUi, ContenutoLatoUi, StatoPillolaUi, TonoModuloUi } from "voci.slint";
 import { Pulsante, RegolaPulsanti, GlifoBatteria, IconaRete, NomeRete } from "componenti.slint";
 import { Faccia, Occhi } from "faccia.slint";
-
-// Uno strato dell'aura: la sagoma della pillola allargata di `espansione`.
-component Velo inherits Rectangle {
-    in property <length> espansione;
-    in property <length> sagoma-larghezza;
-    in property <length> sagoma-altezza;
-    x: -espansione;
-    y: -espansione;
-    width: sagoma-larghezza + 2 * espansione;
-    height: sagoma-altezza + 2 * espansione;
-    border-radius: self.height / 2;
-}
+import { ContornoIsola } from "guscio/cornice.slint";
+import { Luce } from "guscio/luce.slint";
 
 // Il valore di un lato a riposo (M2, Task 4): testo 13 px, peso 600, nel carattere mono (cifre a
 // larghezza fissa: il numero che cambia non fa ballare la pillola), o il glifo della batteria con
@@ -86,9 +78,9 @@ export component Pillola inherits Window {
     // puntino (piccola, con un puntino del colore del livello sotto gli occhi) o allargata (icona
     // della fonte + una riga + fino a 2 pulsanti).
     in property <AspettoPillolaUi> aspetto: AspettoPillolaUi.riposo;
-    // Allargata per un bloccante: ferma (nessuna pulsazione) e con il bordo più spesso.
+    // Allargata per un bloccante: ferma, più larga e più alta.
     in property <bool> ferma;
-    // Livello della voce mostrata (colore del puntino e del bordo del bloccante).
+    // Livello della voce mostrata (colore del puntino).
     in property <LivelloUi> livello: LivelloUi.informazione;
     in property <image> icona-fonte;
     in property <[PulsanteUi]> pulsanti;
@@ -138,22 +130,34 @@ export component Pillola inherits Window {
     // se la pillola nel frattempo mostra altro.
     callback azione(string, string);
 
-    // Geometria: la finestra è grande quanto la pillola più grande (la bloccante) più il margine
-    // dell'aura tutt'intorno, e la pillola sta al centro, attaccata in alto: cambiando aspetto la
-    // finestra non si sposta né si ridimensiona, la pillola cresce o cala attorno al centro e
-    // verso il basso. Da Rust la finestra viene ritagliata a `larghezza-visibile` ×
+    // Ridisegno F4 (spec §5.8). `stato`: che cosa dice la pillola; `tono`: il colore della luce
+    // dal basso (1,2 s solo quando cambia, 0 ms col movimento ridotto; `calmo`: nessuna luce).
+    // Li scrive Rust (`pillola::scrivi_stato`; dal Task 6 l'arbitro). Fino ai Task 4 e 5 il
+    // disegno di attività e allargata segue ancora `aspetto`, `ferma` e `attivita`.
+    in property <StatoPillolaUi> stato: StatoPillolaUi.riposo;
+    in property <TonoModuloUi> tono: TonoModuloUi.calmo;
+
+    // Geometria: la finestra è grande quanto la pillola più grande (la bloccante) con le orecchie,
+    // più il margine tutt'intorno, e la pillola sta al centro, attaccata in alto: cambiando
+    // aspetto la finestra non si sposta né si ridimensiona, la pillola cresce o cala attorno al
+    // centro e verso il basso. Da Rust la finestra viene ritagliata a `larghezza-visibile` ×
     // `altezza-visibile` (una fascia trasparente ruberebbe i clic alle schede e alle barre
-    // sotto); i pulsanti stanno dentro. Le stesse misure stanno in finestre.rs.
-    // VINCOLO: tutto ciò che sporge dalla pillola (velo esterno 4 + 1 px quando pulsa, bagliore
-    // dell'anello 5 px) deve stare sotto `margine-aura`: il ritaglio della finestra
-    // (`regione_pillola`) taglia di netto a un margine dalla pillola, anche in basso.
+    // sotto); orecchie e pulsanti stanno dentro. Le stesse misure stanno in finestre.rs
+    // (`visibile_pillola`).
+    // VINCOLO: nulla sporge dalla pillola oltre le orecchie (il bagliore degli occhi e il puntino
+    // stanno dentro): il ritaglio della finestra (`regione_pillola`) taglia di netto lì.
+    // `margine-aura` (il nome viene dall'aura di prima): sopra sporge dallo schermo, ai lati e
+    // sotto resta fuori dal ritaglio.
     out property <length> margine-aura: 8px;
+    // Le orecchie concave in alto ai due lati, come l'isola del pannello (`finestre::ORECCHIO`).
+    out property <length> orecchio: 10px;
     // La linea della ritirata (300 × 5 come TwoCode).
     out property <length> larghezza-linea: 300px;
     out property <length> altezza-linea: 5px;
     // A riposo (M2, Task 4, misure di TwoCode): margine 14, mezzi-occhi 19, distanza 12. Con due
     // lati occhi al centro e pillola simmetrica sul lato più largo; con uno solo occhi e valore
-    // affiancati al centro; mai meno della pillola di M1 né più della finestra. Le stesse misure
+    // affiancati al centro; mai meno della pillola a riposo (116) né più della bloccante. I
+    // valori dei lati in mono 13, larghi quanto il campione del loro tipo. Le stesse misure
     // stanno in `lati::larghezza_riposo` (test `misure_dei_lati_slint_e_rust`).
     property <length> margine-lato: 14px;
     property <length> mezzi-occhi: 19px;
@@ -184,8 +188,8 @@ export component Pillola inherits Window {
     // Che chiama (attenzione): icona della fonte + occhi + una riga + fino a 2 pulsanti.
     out property <length> larghezza-attenzione: 400px;
     out property <length> altezza-attenzione: 36px;
-    // Bloccante: più grande, ferma e con il bordo più spesso (distinta per forma).
-    out property <length> larghezza-bloccante: 440px;
+    // Bloccante: 540 × 40, ferma (distinta per misura e per la luce ambra del suo tono).
+    out property <length> larghezza-bloccante: 540px;
     out property <length> altezza-bloccante: 40px;
     property <length> larghezza-allerta: ferma ? larghezza-bloccante : larghezza-attenzione;
     property <length> altezza-allerta: ferma ? altezza-bloccante : altezza-attenzione;
@@ -197,9 +201,9 @@ export component Pillola inherits Window {
     out property <bool> lati-visibili: !allargata && !attivita-visibile;
     out property <length> larghezza-pillola: allargata ? larghezza-allerta : attivita-visibile ? larghezza-attivita : larghezza-riposo;
     out property <length> altezza-pillola: allargata ? altezza-allerta : altezza-riposo;
-    out property <length> larghezza-visibile: larghezza-pillola + 2 * margine-aura;
-    out property <length> altezza-visibile: altezza-pillola + 2 * margine-aura;
-    out property <length> larghezza-finestra: larghezza-bloccante + 2 * margine-aura;
+    out property <length> larghezza-visibile: larghezza-pillola + 2 * orecchio;
+    out property <length> altezza-visibile: margine-aura + altezza-pillola;
+    out property <length> larghezza-finestra: larghezza-bloccante + 2 * orecchio + 2 * margine-aura;
     out property <length> altezza-finestra: altezza-bloccante + 2 * margine-aura;
 
     // Geometria della pillola allargata: icona della fonte a 14 px dal bordo sinistro (14 px),
@@ -228,41 +232,12 @@ export component Pillola inherits Window {
 
     property <bool> allargata: aspetto == AspettoPillolaUi.allargata;
     property <bool> blocca: allargata && ferma;
-    property <bool> tranquillo: umore == UmoreUi.tranquillo;
     property <bool> pensa: umore == UmoreUi.pensa;
     property <bool> allerta: umore == UmoreUi.ti-cerca;
-    property <bool> contento: umore == UmoreUi.contento;
-    property <bool> dorme: umore == UmoreUi.dorme;
 
-    // L'aura si muove solo quando pensa o quando un'attenzione allarga la pillola (20 s): allora
-    // un timer a 20 fotogrammi al secondo campiona animation-tick() in `tempo` (dentro un callback
-    // non crea dipendenze). Il bloccante sta fermo; puntino, tranquillo, contento e addormentato
-    // non ridisegnano nulla tra un battito di ciglia e l'altro.
-    // Con il movimento ridotto l'aura sta ferma: «pensa» è l'anello acceso fermo con gli occhi
-    // alzati, «ti cerca» l'aura calda ferma (il bloccante resta distinto per colore, misura e bordo).
-    property <bool> in-moto: !Movimento.ridotto && (pensa || (allargata && !ferma));
-    property <duration> tempo: 0ms;
-    property <duration> giro: allerta ? 1200ms : 1600ms;
-    property <angle> rotazione: in-moto ? 90deg + (tempo / giro) * 360deg : 90deg;
-    // Pulsazione dell'attenzione allargata (0..1, periodo 0,8 s).
-    property <float> battito: in-moto && allerta ? (1 - cos((tempo / 800ms) * 360deg)) / 2 : 0;
-    // Quando pensa, lo sguardo va da un lato all'altro (2,2 s).
-    property <length> sguardo-x: pensa ? 3px * sin((tempo / 2200ms) * 360deg) : 0px;
+    // Quando pensa lo dicono gli occhi, fermi e un po' alzati (niente timer: a riposo si muove
+    // solo il battito di ciglia).
     property <length> sguardo-y: pensa ? -2px : 0px;
-
-    property <brush> iride: blocca
-        ? Tema.bloccante
-        : allerta
-            ? @linear-gradient(rotazione, Tema.caldo-1 0%, Tema.caldo-2 35%, Tema.caldo-3 70%, Tema.caldo-4 100%)
-            : @linear-gradient(rotazione, Tema.petalo-1 0%, Tema.petalo-2 20%, Tema.petalo-3 40%, Tema.petalo-4 60%, Tema.petalo-5 80%, Tema.petalo-6 100%);
-    // Aura quasi spenta a riposo (tranquillo: solo un anello sottile al 45%, nessun velo né
-    // bagliore), accesa negli altri umori; quasi nulla mentre dorme.
-    property <float> intensita-aura: dorme ? 0.12 : tranquillo ? 0 : contento ? 1.0 : allerta ? 0.7 + 0.3 * battito : 0.75;
-    // A riposo l'anello al 45% (decisione E): la pillola resta trovabile anche su una barra scura.
-    property <float> opacita-anello: dorme ? 0.25 : tranquillo ? 0.45 : 1.0;
-    // Bloccante: anello da 4 px contro 2, distinto per forma anche col movimento ridotto.
-    // Sul pixel fisico (FE27): a 1,25 e 1,75 i lati non hanno spessori diversi.
-    property <length> spessore-anello: Tema.sul-pixel(blocca ? 4px : 2px);
     property <color> bagliore-occhi: blocca ? Tema.bloccante : allerta ? Tema.caldo-2 : tinta-occhi != LivelloUi.nessuno ? Tema.colore-livello(tinta-occhi) : Tema.bagliore-occhio;
 
     // La riga del messaggio e se il testo non ci sta tutto. Calcolato sulle larghezze finali
@@ -292,16 +267,6 @@ export component Pillola inherits Window {
     tastiera := FocusScope {
         focus-on-click: false;
         key-pressed(evento) => { return accept; }
-    }
-
-    // 20 fotogrammi al secondo quando pensa (pillola piccola); 12,5 per la pulsazione della pillola
-    // allargata, che è più del doppio più larga (il costo cresce con l'area ridisegnata).
-    Timer {
-        interval: allargata ? 80ms : 50ms;
-        running: attiva && !ritirata && in-moto;
-        triggered => {
-            tempo = animation-tick();
-        }
     }
 
     // 300 × 5 come TwoCode. Sotto, un fondo opaco scuro (la finestra ritirata è layered: la sola
@@ -341,44 +306,38 @@ export component Pillola inherits Window {
         height: altezza-pillola;
         animate width, height { duration: Movimento.ridotto ? 0ms : 220ms; easing: ease-out; }
 
-        // Aura: due veli più larghi e tenui con gli stessi colori del bordo (trasparenza nel
-        // colore invece di `opacity`, per non comporre livelli a parte). Spenti a riposo.
-        if intensita-aura > 0: Velo {
-            sagoma-larghezza: parent.width;
-            sagoma-altezza: parent.height;
-            espansione: 4px + 1px * battito;
-            background: iride.with-alpha(0.18 * intensita-aura);
-        }
-        if intensita-aura > 0: Velo {
-            sagoma-larghezza: parent.width;
-            sagoma-altezza: parent.height;
-            espansione: 2px;
-            background: iride.with-alpha(0.42 * intensita-aura);
+        // La forma nera dell'isola: angoli alti dritti attaccati al bordo dello schermo, le
+        // orecchie di 10 fuori dal corpo, angoli bassi a metà altezza (16, 18, 20 come TwoCode).
+        // Dentro, ritagliata dalla forma, la luce che sale dal basso nel colore del tono (valori
+        // della bozza `tc-isola.css`, `.pill .luce`: ellisse 60 % × 120 % col centro a 150 %).
+        ContornoIsola {
+            x: -orecchio;
+            y: 0;
+            width: parent.width + 2 * orecchio;
+            height: parent.height;
+            orecchio: root.orecchio;
+            raggio-basso: self.height / 2;
+            luce-isola: false;
+
+            Luce {
+                width: parent.width;
+                height: parent.height;
+                tono: root.tono;
+                rx-pct: 0.6;
+                ry-pct: 1.2;
+                cy-pct: 1.5;
+                k1: 0.9;
+                k2: 0.38;
+                p2: 0.45;
+                p3: 0.85;
+            }
         }
 
-        // Anello: il bordo colorato (2 px; 4 px, fermo, per il bloccante), sul pixel.
-        Rectangle {
-            border-radius: self.height / 2;
-            background: opacita-anello < 1 ? iride.with-alpha(opacita-anello) : iride;
-            // Bagliore sfumato sotto i veli, come il blur della bozza (niente a riposo, e niente
-            // mentre l'aura si muove, che pensi o che pulsi: ricomporlo a ogni fotogramma costa
-            // troppo, bastano i veli).
-            // Bloccante: bagliore da 4 px, così anello e bagliore stanno sotto il margine dell'aura.
-            drop-shadow-blur: intensita-aura > 0.2 && !in-moto ? (blocca ? 4px : 5px) : 0px;
-            drop-shadow-color: bagliore-occhi.with-alpha(0.55 * intensita-aura);
-        }
-
-        corpo := Rectangle {
-            x: spessore-anello;
-            y: spessore-anello;
-            width: parent.width - 2 * spessore-anello;
-            height: parent.height - 2 * spessore-anello;
-            border-radius: self.height / 2;
-            background: Tema.nero;
-        }
-
-        // Clic sulla pillola (fuori dai pulsanti): apre il pannello, sulla voce se è allargata.
+        // Clic sulla pillola (fuori dai pulsanti), orecchie comprese: apre il pannello, sulla
+        // voce se è allargata.
         TouchArea {
+            x: -orecchio;
+            width: parent.width + 2 * orecchio;
             mouse-cursor: pointer;
             // Per Narrator (FE16): un pulsante che apre il pannello, col messaggio se chiama (i
             // pulsanti della pillola allargata gli stanno accanto, non dentro).
@@ -437,7 +396,7 @@ export component Pillola inherits Window {
                     ? centro-occhi-attivita - self.ingombro / 2
                     : (larghezza-pillola - self.ingombro) / 2 + scarto-occhi-riposo;
             animate dal-bordo { duration: Movimento.ridotto ? 0ms : 220ms; easing: ease-out; }
-            x: dal-bordo + sguardo-x;
+            x: dal-bordo;
             y: sguardo-y;
             width: self.ingombro;
             height: parent.height;
@@ -479,8 +438,8 @@ export component Pillola inherits Window {
             }
         }
 
-        // I lati: a riposo e col puntino, accanto agli occhi (dal loro centro senza lo sguardo, che
-        // si muove quando pensa); nascosti da allargata (e da ritirata, con tutta la pillola).
+        // I lati: a riposo e col puntino, accanto agli occhi (dal loro centro); nascosti da
+        // allargata (e da ritirata, con tutta la pillola).
         // Sempre presenti perché la larghezza ne legge l'ingombro.
         valore-sinistro := ValoreLato {
             visible: lati-visibili;

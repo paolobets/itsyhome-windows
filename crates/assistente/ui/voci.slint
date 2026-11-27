@@ -7,6 +7,11 @@ export enum UmoreUi { tranquillo, pensa, ti-cerca, contento, dorme }
 // Come la pillola mostra le voci «In attesa»: piccola, col puntino sotto gli occhi, allargata.
 export enum AspettoPillolaUi { riposo, puntino, allargata }
 
+// Che cosa dice la pillola (ridisegno F4, spec §5.8): a riposo (occhi e lati), un'attività, un
+// avviso che chiama, un fatto non visto, un permesso che blocca. Lo scrive Rust (dal Task 6
+// l'arbitro); col tono della luce (`TonoModuloUi`) decide il disegno.
+export enum StatoPillolaUi { riposo, attivita, attenzione, fatto, bloccante }
+
 // Livello di una voce «In attesa»; `nessuno` = nessuna voce (linea della ritirata neutra).
 export enum LivelloUi { nessuno, informazione, attenzione, bloccante }
 

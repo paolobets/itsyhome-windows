@@ -9,10 +9,11 @@
 import { Tema } from "tema.slint";
 import { UmoreUi } from "voci.slint";
 
-// Proporzioni di TwoCode (decisione del 13/11): pillola 124 × 32, occhi 6 × 10; il resto è
-// scalato di 6/9 rispetto alla pillola di prima (200 × 48, occhi 9 × 15) e arrotondato al px.
+// Proporzioni di TwoCode (decisione del 13/11; ridisegno F4, spec §5.8): pillola a riposo
+// 116 × 32, occhi 6 × 10; il resto è scalato di 6/9 rispetto alla pillola di prima (200 × 48,
+// occhi 9 × 15) e arrotondato al px.
 export global Faccia {
-    out property <length> larghezza-pillola: 124px;
+    out property <length> larghezza-pillola: 116px;
     out property <length> altezza-pillola: 32px;
     out property <length> larghezza-occhio: 6px;
     out property <length> altezza-occhio: 10px;

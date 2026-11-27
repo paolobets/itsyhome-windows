@@ -2,12 +2,12 @@
 //!
 //! La finestra della pillola è sempre grande quanto la pillola più grande (la bloccante) e la
 //! pillola le sta al centro, attaccata in alto, quindi cambiando aspetto nulla si sposta. Per non
-//! rubare clic, la finestra è ritagliata alla pillola con la sua aura (pulsanti compresi): il
+//! rubare clic, la finestra è ritagliata alla pillola con le orecchie (pulsanti compresi): il
 //! ritaglio cresce subito quando la pillola cresce e cala solo a fine animazione.
 
 use crate::attenzione::{altri_bloccanti, aspetto_pillola, pixel_riempiti, Attese, AspettoPillola, Fonte, Livello, Pulsante, PULSANTE_APRI};
 use crate::umore::Umore;
-use crate::{finestre, pannello, AspettoPillolaUi, LivelloUi, Pillola, PulsanteUi, UmoreUi};
+use crate::{finestre, pannello, AspettoPillolaUi, LivelloUi, Pillola, PulsanteUi, StatoPillolaUi, TonoModuloUi, UmoreUi};
 use slint::{ComponentHandle, Image, ModelRc, VecModel};
 use std::cell::Cell;
 use std::time::{Duration, Instant};
@@ -184,11 +184,12 @@ pub fn togli_linea(ui: &Pillola) {
         return;
     }
     // Togliendo `WS_EX_LAYERED` Windows butta la superficie della finestra, ma Slint ridisegna
-    // solo le zone cambiate (linea e pillola): ai lati della pillola, nell'aura trasparente,
+    // solo le zone cambiate (linea e pillola): ai lati della pillola, nel margine trasparente,
     // restavano due rettangoli chiari. Nascosta e rimostrata, la finestra si ridisegna tutta.
     let _ = ui.hide();
     finestre::clic_passanti(ui.window(), false);
     ui.set_ritirata(false);
+    scrivi_stato(ui);
     applica_ritaglio(ui);
     let _ = ui.show();
 }
@@ -224,6 +225,7 @@ pub fn imposta(ui: &Pillola, v: &VistaPillola) {
             ui.set_pulsanti(pulsanti_ui(&finali));
         }
     }
+    scrivi_stato(ui);
 
     ritaglia_dopo_il_cambio(ui, prima);
 }
@@ -260,7 +262,45 @@ fn ritaglia_dopo_il_cambio(ui: &Pillola, prima: (f32, f32)) {
     }
 }
 
-/// Larghezza e altezza logiche della pillola con l'aura, a fine animazione.
+/// Che cosa dice la pillola (ridisegno F4, Task 3), dall'aspetto di oggi: allargata ferma =
+/// bloccante, allargata non ferma = attenzione, l'attività di Claude in corso = attività, il resto
+/// (riposo e puntino) = riposo. `fatto` non nasce qui. Dal Task 6 lo dà l'arbitro.
+pub fn stato_ui(aspetto: AspettoPillolaUi, ferma: bool, attivita: bool) -> StatoPillolaUi {
+    match aspetto {
+        AspettoPillolaUi::Allargata if ferma => StatoPillolaUi::Bloccante,
+        AspettoPillolaUi::Allargata => StatoPillolaUi::Attenzione,
+        _ if attivita => StatoPillolaUi::Attivita,
+        _ => StatoPillolaUi::Riposo,
+    }
+}
+
+/// Il tono della luce dal basso per uno stato: bloccante = ti aspetta (ambra), attenzione =
+/// guarda presto (blu), attività = al lavoro (arancio), fatto = fatto; riposo = calmo (nessuna
+/// luce).
+pub fn tono_ui(stato: StatoPillolaUi) -> TonoModuloUi {
+    match stato {
+        StatoPillolaUi::Bloccante => TonoModuloUi::Aspetta,
+        StatoPillolaUi::Attenzione => TonoModuloUi::Guarda,
+        StatoPillolaUi::Attivita => TonoModuloUi::Attivo,
+        StatoPillolaUi::Fatto => TonoModuloUi::Fatto,
+        StatoPillolaUi::Riposo => TonoModuloUi::Calmo,
+    }
+}
+
+/// Riscrive `stato` e `tono` della pillola da ciò che mostra adesso (aspetto e attività), solo se
+/// cambiano. La chiamano `imposta` e il ponte quando cambia l'attività di Claude.
+pub fn scrivi_stato(ui: &Pillola) {
+    let stato = stato_ui(ui.get_aspetto(), ui.get_ferma(), ui.get_attivita_visibile());
+    if ui.get_stato() != stato {
+        ui.set_stato(stato);
+    }
+    let tono = tono_ui(stato);
+    if ui.get_tono() != tono {
+        ui.set_tono(tono);
+    }
+}
+
+/// Larghezza e altezza logiche della pillola con le orecchie, a fine animazione.
 fn visibile(ui: &Pillola) -> (f32, f32) {
     (ui.get_larghezza_visibile(), ui.get_altezza_visibile())
 }
@@ -337,6 +377,43 @@ mod test {
         // 0.51 sono 153 px: si riscrive.
         colora_linea(&ui, (None, 0.51));
         assert_eq!(ui.get_riempimento_linea(), 0.51);
+    }
+
+    #[test]
+    fn stato_e_tono_dall_aspetto_di_oggi() {
+        // Ridisegno F4, Task 3 (fino al Task 6, che li prende dall'arbitro).
+        use AspettoPillolaUi::{Allargata, Puntino, Riposo};
+        assert_eq!(stato_ui(Riposo, false, false), StatoPillolaUi::Riposo);
+        assert_eq!(stato_ui(Puntino, false, false), StatoPillolaUi::Riposo, "il puntino è il riposo");
+        assert_eq!(stato_ui(Riposo, false, true), StatoPillolaUi::Attivita);
+        assert_eq!(stato_ui(Puntino, false, true), StatoPillolaUi::Attivita);
+        assert_eq!(stato_ui(Allargata, true, true), StatoPillolaUi::Bloccante, "l'allargata ferma vince l'attività");
+        assert_eq!(stato_ui(Allargata, false, true), StatoPillolaUi::Attenzione);
+        assert_eq!(tono_ui(StatoPillolaUi::Riposo), TonoModuloUi::Calmo);
+        assert_eq!(tono_ui(StatoPillolaUi::Attivita), TonoModuloUi::Attivo);
+        assert_eq!(tono_ui(StatoPillolaUi::Attenzione), TonoModuloUi::Guarda);
+        assert_eq!(tono_ui(StatoPillolaUi::Bloccante), TonoModuloUi::Aspetta);
+        assert_eq!(tono_ui(StatoPillolaUi::Fatto), TonoModuloUi::Fatto);
+    }
+
+    #[test]
+    fn stato_e_tono_scritti_sulla_pillola() {
+        crate::test_ui::piattaforma_di_prova();
+        let ui = Pillola::new().expect("pillola creata col backend di prova");
+        let t = Instant::now();
+        imposta(&ui, &VistaPillola::riposo(Umore::Tranquillo));
+        assert_eq!((ui.get_stato(), ui.get_tono()), (StatoPillolaUi::Riposo, TonoModuloUi::Calmo));
+        let mut a = Attese::default();
+        let mut v = voce("b", Livello::Bloccante, t);
+        v.pulsanti = vec![Pulsante::new("nega", "Nega"), Pulsante::delicato("consenti", "Consenti")];
+        a.metti(v);
+        imposta(&ui, &vista(Umore::TiCerca, &a, t));
+        assert_eq!((ui.get_stato(), ui.get_tono()), (StatoPillolaUi::Bloccante, TonoModuloUi::Aspetta));
+        // L'attività di Claude (scritta dal ponte) passa da `scrivi_stato`.
+        imposta(&ui, &VistaPillola::riposo(Umore::Tranquillo));
+        ui.set_attivita("Claude · Modifica · 3:12".into());
+        scrivi_stato(&ui);
+        assert_eq!((ui.get_stato(), ui.get_tono()), (StatoPillolaUi::Attivita, TonoModuloUi::Attivo));
     }
 
     #[test]

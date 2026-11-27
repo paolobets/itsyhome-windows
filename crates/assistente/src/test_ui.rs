@@ -484,6 +484,17 @@ fn contrasti_delle_superfici_vecchie() {
     assert!(!riga.contains("suggerimento"), "menu-fondo alias del suggerimento: {riga}");
 }
 
+/// Ridisegno F4, Task 3: la pillola non ha più l'aura (veli, iride coi petali, anello) né il
+/// timer che la muoveva: a riposo l'unico timer è il battito degli occhi (in `Occhi`).
+#[test]
+fn pillola_senza_aura_ne_timer() {
+    let sorgente = std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("ui/pillola.slint")).expect("pillola.slint leggibile");
+    let codice: String = sorgente.lines().map(senza_commento).collect::<Vec<_>>().join("\n");
+    for vietato in ["Velo", "iride", "intensita-aura", "in-moto", "battito", "Timer", "animation-tick", "petalo-"] {
+        assert!(!codice.contains(vietato), "pillola.slint usa ancora «{vietato}»");
+    }
+}
+
 #[test]
 fn sovrapposizioni_staccate_dalle_righe() {
     // Task 1, minore rimandato: la scelta dell'icona, la conferma dell'eliminazione e l'elenco
@@ -667,7 +678,19 @@ fn misure_slint_e_rust() {
     // quelle di faccia.slint, pillola.slint e pannello.slint (prima: solo debug_assert all'avvio).
     piattaforma_di_prova();
     let pillola = Pillola::new().expect("pillola creata col backend di prova");
-    assert_eq!(pillola.get_margine_aura(), finestre::MARGINE_AURA, "margine dell'aura");
+    assert_eq!(pillola.get_margine_aura(), finestre::MARGINE_AURA, "margine attorno alla pillola");
+    // Ridisegno F4, Task 3 (spec §5.8): orecchie di 10 come l'isola del pannello, riposo 116 × 32,
+    // bloccante 540 × 40, finestra = bloccante + orecchie + margine.
+    assert_eq!(pillola.get_orecchio(), finestre::ORECCHIO, "orecchie della pillola");
+    assert_eq!(finestre::ORECCHIO, 10.0);
+    assert_eq!((pillola.get_larghezza_riposo(), pillola.get_altezza_riposo()), (116.0, 32.0));
+    assert_eq!((pillola.get_larghezza_bloccante(), pillola.get_altezza_bloccante()), (540.0, 40.0));
+    assert_eq!(pillola.get_altezza_attenzione(), 36.0);
+    assert_eq!(
+        pillola.get_larghezza_finestra(),
+        540.0 + 2.0 * finestre::ORECCHIO + 2.0 * finestre::MARGINE_AURA,
+        "finestra: bloccante, orecchie e margine"
+    );
     assert_eq!(
         (pillola.get_larghezza_riposo(), pillola.get_altezza_riposo()),
         (finestre::LARGHEZZA_PILLOLA, finestre::ALTEZZA_PILLOLA),
@@ -7062,7 +7085,8 @@ mod accessibilita {
         piattaforma_di_prova();
         let p = Pillola::new().expect("pillola");
         p.show().expect("pillola mostrata nel backend di prova");
-        assert_eq!(p.get_larghezza_pillola(), larghezza_riposo(0.0, 0.0), "senza lati come M1");
+        assert_eq!(p.get_larghezza_pillola(), larghezza_riposo(0.0, 0.0), "senza lati: la pillola di riposo");
+        assert_eq!(larghezza_riposo(0.0, 0.0), 116.0, "ridisegno F4: 116 come TwoCode");
         assert_eq!(p.get_scarto_occhi_riposo(), 0.0);
 
         p.set_lato_destro(testo_lato("CPU 23%"));
@@ -7093,6 +7117,177 @@ mod accessibilita {
         p.set_aspetto(AspettoPillolaUi::Allargata);
         assert_eq!(p.get_larghezza_pillola(), crate::finestre::LARGHEZZA_ATTENZIONE);
         assert!(p.get_larghezza_riposo() <= crate::finestre::LARGHEZZA_BLOCCANTE);
+    }
+
+    /// Ridisegno F4, Task 3: la pillola a riposo senza lati è 116 × 32 (spec §5.8); coi due lati la
+    /// larghezza segue `lati::larghezza_riposo`. Il ritaglio (`larghezza-visibile` ×
+    /// `altezza-visibile`) è la pillola con le orecchie e il margine sopra, nient'altro: a riposo,
+    /// coi lati, nell'attività e allargata (`finestre::visibile_pillola`).
+    #[test]
+    fn pillola_riposo_116_per_32() {
+        use crate::finestre::{visibile_pillola, LARGHEZZA_ATTIVITA, LARGHEZZA_BLOCCANTE, ORECCHIO};
+        piattaforma_di_prova();
+        let p = Pillola::new().expect("pillola");
+        p.show().expect("pillola mostrata nel backend di prova");
+        let visibile = |p: &Pillola| (p.get_larghezza_visibile(), p.get_altezza_visibile());
+        assert_eq!((p.get_larghezza_pillola(), p.get_altezza_pillola()), (116.0, 32.0), "a riposo senza lati");
+        assert_eq!(visibile(&p), visibile_pillola(116.0, 32.0));
+        assert_eq!(visibile(&p), (116.0 + 2.0 * ORECCHIO, 8.0 + 32.0), "orecchie comprese, niente sotto la pillola");
+
+        p.set_lato_sinistro(testo_lato("09:45"));
+        p.set_lato_destro(testo_lato("21,5°"));
+        let (sinistro, destro) = (p.get_ingombro_lato_sinistro(), p.get_ingombro_lato_destro());
+        assert!(sinistro > 30.0 && destro > 30.0, "i lati hanno una larghezza: {sinistro} {destro}");
+        assert_eq!(p.get_larghezza_pillola(), crate::lati::larghezza_riposo(sinistro, destro));
+        assert!(p.get_larghezza_pillola() > 116.0);
+        assert_eq!(p.get_altezza_pillola(), 32.0);
+        assert_eq!(visibile(&p), visibile_pillola(p.get_larghezza_pillola(), 32.0));
+
+        // Attività e allargata di oggi (C4): restano, col ritaglio che comprende le orecchie.
+        p.set_attivita("Claude · Modifica · 3:12".into());
+        assert_eq!(visibile(&p), visibile_pillola(LARGHEZZA_ATTIVITA, 32.0));
+        p.set_aspetto(AspettoPillolaUi::Allargata);
+        p.set_ferma(true);
+        assert_eq!((p.get_larghezza_pillola(), p.get_altezza_pillola()), (LARGHEZZA_BLOCCANTE, 40.0));
+        assert_eq!(visibile(&p), visibile_pillola(LARGHEZZA_BLOCCANTE, 40.0));
+        assert!(visibile(&p).0 <= p.get_larghezza_finestra() && visibile(&p).1 <= p.get_altezza_finestra());
+    }
+
+    /// La foto della pillola (disegno vero, skia senza schermo) e la sua scala.
+    fn foto_pillola(p: &Pillola) -> (slint::SharedPixelBuffer<slint::Rgba8Pixel>, f32) {
+        let foto = p.window().take_snapshot().expect("il disegno della pillola");
+        let scala = foto.width() as f32 / p.window().size().to_logical(p.window().scale_factor()).width;
+        (foto, scala)
+    }
+
+    /// Il punto (x, y) logici della foto.
+    fn punto(foto: &slint::SharedPixelBuffer<slint::Rgba8Pixel>, scala: f32, x: f32, y: f32) -> slint::Rgba8Pixel {
+        foto.as_slice()[(y * scala) as usize * foto.width() as usize + (x * scala) as usize]
+    }
+
+    /// Lascia finire le animazioni della pillola (la luce dura 1,2 s).
+    fn fine_luce() {
+        slint::platform::update_timers_and_animations();
+        avanza(1300);
+        slint::platform::update_timers_and_animations();
+    }
+
+    /// Ridisegno F4, Task 3: la pillola a riposo è la forma nera dell'isola, attaccata al bordo
+    /// alto con le orecchie di 10 (nere in alto fuori dal corpo, concave: trasparenti sotto la
+    /// curva e oltre i 10 px); angoli alti dritti, bassi tondi. Nessun petalo dell'aura di prima.
+    #[test]
+    fn pillola_riposo_nera_con_orecchie() {
+        super::piattaforma_che_disegna();
+        let p = Pillola::new().expect("pillola");
+        p.show().expect("pillola mostrata nel backend di prova");
+        fine_luce();
+        let (foto, scala) = foto_pillola(&p);
+        let (l, a, o) = (p.get_larghezza_pillola(), p.get_altezza_pillola(), p.get_orecchio());
+        let sinistra = (p.get_larghezza_finestra() - l) / 2.0;
+        let destra = sinistra + l;
+        let alto = p.get_margine_aura();
+        let c = |x: f32, y: f32| punto(&foto, scala, x, y);
+        let nero = |q: slint::Rgba8Pixel| q.a > 200 && q.r < 10 && q.g < 10 && q.b < 10;
+        // Le orecchie, sulla prima riga: nere vicino al corpo, ai due lati.
+        for (x, dove) in [(sinistra - 3.0, "orecchio sinistro"), (sinistra - 5.0, "orecchio sinistro"), (destra + 3.0, "orecchio destro"), (destra + 5.0, "orecchio destro")] {
+            assert!(nero(c(x, alto + 0.5)), "{dove} a x {x}: {:?}", c(x, alto + 0.5));
+        }
+        // Oltre i 10 px e sotto la curva: trasparente.
+        for (x, y, dove) in [
+            (sinistra - o - 2.0, alto + 0.5, "oltre l'orecchio sinistro"),
+            (destra + o + 2.0, alto + 0.5, "oltre l'orecchio destro"),
+            (sinistra - 5.0, alto + 8.0, "sotto la curva a sinistra"),
+            (destra + 5.0, alto + 8.0, "sotto la curva a destra"),
+            (sinistra + 1.0, alto + a - 1.0, "angolo basso sinistro tondo"),
+            (destra - 1.0, alto + a - 1.0, "angolo basso destro tondo"),
+        ] {
+            assert_eq!(c(x, y).a, 0, "{dove}: {:?}", c(x, y));
+        }
+        // Angoli alti dritti: il corpo è nero fin sul bordo, attaccato in alto.
+        assert!(nero(c(sinistra + 1.0, alto + 0.5)) && nero(c(destra - 1.0, alto + 0.5)), "angoli alti dritti");
+        // Nessun petalo nella pillola a riposo (orecchie comprese).
+        let petali: Vec<(u8, u8, u8)> = (1..=6).map(|i| rgb_del_token(&format!("petalo-{i}"))).collect();
+        for y in (alto as usize)..((alto + a) as usize) {
+            for x in ((sinistra - o) as usize)..((destra + o) as usize) {
+                let q = c(x as f32 + 0.5, y as f32 + 0.5);
+                let petalo = petali.iter().any(|t| q.a > 0 && q.r.abs_diff(t.0) <= 12 && q.g.abs_diff(t.1) <= 12 && q.b.abs_diff(t.2) <= 12);
+                assert!(!petalo, "un petalo dell'aura a ({x}, {y}): {q:?}");
+            }
+        }
+    }
+
+    /// Ridisegno F4, Task 3: `ContornoIsola` ora prende orecchie e raggi da fuori; il pannello
+    /// resta quello di F1 (820 × 340, orecchie 10, angoli bassi 34), nel disegno vero.
+    #[test]
+    fn isola_del_pannello_invariata() {
+        super::piattaforma_che_disegna();
+        let p = pannello();
+        let foto = p.window().take_snapshot().expect("il disegno del pannello");
+        let scala = foto.width() as f32 / p.window().size().to_logical(p.window().scale_factor()).width;
+        let c = |x: f32, y: f32| foto.as_slice()[(y * scala) as usize * foto.width() as usize + (x * scala) as usize];
+        let nero = |q: slint::Rgba8Pixel| q.a > 200 && q.r < 10 && q.g < 10 && q.b < 10;
+        // Orecchie: nere sulla prima riga vicino all'isola, trasparenti sotto la curva.
+        for x in [5.0, 7.0, 813.0, 815.0] {
+            assert!(nero(c(x, 0.5)), "orecchio a x {x}: {:?}", c(x, 0.5));
+        }
+        for (x, y) in [(5.0, 8.0), (815.0, 8.0)] {
+            assert_eq!(c(x, y).a, 0, "sotto la curva a ({x}, {y}): {:?}", c(x, y));
+        }
+        // Angoli bassi di 34: trasparente nell'angolo, nero dove la curva è già passata.
+        for (x, y) in [(12.0, 338.0), (808.0, 338.0)] {
+            assert_eq!(c(x, y).a, 0, "angolo basso a ({x}, {y}): {:?}", c(x, y));
+        }
+        for (x, y) in [(10.0 + 34.0, 339.0), (810.0 - 34.0, 339.0), (11.0, 340.0 - 34.0)] {
+            assert!(nero(c(x, y)), "isola a ({x}, {y}): {:?}", c(x, y));
+        }
+        // La luce del pannello c'è ancora: col tono «ti aspetta» il fondo dell'isola si accende.
+        p.set_tono_isola(crate::TonoModuloUi::Aspetta);
+        fine_luce();
+        let foto = p.window().take_snapshot().expect("il disegno del pannello");
+        let q = foto.as_slice()[(338.0 * scala) as usize * foto.width() as usize + (410.0 * scala) as usize];
+        assert!(q.r > 60 && q.r > q.b + 40, "luce ambra in fondo all'isola: {q:?}");
+    }
+
+    /// Ridisegno F4, Task 3: la luce sale dal basso solo col tono che ce l'ha. `calmo`: nessun
+    /// punto colorato nella pillola (occhi bianchi su nero); `guarda`, finita la dissolvenza: punti
+    /// del colore di `Tema.luce-tono(guarda)` (attenuato sul nero) nella metà bassa.
+    #[test]
+    fn luce_solo_col_tono() {
+        use crate::TonoModuloUi;
+        super::piattaforma_che_disegna();
+        let p = Pillola::new().expect("pillola");
+        p.show().expect("pillola mostrata nel backend di prova");
+        let (l, a) = (p.get_larghezza_pillola(), p.get_altezza_pillola());
+        let sinistra = (p.get_larghezza_finestra() - l) / 2.0;
+        let alto = p.get_margine_aura();
+        let meta_bassa = |foto: &slint::SharedPixelBuffer<slint::Rgba8Pixel>, scala: f32| -> Vec<slint::Rgba8Pixel> {
+            let mut v = vec![];
+            for y in ((alto + a / 2.0) as usize)..((alto + a) as usize) {
+                for x in ((sinistra + 2.0) as usize)..((sinistra + l - 2.0) as usize) {
+                    v.push(punto(foto, scala, x as f32 + 0.5, y as f32 + 0.5));
+                }
+            }
+            v
+        };
+        let colorato = |q: &slint::Rgba8Pixel| q.r.max(q.g).max(q.b) - q.r.min(q.g).min(q.b) > 24;
+
+        p.set_tono(TonoModuloUi::Calmo);
+        fine_luce();
+        let (foto, scala) = foto_pillola(&p);
+        let colorati = meta_bassa(&foto, scala).into_iter().filter(|q| colorato(q)).count();
+        assert_eq!(colorati, 0, "calmo: nessuna luce sotto gli occhi");
+
+        p.set_tono(TonoModuloUi::Guarda);
+        fine_luce();
+        let (foto, scala) = foto_pillola(&p);
+        let luce = p.global::<crate::Tema>().invoke_luce_tono(TonoModuloUi::Guarda);
+        let (r, g, b) = (luce.red(), luce.green(), luce.blue());
+        let della_luce = |q: &slint::Rgba8Pixel| {
+            let k = f32::from(q.b) / f32::from(b);
+            q.b > 40 && (f32::from(q.r) - f32::from(r) * k).abs() <= 14.0 && (f32::from(q.g) - f32::from(g) * k).abs() <= 14.0
+        };
+        let accesi = meta_bassa(&foto, scala).iter().filter(|q| della_luce(q)).count();
+        assert!(accesi > 20, "guarda: la luce blu dal basso ({accesi} punti)");
     }
 
     /// M3, Task 4: la pillola media dell'attività di Claude Code. Larga `LARGHEZZA_ATTIVITA`, i lati

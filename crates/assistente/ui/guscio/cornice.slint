@@ -11,10 +11,23 @@ import { Luce } from "luce.slint";
 import { Occhietti } from "occhietti.slint";
 
 // Il contorno dell'isola in un solo `Path` (spike 11 §6: un orecchio separato lascerebbe un filo
-// a 125 e 175 %): orecchie concave di 10 in alto ai due lati, fianchi, angoli bassi di 34. La
-// luce del tono più urgente sta in un rettangolo interno trasparente che ritaglia coi raggi bassi.
+// a 125 e 175 %): orecchie concave di `orecchio` in alto ai due lati, fianchi, angoli bassi di
+// `raggio-basso`. Il pannello lo usa coi valori di sempre (820 × 340, orecchie 10, angoli 34); la
+// pillola (ridisegno F4, Task 3) con la sua misura, orecchie 10 e angoli a metà altezza.
+// La luce sta in un rettangolo interno trasparente che ritaglia coi raggi bassi: quella del
+// pannello (`luce-isola`, il tono più urgente) o, al suo posto, i figli di chi lo usa (la luce
+// della pillola, coi suoi valori). Il `Path` si ricalcola solo quando cambia la misura (la pillola
+// che si allarga, 220 ms): a riposo nessun ridisegno.
 export component ContornoIsola inherits Rectangle {
     in property <TonoModuloUi> tono;
+    in property <length> orecchio: 10px;
+    in property <length> raggio-basso: Tema.raggio-isola;
+    // Falso: niente luce del pannello (chi lo usa mette la sua come figlio).
+    in property <bool> luce-isola: true;
+    property <float> w: root.width / 1px;
+    property <float> h: root.height / 1px;
+    property <float> o: root.orecchio / 1px;
+    property <float> r: root.raggio-basso / 1px;
 
     width: 820px;
     height: 340px;
@@ -22,23 +35,26 @@ export component ContornoIsola inherits Rectangle {
     Path {
         width: root.width;
         height: root.height;
-        viewbox-width: 820;
-        viewbox-height: 340;
-        commands: "M 0 0 L 820 0 A 10 10 0 0 0 810 10 L 810 306 A 34 34 0 0 1 776 340 L 44 340 A 34 34 0 0 1 10 306 L 10 10 A 10 10 0 0 0 0 0 Z";
+        viewbox-width: root.w;
+        viewbox-height: root.h;
+        commands: "M 0 0 L " + root.w + " 0 A " + root.o + " " + root.o + " 0 0 0 " + (root.w - root.o) + " " + root.o
+            + " L " + (root.w - root.o) + " " + (root.h - root.r) + " A " + root.r + " " + root.r + " 0 0 1 " + (root.w - root.o - root.r) + " " + root.h
+            + " L " + (root.o + root.r) + " " + root.h + " A " + root.r + " " + root.r + " 0 0 1 " + root.o + " " + (root.h - root.r)
+            + " L " + root.o + " " + root.o + " A " + root.o + " " + root.o + " 0 0 0 0 0 Z";
         fill: Tema.nero;
     }
 
     Rectangle {
-        x: 10px;
-        width: 800px;
+        x: root.orecchio;
+        width: root.width - 2 * root.orecchio;
         height: root.height;
-        border-bottom-left-radius: Tema.raggio-isola;
-        border-bottom-right-radius: Tema.raggio-isola;
+        border-bottom-left-radius: root.raggio-basso;
+        border-bottom-right-radius: root.raggio-basso;
         clip: true;
 
         // Valori dello spike (`spike.slint`, isola): ellisse larga, centro sotto il bordo basso;
         // il picco resta sotto il 30 % alla quota delle scritte della barra.
-        Luce {
+        if root.luce-isola: Luce {
             x: -120px;
             width: 1040px;
             height: parent.height;
@@ -51,6 +67,8 @@ export component ContornoIsola inherits Rectangle {
             ry-pct: 0.82;
             cy-pct: 1.24;
         }
+
+        @children
     }
 }
 
