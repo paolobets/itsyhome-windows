@@ -70,6 +70,10 @@ export global Tema {
     out property <color> luce-attivo: rgb(251, 137, 43);
     out property <color> luce-aspetta: rgb(220, 160, 4);
     out property <color> luce-guarda: rgb(17, 121, 248);
+    // La luce del fatto nella pillola (ridisegno F4, Task 4; spec §5.8): blu finché non lo
+    // guardi, poi verde acqua che sfuma. Solo la pillola: `luce-tono(fatto)` resta senza luce.
+    out property <color> luce-fatto-nuovo: petalo-3;
+    out property <color> luce-fatto: petalo-5;
     // Gli occhi hanno la tinta dello stato, più chiara della luce (il bagliore è il loro colore).
     out property <color> occhio-lavora: #fcb67d;
     out property <color> occhio-chiede: #fcd56e;

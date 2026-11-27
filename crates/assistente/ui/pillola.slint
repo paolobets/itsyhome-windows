@@ -105,18 +105,23 @@ export component Pillola inherits Window {
     in property <bool> rotella-attiva: false;
     in property <float> volume-mostrato: -1;
     in property <bool> volume-muto: false;
-    // Claude Code (M3, Task 4). `attivita`: «Claude · Modifica · 3:12» (vuota = nessuna), la
-    // pillola media: a riposo e col puntino, non da allargata né da ritirata; i lati si nascondono.
-    // `nome-attivita` è lo stesso detto a parole, per Narrator. `tinta-occhi`: il livello più
-    // urgente fra le sessioni colora gli occhi (`nessuno` = come sempre). Rust li riscrive solo
-    // quando cambiano.
-    in property <string> attivita;
-    // Lo stesso testo in due pezzi: a sinistra «Claude · Modifica» (può tagliarsi), a destra
-    // « · 3:12» (la durata sta sempre intera).
-    in property <string> attivita-sinistra;
-    in property <string> attivita-destra;
-    out property <length> attivita-destra-x: attivita-destra-testo.x;
-    out property <length> attivita-destra-larghezza: attivita-destra-testo.width;
+    // Attività e fatto (ridisegno F4, Task 4; bozze `tc-pill-lavora` e `tc-pill-fatto`): occhi
+    // piccoli a sinistra, l'icona del modulo (solo l'attività), il nome in grassetto e il resto in
+    // grigio (si accorciano loro), il cronometro in mono a destra (vuoto = nessuno) e, con altre
+    // attività, la capsula «+N» 32 × 28. Si disegnano secondo `stato`; `testo-nome` non vuoto dice
+    // a Rust che c'è un'attività da mostrare (`attivita-visibile`). `nome-attivita` è lo stesso
+    // detto a parole e `nome-altre` le altre («altre 2 attività: blog, my-shop»), per Narrator.
+    // `fatto-visto`: il fatto è stato guardato (la luce passa al verde acqua e sfuma). `tinta-occhi`:
+    // il livello più urgente fra le sessioni colora gli occhi (`nessuno` = come sempre). Rust li
+    // riscrive solo quando cambiano; il cronometro solo se lo stato è l'attività e la pillola si
+    // vede (`timer_attivita`).
+    in property <image> icona-modulo;
+    in property <string> testo-nome;
+    in property <string> testo-resto;
+    in property <string> cronometro;
+    in property <string> altre;
+    in property <string> nome-altre;
+    in property <bool> fatto-visto;
     in property <string> nome-attivita;
     in property <LivelloUi> tinta-occhi: LivelloUi.nessuno;
     property <bool> con-barra: volume-mostrato >= 0 && !allargata && !ritirata;
@@ -132,8 +137,8 @@ export component Pillola inherits Window {
 
     // Ridisegno F4 (spec §5.8). `stato`: che cosa dice la pillola; `tono`: il colore della luce
     // dal basso (1,2 s solo quando cambia, 0 ms col movimento ridotto; `calmo`: nessuna luce).
-    // Li scrive Rust (`pillola::scrivi_stato`; dal Task 6 l'arbitro). Fino ai Task 4 e 5 il
-    // disegno di attività e allargata segue ancora `aspetto`, `ferma` e `attivita`.
+    // Li scrive Rust (`pillola::scrivi_stato`; dal Task 6 l'arbitro). Attività e fatto seguono
+    // `stato` (Task 4); fino al Task 5 l'allargata segue ancora `aspetto` e `ferma`.
     in property <StatoPillolaUi> stato: StatoPillolaUi.riposo;
     in property <TonoModuloUi> tono: TonoModuloUi.calmo;
 
@@ -193,14 +198,47 @@ export component Pillola inherits Window {
     out property <length> altezza-bloccante: 40px;
     property <length> larghezza-allerta: ferma ? larghezza-bloccante : larghezza-attenzione;
     property <length> altezza-allerta: ferma ? altezza-bloccante : altezza-attenzione;
-    // La pillola media dell'attività di Claude Code: occhi a sinistra, il testo a destra. Fissa
-    // (il testo cambia ogni secondo, la pillola non deve ballare); le stesse misure stanno in
-    // finestre.rs.
-    out property <length> larghezza-attivita: 210px;
-    out property <bool> attivita-visibile: attivita != "" && !allargata && !ritirata;
-    out property <bool> lati-visibili: !allargata && !attivita-visibile;
-    out property <length> larghezza-pillola: allargata ? larghezza-allerta : attivita-visibile ? larghezza-attivita : larghezza-riposo;
-    out property <length> altezza-pillola: allargata ? altezza-allerta : altezza-riposo;
+    // Attività e fatto (Task 4): alti 36, larghi fermi per tipo (il cronometro scorre e i nomi
+    // cambiano, la pillola non balla); le stesse misure stanno in finestre.rs.
+    out property <length> larghezza-attivita: 312px;
+    out property <length> larghezza-fatto: 260px;
+    out property <length> altezza-attivita: 36px;
+    // C'è un'attività da mostrare (Rust ne fa lo stato `attivita`, `pillola::scrivi_stato`).
+    out property <bool> attivita-visibile: testo-nome != "" && !allargata && !ritirata;
+    property <bool> in-attivita: stato == StatoPillolaUi.attivita && !allargata && !ritirata;
+    property <bool> in-fatto: stato == StatoPillolaUi.fatto && !allargata && !ritirata;
+    property <bool> media: in-attivita || in-fatto;
+    out property <bool> lati-visibili: !allargata && !media;
+    out property <length> larghezza-pillola: allargata ? larghezza-allerta : in-attivita ? larghezza-attivita : in-fatto ? larghezza-fatto : larghezza-riposo;
+    out property <length> altezza-pillola: allargata ? altezza-allerta : media ? altezza-attivita : altezza-riposo;
+    // Gli occhi del fatto: «^ ^» (ad arco), visto o no.
+    out property <bool> occhi-ad-arco: in-fatto;
+
+    // Geometria di attività e fatto (bozza `.pill.media`: margine 14, spazi 10): occhi piccoli
+    // (5 × 8, distanti 10) in una fascia larga quanto quelli ad arco (28), poi l'icona del modulo
+    // 16 × 16 (solo l'attività), nome e resto; a destra il cronometro e, se ci sono altre attività,
+    // la capsula «+N» alta 28, larga almeno 32.
+    property <length> margine-media: 14px;
+    property <length> spazio-media: 10px;
+    property <length> fascia-occhi-media: 2 * Faccia.larghezza-arco + spazio-occhi-media;
+    property <length> occhio-media: 5px;
+    property <length> altezza-occhio-media: 8px;
+    property <length> spazio-occhi-media: 10px;
+    property <length> lato-icona-media: 16px;
+    property <length> x-icona-media: margine-media + fascia-occhi-media + spazio-media;
+    property <length> x-nome: in-attivita ? x-icona-media + lato-icona-media + spazio-media : margine-media + fascia-occhi-media + spazio-media;
+    out property <length> capsula-larghezza: !in-attivita || altre == "" ? 0px : max(32px, capsula-testo.preferred-width + 14px);
+    out property <length> capsula-altezza: capsula-larghezza > 0 ? 28px : 0px;
+    out property <length> capsula-x: larghezza-pillola - margine-media - capsula-larghezza;
+    out property <length> cronometro-larghezza: cronometro == "" ? 0px : cronometro-testo.preferred-width;
+    out property <length> cronometro-x: (capsula-larghezza > 0 ? capsula-x - spazio-media : larghezza-pillola - margine-media) - cronometro-larghezza;
+    // Lo spazio di nome e resto: il nome si accorcia per primo (ma ne restano almeno 48 px), poi
+    // il resto; il cronometro e la capsula stanno sempre interi.
+    property <length> spazio-testo: max(0px, cronometro-x - (cronometro == "" ? 0px : spazio-media) - x-nome);
+    property <length> fra-nome-e-resto: testo-resto == "" ? 0px : 4px;
+    property <length> larghezza-nome: min(nome-testo.preferred-width,
+        max(spazio-testo - fra-nome-e-resto - resto-testo.preferred-width, min(spazio-testo, 48px)));
+    property <length> larghezza-resto: min(resto-testo.preferred-width, max(0px, spazio-testo - larghezza-nome - fra-nome-e-resto));
     out property <length> larghezza-visibile: larghezza-pillola + 2 * orecchio;
     out property <length> altezza-visibile: margine-aura + altezza-pillola;
     out property <length> larghezza-finestra: larghezza-bloccante + 2 * orecchio + 2 * margine-aura;
@@ -218,11 +256,6 @@ export component Pillola inherits Window {
     property <length> altezza-occhio-allerta: 12px;
     property <length> spazio-allerta: 7px;
     property <length> mezzo-ingombro-allerta: (2 * occhio-allerta + spazio-allerta) / 2;
-    // Pillola media: il centro degli occhi sta a 12 + 15 px dal bordo (15 = metà degli occhi
-    // ad arco, i più larghi: il testo non si sposta col variare dell'umore) e il testo parte
-    // 8 px dopo di loro.
-    property <length> centro-occhi-attivita: 27px;
-    property <length> x-attivita: centro-occhi-attivita + 15px + 8px;
     out property <length> scarto-occhi-attenzione: -larghezza-attenzione / 2 + occhi-allerta-dal-bordo + mezzo-ingombro-allerta;
     out property <length> scarto-occhi-attenzione-y: (altezza-attenzione - altezza-riposo) / 2;
     out property <length> scarto-occhi-bloccante: -larghezza-bloccante / 2 + occhi-allerta-dal-bordo + mezzo-ingombro-allerta;
@@ -238,7 +271,15 @@ export component Pillola inherits Window {
     // Quando pensa lo dicono gli occhi, fermi e un po' alzati (niente timer: a riposo si muove
     // solo il battito di ciglia).
     property <length> sguardo-y: pensa ? -2px : 0px;
-    property <color> bagliore-occhi: blocca ? Tema.bloccante : allerta ? Tema.caldo-2 : tinta-occhi != LivelloUi.nessuno ? Tema.colore-livello(tinta-occhi) : Tema.bagliore-occhio;
+    // Gli occhi dell'attività e del fatto hanno la tinta dello stato (bozza: arancio chiaro al
+    // lavoro, blu chiaro per il fatto non visto); la tinta delle sessioni che aspettano vince.
+    property <color> colore-media: in-attivita ? Tema.occhio-lavora : in-fatto && !fatto-visto ? Tema.occhio-guarda : Tema.occhio;
+    property <color> bagliore-occhi: blocca ? Tema.bloccante : allerta ? Tema.caldo-2
+        : tinta-occhi != LivelloUi.nessuno ? Tema.colore-livello(tinta-occhi) : media ? colore-media : Tema.bagliore-occhio;
+    // La luce del fatto: blu finché non lo guardi, poi verde acqua che sfuma in 2,8 s (una volta
+    // sola, 0 ms col movimento ridotto) e resta spenta; gli altri toni come `Tema.luce-tono`.
+    property <bool> fatto-sfuma: tono == TonoModuloUi.fatto && fatto-visto;
+    property <color> luce-pillola: tono != TonoModuloUi.fatto ? Tema.luce-tono(tono) : fatto-visto ? Tema.luce-fatto : Tema.luce-fatto-nuovo;
 
     // La riga del messaggio e se il testo non ci sta tutto. Calcolato sulle larghezze finali
     // (`larghezza-pillola`, pulsanti di adesso), non su quelle animate: Rust lo legge appena
@@ -323,6 +364,10 @@ export component Pillola inherits Window {
                 width: parent.width;
                 height: parent.height;
                 tono: root.tono;
+                tinta: luce-pillola;
+                accesa: !fatto-sfuma;
+                durata-colore: fatto-sfuma ? 0ms : 1200ms;
+                durata-forza: fatto-sfuma ? 2800ms : 1200ms;
                 rx-pct: 0.6;
                 ry-pct: 1.2;
                 cy-pct: 1.5;
@@ -345,7 +390,9 @@ export component Pillola inherits Window {
             // Durante la barra del volume: «Volume 40 %» (con «, muto» se muto).
             accessible-label: allargata ? messaggio + altri
                 : con-barra ? nome-volume
-                : "ItsyHome" + (attivita-visibile ? ", " + (nome-attivita != "" ? nome-attivita : attivita) : nome-lati) + (aspetto == AspettoPillolaUi.puntino ? ", una voce in attesa" : "");
+                : "ItsyHome" + (media ? ", " + (nome-attivita != "" ? nome-attivita : testo-nome + " " + testo-resto) : nome-lati)
+                    + (aspetto == AspettoPillolaUi.puntino ? ", una voce in attesa" : "")
+                    + (in-attivita && nome-altre != "" ? ", " + nome-altre : "");
             accessible-action-default => { root.cliccata(); }
             // Il clic destro non fa nulla (16/11, Paolo): il menu sta nel «⋯» del pannello.
             clicked => {
@@ -379,21 +426,24 @@ export component Pillola inherits Window {
             visible: !con-barra;
             umore: root.umore;
             attivo: attiva && !ritirata && !con-barra;
-            spazio: allerta ? spazio-allerta : Faccia.spazio-occhi;
-            larghezza-occhio: allerta ? occhio-allerta : Faccia.larghezza-occhio;
-            altezza-occhio: allerta ? altezza-occhio-allerta : Faccia.altezza-occhio;
+            ad-arco: occhi-ad-arco;
+            spazio: allerta ? spazio-allerta : media ? spazio-occhi-media : Faccia.spazio-occhi;
+            larghezza-occhio: allerta ? occhio-allerta : media ? occhio-media : Faccia.larghezza-occhio;
+            altezza-occhio: allerta ? altezza-occhio-allerta : media ? altezza-occhio-media : Faccia.altezza-occhio;
             bagliore: bagliore-occhi;
-            colore: tinta-occhi == LivelloUi.nessuno ? Tema.occhio : Tema.colore-livello(tinta-occhi);
+            colore: tinta-occhi != LivelloUi.nessuno ? Tema.colore-livello(tinta-occhi) : media ? colore-media : Tema.occhio;
             // Distanza dal bordo sinistro della pillola a fine animazione, animata anch'essa:
             // allargandosi gli occhi scivolano a sinistra insieme al bordo, senza salti.
             // Allargata: il centro degli occhi è fisso (occhi-allerta-dal-bordo +
             // mezzo-ingombro-allerta) con qualunque umore, così il pannello aperto da lì li fa
             // partire dal punto giusto (`scarto-occhi-…`) anche se gli occhi sono più larghi.
-            // A riposo con un lato solo il centro si sposta di `scarto-occhi-riposo`.
+            // A riposo con un lato solo il centro si sposta di `scarto-occhi-riposo`. Attività e
+            // fatto: al centro della loro fascia a sinistra (piccoli o ad arco, il testo non si
+            // sposta).
             property <length> dal-bordo: allargata
                 ? occhi-allerta-dal-bordo + mezzo-ingombro-allerta - self.ingombro / 2
-                : attivita-visibile
-                    ? centro-occhi-attivita - self.ingombro / 2
+                : media
+                    ? margine-media + (fascia-occhi-media - self.ingombro) / 2
                     : (larghezza-pillola - self.ingombro) / 2 + scarto-occhi-riposo;
             animate dal-bordo { duration: Movimento.ridotto ? 0ms : 220ms; easing: ease-out; }
             x: dal-bordo;
@@ -455,34 +505,79 @@ export component Pillola inherits Window {
             height: parent.height;
         }
 
-        // La pillola media: il testo dell'attività, dopo gli occhi. Il nome per Narrator sta
-        // sulla pillola (`nome-attivita`), non qui.
-        attivita-sinistra-testo := Text {
-            visible: attivita-visibile;
-            x: x-attivita;
-            width: max(0px, attivita-destra-testo.x - self.x - 8px);
+        // Attività e fatto: icona del modulo (solo l'attività), nome in grassetto, resto in grigio,
+        // cronometro in mono e capsula «+N». Sempre presenti (nascosti fuori dai due stati) perché
+        // la geometria ne legge le larghezze. Il nome per Narrator sta sulla pillola, non qui.
+        if in-attivita: Image {
+            x: x-icona-media;
+            y: (parent.height - self.height) / 2;
+            width: lato-icona-media;
+            height: lato-icona-media;
+            source: icona-modulo;
+            colorize: Tema.icona;
+            accessible-role: none;
+            image-rendering: smooth;
+        }
+        nome-testo := Text {
+            visible: media;
+            x: x-nome;
+            width: larghezza-nome;
             height: parent.height;
-            text: attivita-sinistra;
+            text: testo-nome;
+            overflow: elide;
+            vertical-alignment: center;
+            font-family: Tema.carattere;
+            font-weight: 700;
+            font-size: Tema.testo-corpo;
+            color: Tema.testo;
+            accessible-role: none;
+        }
+        resto-testo := Text {
+            visible: media;
+            x: x-nome + larghezza-nome + fra-nome-e-resto;
+            width: larghezza-resto;
+            height: parent.height;
+            text: testo-resto;
             overflow: elide;
             vertical-alignment: center;
             font-family: Tema.carattere;
             font-weight: 500;
             font-size: Tema.testo-corpo;
-            color: Tema.testo;
+            color: Tema.testo-2;
             accessible-role: none;
         }
-        attivita-destra-testo := Text {
-            visible: attivita-visibile;
-            width: self.preferred-width;
-            x: larghezza-attivita - 10px - self.width;
+        cronometro-testo := Text {
+            visible: media;
+            x: cronometro-x;
+            width: cronometro-larghezza;
             height: parent.height;
-            text: attivita-destra;
+            text: cronometro;
             vertical-alignment: center;
-            font-family: Tema.carattere;
+            font-family: Tema.carattere-mono;
             font-weight: 500;
             font-size: Tema.testo-corpo;
             color: Tema.testo;
             accessible-role: none;
+        }
+        Rectangle {
+            visible: capsula-larghezza > 0;
+            x: capsula-x;
+            y: (parent.height - self.height) / 2;
+            width: capsula-larghezza;
+            height: capsula-altezza;
+            border-radius: Tema.raggio-s;
+            background: Tema.g3;
+
+            capsula-testo := Text {
+                text: altre;
+                horizontal-alignment: center;
+                vertical-alignment: center;
+                font-family: Tema.carattere-mono;
+                font-weight: 500;
+                font-size: Tema.testo-piccolo;
+                color: Tema.testo;
+                accessible-role: none;
+            }
         }
 
         // La riga: sempre presente (nascosta da piccola) perché Rust ne legge `testo-tagliato`.

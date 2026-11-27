@@ -286,19 +286,20 @@ fn lavorano(s: &Sessioni, ora: Instant) -> Vec<(&Sessione, Duration)> {
         .collect()
 }
 
-/// Le due parti del testo della pillola media: a sinistra «Claude · Modifica» (la sola che può
-/// tagliarsi), a destra la durata «3:12», sempre intera. Con più sessioni che lavorano
-/// «Claude ×2» e la durata della più lunga. `None` se nessuna lavora.
-pub fn parti_attivita(s: &Sessioni, ora: Instant) -> Option<(String, String)> {
+/// Le tre parti della pillola dell'attività (ridisegno F4, Task 4): il nome in grassetto
+/// «Claude», il resto in grigio «Modifica» e il cronometro «3:12», che sta sempre intero. Con più
+/// sessioni che lavorano il resto è «2 sessioni» e il cronometro quello della più lunga. `None` se
+/// nessuna lavora. Fino al Task 6 (l'arbitro, con `attivita_di_agenti`) la pillola usa queste.
+pub fn parti_attivita(s: &Sessioni, ora: Instant) -> Option<(String, String, String)> {
     let l = lavorano(s, ora);
     match l.as_slice() {
         [] => None,
         [(una, durata)] => {
-            Some((format!("Claude · {}", strumento_italiano(una.strumento.as_deref())), durata_breve(*durata)))
+            Some(("Claude".into(), strumento_italiano(una.strumento.as_deref()), durata_breve(*durata)))
         }
         _ => {
             let piu_lunga = l.iter().map(|(_, d)| *d).max().unwrap_or(Duration::ZERO);
-            Some((format!("Claude ×{}", l.len()), durata_breve(piu_lunga)))
+            Some(("Claude".into(), format!("{} sessioni", l.len()), durata_breve(piu_lunga)))
         }
     }
 }
@@ -340,6 +341,46 @@ pub fn nome_attivita(s: &Sessioni, ora: Instant) -> Option<String> {
             Some(format!("Claude, {} sessioni, {}", l.len(), durata_parlata(piu_lunga)))
         }
     }
+}
+
+/// Ridisegno F4, Task 4: le sessioni al lavoro come attività del modulo Agenti, per l'arbitro
+/// della pillola. Nome = quello della sessione (`nome_visto`: titolo, cartella o «Claude»), resto =
+/// lo strumento in italiano; `dal` e `iniziata` = da quando lavora. L'id è l'impronta della
+/// sessione (come nelle voci), mai il `session_id`. Nessun testo di prompt.
+#[allow(dead_code)] // usato dal Task 6 (il ponte passa all'arbitro)
+pub fn attivita_di_agenti(s: &Sessioni, ora: Instant) -> Vec<crate::arbitro::Attivita> {
+    lavorano(s, ora)
+        .into_iter()
+        .map(|(x, _)| crate::arbitro::Attivita {
+            modulo: "agenti",
+            id: id_sessione(&x.id),
+            nome: nome_visto(&x.titolo, &x.cartella),
+            resto: strumento_italiano(x.strumento.as_deref()),
+            dal: x.lavora_da,
+            iniziata: x.lavora_da.unwrap_or(x.ultimo),
+        })
+        .collect()
+}
+
+/// Ridisegno F4, Task 4: le sessioni che hanno finito e non sono ancora state guardate, come fatti
+/// del modulo Agenti. `finito` = l'ultimo evento della sessione (lo `Stop`); `durata` non c'è (la
+/// sessione non ricorda quanto ha lavorato). Un fatto già visto non si produce: l'istante in cui
+/// è stato guardato (da cui parte la sfumatura) lo tiene chi lo ha mostrato (Task 6).
+#[allow(dead_code)] // usato dal Task 6 (il ponte passa all'arbitro)
+pub fn fatti_di_agenti(s: &Sessioni, _ora: Instant) -> Vec<crate::arbitro::Fatto> {
+    s.elenco()
+        .into_iter()
+        .filter(|x| x.stato == Stato::Fatto && !x.vista)
+        .map(|x| crate::arbitro::Fatto {
+            modulo: "agenti",
+            id: id_sessione(&x.id),
+            nome: nome_visto(&x.titolo, &x.cartella),
+            resto: "ha finito".into(),
+            durata: None,
+            finito: x.ultimo,
+            visto_alle: None,
+        })
+        .collect()
 }
 
 /// Il colore degli occhi: chi aspetta o si è fermato (*attenzione*), poi chi ha finito e non è
@@ -1183,11 +1224,11 @@ mod test {
         let pre = EventoHook { strumento: Some("Edit".into()), ..ev("a", TipoEvento::PreToolUse) };
         con(&mut s, pre, t + Duration::from_secs(1));
         let ora = t + Duration::from_secs(192);
-        assert_eq!(parti_attivita(&s, ora), Some(("Claude · Modifica".into(), "3:12".into())));
+        assert_eq!(parti_attivita(&s, ora), Some(("Claude".into(), "Modifica".into(), "3:12".into())));
         assert_eq!(nome_attivita(&s, ora).as_deref(), Some("Claude, Modifica, 3 minuti"));
         // Una seconda sessione, partita dopo: il numero e la durata della più lunga.
         con(&mut s, ev("b", TipoEvento::UserPromptSubmit), t + Duration::from_secs(100));
-        assert_eq!(parti_attivita(&s, ora), Some(("Claude ×2".into(), "3:12".into())));
+        assert_eq!(parti_attivita(&s, ora), Some(("Claude".into(), "2 sessioni".into(), "3:12".into())));
         assert_eq!(nome_attivita(&s, ora).as_deref(), Some("Claude, 2 sessioni, 3 minuti"));
         // Chi ha finito non conta.
         con(&mut s, ev("a", TipoEvento::Stop), ora);
@@ -1990,5 +2031,58 @@ mod test {
         con(&mut s, ev("c", TipoEvento::SessionEnd), t);
         s.segna_viste();
         assert_eq!(tinta_occhi(&s), None, "il fatto visto non colora");
+    }
+
+    /// Ridisegno F4, Task 4: le attività e i fatti di Agenti per l'arbitro della pillola. Il nome è
+    /// quello della sessione (titolo o cartella), il resto lo strumento o «ha finito»; chi aspetta
+    /// o si è fermato non è né l'una né l'altro (sono voci «In attesa»).
+    #[test]
+    fn attivita_e_fatti_dalle_sessioni() {
+        use crate::arbitro::{Attivita, Fatto};
+        let t = Instant::now();
+        let mut s = Sessioni::new();
+        assert!(attivita_di_agenti(&s, t).is_empty() && fatti_di_agenti(&s, t).is_empty());
+        let al_lavoro = EventoHook { cartella: "my-shop".into(), strumento: Some("Edit".into()), ..ev("a", TipoEvento::PreToolUse) };
+        con(&mut s, al_lavoro, t);
+        con(&mut s, EventoHook { cartella: "blog".into(), ..ev("b", TipoEvento::Stop) }, t + Duration::from_secs(5));
+        con(&mut s, EventoHook { cartella: "conti".into(), ..ev("c", TipoEvento::PermissionRequest) }, t);
+        let ora = t + Duration::from_secs(9);
+
+        let attivita = attivita_di_agenti(&s, ora);
+        assert_eq!(
+            attivita,
+            vec![Attivita {
+                modulo: "agenti",
+                id: id_sessione("a"),
+                nome: "my-shop".into(),
+                resto: "Modifica".into(),
+                dal: Some(t),
+                iniziata: t,
+            }]
+        );
+        let fatti = fatti_di_agenti(&s, ora);
+        assert_eq!(
+            fatti,
+            vec![Fatto {
+                modulo: "agenti",
+                id: id_sessione("b"),
+                nome: "blog".into(),
+                resto: "ha finito".into(),
+                durata: None,
+                finito: t + Duration::from_secs(5),
+                visto_alle: None,
+            }]
+        );
+
+        // Col titolo della sessione il nome è quello (come nelle voci e nella pagina Agenti).
+        s.imposta_titolo("a", Some("Sistemare il restyle"));
+        assert_eq!(attivita_di_agenti(&s, ora)[0].nome, "Sistemare il restyle");
+        // Un fatto già visto non torna come non visto: lo segue chi lo ha mostrato (Task 6).
+        s.segna_viste();
+        assert!(fatti_di_agenti(&s, ora).is_empty(), "il fatto visto non è più un fatto da mostrare");
+        // Chi ha finito e riparte è di nuovo un'attività, con un inizio nuovo.
+        con(&mut s, EventoHook { cartella: "blog".into(), ..ev("b", TipoEvento::UserPromptSubmit) }, ora);
+        let b = attivita_di_agenti(&s, ora).into_iter().find(|a| a.id == id_sessione("b")).expect("b lavora");
+        assert_eq!((b.resto.as_str(), b.dal, b.iniziata), ("Pensa", Some(ora), ora));
     }
 }

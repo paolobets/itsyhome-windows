@@ -411,7 +411,7 @@ mod test {
         assert_eq!((ui.get_stato(), ui.get_tono()), (StatoPillolaUi::Bloccante, TonoModuloUi::Aspetta));
         // L'attività di Claude (scritta dal ponte) passa da `scrivi_stato`.
         imposta(&ui, &VistaPillola::riposo(Umore::Tranquillo));
-        ui.set_attivita("Claude · Modifica · 3:12".into());
+        ui.set_testo_nome("Claude".into());
         scrivi_stato(&ui);
         assert_eq!((ui.get_stato(), ui.get_tono()), (StatoPillolaUi::Attivita, TonoModuloUi::Attivo));
     }

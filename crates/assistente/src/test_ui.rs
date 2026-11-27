@@ -701,6 +701,13 @@ fn misure_slint_e_rust() {
         (finestre::LARGHEZZA_ATTENZIONE, finestre::ALTEZZA_ATTENZIONE),
         "pillola che chiama"
     );
+    // Ridisegno F4, Task 4: attività e fatto alti 36, larghi fermi per tipo.
+    assert_eq!(
+        (pillola.get_larghezza_attivita(), pillola.get_larghezza_fatto(), pillola.get_altezza_attivita()),
+        (finestre::LARGHEZZA_ATTIVITA, finestre::LARGHEZZA_FATTO, finestre::ALTEZZA_ATTIVITA),
+        "attività e fatto"
+    );
+    assert_eq!(finestre::ALTEZZA_ATTIVITA, 36.0);
     assert_eq!(
         (pillola.get_larghezza_bloccante(), pillola.get_altezza_bloccante()),
         (finestre::LARGHEZZA_BLOCCANTE, finestre::ALTEZZA_BLOCCANTE),
@@ -7143,9 +7150,10 @@ mod accessibilita {
         assert_eq!(p.get_altezza_pillola(), 32.0);
         assert_eq!(visibile(&p), visibile_pillola(p.get_larghezza_pillola(), 32.0));
 
-        // Attività e allargata di oggi (C4): restano, col ritaglio che comprende le orecchie.
-        p.set_attivita("Claude · Modifica · 3:12".into());
-        assert_eq!(visibile(&p), visibile_pillola(LARGHEZZA_ATTIVITA, 32.0));
+        // Attività (Task 4, alta 36) e allargata di oggi (C4), col ritaglio che comprende le orecchie.
+        p.set_testo_nome("Claude".into());
+        crate::pillola::scrivi_stato(&p);
+        assert_eq!(visibile(&p), visibile_pillola(LARGHEZZA_ATTIVITA, 36.0));
         p.set_aspetto(AspettoPillolaUi::Allargata);
         p.set_ferma(true);
         assert_eq!((p.get_larghezza_pillola(), p.get_altezza_pillola()), (LARGHEZZA_BLOCCANTE, 40.0));
@@ -7290,6 +7298,111 @@ mod accessibilita {
         assert!(accesi > 20, "guarda: la luce blu dal basso ({accesi} punti)");
     }
 
+    /// Ridisegno F4, Task 4 (spec §5.8, bozza `tc-pill-lavora`): l'attività è alta 36 e larga
+    /// ferma per tipo: né il cronometro che scorre né un altro nome la cambiano. Con altre attività
+    /// la capsula «+N» 32 × 28 sta a destra, dopo il cronometro, e il nome per Narrator le dice.
+    #[test]
+    fn pillola_attivita_alta_36_larghezza_ferma() {
+        use crate::finestre::{visibile_pillola, LARGHEZZA_ATTIVITA};
+        use crate::{StatoPillolaUi, TonoModuloUi};
+        piattaforma_di_prova();
+        let p = Pillola::new().expect("pillola");
+        p.show().expect("pillola mostrata nel backend di prova");
+        p.set_icona_modulo(crate::pannello::icona("agenti"));
+        p.set_testo_nome("my-shop".into());
+        p.set_testo_resto("Modifica".into());
+        p.set_cronometro("0:09".into());
+        p.set_nome_attivita("my-shop, Modifica, meno di un minuto".into());
+        p.set_stato(StatoPillolaUi::Attivita);
+        p.set_tono(TonoModuloUi::Attivo);
+        assert_eq!(p.get_altezza_pillola(), 36.0, "attività alta 36");
+        assert_eq!(p.get_larghezza_pillola(), LARGHEZZA_ATTIVITA);
+        assert!(!p.get_lati_visibili(), "i lati si nascondono");
+        assert_eq!((p.get_larghezza_visibile(), p.get_altezza_visibile()), visibile_pillola(LARGHEZZA_ATTIVITA, 36.0));
+
+        let ferma = |p: &Pillola, perche: &str| assert_eq!(p.get_larghezza_pillola(), LARGHEZZA_ATTIVITA, "{perche}");
+        p.set_cronometro("12:34".into());
+        ferma(&p, "cronometro più lungo");
+        p.set_testo_nome("una sessione dal nome lunghissimo che non ci starebbe mai tutto nella pillola".into());
+        ferma(&p, "nome lungo");
+        // Il cronometro sta intero dentro la pillola e dopo il nome, anche col nome lungo.
+        let (cx, cl) = (p.get_cronometro_x(), p.get_cronometro_larghezza());
+        assert!(cl > 30.0, "il cronometro ha una larghezza: {cl}");
+        assert!(cx + cl <= LARGHEZZA_ATTIVITA - 10.0, "il cronometro esce dalla pillola: {cx} + {cl}");
+        assert!(cx >= 100.0, "il cronometro non copre occhi, icona e nome: {cx}");
+        assert_eq!(p.get_capsula_larghezza(), 0.0, "senza altre attività niente capsula");
+
+        p.set_altre("+2".into());
+        p.set_nome_altre("altre 2 attività: blog, conti".into());
+        ferma(&p, "con «+2»");
+        assert_eq!((p.get_capsula_larghezza(), p.get_capsula_altezza()), (32.0, 28.0), "capsula «+N» 32 × 28");
+        let (x, l) = (p.get_capsula_x(), p.get_capsula_larghezza());
+        assert!(x + l <= LARGHEZZA_ATTIVITA - 4.0 && x + l >= LARGHEZZA_ATTIVITA - 16.0, "la capsula sta a destra: {x} + {l}");
+        assert!(p.get_cronometro_x() + p.get_cronometro_larghezza() <= x - 6.0, "il cronometro prima della capsula");
+        let nome = "ItsyHome, my-shop, Modifica, meno di un minuto, altre 2 attività: blog, conti";
+        assert_eq!(elemento(&p, nome).accessible_role(), Some(AccessibleRole::Button));
+    }
+
+    /// Ridisegno F4, Task 4 (bozza `tc-pill-fatto`): il fatto ha gli occhi ad arco «^ ^» e la luce
+    /// blu (`petalo-3`) finché non lo guardi; visto, la luce passa subito al verde acqua
+    /// (`petalo-5`) e sfuma in 2,8 s (una volta sola, nessun timer), poi nessuna luce.
+    #[test]
+    fn pillola_fatto_occhi_ad_arco_luce_blu() {
+        use crate::finestre::{ALTEZZA_ATTIVITA, LARGHEZZA_FATTO};
+        use crate::{StatoPillolaUi, TonoModuloUi};
+        super::piattaforma_che_disegna();
+        let p = Pillola::new().expect("pillola");
+        p.show().expect("pillola mostrata nel backend di prova");
+        p.set_testo_nome("blog".into());
+        p.set_testo_resto("ha finito".into());
+        p.set_stato(StatoPillolaUi::Fatto);
+        p.set_tono(TonoModuloUi::Fatto);
+        fine_luce();
+        assert!(p.get_occhi_ad_arco(), "fatto: occhi ad arco");
+        assert_eq!((p.get_larghezza_pillola(), p.get_altezza_pillola()), (LARGHEZZA_FATTO, ALTEZZA_ATTIVITA));
+
+        // I punti della metà bassa che hanno la tinta `t` (attenuata sul nero dalla radiale).
+        let tinti = |p: &Pillola, t: (u8, u8, u8)| -> usize {
+            let (foto, scala) = foto_pillola(p);
+            let (l, a) = (p.get_larghezza_pillola(), p.get_altezza_pillola());
+            let sinistra = (p.get_larghezza_finestra() - l) / 2.0;
+            let alto = p.get_margine_aura();
+            let massimo = f32::from(t.0.max(t.1).max(t.2));
+            let mut n = 0;
+            for y in ((alto + a / 2.0) as usize)..((alto + a) as usize) {
+                for x in ((sinistra + 2.0) as usize)..((sinistra + l - 2.0) as usize) {
+                    let q = punto(&foto, scala, x as f32 + 0.5, y as f32 + 0.5);
+                    let qm = f32::from(q.r.max(q.g).max(q.b));
+                    let k = qm / massimo;
+                    let vicino = |c: u8, v: u8| (f32::from(v) - f32::from(c) * k).abs() <= 12.0;
+                    if qm > 40.0 && vicino(t.0, q.r) && vicino(t.1, q.g) && vicino(t.2, q.b) {
+                        n += 1;
+                    }
+                }
+            }
+            n
+        };
+        let (blu, verde) = (rgb_del_token("petalo-3"), rgb_del_token("petalo-5"));
+        assert_eq!(blu, (0x60, 0xa5, 0xfa));
+        assert_eq!(verde, (0x2d, 0xd4, 0xbf));
+        let (b, v) = (tinti(&p, blu), tinti(&p, verde));
+        assert!(b > 20 && v == 0, "non visto: luce blu ({b} punti blu, {v} verdi)");
+
+        // Visto: all'inizio della sfumatura la luce è verde acqua.
+        p.set_fatto_visto(true);
+        slint::platform::update_timers_and_animations();
+        avanza(50);
+        slint::platform::update_timers_and_animations();
+        let (b, v) = (tinti(&p, blu), tinti(&p, verde));
+        assert!(v > 20 && b == 0, "visto: luce verde acqua ({v} punti verdi, {b} blu)");
+        assert!(p.get_occhi_ad_arco(), "visto: sempre ad arco");
+        // Finita la sfumatura (2,8 s), nessuna luce.
+        avanza(2900);
+        slint::platform::update_timers_and_animations();
+        let (b, v) = (tinti(&p, blu), tinti(&p, verde));
+        assert!(b == 0 && v == 0, "sfumata: nessuna luce ({b} blu, {v} verdi)");
+    }
+
     /// M3, Task 4: la pillola media dell'attività di Claude Code. Larga `LARGHEZZA_ATTIVITA`, i lati
     /// si nascondono, il nome per Narrator è quello a parole; da allargata l'attività non si vede.
     #[test]
@@ -7302,9 +7415,17 @@ mod accessibilita {
         assert!(p.get_lati_visibili() && !p.get_attivita_visibile());
         assert_ne!(p.get_larghezza_pillola(), crate::finestre::LARGHEZZA_ATTIVITA);
 
-        p.set_attivita("Claude · Modifica · 3:12".into());
+        // Ridisegno F4, Task 4: il testo dice a Rust che c'è un'attività, lo stato la disegna.
+        let attivita = |p: &Pillola, nome: &str, resto: &str, cronometro: &str| {
+            p.set_testo_nome(nome.into());
+            p.set_testo_resto(resto.into());
+            p.set_cronometro(cronometro.into());
+            crate::pillola::scrivi_stato(p);
+        };
+        attivita(&p, "Claude", "Modifica", "3:12");
         p.set_nome_attivita("Claude, Modifica, 3 minuti".into());
         assert!(p.get_attivita_visibile());
+        assert_eq!(p.get_stato(), crate::StatoPillolaUi::Attivita);
         assert_eq!(p.get_larghezza_pillola(), crate::finestre::LARGHEZZA_ATTIVITA);
         assert!(!p.get_lati_visibili(), "i lati si nascondono");
         assert!(p.get_larghezza_visibile() <= p.get_larghezza_finestra());
@@ -7313,15 +7434,11 @@ mod accessibilita {
         p.set_aspetto(AspettoPillolaUi::Puntino);
         assert_eq!(p.get_larghezza_pillola(), crate::finestre::LARGHEZZA_ATTIVITA);
         assert!(elemento(&p, "ItsyHome, Claude, Modifica, 3 minuti, una voce in attesa").accessible_role().is_some());
-        // Il testo più lungo che Rust può scrivere ci sta senza tagliarsi troppo: lo misura la prova
-        // viva; qui basta che la pillola non cresca.
-        p.set_attivita("Claude · UnNomeLunghi · 1:02:05".into());
-        p.set_attivita_sinistra("Claude · UnNomeLunghi".into());
-        p.set_attivita_destra("1:02:05".into());
+        // Il testo più lungo che Rust può scrivere: la pillola non cresce.
+        attivita(&p, "Claude", "UnNomeLunghi", "1:02:05");
         assert_eq!(p.get_larghezza_pillola(), crate::finestre::LARGHEZZA_ATTIVITA);
-        // La durata sta sempre intera dentro la pillola, anche col nome più lungo: si taglia solo
-        // il nome (la sua larghezza arriva fin dove parte la durata).
-        let (x, l) = (p.get_attivita_destra_x(), p.get_attivita_destra_larghezza());
+        // La durata sta sempre intera dentro la pillola: si tagliano solo nome e resto.
+        let (x, l) = (p.get_cronometro_x(), p.get_cronometro_larghezza());
         assert!(l > 30.0, "la durata ha una larghezza: {l}");
         assert!(x + l <= crate::finestre::LARGHEZZA_ATTIVITA, "la durata esce dalla pillola: {x} + {l}");
         assert!(x >= 50.0, "la durata non copre gli occhi: {x}");
@@ -7336,7 +7453,7 @@ mod accessibilita {
         assert!(!p.get_attivita_visibile());
         // Senza testo la pillola torna quella di prima, coi lati.
         p.set_ritirata(false);
-        p.set_attivita("".into());
+        attivita(&p, "", "", "");
         assert!(!p.get_attivita_visibile() && p.get_lati_visibili());
         assert_ne!(p.get_larghezza_pillola(), crate::finestre::LARGHEZZA_ATTIVITA);
     }

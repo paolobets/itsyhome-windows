@@ -74,7 +74,9 @@ export component Occhi inherits Rectangle {
     in property <length> spazio: Faccia.spazio-occhi;
     in property <color> bagliore: Tema.bagliore-occhio;
     in property <color> colore: Tema.occhio;
-    property <bool> contento: umore == UmoreUi.contento;
+    // Ad arco qualunque sia l'umore (ridisegno F4, Task 4: il fatto nella pillola, «^ ^»).
+    in property <bool> ad-arco: false;
+    property <bool> contento: umore == UmoreUi.contento || ad-arco;
     property <bool> dorme: umore == UmoreUi.dorme;
     out property <length> ingombro: 2 * (contento ? Faccia.larghezza-arco : larghezza-occhio) + spazio;
     property <FormaOcchio> forma: contento ? FormaOcchio.arco : dorme ? FormaOcchio.trattino : FormaOcchio.aperto;

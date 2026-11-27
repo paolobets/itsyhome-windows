@@ -48,10 +48,18 @@ pub const ALTEZZA_PILLOLA: f32 = 32.0;
 pub const LARGHEZZA_ATTENZIONE: f32 = 400.0;
 #[cfg_attr(not(test), allow(dead_code))] // confrontata con Slint in `test_ui`
 pub const ALTEZZA_ATTENZIONE: f32 = 36.0;
-/// Pillola media «attività dal vivo» di Claude Code (`larghezza-attivita` in pillola.slint):
-/// occhi a sinistra, «Claude · Modifica · 3:12» a destra; i lati si nascondono.
+/// Pillola dell'attività (`larghezza-attivita` in pillola.slint; ridisegno F4, Task 4, bozza
+/// `tc-pill-lavora`): occhi piccoli, icona del modulo, nome e resto, cronometro e «+N»; ferma per
+/// tipo, il testo che cambia non la fa ballare. I lati si nascondono.
 #[cfg_attr(not(test), allow(dead_code))] // confrontata con Slint in `test_ui`
-pub const LARGHEZZA_ATTIVITA: f32 = 210.0;
+pub const LARGHEZZA_ATTIVITA: f32 = 312.0;
+/// Pillola del fatto (`larghezza-fatto`, bozza `tc-pill-fatto`): occhi ad arco, nome e resto, la
+/// durata se c'è. Ferma anche lei.
+#[cfg_attr(not(test), allow(dead_code))] // confrontata con Slint in `test_ui`
+pub const LARGHEZZA_FATTO: f32 = 260.0;
+/// Altezza dell'attività e del fatto (`altezza-attivita`): 36, come la pillola che chiama.
+#[cfg_attr(not(test), allow(dead_code))] // confrontata con Slint in `test_ui`
+pub const ALTEZZA_ATTIVITA: f32 = 36.0;
 /// Pillola *bloccante*: 540 × 40, più larga e più alta di quella che chiama, ferma.
 pub const LARGHEZZA_BLOCCANTE: f32 = 540.0;
 #[cfg_attr(not(test), allow(dead_code))] // confrontata con Slint in `test_ui`

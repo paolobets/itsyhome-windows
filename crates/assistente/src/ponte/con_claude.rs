@@ -1307,17 +1307,22 @@ impl Ponte {
         if !self.pillola_mostrata.get() {
             return;
         }
-        let (sinistra, destra, nome) = match parti {
-            Some((a, d)) if !self.pillola_dorme() => (a, d, nome.unwrap_or_default()),
-            _ => (String::new(), String::new(), String::new()),
+        let (testo_nome, resto, durata, nome) = match parti {
+            Some((n, r, d)) if !self.pillola_dorme() => (n, r, d, nome.unwrap_or_default()),
+            _ => Default::default(),
         };
-        let testo = if sinistra.is_empty() { String::new() } else { format!("{sinistra} · {destra}") };
+        // Ridisegno F4, Task 4: nome, resto e icona del modulo; cambiano di rado (strumento,
+        // sessioni), non a ogni secondo.
         let mut cambiato = false;
-        if ui.get_attivita() != testo.as_str() {
-            ui.set_attivita(testo.as_str().into());
-            ui.set_attivita_sinistra(sinistra.as_str().into());
-            ui.set_attivita_destra(destra.as_str().into());
+        if ui.get_testo_nome() != testo_nome.as_str() {
+            ui.set_testo_nome(testo_nome.as_str().into());
+            if !testo_nome.is_empty() {
+                ui.set_icona_modulo(crate::pannello::icona("agenti"));
+            }
             cambiato = true;
+        }
+        if ui.get_testo_resto() != resto.as_str() {
+            ui.set_testo_resto(resto.as_str().into());
         }
         if ui.get_nome_attivita() != nome.as_str() {
             ui.set_nome_attivita(nome.as_str().into());
@@ -1327,6 +1332,11 @@ impl Ponte {
         if cambiato {
             pillola::scrivi_stato(&ui);
             pillola::lati_cambiati(&ui);
+        }
+        // Il cronometro solo se la pillola mostra l'attività (vuoto altrimenti).
+        let cronometro = if ui.get_stato() == crate::StatoPillolaUi::Attivita { durata } else { String::new() };
+        if ui.get_cronometro() != cronometro.as_str() {
+            ui.set_cronometro(cronometro.as_str().into());
         }
     }
 }
@@ -2001,12 +2011,15 @@ mod test {
     fn senza_eventi_attivita_destra_e_vuota() {
         let (_s, p, pillola, _d) = ponte_di_prova();
         manda(&p, ev("a", TipoEvento::UserPromptSubmit));
-        // RC-36: la durata sta da sola a destra, senza il «·» davanti.
-        assert_eq!(pillola.get_attivita_destra(), "0:00");
+        // RC-36: la durata sta da sola a destra, senza il «·» davanti (ridisegno F4, Task 4: è il
+        // cronometro, scritto solo con lo stato dell'attività).
+        assert_eq!(pillola.get_stato(), crate::StatoPillolaUi::Attivita);
+        assert_eq!(pillola.get_cronometro(), "0:00");
         manda(&p, ev("a", TipoEvento::Stop));
-        assert_eq!(pillola.get_attivita(), "");
-        assert_eq!(pillola.get_attivita_destra(), "");
-        assert_eq!(pillola.get_attivita_sinistra(), "");
+        assert_eq!(pillola.get_testo_nome(), "");
+        assert_eq!(pillola.get_testo_resto(), "");
+        assert_eq!(pillola.get_cronometro(), "");
+        assert_eq!(pillola.get_stato(), crate::StatoPillolaUi::Riposo);
     }
 
     #[test]
@@ -2016,7 +2029,7 @@ mod test {
         manda(&p, ev("a", TipoEvento::UserPromptSubmit));
         assert!(p.sveglia_claude.running(), "una sessione scade fra 30 minuti");
         assert!(p.timer_attivita.running(), "lavora, la pillola si vede");
-        assert_eq!(pillola.get_attivita(), "Claude · Pensa · 0:00");
+        assert_eq!(attivita(&pillola), ("Claude".into(), "Pensa".into(), "0:00".into()));
         assert_eq!(pillola.get_nome_attivita(), "Claude, Pensa, meno di un minuto");
         // Pillola ritirata o nascosta: il timer si ferma.
         p.pillola_visibile(false);
@@ -2026,7 +2039,7 @@ mod test {
         // Smette di lavorare: il timer si ferma, il testo sparisce.
         manda(&p, ev("a", TipoEvento::Stop));
         assert!(!p.timer_attivita.running());
-        assert_eq!(pillola.get_attivita(), "");
+        assert_eq!(attivita(&pillola), Default::default());
         manda(&p, ev("a", TipoEvento::SessionEnd));
         assert!(!p.sveglia_claude.running(), "nessuna sessione: nessuna sveglia");
     }
@@ -2036,17 +2049,22 @@ mod test {
         let (_s, p, pillola, _d) = ponte_di_prova();
         manda(&p, ev("a", TipoEvento::UserPromptSubmit));
         assert!(p.timer_attivita.running());
-        assert_eq!(pillola.get_attivita(), "Claude · Pensa · 0:00");
+        assert_eq!(attivita(&pillola), ("Claude".into(), "Pensa".into(), "0:00".into()));
         // L'utente è inattivo da dieci minuti: la pillola dorme, niente timer né testo.
         p.inattivo(crate::umore::DORME_DOPO);
         assert!(p.pillola_dorme(), "umore dorme");
         assert!(!p.timer_attivita.running(), "dorme: il timer si ferma");
-        assert_eq!(pillola.get_attivita(), "");
+        assert_eq!(attivita(&pillola), Default::default());
         // Si risveglia: il timer riparte e il testo torna.
         p.inattivo(Duration::ZERO);
         assert!(!p.pillola_dorme());
         assert!(p.timer_attivita.running());
-        assert_eq!(pillola.get_attivita(), "Claude · Pensa · 0:00");
+        assert_eq!(attivita(&pillola), ("Claude".into(), "Pensa".into(), "0:00".into()));
+    }
+
+    /// Nome, resto e cronometro dell'attività sulla pillola (ridisegno F4, Task 4).
+    fn attivita(p: &crate::Pillola) -> (String, String, String) {
+        (p.get_testo_nome().into(), p.get_testo_resto().into(), p.get_cronometro().into())
     }
 
     #[test]

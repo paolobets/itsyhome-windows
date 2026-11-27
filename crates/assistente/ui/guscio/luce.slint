@@ -20,11 +20,18 @@ export component Luce inherits Rectangle {
     in property <float> p3: 0.76;
 
     // Spegnendosi il colore va verso il trasparente (nero) mentre la forza cala: sul nero non si
-    // vede differenza.
-    property <color> tinta: Tema.luce-tono(tono);
+    // vede differenza. `tinta` di serie è quella del tono; la pillola la sceglie da sé per il
+    // fatto (ridisegno F4, Task 4: blu non visto, verde acqua visto). `accesa: false` spegne la
+    // luce anche con una tinta; le durate (colore e forza) di serie sono 1,2 s: il fatto visto
+    // passa al verde subito e sfuma in 2,8 s.
+    in property <color> tinta: Tema.luce-tono(tono);
+    in property <bool> accesa: true;
+    in property <duration> durata-colore: 1200ms;
+    in property <duration> durata-forza: 1200ms;
     property <color> c: tinta;
-    property <float> forza: tinta == transparent ? 0 : 1;
-    animate c, forza { duration: Movimento.ridotto ? 0ms : 1200ms; }
+    property <float> forza: tinta == transparent || !accesa ? 0 : 1;
+    animate c { duration: Movimento.ridotto ? 0ms : root.durata-colore; }
+    animate forza { duration: Movimento.ridotto ? 0ms : root.durata-forza; }
     property <length> rx: root.width * root.rx-pct;
     property <length> ry: root.height * root.ry-pct;
     property <length> cx: root.width / 2;
