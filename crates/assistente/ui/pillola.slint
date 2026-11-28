@@ -4,7 +4,7 @@
 // e i lati in mono. Niente aura né timer suoi: a riposo si muove solo il battito degli occhi.
 import { Tema, Movimento } from "tema.slint";
 import { PulsanteUi, UmoreUi, AspettoPillolaUi, LivelloUi, ContenutoLatoUi, StatoPillolaUi, TonoModuloUi } from "voci.slint";
-import { Pulsante, RegolaPulsanti, GlifoBatteria, IconaRete, NomeRete } from "componenti.slint";
+import { Pulsante, RegolaPulsanti, GlifoBatteria, IconaRete, NomeRete, Inerzia } from "componenti.slint";
 import { Faccia, Occhi } from "faccia.slint";
 import { ContornoIsola } from "guscio/cornice.slint";
 import { Luce } from "guscio/luce.slint";
@@ -124,6 +124,25 @@ export component Pillola inherits Window {
     in property <bool> fatto-visto;
     in property <string> nome-attivita;
     in property <LivelloUi> tinta-occhi: LivelloUi.nessuno;
+    // Attenzione e bloccante (ridisegno F4, Task 5; bozze `tc-pill-casa` e `tc-pill-permesso`).
+    // Attenzione: l'icona del modulo (`icona-fonte`), il fatto in grassetto (`messaggio`) e il resto
+    // in grigio (`messaggio-resto`: le voci di oggi hanno solo il titolo, la scrive l'arbitro del
+    // Task 6). Bloccante: il nome della sessione in grassetto (`sessione`) e il comando in mono
+    // (`comando`; lo strumento se Claude non ha dato il riassunto); vuoti fuori dai permessi, e
+    // allora il bloccante mostra `messaggio`. Li scrive Rust (`pillola::imposta`) solo se cambiano.
+    // Nella finestra della pillola non si scrivono `testo-nome` e `testo-resto`: fino al Task 6 li
+    // scrive l'attività di Claude anche a pillola allargata.
+    in property <string> messaggio-resto;
+    in property <string> sessione;
+    in property <string> comando;
+    // L'aspetto inerte dei pulsanti per i 600 ms della guardia di Rust (`ARMAMENTO_CONSENTI`):
+    // `armamenti` conta gli spostamenti della guardia (`sposta_armamento`, +1 ogni volta), come
+    // `Pannello.armamenti`. Un solo `Inerzia`, fisso fuori da ogni `if` e `for` (animazione lineare
+    // di 600 ms su una proprietà che non si disegna, nessun timer). La decisione resta in Rust
+    // (`azione_voce`): questo è solo l'aspetto, che la segue.
+    in property <int> armamenti;
+    inerzia := Inerzia { armamenti: root.armamenti; }
+    out property <bool> inerte: inerzia.inerte;
     property <bool> con-barra: volume-mostrato >= 0 && !allargata && !ritirata;
     // Lo stesso nome della barra e della vista PC: «Volume 40 %», con lo spazio.
     property <string> nome-volume: "Volume " + round(volume-mostrato * 100) + " %" + (volume-muto ? ", muto" : "");
@@ -190,10 +209,10 @@ export component Pillola inherits Window {
     }
     property <string> nome-lati: nome-lato(lato-sinistro) + nome-lato(lato-destro);
     out property <length> altezza-riposo: Faccia.altezza-pillola;
-    // Che chiama (attenzione): icona della fonte + occhi + una riga + fino a 2 pulsanti.
+    // Che chiama (attenzione): occhi, icona del modulo, il fatto e fino a 2 pulsanti.
     out property <length> larghezza-attenzione: 400px;
     out property <length> altezza-attenzione: 36px;
-    // Bloccante: 540 × 40, ferma (distinta per misura e per la luce ambra del suo tono).
+    // Bloccante: 540 × 40, ferma: occhi sorpresi, sessione, comando, «+N» e i due pulsanti.
     out property <length> larghezza-bloccante: 540px;
     out property <length> altezza-bloccante: 40px;
     property <length> larghezza-allerta: ferma ? larghezza-bloccante : larghezza-attenzione;
@@ -227,9 +246,12 @@ export component Pillola inherits Window {
     property <length> lato-icona-media: 16px;
     property <length> x-icona-media: margine-media + fascia-occhi-media + spazio-media;
     property <length> x-nome: in-attivita ? x-icona-media + lato-icona-media + spazio-media : margine-media + fascia-occhi-media + spazio-media;
-    out property <length> capsula-larghezza: !in-attivita || altre == "" ? 0px : max(32px, capsula-testo.preferred-width + 14px);
+    // Allargata la capsula sta prima dei pulsanti e dice gli altri bloccanti (`altri` « +2» c'è,
+    // `altre` «+2» è il testo); nell'attività le altre attività (`altre`).
+    out property <length> capsula-larghezza: in-attivita ? (altre == "" ? 0px : max(32px, capsula-testo.preferred-width + 14px))
+        : allargata ? larghezza-altri : 0px;
     out property <length> capsula-altezza: capsula-larghezza > 0 ? 28px : 0px;
-    out property <length> capsula-x: larghezza-pillola - margine-media - capsula-larghezza;
+    out property <length> capsula-x: allargata ? limite-allerta - capsula-larghezza : larghezza-pillola - margine-media - capsula-larghezza;
     out property <length> cronometro-larghezza: cronometro == "" ? 0px : cronometro-testo.preferred-width;
     out property <length> cronometro-x: (capsula-larghezza > 0 ? capsula-x - spazio-media : larghezza-pillola - margine-media) - cronometro-larghezza;
     // Lo spazio di nome e resto: il nome si accorcia per primo (ma ne restano almeno 48 px), poi
@@ -244,21 +266,24 @@ export component Pillola inherits Window {
     out property <length> larghezza-finestra: larghezza-bloccante + 2 * orecchio + 2 * margine-aura;
     out property <length> altezza-finestra: altezza-bloccante + 2 * margine-aura;
 
-    // Geometria della pillola allargata: icona della fonte a 14 px dal bordo sinistro (14 px),
-    // occhi a 36 px (larghi 7 e distanti 7), poi la riga (12 px) e i pulsanti.
+    // Geometria della pillola allargata (ridisegno F4, Task 5; bozze `tc-pill-casa` e
+    // `tc-pill-permesso`): come l'attività, margine 14 e spazi 10. Gli occhi nella fascia di 28 a
+    // sinistra (5 × 8 nell'attenzione; «sorpresi» nel bloccante: aperti e più alti di 2 px), poi
+    // l'icona del modulo 16 × 16 (solo l'attenzione), il testo, la capsula «+N» e i pulsanti a
+    // destra (a 8 px dal bordo; 6 nel bloccante, dove sono alti 28 in una pillola di 40).
     // `scarto-occhi-…`: centro degli occhi rispetto al centro della finestra (x) e al centro della
     // riga alta del pannello, alta quanto la pillola a riposo (y); il pannello ci fa partire i
-    // suoi quando si apre dalla pillola allargata.
-    property <length> icona-dal-bordo: 14px;
-    property <length> lato-icona: 14px;
-    property <length> occhi-allerta-dal-bordo: icona-dal-bordo + lato-icona + 8px;
+    // suoi quando si apre dalla pillola allargata. Il centro sta a metà della fascia con qualunque
+    // umore (occhi aperti o ad arco).
     property <length> occhio-allerta: 7px;
     property <length> altezza-occhio-allerta: 12px;
     property <length> spazio-allerta: 7px;
-    property <length> mezzo-ingombro-allerta: (2 * occhio-allerta + spazio-allerta) / 2;
-    out property <length> scarto-occhi-attenzione: -larghezza-attenzione / 2 + occhi-allerta-dal-bordo + mezzo-ingombro-allerta;
+    out property <length> altezza-occhi-sorpresi: altezza-occhio-media + 2px;
+    // L'altezza degli occhi aperti di adesso (le prove la leggono).
+    out property <length> altezza-occhi: occhi.altezza-occhio;
+    out property <length> scarto-occhi-attenzione: -larghezza-attenzione / 2 + margine-media + fascia-occhi-media / 2;
     out property <length> scarto-occhi-attenzione-y: (altezza-attenzione - altezza-riposo) / 2;
-    out property <length> scarto-occhi-bloccante: -larghezza-bloccante / 2 + occhi-allerta-dal-bordo + mezzo-ingombro-allerta;
+    out property <length> scarto-occhi-bloccante: -larghezza-bloccante / 2 + margine-media + fascia-occhi-media / 2;
     out property <length> scarto-occhi-bloccante-y: (altezza-bloccante - altezza-riposo) / 2;
     out property <length> scarto-occhi-allerta: blocca ? scarto-occhi-bloccante : scarto-occhi-attenzione;
     out property <length> scarto-occhi-allerta-y: blocca ? scarto-occhi-bloccante-y : scarto-occhi-attenzione-y;
@@ -274,20 +299,51 @@ export component Pillola inherits Window {
     // Gli occhi dell'attività e del fatto hanno la tinta dello stato (bozza: arancio chiaro al
     // lavoro, blu chiaro per il fatto non visto); la tinta delle sessioni che aspettano vince.
     property <color> colore-media: in-attivita ? Tema.occhio-lavora : in-fatto && !fatto-visto ? Tema.occhio-guarda : Tema.occhio;
-    property <color> bagliore-occhi: blocca ? Tema.bloccante : allerta ? Tema.caldo-2
+    // Allargata gli occhi dicono lo stato (bozze): gialli sorpresi nel bloccante («chiede»), blu
+    // chiaro nell'attenzione («guarda»), col bagliore del loro colore; vincono sulla tinta delle
+    // sessioni.
+    property <color> colore-allerta: blocca ? Tema.occhio-chiede : Tema.occhio-guarda;
+    property <color> colore-occhi: allargata ? colore-allerta
+        : tinta-occhi != LivelloUi.nessuno ? Tema.colore-livello(tinta-occhi) : media ? colore-media : Tema.occhio;
+    property <color> bagliore-occhi: allargata ? colore-allerta : allerta ? Tema.caldo-2
         : tinta-occhi != LivelloUi.nessuno ? Tema.colore-livello(tinta-occhi) : media ? colore-media : Tema.bagliore-occhio;
     // La luce del fatto: blu finché non lo guardi, poi verde acqua che sfuma in 2,8 s (una volta
     // sola, 0 ms col movimento ridotto) e resta spenta; gli altri toni come `Tema.luce-tono`.
     property <bool> fatto-sfuma: tono == TonoModuloUi.fatto && fatto-visto;
     property <color> luce-pillola: tono != TonoModuloUi.fatto ? Tema.luce-tono(tono) : fatto-visto ? Tema.luce-fatto : Tema.luce-fatto-nuovo;
 
-    // La riga del messaggio e se il testo non ci sta tutto. Calcolato sulle larghezze finali
+    // Il testo della pillola allargata e se non ci sta tutto. Calcolato sulle larghezze finali
     // (`larghezza-pillola`, pulsanti di adesso), non su quelle animate: Rust lo legge appena
-    // impostati messaggio e pulsanti e, se è vero, mette «Apri» al posto di un consenso.
-    property <length> x-riga: occhi-allerta-dal-bordo + 2 * mezzo-ingombro-allerta + 10px;
-    // Lo spazio che prende « +N» (fuori dal testo tagliato).
-    out property <length> larghezza-altri: altri == "" ? 0px : altri-testo.preferred-width;
-    out property <bool> testo-tagliato: riga.preferred-width > larghezza-pillola - 8px - bottoni.preferred-width - 8px - x-riga - larghezza-altri;
+    // impostati testi e pulsanti e, se è vero, mette «Apri» al posto di un consenso (regola M3:
+    // «Consenti» solo se il testo si legge tutto, sessione compresa).
+    // Nel bloccante i pulsanti sono larghi fermi (80): «Consenti» che diventa «Apri» non sposta
+    // né i pulsanti né la capsula né il testo.
+    property <bool> con-permesso: blocca && sessione != "";
+    property <length> largo-pulsante-bloccante: 80px;
+    property <length> spazio-pulsanti: 10px;
+    property <length> destra-pulsanti: blocca ? 6px : 8px;
+    property <length> larghezza-bottoni: blocca
+        ? pulsanti.length * largo-pulsante-bloccante + max(0, pulsanti.length - 1) * spazio-pulsanti
+        : bottoni.preferred-width;
+    // Dove finisce ciò che sta prima dei pulsanti (o del margine destro, senza pulsanti).
+    property <length> limite-allerta: pulsanti.length > 0
+        ? larghezza-pillola - destra-pulsanti - larghezza-bottoni - spazio-media
+        : larghezza-pillola - margine-media;
+    // Lo spazio che prende «+N» (fuori dal testo tagliato): la capsula alta 28, larga almeno 32.
+    out property <length> larghezza-altri: altri == "" ? 0px : max(32px, capsula-testo.preferred-width + 14px);
+    out property <length> x-nome-allerta: margine-media + fascia-occhi-media + spazio-media + (blocca ? 0px : lato-icona-media + spazio-media);
+    property <length> spazio-allerta-testo: max(0px, (capsula-larghezza > 0 ? capsula-x - spazio-media : limite-allerta) - x-nome-allerta);
+    property <length> fra-nome-e-resto-allerta: resto-allerta.text == "" ? 0px : con-permesso ? 8px : 4px;
+    // Nel permesso si accorcia prima la sessione (ne restano almeno 48 px), poi il comando;
+    // nell'attenzione prima il resto, poi il fatto.
+    out property <length> larghezza-nome-allerta: con-permesso
+        ? min(nome-allerta.preferred-width, max(spazio-allerta-testo - fra-nome-e-resto-allerta - resto-allerta.preferred-width, min(spazio-allerta-testo, 48px)))
+        : min(nome-allerta.preferred-width, spazio-allerta-testo);
+    out property <length> larghezza-resto-allerta: min(resto-allerta.preferred-width, max(0px, spazio-allerta-testo - larghezza-nome-allerta - fra-nome-e-resto-allerta));
+    out property <length> x-resto-allerta: x-nome-allerta + larghezza-nome-allerta + fra-nome-e-resto-allerta;
+    out property <bool> nome-tagliato: nome-allerta.preferred-width > larghezza-nome-allerta;
+    out property <bool> resto-tagliato: resto-allerta.preferred-width > larghezza-resto-allerta;
+    out property <bool> testo-tagliato: nome-tagliato || resto-tagliato;
 
     no-frame: true;
     always-on-top: true;
@@ -388,7 +444,10 @@ export component Pillola inherits Window {
             // pulsanti della pillola allargata gli stanno accanto, non dentro).
             accessible-role: button;
             // Durante la barra del volume: «Volume 40 %» (con «, muto» se muto).
-            accessible-label: allargata ? messaggio + altri
+            // Allargata: il titolo della voce (col resto, se c'è; nel permesso con la sessione) e
+            // « +N».
+            accessible-label: allargata
+                ? messaggio + (messaggio-resto != "" ? " " + messaggio-resto : "") + (con-permesso ? ", sessione " + sessione : "") + altri
                 : con-barra ? nome-volume
                 : "ItsyHome" + (media ? ", " + (nome-attivita != "" ? nome-attivita : testo-nome + " " + testo-resto) : nome-lati)
                     + (aspetto == AspettoPillolaUi.puntino ? ", una voce in attesa" : "")
@@ -409,12 +468,12 @@ export component Pillola inherits Window {
             }
         }
 
-        // Chi chiama: l'icona della fonte a sinistra degli occhi.
-        if allargata: Image {
-            x: icona-dal-bordo;
+        // Attenzione: l'icona del modulo dopo gli occhi (il bloccante non la ha: occhi e sessione).
+        if allargata && !blocca: Image {
+            x: x-icona-media;
             y: (parent.height - self.height) / 2;
-            width: lato-icona;
-            height: lato-icona;
+            width: lato-icona-media;
+            height: lato-icona-media;
             source: icona-fonte;
             colorize: Tema.icona;
             accessible-role: none;
@@ -427,24 +486,21 @@ export component Pillola inherits Window {
             umore: root.umore;
             attivo: attiva && !ritirata && !con-barra;
             ad-arco: occhi-ad-arco;
-            spazio: allerta ? spazio-allerta : media ? spazio-occhi-media : Faccia.spazio-occhi;
-            larghezza-occhio: allerta ? occhio-allerta : media ? occhio-media : Faccia.larghezza-occhio;
-            altezza-occhio: allerta ? altezza-occhio-allerta : media ? altezza-occhio-media : Faccia.altezza-occhio;
+            spazio: allargata || media ? spazio-occhi-media : allerta ? spazio-allerta : Faccia.spazio-occhi;
+            larghezza-occhio: allargata || media ? occhio-media : allerta ? occhio-allerta : Faccia.larghezza-occhio;
+            altezza-occhio: blocca ? altezza-occhi-sorpresi : allargata || media ? altezza-occhio-media
+                : allerta ? altezza-occhio-allerta : Faccia.altezza-occhio;
             bagliore: bagliore-occhi;
-            colore: tinta-occhi != LivelloUi.nessuno ? Tema.colore-livello(tinta-occhi) : media ? colore-media : Tema.occhio;
+            colore: colore-occhi;
             // Distanza dal bordo sinistro della pillola a fine animazione, animata anch'essa:
             // allargandosi gli occhi scivolano a sinistra insieme al bordo, senza salti.
-            // Allargata: il centro degli occhi è fisso (occhi-allerta-dal-bordo +
-            // mezzo-ingombro-allerta) con qualunque umore, così il pannello aperto da lì li fa
-            // partire dal punto giusto (`scarto-occhi-…`) anche se gli occhi sono più larghi.
-            // A riposo con un lato solo il centro si sposta di `scarto-occhi-riposo`. Attività e
-            // fatto: al centro della loro fascia a sinistra (piccoli o ad arco, il testo non si
-            // sposta).
-            property <length> dal-bordo: allargata
-                ? occhi-allerta-dal-bordo + mezzo-ingombro-allerta - self.ingombro / 2
-                : media
-                    ? margine-media + (fascia-occhi-media - self.ingombro) / 2
-                    : (larghezza-pillola - self.ingombro) / 2 + scarto-occhi-riposo;
+            // Allargata, attività e fatto: al centro della fascia a sinistra, fisso con qualunque
+            // umore (piccoli, sorpresi o ad arco: il testo non si sposta, e il pannello aperto da lì
+            // li fa partire dal punto giusto, `scarto-occhi-…`). A riposo con un lato solo il
+            // centro si sposta di `scarto-occhi-riposo`.
+            property <length> dal-bordo: allargata || media
+                ? margine-media + (fascia-occhi-media - self.ingombro) / 2
+                : (larghezza-pillola - self.ingombro) / 2 + scarto-occhi-riposo;
             animate dal-bordo { duration: Movimento.ridotto ? 0ms : 220ms; easing: ease-out; }
             x: dal-bordo;
             y: sguardo-y;
@@ -559,9 +615,11 @@ export component Pillola inherits Window {
             color: Tema.testo;
             accessible-role: none;
         }
+        // La capsula «+N»: nell'attività dopo il cronometro, allargata prima dei pulsanti (ancorata
+        // al bordo destro mentre la pillola si allarga, come i pulsanti).
         Rectangle {
             visible: capsula-larghezza > 0;
-            x: capsula-x;
+            x: allargata ? parent.width - (larghezza-pillola - capsula-x) : capsula-x;
             y: (parent.height - self.height) / 2;
             width: capsula-larghezza;
             height: capsula-altezza;
@@ -580,54 +638,65 @@ export component Pillola inherits Window {
             }
         }
 
-        // La riga: sempre presente (nascosta da piccola) perché Rust ne legge `testo-tagliato`.
-        riga := Text {
+        // Il testo della pillola allargata: sempre presente (nascosto da piccola) perché Rust ne
+        // legge `testo-tagliato`. Il nome in grassetto (il fatto, o la sessione del permesso), poi
+        // il resto (in grigio, o il comando in mono e bianco). Per Narrator il testo sta sulla
+        // pillola (il suo nome), non qui.
+        nome-allerta := Text {
             visible: allargata;
-            x: x-riga;
-            width: max(0px, bottoni.x - self.x - 8px - larghezza-altri);
+            x: x-nome-allerta;
+            width: larghezza-nome-allerta;
             height: parent.height;
-            text: messaggio;
+            text: con-permesso ? sessione : messaggio;
             overflow: elide;
             vertical-alignment: center;
             font-family: Tema.carattere;
-            font-weight: 500;
-            font-size: Tema.testo-piccolo;
-            color: Tema.testo;
-        }
-
-        // « +N» subito prima dei pulsanti; il testo del permesso si taglia, questo no.
-        altri-testo := Text {
-            visible: allargata && altri != "";
-            width: self.preferred-width;
-            x: bottoni.x - 8px - self.width;
-            height: parent.height;
-            text: altri;
-            vertical-alignment: center;
-            font-family: Tema.carattere;
             font-weight: 700;
-            font-size: Tema.testo-piccolo;
+            font-size: Tema.testo-corpo;
             color: Tema.testo;
+            accessible-role: none;
+        }
+        resto-allerta := Text {
+            visible: allargata;
+            x: x-resto-allerta;
+            width: larghezza-resto-allerta;
+            height: parent.height;
+            text: con-permesso ? comando : messaggio-resto;
+            overflow: elide;
+            vertical-alignment: center;
+            font-family: con-permesso ? Tema.carattere-mono : Tema.carattere;
+            font-weight: 500;
+            font-size: con-permesso ? Tema.testo-piccolo : Tema.testo-corpo;
+            color: con-permesso ? Tema.testo : Tema.testo-2;
             accessible-role: none;
         }
 
         // Fino a 2 pulsanti a destra (dentro la fascia ritagliata, quindi cliccabili).
         bottoni := HorizontalLayout {
             width: self.preferred-width;
-            x: parent.width - self.width - 8px;
+            x: parent.width - self.width - destra-pulsanti;
             y: (parent.height - self.height) / 2;
             height: self.preferred-height;
             // 10 px fra «Nega» e «Consenti»: un clic impreciso non concede un permesso.
-            spacing: 10px;
+            spacing: spazio-pulsanti;
             visible: allargata;
 
-            // Alti 26 nell'attenzione e 28 nel bloccante (come TwoCode), larghi da 64 a 120 px:
-            // un testo lungo si accorcia invece di spingere la riga fin sopra gli occhi. La tinta
-            // d'azione va all'ultimo (es. «Apri»), mai a un permesso: «Nega» e «Consenti» sono neutri.
+            // Alti 26 nell'attenzione e 28 nel bloccante (come TwoCode). Nell'attenzione larghi da
+            // 64 a 120 px (un testo lungo si accorcia invece di spingere il testo fin sopra gli
+            // occhi); nel bloccante larghi fermi 80. La tinta d'azione va all'ultimo (es. «Apri»),
+            // mai a un permesso: «Nega» e «Consenti» sono neutri (D5).
+            // Inerti per i 600 ms della guardia (`inerte`) e, come nel pannello, il clic vale solo
+            // col puntatore mosso sopra il pulsante dopo la sua comparsa (`chiede-movimento`): un
+            // pulsante nato sotto il punto di un clic precedente non lo prende. `comparsa` cambia
+            // con la voce, col pulsante e quando la pillola allargata ricompare.
             for p[i] in pulsanti: Pulsante {
                 altezza: blocca ? 28px : 26px;
                 raggio: Tema.raggio-s;
-                largo-min: 64px;
-                largo-max: 120px;
+                largo-min: blocca ? largo-pulsante-bloccante : 64px;
+                largo-max: blocca ? largo-pulsante-bloccante : 120px;
+                inerte: root.inerte;
+                chiede-movimento: true;
+                comparsa: (allargata && attiva && !ritirata ? "v" : "") + voce-id + "/" + p.id;
                 margine-testo: 16px;
                 corpo-testo: Tema.testo-piccolo;
                 testo: p.testo;

@@ -40,6 +40,10 @@ pub struct VistaPillola {
     /// La voce che la pillola allargata chiama (vuota altrimenti).
     pub voce_id: String,
     pub pulsanti: Vec<Pulsante>,
+    /// Il permesso nella pillola allargata (ridisegno F4, Task 5): il nome della sessione e il
+    /// comando (lo strumento se Claude non ha dato il riassunto). Vuoti per le altre voci.
+    pub sessione: String,
+    pub comando: String,
 }
 
 impl VistaPillola {
@@ -53,6 +57,8 @@ impl VistaPillola {
             altri: String::new(),
             voce_id: String::new(),
             pulsanti: vec![],
+            sessione: String::new(),
+            comando: String::new(),
         }
     }
 
@@ -79,7 +85,15 @@ pub fn vista(umore: Umore, attese: &Attese, ora: Instant) -> VistaPillola {
         n if allargata && v.livello == Livello::Bloccante && n > 0 => format!(" +{n}"),
         _ => String::new(),
     };
+    let (sessione, comando) = match &v.permesso {
+        Some(d) if allargata => {
+            (d.sessione.clone(), if d.comando.is_empty() { d.strumento.clone() } else { d.comando.clone() })
+        }
+        _ => Default::default(),
+    };
     VistaPillola {
+        sessione,
+        comando,
         umore,
         livello: v.livello,
         fonte: v.fonte,
@@ -103,7 +117,8 @@ pub fn icona_fonte(f: Fonte) -> Image {
 }
 
 /// I pulsanti della pillola allargata: quelli della voce, ma con il testo tagliato un consenso
-/// (pulsante delicato) diventa «Apri» (pannello su quella voce, testo intero, lì si decide).
+/// (pulsante delicato) diventa «Apri» (pannello su quella voce, testo intero, lì si decide). Nel
+/// bloccante il testo è la sessione più il comando: basta che uno dei due si accorci.
 pub fn pulsanti_pillola(pulsanti: &[Pulsante], testo_tagliato: bool) -> Vec<Pulsante> {
     pulsanti
         .iter()
@@ -209,6 +224,19 @@ pub fn imposta(ui: &Pillola, v: &VistaPillola) {
     ui.set_messaggio(v.testo.as_str().into());
     if ui.get_altri() != v.altri.as_str() {
         ui.set_altri(v.altri.as_str().into());
+    }
+    // Ridisegno F4, Task 5: la capsula «+N» del bloccante (`altre`, senza lo spazio di « +N»),
+    // sessione e comando del permesso. Prima dei pulsanti: `testo-tagliato` li misura. `altre` la
+    // scrive anche l'arbitro per l'attività (Task 6); fino ad allora solo qui.
+    let altre = v.altri.trim_start();
+    if ui.get_altre() != altre {
+        ui.set_altre(altre.into());
+    }
+    if ui.get_sessione() != v.sessione.as_str() {
+        ui.set_sessione(v.sessione.as_str().into());
+    }
+    if ui.get_comando() != v.comando.as_str() {
+        ui.set_comando(v.comando.as_str().into());
     }
     if allargata {
         ui.set_icona_fonte(icona_fonte(v.fonte));

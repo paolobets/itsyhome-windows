@@ -74,12 +74,12 @@ pub const ALTEZZA_FINESTRA_PILLOLA: f32 = ALTEZZA_BLOCCANTE + 2.0 * MARGINE_AURA
 /// aperto, `(x, y)` logici (`scarto-occhi-attenzione` / `scarto-occhi-bloccante` in
 /// pillola.slint): x rispetto al centro della finestra, y rispetto agli occhi della pillola a
 /// riposo. Il pannello aperto da lì fa partire gli occhi da qui (più `SCARTO_OCCHI_PANNELLO_Y`).
-/// Occhi a 36 dal bordo sinistro della pillola (dopo l'icona della fonte), ingombro 21:
-/// x = -larghezza/2 + 46,5; y = metà della pillola meno metà della pillola a riposo.
+/// Occhi al centro della fascia di 28 dopo il margine di 14 (ridisegno F4, Task 5, come
+/// l'attività): x = -larghezza/2 + 28; y = metà della pillola meno metà della pillola a riposo.
 #[cfg_attr(not(test), allow(dead_code))] // confrontata con Slint in `test_ui`
-pub const SCARTO_OCCHI_ATTENZIONE: (f32, f32) = (-153.5, 2.0);
+pub const SCARTO_OCCHI_ATTENZIONE: (f32, f32) = (-172.0, 2.0);
 #[cfg_attr(not(test), allow(dead_code))] // confrontata con Slint in `test_ui`
-pub const SCARTO_OCCHI_BLOCCANTE: (f32, f32) = (-223.5, 4.0);
+pub const SCARTO_OCCHI_BLOCCANTE: (f32, f32) = (-242.0, 4.0);
 /// Altezza della riga alta del pannello (`altezza-riga` in pannello.slint, ridisegno F1): 44,
 /// più alta della pillola a riposo (32). Gli occhi del pannello stanno a metà (22), quelli della
 /// pillola a 16: all'apertura partono da lì (`SCARTO_OCCHI_PANNELLO_Y`) e scendono al loro posto.
@@ -613,12 +613,12 @@ mod test {
 
     #[test]
     fn da_ti_cerca_gli_occhi_del_pannello_partono_da_quelli_della_pillola() {
-        // Nella pillola che chiama gli occhi stanno a sinistra, dopo l'icona della fonte: occhi a
-        // 36 px dal bordo sinistro (14 + icona 14 + 8), larghi 7 e distanti 7 (ingombro 21):
-        // centro a 46,5 px dal bordo. In altezza a metà della pillola (36 o 40), che è più alta
-        // della riga del pannello (32). Il pannello, aperto da lì, fa partire i suoi occhi da
-        // `partenza-occhi` = scarto rispetto al proprio centro, poi li porta al centro.
-        let occhi_dal_bordo = 36.0 + (2.0 * 7.0 + 7.0) / 2.0;
+        // Nella pillola che chiama gli occhi stanno a sinistra (ridisegno F4, Task 5): al centro
+        // della fascia di 28 dopo il margine di 14, cioè a 28 px dal bordo. In altezza a metà
+        // della pillola (36 o 40), che è più alta della riga del pannello (32). Il pannello, aperto
+        // da lì, fa partire i suoi occhi da `partenza-occhi` = scarto rispetto al proprio centro,
+        // poi li porta al centro.
+        let occhi_dal_bordo = 14.0 + 28.0 / 2.0;
         for (larghezza, altezza, scarto, nome) in [
             (400.0, 36.0, SCARTO_OCCHI_ATTENZIONE, "attenzione"),
             (540.0, 40.0, SCARTO_OCCHI_BLOCCANTE, "bloccante"),

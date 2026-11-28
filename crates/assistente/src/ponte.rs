@@ -980,7 +980,9 @@ pub fn collega(
             return;
         }
         // `voce`: quella che la pillola aveva resa insieme ai pulsanti; se nel frattempo è
-        // cambiata il clic non vale (e non finisce su un'altra richiesta).
+        // cambiata il clic non vale (e non finisce su un'altra richiesta). Nei 600 ms dopo un
+        // cambio della voce mostrata non vale nessun pulsante, «Nega» compreso (ridisegno F4,
+        // Task 5: `azione_pillola` passa dalla guardia di `azione_voce`).
         if let Some(p) = self::ponte() {
             p.azione_pillola(&voce, &pulsante);
         }

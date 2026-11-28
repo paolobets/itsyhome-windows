@@ -7403,6 +7403,259 @@ mod accessibilita {
         assert!(b == 0 && v == 0, "sfumata: nessuna luce ({b} blu, {v} verdi)");
     }
 
+    /// Un permesso di Claude Code nella pillola, come lo scrive Rust (`pillola::vista` e
+    /// `pillola::imposta`): la voce `id` col nome della sessione e il comando, «Nega» e «Consenti»,
+    /// e `altri` bloccanti più nuovi dietro di lei (« +N»).
+    fn permesso_nella_pillola(p: &Pillola, id: &str, sessione: &str, comando: &str, altri: usize) {
+        use crate::attenzione::{Attese, DatiPermesso, Livello, Pulsante};
+        let t = std::time::Instant::now();
+        let mut a = Attese::default();
+        let mut v = crate::attenzione::test::voce(id, Livello::Bloccante, t - std::time::Duration::from_secs(60));
+        v.fonte = crate::attenzione::Fonte::Claude;
+        v.titolo = format!("Claude chiede: Comando {comando}");
+        v.pulsanti = vec![Pulsante::new("nega", "Nega"), Pulsante::delicato("consenti", "Consenti")];
+        v.permesso = Some(DatiPermesso {
+            sessione: sessione.into(),
+            strumento: "Comando".into(),
+            campo: "TERMINALE".into(),
+            comando: comando.into(),
+            cartella: sessione.into(),
+            alle: 0,
+        });
+        a.metti(v);
+        for i in 0..altri {
+            a.metti(crate::attenzione::test::voce(&format!("altro.{i}"), Livello::Bloccante, t));
+        }
+        crate::pillola::imposta(p, &crate::pillola::vista(crate::umore::Umore::TiCerca, &a, t));
+    }
+
+    /// Un clic sinistro sulla pillola nel punto (x, y) della finestra: `mosso` = il puntatore ci
+    /// arriva da un punto accanto (come una mano), altrimenti premuto e rilasciato da fermo.
+    fn clic_sulla_pillola(p: &Pillola, x: f32, y: f32, mosso: bool) {
+        use slint::platform::{PointerEventButton, WindowEvent};
+        let posizione = slint::LogicalPosition::new(x, y);
+        if mosso {
+            p.window().dispatch_event(WindowEvent::PointerMoved { position: slint::LogicalPosition::new(x - 1.0, y) });
+            p.window().dispatch_event(WindowEvent::PointerMoved { position: posizione });
+        }
+        p.window().dispatch_event(WindowEvent::PointerPressed { position: posizione, button: PointerEventButton::Left });
+        p.window().dispatch_event(WindowEvent::PointerReleased { position: posizione, button: PointerEventButton::Left });
+    }
+
+    /// Il canale rosso più alto nella fascia [x0, x1) × [y0, y1) logici della foto (il testo
+    /// bianco arriva a 255, il grigio `testo-2` a 0xc4; la luce blu dal basso resta bassa in rosso).
+    fn rosso_massimo(foto: &slint::SharedPixelBuffer<slint::Rgba8Pixel>, scala: f32, (x0, x1): (f32, f32), (y0, y1): (f32, f32)) -> u8 {
+        let mut massimo = 0;
+        for y in (y0 * scala) as usize..(y1 * scala) as usize {
+            for x in (x0 * scala) as usize..(x1 * scala) as usize {
+                massimo = massimo.max(foto.as_slice()[y * foto.width() as usize + x].r);
+            }
+        }
+        massimo
+    }
+
+    /// Ridisegno F4, Task 5 (bozza `tc-pill-casa`): l'attenzione è alta 36, con gli occhi piccoli
+    /// a sinistra, l'icona del modulo, il fatto in grassetto e bianco e il resto in grigio; stato
+    /// `attenzione`, luce del tono `guarda` (blu) dal basso. Disegno vero (skia senza schermo).
+    #[test]
+    fn pillola_attenzione_icona_e_fatto() {
+        use crate::finestre::{ALTEZZA_ATTENZIONE, LARGHEZZA_ATTENZIONE};
+        use crate::{StatoPillolaUi, TonoModuloUi};
+        super::piattaforma_che_disegna();
+        let p = Pillola::new().expect("pillola");
+        p.show().expect("pillola mostrata nel backend di prova");
+        p.set_aspetto(AspettoPillolaUi::Allargata);
+        p.set_icona_fonte(crate::pillola::icona_fonte(crate::attenzione::Fonte::Casa));
+        p.set_messaggio("Garage aperto".into());
+        p.set_messaggio_resto("da 40 min".into());
+        crate::pillola::scrivi_stato(&p);
+        fine_arrivo();
+        fine_luce();
+        assert_eq!((p.get_stato(), p.get_tono()), (StatoPillolaUi::Attenzione, TonoModuloUi::Guarda));
+        assert_eq!((p.get_larghezza_pillola(), p.get_altezza_pillola()), (LARGHEZZA_ATTENZIONE, ALTEZZA_ATTENZIONE));
+        assert_eq!(ALTEZZA_ATTENZIONE, 36.0, "attenzione alta 36");
+        assert_eq!(p.get_altezza_occhi(), 8.0, "occhi piccoli come nell'attività");
+        assert!(!p.get_testo_tagliato(), "il fatto ci sta tutto");
+        assert_eq!(elemento(&p, "Garage aperto da 40 min").accessible_role(), Some(AccessibleRole::Button));
+
+        let (foto, scala) = foto_pillola(&p);
+        let sinistra = (p.get_larghezza_finestra() - p.get_larghezza_pillola()) / 2.0;
+        let (alto, a) = (p.get_margine_aura(), p.get_altezza_pillola());
+        let righe = (alto + 9.0, alto + a - 9.0);
+        // Occhi (14..42), icona del modulo (52..68), poi il testo: nell'ordine della bozza.
+        assert!(rosso_massimo(&foto, scala, (sinistra + 14.0, sinistra + 42.0), righe) > 120, "gli occhi a sinistra");
+        let icona = rosso_massimo(&foto, scala, (sinistra + 52.0, sinistra + 68.0), righe);
+        assert!(icona > 120, "l'icona del modulo dopo gli occhi ({icona})");
+        let (xn, ln) = (p.get_x_nome_allerta(), p.get_larghezza_nome_allerta());
+        let (xr, lr) = (p.get_x_resto_allerta(), p.get_larghezza_resto_allerta());
+        assert!(xn >= 68.0 + 10.0 && ln > 40.0 && xr >= xn + ln && lr > 30.0, "testo dopo l'icona: {xn} {ln} {xr} {lr}");
+        let nome = rosso_massimo(&foto, scala, (sinistra + xn, sinistra + xn + ln), righe);
+        let resto = rosso_massimo(&foto, scala, (sinistra + xr, sinistra + xr + lr), righe);
+        let grigio = rgb_del_token("testo-2").0;
+        assert!(nome >= 245, "il fatto in bianco ({nome})");
+        assert!(resto.abs_diff(grigio) <= 8, "il resto in grigio: {resto}, atteso {grigio}");
+        let sorgente = include_str!("../ui/pillola.slint");
+        let inizio = sorgente.find("nome-allerta := Text").expect("il nome della pillola allargata");
+        assert!(sorgente[inizio..inizio + 500].contains("font-weight: 700"), "il fatto in grassetto");
+        // La luce blu del tono `guarda` dal basso, al centro.
+        let fondo = punto(&foto, scala, sinistra + p.get_larghezza_pillola() / 2.0, alto + a - 2.0);
+        assert!(fondo.b > 80 && fondo.b > fondo.r + 40, "luce blu dal basso: {fondo:?}");
+    }
+
+    /// Ridisegno F4, Task 5 (bozza `tc-pill-permesso`, D5): il permesso è 540 × 40 e fermo (finito
+    /// l'arrivo nulla si muove: due foto a 1 s di distanza sono identiche), occhi sorpresi (più alti
+    /// di 2 px), «Nega» e «Consenti» disegnati neutri, dello stesso grigio (come
+    /// `consenti_disegnato_neutro_come_nega` nel pannello).
+    #[test]
+    fn bloccante_540_per_40_fermo() {
+        use crate::finestre::{ALTEZZA_BLOCCANTE, LARGHEZZA_BLOCCANTE};
+        super::piattaforma_che_disegna();
+        let p = Pillola::new().expect("pillola");
+        p.show().expect("pillola mostrata nel backend di prova");
+        // Prima a riposo, disegnata: il permesso che arriva è un cambio vero (forma e luce si
+        // animano), non il primo valore.
+        fine_luce();
+        let _ = foto_pillola(&p);
+        permesso_nella_pillola(&p, "claude.permesso.1", "my-shop", "npm test -- checkout", 2);
+        assert_eq!(p.get_stato(), crate::StatoPillolaUi::Bloccante);
+        assert_eq!((p.get_larghezza_pillola(), p.get_altezza_pillola()), (LARGHEZZA_BLOCCANTE, ALTEZZA_BLOCCANTE));
+        assert_eq!((LARGHEZZA_BLOCCANTE, ALTEZZA_BLOCCANTE), (540.0, 40.0));
+        assert_eq!(p.get_altezza_occhi(), 8.0 + 2.0, "occhi sorpresi: più alti di 2 px");
+        assert!(!p.get_testo_tagliato(), "sessione e comando corti si leggono tutti");
+        assert_eq!((p.get_sessione().as_str(), p.get_comando().as_str(), p.get_altre().as_str()), ("my-shop", "npm test -- checkout", "+2"));
+        fine_arrivo();
+        fine_luce();
+        let (prima, _) = foto_pillola(&p);
+        avanza(1000);
+        slint::platform::update_timers_and_animations();
+        let (dopo, scala) = foto_pillola(&p);
+        assert!(prima.as_slice() == dopo.as_slice(), "fermo: dopo l'arrivo nulla si muove");
+
+        let colore = |nome: &str| {
+            let (x0, y0, _, y1) = rettangolo(&elemento(&p, nome));
+            let q = punto(&dopo, scala, x0 + 6.0, (y0 + y1) / 2.0);
+            (q.r, q.g, q.b)
+        };
+        let neutro = rgb_del_token("g3");
+        let vicino = |c: (u8, u8, u8)| c.0.abs_diff(neutro.0) <= 3 && c.1.abs_diff(neutro.1) <= 3 && c.2.abs_diff(neutro.2) <= 3;
+        let (nega, consenti) = (colore("Nega"), colore("Consenti"));
+        assert!(vicino(nega), "«Nega» disegnato {nega:?}, atteso il neutro {neutro:?}");
+        assert!(vicino(consenti), "«Consenti» disegnato {consenti:?}, atteso il neutro {neutro:?} (D5)");
+    }
+
+    /// Ridisegno F4, Task 5 (Review Focus 5): nel permesso un nome di sessione di 80 caratteri e un
+    /// comando di 200 non spostano «+2», «Nega» e il secondo pulsante (rettangoli identici a quelli
+    /// coi testi corti, a scala 1 e 1,75); si accorcia prima il nome, poi il comando; testo tagliato
+    /// = il secondo pulsante è «Apri» (dalla pillola non si consente). 10 px fra i pulsanti e
+    /// nessuna sovrapposizione.
+    #[test]
+    fn bloccante_testi_lunghi_pulsanti_fermi() {
+        use slint::platform::WindowEvent;
+        piattaforma_di_prova();
+        let sessione_lunga: String = "sessione-dal-nome-lunghissimo-".repeat(3).chars().take(80).collect();
+        let comando_lungo: String = "npm run test -- --watch --coverage ".repeat(6).chars().take(200).collect();
+        assert_eq!((sessione_lunga.chars().count(), comando_lungo.chars().count()), (80, 200));
+        for scala in [1.0f32, 1.75] {
+            let p = Pillola::new().expect("pillola");
+            p.show().expect("pillola mostrata nel backend di prova");
+            p.window().dispatch_event(WindowEvent::ScaleFactorChanged { scale_factor: scala });
+            p.window().set_size(slint::PhysicalSize::new(
+                (p.get_larghezza_finestra() * scala).round() as u32,
+                (p.get_altezza_finestra() * scala).round() as u32,
+            ));
+            let sinistra = (p.get_larghezza_finestra() - crate::finestre::LARGHEZZA_BLOCCANTE) / 2.0;
+            let secondo = |p: &Pillola| p.get_pulsanti().row_data(1).expect("due pulsanti");
+            // (capsula, «Nega», secondo pulsante), in coordinate della finestra.
+            let rettangoli = |p: &Pillola| {
+                let x = sinistra + p.get_capsula_x();
+                (
+                    (x, x + p.get_capsula_larghezza(), p.get_capsula_altezza()),
+                    rettangolo(&elemento(p, "Nega")),
+                    rettangolo(&elemento(p, secondo(p).testo.as_str())),
+                )
+            };
+
+            permesso_nella_pillola(&p, "claude.permesso.1", "my-shop", "npm test -- checkout", 2);
+            fine_arrivo();
+            assert!(!p.get_testo_tagliato(), "scala {scala}: testi corti interi");
+            assert_eq!(secondo(&p).testo, "Consenti");
+            let corti = rettangoli(&p);
+            let (capsula, nega, consenti) = corti;
+            assert_eq!((capsula.1 - capsula.0, capsula.2), (32.0, 28.0), "scala {scala}: capsula «+2» 32 × 28");
+            assert!(capsula.1 + 8.0 <= nega.0, "scala {scala}: la capsula prima di «Nega»: {capsula:?} {nega:?}");
+            assert!((consenti.0 - nega.2 - 10.0).abs() < 0.01, "scala {scala}: 10 px fra «Nega» e «Consenti»: {nega:?} {consenti:?}");
+            assert!(consenti.2 <= sinistra + 540.0, "scala {scala}: «Consenti» dentro la pillola");
+
+            // Nome lungo, comando corto: si accorcia il nome, il comando resta intero; il testo non
+            // si legge tutto, quindi «Apri».
+            permesso_nella_pillola(&p, "claude.permesso.1", &sessione_lunga, "ls -la", 2);
+            fine_arrivo();
+            assert!(p.get_nome_tagliato() && !p.get_resto_tagliato(), "scala {scala}: prima il nome");
+            assert!(p.get_testo_tagliato());
+            assert_eq!((secondo(&p).id.as_str(), secondo(&p).testo.as_str()), (crate::attenzione::PULSANTE_APRI, "Apri"));
+            assert_eq!(rettangoli(&p), corti, "scala {scala}: nulla si sposta col nome lungo");
+
+            // Tutti e due lunghi: il nome resta a 48 px, il comando prende il resto; fermi.
+            permesso_nella_pillola(&p, "claude.permesso.1", &sessione_lunga, &comando_lungo, 2);
+            fine_arrivo();
+            assert!(p.get_nome_tagliato() && p.get_resto_tagliato() && p.get_testo_tagliato());
+            assert_eq!(p.get_larghezza_nome_allerta(), 48.0, "scala {scala}: il nome si ferma a 48 px");
+            assert!(p.get_larghezza_resto_allerta() > 100.0, "scala {scala}: il comando prende il resto");
+            assert_eq!(secondo(&p).testo, "Apri");
+            assert_eq!(rettangoli(&p), corti, "scala {scala}: nulla si sposta coi testi lunghi");
+            let fine_testo = sinistra + p.get_x_resto_allerta() + p.get_larghezza_resto_allerta();
+            assert!(fine_testo + 8.0 <= capsula.0, "scala {scala}: il comando non copre la capsula: {fine_testo} {capsula:?}");
+            assert_eq!(p.get_larghezza_pillola(), 540.0);
+        }
+    }
+
+    /// Ridisegno F4, Task 5 (Review Focus 4): nei 600 ms dopo la comparsa del bloccante (Rust sposta
+    /// la guardia e la pillola conta un armamento) i pulsanti della pillola sono inerti: un clic su
+    /// «Nega», anche col puntatore mosso, non produce `azione`; a 600 ms sì. Come nel pannello, un
+    /// pulsante nato sotto il puntatore fermo non prende il clic ripetuto nello stesso punto: serve
+    /// il puntatore mosso sopra di lui dopo la comparsa.
+    #[test]
+    fn pillola_inerte_nei_primi_600_ms() {
+        piattaforma_di_prova();
+        let p = Pillola::new().expect("pillola");
+        p.show().expect("pillola mostrata nel backend di prova");
+        let azioni = std::rc::Rc::new(std::cell::RefCell::new(Vec::<String>::new()));
+        let a = azioni.clone();
+        p.on_azione(move |voce, id| a.borrow_mut().push(format!("{voce}:{id}")));
+        permesso_nella_pillola(&p, "claude.permesso.1", "my-shop", "ls", 0);
+        // La comparsa: `sposta_armamento` conta un armamento anche sulla pillola.
+        p.set_armamenti(p.get_armamenti() + 1);
+        fine_arrivo();
+        let (x, y) = centro(&elemento(&p, "Nega"));
+        assert!(p.get_inerte(), "appena comparso: inerte");
+        clic_sulla_pillola(&p, x, y, true);
+        assert!(azioni.borrow().is_empty(), "a 420 ms il clic non vale: {:?}", azioni.borrow());
+        avanza(150);
+        slint::platform::update_timers_and_animations();
+        assert!(p.get_inerte(), "a 570 ms ancora inerte");
+        clic_sulla_pillola(&p, x, y, true);
+        assert!(azioni.borrow().is_empty(), "a 570 ms il clic non vale: {:?}", azioni.borrow());
+        avanza(40);
+        slint::platform::update_timers_and_animations();
+        assert!(!p.get_inerte(), "a 610 ms non più inerte");
+        clic_sulla_pillola(&p, x, y, true);
+        assert_eq!(*azioni.borrow(), ["claude.permesso.1:nega"], "a 600 ms «Nega» vale");
+        azioni.borrow_mut().clear();
+
+        // Un altro permesso compare sotto il puntatore fermo: inerte per 600 ms, poi un clic da
+        // fermo nello stesso punto non vale; il puntatore che si muove sopra sì.
+        permesso_nella_pillola(&p, "claude.permesso.2", "blog", "ls", 0);
+        p.set_armamenti(p.get_armamenti() + 1);
+        fine_arrivo();
+        avanza(300);
+        slint::platform::update_timers_and_animations();
+        assert!(!p.get_inerte());
+        clic_sulla_pillola(&p, x, y, false);
+        assert!(azioni.borrow().is_empty(), "nato sotto il puntatore fermo: {:?}", azioni.borrow());
+        clic_sulla_pillola(&p, x, y, true);
+        assert_eq!(*azioni.borrow(), ["claude.permesso.2:nega"]);
+    }
+
     /// M3, Task 4: la pillola media dell'attività di Claude Code. Larga `LARGHEZZA_ATTIVITA`, i lati
     /// si nascondono, il nome per Narrator è quello a parole; da allargata l'attività non si vede.
     #[test]

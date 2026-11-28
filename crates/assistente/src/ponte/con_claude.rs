@@ -808,7 +808,11 @@ impl Ponte {
     pub(super) fn azione_pillola(&self, voce_resa: &str, pulsante: &str) {
         let mostrata = self.mostrato.borrow().as_ref().and_then(|v| v.voce_allargata().map(str::to_owned));
         if mostrata.as_deref() == Some(voce_resa) {
-            self.azione(voce_resa, pulsante);
+            // Ridisegno F4, Task 5: la stessa guardia dei pulsanti della voce nel pannello. Nei
+            // 600 ms dopo che la voce mostrata è cambiata (o è comparsa, o la pillola è tornata)
+            // si ignora anche «Nega»: un clic arrivato mentre la pillola cambia contenuto non
+            // decide su un pulsante appena nato sotto il puntatore. La pillola li mostra inerti.
+            self.azione_voce(voce_resa, pulsante, Instant::now());
         }
     }
 
@@ -850,10 +854,14 @@ impl Ponte {
     /// «Nega») fino a `ora + ARMAMENTO_CONSENTI`. A pannello aperto conta un armamento
     /// (`Pannello.armamenti`, ridisegno F2 Task 4; pre-flight C5: +1 se e solo se `dal` si sposta a
     /// pannello aperto), e il pannello mostra i pulsanti inerti per gli stessi 600 ms. Il pannello
-    /// non decide la guardia: la segue.
+    /// non decide la guardia: la segue. Lo stesso la pillola (ridisegno F4, Task 5:
+    /// `Pillola.armamenti`, +1 a ogni spostamento), i cui clic passano da `azione_pillola`.
     fn sposta_armamento(&self, ora: Instant) {
         self.claude_armamento.borrow().dal.set(ora + ARMAMENTO_CONSENTI);
         if let Some(p) = self.pannello.borrow().upgrade() {
+            p.set_armamenti(p.get_armamenti().wrapping_add(1));
+        }
+        if let Some(p) = self.pillola.upgrade() {
             p.set_armamenti(p.get_armamenti().wrapping_add(1));
         }
     }
@@ -2346,6 +2354,25 @@ mod test {
         armato(&p);
         p.azione_pillola(&voce_di(1), PULSANTE_CONSENTI);
         assert_eq!(rx2.try_recv(), Err(TryRecvError::Empty));
+    }
+
+    /// Ridisegno F4, Task 5 (Review Focus 4): la pillola segue la guardia dei 600 ms come il
+    /// pannello. Il permesso che compare sposta la guardia e la pillola conta un armamento (lo
+    /// mostra inerte); un clic dalla pillola dentro i 600 ms non decide, nemmeno «Nega»; dopo sì.
+    #[test]
+    fn pillola_ignora_i_clic_nei_600_ms() {
+        let (_s, p, pillola, _d) = ponte_di_prova();
+        let prima = pillola.get_armamenti();
+        let rx = permesso(&p, 1, "a");
+        assert!(pillola.get_armamenti() > prima, "la comparsa conta un armamento sulla pillola");
+        assert!(p.claude_armamento.borrow().dal.get() > Instant::now(), "guardia spostata");
+        assert_eq!(pillola.get_voce_id(), voce_di(1));
+        p.azione_pillola(&voce_di(1), PULSANTE_NEGA);
+        assert_eq!(rx.try_recv(), Err(TryRecvError::Empty), "dentro i 600 ms «Nega» dalla pillola non vale");
+        assert!(ha_voce(&p, &voce_di(1)));
+        armato(&p);
+        p.azione_pillola(&voce_di(1), PULSANTE_NEGA);
+        assert_eq!(rx.try_recv(), Ok(Decisione::Nega), "passati i 600 ms vale");
     }
 
     #[cfg(windows)]
