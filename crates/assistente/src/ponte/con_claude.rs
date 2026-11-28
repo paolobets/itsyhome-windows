@@ -1712,26 +1712,25 @@ mod test {
     /// allargato → pagina Agenti con la sua voce (ridisegno F2, Task 8, decisione di Paolo 5: il
     /// testo intero si legge nel dettaglio), anche senza risposta dalla pillola; un permesso senza
     /// riga di sessione (Claude scollegato, voce senza richiesta viva) → Coda col permesso aperto,
-    /// alla sua posizione (ripiego, pre-flight C9); un'attenzione allargata (di Claude, di Casa,
-    /// del PC) → la Coda con la sua voce (ridisegno F4, Task 6; prima la pagina del modulo);
-    /// pillola col puntino → Coda; attività di Claude → Agenti; riposo → Panoramica. Sostituisce
-    /// i test di `Espandi`.
+    /// alla sua posizione (ripiego, pre-flight C9); voce allargata di Claude che non è un permesso
+    /// → Agenti; di Casa → Casa; del PC → PC; pillola col puntino → Coda; attività di Claude →
+    /// Agenti; riposo → Panoramica. Sostituisce i test di `Espandi`.
     #[test]
     fn dalla_pillola_alla_destinazione() {
         use crate::ponte::DallaPillola;
         let (_s, p, pillola, _d) = ponte_di_prova();
-        let dove = |p: &Ponte| p.apertura_dalla_pillola();
+        let dove = |p: &Ponte| p.apertura_dalla_pillola(pillola.get_attivita_visibile());
         // Riposo: la Panoramica.
         assert_eq!(dove(&p), DallaPillola::Panoramica, "riposo");
         // Claude lavora e la pillola lo dice: Agenti.
         manda(&p, ev("a", TipoEvento::UserPromptSubmit));
         assert!(pillola.get_attivita_visibile());
         assert_eq!(dove(&p), DallaPillola::Vista("agenti"), "attività di Claude");
-        // Voci allargate (attenzione appena arrivata): la Coda, con la loro voce (la sola, al posto 0).
-        for (id, fonte) in [("casa.x", Fonte::Casa), ("pc.x", Fonte::Pc), ("claude.x.fatto", Fonte::Claude)] {
+        // Voci allargate (attenzione appena arrivata): la pagina del loro modulo.
+        for (id, fonte, vista) in [("casa.x", Fonte::Casa, "casa"), ("pc.x", Fonte::Pc, "pc"), ("claude.x.fatto", Fonte::Claude, "agenti")] {
             p.metti_voce(voce_di_prova(id, fonte, Livello::Attenzione, false), false);
             assert!(!pillola.get_attivita_visibile(), "{id}: allargata, niente attività");
-            assert_eq!(dove(&p), DallaPillola::VoceInCoda(0), "{id}");
+            assert_eq!(dove(&p), DallaPillola::Vista(vista), "{id}");
             p.togli_voce(id);
         }
         // Un permesso allargato di una sessione con la sua riga: la pagina Agenti, con la sua voce
@@ -2124,35 +2123,37 @@ mod test {
 
     /// Ridisegno F4, Task 6: il clic sulla pillola apre il pannello sul modulo dell'elemento
     /// mostrato, per ognuno dei cinque `Mostra`: riposo → Panoramica; attività → Agenti; fatto →
-    /// Agenti; attenzione → la Coda con la sua voce; bloccante (permesso) → Agenti con la sua
-    /// sessione (F2). Aprire il pannello segna visto il fatto mostrato: la luce passa a sfumare.
+    /// Agenti; attenzione → la pagina del suo modulo (Casa; spec §5.4, ruling del coordinatore);
+    /// bloccante (permesso) → Agenti con la sua sessione (F2). Aprire il pannello segna visto il
+    /// fatto mostrato: la luce passa a sfumare.
     #[test]
     fn clic_sulla_pillola_apre_il_modulo_mostrato() {
         use crate::arbitro::Mostra;
         use crate::ponte::DallaPillola;
         let (_s, p, pillola, _d) = ponte_di_prova();
         let mostra = |p: &Ponte| p.mostrato.borrow().as_ref().map(|v| v.mostra.clone());
+        let dove = |p: &Ponte| p.apertura_dalla_pillola(pillola.get_attivita_visibile());
         assert_eq!(mostra(&p), Some(Mostra::Riposo { puntino: None }));
-        assert_eq!(p.apertura_dalla_pillola(), DallaPillola::Panoramica, "riposo");
+        assert_eq!(dove(&p), DallaPillola::Panoramica, "riposo");
 
         p.metti_voce(voce_di_prova("casa.info", Fonte::Casa, Livello::Informazione, false), false);
         p.metti_voce(voce_di_prova("casa.garage", Fonte::Casa, Livello::Attenzione, false), false);
         assert_eq!(mostra(&p), Some(Mostra::Attenzione { voce_id: "casa.garage".into() }));
-        assert_eq!(p.apertura_dalla_pillola(), DallaPillola::VoceInCoda(0), "attenzione: la sua voce nella Coda");
+        assert_eq!(dove(&p), DallaPillola::Vista("casa"), "attenzione: la pagina del suo modulo");
         p.togli_voce("casa.garage");
         assert_eq!(mostra(&p), Some(Mostra::Riposo { puntino: Some(Livello::Informazione) }));
-        assert_eq!(p.apertura_dalla_pillola(), DallaPillola::Vista("coda"), "riposo col puntino: la Coda (F1)");
+        assert_eq!(dove(&p), DallaPillola::Vista("coda"), "riposo col puntino: la Coda (F1)");
         p.togli_voce("casa.info");
 
         let t = Instant::now();
         p.claude_evento(ev("a", TipoEvento::UserPromptSubmit), SEQUENZA.fetch_add(1, Ordering::Relaxed), t);
         assert!(matches!(mostra(&p), Some(Mostra::Attivita { .. })));
-        assert_eq!(p.apertura_dalla_pillola(), DallaPillola::Vista("agenti"), "attività");
+        assert_eq!(dove(&p), DallaPillola::Vista("agenti"), "attività");
 
         p.claude_evento(ev("a", TipoEvento::Stop), SEQUENZA.fetch_add(1, Ordering::Relaxed), t + Duration::from_secs(1));
         assert!(matches!(mostra(&p), Some(Mostra::Fatto { visto_alle: None, .. })));
         assert!(!pillola.get_fatto_visto());
-        assert_eq!(p.apertura_dalla_pillola(), DallaPillola::Vista("agenti"), "fatto");
+        assert_eq!(dove(&p), DallaPillola::Vista("agenti"), "fatto");
         // Il pannello si apre (dal clic): il fatto è visto da adesso, la luce sfuma.
         let _pannello = con_pannello(&p);
         assert!(matches!(mostra(&p), Some(Mostra::Fatto { visto_alle: Some(_), .. })), "{:?}", mostra(&p));
@@ -2163,7 +2164,7 @@ mod test {
         manda(&p, ev("b", TipoEvento::UserPromptSubmit));
         let _r = permesso(&p, 1, "b");
         assert_eq!(mostra(&p), Some(Mostra::Bloccante { voce_id: voce_di(1), altri: 0 }));
-        assert_eq!(p.apertura_dalla_pillola(), DallaPillola::Permesso(voce_di(1)), "bloccante: Agenti con la sessione");
+        assert_eq!(dove(&p), DallaPillola::Permesso(voce_di(1)), "bloccante: Agenti con la sessione");
     }
 
     /// Ridisegno F4, Task 6: un fatto guardato sfuma per 2,8 s (la sveglia singola lo segue) e poi

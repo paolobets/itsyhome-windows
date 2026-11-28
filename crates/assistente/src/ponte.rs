@@ -62,9 +62,6 @@ pub enum DallaPillola {
     /// Ripiego: un permesso senza riga nella pagina Agenti (la sessione non c'è più, Claude
     /// scollegato) si apre sulla Coda, già aperto alla sua posizione (testo intero; dec. 11).
     PermessoInCoda(i32),
-    /// Un'attenzione mostrata dalla pillola (ridisegno F4, Task 6): la Coda, con la voce aperta
-    /// alla sua posizione.
-    VoceInCoda(i32),
     /// Sulla Panoramica.
     Panoramica,
 }
@@ -2042,16 +2039,24 @@ impl Ponte {
     }
 
     /// Dove si apre il pannello da un clic sulla pillola: sul modulo dell'elemento che la pillola
-    /// mostra (ridisegno F4, Task 6, dalla scelta dell'arbitro). Il bloccante di un permesso porta
-    /// alla pagina Agenti con la riga della sua sessione e il permesso nel dettaglio (decisione di
-    /// Paolo 5, F2: lì si legge il comando e la sessione prima di decidere), e se la sua sessione
-    /// non ha una riga alla Coda col testo intero; un altro bloccante alla pagina del suo modulo;
-    /// un'attenzione alla Coda, con la voce aperta; fatto e attività alla pagina del loro modulo; a
-    /// riposo col puntino la Coda (qualcosa aspetta, come in F1), senza la Panoramica.
-    pub fn apertura_dalla_pillola(&self) -> DallaPillola {
+    /// mostra (ridisegno F4, Task 6, dalla scelta dell'arbitro; spec §5.4). Il bloccante di un
+    /// permesso porta alla pagina Agenti con la riga della sua sessione e il permesso nel dettaglio
+    /// (decisione di Paolo 5, F2: lì si legge il comando e la sessione prima di decidere), e se la
+    /// sua sessione non ha una riga alla Coda col testo intero; un altro bloccante e un'attenzione
+    /// alla pagina del loro modulo (Casa, PC, Agenti; la Coda per le voci di prova); fatto e
+    /// attività alla pagina del loro modulo, se la pillola ne mostra il nome
+    /// (`attivita_visibile`: né allargata né ritirata); a riposo col puntino la Coda (qualcosa
+    /// aspetta, come in F1), senza la Panoramica.
+    pub fn apertura_dalla_pillola(&self, attivita_visibile: bool) -> DallaPillola {
         let Some(v) = self.mostrato.borrow().clone() else { return DallaPillola::Panoramica };
         let attese = self.attese.borrow();
-        let in_coda = |id: &str| attese.ordinate().iter().position(|x| x.id == id).map(|i| i as i32);
+        let pagina = |fonte: Fonte| match fonte {
+            Fonte::Claude => DallaPillola::Vista("agenti"),
+            Fonte::Casa => DallaPillola::Vista("casa"),
+            Fonte::Pc => DallaPillola::Vista("pc"),
+            // Le voci di prova non hanno una pagina: la Coda le mostra.
+            Fonte::Prova => DallaPillola::Vista("coda"),
+        };
         match &v.mostra {
             Mostra::Bloccante { voce_id, .. } => match attese.voce(voce_id) {
                 // Il permesso lo dice l'identità della voce, non i suoi pulsanti (senza risposta dalla
@@ -2061,20 +2066,19 @@ impl Ponte {
                     if self.permesso_ha_riga(voce_id) {
                         DallaPillola::Permesso(voce_id.clone())
                     } else {
-                        in_coda(voce_id).map_or(DallaPillola::Panoramica, DallaPillola::PermessoInCoda)
+                        match attese.ordinate().iter().position(|x| x.id == *voce_id) {
+                            Some(i) => DallaPillola::PermessoInCoda(i as i32),
+                            None => DallaPillola::Panoramica,
+                        }
                     }
                 }
-                Some(x) => match x.fonte {
-                    Fonte::Claude => DallaPillola::Vista("agenti"),
-                    Fonte::Casa => DallaPillola::Vista("casa"),
-                    Fonte::Pc => DallaPillola::Vista("pc"),
-                    // Le voci di prova non hanno una pagina: la Coda le mostra.
-                    Fonte::Prova => DallaPillola::Vista("coda"),
-                },
+                Some(x) => pagina(x.fonte),
                 None => DallaPillola::Panoramica,
             },
-            Mostra::Attenzione { voce_id } => in_coda(voce_id).map_or(DallaPillola::Panoramica, DallaPillola::VoceInCoda),
-            Mostra::Fatto { .. } | Mostra::Attivita { .. } if !v.modulo.is_empty() => DallaPillola::Vista(v.modulo),
+            Mostra::Attenzione { voce_id } => attese.voce(voce_id).map_or(DallaPillola::Panoramica, |x| pagina(x.fonte)),
+            Mostra::Fatto { .. } | Mostra::Attivita { .. } if attivita_visibile && !v.modulo.is_empty() => {
+                DallaPillola::Vista(v.modulo)
+            }
             Mostra::Riposo { puntino: Some(_) } => DallaPillola::Vista("coda"),
             _ => DallaPillola::Panoramica,
         }
