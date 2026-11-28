@@ -7586,6 +7586,20 @@ mod accessibilita {
             assert!((consenti.0 - nega.2 - 10.0).abs() < 0.01, "scala {scala}: 10 px fra «Nega» e «Consenti»: {nega:?} {consenti:?}");
             assert!(consenti.2 <= sinistra + 540.0, "scala {scala}: «Consenti» dentro la pillola");
 
+            // Nome corto, comando lungo (il caso più comune): il nome resta intero, il comando si
+            // accorcia; il comando non si legge tutto, quindi «Apri» (regola M3, giro 1, I1). Il
+            // nome più corto dei 48 px che gli restano sempre: «blog».
+            permesso_nella_pillola(&p, "claude.permesso.1", "blog", &comando_lungo, 2);
+            fine_arrivo();
+            assert!(!p.get_nome_tagliato() && p.get_resto_tagliato(), "scala {scala}: si accorcia il comando");
+            assert!(p.get_testo_tagliato(), "scala {scala}: comando tagliato = testo tagliato");
+            assert_eq!(
+                (secondo(&p).id.as_str(), secondo(&p).testo.as_str(), secondo(&p).delicato),
+                (crate::attenzione::PULSANTE_APRI, "Apri", false),
+                "scala {scala}: col comando tagliato niente «Consenti»"
+            );
+            assert_eq!(rettangoli(&p), corti, "scala {scala}: nulla si sposta col comando lungo");
+
             // Nome lungo, comando corto: si accorcia il nome, il comando resta intero; il testo non
             // si legge tutto, quindi «Apri».
             permesso_nella_pillola(&p, "claude.permesso.1", &sessione_lunga, "ls -la", 2);
