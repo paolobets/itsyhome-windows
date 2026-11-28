@@ -969,7 +969,8 @@ export component Pannello inherits Window {
         scegli-riga-coda(i);
     }
 
-    // Da Rust: il pannello si apre dalla pillola su un permesso, già aperto nella Coda.
+    // Da Rust: il pannello si apre dalla pillola su un permesso, già aperto nella Coda, o su
+    // un'attenzione (la sua riga col fuoco).
     public function apri-coda-su(i: int) {
         apri-coda(i);
     }

@@ -131,8 +131,6 @@ pub struct Voce {
 
 /// Pulsanti di una voce: stanno anche nella pillola, quindi al massimo due.
 pub const MASSIMO_PULSANTI: usize = 2;
-/// Quanto resta larga la pillola per una voce di attenzione non ancora vista.
-pub const ALLARGATA_PER: Duration = Duration::from_secs(20);
 
 /// Le voci in attesa. `metti` con un id già presente aggiorna la voce e ne tiene l'ora di
 /// creazione (un aggiornamento non fa ripartire i 20 s della pillola larga); ma se il livello
@@ -201,50 +199,13 @@ impl Attese {
     }
 }
 
-/// Come sta la pillola (spec §3bis, precisazioni).
+/// Come sta la pillola (spec §3bis, precisazioni): la forma che ne segue dalla scelta
+/// dell'arbitro (`arbitro::Mostra`, ridisegno F4, Task 6), per le proprietà `aspetto` e `ferma`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum AspettoPillola {
     Riposo,
     Puntino,
     Allargata { voce_id: String, ferma: bool },
-}
-
-/// Un'attenzione allarga la pillola nei suoi primi 20 s, se non è stata vista.
-fn allarga_ancora(a: &Attese, v: &Voce, ora: Instant) -> bool {
-    v.livello == Livello::Attenzione && !a.vista(&v.id) && ora.saturating_duration_since(v.creata) < ALLARGATA_PER
-}
-
-pub fn aspetto_pillola(attese: &Attese, ora: Instant) -> AspettoPillola {
-    let ordinate = attese.ordinate();
-    // Fra più bloccanti la pillola chiama per **il più vecchio** (da quanto aspetta); il pannello
-    // resta nell'ordine di `ordinate`.
-    if let Some(b) = ordinate.iter().filter(|v| v.livello == Livello::Bloccante).min_by_key(|v| v.creata) {
-        return AspettoPillola::Allargata { voce_id: b.id.clone(), ferma: true };
-    }
-    if let Some(a) = ordinate.iter().find(|v| allarga_ancora(attese, v, ora)) {
-        return AspettoPillola::Allargata { voce_id: a.id.clone(), ferma: false };
-    }
-    if ordinate.is_empty() {
-        AspettoPillola::Riposo
-    } else {
-        AspettoPillola::Puntino
-    }
-}
-
-/// Quanti bloccanti ci sono oltre a quello che la pillola mostra: la pillola aggiunge « +N».
-pub fn altri_bloccanti(a: &Attese) -> usize {
-    a.voci.iter().filter(|v| v.livello == Livello::Bloccante).count().saturating_sub(1)
-}
-
-/// Fra quanto l'aspetto della pillola cambierà da solo (fine dei 20 s di un'attenzione); `None`
-/// se nulla scade: solo allora serve una sveglia.
-pub fn prossimo_cambio_aspetto(attese: &Attese, ora: Instant) -> Option<Duration> {
-    attese
-        .voci
-        .iter()
-        .filter(|v| allarga_ancora(attese, v, ora))
-        .map(|v| (v.creata + ALLARGATA_PER).saturating_duration_since(ora))
-        .min()
 }
 
 /// Il livello più urgente in attesa (per l'umore).
@@ -583,6 +544,27 @@ pub fn toast(v: &Voce, pannello_aperto: bool) -> bool {
 #[cfg(test)]
 pub(crate) mod test {
     use super::*;
+    use crate::arbitro::{Arbitro, Mostra, ALLARGATA_PER};
+
+    /// L'aspetto della pillola per queste voci, come lo sceglie l'arbitro (ridisegno F4, Task 6:
+    /// `aspetto_pillola` di prima non c'è più; i test della pillola passano dall'arbitro, che ha
+    /// la stessa precedenza fra voci).
+    fn aspetto_pillola(a: &Attese, ora: Instant) -> AspettoPillola {
+        match Arbitro::default().scegli(a, &[], &[], false, ora) {
+            Mostra::Bloccante { voce_id, .. } => AspettoPillola::Allargata { voce_id, ferma: true },
+            Mostra::Attenzione { voce_id } => AspettoPillola::Allargata { voce_id, ferma: false },
+            Mostra::Riposo { puntino: Some(_) } => AspettoPillola::Puntino,
+            _ => AspettoPillola::Riposo,
+        }
+    }
+
+    /// Quanti bloccanti ci sono oltre a quello che la pillola mostra (il `altri` dell'arbitro).
+    fn altri_bloccanti(a: &Attese) -> usize {
+        match Arbitro::default().scegli(a, &[], &[], false, Instant::now()) {
+            Mostra::Bloccante { altri, .. } => altri,
+            _ => 0,
+        }
+    }
 
     fn avanzamento(frazione: f32, livello: Livello) -> Avanzamento {
         Avanzamento { id: "prova".into(), frazione, livello }

@@ -286,26 +286,8 @@ fn lavorano(s: &Sessioni, ora: Instant) -> Vec<(&Sessione, Duration)> {
         .collect()
 }
 
-/// Le tre parti della pillola dell'attività (ridisegno F4, Task 4): il nome in grassetto
-/// «Claude», il resto in grigio «Modifica» e il cronometro «3:12», che sta sempre intero. Con più
-/// sessioni che lavorano il resto è «2 sessioni» e il cronometro quello della più lunga. `None` se
-/// nessuna lavora. Fino al Task 6 (l'arbitro, con `attivita_di_agenti`) la pillola usa queste.
-pub fn parti_attivita(s: &Sessioni, ora: Instant) -> Option<(String, String, String)> {
-    let l = lavorano(s, ora);
-    match l.as_slice() {
-        [] => None,
-        [(una, durata)] => {
-            Some(("Claude".into(), strumento_italiano(una.strumento.as_deref()), durata_breve(*durata)))
-        }
-        _ => {
-            let piu_lunga = l.iter().map(|(_, d)| *d).max().unwrap_or(Duration::ZERO);
-            Some(("Claude".into(), format!("{} sessioni", l.len()), durata_breve(piu_lunga)))
-        }
-    }
-}
-
 /// Quanto dura, a parole, per Narrator: «meno di un minuto», «3 minuti», «1 ora e 2 minuti».
-fn durata_parlata(d: Duration) -> String {
+pub fn durata_parlata(d: Duration) -> String {
     let minuti = d.as_secs() / 60;
     let minuti_testo = |m: u64| if m == 1 { "1 minuto".to_owned() } else { format!("{m} minuti") };
     match minuti {
@@ -323,31 +305,10 @@ fn durata_parlata(d: Duration) -> String {
     }
 }
 
-/// Il nome della pillola media per Narrator: «Claude, Modifica, 3 minuti»; con più sessioni
-/// «Claude, 2 sessioni, 3 minuti»; con una sola sessione titolata «Claude, Sistemare il restyle,
-/// Modifica, 3 minuti». Cambia una volta al minuto, non a ogni secondo.
-pub fn nome_attivita(s: &Sessioni, ora: Instant) -> Option<String> {
-    let l = lavorano(s, ora);
-    match l.as_slice() {
-        [] => None,
-        [(una, durata)] => {
-            // Col titolo della sessione, se ne ha uno; la cartella qui non c'è mai stata.
-            let titolo = testo_pulito(&una.titolo);
-            let titolo = if titolo.is_empty() { String::new() } else { format!("{titolo}, ") };
-            Some(format!("Claude, {titolo}{}, {}", strumento_italiano(una.strumento.as_deref()), durata_parlata(*durata)))
-        }
-        _ => {
-            let piu_lunga = l.iter().map(|(_, d)| *d).max().unwrap_or(Duration::ZERO);
-            Some(format!("Claude, {} sessioni, {}", l.len(), durata_parlata(piu_lunga)))
-        }
-    }
-}
-
 /// Ridisegno F4, Task 4: le sessioni al lavoro come attività del modulo Agenti, per l'arbitro
 /// della pillola. Nome = quello della sessione (`nome_visto`: titolo, cartella o «Claude»), resto =
 /// lo strumento in italiano; `dal` e `iniziata` = da quando lavora. L'id è l'impronta della
 /// sessione (come nelle voci), mai il `session_id`. Nessun testo di prompt.
-#[allow(dead_code)] // usato dal Task 6 (il ponte passa all'arbitro)
 pub fn attivita_di_agenti(s: &Sessioni, ora: Instant) -> Vec<crate::arbitro::Attivita> {
     lavorano(s, ora)
         .into_iter()
@@ -365,8 +326,7 @@ pub fn attivita_di_agenti(s: &Sessioni, ora: Instant) -> Vec<crate::arbitro::Att
 /// Ridisegno F4, Task 4: le sessioni che hanno finito e non sono ancora state guardate, come fatti
 /// del modulo Agenti. `finito` = l'ultimo evento della sessione (lo `Stop`); `durata` non c'è (la
 /// sessione non ricorda quanto ha lavorato). Un fatto già visto non si produce: l'istante in cui
-/// è stato guardato (da cui parte la sfumatura) lo tiene chi lo ha mostrato (Task 6).
-#[allow(dead_code)] // usato dal Task 6 (il ponte passa all'arbitro)
+/// è stato guardato (da cui parte la sfumatura) lo tiene il ponte (`Ponte::fatti_visti`).
 pub fn fatti_di_agenti(s: &Sessioni, _ora: Instant) -> Vec<crate::arbitro::Fatto> {
     s.elenco()
         .into_iter()
@@ -1216,28 +1176,6 @@ mod test {
     }
 
     #[test]
-    fn testo_attivita_una_e_piu_sessioni() {
-        let t = Instant::now();
-        let mut s = Sessioni::new();
-        assert_eq!(parti_attivita(&s, t), None);
-        con(&mut s, ev("a", TipoEvento::UserPromptSubmit), t);
-        let pre = EventoHook { strumento: Some("Edit".into()), ..ev("a", TipoEvento::PreToolUse) };
-        con(&mut s, pre, t + Duration::from_secs(1));
-        let ora = t + Duration::from_secs(192);
-        assert_eq!(parti_attivita(&s, ora), Some(("Claude".into(), "Modifica".into(), "3:12".into())));
-        assert_eq!(nome_attivita(&s, ora).as_deref(), Some("Claude, Modifica, 3 minuti"));
-        // Una seconda sessione, partita dopo: il numero e la durata della più lunga.
-        con(&mut s, ev("b", TipoEvento::UserPromptSubmit), t + Duration::from_secs(100));
-        assert_eq!(parti_attivita(&s, ora), Some(("Claude".into(), "2 sessioni".into(), "3:12".into())));
-        assert_eq!(nome_attivita(&s, ora).as_deref(), Some("Claude, 2 sessioni, 3 minuti"));
-        // Chi ha finito non conta.
-        con(&mut s, ev("a", TipoEvento::Stop), ora);
-        con(&mut s, ev("b", TipoEvento::Stop), ora);
-        assert_eq!(parti_attivita(&s, ora), None);
-        assert_eq!(nome_attivita(&s, ora), None);
-    }
-
-    #[test]
     fn durate() {
         assert_eq!(durata_breve(Duration::from_secs(7)), "0:07");
         assert_eq!(durata_breve(Duration::from_secs(192)), "3:12");
@@ -1630,22 +1568,6 @@ mod test {
         assert_eq!(voce_permesso(1, &permesso("ls"), "\u{200b}", Instant::now(), 0).dettaglio, "ls\nSessione: progetto-a");
         let nudo = EventoHook { cartella: String::new(), ..permesso("ls") };
         assert_eq!(voce_permesso(1, &nudo, "", Instant::now(), 0).dettaglio, "ls\nSessione: Claude");
-    }
-
-    #[test]
-    fn il_nome_per_narrator_dice_il_titolo_solo_se_c_e() {
-        let t = Instant::now();
-        let mut s = Sessioni::new();
-        con(&mut s, ev("a", TipoEvento::UserPromptSubmit), t);
-        let pre = EventoHook { strumento: Some("Edit".into()), ..ev("a", TipoEvento::PreToolUse) };
-        con(&mut s, pre, t);
-        let ora = t + Duration::from_secs(192);
-        assert_eq!(nome_attivita(&s, ora).as_deref(), Some("Claude, Modifica, 3 minuti"));
-        s.imposta_titolo("a", Some("Sistemare il restyle"));
-        assert_eq!(nome_attivita(&s, ora).as_deref(), Some("Claude, Sistemare il restyle, Modifica, 3 minuti"));
-        // Con più sessioni al lavoro: solo il numero, come prima.
-        con(&mut s, ev("b", TipoEvento::UserPromptSubmit), t);
-        assert_eq!(nome_attivita(&s, ora).as_deref(), Some("Claude, 2 sessioni, 3 minuti"));
     }
 
     fn riepilogo_con_spesa(micro: Option<&str>, aggiornato: Option<(u32, u32)>) -> Riepilogo {

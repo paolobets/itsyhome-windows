@@ -7152,7 +7152,7 @@ mod accessibilita {
 
         // Attività (Task 4, alta 36) e allargata di oggi (C4), col ritaglio che comprende le orecchie.
         p.set_testo_nome("Claude".into());
-        crate::pillola::scrivi_stato(&p);
+        crate::pillola::scrivi_stato(&p, crate::StatoPillolaUi::Attivita);
         assert_eq!(visibile(&p), visibile_pillola(LARGHEZZA_ATTIVITA, 36.0));
         p.set_aspetto(AspettoPillolaUi::Allargata);
         p.set_ferma(true);
@@ -7343,6 +7343,60 @@ mod accessibilita {
         assert_eq!(elemento(&p, nome).accessible_role(), Some(AccessibleRole::Button));
     }
 
+    /// Ridisegno F4, Task 6 (revisione del Task 4, m5): a scala 1 e 1,75 l'attività con un nome
+    /// lungo, il cronometro più largo e «+2» tiene la stessa geometria logica: larghezza ferma,
+    /// cronometro intero fra il nome e la capsula, capsula 32 × 28 a destra; il nome si accorcia.
+    /// La vista è quella che scrive Rust dalla scelta dell'arbitro (`pillola::imposta`).
+    #[test]
+    fn pillola_attivita_a_175_cronometro_e_capsula_dentro() {
+        use crate::arbitro::{Arbitro, Attivita};
+        use crate::finestre::LARGHEZZA_ATTIVITA;
+        use slint::platform::WindowEvent;
+        piattaforma_di_prova();
+        let t = std::time::Instant::now();
+        let lungo = "una sessione dal nome lunghissimo che non ci starebbe mai tutto nella pillola";
+        let at: Vec<Attivita> = [("a", "blog"), ("b", "conti"), ("c", lungo)]
+            .iter()
+            .enumerate()
+            .map(|(i, (id, nome))| Attivita {
+                modulo: "agenti",
+                id: (*id).into(),
+                nome: (*nome).into(),
+                resto: "Modifica".into(),
+                dal: Some(t),
+                iniziata: t + std::time::Duration::from_secs(i as u64),
+            })
+            .collect();
+        let a = crate::attenzione::Attese::default();
+        let m = Arbitro::default().scegli(&a, &at, &[], false, t);
+        let vista = crate::pillola::da_mostra(crate::umore::Umore::Tranquillo, &m, &a, &at, &[]);
+        let mut misure = vec![];
+        for scala in [1.0f32, 1.75] {
+            let p = Pillola::new().expect("pillola");
+            p.show().expect("pillola mostrata nel backend di prova");
+            p.window().dispatch_event(WindowEvent::ScaleFactorChanged { scale_factor: scala });
+            p.window().set_size(slint::PhysicalSize::new(
+                (p.get_larghezza_finestra() * scala).round() as u32,
+                (p.get_altezza_finestra() * scala).round() as u32,
+            ));
+            crate::pillola::imposta(&p, &vista);
+            crate::pillola::scrivi_tempo(&p, &vista, t + std::time::Duration::from_secs(3725));
+            assert_eq!(p.get_stato(), crate::StatoPillolaUi::Attivita);
+            assert_eq!((p.get_testo_nome().as_str(), p.get_altre().as_str(), p.get_cronometro().as_str()), (lungo, "+2", "1:02:05"));
+            assert_eq!(p.get_larghezza_pillola(), LARGHEZZA_ATTIVITA, "scala {scala}: larghezza ferma");
+            let (cx, cl) = (p.get_cronometro_x(), p.get_cronometro_larghezza());
+            let (kx, kl) = (p.get_capsula_x(), p.get_capsula_larghezza());
+            assert_eq!((kl, p.get_capsula_altezza()), (32.0, 28.0), "scala {scala}: capsula «+2» 32 × 28");
+            assert!(kx + kl <= LARGHEZZA_ATTIVITA - 4.0, "scala {scala}: la capsula dentro: {kx} + {kl}");
+            assert!(cl > 30.0 && cx + cl <= kx - 6.0, "scala {scala}: cronometro intero prima della capsula: {cx} + {cl}, {kx}");
+            assert!(cx >= 100.0, "scala {scala}: il cronometro non copre occhi, icona e nome: {cx}");
+            let nome = "ItsyHome, ".to_owned() + p.get_nome_attivita().as_str() + ", " + p.get_nome_altre().as_str();
+            assert_eq!(elemento(&p, &nome).accessible_role(), Some(AccessibleRole::Button), "scala {scala}");
+            misure.push((cx, cl, kx, kl));
+        }
+        assert_eq!(misure[0], misure[1], "la geometria logica non cambia con la scala");
+    }
+
     /// Ridisegno F4, Task 4 (bozza `tc-pill-fatto`): il fatto ha gli occhi ad arco «^ ^» e la luce
     /// blu (`petalo-3`) finché non lo guardi; visto, la luce passa subito al verde acqua
     /// (`petalo-5`) e sfuma in 2,8 s (una volta sola, nessun timer), poi nessuna luce.
@@ -7403,9 +7457,9 @@ mod accessibilita {
         assert!(b == 0 && v == 0, "sfumata: nessuna luce ({b} blu, {v} verdi)");
     }
 
-    /// Un permesso di Claude Code nella pillola, come lo scrive Rust (`pillola::vista` e
-    /// `pillola::imposta`): la voce `id` col nome della sessione e il comando, «Nega» e «Consenti»,
-    /// e `altri` bloccanti più nuovi dietro di lei (« +N»).
+    /// Un permesso di Claude Code nella pillola, come lo scrive Rust (la scelta dell'arbitro,
+    /// `pillola::da_mostra` e `pillola::imposta`): la voce `id` col nome della sessione e il
+    /// comando, «Nega» e «Consenti», e `altri` bloccanti più nuovi dietro di lei (« +N»).
     fn permesso_nella_pillola(p: &Pillola, id: &str, sessione: &str, comando: &str, altri: usize) {
         use crate::attenzione::{Attese, DatiPermesso, Livello, Pulsante};
         let t = std::time::Instant::now();
@@ -7426,7 +7480,8 @@ mod accessibilita {
         for i in 0..altri {
             a.metti(crate::attenzione::test::voce(&format!("altro.{i}"), Livello::Bloccante, t));
         }
-        crate::pillola::imposta(p, &crate::pillola::vista(crate::umore::Umore::TiCerca, &a, t));
+        let scelta = crate::arbitro::Arbitro::default().scegli(&a, &[], &[], false, t);
+        crate::pillola::imposta(p, &crate::pillola::da_mostra(crate::umore::Umore::TiCerca, &scelta, &a, &[], &[]));
     }
 
     /// Un clic sinistro sulla pillola nel punto (x, y) della finestra: `mosso` = il puntatore ci
@@ -7468,7 +7523,7 @@ mod accessibilita {
         p.set_icona_fonte(crate::pillola::icona_fonte(crate::attenzione::Fonte::Casa));
         p.set_messaggio("Garage aperto".into());
         p.set_messaggio_resto("da 40 min".into());
-        crate::pillola::scrivi_stato(&p);
+        crate::pillola::scrivi_stato(&p, StatoPillolaUi::Attenzione);
         fine_arrivo();
         fine_luce();
         assert_eq!((p.get_stato(), p.get_tono()), (StatoPillolaUi::Attenzione, TonoModuloUi::Guarda));
@@ -7687,7 +7742,9 @@ mod accessibilita {
             p.set_testo_nome(nome.into());
             p.set_testo_resto(resto.into());
             p.set_cronometro(cronometro.into());
-            crate::pillola::scrivi_stato(p);
+            // Lo stato lo sceglie l'arbitro (Task 6): senza testo, nessuna attività.
+            let stato = if nome.is_empty() { crate::StatoPillolaUi::Riposo } else { crate::StatoPillolaUi::Attivita };
+            crate::pillola::scrivi_stato(p, stato);
         };
         attivita(&p, "Claude", "Modifica", "3:12");
         p.set_nome_attivita("Claude, Modifica, 3 minuti".into());

@@ -8,12 +8,14 @@
 //! Un'attenzione allarga la pillola per `ALLARGATA_PER`; lo stesso **modulo** non la riallarga
 //! prima di `RIALLARGA_DOPO` (il limite è per modulo, non globale).
 
-use crate::attenzione::{Attese, Livello, Voce, ALLARGATA_PER};
+use crate::attenzione::{Attese, Livello, Voce};
 use crate::moduli::MODULI;
 use std::cmp::Reverse;
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
+/// Quanto resta larga la pillola per un'attenzione nuova (spostata da `attenzione` nel Task 6).
+pub const ALLARGATA_PER: Duration = Duration::from_secs(20);
 /// Dopo quanto lo stesso modulo può riallargare la pillola con un'altra attenzione.
 pub const RIALLARGA_DOPO: Duration = Duration::from_secs(10 * 60);
 /// Quanto dura la sfumatura verde acqua di un fatto già visto.

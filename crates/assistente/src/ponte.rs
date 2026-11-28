@@ -2,8 +2,9 @@
 //! sui preferiti ai comandi verso Home Assistant. Tiene anche le voci «In attesa» (notifiche di
 //! Home Assistant, casa irraggiungibile, batteria, prova) e decide umore e aspetto della pillola.
 
+use crate::arbitro::{Arbitro, Fatto, Mostra};
 use crate::attenzione::{
-    self, avanzamento_mostrato, livello_massimo, notifica_sistema, prossimo_cambio_aspetto, AspettoPillola, Attese, Avanzamento, Fonte, Livello, SorveglianzaCasa,
+    self, avanzamento_mostrato, livello_massimo, notifica_sistema, Attese, Avanzamento, Fonte, Livello, SorveglianzaCasa,
     SorveglianzaBatteria, Voce, ID_BATTERIA, ID_CASA_OFFLINE, ID_CASA_TOKEN, PREFISSO_BT, PREFISSO_NOTIFICA, PREFISSO_SISTEMA,
     PULSANTE_ARCHIVIA, PULSANTE_APRI, PULSANTE_HO_CAPITO, PULSANTE_IMPOSTAZIONI, PULSANTE_RIPROVA,
 };
@@ -61,6 +62,9 @@ pub enum DallaPillola {
     /// Ripiego: un permesso senza riga nella pagina Agenti (la sessione non c'è più, Claude
     /// scollegato) si apre sulla Coda, già aperto alla sua posizione (testo intero; dec. 11).
     PermessoInCoda(i32),
+    /// Un'attenzione mostrata dalla pillola (ridisegno F4, Task 6): la Coda, con la voce aperta
+    /// alla sua posizione.
+    VoceInCoda(i32),
     /// Sulla Panoramica.
     Panoramica,
 }
@@ -666,8 +670,19 @@ pub struct Ponte {
     dati_delle: RefCell<Option<String>>,
     /// Ultima vista della pillola mostrata, per non riscriverla senza motivo.
     mostrato: RefCell<Option<VistaPillola>>,
-    /// Gira solo mentre qualcosa scade da solo (contento, i 20 s di un'attenzione): nessun timer fisso.
+    /// Gira solo mentre qualcosa scade da solo (contento, i 20 s di un'attenzione, la sfumatura di
+    /// un fatto: `Arbitro::prossimo_cambio`): nessun timer fisso.
     sveglia: slint::Timer,
+    /// Chi decide che cosa mostra la pillola (ridisegno F4, Task 6): lo chiama solo
+    /// `scegli_pillola`.
+    arbitro: RefCell<Arbitro>,
+    /// I fatti già guardati (pannello aperto, anche dal clic sulla pillola), con l'istante in cui
+    /// lo sono stati: le sessioni sanno solo `vista`, e da quell'istante parte la sfumatura. Si
+    /// tengono finché la sessione li dà ancora come fatti o la sfumatura non è finita.
+    fatti_visti: RefCell<Vec<Fatto>>,
+    /// I fatti sostituiti da un'attività più nuova dello stesso modulo (id e fine): non tornano
+    /// quando l'attività sparisce. Si tengono finché la sessione li dà come fatti.
+    fatti_sostituiti: RefCell<std::collections::HashSet<(String, Instant)>>,
     /// Le voci «In attesa» e il loro modello per il pannello (sopravvive al pannello).
     attese: RefCell<Attese>,
     modello_attese: Rc<VecModel<VoceAttesaUi>>,
@@ -722,8 +737,7 @@ pub struct Ponte {
     /// campionano solo allora.
     pillola_mostrata: Cell<bool>,
     /// «Non disturbare» acceso (lo dicono i servizi di sistema: interruttore, schermo intero o
-    /// Windows). Usato dal Task 6 di F4, che lo passa all'arbitro della pillola.
-    #[allow(dead_code)]
+    /// Windows): passa all'arbitro della pillola.
     non_disturbare: Cell<bool>,
     /// Claude Code (M3, Task 4 e 7A): le sessioni, il tubo protetto (solo se collegato), la
     /// sveglia singola alla prossima scadenza di una sessione, il timer da un secondo del testo di
@@ -887,6 +901,9 @@ pub fn collega(
         compresse: RefCell::new(std::collections::HashSet::new()),
         mostrato: RefCell::new(None),
         sveglia: slint::Timer::default(),
+        arbitro: RefCell::new(Arbitro::default()),
+        fatti_visti: RefCell::new(Vec::new()),
+        fatti_sostituiti: RefCell::new(std::collections::HashSet::new()),
         attese: RefCell::new(Attese::default()),
         modello_attese: Rc::new(VecModel::default()),
         registro: RefCell::new(registro),
@@ -1170,12 +1187,16 @@ impl Ponte {
         self.aggiorna_umore();
     }
 
-    /// Ricalcola umore e aspetto della pillola e li porta alla pillola e, se aperto, al pannello.
-    /// Se qualcosa scadrà da solo (contento, i 20 s di un'attenzione), una sveglia singola li
-    /// ricalcola allora; altrimenti nessun timer.
+    /// Ricalcola umore e scelta della pillola e li porta alla pillola e, se aperto, al pannello.
+    /// Se qualcosa scadrà da solo (contento, i 20 s di un'attenzione, la sfumatura di un fatto),
+    /// una sveglia singola li ricalcola allora; altrimenti nessun timer. È l'unico punto che
+    /// chiama l'arbitro: voci, sessioni, «Non disturbare» e sveglie passano tutti di qui.
     fn aggiorna_umore(&self) {
+        self.aggiorna_umore_a(Instant::now());
+    }
+
+    fn aggiorna_umore_a(&self, ora: Instant) {
         self.casa.diagnosi().conta(Contatore::ui_umore);
-        let ora = Instant::now();
         let (umore, scadenza_umore) = {
             let c = self.cervello.borrow();
             (self.umore_fisso.unwrap_or_else(|| c.umore(ora)), c.prossimo_cambio(ora))
@@ -1188,10 +1209,7 @@ impl Ponte {
             }
             _ => {}
         }
-        let (nuova, scadenza_aspetto) = {
-            let attese = self.attese.borrow();
-            (pillola::vista(umore, &attese, ora), prossimo_cambio_aspetto(&attese, ora))
-        };
+        let (nuova, scadenza_aspetto) = self.scegli_pillola(umore, ora);
         let scadenza = match (scadenza_umore, scadenza_aspetto) {
             (Some(a), Some(b)) => Some(a.min(b)),
             (a, b) => a.or(b),
@@ -1209,7 +1227,7 @@ impl Ponte {
             *self.mostrato.borrow_mut() = Some(nuova);
         }
         self.aggiorna_lati();
-        self.aggiorna_claude_pillola();
+        self.segui_attivita(ora);
         match scadenza {
             Some(tra) => self.sveglia.start(slint::TimerMode::SingleShot, tra + MARGINE_SVEGLIA, || {
                 if let Some(p) = ponte() {
@@ -1234,10 +1252,26 @@ impl Ponte {
         self.aggiorna_rete(visibile && !dorme);
     }
 
-    /// I servizi di sistema dicono se «Non disturbare» è acceso. Per ora si tiene e basta: lo
-    /// passa all'arbitro il Task 6 di F4.
+    /// L'arbitro sceglie che cosa mostra la pillola (ridisegno F4, Task 6) e dice fra quanto la
+    /// scelta cambierà da sola (`prossimo_cambio`, chiesto dopo `scegli` come vuole l'arbitro).
+    /// Le attività e i fatti sono quelli di Agenti; da addormentata la pillola non li mostra (come
+    /// prima: il testo dell'attività non c'era), il bloccante sì.
+    fn scegli_pillola(&self, umore: Umore, ora: Instant) -> (VistaPillola, Option<Duration>) {
+        let (attivita, fatti) = if umore == Umore::Dorme { Default::default() } else { self.attivita_e_fatti(ora) };
+        let attese = self.attese.borrow();
+        let mut arbitro = self.arbitro.borrow_mut();
+        let m = arbitro.scegli(&attese, &attivita, &fatti, self.non_disturbare.get(), ora);
+        let tra = arbitro.prossimo_cambio(&attese, &fatti, ora);
+        (pillola::da_mostra(umore, &m, &attese, &attivita, &fatti), tra)
+    }
+
+    /// I servizi di sistema dicono se «Non disturbare» è acceso (interruttore, schermo intero o
+    /// Windows): la pillola resta a riposo, solo il bloccante la apre. Ripassa dall'arbitro solo se
+    /// il valore cambia (i servizi lo ripetono a ogni giro).
     pub fn non_disturbare(&self, attivo: bool) {
-        self.non_disturbare.set(attivo);
+        if self.non_disturbare.replace(attivo) != attivo {
+            self.aggiorna_umore();
+        }
     }
 
     /// C'è un permesso bloccante fra le voci in attesa? A schermo intero passa solo lui (D1).
@@ -2007,34 +2041,30 @@ impl Ponte {
         }
     }
 
-    /// Dove si apre il pannello da un clic sulla pillola (`attivita_visibile`: la pillola sta
-    /// mostrando l'attività di Claude). Una voce allargata porta alla pagina del suo modulo (Claude
-    /// → Agenti, Casa, PC); un permesso porta alla pagina Agenti con la riga della sua sessione e
-    /// il permesso nel dettaglio (decisione di Paolo 5: lì si legge il comando e la sessione prima
-    /// di decidere), e se la sua sessione non ha una riga nella Coda col testo intero; il puntino
-    /// apre la Coda; l'attività di Claude, Agenti; a riposo la Panoramica.
-    pub fn apertura_dalla_pillola(&self, attivita_visibile: bool) -> DallaPillola {
-        let (allargata, puntino) = match self.mostrato.borrow().as_ref() {
-            Some(v) => (v.voce_allargata().map(str::to_owned), v.aspetto == AspettoPillola::Puntino),
-            None => (None, false),
-        };
-        if let Some(id) = allargata {
-            let attese = self.attese.borrow();
-            return match attese.voce(&id) {
+    /// Dove si apre il pannello da un clic sulla pillola: sul modulo dell'elemento che la pillola
+    /// mostra (ridisegno F4, Task 6, dalla scelta dell'arbitro). Il bloccante di un permesso porta
+    /// alla pagina Agenti con la riga della sua sessione e il permesso nel dettaglio (decisione di
+    /// Paolo 5, F2: lì si legge il comando e la sessione prima di decidere), e se la sua sessione
+    /// non ha una riga alla Coda col testo intero; un altro bloccante alla pagina del suo modulo;
+    /// un'attenzione alla Coda, con la voce aperta; fatto e attività alla pagina del loro modulo; a
+    /// riposo col puntino la Coda (qualcosa aspetta, come in F1), senza la Panoramica.
+    pub fn apertura_dalla_pillola(&self) -> DallaPillola {
+        let Some(v) = self.mostrato.borrow().clone() else { return DallaPillola::Panoramica };
+        let attese = self.attese.borrow();
+        let in_coda = |id: &str| attese.ordinate().iter().position(|x| x.id == id).map(|i| i as i32);
+        match &v.mostra {
+            Mostra::Bloccante { voce_id, .. } => match attese.voce(voce_id) {
                 // Il permesso lo dice l'identità della voce, non i suoi pulsanti (senza risposta dalla
                 // pillola il permesso ha solo «Apri il terminale»). Con la riga della sua sessione:
                 // Agenti; senza (ripiego): la sua posizione nella Coda.
-                Some(v) if v.fonte == Fonte::Claude && v.id.starts_with(crate::claude::PREFISSO_PERMESSO) => {
-                    if self.permesso_ha_riga(&id) {
-                        DallaPillola::Permesso(id)
+                Some(x) if x.fonte == Fonte::Claude && x.id.starts_with(crate::claude::PREFISSO_PERMESSO) => {
+                    if self.permesso_ha_riga(voce_id) {
+                        DallaPillola::Permesso(voce_id.clone())
                     } else {
-                        match attese.ordinate().iter().position(|x| x.id == id) {
-                            Some(i) => DallaPillola::PermessoInCoda(i as i32),
-                            None => DallaPillola::Panoramica,
-                        }
+                        in_coda(voce_id).map_or(DallaPillola::Panoramica, DallaPillola::PermessoInCoda)
                     }
                 }
-                Some(v) => match v.fonte {
+                Some(x) => match x.fonte {
                     Fonte::Claude => DallaPillola::Vista("agenti"),
                     Fonte::Casa => DallaPillola::Vista("casa"),
                     Fonte::Pc => DallaPillola::Vista("pc"),
@@ -2042,16 +2072,11 @@ impl Ponte {
                     Fonte::Prova => DallaPillola::Vista("coda"),
                 },
                 None => DallaPillola::Panoramica,
-            };
-        }
-        // Il puntino viene prima dell'attività: dice che qualcosa aspetta (l'attività si vede
-        // comunque nella pagina Agenti e nella sua carta).
-        if puntino {
-            DallaPillola::Vista("coda")
-        } else if attivita_visibile {
-            DallaPillola::Vista("agenti")
-        } else {
-            DallaPillola::Panoramica
+            },
+            Mostra::Attenzione { voce_id } => in_coda(voce_id).map_or(DallaPillola::Panoramica, DallaPillola::VoceInCoda),
+            Mostra::Fatto { .. } | Mostra::Attivita { .. } if !v.modulo.is_empty() => DallaPillola::Vista(v.modulo),
+            Mostra::Riposo { puntino: Some(_) } => DallaPillola::Vista("coda"),
+            _ => DallaPillola::Panoramica,
         }
     }
 
@@ -2069,8 +2094,9 @@ impl Ponte {
     }
 
     /// Il pannello si è aperto: le voci in attesa sono viste (un'attenzione non allarga più la
-    /// pillola) e il pannello prende l'umore.
+    /// pillola), i fatti di adesso pure (da qui la loro sfumatura) e il pannello prende l'umore.
     pub fn pannello_aperto(&self, p: &Pannello) {
+        self.segna_visti_i_fatti(Instant::now());
         *self.pannello.borrow_mut() = p.as_weak();
         if let Some(vista) = self.vista_richiesta.take() {
             p.set_vista(vista.into());
@@ -2331,7 +2357,7 @@ impl Ponte {
         if let Some(p) = self.pannello.borrow().upgrade() {
             self.scrivi_moduli_in_attesa(&p);
         }
-        // Passa anche da `aggiorna_claude_pillola`, che riscrive la pagina Agenti aperta: la riga
+        // Passa anche da `segui_attivita`, che riscrive la pagina Agenti aperta: la riga
         // col permesso tiene giusto l'indice della sua voce (`attesa`) anche quando le voci cambiano
         // posto senza che le sessioni cambino (`la_riga_col_permesso_segue_il_posto_della_voce`).
         self.aggiorna_umore();
@@ -4049,5 +4075,69 @@ pub(crate) mod test {
         let su = volume::muovi(&mut volume::Rotella::default(), p.volume.get(), 60.0, &finto).expect("uno scatto");
         assert!(!su.muto);
         assert_eq!(*finto.comandi.borrow(), ["imposta 44", "muto false"]);
+    }
+
+    /// Una voce di Casa di livello `livello`, creata a `creata`.
+    fn voce_di_casa(id: &str, livello: Livello, creata: Instant) -> Voce {
+        Voce { fonte: Fonte::Casa, ..crate::attenzione::test::voce(id, livello, creata) }
+    }
+
+    /// Ridisegno F4, Task 6: la pillola segue l'arbitro. Un'attenzione di Casa la allarga
+    /// (`attenzione`) e la sveglia singola è armata per la fine dei 20 s; a 20 s, ricalcolata come
+    /// farebbe la sveglia, la pillola è a riposo col puntino e nessuna sveglia resta accesa.
+    #[test]
+    fn pillola_segue_l_arbitro() {
+        use crate::{AspettoPillolaUi, StatoPillolaUi};
+        let (_s, p, pillola, _d) = ponte_di_prova();
+        let t = Instant::now();
+        p.metti_voce(voce_di_casa("casa.garage", Livello::Attenzione, t), false);
+        assert_eq!(pillola.get_stato(), StatoPillolaUi::Attenzione);
+        assert_eq!(pillola.get_aspetto(), AspettoPillolaUi::Allargata);
+        assert_eq!(pillola.get_voce_id(), "casa.garage");
+        assert!(p.sveglia.running(), "la sveglia della fine dei 20 s");
+        let tra = p.arbitro.borrow().prossimo_cambio(&p.attese.borrow(), &[], t + Duration::from_secs(5));
+        assert_eq!(tra, Some(Duration::from_secs(15)), "la sveglia viene da `prossimo_cambio`");
+
+        p.aggiorna_umore_a(t + crate::arbitro::ALLARGATA_PER + MARGINE_SVEGLIA);
+        assert_eq!(pillola.get_stato(), StatoPillolaUi::Riposo);
+        assert_eq!(pillola.get_aspetto(), AspettoPillolaUi::Puntino, "a riposo col puntino");
+        assert_eq!(pillola.get_livello(), crate::LivelloUi::Attenzione);
+        assert!(!p.sveglia.running(), "a riposo nessuna sveglia");
+    }
+
+    /// Ridisegno F4, Task 6: «Non disturbare» passa all'arbitro (la pillola resta a riposo col
+    /// puntino, nessuna sveglia), solo se cambia; spento, un'attenzione nuova di un altro modulo
+    /// allarga di nuovo.
+    #[test]
+    fn non_disturbare_lascia_la_pillola_a_riposo() {
+        use crate::StatoPillolaUi;
+        let (_s, p, pillola, _d) = ponte_di_prova();
+        p.non_disturbare(true);
+        let t = Instant::now();
+        p.metti_voce(voce_di_casa("casa.garage", Livello::Attenzione, t), false);
+        assert_eq!(pillola.get_stato(), StatoPillolaUi::Riposo, "in Non disturbare l'attenzione non allarga");
+        assert_eq!(pillola.get_aspetto(), crate::AspettoPillolaUi::Puntino);
+        assert!(!p.sveglia.running(), "nulla scade: nessuna sveglia");
+        p.non_disturbare(false);
+        assert_eq!(pillola.get_stato(), StatoPillolaUi::Attenzione, "spento, l'attenzione ancora nuova allarga");
+    }
+
+    /// Ridisegno F4, Task 6: la linea della ritirata non cambia con l'arbitro: il colore è il
+    /// livello più alto fra voci e avanzamento, il riempimento la frazione dell'avanzamento
+    /// (`riempimento_linea`), anche quando la pillola mostra un'attenzione o è in Non disturbare.
+    #[test]
+    fn linea_della_ritirata_invariata() {
+        let (_s, p, _pillola, _d) = ponte_di_prova();
+        assert_eq!(p.riempimento_linea(), (None, 1.0));
+        let t = Instant::now();
+        p.metti_voce(voce_di_casa("casa.info", Livello::Informazione, t), false);
+        p.metti_voce(voce_di_casa("casa.garage", Livello::Attenzione, t), false);
+        assert_eq!(p.riempimento_linea(), (Some(Livello::Attenzione), 1.0));
+        p.metti_avanzamento(Avanzamento { id: "prova".into(), frazione: 0.4, livello: Livello::Informazione });
+        assert_eq!(p.riempimento_linea(), (Some(Livello::Attenzione), 0.4));
+        p.non_disturbare(true);
+        assert_eq!(p.riempimento_linea(), (Some(Livello::Attenzione), 0.4));
+        p.metti_voce(voce_di_casa("casa.blocca", Livello::Bloccante, t), false);
+        assert_eq!(p.riempimento_linea(), (Some(Livello::Bloccante), 0.4));
     }
 }

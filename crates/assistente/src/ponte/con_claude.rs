@@ -17,7 +17,6 @@ use crate::claude::{
 use crate::moduli::pagina_agenti;
 use crate::orologio::adesso_unix;
 use crate::pillola;
-use crate::umore::Umore;
 use crate::{FinestraImpostazioni, LivelloUi, RigaModuloUi};
 use casa_core::config::LimiteVisto;
 use casa_core::diagnosi::{Contatore, Diagnosi};
@@ -1060,11 +1059,12 @@ impl Ponte {
     }
 
     /// Il timer da un secondo serve solo se almeno una sessione lavora **e** qualcosa mostra la
-    /// durata: la pillola (si vede e non dorme) oppure la vista Claude aperta (a pannello aperto la
-    /// pillola è nascosta, e la vista deve scorrere lo stesso). Una condizione sola, qui.
+    /// durata: la pillola (si vede e mostra l'attività: non da allargata, né da addormentata, né col
+    /// fatto) oppure la vista Claude aperta (a pannello aperto la pillola è nascosta, e la vista
+    /// deve scorrere lo stesso). Una condizione sola, qui.
     pub(super) fn attivita_serve(&self) -> bool {
         self.claude_sessioni.borrow().lavorano() > 0
-            && (self.vista_claude.get() || (self.pillola_mostrata.get() && !self.pillola_dorme()))
+            && (self.vista_claude.get() || (self.pillola_mostrata.get() && self.mostra_attivita()))
     }
 
     /// La vista Claude si apre o si chiude (il pannello cambia vista o si chiude). Aperta scrive i
@@ -1277,21 +1277,29 @@ impl Ponte {
         [uno(cinque, ricordato_c), uno(sette, ricordato_s)]
     }
 
+    /// La pillola dorme (per le prove: da addormentata l'arbitro non riceve attività né fatti,
+    /// `Ponte::scegli_pillola`).
+    #[cfg(test)]
     fn pillola_dorme(&self) -> bool {
-        self.mostrato.borrow().as_ref().is_some_and(|v| v.umore == Umore::Dorme)
+        self.mostrato.borrow().as_ref().is_some_and(|v| v.umore == crate::umore::Umore::Dorme)
     }
 
-    /// Occhi e testo di attività della pillola, e il timer che lo tiene al secondo: ogni proprietà
-    /// si riscrive solo se cambia. La pillola nascosta non si tocca (riprende da sé quando
-    /// ricompare: `ridisegna_pillola` passa di qui).
+    /// Le sessioni sono cambiate: l'arbitro sceglie di nuovo che cosa mostra la pillola (ridisegno
+    /// F4, Task 6: un solo punto, `aggiorna_umore`, che poi passa da `segui_attivita`).
     pub(super) fn aggiorna_claude_pillola(&self) {
-        let ora = Instant::now();
-        let serve = self.attivita_serve();
-        if serve {
+        self.aggiorna_umore();
+    }
+
+    /// Dopo ogni scelta dell'arbitro e a ogni giro di `timer_attivita`: il timer da un secondo
+    /// (acceso solo se serve: `attivita_serve`), la vista Claude aperta, il colore degli occhi, il
+    /// cronometro e il nome per Narrator. Ogni proprietà si riscrive solo se cambia. La pillola
+    /// nascosta non si tocca (riprende da sé quando ricompare: `ridisegna_pillola` passa di qui).
+    pub(super) fn segui_attivita(&self, ora: Instant) {
+        if self.attivita_serve() {
             if !self.timer_attivita.running() {
                 self.timer_attivita.start(slint::TimerMode::Repeated, Duration::from_secs(1), || {
                     if let Some(p) = ponte() {
-                        p.aggiorna_claude_pillola();
+                        p.segui_attivita(Instant::now());
                     }
                 });
             }
@@ -1302,49 +1310,66 @@ impl Ponte {
         // più sotto si esce, ma la vista deve scorrere comunque.
         self.aggiorna_vista_claude();
         let Some(ui) = self.pillola.upgrade().filter(|p| p.get_attiva()) else { return };
-        let (tinta, parti, nome) = {
-            let s = self.claude_sessioni.borrow();
-            (claude::tinta_occhi(&s), claude::parti_attivita(&s, ora), claude::nome_attivita(&s, ora))
-        };
-        let tinta = tinta.map_or(LivelloUi::Nessuno, pillola::livello_ui);
+        let tinta = claude::tinta_occhi(&self.claude_sessioni.borrow()).map_or(LivelloUi::Nessuno, pillola::livello_ui);
         if ui.get_tinta_occhi() != tinta {
             ui.set_tinta_occhi(tinta);
         }
-        // Dalla ritirata e da nascosta si riscrive quando la pillola torna; da addormentata il
-        // testo non c'è.
+        // Dalla ritirata e da nascosta si riscrive quando la pillola torna.
         if !self.pillola_mostrata.get() {
             return;
         }
-        let (testo_nome, resto, durata, nome) = match parti {
-            Some((n, r, d)) if !self.pillola_dorme() => (n, r, d, nome.unwrap_or_default()),
-            _ => Default::default(),
+        if let Some(v) = self.mostrato.borrow().as_ref() {
+            pillola::scrivi_tempo(&ui, v, ora);
+        }
+    }
+
+    /// La pillola mostra un'attività (scelta dall'arbitro).
+    fn mostra_attivita(&self) -> bool {
+        self.mostrato.borrow().as_ref().is_some_and(|v| matches!(v.mostra, crate::arbitro::Mostra::Attivita { .. }))
+    }
+
+    /// Le attività e i fatti di Agenti per l'arbitro. Ai fatti delle sessioni si aggiunge
+    /// l'istante in cui sono stati guardati (`fatti_visti`: le sessioni sanno solo `vista`, e quelli
+    /// che sfumano non li danno più), e si tolgono quelli sostituiti da un'attività più nuova dello
+    /// stesso modulo, che altrimenti tornerebbero quando l'attività sparisce (revisione del Task 1).
+    pub(super) fn attivita_e_fatti(&self, ora: Instant) -> (Vec<crate::arbitro::Attivita>, Vec<crate::arbitro::Fatto>) {
+        let (attivita, mut fatti) = {
+            let s = self.claude_sessioni.borrow();
+            (claude::attivita_di_agenti(&s, ora), claude::fatti_di_agenti(&s, ora))
         };
-        // Ridisegno F4, Task 4: nome, resto e icona del modulo; cambiano di rado (strumento,
-        // sessioni), non a ogni secondo.
-        let mut cambiato = false;
-        if ui.get_testo_nome() != testo_nome.as_str() {
-            ui.set_testo_nome(testo_nome.as_str().into());
-            if !testo_nome.is_empty() {
-                ui.set_icona_modulo(crate::pannello::icona("agenti"));
+        let stesso = |a: &crate::arbitro::Fatto, b: &crate::arbitro::Fatto| a.id == b.id && a.finito == b.finito;
+        {
+            let mut visti = self.fatti_visti.borrow_mut();
+            let sfuma = |f: &crate::arbitro::Fatto| f.visto_alle.is_some_and(|v| ora.saturating_duration_since(v) < crate::arbitro::SFUMA_FATTO);
+            visti.retain(|v| fatti.iter().any(|f| stesso(f, v)) || sfuma(v));
+            for v in visti.iter() {
+                match fatti.iter_mut().find(|f| stesso(f, v)) {
+                    Some(f) => f.visto_alle = v.visto_alle,
+                    None => fatti.push(v.clone()),
+                }
             }
-            cambiato = true;
         }
-        if ui.get_testo_resto() != resto.as_str() {
-            ui.set_testo_resto(resto.as_str().into());
+        let mut sostituiti = self.fatti_sostituiti.borrow_mut();
+        for f in &fatti {
+            if attivita.iter().any(|a| a.modulo == f.modulo && a.iniziata > f.finito) {
+                sostituiti.insert((f.id.clone(), f.finito));
+            }
         }
-        if ui.get_nome_attivita() != nome.as_str() {
-            ui.set_nome_attivita(nome.as_str().into());
-        }
-        // La pillola si allarga o si stringe: il ritaglio della finestra la segue; lo stato (e la
-        // luce) passa all'attività o torna al riposo.
-        if cambiato {
-            pillola::scrivi_stato(&ui);
-            pillola::lati_cambiati(&ui);
-        }
-        // Il cronometro solo se la pillola mostra l'attività (vuoto altrimenti).
-        let cronometro = if ui.get_stato() == crate::StatoPillolaUi::Attivita { durata } else { String::new() };
-        if ui.get_cronometro() != cronometro.as_str() {
-            ui.set_cronometro(cronometro.as_str().into());
+        sostituiti.retain(|(id, finito)| fatti.iter().any(|f| &f.id == id && f.finito == *finito));
+        fatti.retain(|f| !sostituiti.contains(&(f.id.clone(), f.finito)));
+        (attivita, fatti)
+    }
+
+    /// Il pannello si apre (anche dal clic sulla pillola): i fatti di adesso sono guardati, da
+    /// `ora` parte la loro sfumatura. Un fatto già segnato tiene il suo istante.
+    pub(super) fn segna_visti_i_fatti(&self, ora: Instant) {
+        let fatti = claude::fatti_di_agenti(&self.claude_sessioni.borrow(), ora);
+        let mut visti = self.fatti_visti.borrow_mut();
+        for mut f in fatti {
+            if !visti.iter().any(|v| v.id == f.id && v.finito == f.finito) {
+                f.visto_alle = Some(ora);
+                visti.push(f);
+            }
         }
     }
 }
@@ -1687,25 +1712,26 @@ mod test {
     /// allargato → pagina Agenti con la sua voce (ridisegno F2, Task 8, decisione di Paolo 5: il
     /// testo intero si legge nel dettaglio), anche senza risposta dalla pillola; un permesso senza
     /// riga di sessione (Claude scollegato, voce senza richiesta viva) → Coda col permesso aperto,
-    /// alla sua posizione (ripiego, pre-flight C9); voce allargata di Claude che non è un permesso
-    /// → Agenti; di Casa → Casa; del PC → PC; pillola col puntino → Coda; attività di Claude →
-    /// Agenti; riposo → Panoramica. Sostituisce i test di `Espandi`.
+    /// alla sua posizione (ripiego, pre-flight C9); un'attenzione allargata (di Claude, di Casa,
+    /// del PC) → la Coda con la sua voce (ridisegno F4, Task 6; prima la pagina del modulo);
+    /// pillola col puntino → Coda; attività di Claude → Agenti; riposo → Panoramica. Sostituisce
+    /// i test di `Espandi`.
     #[test]
     fn dalla_pillola_alla_destinazione() {
         use crate::ponte::DallaPillola;
         let (_s, p, pillola, _d) = ponte_di_prova();
-        let dove = |p: &Ponte| p.apertura_dalla_pillola(pillola.get_attivita_visibile());
+        let dove = |p: &Ponte| p.apertura_dalla_pillola();
         // Riposo: la Panoramica.
         assert_eq!(dove(&p), DallaPillola::Panoramica, "riposo");
         // Claude lavora e la pillola lo dice: Agenti.
         manda(&p, ev("a", TipoEvento::UserPromptSubmit));
         assert!(pillola.get_attivita_visibile());
         assert_eq!(dove(&p), DallaPillola::Vista("agenti"), "attività di Claude");
-        // Voci allargate (attenzione appena arrivata): la pagina del loro modulo.
-        for (id, fonte, vista) in [("casa.x", Fonte::Casa, "casa"), ("pc.x", Fonte::Pc, "pc"), ("claude.x.fatto", Fonte::Claude, "agenti")] {
+        // Voci allargate (attenzione appena arrivata): la Coda, con la loro voce (la sola, al posto 0).
+        for (id, fonte) in [("casa.x", Fonte::Casa), ("pc.x", Fonte::Pc), ("claude.x.fatto", Fonte::Claude)] {
             p.metti_voce(voce_di_prova(id, fonte, Livello::Attenzione, false), false);
             assert!(!pillola.get_attivita_visibile(), "{id}: allargata, niente attività");
-            assert_eq!(dove(&p), DallaPillola::Vista(vista), "{id}");
+            assert_eq!(dove(&p), DallaPillola::VoceInCoda(0), "{id}");
             p.togli_voce(id);
         }
         // Un permesso allargato di una sessione con la sua riga: la pagina Agenti, con la sua voce
@@ -2023,10 +2049,13 @@ mod test {
         // cronometro, scritto solo con lo stato dell'attività).
         assert_eq!(pillola.get_stato(), crate::StatoPillolaUi::Attivita);
         assert_eq!(pillola.get_cronometro(), "0:00");
+        // Ridisegno F4, Task 6: chi ha finito è un fatto (D3), senza il cronometro dell'attività;
+        // guardato (le sessioni viste alla chiusura del pannello), il riposo.
         manda(&p, ev("a", TipoEvento::Stop));
-        assert_eq!(pillola.get_testo_nome(), "");
-        assert_eq!(pillola.get_testo_resto(), "");
-        assert_eq!(pillola.get_cronometro(), "");
+        assert_eq!(pillola.get_stato(), crate::StatoPillolaUi::Fatto);
+        assert_eq!(attivita(&pillola), ("progetto-a".into(), "ha finito".into(), String::new()));
+        p.claude_pannello_chiuso();
+        assert_eq!(attivita(&pillola), Default::default());
         assert_eq!(pillola.get_stato(), crate::StatoPillolaUi::Riposo);
     }
 
@@ -2037,17 +2066,18 @@ mod test {
         manda(&p, ev("a", TipoEvento::UserPromptSubmit));
         assert!(p.sveglia_claude.running(), "una sessione scade fra 30 minuti");
         assert!(p.timer_attivita.running(), "lavora, la pillola si vede");
-        assert_eq!(attivita(&pillola), ("Claude".into(), "Pensa".into(), "0:00".into()));
-        assert_eq!(pillola.get_nome_attivita(), "Claude, Pensa, meno di un minuto");
+        // Ridisegno F4, Task 6: il nome è quello della sessione (la cartella, senza titolo).
+        assert_eq!(attivita(&pillola), ("progetto-a".into(), "Pensa".into(), "0:00".into()));
+        assert_eq!(pillola.get_nome_attivita(), "progetto-a, Pensa, meno di un minuto");
         // Pillola ritirata o nascosta: il timer si ferma.
         p.pillola_visibile(false);
         assert!(!p.timer_attivita.running());
         p.pillola_visibile(true);
         assert!(p.timer_attivita.running());
-        // Smette di lavorare: il timer si ferma, il testo sparisce.
+        // Smette di lavorare: il timer si ferma, l'attività lascia il posto al fatto (D3).
         manda(&p, ev("a", TipoEvento::Stop));
         assert!(!p.timer_attivita.running());
-        assert_eq!(attivita(&pillola), Default::default());
+        assert_eq!(attivita(&pillola), ("progetto-a".into(), "ha finito".into(), String::new()));
         manda(&p, ev("a", TipoEvento::SessionEnd));
         assert!(!p.sveglia_claude.running(), "nessuna sessione: nessuna sveglia");
     }
@@ -2057,7 +2087,7 @@ mod test {
         let (_s, p, pillola, _d) = ponte_di_prova();
         manda(&p, ev("a", TipoEvento::UserPromptSubmit));
         assert!(p.timer_attivita.running());
-        assert_eq!(attivita(&pillola), ("Claude".into(), "Pensa".into(), "0:00".into()));
+        assert_eq!(attivita(&pillola), ("progetto-a".into(), "Pensa".into(), "0:00".into()));
         // L'utente è inattivo da dieci minuti: la pillola dorme, niente timer né testo.
         p.inattivo(crate::umore::DORME_DOPO);
         assert!(p.pillola_dorme(), "umore dorme");
@@ -2067,7 +2097,134 @@ mod test {
         p.inattivo(Duration::ZERO);
         assert!(!p.pillola_dorme());
         assert!(p.timer_attivita.running());
-        assert_eq!(attivita(&pillola), ("Claude".into(), "Pensa".into(), "0:00".into()));
+        assert_eq!(attivita(&pillola), ("progetto-a".into(), "Pensa".into(), "0:00".into()));
+    }
+
+    /// Ridisegno F4, Task 6: con un'attività di Claude e «Non disturbare» acceso la pillola torna a
+    /// riposo (e il timer da un secondo si ferma); un permesso la apre lo stesso, bloccante.
+    #[test]
+    fn non_disturbare_ferma_l_attivita() {
+        use crate::StatoPillolaUi;
+        let (_s, p, pillola, _d) = ponte_di_prova();
+        p.casa().aggiorna_config(|c| c.claude.collegato = true);
+        manda(&p, ev("a", TipoEvento::UserPromptSubmit));
+        assert_eq!(pillola.get_stato(), StatoPillolaUi::Attivita);
+        assert!(p.timer_attivita.running());
+        p.non_disturbare(true);
+        assert_eq!(pillola.get_stato(), StatoPillolaUi::Riposo, "in Non disturbare l'attività non si mostra");
+        assert_eq!(attivita(&pillola), Default::default());
+        assert!(!p.timer_attivita.running(), "nessun cronometro da tenere al secondo");
+        let _r = permesso(&p, 1, "a");
+        assert_eq!(pillola.get_stato(), StatoPillolaUi::Bloccante, "il permesso passa Non disturbare");
+        assert_eq!(pillola.get_voce_id(), voce_di(1).as_str());
+        // Spento: il permesso resta prima di tutto.
+        p.non_disturbare(false);
+        assert_eq!(pillola.get_stato(), StatoPillolaUi::Bloccante);
+    }
+
+    /// Ridisegno F4, Task 6: il clic sulla pillola apre il pannello sul modulo dell'elemento
+    /// mostrato, per ognuno dei cinque `Mostra`: riposo → Panoramica; attività → Agenti; fatto →
+    /// Agenti; attenzione → la Coda con la sua voce; bloccante (permesso) → Agenti con la sua
+    /// sessione (F2). Aprire il pannello segna visto il fatto mostrato: la luce passa a sfumare.
+    #[test]
+    fn clic_sulla_pillola_apre_il_modulo_mostrato() {
+        use crate::arbitro::Mostra;
+        use crate::ponte::DallaPillola;
+        let (_s, p, pillola, _d) = ponte_di_prova();
+        let mostra = |p: &Ponte| p.mostrato.borrow().as_ref().map(|v| v.mostra.clone());
+        assert_eq!(mostra(&p), Some(Mostra::Riposo { puntino: None }));
+        assert_eq!(p.apertura_dalla_pillola(), DallaPillola::Panoramica, "riposo");
+
+        p.metti_voce(voce_di_prova("casa.info", Fonte::Casa, Livello::Informazione, false), false);
+        p.metti_voce(voce_di_prova("casa.garage", Fonte::Casa, Livello::Attenzione, false), false);
+        assert_eq!(mostra(&p), Some(Mostra::Attenzione { voce_id: "casa.garage".into() }));
+        assert_eq!(p.apertura_dalla_pillola(), DallaPillola::VoceInCoda(0), "attenzione: la sua voce nella Coda");
+        p.togli_voce("casa.garage");
+        assert_eq!(mostra(&p), Some(Mostra::Riposo { puntino: Some(Livello::Informazione) }));
+        assert_eq!(p.apertura_dalla_pillola(), DallaPillola::Vista("coda"), "riposo col puntino: la Coda (F1)");
+        p.togli_voce("casa.info");
+
+        let t = Instant::now();
+        p.claude_evento(ev("a", TipoEvento::UserPromptSubmit), SEQUENZA.fetch_add(1, Ordering::Relaxed), t);
+        assert!(matches!(mostra(&p), Some(Mostra::Attivita { .. })));
+        assert_eq!(p.apertura_dalla_pillola(), DallaPillola::Vista("agenti"), "attività");
+
+        p.claude_evento(ev("a", TipoEvento::Stop), SEQUENZA.fetch_add(1, Ordering::Relaxed), t + Duration::from_secs(1));
+        assert!(matches!(mostra(&p), Some(Mostra::Fatto { visto_alle: None, .. })));
+        assert!(!pillola.get_fatto_visto());
+        assert_eq!(p.apertura_dalla_pillola(), DallaPillola::Vista("agenti"), "fatto");
+        // Il pannello si apre (dal clic): il fatto è visto da adesso, la luce sfuma.
+        let _pannello = con_pannello(&p);
+        assert!(matches!(mostra(&p), Some(Mostra::Fatto { visto_alle: Some(_), .. })), "{:?}", mostra(&p));
+        assert!(pillola.get_fatto_visto(), "visto: la luce passa al verde acqua e sfuma");
+        p.pannello_chiuso();
+
+        p.casa().aggiorna_config(|c| c.claude.collegato = true);
+        manda(&p, ev("b", TipoEvento::UserPromptSubmit));
+        let _r = permesso(&p, 1, "b");
+        assert_eq!(mostra(&p), Some(Mostra::Bloccante { voce_id: voce_di(1), altri: 0 }));
+        assert_eq!(p.apertura_dalla_pillola(), DallaPillola::Permesso(voce_di(1)), "bloccante: Agenti con la sessione");
+    }
+
+    /// Ridisegno F4, Task 6: un fatto guardato sfuma per 2,8 s (la sveglia singola lo segue) e poi
+    /// la pillola torna al riposo; un fatto nuovo riparte non visto (`fatto-visto` falso).
+    #[test]
+    fn fatto_visto_sfuma_e_torna_il_riposo() {
+        use crate::arbitro::SFUMA_FATTO;
+        use crate::StatoPillolaUi;
+        let (_s, p, pillola, _d) = ponte_di_prova();
+        let t = Instant::now();
+        p.claude_evento(ev("a", TipoEvento::UserPromptSubmit), SEQUENZA.fetch_add(1, Ordering::Relaxed), t);
+        p.claude_evento(ev("a", TipoEvento::Stop), SEQUENZA.fetch_add(1, Ordering::Relaxed), t);
+        assert_eq!((pillola.get_stato(), pillola.get_fatto_visto()), (StatoPillolaUi::Fatto, false));
+        p.segna_visti_i_fatti(t);
+        p.aggiorna_umore_a(t);
+        assert_eq!((pillola.get_stato(), pillola.get_fatto_visto()), (StatoPillolaUi::Fatto, true));
+        assert!(p.sveglia.running(), "la sveglia della fine della sfumatura");
+        p.aggiorna_umore_a(t + SFUMA_FATTO);
+        assert_eq!(pillola.get_stato(), StatoPillolaUi::Riposo, "finita la sfumatura, il riposo");
+        assert_eq!(attivita(&pillola), Default::default());
+        // Un'altra sessione finisce: un fatto nuovo, non visto.
+        let dopo = t + SFUMA_FATTO + Duration::from_secs(1);
+        p.claude_evento(ev("b", TipoEvento::UserPromptSubmit), SEQUENZA.fetch_add(1, Ordering::Relaxed), dopo);
+        p.claude_evento(ev("b", TipoEvento::Stop), SEQUENZA.fetch_add(1, Ordering::Relaxed), dopo);
+        p.aggiorna_umore_a(dopo);
+        assert_eq!((pillola.get_stato(), pillola.get_fatto_visto()), (StatoPillolaUi::Fatto, false));
+    }
+
+    /// Ridisegno F4, Task 6 (revisione del Task 1): un fatto sostituito da un'attività più nuova
+    /// dello stesso modulo non torna quando l'attività sparisce.
+    #[test]
+    fn fatto_sostituito_non_torna() {
+        use crate::StatoPillolaUi;
+        let (_s, p, pillola, _d) = ponte_di_prova();
+        let t = Instant::now();
+        p.claude_evento(ev("a", TipoEvento::UserPromptSubmit), SEQUENZA.fetch_add(1, Ordering::Relaxed), t);
+        p.claude_evento(ev("a", TipoEvento::Stop), SEQUENZA.fetch_add(1, Ordering::Relaxed), t);
+        assert_eq!(pillola.get_stato(), StatoPillolaUi::Fatto);
+        let dopo = t + Duration::from_secs(5);
+        p.claude_evento(ev("b", TipoEvento::UserPromptSubmit), SEQUENZA.fetch_add(1, Ordering::Relaxed), dopo);
+        assert_eq!(pillola.get_stato(), StatoPillolaUi::Attivita, "l'attività nuova sostituisce il fatto (D3)");
+        p.claude_evento(ev("b", TipoEvento::SessionEnd), SEQUENZA.fetch_add(1, Ordering::Relaxed), dopo);
+        assert_eq!(pillola.get_stato(), StatoPillolaUi::Riposo, "il fatto sostituito non torna");
+    }
+
+    /// Ridisegno F4, Task 6: il cronometro si scrive subito quando la pillola torna all'attività
+    /// (dopo un'attenzione), non al giro dopo del timer; e il timer si ferma mentre la pillola è
+    /// allargata.
+    #[test]
+    fn cronometro_subito_al_ritorno_all_attivita() {
+        use crate::StatoPillolaUi;
+        let (_s, p, pillola, _d) = ponte_di_prova();
+        let t = Instant::now();
+        p.claude_evento(ev("a", TipoEvento::UserPromptSubmit), SEQUENZA.fetch_add(1, Ordering::Relaxed), t);
+        p.metti_voce(voce_di_prova("casa.garage", Fonte::Casa, Livello::Attenzione, false), false);
+        assert_eq!(pillola.get_stato(), StatoPillolaUi::Attenzione);
+        assert!(!p.timer_attivita.running(), "allargata: niente cronometro al secondo");
+        p.togli_voce("casa.garage");
+        assert_eq!(pillola.get_stato(), StatoPillolaUi::Attivita);
+        assert!(!pillola.get_cronometro().is_empty(), "il cronometro c'è subito");
+        assert!(p.timer_attivita.running());
     }
 
     /// Nome, resto e cronometro dell'attività sulla pillola (ridisegno F4, Task 4).
@@ -2760,9 +2917,11 @@ mod test {
         assert_eq!(titoli(&pannello)[0].0, "Aggiornare i test");
         p.claude_barra(barra_titolata("b", Some("Altro")));
         assert_eq!(titoli(&pannello)[0].0, "Altro");
-        // Il nome per Narrator della pillola: «a» lavora da sola, col suo titolo.
-        let nome = claude::nome_attivita(&p.claude_sessioni.borrow(), Instant::now()).unwrap();
-        assert_eq!(nome, "Claude, Sistemare il restyle, Pensa, meno di un minuto");
+        // Il nome dell'attività della pillola (e per Narrator, `pillola::nome_parlato`): «a» lavora
+        // da sola, col suo titolo (ridisegno F4, Task 6: dall'attività che va all'arbitro).
+        let attivita = claude::attivita_di_agenti(&p.claude_sessioni.borrow(), Instant::now());
+        let nomi: Vec<&str> = attivita.iter().map(|a| a.nome.as_str()).collect();
+        assert_eq!(nomi, ["Sistemare il restyle"]);
     }
 
     /// Il titolo è anche nel permesso che una sessione già titolata chiede.

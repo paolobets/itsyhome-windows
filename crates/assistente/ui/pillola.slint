@@ -74,7 +74,7 @@ export component Pillola inherits Window {
     in property <string> voce-id;
     // Falso mentre la pillola è nascosta (pannello aperto): fermi anche i timer.
     in property <bool> attiva: true;
-    // Come mostra le voci «In attesa» (vedi `attenzione::aspetto_pillola`): a riposo, col
+    // Come mostra le voci «In attesa» (dalla scelta dell'arbitro, `pillola::da_mostra`): a riposo, col
     // puntino (piccola, con un puntino del colore del livello sotto gli occhi) o allargata (icona
     // della fonte + una riga + fino a 2 pulsanti).
     in property <AspettoPillolaUi> aspetto: AspettoPillolaUi.riposo;
@@ -108,13 +108,14 @@ export component Pillola inherits Window {
     // Attività e fatto (ridisegno F4, Task 4; bozze `tc-pill-lavora` e `tc-pill-fatto`): occhi
     // piccoli a sinistra, l'icona del modulo (solo l'attività), il nome in grassetto e il resto in
     // grigio (si accorciano loro), il cronometro in mono a destra (vuoto = nessuno) e, con altre
-    // attività, la capsula «+N» 32 × 28. Si disegnano secondo `stato`; `testo-nome` non vuoto dice
-    // a Rust che c'è un'attività da mostrare (`attivita-visibile`). `nome-attivita` è lo stesso
-    // detto a parole e `nome-altre` le altre («altre 2 attività: blog, my-shop»), per Narrator.
-    // `fatto-visto`: il fatto è stato guardato (la luce passa al verde acqua e sfuma). `tinta-occhi`:
-    // il livello più urgente fra le sessioni colora gli occhi (`nessuno` = come sempre). Rust li
-    // riscrive solo quando cambiano; il cronometro solo se lo stato è l'attività e la pillola si
-    // vede (`timer_attivita`).
+    // attività, la capsula «+N» 32 × 28. Si disegnano secondo `stato` (la scelta dell'arbitro, Task
+    // 6); `attivita-visibile` dice che c'è un nome da mostrare. `nome-attivita` è lo stesso detto a
+    // parole (anche nel fatto: «blog, ha finito») e `nome-altre` le altre («altre 2 attività: blog,
+    // my-shop»), per Narrator. `fatto-visto`: il fatto è stato guardato (la luce passa al verde
+    // acqua e sfuma; un fatto nuovo riparte da falso). `tinta-occhi`: il livello più urgente fra le
+    // sessioni colora gli occhi (`nessuno` = come sempre). Rust li riscrive solo quando cambiano;
+    // il cronometro subito al cambio di stato e poi al secondo solo se lo stato è l'attività e la
+    // pillola si vede (`timer_attivita`).
     in property <image> icona-modulo;
     in property <string> testo-nome;
     in property <string> testo-resto;
@@ -126,12 +127,11 @@ export component Pillola inherits Window {
     in property <LivelloUi> tinta-occhi: LivelloUi.nessuno;
     // Attenzione e bloccante (ridisegno F4, Task 5; bozze `tc-pill-casa` e `tc-pill-permesso`).
     // Attenzione: l'icona del modulo (`icona-fonte`), il fatto in grassetto (`messaggio`) e il resto
-    // in grigio (`messaggio-resto`: le voci di oggi hanno solo il titolo, la scrive l'arbitro del
-    // Task 6). Bloccante: il nome della sessione in grassetto (`sessione`) e il comando in mono
-    // (`comando`; lo strumento se Claude non ha dato il riassunto); vuoti fuori dai permessi, e
-    // allora il bloccante mostra `messaggio`. Li scrive Rust (`pillola::imposta`) solo se cambiano.
-    // Nella finestra della pillola non si scrivono `testo-nome` e `testo-resto`: fino al Task 6 li
-    // scrive l'attività di Claude anche a pillola allargata.
+    // in grigio (`messaggio-resto`: la prima riga del dettaglio della voce, Task 6). Bloccante: il
+    // nome della sessione in grassetto (`sessione`) e il comando in mono (`comando`; lo strumento se
+    // Claude non ha dato il riassunto); vuoti fuori dai permessi, e allora il bloccante mostra
+    // `messaggio`. Li scrive Rust (`pillola::imposta`) solo se cambiano. Da allargata `testo-nome` e
+    // `testo-resto` sono vuoti (l'arbitro mostra una cosa sola).
     in property <string> messaggio-resto;
     in property <string> sessione;
     in property <string> comando;
@@ -156,8 +156,8 @@ export component Pillola inherits Window {
 
     // Ridisegno F4 (spec §5.8). `stato`: che cosa dice la pillola; `tono`: il colore della luce
     // dal basso (1,2 s solo quando cambia, 0 ms col movimento ridotto; `calmo`: nessuna luce).
-    // Li scrive Rust (`pillola::scrivi_stato`; dal Task 6 l'arbitro). Attività e fatto seguono
-    // `stato` (Task 4); fino al Task 5 l'allargata segue ancora `aspetto` e `ferma`.
+    // Li scrive Rust (`pillola::scrivi_stato`) dalla scelta dell'arbitro (Task 6). Attività e fatto
+    // seguono `stato` (Task 4); l'allargata segue anche `aspetto` e `ferma`, scritti con lo stato.
     in property <StatoPillolaUi> stato: StatoPillolaUi.riposo;
     in property <TonoModuloUi> tono: TonoModuloUi.calmo;
 

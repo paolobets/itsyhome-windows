@@ -5,10 +5,13 @@
 //! rubare clic, la finestra è ritagliata alla pillola con le orecchie (pulsanti compresi): il
 //! ritaglio cresce subito quando la pillola cresce e cala solo a fine animazione.
 
-use crate::attenzione::{altri_bloccanti, aspetto_pillola, pixel_riempiti, Attese, AspettoPillola, Fonte, Livello, Pulsante, PULSANTE_APRI};
+use crate::arbitro::{Attivita, Fatto, Mostra};
+use crate::attenzione::{livello_massimo, pixel_riempiti, Attese, AspettoPillola, Fonte, Livello, Pulsante, Voce, PULSANTE_APRI};
+use crate::claude::{durata_breve, durata_parlata};
+use crate::ponte::scrivi_se_cambia;
 use crate::umore::Umore;
 use crate::{finestre, pannello, AspettoPillolaUi, LivelloUi, Pillola, PulsanteUi, StatoPillolaUi, TonoModuloUi, UmoreUi};
-use slint::{ComponentHandle, Image, ModelRc, VecModel};
+use slint::{ComponentHandle, Image, Model, ModelRc, VecModel};
 use std::cell::Cell;
 use std::time::{Duration, Instant};
 
@@ -26,15 +29,24 @@ thread_local! {
     static LINEA: Cell<bool> = const { Cell::new(false) };
 }
 
-/// Tutto ciò che la pillola mostra: si riscrive solo quando cambia.
+/// Tutto ciò che la pillola mostra: si riscrive solo quando cambia. Nasce dalla scelta
+/// dell'arbitro (`da_mostra`, ridisegno F4, Task 6).
 #[derive(Debug, Clone, PartialEq)]
 pub struct VistaPillola {
     pub umore: Umore,
+    /// Che cosa ha scelto l'arbitro: dà lo stato (e il tono) della pillola e la destinazione del
+    /// clic (`Ponte::apertura_dalla_pillola`).
+    pub mostra: Mostra,
+    /// La forma per `aspetto` e `ferma`: allargata per bloccante e attenzione, col puntino se
+    /// qualcosa aspetta (anche sotto l'attività o il fatto, come prima), altrimenti a riposo.
     pub aspetto: AspettoPillola,
     /// Livello del puntino o della voce allargata.
     pub livello: Livello,
     pub fonte: Fonte,
     pub testo: String,
+    /// Il resto dell'attenzione, in grigio dopo il fatto (`messaggio-resto`): la prima riga del
+    /// dettaglio della voce. Vuoto per le altre.
+    pub resto: String,
     /// « +N» quando ci sono altri bloccanti oltre a quello mostrato (fuori dal testo tagliato).
     pub altri: String,
     /// La voce che la pillola allargata chiama (vuota altrimenti).
@@ -44,21 +56,44 @@ pub struct VistaPillola {
     /// comando (lo strumento se Claude non ha dato il riassunto). Vuoti per le altre voci.
     pub sessione: String,
     pub comando: String,
+    /// Attività e fatto (ridisegno F4, Task 4 e 6): il modulo (icona e pagina del clic), il nome
+    /// in grassetto e il resto in grigio, da quando lavora (cronometro) o quanto ha lavorato (il
+    /// fatto), se il fatto è già stato guardato (la luce sfuma).
+    pub modulo: &'static str,
+    pub nome: String,
+    pub dettaglio: String,
+    pub dal: Option<Instant>,
+    pub durata: Option<Duration>,
+    pub fatto_visto: bool,
+    /// La capsula «+N» (senza spazio): gli altri bloccanti o le altre attività. `nome_altre`: le
+    /// altre attività a parole, per Narrator («altre 2 attività: blog, conti»).
+    pub altre: String,
+    pub nome_altre: String,
 }
 
 impl VistaPillola {
     pub fn riposo(umore: Umore) -> VistaPillola {
         VistaPillola {
             umore,
+            mostra: Mostra::Riposo { puntino: None },
             aspetto: AspettoPillola::Riposo,
             livello: Livello::Informazione,
             fonte: Fonte::Prova,
             testo: String::new(),
+            resto: String::new(),
             altri: String::new(),
             voce_id: String::new(),
             pulsanti: vec![],
             sessione: String::new(),
             comando: String::new(),
+            modulo: "",
+            nome: String::new(),
+            dettaglio: String::new(),
+            dal: None,
+            durata: None,
+            fatto_visto: false,
+            altre: String::new(),
+            nome_altre: String::new(),
         }
     }
 
@@ -69,41 +104,132 @@ impl VistaPillola {
             _ => None,
         }
     }
+
+    /// Il puntino del livello più urgente fra le voci in attesa (nessuna: niente puntino).
+    fn col_puntino(&mut self, attese: &Attese, livello: Option<Livello>) {
+        if let Some(l) = livello {
+            self.aspetto = AspettoPillola::Puntino;
+            self.livello = l;
+            self.fonte = attese.piu_urgente().map_or(Fonte::Prova, |v| v.fonte);
+        }
+    }
+
+    /// La voce `v` nella pillola allargata (`ferma`: il bloccante).
+    fn allargata(&mut self, v: &Voce, ferma: bool) {
+        self.aspetto = AspettoPillola::Allargata { voce_id: v.id.clone(), ferma };
+        self.livello = v.livello;
+        self.fonte = v.fonte;
+        self.testo = v.titolo.clone();
+        self.voce_id = v.id.clone();
+        self.pulsanti = v.pulsanti.clone();
+        if let Some(d) = &v.permesso {
+            self.sessione = d.sessione.clone();
+            self.comando = if d.comando.is_empty() { d.strumento.clone() } else { d.comando.clone() };
+        }
+    }
 }
 
-/// Che cosa mostra la pillola con queste voci in attesa e questo umore.
-pub fn vista(umore: Umore, attese: &Attese, ora: Instant) -> VistaPillola {
-    let aspetto = aspetto_pillola(attese, ora);
-    let voce = match &aspetto {
-        AspettoPillola::Riposo => None,
-        AspettoPillola::Puntino => attese.piu_urgente(),
-        AspettoPillola::Allargata { voce_id, .. } => attese.voce(voce_id),
-    };
-    let Some(v) = voce else { return VistaPillola::riposo(umore) };
-    let allargata = matches!(aspetto, AspettoPillola::Allargata { .. });
-    let altri = match altri_bloccanti(attese) {
-        n if allargata && v.livello == Livello::Bloccante && n > 0 => format!(" +{n}"),
-        _ => String::new(),
-    };
-    let (sessione, comando) = match &v.permesso {
-        Some(d) if allargata => {
-            (d.sessione.clone(), if d.comando.is_empty() { d.strumento.clone() } else { d.comando.clone() })
-        }
-        _ => Default::default(),
-    };
-    VistaPillola {
-        sessione,
-        comando,
-        umore,
-        livello: v.livello,
-        fonte: v.fonte,
-        // Testo e pulsanti contano solo da allargata (il puntino non li mostra).
-        testo: if allargata { v.titolo.clone() } else { String::new() },
-        altri,
-        voce_id: if allargata { v.id.clone() } else { String::new() },
-        pulsanti: if allargata { v.pulsanti.clone() } else { vec![] },
-        aspetto,
+/// Che cosa mostra la pillola per la scelta dell'arbitro `m`, con queste voci, attività e fatti
+/// (gli stessi passati a `Arbitro::scegli`) e questo umore. Se l'elemento scelto non si trova (mai:
+/// la scelta viene da questi stessi dati) la pillola resta a riposo.
+pub fn da_mostra(umore: Umore, m: &Mostra, attese: &Attese, attivita: &[Attivita], fatti: &[Fatto]) -> VistaPillola {
+    let mut v = VistaPillola::riposo(umore);
+    let mut trovato = true;
+    match m {
+        Mostra::Riposo { puntino } => v.col_puntino(attese, *puntino),
+        Mostra::Bloccante { voce_id, altri } => match attese.voce(voce_id) {
+            Some(x) => {
+                v.allargata(x, true);
+                if *altri > 0 {
+                    v.altri = format!(" +{altri}");
+                    v.altre = format!("+{altri}");
+                }
+            }
+            None => trovato = false,
+        },
+        Mostra::Attenzione { voce_id } => match attese.voce(voce_id) {
+            Some(x) => {
+                v.allargata(x, false);
+                v.resto = x.dettaglio.lines().next().unwrap_or_default().trim().to_owned();
+            }
+            None => trovato = false,
+        },
+        Mostra::Fatto { id, visto_alle } => match fatti.iter().find(|f| &f.id == id && f.visto_alle == *visto_alle) {
+            Some(f) => {
+                v.modulo = f.modulo;
+                v.nome = f.nome.clone();
+                v.dettaglio = f.resto.clone();
+                v.durata = f.durata;
+                v.fatto_visto = visto_alle.is_some();
+                v.col_puntino(attese, livello_massimo(attese));
+            }
+            None => trovato = false,
+        },
+        Mostra::Attivita { id, altre } => match attivita.iter().find(|a| &a.id == id) {
+            Some(a) => {
+                v.modulo = a.modulo;
+                v.nome = a.nome.clone();
+                v.dettaglio = a.resto.clone();
+                v.dal = a.dal;
+                if !altre.is_empty() {
+                    v.altre = format!("+{}", altre.len());
+                    v.nome_altre = nome_altre(altre);
+                }
+                v.col_puntino(attese, livello_massimo(attese));
+            }
+            None => trovato = false,
+        },
     }
+    if trovato {
+        v.mostra = m.clone();
+    } else {
+        v = VistaPillola::riposo(umore);
+        v.mostra = Mostra::Riposo { puntino: livello_massimo(attese) };
+        v.col_puntino(attese, livello_massimo(attese));
+    }
+    v
+}
+
+/// Le altre attività a parole, per Narrator: «un'altra attività: blog», «altre 2 attività: blog,
+/// conti» (dalla più recente, come le dà l'arbitro).
+pub fn nome_altre(altre: &[String]) -> String {
+    match altre {
+        [] => String::new(),
+        [una] => format!("un'altra attività: {una}"),
+        _ => format!("altre {} attività: {}", altre.len(), altre.join(", ")),
+    }
+}
+
+/// Il cronometro dell'attività («3:12», da `dal` a `ora`), la durata del fatto (se c'è) e nient'altro
+/// negli altri stati.
+pub fn cronometro(v: &VistaPillola, ora: Instant) -> String {
+    match v.mostra {
+        Mostra::Attivita { .. } => v.dal.map(|d| durata_breve(ora.saturating_duration_since(d))).unwrap_or_default(),
+        Mostra::Fatto { .. } => v.durata.map(durata_breve).unwrap_or_default(),
+        _ => String::new(),
+    }
+}
+
+/// Il nome di attività e fatto per Narrator: «my-shop, Modifica, 3 minuti», «blog, ha finito»
+/// (con la durata se il fatto la sa). Cambia una volta al minuto, non a ogni secondo; vuoto negli
+/// altri stati.
+pub fn nome_parlato(v: &VistaPillola, ora: Instant) -> String {
+    let durata = match v.mostra {
+        Mostra::Attivita { .. } => v.dal.map(|d| ora.saturating_duration_since(d)),
+        Mostra::Fatto { .. } => v.durata,
+        _ => return String::new(),
+    };
+    match durata {
+        Some(d) => format!("{}, {}, {}", v.nome, v.dettaglio, durata_parlata(d)),
+        None => format!("{}, {}", v.nome, v.dettaglio),
+    }
+}
+
+/// Cronometro e nome per Narrator sulla pillola, solo se cambiano: al cambio di stato (subito,
+/// non dopo un secondo) e, nell'attività, a ogni giro di `timer_attivita`.
+pub fn scrivi_tempo(ui: &Pillola, v: &VistaPillola, ora: Instant) {
+    scrivi_se_cambia(ui.get_cronometro(), cronometro(v, ora).into(), |t| ui.set_cronometro(t));
+    scrivi_se_cambia(ui.get_nome_attivita(), nome_parlato(v, ora).into(), |t| ui.set_nome_attivita(t));
 }
 
 /// L'icona di chi chiama.
@@ -204,11 +330,12 @@ pub fn togli_linea(ui: &Pillola) {
     let _ = ui.hide();
     finestre::clic_passanti(ui.window(), false);
     ui.set_ritirata(false);
-    scrivi_stato(ui);
     applica_ritaglio(ui);
     let _ = ui.show();
 }
 
+/// Scrive nella pillola la vista `v` (la scelta dell'arbitro): ogni proprietà solo se cambia.
+/// Cronometro e nome per Narrator li scrive `scrivi_tempo`, che conosce l'ora.
 pub fn imposta(ui: &Pillola, v: &VistaPillola) {
     let prima = RITAGLIO.with(Cell::get);
     let (aspetto, ferma) = match &v.aspetto {
@@ -217,45 +344,51 @@ pub fn imposta(ui: &Pillola, v: &VistaPillola) {
         AspettoPillola::Allargata { ferma, .. } => (AspettoPillolaUi::Allargata, *ferma),
     };
     let allargata = aspetto == AspettoPillolaUi::Allargata;
-    ui.set_umore(umore_ui(v.umore));
-    ui.set_aspetto(aspetto);
-    ui.set_ferma(ferma);
-    ui.set_livello(livello_ui(v.livello));
-    ui.set_messaggio(v.testo.as_str().into());
-    if ui.get_altri() != v.altri.as_str() {
-        ui.set_altri(v.altri.as_str().into());
-    }
-    // Ridisegno F4, Task 5: la capsula «+N» del bloccante (`altre`, senza lo spazio di « +N»),
-    // sessione e comando del permesso. Prima dei pulsanti: `testo-tagliato` li misura. `altre` la
-    // scrive anche l'arbitro per l'attività (Task 6); fino ad allora solo qui.
-    let altre = v.altri.trim_start();
-    if ui.get_altre() != altre {
-        ui.set_altre(altre.into());
-    }
-    if ui.get_sessione() != v.sessione.as_str() {
-        ui.set_sessione(v.sessione.as_str().into());
-    }
-    if ui.get_comando() != v.comando.as_str() {
-        ui.set_comando(v.comando.as_str().into());
-    }
+    let testo = |s: &str| slint::SharedString::from(s);
+    scrivi_se_cambia(ui.get_umore(), umore_ui(v.umore), |x| ui.set_umore(x));
+    scrivi_se_cambia(ui.get_aspetto(), aspetto, |x| ui.set_aspetto(x));
+    scrivi_se_cambia(ui.get_ferma(), ferma, |x| ui.set_ferma(x));
+    scrivi_se_cambia(ui.get_livello(), livello_ui(v.livello), |x| ui.set_livello(x));
+    scrivi_se_cambia(ui.get_messaggio(), testo(&v.testo), |x| ui.set_messaggio(x));
+    scrivi_se_cambia(ui.get_messaggio_resto(), testo(&v.resto), |x| ui.set_messaggio_resto(x));
+    scrivi_se_cambia(ui.get_altri(), testo(&v.altri), |x| ui.set_altri(x));
+    // La capsula «+N» (gli altri bloccanti, o le altre attività), sessione e comando del permesso.
+    // Prima dei pulsanti: `testo-tagliato` li misura.
+    scrivi_se_cambia(ui.get_altre(), testo(&v.altre), |x| ui.set_altre(x));
+    scrivi_se_cambia(ui.get_nome_altre(), testo(&v.nome_altre), |x| ui.set_nome_altre(x));
+    scrivi_se_cambia(ui.get_sessione(), testo(&v.sessione), |x| ui.set_sessione(x));
+    scrivi_se_cambia(ui.get_comando(), testo(&v.comando), |x| ui.set_comando(x));
     if allargata {
-        ui.set_icona_fonte(icona_fonte(v.fonte));
+        scrivi_se_cambia(ui.get_icona_fonte(), icona_fonte(v.fonte), |x| ui.set_icona_fonte(x));
     }
-    if ui.get_voce_id() != v.voce_id.as_str() {
-        ui.set_voce_id(v.voce_id.as_str().into());
+    scrivi_se_cambia(ui.get_voce_id(), testo(&v.voce_id), |x| ui.set_voce_id(x));
+    // Attività e fatto: nome, resto, icona del modulo (solo se c'è un modulo) e se il fatto è già
+    // stato guardato (un fatto nuovo riparte non visto, con la luce blu).
+    scrivi_se_cambia(ui.get_testo_nome(), testo(&v.nome), |x| ui.set_testo_nome(x));
+    scrivi_se_cambia(ui.get_testo_resto(), testo(&v.dettaglio), |x| ui.set_testo_resto(x));
+    if !v.modulo.is_empty() {
+        scrivi_se_cambia(ui.get_icona_modulo(), pannello::icona(v.modulo), |x| ui.set_icona_modulo(x));
     }
-    ui.set_pulsanti(pulsanti_ui(&v.pulsanti));
+    scrivi_se_cambia(ui.get_fatto_visto(), v.fatto_visto, |x| ui.set_fatto_visto(x));
+    scrivi_pulsanti(ui, &v.pulsanti);
     // Con i pulsanti della voce la riga sa se il testo ci sta (misura sulle larghezze finali, non
     // su quelle animate): se no, il consenso diventa «Apri».
     if allargata {
-        let finali = pulsanti_pillola(&v.pulsanti, ui.get_testo_tagliato());
-        if finali != v.pulsanti {
-            ui.set_pulsanti(pulsanti_ui(&finali));
-        }
+        scrivi_pulsanti(ui, &pulsanti_pillola(&v.pulsanti, ui.get_testo_tagliato()));
     }
-    scrivi_stato(ui);
+    scrivi_stato(ui, stato_ui(&v.mostra));
 
     ritaglia_dopo_il_cambio(ui, prima);
+}
+
+/// I pulsanti della pillola, solo se diversi da quelli scritti.
+fn scrivi_pulsanti(ui: &Pillola, p: &[Pulsante]) {
+    let scritti = ui.get_pulsanti();
+    let uguali = scritti.row_count() == p.len()
+        && scritti.iter().zip(p).all(|(s, p)| s.id == p.id.as_str() && s.testo == p.testo.as_str() && s.delicato == p.delicato);
+    if !uguali {
+        ui.set_pulsanti(pulsanti_ui(p));
+    }
 }
 
 /// I lati della pillola sono cambiati (M2, Task 4): se la pillola si allarga o si stringe, il
@@ -290,15 +423,15 @@ fn ritaglia_dopo_il_cambio(ui: &Pillola, prima: (f32, f32)) {
     }
 }
 
-/// Che cosa dice la pillola (ridisegno F4, Task 3), dall'aspetto di oggi: allargata ferma =
-/// bloccante, allargata non ferma = attenzione, l'attività di Claude in corso = attività, il resto
-/// (riposo e puntino) = riposo. `fatto` non nasce qui. Dal Task 6 lo dà l'arbitro.
-pub fn stato_ui(aspetto: AspettoPillolaUi, ferma: bool, attivita: bool) -> StatoPillolaUi {
-    match aspetto {
-        AspettoPillolaUi::Allargata if ferma => StatoPillolaUi::Bloccante,
-        AspettoPillolaUi::Allargata => StatoPillolaUi::Attenzione,
-        _ if attivita => StatoPillolaUi::Attivita,
-        _ => StatoPillolaUi::Riposo,
+/// Che cosa dice la pillola, dalla scelta dell'arbitro (ridisegno F4, Task 6). Il puntino è il
+/// riposo.
+pub fn stato_ui(m: &Mostra) -> StatoPillolaUi {
+    match m {
+        Mostra::Riposo { .. } => StatoPillolaUi::Riposo,
+        Mostra::Bloccante { .. } => StatoPillolaUi::Bloccante,
+        Mostra::Attenzione { .. } => StatoPillolaUi::Attenzione,
+        Mostra::Fatto { .. } => StatoPillolaUi::Fatto,
+        Mostra::Attivita { .. } => StatoPillolaUi::Attivita,
     }
 }
 
@@ -315,17 +448,10 @@ pub fn tono_ui(stato: StatoPillolaUi) -> TonoModuloUi {
     }
 }
 
-/// Riscrive `stato` e `tono` della pillola da ciò che mostra adesso (aspetto e attività), solo se
-/// cambiano. La chiamano `imposta` e il ponte quando cambia l'attività di Claude.
-pub fn scrivi_stato(ui: &Pillola) {
-    let stato = stato_ui(ui.get_aspetto(), ui.get_ferma(), ui.get_attivita_visibile());
-    if ui.get_stato() != stato {
-        ui.set_stato(stato);
-    }
-    let tono = tono_ui(stato);
-    if ui.get_tono() != tono {
-        ui.set_tono(tono);
-    }
+/// Scrive `stato` e il suo `tono` nella pillola, solo se cambiano (da `imposta`).
+pub fn scrivi_stato(ui: &Pillola, stato: StatoPillolaUi) {
+    scrivi_se_cambia(ui.get_stato(), stato, |s| ui.set_stato(s));
+    scrivi_se_cambia(ui.get_tono(), tono_ui(stato), |t| ui.set_tono(t));
 }
 
 /// Larghezza e altezza logiche della pillola con le orecchie, a fine animazione.
@@ -352,7 +478,15 @@ pub fn al_cambio_schermo(ui: &Pillola) {
 mod test {
     use super::*;
 
+    use crate::arbitro::Arbitro;
     use crate::attenzione::test::voce;
+
+    /// La vista della pillola per queste voci (senza attività né fatti), dalla scelta dell'arbitro
+    /// (ridisegno F4, Task 6: `vista` di prima non c'è più).
+    fn vista(umore: Umore, attese: &Attese, ora: Instant) -> VistaPillola {
+        let m = Arbitro::default().scegli(attese, &[], &[], false, ora);
+        da_mostra(umore, &m, attese, &[], &[])
+    }
 
     #[test]
     fn la_pillola_allargata_mostra_titolo_e_pulsanti_della_voce() {
@@ -408,15 +542,16 @@ mod test {
     }
 
     #[test]
-    fn stato_e_tono_dall_aspetto_di_oggi() {
-        // Ridisegno F4, Task 3 (fino al Task 6, che li prende dall'arbitro).
-        use AspettoPillolaUi::{Allargata, Puntino, Riposo};
-        assert_eq!(stato_ui(Riposo, false, false), StatoPillolaUi::Riposo);
-        assert_eq!(stato_ui(Puntino, false, false), StatoPillolaUi::Riposo, "il puntino è il riposo");
-        assert_eq!(stato_ui(Riposo, false, true), StatoPillolaUi::Attivita);
-        assert_eq!(stato_ui(Puntino, false, true), StatoPillolaUi::Attivita);
-        assert_eq!(stato_ui(Allargata, true, true), StatoPillolaUi::Bloccante, "l'allargata ferma vince l'attività");
-        assert_eq!(stato_ui(Allargata, false, true), StatoPillolaUi::Attenzione);
+    fn stato_e_tono_dalla_scelta_dell_arbitro() {
+        // Ridisegno F4, Task 6: lo stato viene dall'arbitro (prima dall'aspetto, Task 3).
+        let fatto = Mostra::Fatto { id: "f".into(), visto_alle: None };
+        let attivita = Mostra::Attivita { id: "x".into(), altre: vec![] };
+        assert_eq!(stato_ui(&Mostra::Riposo { puntino: None }), StatoPillolaUi::Riposo);
+        assert_eq!(stato_ui(&Mostra::Riposo { puntino: Some(Livello::Attenzione) }), StatoPillolaUi::Riposo, "il puntino è il riposo");
+        assert_eq!(stato_ui(&Mostra::Bloccante { voce_id: "b".into(), altri: 1 }), StatoPillolaUi::Bloccante);
+        assert_eq!(stato_ui(&Mostra::Attenzione { voce_id: "a".into() }), StatoPillolaUi::Attenzione);
+        assert_eq!(stato_ui(&fatto), StatoPillolaUi::Fatto);
+        assert_eq!(stato_ui(&attivita), StatoPillolaUi::Attivita);
         assert_eq!(tono_ui(StatoPillolaUi::Riposo), TonoModuloUi::Calmo);
         assert_eq!(tono_ui(StatoPillolaUi::Attivita), TonoModuloUi::Attivo);
         assert_eq!(tono_ui(StatoPillolaUi::Attenzione), TonoModuloUi::Guarda);
@@ -437,11 +572,90 @@ mod test {
         a.metti(v);
         imposta(&ui, &vista(Umore::TiCerca, &a, t));
         assert_eq!((ui.get_stato(), ui.get_tono()), (StatoPillolaUi::Bloccante, TonoModuloUi::Aspetta));
-        // L'attività di Claude (scritta dal ponte) passa da `scrivi_stato`.
+        // L'attività scelta dall'arbitro (ridisegno F4, Task 6).
         imposta(&ui, &VistaPillola::riposo(Umore::Tranquillo));
-        ui.set_testo_nome("Claude".into());
-        scrivi_stato(&ui);
+        let at = [attivita("x", "my-shop", t)];
+        let m = Arbitro::default().scegli(&Attese::default(), &at, &[], false, t);
+        imposta(&ui, &da_mostra(Umore::Tranquillo, &m, &Attese::default(), &at, &[]));
         assert_eq!((ui.get_stato(), ui.get_tono()), (StatoPillolaUi::Attivita, TonoModuloUi::Attivo));
+    }
+
+    fn attivita(id: &str, nome: &str, dal: Instant) -> Attivita {
+        Attivita { modulo: "agenti", id: id.into(), nome: nome.into(), resto: "Modifica".into(), dal: Some(dal), iniziata: dal }
+    }
+
+    fn fatto(id: &str, nome: &str, finito: Instant, visto_alle: Option<Instant>) -> Fatto {
+        Fatto { modulo: "agenti", id: id.into(), nome: nome.into(), resto: "ha finito".into(), durata: None, finito, visto_alle }
+    }
+
+    /// Ridisegno F4, Task 6: l'attività scelta dall'arbitro porta nella vista nome, resto, modulo,
+    /// «+N» e le altre a parole (Narrator); il puntino resta se qualcosa aspetta. Cronometro e nome
+    /// per Narrator vengono da `dal` (la durata parlata cambia una volta al minuto).
+    #[test]
+    fn attivita_dall_arbitro_con_altre_e_puntino() {
+        let t = Instant::now();
+        let at = [attivita("a", "blog", t), attivita("b", "conti", t + Duration::from_secs(1)), attivita("c", "my-shop", t + Duration::from_secs(2))];
+        let mut a = Attese::default();
+        a.metti(voce("i", Livello::Informazione, t));
+        let ora = t + Duration::from_secs(194);
+        let m = Arbitro::default().scegli(&a, &at, &[], false, ora);
+        let v = da_mostra(Umore::Tranquillo, &m, &a, &at, &[]);
+        assert_eq!((v.nome.as_str(), v.dettaglio.as_str(), v.modulo), ("my-shop", "Modifica", "agenti"));
+        assert_eq!((v.altre.as_str(), v.nome_altre.as_str()), ("+2", "altre 2 attività: conti, blog"));
+        assert!(v.altri.is_empty(), "« +N» del bloccante vuoto nell'attività");
+        assert_eq!((v.aspetto.clone(), v.livello), (AspettoPillola::Puntino, Livello::Informazione), "il puntino resta");
+        assert_eq!(cronometro(&v, ora), "3:12");
+        assert_eq!(nome_parlato(&v, ora), "my-shop, Modifica, 3 minuti");
+        assert_eq!(nome_altre(&["blog".to_owned()]), "un'altra attività: blog");
+        assert_eq!(nome_altre(&[]), "");
+    }
+
+    /// Ridisegno F4, Task 6: il fatto ha il suo nome per Narrator («blog, ha finito»), nessun
+    /// cronometro senza durata (con la durata la mostra), e `fatto_visto` dice se è già guardato.
+    #[test]
+    fn fatto_dall_arbitro_nome_e_visto() {
+        let t = Instant::now();
+        let f = [fatto("f", "blog", t, None)];
+        let m = Arbitro::default().scegli(&Attese::default(), &[], &f, false, t);
+        let v = da_mostra(Umore::Tranquillo, &m, &Attese::default(), &[], &f);
+        assert_eq!(stato_ui(&v.mostra), StatoPillolaUi::Fatto);
+        assert_eq!((v.nome.as_str(), v.dettaglio.as_str(), v.fatto_visto), ("blog", "ha finito", false));
+        assert_eq!((cronometro(&v, t), nome_parlato(&v, t)), (String::new(), "blog, ha finito".to_owned()));
+        let visto = [fatto("f", "blog", t, Some(t))];
+        let m = Arbitro::default().scegli(&Attese::default(), &[], &visto, false, t);
+        assert!(da_mostra(Umore::Tranquillo, &m, &Attese::default(), &[], &visto).fatto_visto);
+        let con_durata = [Fatto { durata: Some(Duration::from_secs(254)), ..fatto("f", "blog", t, None) }];
+        let m = Arbitro::default().scegli(&Attese::default(), &[], &con_durata, false, t);
+        let v = da_mostra(Umore::Tranquillo, &m, &Attese::default(), &[], &con_durata);
+        assert_eq!((cronometro(&v, t), nome_parlato(&v, t)), ("4:14".to_owned(), "blog, ha finito, 4 minuti".to_owned()));
+    }
+
+    /// Il nome della sessione (col titolo, se c'è) è il nome dell'attività e di Narrator (prima in
+    /// `claude::nome_attivita`, test `il_nome_per_narrator_dice_il_titolo_solo_se_c_e`).
+    #[test]
+    fn il_nome_per_narrator_dice_il_titolo_della_sessione() {
+        use claude_hook::evento::{EventoHook, TipoEvento};
+        let t = Instant::now();
+        let mut s = claude_hook::sessioni::Sessioni::new();
+        let e = EventoHook {
+            sessione: "a".into(),
+            tipo: TipoEvento::PreToolUse,
+            cartella: "bin".into(),
+            strumento: Some("Edit".into()),
+            notifica: None,
+            errore: None,
+            riassunto: None,
+        };
+        let _ = s.ricevi(&e, t);
+        let ora = t + Duration::from_secs(192);
+        let nome = |s: &claude_hook::sessioni::Sessioni| {
+            let at = crate::claude::attivita_di_agenti(s, ora);
+            let m = Arbitro::default().scegli(&Attese::default(), &at, &[], false, ora);
+            nome_parlato(&da_mostra(Umore::Tranquillo, &m, &Attese::default(), &at, &[]), ora)
+        };
+        assert_eq!(nome(&s), "bin, Modifica, 3 minuti");
+        s.imposta_titolo("a", Some("Sistemare il restyle"));
+        assert_eq!(nome(&s), "Sistemare il restyle, Modifica, 3 minuti");
     }
 
     #[test]
