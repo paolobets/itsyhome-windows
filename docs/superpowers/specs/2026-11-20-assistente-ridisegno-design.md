@@ -485,7 +485,7 @@ misure di chiusura e prova dal vivo nel CHANGELOG («Ridisegno F3»). Ciò che i
   vista e intero per Narrator. Niente «aggiornato ora» né «piena alle…» della bozza (vorrebbero un orologio, §3).
 - **Rimandati**: elenco in `docs/superpowers/plans/2026-11-20-assistente-ridisegno-f1-rimandati.md` («Dopo F3»).
 
-**F4 fatta (dicembre 2026, ramo `v3-assistente`; prova dal vivo con Paolo ancora da fare).** Pillola nuova: arbitro puro
+**F4 fatta (dicembre 2026, ramo `v3-assistente`; push con l'ok di Paolo il 03/12, prova dal vivo sulla sua isola ancora da fare).** Pillola nuova: arbitro puro
 (`arbitro.rs`: bloccante, attenzione, fatto, attività, riposo; 10 minuti per modulo), «Non disturbare» (schermo intero,
 «Non disturbare» di Windows con l'API documentata `ToastNotificationManager.NotificationMode`, interruttore nel menu),
 pillola a riposo 116 × 32 con orecchie e luce dal basso, attività 312, fatto 260, attenzione 400, bloccante 540 × 40 con
@@ -493,8 +493,9 @@ pillola a riposo 116 × 32 con orecchie e luce dal basso, attività 312, fatto 2
 §5.8 (riposo = solo battito; luce 1,2 s al cambio di tono; attività un ridisegno al secondo), CPU nelle soglie, **ma la RAM
 a riposo supera la soglia di F3 (+0,52 MB contro +0,2)** e in attività/bloccante sale di ~1,1 MB. Ondata di correzione
 (03/12): a riposo la causa è il thread WinRT di «Non disturbare» di Windows (circa 0,44 MB, che non si liberano
-fermandolo); senza, +0,07. Contorno e finestra non pesano. Da decidere con Paolo (prezzo di D4, avvio solo quando serve,
-o niente lettura di Windows). Il bloccante a 540 dà «Consenti» solo se nome e comando stanno tutti nei 302 px a sinistra dei
+fermandolo); senza, +0,07. Contorno e finestra non pesano. **Decisione di Paolo (03/12): il costo si accetta come prezzo
+di D4**; da F4 la soglia di §11 a riposo è «partenza + 0,2 MB oltre al thread di "Non disturbare" di Windows» (oggi circa
+0,44 MB). Il circa +1 MB in attività e col bloccante resta non attribuito (da guardare in F5). Il bloccante a 540 dà «Consenti» solo se nome e comando stanno tutti nei 302 px a sinistra dei
 pulsanti (260 con «+N»): con un nome di circa 10 caratteri, comandi fino a circa 30 caratteri mono senza «+N» e circa 24
 con «+N»; oltre, il nome si accorcia per primo e compare «Apri» (regola M3). Con i comandi veri di Claude Code «Apri» sarà
 frequente: da decidere con Paolo se va bene così o se serve un bloccante più largo (modifica di §5.8, che allarga anche
