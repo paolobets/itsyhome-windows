@@ -4,6 +4,7 @@ use super::{misura, riga, Azione, Riassunto, Tono, R1};
 use crate::orologio::temperatura_breve;
 use crate::ponte::{errore_del_portachiavi, frase_errore, riprovabile};
 use casa_core::eventi::StatoConnessione;
+use crate::ricerca::Risposta;
 use casa_core::types::{AppEntity, MenuData};
 
 /// «Spegni tutte»: le luci accese, come nella vista Casa filtrata.
@@ -91,6 +92,22 @@ fn fatto_della_testata(stato: &StatoConnessione, menu: Option<&MenuData>, accese
         },
         _ => "Scollegata".into(),
     }
+}
+
+/// La risposta pronta di Casa per la ricerca, con le stesse parole e le stesse luci accese della
+/// testata («3 luci accese», «1 luce accesa», «Luci spente»). Senza dati della casa (`menu` assente)
+/// nessuna riga: non si sa.
+#[cfg_attr(not(test), allow(dead_code))] // il ponte la chiama dal Task 3
+pub fn risposte(menu: Option<&MenuData>, accese: usize) -> Vec<Risposta> {
+    if menu.is_none() {
+        return Vec::new();
+    }
+    let testo = match accese {
+        0 => "Luci spente".to_owned(),
+        1 => "1 luce accesa".to_owned(),
+        n => format!("{n} luci accese"),
+    };
+    vec![Risposta { modulo: "casa", parole: &["luci", "luce"], testo }]
 }
 
 /// La carta di Casa: lo stato della connessione, gli ultimi dati arrivati (`menu`), le luci accese
@@ -186,6 +203,20 @@ mod test {
         let mut m = menu(vec![], vec![stanza]);
         m.meteo = fuori.map(meteo);
         m
+    }
+
+    #[test]
+    fn risposte_casa_dai_dati() {
+        let m = casa(3, None, None);
+        let r = risposte(Some(&m), accese(Some(&m)));
+        assert_eq!(r.len(), 1);
+        assert_eq!((r[0].modulo, r[0].testo.as_str()), ("casa", "3 luci accese"));
+        assert!(r[0].parole.contains(&"luci"));
+        let uno = casa(1, None, None);
+        assert_eq!(risposte(Some(&uno), 1)[0].testo, "1 luce accesa");
+        assert_eq!(risposte(Some(&uno), 0)[0].testo, "Luci spente");
+        // Dato assente: nessuna riga.
+        assert!(risposte(None, 0).is_empty());
     }
 
     #[test]

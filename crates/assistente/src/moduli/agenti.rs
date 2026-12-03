@@ -8,6 +8,8 @@ use super::{riga, riga_con_nome, Azione, Riassunto, Tono, R1};
 use crate::attenzione::DatiPermesso;
 use crate::claude::{frase_errore_claude, id_sessione, nome_visto, strumento_italiano};
 use claude_hook::sessioni::{Sessione, Sessioni, Stato};
+use crate::ricerca::Risposta;
+use api_claude::Importo;
 use claude_hook::Limite;
 
 /// L'azione «Apri il terminale» della sessione di cui parla la carta.
@@ -40,6 +42,21 @@ fn limite_piu_alto(limiti: (Option<&Limite>, Option<&Limite>)) -> Option<String>
         .filter_map(|(nome, l)| l.filter(|l| l.percentuale.is_finite()).map(|l| (nome, l.percentuale)))
         .reduce(|a, b| if b.1 > a.1 { b } else { a })
         .map(|(nome, p)| format!("{nome} {} %", p.round().clamp(0.0, 100.0) as u32))
+}
+
+/// Le risposte pronte di Agenti per la ricerca: «limiti»/«limite» → il limite più alto col nome
+/// («Claude 7 giorni 61 %»), «spesa» → la spesa API del mese, se configurata. Dato assente = nessuna
+/// riga.
+#[cfg_attr(not(test), allow(dead_code))] // il ponte la chiama dal Task 3
+pub fn risposte(limiti: (Option<&Limite>, Option<&Limite>), spesa: Option<&Importo>) -> Vec<Risposta> {
+    let mut r = Vec::new();
+    if let Some(l) = limite_piu_alto(limiti) {
+        r.push(Risposta { modulo: "agenti", parole: &["limiti", "limite"], testo: format!("Claude {l}") });
+    }
+    if let Some(s) = spesa {
+        r.push(Risposta { modulo: "agenti", parole: &["spesa"], testo: format!("Spesa API del mese {}", s.in_dollari()) });
+    }
+    r
 }
 
 /// Riassunto con la riga già pronta (uguale per la carta e per Narrator).
@@ -222,6 +239,23 @@ mod test {
 
     fn limite(percentuale: f32) -> Limite {
         Limite { percentuale, azzera_alle: i64::MAX }
+    }
+
+    #[test]
+    fn risposte_agenti_dai_dati() {
+        let (cinque, sette) = (limite(20.0), limite(61.4));
+        let r = risposte((Some(&cinque), Some(&sette)), Some(&Importo { micro_centesimi: 412_800_000_000 }));
+        let testi: Vec<&str> = r.iter().map(|x| x.testo.as_str()).collect();
+        assert_eq!(testi[0], "Claude 7 giorni 61 %");
+        assert!(r[0].parole.contains(&"limiti") && r[0].parole.contains(&"limite"));
+        assert!(testi[1].starts_with("Spesa API del mese ") && testi[1].ends_with(" $"), "{testi:?}");
+        assert_eq!(r[1].parole, ["spesa"]);
+        // Il più alto è quello da 5 ore.
+        assert_eq!(risposte((Some(&sette), Some(&cinque)), None)[0].testo, "Claude 5 ore 61 %");
+        // Dato assente = nessuna riga.
+        assert!(risposte((None, None), None).is_empty());
+        assert_eq!(risposte((None, None), Some(&Importo { micro_centesimi: 0 })).len(), 1, "la spesa configurata, anche a zero");
+        assert_eq!(risposte((None, Some(&sette)), None).len(), 1, "senza spesa solo i limiti");
     }
 
     /// (tono, titolo, riga, testo dell'azione)

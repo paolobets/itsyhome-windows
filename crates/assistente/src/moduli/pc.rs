@@ -2,6 +2,7 @@
 
 use super::{riga, Riassunto, Tono, R1};
 use crate::pc_stats::{StatPc, SOGLIA_BATTERIA_INFO};
+use crate::ricerca::Risposta;
 
 /// Da qui in su CPU o RAM meritano uno sguardo.
 pub(crate) const SOGLIA_CARICO: f32 = 85.0;
@@ -52,6 +53,31 @@ pub fn riassunto(stat: Option<&StatPc>) -> Riassunto {
     carta(Tono::Calmo, "Tutto regolare".into(), &misure)
 }
 
+/// Le risposte pronte del PC per la ricerca, dallo stesso campione della carta e della pagina:
+/// «Batteria 80 %», «Disco 120 GB liberi», «Memoria 62 %», «CPU 12 %». Una misura che non si
+/// legge (nessun campione, CPU non ancora pronta o fallita, RAM o disco a zero, nessuna batteria)
+/// non ha riga: mai «0 %». `cpu_pronta`: la CPU è una differenza fra due campioni.
+#[cfg_attr(not(test), allow(dead_code))] // il ponte la chiama dal Task 3
+pub fn risposte(stat: Option<&StatPc>, cpu_pronta: bool) -> Vec<Risposta> {
+    let Some(s) = stat else { return Vec::new() };
+    let mut r = Vec::new();
+    if let Some(b) = s.batteria.filter(|b| b.percentuale.is_finite()) {
+        r.push(Risposta { modulo: "pc", parole: &["batteria"], testo: format!("Batteria {} %", percento(b.percentuale)) });
+    }
+    if s.disco_totale > 0 {
+        let (liberi, _) = super::pagina_pc::liberi_e_totale(s);
+        r.push(Risposta { modulo: "pc", parole: &["disco"], testo: format!("Disco {liberi} GB liberi") });
+    }
+    if s.ram_totale > 0 {
+        let pct = percento(s.ram_usata as f32 / s.ram_totale as f32 * 100.0);
+        r.push(Risposta { modulo: "pc", parole: &["memoria"], testo: format!("Memoria {pct} %") });
+    }
+    if let Some(c) = s.cpu_pct.filter(|c| cpu_pronta && c.is_finite()) {
+        r.push(Risposta { modulo: "pc", parole: &["cpu", "processore"], testo: format!("CPU {} %", percento(c)) });
+    }
+    r
+}
+
 #[cfg(test)]
 mod test {
     use super::*;
@@ -60,6 +86,34 @@ mod test {
     use crate::pc_stats::{LetturaBatteria, StatoBatteria};
 
     const GB: u64 = 1 << 30;
+
+    fn testi(r: &[Risposta]) -> Vec<&str> {
+        r.iter().map(|x| x.testo.as_str()).collect()
+    }
+
+    #[test]
+    fn risposte_pc_dai_dati() {
+        let mut s = stat(Some(12.4), 62, Some((80.0, StatoBatteria::Scarica)));
+        s.disco_totale = 500 * GB;
+        s.disco_usato = 380 * GB;
+        let r = risposte(Some(&s), true);
+        assert_eq!(testi(&r), ["Batteria 80 %", "Disco 120 GB liberi", "Memoria 62 %", "CPU 12 %"]);
+        let parole: Vec<&[&str]> = r.iter().map(|x| x.parole).collect();
+        assert_eq!(parole, [&["batteria"][..], &["disco"], &["memoria"], &["cpu", "processore"]]);
+        assert!(r.iter().all(|x| x.modulo == "pc"));
+    }
+
+    /// Dato assente = nessuna riga (mai «0 %»).
+    #[test]
+    fn risposte_pc_dato_assente_nessuna_riga() {
+        assert!(risposte(None, true).is_empty());
+        let mut s = stat(None, 40, None);
+        s.ram_totale = 0;
+        assert!(risposte(Some(&s), true).is_empty(), "niente CPU, RAM, disco né batteria");
+        let s = stat(Some(12.0), 40, None);
+        assert_eq!(testi(&risposte(Some(&s), true)), ["Memoria 40 %", "CPU 12 %"]);
+        assert_eq!(testi(&risposte(Some(&s), false)), ["Memoria 40 %"], "CPU non ancora pronta");
+    }
 
     fn stat(cpu: Option<f32>, ram: u64, batteria: Option<(f32, StatoBatteria)>) -> StatPc {
         StatPc {

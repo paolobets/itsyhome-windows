@@ -139,6 +139,20 @@ fn memoria(stat: Option<&StatPc>) -> MisuraUi {
     in_percento("memoria", "Memoria", pct, usato_di_totale(s.ram_usata, s.ram_totale), tono_carico(pct))
 }
 
+/// I GB liberi e il totale a parole («476 GB liberi su 1 TB»): lo stesso numero per la pagina e per
+/// la ricerca. `disco_totale` è già diverso da zero.
+// Da 1000 GB in su (e sotto i 1024, dove si passa ai TB) il totale senza decimale: «1024 GB»
+// entra nella carta accanto al valore, «1023,9 GB» no (Task 7, giro 1). I liberi non superano
+// il totale mostrato, anche arrotondando.
+pub(super) fn liberi_e_totale(s: &StatPc) -> (u64, String) {
+    let gib_totale = s.disco_totale as f64 / GIB;
+    let intero = (1000.0..1024.0).contains(&gib_totale);
+    let totale = if intero { format!("{} GB", gib_totale.round()) } else { formatta_byte(s.disco_totale) };
+    let tetto = if intero { gib_totale.round() } else { gib_totale.floor() };
+    let liberi = (s.disco_totale.saturating_sub(s.disco_usato) as f64 / GIB).round().min(tetto) as u64;
+    (liberi, totale)
+}
+
 /// Il disco: i GB liberi (non la percentuale), la barra è l'occupato. Dischi e reti si leggono solo
 /// a pagina PC aperta: finché `lente_lette` è falso il motivo è «Lettura in corso», mai «Non letta».
 fn disco(stat: Option<&StatPc>, lente_lette: bool) -> MisuraUi {
@@ -147,14 +161,7 @@ fn disco(stat: Option<&StatPc>, lente_lette: bool) -> MisuraUi {
     if s.disco_totale == 0 {
         return assente("disco", ETICHETTA, NON_LETTA);
     }
-    // Da 1000 GB in su (e sotto i 1024, dove si passa ai TB) il totale senza decimale: «1024 GB»
-    // entra nella carta accanto al valore, «1023,9 GB» no (Task 7, giro 1). I liberi non superano
-    // il totale mostrato, anche arrotondando.
-    let gib_totale = s.disco_totale as f64 / GIB;
-    let intero = (1000.0..1024.0).contains(&gib_totale);
-    let totale = if intero { format!("{} GB", gib_totale.round()) } else { formatta_byte(s.disco_totale) };
-    let tetto = if intero { gib_totale.round() } else { gib_totale.floor() };
-    let liberi = (s.disco_totale.saturating_sub(s.disco_usato) as f64 / GIB).round().min(tetto) as u64;
+    let (liberi, totale) = liberi_e_totale(s);
     MisuraUi {
         presente: true,
         id: "disco".into(),

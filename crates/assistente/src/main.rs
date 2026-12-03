@@ -22,6 +22,7 @@ mod pannello;
 mod pc_stats;
 mod pillola;
 mod ponte;
+mod ricerca;
 mod sistema;
 mod sorgenti_lati;
 mod stanze;
