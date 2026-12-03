@@ -7455,6 +7455,21 @@ mod accessibilita {
         slint::platform::update_timers_and_animations();
         let (b, v) = (tinti(&p, blu), tinti(&p, verde));
         assert!(b == 0 && v == 0, "sfumata: nessuna luce ({b} blu, {v} verdi)");
+
+        // Revisione finale F4 (Minor T4 m7): col movimento ridotto niente sfumatura. Un fatto
+        // nuovo ha subito la luce blu e, visto, la luce si spegne di colpo (0 ms, non 2,8 s).
+        p.global::<crate::Movimento>().set_ridotto(true);
+        p.set_fatto_visto(false);
+        slint::platform::update_timers_and_animations();
+        let (b, v) = (tinti(&p, blu), tinti(&p, verde));
+        assert!(b > 20 && v == 0, "ridotto, non visto: luce blu subito ({b} blu, {v} verdi)");
+        p.set_fatto_visto(true);
+        slint::platform::update_timers_and_animations();
+        avanza(50);
+        slint::platform::update_timers_and_animations();
+        let (b, v) = (tinti(&p, blu), tinti(&p, verde));
+        assert!(b == 0 && v == 0, "ridotto, visto: luce spenta subito ({b} blu, {v} verdi)");
+        assert!(p.get_occhi_ad_arco(), "ridotto, visto: il fatto resta (occhi ad arco) fino alla fine dei 2,8 s");
     }
 
     /// Un permesso di Claude Code nella pillola, come lo scrive Rust (la scelta dell'arbitro,

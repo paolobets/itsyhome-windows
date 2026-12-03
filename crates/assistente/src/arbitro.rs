@@ -32,8 +32,9 @@ pub struct Attivita {
     pub iniziata: Instant,
 }
 
-/// Un lavoro finito. `visto_alle` è l'istante in cui l'utente l'ha guardato (pannello aperto o
-/// clic sulla pillola): da lì parte la sfumatura di `SFUMA_FATTO`; `None` = non ancora visto.
+/// Un lavoro finito. `visto_alle` è l'istante in cui l'utente ha finito di guardarlo (pannello
+/// chiuso, anche se aperto dal clic sulla pillola: la pillola ricompare): da lì parte la
+/// sfumatura di `SFUMA_FATTO`; `None` = non ancora visto.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Fatto {
     pub modulo: &'static str,

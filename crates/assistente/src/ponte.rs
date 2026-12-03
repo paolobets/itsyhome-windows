@@ -673,13 +673,19 @@ pub struct Ponte {
     /// Chi decide che cosa mostra la pillola (ridisegno F4, Task 6): lo chiama solo
     /// `scegli_pillola`.
     arbitro: RefCell<Arbitro>,
-    /// I fatti già guardati (pannello aperto, anche dal clic sulla pillola), con l'istante in cui
-    /// lo sono stati: le sessioni sanno solo `vista`, e da quell'istante parte la sfumatura. Si
+    /// I fatti già guardati (pannello aperto, anche dal clic sulla pillola), con l'istante della
+    /// chiusura del pannello: le sessioni sanno solo `vista`, e da quell'istante, con la pillola di
+    /// nuovo in vista, parte la sfumatura. Si
     /// tengono finché la sessione li dà ancora come fatti o la sfumatura non è finita.
     fatti_visti: RefCell<Vec<Fatto>>,
     /// I fatti sostituiti da un'attività più nuova dello stesso modulo (id e fine): non tornano
     /// quando l'attività sparisce. Si tengono finché la sessione li dà come fatti.
     fatti_sostituiti: RefCell<std::collections::HashSet<(String, Instant)>>,
+    /// La fine di ogni fatto, fissata la prima volta che la sessione lo dà (revisione finale F4,
+    /// I1): `Sessione::ultimo` si sposta anche dopo lo `Stop` (`idle_prompt`, notifiche ignorate),
+    /// e con lui si spostavano le chiavi di `fatti_visti` e `fatti_sostituiti`, l'ordine dei fatti
+    /// e il confronto con le attività. Si toglie quando la sessione non è più un fatto.
+    fatti_finiti: RefCell<HashMap<String, Instant>>,
     /// Le voci «In attesa» e il loro modello per il pannello (sopravvive al pannello).
     attese: RefCell<Attese>,
     modello_attese: Rc<VecModel<VoceAttesaUi>>,
@@ -901,6 +907,7 @@ pub fn collega(
         arbitro: RefCell::new(Arbitro::default()),
         fatti_visti: RefCell::new(Vec::new()),
         fatti_sostituiti: RefCell::new(std::collections::HashSet::new()),
+        fatti_finiti: RefCell::new(HashMap::new()),
         attese: RefCell::new(Attese::default()),
         modello_attese: Rc::new(VecModel::default()),
         registro: RefCell::new(registro),
@@ -1252,9 +1259,11 @@ impl Ponte {
     /// L'arbitro sceglie che cosa mostra la pillola (ridisegno F4, Task 6) e dice fra quanto la
     /// scelta cambierà da sola (`prossimo_cambio`, chiesto dopo `scegli` come vuole l'arbitro).
     /// Le attività e i fatti sono quelli di Agenti; da addormentata la pillola non li mostra (come
-    /// prima: il testo dell'attività non c'era), il bloccante sì.
+    /// prima: il testo dell'attività non c'era), il bloccante sì. Si calcolano lo stesso, perché
+    /// un'attività nata mentre dorme sostituisce il fatto più vecchio (Minor T6 m4).
     fn scegli_pillola(&self, umore: Umore, ora: Instant) -> (VistaPillola, Option<Duration>) {
-        let (attivita, fatti) = if umore == Umore::Dorme { Default::default() } else { self.attivita_e_fatti(ora) };
+        let tutti = self.attivita_e_fatti(ora);
+        let (attivita, fatti) = if umore == Umore::Dorme { Default::default() } else { tutti };
         let attese = self.attese.borrow();
         let mut arbitro = self.arbitro.borrow_mut();
         let m = arbitro.scegli(&attese, &attivita, &fatti, self.non_disturbare.get(), ora);
@@ -2098,9 +2107,9 @@ impl Ponte {
     }
 
     /// Il pannello si è aperto: le voci in attesa sono viste (un'attenzione non allarga più la
-    /// pillola), i fatti di adesso pure (da qui la loro sfumatura) e il pannello prende l'umore.
+    /// pillola) e il pannello prende l'umore. I fatti si segnano visti alla chiusura, quando la
+    /// pillola ricompare e la loro sfumatura si vede (revisione finale F4, I2).
     pub fn pannello_aperto(&self, p: &Pannello) {
-        self.segna_visti_i_fatti(Instant::now());
         *self.pannello.borrow_mut() = p.as_weak();
         if let Some(vista) = self.vista_richiesta.take() {
             p.set_vista(vista.into());
@@ -2141,7 +2150,10 @@ impl Ponte {
         *self.pannello.borrow_mut() = slint::Weak::default();
         self.modelli_vivi.set(false);
         self.collegamento_aperto.set(false);
-        // L'elenco è stato guardato: i «fatto» di Claude Code sono visti.
+        // L'elenco è stato guardato: i «fatto» di Claude Code sono visti. Prima la sfumatura dei
+        // fatti (da adesso, con la pillola che ricompare), poi le sessioni viste: dopo non
+        // darebbero più i loro fatti.
+        self.segna_visti_i_fatti(Instant::now());
         self.claude_pannello_chiuso();
         self.ridisegna_pillola();
     }

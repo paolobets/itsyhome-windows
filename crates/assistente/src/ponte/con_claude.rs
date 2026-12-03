@@ -1332,11 +1332,20 @@ impl Ponte {
     /// l'istante in cui sono stati guardati (`fatti_visti`: le sessioni sanno solo `vista`, e quelli
     /// che sfumano non li danno più), e si tolgono quelli sostituiti da un'attività più nuova dello
     /// stesso modulo, che altrimenti tornerebbero quando l'attività sparisce (revisione del Task 1).
+    /// La fine di ogni fatto è quella vista la prima volta (`fatti_finiti`, revisione finale I1):
+    /// un `idle_prompt` dopo lo `Stop` non la sposta più.
     pub(super) fn attivita_e_fatti(&self, ora: Instant) -> (Vec<crate::arbitro::Attivita>, Vec<crate::arbitro::Fatto>) {
         let (attivita, mut fatti) = {
             let s = self.claude_sessioni.borrow();
             (claude::attivita_di_agenti(&s, ora), claude::fatti_di_agenti(&s, ora))
         };
+        {
+            let mut finiti = self.fatti_finiti.borrow_mut();
+            finiti.retain(|id, _| fatti.iter().any(|f| &f.id == id));
+            for f in fatti.iter_mut() {
+                f.finito = *finiti.entry(f.id.clone()).or_insert(f.finito);
+            }
+        }
         let stesso = |a: &crate::arbitro::Fatto, b: &crate::arbitro::Fatto| a.id == b.id && a.finito == b.finito;
         {
             let mut visti = self.fatti_visti.borrow_mut();
@@ -1360,16 +1369,15 @@ impl Ponte {
         (attivita, fatti)
     }
 
-    /// Il pannello si apre (anche dal clic sulla pillola): i fatti di adesso sono guardati, da
-    /// `ora` parte la loro sfumatura. Un fatto già segnato tiene il suo istante.
+    /// Il pannello si chiude e la pillola ricompare: i fatti di adesso sono stati guardati e da
+    /// `ora` parte la loro sfumatura, che così si vede (revisione finale F4, I2: all'apertura la
+    /// pillola sparisce). Un fatto già segnato tiene il suo istante; uno sostituito non sfuma.
     pub(super) fn segna_visti_i_fatti(&self, ora: Instant) {
-        let fatti = claude::fatti_di_agenti(&self.claude_sessioni.borrow(), ora);
+        let (_, fatti) = self.attivita_e_fatti(ora);
         let mut visti = self.fatti_visti.borrow_mut();
-        for mut f in fatti {
-            if !visti.iter().any(|v| v.id == f.id && v.finito == f.finito) {
-                f.visto_alle = Some(ora);
-                visti.push(f);
-            }
+        for mut f in fatti.into_iter().filter(|f| f.visto_alle.is_none()) {
+            f.visto_alle = Some(ora);
+            visti.push(f);
         }
     }
 }
@@ -2124,8 +2132,9 @@ mod test {
     /// Ridisegno F4, Task 6: il clic sulla pillola apre il pannello sul modulo dell'elemento
     /// mostrato, per ognuno dei cinque `Mostra`: riposo → Panoramica; attività → Agenti; fatto →
     /// Agenti; attenzione → la pagina del suo modulo (Casa; spec §5.4, ruling del coordinatore);
-    /// bloccante (permesso) → Agenti con la sua sessione (F2). Aprire il pannello segna visto il
-    /// fatto mostrato: la luce passa a sfumare.
+    /// bloccante (permesso) → Agenti con la sua sessione (F2). Il fatto mostrato è guardato col
+    /// pannello: la sfumatura parte quando il pannello si chiude e la pillola ricompare
+    /// (revisione finale F4, I2).
     #[test]
     fn clic_sulla_pillola_apre_il_modulo_mostrato() {
         use crate::arbitro::Mostra;
@@ -2154,11 +2163,13 @@ mod test {
         assert!(matches!(mostra(&p), Some(Mostra::Fatto { visto_alle: None, .. })));
         assert!(!pillola.get_fatto_visto());
         assert_eq!(dove(&p), DallaPillola::Vista("agenti"), "fatto");
-        // Il pannello si apre (dal clic): il fatto è visto da adesso, la luce sfuma.
+        // Il pannello si apre (dal clic) e la pillola sparisce: la sfumatura non parte ancora.
         let _pannello = con_pannello(&p);
+        assert!(matches!(mostra(&p), Some(Mostra::Fatto { visto_alle: None, .. })), "{:?}", mostra(&p));
+        // Si chiude e la pillola ricompare: il fatto è visto da adesso, la luce sfuma.
+        p.pannello_chiuso();
         assert!(matches!(mostra(&p), Some(Mostra::Fatto { visto_alle: Some(_), .. })), "{:?}", mostra(&p));
         assert!(pillola.get_fatto_visto(), "visto: la luce passa al verde acqua e sfuma");
-        p.pannello_chiuso();
 
         p.casa().aggiorna_config(|c| c.claude.collegato = true);
         manda(&p, ev("b", TipoEvento::UserPromptSubmit));
@@ -2193,6 +2204,34 @@ mod test {
         assert_eq!((pillola.get_stato(), pillola.get_fatto_visto()), (StatoPillolaUi::Fatto, false));
     }
 
+    /// Revisione finale F4, I2: col pannello aperto la pillola è nascosta, quindi la sfumatura di
+    /// 2,8 s non parte all'apertura: guardato a lungo (più di 2,8 s), alla chiusura il fatto c'è
+    /// ancora, visto, con la sveglia armata, e torna il riposo 2,8 s dopo la chiusura.
+    #[test]
+    fn fatto_sfuma_dalla_chiusura_del_pannello() {
+        use crate::arbitro::{Mostra, SFUMA_FATTO};
+        use crate::StatoPillolaUi;
+        let (_s, p, pillola, _d) = ponte_di_prova();
+        let mostra = |p: &Ponte| p.mostrato.borrow().as_ref().map(|v| v.mostra.clone());
+        manda(&p, ev("a", TipoEvento::UserPromptSubmit));
+        manda(&p, ev("a", TipoEvento::Stop));
+        assert_eq!((pillola.get_stato(), pillola.get_fatto_visto()), (StatoPillolaUi::Fatto, false));
+        let _pannello = con_pannello(&p);
+        // Il pannello resta aperto più della sfumatura: il fatto non è ancora sfumato.
+        p.aggiorna_umore_a(Instant::now() + SFUMA_FATTO + Duration::from_millis(200));
+        assert!(matches!(mostra(&p), Some(Mostra::Fatto { visto_alle: None, .. })), "{:?}", mostra(&p));
+        p.pannello_chiuso();
+        let Some(Mostra::Fatto { visto_alle: Some(chiuso), .. }) = mostra(&p) else {
+            panic!("alla chiusura il fatto sfuma: {:?}", mostra(&p));
+        };
+        assert_eq!((pillola.get_stato(), pillola.get_fatto_visto()), (StatoPillolaUi::Fatto, true));
+        assert!(p.sveglia.running(), "la sveglia della fine della sfumatura");
+        p.aggiorna_umore_a(chiuso + SFUMA_FATTO - Duration::from_millis(1));
+        assert_eq!(pillola.get_stato(), StatoPillolaUi::Fatto, "sfuma ancora");
+        p.aggiorna_umore_a(chiuso + SFUMA_FATTO);
+        assert_eq!(pillola.get_stato(), StatoPillolaUi::Riposo, "finita la sfumatura, il riposo");
+    }
+
     /// Ridisegno F4, Task 6 (revisione del Task 1): un fatto sostituito da un'attività più nuova
     /// dello stesso modulo non torna quando l'attività sparisce.
     #[test]
@@ -2208,6 +2247,66 @@ mod test {
         assert_eq!(pillola.get_stato(), StatoPillolaUi::Attivita, "l'attività nuova sostituisce il fatto (D3)");
         p.claude_evento(ev("b", TipoEvento::SessionEnd), SEQUENZA.fetch_add(1, Ordering::Relaxed), dopo);
         assert_eq!(pillola.get_stato(), StatoPillolaUi::Riposo, "il fatto sostituito non torna");
+    }
+
+    /// Revisione finale F4, I1: l'`idle_prompt` che Claude Code manda ~60 s dopo la fine sposta
+    /// `Sessione::ultimo`; il fatto già sostituito da un'attività più nuova non deve tornare a
+    /// rubare la pillola all'attività al primo evento dopo.
+    #[test]
+    fn fatto_sostituito_non_torna_dopo_idle_prompt() {
+        use crate::StatoPillolaUi;
+        let (_s, p, pillola, _d) = ponte_di_prova();
+        let t = Instant::now();
+        let s = Duration::from_secs;
+        let idle = EventoHook { notifica: Some("idle_prompt".into()), ..ev("a", TipoEvento::Notification) };
+        p.claude_evento(ev("a", TipoEvento::UserPromptSubmit), SEQUENZA.fetch_add(1, Ordering::Relaxed), t);
+        p.claude_evento(ev("a", TipoEvento::Stop), SEQUENZA.fetch_add(1, Ordering::Relaxed), t);
+        p.claude_evento(ev("b", TipoEvento::UserPromptSubmit), SEQUENZA.fetch_add(1, Ordering::Relaxed), t + s(10));
+        assert_eq!(pillola.get_stato(), StatoPillolaUi::Attivita, "l'attività nuova sostituisce il fatto (D3)");
+        p.claude_evento(idle, SEQUENZA.fetch_add(1, Ordering::Relaxed), t + s(60));
+        p.claude_evento(ev("b", TipoEvento::PreToolUse), SEQUENZA.fetch_add(1, Ordering::Relaxed), t + s(61));
+        assert_eq!(pillola.get_stato(), StatoPillolaUi::Attivita, "il fatto sostituito non torna dopo l'idle_prompt");
+    }
+
+    /// Revisione finale F4, I1: fra due fatti non visti la pillola mostra il più recente; l'`idle_prompt`
+    /// del più vecchio non lo fa passare davanti.
+    #[test]
+    fn idle_prompt_non_cambia_l_ordine_dei_fatti() {
+        use crate::arbitro::Mostra;
+        let (_s, p, _pillola, _d) = ponte_di_prova();
+        let t = Instant::now();
+        let s = Duration::from_secs;
+        let mostrato = |p: &Ponte| p.mostrato.borrow().as_ref().map(|v| v.mostra.clone());
+        for (id, quando) in [("a", t), ("c", t + s(30))] {
+            p.claude_evento(ev(id, TipoEvento::UserPromptSubmit), SEQUENZA.fetch_add(1, Ordering::Relaxed), quando);
+            p.claude_evento(ev(id, TipoEvento::Stop), SEQUENZA.fetch_add(1, Ordering::Relaxed), quando);
+        }
+        let c = Some(Mostra::Fatto { id: claude::id_sessione("c"), visto_alle: None });
+        assert_eq!(mostrato(&p), c);
+        let idle = EventoHook { notifica: Some("idle_prompt".into()), ..ev("a", TipoEvento::Notification) };
+        p.claude_evento(idle, SEQUENZA.fetch_add(1, Ordering::Relaxed), t + s(60));
+        p.aggiorna_umore();
+        assert_eq!(mostrato(&p), c, "il fatto più recente resta davanti");
+    }
+
+    /// Revisione finale F4, I1 (e Minor T6 m4): un'attività nata e finita mentre la pillola dorme
+    /// sostituisce lo stesso il fatto più vecchio; al risveglio quel fatto non torna.
+    #[test]
+    fn fatto_sostituito_anche_da_addormentata() {
+        use crate::StatoPillolaUi;
+        let (_s, p, pillola, _d) = ponte_di_prova();
+        let t = Instant::now();
+        p.claude_evento(ev("a", TipoEvento::UserPromptSubmit), SEQUENZA.fetch_add(1, Ordering::Relaxed), t);
+        p.claude_evento(ev("a", TipoEvento::Stop), SEQUENZA.fetch_add(1, Ordering::Relaxed), t);
+        assert_eq!(pillola.get_stato(), StatoPillolaUi::Fatto);
+        p.inattivo(crate::umore::DORME_DOPO);
+        assert!(p.pillola_dorme());
+        let dopo = t + Duration::from_secs(5);
+        p.claude_evento(ev("b", TipoEvento::UserPromptSubmit), SEQUENZA.fetch_add(1, Ordering::Relaxed), dopo);
+        p.claude_evento(ev("b", TipoEvento::SessionEnd), SEQUENZA.fetch_add(1, Ordering::Relaxed), dopo);
+        p.inattivo(Duration::ZERO);
+        assert!(!p.pillola_dorme());
+        assert_eq!(pillola.get_stato(), StatoPillolaUi::Riposo, "il fatto sostituito da addormentata non torna");
     }
 
     /// Ridisegno F4, Task 6: il cronometro si scrive subito quando la pillola torna all'attività
