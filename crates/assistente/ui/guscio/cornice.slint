@@ -306,6 +306,8 @@ export component SchedaBarra inherits Rectangle {
 export component PulsanteRicerca inherits Rectangle {
     in property <bool> anello;
     in property <bool> fuoco-chiesto;
+    // Un permesso aspetta: il pulsante non apre niente e lo dice nel nome.
+    in property <bool> bloccata;
     callback premuto();
 
     // Riporta il fuoco vero sul pulsante (chiuso il velo aperto da qui con la tastiera).
@@ -318,7 +320,7 @@ export component PulsanteRicerca inherits Rectangle {
     border-radius: self.height / 2;
     background: Tema.scheda-sopra;
     accessible-role: button;
-    accessible-label: "Cerca, Ctrl K";
+    accessible-label: root.bloccata ? "Cerca, non disponibile mentre un permesso aspetta" : "Cerca, Ctrl K";
     accessible-action-default => { root.premuto(); }
 
     fuoco := Fuoco { chiede: root.fuoco-chiesto; }
@@ -417,6 +419,8 @@ export component Barra inherits Rectangle {
     // Scheda col fuoco da tastiera (-1 nessuna), ricerca e volume col fuoco.
     in property <int> fuoco-scheda: -1;
     in property <bool> fuoco-ricerca;
+    // Un «Consenti» è sullo schermo: la ricerca non si apre, e Narrator lo dice.
+    in property <bool> ricerca-bloccata;
     in property <bool> fuoco-volume;
     in property <float> volume;
     in property <bool> volume-muto;
@@ -440,6 +444,7 @@ export component Barra inherits Rectangle {
         y: 12px;
         anello: root.fuoco-ricerca;
         fuoco-chiesto: root.fuoco-ricerca;
+        bloccata: root.ricerca-bloccata;
         premuto => { root.ricerca-premuta(); }
     }
 

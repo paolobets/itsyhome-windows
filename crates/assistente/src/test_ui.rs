@@ -9395,7 +9395,9 @@ mod accessibilita {
         assert!(!p.get_ricerca_aperta(), "{dove}: Ctrl+Maiusc+K");
         tasto(p, "l");
         assert!(!p.get_ricerca_aperta(), "{dove}: scrivendo");
-        elemento(p, "Cerca, Ctrl K").invoke_accessible_default_action();
+        // Il pulsante lo dice a Narrator: non è più «Cerca, Ctrl K».
+        assert!(ElementHandle::find_by_accessible_label(p, "Cerca, Ctrl K").next().is_none(), "{dove}: nome del pulsante");
+        elemento(p, "Cerca, non disponibile mentre un permesso aspetta").invoke_accessible_default_action();
         assert!(!p.get_ricerca_aperta(), "{dove}: pulsante");
         p.invoke_apri_ricerca("x".into(), true);
         assert!(!p.get_ricerca_aperta(), "{dove}: da Rust");
@@ -9416,18 +9418,21 @@ mod accessibilita {
         let doppio_clic = |con_ctrl_k: bool| {
             use slint::platform::{PointerEventButton, WindowEvent};
             let (p, azioni) = coda_sul_consenso();
+            // Passata l'inerzia: così un velo che si aprisse davvero farebbe concedere.
+            avanza(700);
+            slint::platform::update_timers_and_animations();
             let consenti = elemento(&p, "Consenti");
             let (a, d) = (consenti.absolute_position(), consenti.size());
             let position = slint::LogicalPosition::new(a.x + d.width / 2.0, a.y + d.height / 2.0);
             p.window().dispatch_event(WindowEvent::PointerMoved { position });
             if con_ctrl_k {
                 scrivi_con(&p, &[Key::Control], "k");
+                assert!(!p.get_ricerca_aperta(), "Ctrl+K sopra «Consenti»");
             }
             for _ in 0..2 {
                 p.window().dispatch_event(WindowEvent::PointerPressed { position, button: PointerEventButton::Left });
                 p.window().dispatch_event(WindowEvent::PointerReleased { position, button: PointerEventButton::Left });
             }
-            assert!(!p.get_ricerca_aperta());
             let esito = azioni.borrow().clone();
             esito
         };
@@ -9437,7 +9442,13 @@ mod accessibilita {
         ricerca_non_si_apre(&p, "Panoramica");
         // Il dettaglio di un permesso in Agenti.
         let (p, _, _) = agenti_sul_consenso();
-        ricerca_non_si_apre(&p, "Agenti");
+        ricerca_non_si_apre(&p, "Agenti, fuoco su «Consenti»");
+        // Giro 2: il permesso si vede anche col fuoco sulla riga (pagina appena aperta).
+        let (p, eventi, _) = agenti_permesso_corto();
+        assert_ne!(etichetta_col_fuoco(&p), "Consenti", "il fuoco è sulla riga");
+        elemento(&p, "Consenti");
+        ricerca_non_si_apre(&p, "Agenti, fuoco sulla riga");
+        assert!(eventi.borrow().is_empty());
     }
 
     #[test]
@@ -9450,6 +9461,32 @@ mod accessibilita {
         lascia_girare(&p);
         assert!(!p.get_ricerca_aperta());
         assert_eq!(chiusure.get(), 1);
+    }
+
+    #[test]
+    fn permesso_sulla_riga_scelta_di_agenti_chiude_il_velo() {
+        // Giro 2: velo aperto su una riga senza permesso; Rust dà a quella riga un permesso (col
+        // fuoco sulla riga, non nel dettaglio): il velo si chiude, la guardia si riarma e nessun
+        // gesto concede.
+        use slint::platform::Key;
+        let (p, eventi, riarmi) = agenti_col_permesso(
+            vec![riga_agenti("pppp", "my-shop", crate::TonoModuloUi::Attivo), riga_agenti("aaaa", "uno", crate::TonoModuloUi::Attivo)],
+            vec![],
+        );
+        tasto(&p, "l");
+        assert!(p.get_ricerca_aperta());
+        let prima = riarmi.get();
+        p.set_attese(ModelRc::new(VecModel::from(vec![permesso_con_dati(VOCE_P, "npm test -- checkout --watch=false")])));
+        p.set_elenco_righe(ModelRc::new(VecModel::from(vec![
+            riga_col_permesso("pppp", "my-shop", VOCE_P, 0),
+            riga_agenti("aaaa", "uno", crate::TonoModuloUi::Attivo),
+        ])));
+        lascia_girare(&p);
+        assert!(!p.get_ricerca_aperta(), "il velo si è chiuso");
+        assert!(riarmi.get() > prima, "la guardia si è riarmata: {} -> {}", prima, riarmi.get());
+        assert_ne!(etichetta_col_fuoco(&p), "Consenti");
+        con_modificatori(&p, &[Key::Control], Key::Return);
+        assert!(eventi.borrow().is_empty(), "nessun gesto concede: {:?}", eventi.borrow());
     }
 
     #[test]

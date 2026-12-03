@@ -157,7 +157,7 @@ export component VeloRicerca inherits Rectangle {
     property <int> nrisultati: min(8, con-hiris ? risultati.length - 1 : risultati.length);
     property <length> y-hiris: root.height - 36px;
     property <int> righe-visibili: floor((y-hiris - 76px) / 36px);
-    property <int> scelto-in-elenco: min(scelto, max(0, nrisultati - 1));
+    property <int> scelto-in-elenco: con-hiris && scelto >= nrisultati ? primo : min(scelto, max(0, nrisultati - 1));
     property <int> primo;
     property <int> da: max(0, min(
         scelto-in-elenco < primo ? scelto-in-elenco : scelto-in-elenco >= primo + righe-visibili ? scelto-in-elenco - righe-visibili + 1 : primo,

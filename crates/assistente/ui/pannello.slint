@@ -479,7 +479,7 @@ export component Pannello inherits Window {
     // sotto un clic o un Ctrl+Invio senza il riarmo di 600 ms, il fuoco su «Nega» e il movimento
     // obbligatorio (regole M3).
     property <bool> permesso-aperto: (vista == "coda" && coda-aperta-valida)
-        || (vista == "agenti" && elenco-lato-valido == 1 && agenti-con-permesso)
+        || agenti-permesso-mostrato
         || (vista == "panoramica" && voce-mostrata && Permessi.chiede(attese[0]));
     // Il risultato evidenziato, sempre dentro il modello (-1 senza risultati).
     property <int> risultato-valido: risultati.length == 0 ? -1 : min(max(risultato-scelto, 0), risultati.length - 1);
@@ -2136,6 +2136,7 @@ export component Pannello inherits Window {
                 y: root.altezza-pannello - self.height;
                 width: root.larghezza-isola;
                 schede: root.schede;
+                ricerca-bloccata: root.permesso-aperto;
                 attiva: scheda-di(vista);
                 fuoco-scheda: da-tastiera && zona == Zona.dock ? fuoco-dock : -1;
                 fuoco-ricerca: da-tastiera && zona == Zona.ricerca;
