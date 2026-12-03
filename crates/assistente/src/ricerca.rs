@@ -1,16 +1,13 @@
 //! La ricerca dell'isola come funzione pura (ridisegno F5, Task 1): un indice di voci e risposte,
 //! costruito all'apertura del velo e buttato alla chiusura, e `cerca` che dal testo scritto dà i
 //! risultati nell'ordine della spec §5.7: moduli, oggetti, risposte, poi sempre «Chiedi a HIRIS».
-//! Nessun timer, nessuna lettura: i dati arrivano già pronti dal ponte (Task 3).
-// Finché il ponte non la usa (Task 3) la ricerca vive solo nei test.
-#![cfg_attr(not(test), allow(dead_code))]
+//! Nessun timer, nessuna lettura: i dati arrivano già pronti dal ponte (`ponte::con_ricerca`).
 
 /// Al più tanti risultati (moduli, oggetti e risposte insieme); la riga HIRIS non conta (D2).
 pub const MASSIMO_RISULTATI: usize = 8;
 
 /// Dove porta una riga. Dalla ricerca nessun comando diretto (D1): solo il collegamento si lancia.
 #[derive(Debug, Clone, PartialEq)]
-#[allow(dead_code)] // Dispositivo, Collegamento e Sessione le costruisce il ponte (Task 3)
 pub enum Destinazione {
     /// Apre la pagina del modulo.
     Modulo(&'static str),

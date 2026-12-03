@@ -2331,6 +2331,39 @@ mod accessibilita {
         assert_eq!(p.get_vista(), "panoramica");
     }
 
+    /// Ridisegno F5, Task 3: la pagina di HIRIS (impianto Conversazione) è solo lo stato vuoto: il
+    /// titolo «HIRIS», «HIRIS non è ancora disponibile» e «Torna alla Panoramica» (clic, Narrator e
+    /// tastiera). Ci si arriva dalla ricerca (`vai-alla-vista`), non c'è una scheda.
+    #[test]
+    fn pagina_hiris_ha_lo_stato_vuoto() {
+        use slint::platform::Key;
+        piattaforma_di_prova();
+        let p = pannello();
+        p.window().dispatch_event(slint::platform::WindowEvent::WindowActiveChanged(true));
+        p.global::<crate::Fuochi>().set_pronti(true);
+        p.invoke_vai_alla_vista("hiris".into());
+        assert_eq!(p.get_vista(), "hiris");
+        assert_eq!(elemento(&p, "HIRIS").accessible_role(), Some(AccessibleRole::Text));
+        assert_eq!(elemento(&p, "HIRIS non è ancora disponibile").accessible_role(), Some(AccessibleRole::Text));
+        let torna = elemento(&p, "Torna alla Panoramica");
+        assert_eq!(torna.accessible_role(), Some(AccessibleRole::Button));
+        // Con un clic.
+        torna.invoke_accessible_default_action();
+        assert_eq!(p.get_vista(), "panoramica");
+        // Da tastiera: il fuoco arriva sul pulsante, Invio torna.
+        p.invoke_vai_alla_vista("hiris".into());
+        tasto(&p, Key::DownArrow);
+        assert_eq!(etichetta_col_fuoco(&p), "Torna alla Panoramica");
+        tasto(&p, Key::Return);
+        assert_eq!(p.get_vista(), "panoramica");
+        // Backspace: un livello, la Panoramica.
+        p.invoke_vai_alla_vista("hiris".into());
+        tasto(&p, Key::Backspace);
+        assert_eq!(p.get_vista(), "panoramica");
+        // Le altre pagine non mostrano il suo stato.
+        assert!(ElementHandle::find_by_accessible_label(&p, "HIRIS non è ancora disponibile").next().is_none());
+    }
+
     /// Ridisegno F1, Task 7: ogni riga della Coda è una voce d'elenco col nome «{titolo},
     /// {livello} · {modulo}» e il testo completo come descrizione; la testata si legge come testo.
     #[test]

@@ -57,7 +57,6 @@ pub fn riassunto(stat: Option<&StatPc>) -> Riassunto {
 /// «Batteria 80 %», «Disco 120 GB liberi», «Memoria 62 %», «CPU 12 %». Una misura che non si
 /// legge (nessun campione, CPU non ancora pronta o fallita, RAM o disco a zero, nessuna batteria)
 /// non ha riga: mai «0 %». `cpu_pronta`: la CPU è una differenza fra due campioni.
-#[cfg_attr(not(test), allow(dead_code))] // il ponte la chiama dal Task 3
 pub fn risposte(stat: Option<&StatPc>, cpu_pronta: bool) -> Vec<Risposta> {
     let Some(s) = stat else { return Vec::new() };
     let mut r = Vec::new();

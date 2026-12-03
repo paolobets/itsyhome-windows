@@ -1124,6 +1124,50 @@ impl Ponte {
         self.aggiorna_vista_claude_a(adesso_unix());
     }
 
+    /// Dalla ricerca (ridisegno F5, Task 3): la pagina Agenti con la riga della sessione `impronta`
+    /// (`claude::id_sessione`) scelta, **senza** entrare nel suo permesso, se ne ha uno: lì valgono le
+    /// regole di sempre (il «Consenti» che compare riarma la guardia). A pagina aperta si scrive
+    /// subito; a pagina chiusa la richiesta aspetta la prima scrittura, una volta sola.
+    pub fn chiedi_sessione(&self, impronta: &str) {
+        *self.sessione_richiesta.borrow_mut() = Some(impronta.to_owned());
+        self.aggiorna_vista_claude();
+    }
+
+    /// Le sessioni per la ricerca: una voce per sessione dell'elenco (mai i permessi: sono voci a
+    /// parte, da decidere nella pagina), solo da collegato, come le righe della pagina Agenti. La
+    /// destinazione è l'impronta della sessione, l'id della sua riga.
+    pub(super) fn voci_ricerca_agenti(&self) -> Vec<crate::ricerca::Voce> {
+        use crate::ricerca::{Destinazione, Genere, Voce};
+        if !self.casa.con_config(|c| c.claude.collegato) {
+            return Vec::new();
+        }
+        self.claude_sessioni
+            .borrow()
+            .elenco()
+            .into_iter()
+            .map(|s| {
+                let impronta = claude::id_sessione(&s.id);
+                Voce {
+                    id: format!("sessione:{impronta}"),
+                    genere: Genere::Oggetto,
+                    modulo: "agenti",
+                    titolo: claude::nome_visto(&s.titolo, &s.cartella),
+                    sotto: "Agenti".into(),
+                    parole: Vec::new(),
+                    destinazione: Destinazione::Sessione(impronta),
+                }
+            })
+            .collect()
+    }
+
+    /// Le risposte pronte di Agenti per la ricerca: il limite più alto e la spesa del mese (quella
+    /// di un mese passato non c'è: `riepilogo_fresco`).
+    pub(super) fn risposte_ricerca_agenti(&self) -> Vec<crate::ricerca::Risposta> {
+        let (cinque, sette) = self.limiti_a(adesso_unix());
+        let spesa = self.riepilogo_fresco(chrono::Utc::now()).and_then(|r| r.spesa_mese);
+        crate::moduli::agenti::risposte((cinque.as_ref(), sette.as_ref()), spesa.as_ref())
+    }
+
     /// Il permesso in attesa più vecchio di ogni sessione (per impronta): il suo numero.
     fn permessi_per_sessione(&self) -> HashMap<String, u64> {
         let mut per_sessione: HashMap<String, u64> = HashMap::new();
@@ -1233,7 +1277,14 @@ impl Ponte {
             .borrow_mut()
             .take()
             .and_then(|voce| voci.iter().position(|v| v.voce.as_str() == voce).map(|i| (i, voce)));
-        let nuovo_fuoco = chiesta.as_ref().map(|(i, _)| *i).unwrap_or_else(|| {
+        // Dalla ricerca (ridisegno F5, Task 3): la riga della sessione scelta, una volta sola come il
+        // permesso; sparita nel frattempo, resta il fuoco di prima.
+        let dalla_ricerca = self
+            .sessione_richiesta
+            .borrow_mut()
+            .take()
+            .and_then(|impronta| voci.iter().position(|v| v.id.as_str() == impronta));
+        let nuovo_fuoco = chiesta.as_ref().map(|(i, _)| *i).or(dalla_ricerca).unwrap_or_else(|| {
             col_fuoco
                 .and_then(|id| voci.iter().position(|v| v.id == id))
                 .unwrap_or_else(|| (fuoco as usize).min(voci.len().saturating_sub(1)))

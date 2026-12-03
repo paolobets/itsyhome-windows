@@ -266,6 +266,12 @@ impl Ponte {
         } else {
             0
         };
+        // La card (o la scena) chiesta dalla ricerca (`chiedi_card`): vale una volta sola, con i
+        // dati; se non c'è più (nascosta nel frattempo) resta il fuoco di prima.
+        let chiesta = if con_dati { self.card_richiesta.borrow_mut().take() } else { None };
+        let card_chiesta = chiesta.as_deref().and_then(|id| pagina.card.iter().position(|c| c.id == id));
+        let scena_chiesta = chiesta.as_deref().filter(|_| card_chiesta.is_none()).and_then(|id| pagina.scene.iter().position(|c| c.id == id));
+        let nuovo_fuoco = card_chiesta.unwrap_or(nuovo_fuoco);
 
         let d = self.casa.diagnosi();
         d.conta(Contatore::ui_ricostruzioni);
@@ -296,6 +302,27 @@ impl Ponte {
         if sparito {
             scrivi_se_cambia(p.get_comandi_lato(), 0, |v| p.set_comandi_lato(v));
         }
+        // Dalla ricerca: il fuoco sulla card (lato 1) o sulla scena (lato 2) scelta.
+        if card_chiesta.is_some() {
+            scrivi_se_cambia(p.get_comandi_lato(), 1, |v| p.set_comandi_lato(v));
+        } else if let Some(i) = scena_chiesta {
+            scrivi_se_cambia(p.get_comandi_lato(), 2, |v| p.set_comandi_lato(v));
+            scrivi_se_cambia(p.get_fuoco_scena(), i as i32, |v| p.set_fuoco_scena(v));
+        }
+    }
+
+    /// Dalla ricerca (ridisegno F5, Task 3): la pagina Casa sul filtro `filtro` con la card o la scena
+    /// `entity_id` a fuoco, **senza** toccarla. A pagina aperta si scrive subito; a pagina chiusa la
+    /// richiesta aspetta la prima scrittura (una volta sola, come `filtro_pagina`).
+    pub fn chiedi_card(&self, filtro: &str, entity_id: &str) {
+        *self.card_richiesta.borrow_mut() = Some(entity_id.to_owned());
+        self.filtro_pagina("casa", filtro);
+    }
+
+    /// Le risposte pronte del PC dall'ultimo campione (nessuna a pannello chiuso o prima del primo
+    /// campione: all'apertura il campione ricomincia).
+    pub(super) fn risposte_pc(&self) -> Vec<crate::ricerca::Risposta> {
+        self.pc_campione.borrow().as_ref().map_or_else(Vec::new, |c| pc::risposte(Some(&c.stat), c.cpu_pronta))
     }
 
     /// Scrive la pagina Collegamenti, solo se è aperta (`pagina_aperta`) e solo ciò che è cambiato:

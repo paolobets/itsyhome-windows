@@ -71,7 +71,7 @@ thread_local! {
 }
 
 /// Le icone che Rust passa all'interfaccia: un solo elenco, nome e SVG insieme.
-const ICONE_SVG: [(&str, &[u8]); 20] = [
+const ICONE_SVG: [(&str, &[u8]); 21] = [
     ("panoramica", include_bytes!("../assets/icone/panoramica.svg")),
     // Il modulo Agenti (ridisegno F1): il terminale di Lucide (ISC).
     ("agenti", include_bytes!("../assets/icone/lucide/terminal.svg")),
@@ -101,6 +101,8 @@ const ICONE_SVG: [(&str, &[u8]); 20] = [
     ("bluetooth", include_bytes!("../assets/icone/bluetooth.svg")),
     ("volume", include_bytes!("../assets/icone/altoparlante.svg")),
     ("impostazioni", include_bytes!("../assets/icone/lucide/settings.svg")),
+    // La riga «Chiedi a HIRIS» della ricerca (ridisegno F5, Task 3; Lucide «sparkles», ISC).
+    ("hiris", include_bytes!("../assets/icone/lucide/sparkles.svg")),
     // Un'icona che non disegna nulla, per i posti dove un'azione non ne ha una. Non si lascia
     // l'`Image` vuota: in Slint un'immagine vuota non è uguale a se stessa, e una riga che la
     // contiene risulterebbe sempre cambiata (e sempre riscritta).

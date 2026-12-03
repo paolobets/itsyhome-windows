@@ -28,7 +28,7 @@ use crate::collegamenti;
 use crate::moduli::registro::Registro;
 use crate::{
     AmbienteUi, CardUi, CollegamentoUi, FiltroUi, FinestraImpostazioni, GenereUi, ModuloUi, MisuraUi, Pannello, PermessoUi, Pillola,
-    RigaDispositivoUi, RigaMisuraUi, RigaModuloUi, SchedaBarraUi, TipoRigaUi, TonoUi, VoceAttesaUi,
+    RigaDispositivoUi, RigaMisuraUi, RigaModuloUi, RisultatoUi, SchedaBarraUi, TipoRigaUi, TonoUi, VoceAttesaUi,
 };
 use casa_core::config::Config;
 use casa_core::diagnosi::Contatore;
@@ -47,6 +47,7 @@ use std::time::{Duration, Instant};
 pub(crate) mod con_claude;
 mod con_moduli;
 mod con_pagine;
+mod con_ricerca;
 use con_pagine::CampionePc;
 
 /// Dove si apre il pannello da un clic sulla pillola (ridisegno F1, Task 7: la destinazione di ciò
@@ -626,6 +627,17 @@ pub struct Ponte {
     filtro_casa: RefCell<Option<String>>,
     filtro_mostrato: RefCell<String>,
     filtro_richiesto: RefCell<Option<String>>,
+    /// La ricerca (ridisegno F5, Task 3; vedi `con_ricerca`). `card_richiesta`: la card (o la scena)
+    /// che la prima scrittura della pagina Casa porta a fuoco, una volta sola come
+    /// `filtro_richiesto`; `sessione_richiesta`: la riga (impronta) che la prima scrittura della
+    /// pagina Agenti sceglie. `ricerca`: l'indice, che esiste solo a velo aperto (costruito da
+    /// `cerca`, buttato da `ricerca_chiusa`); `ricerca_voci`: i risultati mostrati, per id, e
+    /// `ricerca_modello` il loro modello. Chiuso il velo (o il pannello) non resta nulla.
+    card_richiesta: RefCell<Option<String>>,
+    sessione_richiesta: RefCell<Option<String>>,
+    ricerca: RefCell<Option<crate::ricerca::Indice>>,
+    ricerca_voci: RefCell<Vec<crate::ricerca::Voce>>,
+    ricerca_modello: Rc<VecModel<RisultatoUi>>,
     /// La guardia dei pulsanti che nascono sotto il clic (revisione finale di F3, I1; come
     /// `ARMAMENTO_CONSENTI` dei permessi: confronto di istanti, nessun timer). `azione_casa_dal`:
     /// «Spegni tutte» e «Spegni la stanza» da un clic valgono solo da quest'istante, spostato di
@@ -888,6 +900,11 @@ pub fn collega(
         filtro_casa: RefCell::new(None),
         filtro_mostrato: RefCell::new(String::new()),
         filtro_richiesto: RefCell::new(None),
+        card_richiesta: RefCell::new(None),
+        sessione_richiesta: RefCell::new(None),
+        ricerca: RefCell::new(None),
+        ricerca_voci: RefCell::new(Vec::new()),
+        ricerca_modello: Rc::new(VecModel::default()),
         azione_casa_dal: Cell::new(Instant::now()),
         azione_casa_mostrata: RefCell::new(None),
         azione_carta_casa: Cell::new(""),
@@ -1971,6 +1988,7 @@ impl Ponte {
         self.apri_modelli();
         self.comandi_nel_pannello(p);
         self.misure_nel_pannello(p);
+        self.ricerca_nel_pannello(p);
         p.set_elenco_righe(ModelRc::from(self.elenco_righe.clone()));
         p.set_attese(ModelRc::from(self.modello_attese.clone()));
         // La modalità della Panoramica (Impostazioni › Isola › Panoramica), prima delle voci.
@@ -2134,6 +2152,10 @@ impl Ponte {
         self.permesso_richiesto.borrow_mut().take();
         // Né un filtro chiesto dalla carta: la prossima Casa riparte dal filtro iniziale.
         self.filtro_richiesto.borrow_mut().take();
+        self.card_richiesta.borrow_mut().take();
+        self.sessione_richiesta.borrow_mut().take();
+        // Né la ricerca: l'indice si butta con il pannello (anche se il velo era aperto).
+        self.ricerca_chiusa();
         // Né l'errore dell'ultimo lancio: come il testo di prima, muore col pannello.
         self.errore_lancio.borrow_mut().take();
         // La pagina aperta si chiude: i suoi modelli si svuotano (niente righe in memoria).
@@ -3137,6 +3159,15 @@ pub(crate) mod test {
 
     /// Come `ponte_di_prova`, con un `assistente.json` già scritto nella cartella (`config`).
     pub(crate) fn ponte_di_prova_con(config: Option<&str>) -> (Spegni, Rc<Ponte>, crate::Pillola, tempfile::TempDir) {
+        ponte_di_prova_con_ascoltatore(config, Arc::new(|_| {}))
+    }
+
+    /// Come `ponte_di_prova_con`, con l'ascoltatore del servizio scelto (chi vuole contare gli esiti
+    /// dei comandi: il servizio non è connesso e risponde «non connesso» a ognuno).
+    pub(crate) fn ponte_di_prova_con_ascoltatore(
+        config: Option<&str>,
+        ascolta: casa_core::eventi::Ascoltatore,
+    ) -> (Spegni, Rc<Ponte>, crate::Pillola, tempfile::TempDir) {
         use casa_core::config::ConfigStore;
         use casa_core::segreti::MemoriaSegreti;
         crate::test_ui::piattaforma_di_prova();
@@ -3146,7 +3177,7 @@ pub(crate) mod test {
         }
         let segreti: Arc<dyn Segreti> = Arc::new(MemoriaSegreti::new());
         let store = Arc::new(ConfigStore::apri(cartella.path()));
-        let casa = Rc::new(CasaService::avvia(store, segreti.clone(), Arc::new(|_| {})));
+        let casa = Rc::new(CasaService::avvia(store, segreti.clone(), ascolta));
         let pillola = crate::Pillola::new().unwrap();
         let cervello = Rc::new(RefCell::new(Cervello::new(Instant::now())));
         let p = collega(casa, segreti, &pillola, cervello, None, None);

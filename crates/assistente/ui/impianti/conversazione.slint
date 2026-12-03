@@ -1,0 +1,37 @@
+// L'impianto Conversazione (ridisegno F5, Task 3; spec §5.7): la pagina dove parlerà HIRIS. Per ora
+// solo lo stato vuoto, inerte: il titolo «HIRIS», la frase «HIRIS non è ancora disponibile» e un
+// pulsante che riporta alla Panoramica. Nessun dato, nessun processo: ci si arriva dalla riga «Chiedi
+// a HIRIS» della ricerca (Ctrl+Invio) e il testo scritto non va da nessuna parte.
+//
+// La tastiera la governa il pannello (`tasti`): qui arriva solo se il pulsante ha il fuoco da
+// tastiera (`con-fuoco`); il clic lo preme da sé.
+import { TipoStatoPaginaUi } from "../voci.slint";
+import { TestataPagina, StatoPagina } from "../guscio/pagina.slint";
+
+export component ImpiantoConversazione inherits Rectangle {
+    in property <bool> con-fuoco;
+    callback torna();
+
+    TestataPagina {
+        x: 0;
+        y: 0;
+        width: parent.width;
+        titolo: "HIRIS";
+    }
+
+    StatoPagina {
+        x: 0;
+        y: 48px;
+        width: parent.width;
+        height: parent.height - self.y;
+        stato: {
+            tipo: TipoStatoPaginaUi.vuoto,
+            frase: "HIRIS non è ancora disponibile",
+            sotto: "",
+            azione-id: "panoramica",
+            azione-testo: "Torna alla Panoramica",
+        };
+        con-fuoco: root.con-fuoco;
+        azione => { root.torna(); }
+    }
+}

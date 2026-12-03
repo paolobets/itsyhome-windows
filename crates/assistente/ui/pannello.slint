@@ -60,6 +60,7 @@ import { SchedaBarraUi, PulsanteUi, VoceAttesaUi, RisultatoUi, UmoreUi, VoceMenu
 import { ImpiantoElenco } from "impianti/elenco.slint";
 import { ImpiantoElencoDettaglio, GeometriaElencoDettaglio } from "impianti/elenco_dettaglio.slint";
 import { ImpiantoComandi } from "impianti/comandi.slint";
+import { ImpiantoConversazione } from "impianti/conversazione.slint";
 import { ImpiantoMisure, GeometriaMisure } from "impianti/misure.slint";
 import { TestataPagina, StatoPagina } from "guscio/pagina.slint";
 import { Permesso, Permessi } from "guscio/permesso.slint";
@@ -515,13 +516,22 @@ export component Pannello inherits Window {
         root.ricerca-chiusa();
     }
 
-    // Un risultato aperto (Invio, clic, Narrator): lo dice a Rust e chiude il velo.
+    // Un risultato aperto (Invio, clic, Narrator): lo dice a Rust e chiude il velo. Il fuoco resta
+    // sulla pagina aperta (non torna al pulsante della ricerca, anche se il velo è nato da lì).
     function apri-riga(i: int, ctrl: bool) {
         if (i < 0 || i >= risultati.length) {
             return;
         }
         root.apri-risultato(risultati[i].id, ctrl);
+        ricerca-da-pulsante = false;
         chiudi-ricerca();
+    }
+
+    // Da Rust (la ricerca): il pannello già aperto passa alla vista `v`, come un clic sulla sua scheda.
+    public function vai-alla-vista(v: string) {
+        fuoco-dock = max(0, scheda-di(v));
+        vai(v);
+        zona = Zona.contenuto;
     }
 
     // I tasti del velo aperto (dopo il menu, prima di tutto il resto). `reject` = al campo.
@@ -570,7 +580,8 @@ export component Pannello inherits Window {
     property <bool> comandi-stato-azione: comandi-qui && !comandi-pieno && comandi-stato.azione-testo != "";
     // Il filtro col fuoco da tastiera (lo muovono ↑/↓; scegliere è Invio) e la scena col fuoco.
     property <int> fuoco-filtro: 0;
-    property <int> fuoco-scena: 0;
+    // (In-out: la ricerca, `ponte::con_ricerca`, porta il fuoco su una scena.)
+    in-out property <int> fuoco-scena: 0;
     property <int> card-valida: max(0, min(comandi-fuoco, n-card - 1));
     property <int> filtro-valido: max(0, min(fuoco-filtro, n-filtri - 1));
     property <int> scena-valida: max(0, min(fuoco-scena, n-scene - 1));
@@ -757,7 +768,8 @@ export component Pannello inherits Window {
             // PC: l'azione della testata e i comandi delle righe, se ci sono.
             // Agenti: le righe, il pulsante dello stato («Collega») o quello della testata.
             // Coda: le righe, o «Torna alla Panoramica» se è vuota.
-            return vista == "panoramica" || vista == "coda"
+            // HIRIS: «Torna alla Panoramica».
+            return vista == "panoramica" || vista == "coda" || vista == "hiris"
                 // (Comandi coi dati non ancora scritti da Rust, nell'istante in cui la vista cambia:
                 // il contenuto c'è, il fuoco non va alle schede.)
                 || (pagina-comandi && (!comandi-qui || n-filtri > 0 || n-card > 0 || n-scene > 0 || comandi-stato-azione || comandi-testata))
@@ -1528,6 +1540,10 @@ export component Pannello inherits Window {
             }
         } else if (vista == "pc") {
             attiva-misure();
+        } else if (vista == "hiris") {
+            // L'unico bersaglio è «Torna alla Panoramica».
+            fuoco-dock = 0;
+            vai("panoramica");
         }
     }
 
@@ -1951,6 +1967,19 @@ export component Pannello inherits Window {
                             da-tastiera = false;
                             root.azione-pagina("agenti", root.elenco-stato.azione-id, "");
                         }
+                    }
+                }
+
+                // La pagina di HIRIS (ridisegno F5, Task 3): l'impianto Conversazione, per ora solo lo
+                // stato vuoto. Ci si arriva dalla riga «Chiedi a HIRIS» della ricerca.
+                if vista == "hiris": ImpiantoConversazione {
+                    width: parent.width;
+                    height: parent.height;
+                    con-fuoco: da-tastiera && zona == Zona.contenuto && vista == "hiris";
+                    torna => {
+                        da-tastiera = false;
+                        fuoco-dock = 0;
+                        vai("panoramica");
                     }
                 }
 

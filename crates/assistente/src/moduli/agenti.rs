@@ -47,7 +47,6 @@ fn limite_piu_alto(limiti: (Option<&Limite>, Option<&Limite>)) -> Option<String>
 /// Le risposte pronte di Agenti per la ricerca: «limiti»/«limite» → il limite più alto col nome
 /// («Claude 7 giorni 61 %»), «spesa» → la spesa API del mese, se configurata. Dato assente = nessuna
 /// riga.
-#[cfg_attr(not(test), allow(dead_code))] // il ponte la chiama dal Task 3
 pub fn risposte(limiti: (Option<&Limite>, Option<&Limite>), spesa: Option<&Importo>) -> Vec<Risposta> {
     let mut r = Vec::new();
     if let Some(l) = limite_piu_alto(limiti) {

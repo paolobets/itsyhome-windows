@@ -97,7 +97,6 @@ fn fatto_della_testata(stato: &StatoConnessione, menu: Option<&MenuData>, accese
 /// La risposta pronta di Casa per la ricerca: il testo della testata («3 luci accese», «1 luce
 /// accesa», «Luci spente»), solo a casa **connessa** e coi dati arrivati. Scollegata o senza dati
 /// (le luci sarebbero quelle di prima) nessuna riga: non si sa.
-#[cfg_attr(not(test), allow(dead_code))] // il ponte la chiama dal Task 3
 pub fn risposte(stato: &StatoConnessione, menu: Option<&MenuData>, accese: usize) -> Vec<Risposta> {
     if !(matches!(stato, StatoConnessione::Connesso) && menu.is_some()) {
         return Vec::new();

@@ -1,0 +1,663 @@
+//! La ricerca dell'isola nel ponte (ridisegno F5, Task 3): costruisce l'indice di ciò che l'isola
+//! sa (moduli, dispositivi, collegamenti, sessioni, risposte pronte), scrive i risultati nel velo
+//! del pannello e apre la destinazione scelta.
+//!
+//! Leggerezza (spec §3): l'indice vive solo a velo aperto — `cerca` lo ricostruisce a ogni testo
+//! (poche decine di voci, nessun timer) e `ricerca_chiusa` lo butta con i risultati —, e i modelli
+//! si riscrivono solo se cambiano.
+//!
+//! Dalla ricerca nessun comando diretto (D1): Invio su un dispositivo, una scena, una sessione o
+//! una risposta **apre la pagina** del modulo con quell'elemento a fuoco; solo il collegamento si
+//! lancia (come la sua card). I permessi di Claude non sono nell'indice: si decidono nella loro
+//! pagina, con le regole M3.
+
+use super::{base, luci_accese_ora, ponte, scrivi_se_cambia, Ponte};
+use crate::moduli::pagina_casa::{FILTRO_ALTRO, FILTRO_PREFERITI, FILTRO_TUTTA};
+use crate::moduli::casa;
+use crate::pannello::icona;
+use crate::ricerca::{scelta_dopo, Destinazione, Genere, Indice, Risposta, Voce};
+use crate::{Pannello, RisultatoUi};
+use casa_core::types::AppEntity;
+use slint::{Model, ModelRc};
+use std::collections::HashSet;
+
+/// Il genere come lo conosce il velo (`RisultatoUi.genere`): 0 modulo, 1 oggetto, 2 risposta,
+/// 3 «Chiedi a HIRIS».
+fn genere_ui(g: Genere) -> i32 {
+    match g {
+        Genere::Modulo => 0,
+        Genere::Oggetto => 1,
+        Genere::Risposta => 2,
+        Genere::Hiris => 3,
+    }
+}
+
+/// La riga del velo di un risultato: icona del modulo (la lampadina per una luce, le scintille per
+/// HIRIS) e il nome per Narrator composto qui («Luce cucina, Cucina»).
+fn risultato_ui(v: &Voce) -> RisultatoUi {
+    let luce = matches!(&v.destinazione, Destinazione::Dispositivo { entity_id, .. } if entity_id.starts_with("light."));
+    let nome_icona = match v.genere {
+        Genere::Hiris => "hiris",
+        _ if luce => "luce",
+        _ => v.modulo,
+    };
+    let narratore = match v.genere {
+        Genere::Modulo => format!("{}, pagina", v.titolo),
+        Genere::Hiris => format!("{}, Ctrl Invio", v.titolo),
+        _ if v.sotto.is_empty() => v.titolo.clone(),
+        _ => format!("{}, {}", v.titolo, v.sotto),
+    };
+    RisultatoUi {
+        id: v.id.as_str().into(),
+        genere: genere_ui(v.genere),
+        icona: icona(nome_icona),
+        titolo: v.titolo.as_str().into(),
+        sotto: v.sotto.as_str().into(),
+        narratore: narratore.into(),
+    }
+}
+
+impl Ponte {
+    /// Il pannello appena creato: il modello dei risultati e i tre gesti del velo.
+    pub(super) fn ricerca_nel_pannello(&self, p: &Pannello) {
+        p.set_risultati(ModelRc::from(self.ricerca_modello.clone()));
+        p.on_cerca(|testo| {
+            if let Some(ponte) = ponte() {
+                ponte.cerca(&testo);
+            }
+        });
+        p.on_apri_risultato(|id, ctrl| {
+            if let Some(ponte) = ponte() {
+                ponte.apri_risultato(&id, ctrl);
+            }
+        });
+        p.on_ricerca_chiusa(|| {
+            if let Some(ponte) = ponte() {
+                ponte.ricerca_chiusa();
+            }
+        });
+    }
+
+    /// Tutto ciò che la ricerca può trovare adesso: i moduli nell'ordine del registro, i dispositivi
+    /// visibili (le stanze e i preferiti del menu; il catalogo nascosto no), i collegamenti, le
+    /// sessioni di Claude (mai i permessi) e le risposte pronte dei moduli.
+    pub(super) fn indice_ricerca(&self) -> Indice {
+        let mut voci: Vec<Voce> = self
+            .registro
+            .borrow()
+            .ordine()
+            .into_iter()
+            .map(|m| Voce {
+                id: m.id.into(),
+                genere: Genere::Modulo,
+                modulo: m.id,
+                titolo: m.nome.into(),
+                sotto: String::new(),
+                parole: Vec::new(),
+                destinazione: Destinazione::Modulo(m.id),
+            })
+            .collect();
+        voci.extend(self.voci_dispositivi());
+        voci.extend(self.casa.con_config(|c| {
+            c.collegamenti
+                .iter()
+                .map(|l| Voce {
+                    id: format!("collegamento:{}", l.id),
+                    genere: Genere::Oggetto,
+                    modulo: "collegamenti",
+                    titolo: l.nome.clone(),
+                    sotto: "Collegamenti".into(),
+                    parole: Vec::new(),
+                    destinazione: Destinazione::Collegamento(l.id.clone()),
+                })
+                .collect::<Vec<_>>()
+        }));
+        voci.extend(self.voci_ricerca_agenti());
+        Indice::new(voci, self.risposte_ricerca())
+    }
+
+    /// I dispositivi come la pagina Casa li mostra: quelli delle stanze (col filtro della stanza,
+    /// o «Altro» senza stanza), poi i preferiti che non stanno in nessuna stanza (filtro
+    /// «Preferiti») e le scene (nella fila «SCENE», visibile in «Tutta la casa»). Un'entità una
+    /// volta sola.
+    fn voci_dispositivi(&self) -> Vec<Voce> {
+        let menu = self.menu.borrow();
+        let Some(m) = menu.as_deref() else { return Vec::new() };
+        let mut visti: HashSet<String> = HashSet::new();
+        let mut voci = Vec::new();
+        let mut aggiungi = |entity_id: &str, nome: &str, scena: bool, filtro: &str, dove: &str| {
+            if !visti.insert(entity_id.to_owned()) {
+                return;
+            }
+            voci.push(Voce {
+                id: format!("dispositivo:{entity_id}"),
+                genere: Genere::Oggetto,
+                modulo: "casa",
+                titolo: nome.to_owned(),
+                sotto: dove.to_owned(),
+                parole: Vec::new(),
+                // Una scena non sta in una stanza: la sua fila c'è in ogni filtro tranne «Luci accese».
+                destinazione: Destinazione::Dispositivo {
+                    filtro: if scena { FILTRO_TUTTA } else { filtro }.to_owned(),
+                    entity_id: entity_id.to_owned(),
+                },
+            });
+        };
+        for r in &m.rooms {
+            let filtro = if r.area_id.is_empty() { FILTRO_ALTRO } else { r.area_id.as_str() };
+            for e in &r.entities {
+                let b = base(e);
+                aggiungi(&b.entity_id, &b.name, matches!(e, AppEntity::Scene(_)), filtro, &r.name);
+            }
+        }
+        for e in &m.favorites {
+            let b = base(e);
+            aggiungi(&b.entity_id, &b.name, matches!(e, AppEntity::Scene(_)), FILTRO_PREFERITI, "Preferiti");
+        }
+        for s in &m.scenes {
+            aggiungi(&s.base.entity_id, &s.base.name, true, FILTRO_TUTTA, "Scene");
+        }
+        voci
+    }
+
+    /// Le risposte pronte dei moduli, dagli stessi dati delle carte e delle pagine: Agenti, Casa, PC
+    /// (l'ordine dei moduli). Un dato che manca non ha riga.
+    fn risposte_ricerca(&self) -> Vec<Risposta> {
+        let mut r = self.risposte_ricerca_agenti();
+        {
+            let menu = self.menu.borrow();
+            let accese = menu.as_deref().map_or(0, |m| luci_accese_ora(m, &self.ottimismo.borrow()).len());
+            r.extend(casa::risposte(&self.stato.borrow(), menu.as_deref(), accese));
+        }
+        r.extend(self.risposte_pc());
+        r
+    }
+
+    /// Il testo del velo è cambiato (e una volta all'apertura, anche vuoto): l'indice si rifà coi dati
+    /// di adesso, i risultati si riscrivono solo se cambiano e la scelta resta sulla sua voce (per id)
+    /// o passa alla più vicina se sparisce (Review Focus 3).
+    pub fn cerca(&self, testo: &str) {
+        let indice = self.indice_ricerca();
+        let nuovi = indice.cerca(testo);
+        *self.ricerca.borrow_mut() = Some(indice);
+        let p = self.pannello.borrow().upgrade();
+        let posto = p.as_ref().map_or(0, |p| p.get_risultato_scelto().max(0) as usize);
+        let prima = self.ricerca_voci.borrow().get(posto).map(|v| v.id.clone());
+        let scelta = scelta_dopo(prima.as_deref(), posto, &nuovi);
+        let righe = super::aggiorna_modello(&self.ricerca_modello, nuovi.iter().map(risultato_ui).collect());
+        self.casa.diagnosi().conta_n(casa_core::diagnosi::Contatore::ui_righe, righe);
+        *self.ricerca_voci.borrow_mut() = nuovi;
+        if let Some(p) = p {
+            scrivi_se_cambia(p.get_risultato_scelto(), scelta as i32, |v| p.set_risultato_scelto(v));
+        }
+    }
+
+    /// Un risultato aperto (Invio o clic: `ctrl` falso; Ctrl+Invio sulla riga «Chiedi a HIRIS»: vero).
+    /// Dalla ricerca nessun comando diretto (D1): si apre la pagina con l'elemento a fuoco. Il velo
+    /// lo chiude il pannello, subito dopo.
+    pub fn apri_risultato(&self, id: &str, ctrl: bool) {
+        let destinazione = self.ricerca_voci.borrow().iter().find(|v| v.id == id).map(|v| v.destinazione.clone());
+        let Some(destinazione) = destinazione else { return };
+        // Ctrl+Invio vale solo per HIRIS (§5.7).
+        if ctrl && destinazione != Destinazione::Hiris {
+            return;
+        }
+        // Ctrl+Invio vale solo per HIRIS (§5.7).
+        match destinazione {
+            Destinazione::Modulo(modulo) => self.apri_vista(modulo),
+            Destinazione::Dispositivo { filtro, entity_id } => {
+                self.apri_vista("casa");
+                self.chiedi_card(&filtro, &entity_id);
+            }
+            Destinazione::Collegamento(id) => self.lancia_collegamento(&id),
+            Destinazione::Sessione(impronta) => {
+                self.apri_vista("agenti");
+                self.chiedi_sessione(&impronta);
+            }
+            Destinazione::Hiris => self.apri_vista("hiris"),
+        }
+    }
+
+    /// Il pannello aperto passa alla vista `vista` come con un clic sulla sua scheda; senza pannello
+    /// (non succede a velo aperto) la vista si chiede al prossimo.
+    fn apri_vista(&self, vista: &'static str) {
+        let Some(p) = self.pannello.borrow().upgrade() else { return self.chiedi_vista(vista) };
+        p.invoke_vai_alla_vista(vista.into());
+        // Le pagine si aprono adesso (la richiesta di card o sessione le trova aperte); il cambio che
+        // l'interfaccia notifica dopo non trova più nulla da fare.
+        self.vista_cambiata(&p);
+    }
+
+    /// Il velo si è chiuso (o il pannello): l'indice e i risultati non restano in memoria.
+    pub fn ricerca_chiusa(&self) {
+        *self.ricerca.borrow_mut() = None;
+        self.ricerca_voci.borrow_mut().clear();
+        if self.ricerca_modello.row_count() > 0 {
+            self.ricerca_modello.set_vec(Vec::new());
+        }
+    }
+}
+
+#[cfg(test)]
+mod test {
+    use super::*;
+    use crate::claude;
+    use crate::ponte::test::{luce, menu, ponte_di_prova_con_ascoltatore, scena, Spegni};
+    use crate::ponte::{PROPRIETA_SCRITTE, RIGHE_SCRITTE};
+    use casa_core::eventi::{Ascoltatore, CasaEvento};
+    use casa_core::types::{MenuData, SceneEntity, StanzaCatalogo, VoceCatalogo};
+    use claude_hook::evento::{EventoHook, TipoEvento};
+    use std::cell::RefCell;
+    use std::rc::Rc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::Arc;
+    use std::time::{Duration, Instant};
+
+    fn con_nome(e: AppEntity, nome: &str) -> AppEntity {
+        match e {
+            AppEntity::Light(mut l) => {
+                l.base.name = nome.into();
+                AppEntity::Light(l)
+            }
+            AppEntity::Scene(mut s) => {
+                s.base.name = nome.into();
+                AppEntity::Scene(s)
+            }
+            altro => altro,
+        }
+    }
+
+    /// Un menu con la cucina (area «cucina») e lo studio, le luci col loro nome, e una scena.
+    fn menu_di_casa() -> MenuData {
+        let mut m = menu(
+            vec![],
+            vec![
+                vec![con_nome(luce("light.forno", false), "Luce forno"), con_nome(luce("light.cucina", false), "Luce cucina")],
+                vec![con_nome(luce("light.scrivania", true), "Luce scrivania")],
+            ],
+        );
+        m.rooms[0].area_id = "cucina".into();
+        m.rooms[0].name = "Cucina".into();
+        m.rooms[1].area_id = "studio".into();
+        m.rooms[1].name = "Studio".into();
+        let AppEntity::Scene(s) = con_nome(scena("scene.cinema"), "Cinema") else { unreachable!() };
+        m.scenes = vec![SceneEntity { base: s.base }];
+        m
+    }
+
+    /// Un pannello vero (backend di prova) legato al ponte, come a pannello aperto.
+    fn con_pannello(p: &Ponte) -> Pannello {
+        let pannello = Pannello::new().unwrap();
+        p.pannello_aperto(&pannello);
+        p.riempi(&pannello);
+        pannello
+    }
+
+    fn ponte_con_casa() -> (Spegni, Rc<Ponte>, crate::Pillola, tempfile::TempDir, Pannello) {
+        let (s, p, pillola, cartella) = crate::ponte::test::ponte_di_prova();
+        let pannello = con_pannello(&p);
+        p.ricevi(CasaEvento::Dati(Arc::new(menu_di_casa())));
+        (s, p, pillola, cartella, pannello)
+    }
+
+    fn titoli(p: &Ponte) -> Vec<String> {
+        p.ricerca_voci.borrow().iter().map(|v| v.titolo.clone()).collect()
+    }
+
+    fn ids(p: &Ponte) -> Vec<String> {
+        p.ricerca_voci.borrow().iter().map(|v| v.id.clone()).collect()
+    }
+
+    /// Il filtro scelto e la card col fuoco della pagina Casa, come li vede chi guarda il pannello.
+    fn filtro_e_card(pannello: &Pannello) -> (String, String) {
+        let filtro = pannello.get_comandi_filtri().row_data(pannello.get_comandi_filtro() as usize).map(|f| f.id.to_string());
+        let card = pannello.get_comandi_card().row_data(pannello.get_comandi_fuoco() as usize).map(|c| c.id.to_string());
+        (filtro.unwrap_or_default(), card.unwrap_or_default())
+    }
+
+    fn evento(sessione: &str, tipo: TipoEvento) -> EventoHook {
+        EventoHook {
+            sessione: sessione.into(),
+            tipo,
+            cartella: format!("progetto-{sessione}"),
+            strumento: None,
+            notifica: None,
+            errore: None,
+            riassunto: None,
+        }
+    }
+
+    fn manda(p: &Ponte, e: EventoHook) {
+        p.claude_evento(e, 0, Instant::now());
+    }
+
+    /// Un finto Claude Code collegato con le sessioni date, tutte al lavoro.
+    fn con_sessioni(p: &Ponte, sessioni: &[&str]) {
+        p.casa().aggiorna_config(|c| c.claude.collegato = true);
+        for s in sessioni {
+            manda(p, evento(s, TipoEvento::UserPromptSubmit));
+        }
+    }
+
+    // ─── L'indice ────────────────────────────────────────────────────────────────
+
+    /// Un permesso in attesa, una luce nascosta nel catalogo e una visibile: l'indice ha la visibile
+    /// e la sessione (anche quella che chiede il permesso), non il permesso né la nascosta.
+    #[test]
+    fn indice_senza_permessi_ne_nascosti() {
+        let (_s, p, _pillola, _c, _pannello) = ponte_con_casa();
+        let mut m = menu_di_casa();
+        m.catalogo = Arc::new(vec![StanzaCatalogo {
+            area_id: "cucina".into(),
+            name: "Cucina".into(),
+            voci: vec![
+                VoceCatalogo { entity_id: "light.cucina".into(), name: "Luce cucina".into(), kind: "light".into() },
+                VoceCatalogo { entity_id: "light.nascosta".into(), name: "Luce segreta".into(), kind: "light".into() },
+            ],
+        }]);
+        p.ricevi(CasaEvento::Dati(Arc::new(m)));
+        con_sessioni(&p, &["a"]);
+        let (tx, _rx) = std::sync::mpsc::channel();
+        let chiesta = EventoHook {
+            strumento: Some("PowerShell".into()),
+            riassunto: Some("Remove-Item prova".into()),
+            ..evento("a", TipoEvento::PermissionRequest)
+        };
+        p.claude_permesso(9_001, chiesta, Some(tx), 1, Instant::now());
+        assert!(p.attese.borrow().ordinate().iter().any(|v| v.id.starts_with(claude::PREFISSO_PERMESSO)), "il permesso è fra le attese");
+
+        p.cerca("luce");
+        assert_eq!(
+            titoli(&p),
+            ["Luce forno", "Luce cucina", "Luce scrivania", "1 luce accesa", "Chiedi a HIRIS: «luce»"],
+            "visibili sì, «Luce segreta» no (e la risposta di Casa)"
+        );
+        p.cerca("segreta");
+        assert_eq!(titoli(&p), ["Chiedi a HIRIS: «segreta»"], "la luce nascosta non c'è");
+        p.cerca("progetto");
+        assert_eq!(ids(&p), [format!("sessione:{}", claude::id_sessione("a")), "hiris".to_owned()], "la sessione sì");
+        for parola in ["powershell", "remove", "permesso"] {
+            p.cerca(parola);
+            assert_eq!(ids(&p), ["hiris"], "«{parola}»: il permesso non è nell'indice");
+        }
+    }
+
+    /// Senza Claude collegato non ci sono sessioni; senza i dati della casa non ci sono dispositivi.
+    #[test]
+    fn senza_collegamento_ne_dati_niente_sessioni_ne_dispositivi() {
+        let (_s, p, _pillola, _c) = crate::ponte::test::ponte_di_prova();
+        manda(&p, evento("a", TipoEvento::UserPromptSubmit));
+        p.cerca("progetto");
+        assert_eq!(ids(&p), ["hiris"], "Claude non è collegato");
+        *p.menu.borrow_mut() = None;
+        p.cerca("luce");
+        assert_eq!(ids(&p), ["hiris"], "nessun dato dalla casa");
+        p.cerca("");
+        assert_eq!(ids(&p), ["agenti", "casa", "pc", "collegamenti"], "i moduli ci sono sempre");
+    }
+
+    /// Dopo `ricerca-chiusa` (o la chiusura del pannello) l'indice non è più in memoria: né i
+    /// risultati né il loro modello.
+    #[test]
+    fn indice_buttato_alla_chiusura() {
+        let (_s, p, _pillola, _c, pannello) = ponte_con_casa();
+        assert!(p.ricerca.borrow().is_none(), "prima del velo non c'è");
+        // Come dall'interfaccia: il velo si apre (cerca una volta con il testo di partenza)…
+        pannello.invoke_apri_ricerca("luce".into(), false);
+        assert!(p.ricerca.borrow().is_some(), "aperto il velo l'indice c'è");
+        assert!(!p.ricerca_voci.borrow().is_empty() && p.ricerca_modello.row_count() > 0);
+        assert_eq!(pannello.get_risultati().row_count(), p.ricerca_modello.row_count());
+        // …e si chiude: l'indice, i risultati e il modello se ne vanno.
+        pannello.invoke_chiudi_ricerca();
+        assert!(p.ricerca.borrow().is_none(), "chiuso il velo l'indice non c'è più");
+        assert!(p.ricerca_voci.borrow().is_empty());
+        assert_eq!(p.ricerca_modello.row_count(), 0);
+        // Il pannello che si chiude col velo aperto lo butta lo stesso.
+        pannello.invoke_apri_ricerca("luce".into(), false);
+        assert!(p.ricerca.borrow().is_some());
+        p.pannello_chiuso();
+        assert!(p.ricerca.borrow().is_none());
+        assert_eq!(p.ricerca_modello.row_count(), 0);
+    }
+
+    // ─── I risultati ─────────────────────────────────────────────────────────────
+
+    /// Due `cerca` uguali di fila: il modello e la scelta si scrivono una volta sola.
+    #[test]
+    fn cerca_scrive_solo_se_cambia() {
+        let (_s, p, _pillola, _c, pannello) = ponte_con_casa();
+        let righe = RIGHE_SCRITTE.with(|c| c.get());
+        p.cerca("lu");
+        let (righe1, proprieta1) = (RIGHE_SCRITTE.with(|c| c.get()), PROPRIETA_SCRITTE.with(|c| c.get()));
+        assert!(righe1 > righe, "la prima volta scrive il modello");
+        assert_eq!(p.ricerca_modello.row_count(), 5, "tre luci, la risposta di Casa e HIRIS");
+        pannello.set_risultato_scelto(2);
+        p.cerca("lu");
+        assert_eq!(RIGHE_SCRITTE.with(|c| c.get()), righe1, "la seconda volta nessuna riga");
+        assert_eq!(PROPRIETA_SCRITTE.with(|c| c.get()), proprieta1, "e nessuna proprietà: la scelta è sulla stessa voce");
+        assert_eq!(pannello.get_risultato_scelto(), 2);
+        // Un testo che cambia i risultati li riscrive.
+        p.cerca("cucina");
+        assert!(RIGHE_SCRITTE.with(|c| c.get()) > righe1);
+    }
+
+    /// Review Focus 3: il risultato scelto sparisce (la sessione finisce) mentre il velo è aperto: la
+    /// scelta passa alla riga più vicina, mai alla riga HIRIS né fuori dal modello.
+    #[test]
+    fn risultato_che_sparisce_sposta_la_scelta() {
+        let (_s, p, _pillola, _c, pannello) = ponte_con_casa();
+        con_sessioni(&p, &["a", "b", "c"]);
+        p.cerca("progetto");
+        assert_eq!(p.ricerca_modello.row_count(), 4, "tre sessioni e HIRIS");
+        // La scelta sull'ultima sessione, che poi finisce.
+        let ultima = ids(&p)[2].clone();
+        pannello.set_risultato_scelto(2);
+        let finita = ["a", "b", "c"].into_iter().find(|s| ultima == format!("sessione:{}", claude::id_sessione(s))).unwrap();
+        manda(&p, evento(finita, TipoEvento::SessionEnd));
+        p.cerca("progetto");
+        assert_eq!(p.ricerca_modello.row_count(), 3, "due sessioni e HIRIS");
+        assert!(!ids(&p).contains(&ultima));
+        let scelta = pannello.get_risultato_scelto() as usize;
+        assert_eq!(scelta, 1, "l'ultima sessione rimasta, non la riga HIRIS");
+        assert_ne!(p.ricerca_modello.row_data(scelta).unwrap().genere, 3);
+        // Se invece sparisce una sopra, la scelta segue la sua voce (per id), non il posto.
+        pannello.set_risultato_scelto(1);
+        let seguita = ids(&p)[1].clone();
+        let prima = ids(&p)[0].clone();
+        let finita = ["a", "b", "c"].into_iter().find(|s| prima == format!("sessione:{}", claude::id_sessione(s))).unwrap();
+        manda(&p, evento(finita, TipoEvento::SessionEnd));
+        p.cerca("progetto");
+        assert_eq!(ids(&p)[pannello.get_risultato_scelto() as usize], seguita, "la scelta resta sulla sua voce");
+    }
+
+    // ─── L'apertura ──────────────────────────────────────────────────────────────
+
+    /// Invio su un dispositivo: la pagina Casa sul filtro della sua stanza con la sua card a fuoco
+    /// (non la prima), la luce com'era.
+    #[test]
+    fn invio_su_dispositivo_apre_casa_sulla_card() {
+        let (_s, p, _pillola, _c, pannello) = ponte_con_casa();
+        assert_eq!(pannello.get_vista(), "panoramica");
+        p.cerca("luce cucina");
+        assert!(ids(&p).contains(&"dispositivo:light.cucina".to_owned()), "{:?}", ids(&p));
+        p.apri_risultato("dispositivo:light.cucina", false);
+        assert_eq!(pannello.get_vista(), "casa");
+        assert_eq!(filtro_e_card(&pannello), ("cucina".to_owned(), "light.cucina".to_owned()), "la sua stanza, la sua card");
+        assert_eq!(pannello.get_comandi_fuoco(), 1, "la seconda della stanza, non la prima");
+        assert_eq!(pannello.get_comandi_lato(), 1);
+        assert!(p.card_richiesta.borrow().is_none(), "la richiesta vale una volta sola");
+        // La luce non è stata toccata (D1): nessun tocco, nessuna attesa di conferma.
+        assert!(p.ottimismo.borrow().numero("light.cucina").is_none());
+        // A pagina già aperta: un'altra stanza, un'altra card.
+        p.cerca("scrivania");
+        p.apri_risultato("dispositivo:light.scrivania", false);
+        assert_eq!(filtro_e_card(&pannello), ("studio".to_owned(), "light.scrivania".to_owned()));
+        // E di nuovo la cucina, a pagina aperta, con lo stesso filtro già mostrato: il fuoco ci va.
+        p.cerca("forno");
+        p.apri_risultato("dispositivo:light.forno", false);
+        assert_eq!(filtro_e_card(&pannello), ("cucina".to_owned(), "light.forno".to_owned()));
+        p.cerca("cucina");
+        p.apri_risultato("dispositivo:light.cucina", false);
+        assert_eq!(filtro_e_card(&pannello), ("cucina".to_owned(), "light.cucina".to_owned()));
+        // Chiuso il pannello la richiesta non resta per il prossimo.
+        p.card_richiesta.borrow_mut().replace("light.forno".into());
+        p.pannello_chiuso();
+        assert!(p.card_richiesta.borrow().is_none());
+    }
+
+    /// Una scena (la fila «SCENE», fuori dalle card): Casa su «Tutta la casa» con la scena a fuoco.
+    /// Un comando al finto HA non parte (D1): il conteggio degli esiti resta fermo.
+    #[test]
+    fn invio_su_scena_non_la_attiva() {
+        let esiti = Arc::new(AtomicUsize::new(0));
+        let conta = esiti.clone();
+        let ascolta: Ascoltatore = Arc::new(move |e| {
+            if matches!(e, CasaEvento::Esito { .. }) {
+                conta.fetch_add(1, Ordering::SeqCst);
+            }
+        });
+        let (_s, p, _pillola, _c) = ponte_di_prova_con_ascoltatore(None, ascolta);
+        let pannello = con_pannello(&p);
+        p.ricevi(CasaEvento::Dati(Arc::new(menu_di_casa())));
+        // Un tocco vero arriva al servizio, che risponde «non connesso»: l'esito si conta. Così il
+        // conteggio può salire e il test può fallire.
+        p.tocca("light.cucina");
+        aspetta(|| esiti.load(Ordering::SeqCst) == 1);
+        let tocco = p.ottimismo.borrow().numero("light.cucina");
+        p.cerca("cinema");
+        assert_eq!(ids(&p)[0], "dispositivo:scene.cinema");
+        p.apri_risultato("dispositivo:scene.cinema", false);
+        assert_eq!(pannello.get_vista(), "casa");
+        assert_eq!(filtro_e_card(&pannello).0, "casa.tutta", "la fila delle scene c'è in «Tutta la casa»");
+        assert_eq!((pannello.get_comandi_lato(), pannello.get_fuoco_scena()), (2, 0), "la scena a fuoco");
+        assert_eq!(pannello.get_comandi_scene().row_data(0).unwrap().id, "scene.cinema");
+        std::thread::sleep(Duration::from_millis(300));
+        assert_eq!(esiti.load(Ordering::SeqCst), 1, "la scena non parte dalla ricerca (nessun turn_on)");
+        // Né una luce: nessun comando in più, nessun nuovo stato ottimistico.
+        p.cerca("cucina");
+        p.apri_risultato("dispositivo:light.cucina", false);
+        std::thread::sleep(Duration::from_millis(300));
+        assert_eq!(esiti.load(Ordering::SeqCst), 1, "la luce non parte dalla ricerca");
+        assert_eq!(p.ottimismo.borrow().numero("light.cucina"), tocco);
+    }
+
+    fn aspetta(condizione: impl Fn() -> bool) {
+        let fine = Instant::now() + Duration::from_secs(5);
+        while !condizione() {
+            assert!(Instant::now() < fine, "il servizio non ha risposto");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+
+    /// Invio su una sessione: Agenti con la sua riga scelta (non la prima), senza entrare in un
+    /// eventuale permesso.
+    #[test]
+    fn invio_su_sessione_apre_agenti_sulla_riga() {
+        let (_s, p, _pillola, _c, pannello) = ponte_con_casa();
+        con_sessioni(&p, &["a", "b", "c"]);
+        p.cerca("progetto-b");
+        let id = format!("sessione:{}", claude::id_sessione("b"));
+        assert_eq!(ids(&p)[0], id);
+        p.apri_risultato(&id, false);
+        assert_eq!(pannello.get_vista(), "agenti");
+        let righe = pannello.get_elenco_righe();
+        let fuoco = pannello.get_elenco_fuoco() as usize;
+        assert_eq!(righe.row_data(fuoco).unwrap().id, claude::id_sessione("b"), "la riga della sessione cercata");
+        assert_ne!(fuoco, 0, "non la prima riga: il test distingue");
+        assert_eq!(pannello.get_elenco_lato(), 0, "sulla riga, non nel dettaglio");
+        assert!(p.sessione_richiesta.borrow().is_none(), "una volta sola");
+        // A pagina già aperta: un'altra sessione.
+        p.cerca("progetto-c");
+        p.apri_risultato(&format!("sessione:{}", claude::id_sessione("c")), false);
+        let fuoco = pannello.get_elenco_fuoco() as usize;
+        assert_eq!(pannello.get_elenco_righe().row_data(fuoco).unwrap().id, claude::id_sessione("c"));
+    }
+
+    /// Invio su un collegamento: si lancia come la sua card (contatore dei lanci +1, un solo
+    /// indirizzo aperto).
+    #[test]
+    fn invio_su_collegamento_lo_lancia() {
+        let (_s, p, _pillola, _c, pannello) = ponte_con_casa();
+        let aperti = Rc::new(RefCell::new(Vec::<String>::new()));
+        let a = aperti.clone();
+        p.su_apri_url(move |url| {
+            a.borrow_mut().push(url.to_owned());
+            Ok(())
+        });
+        assert_eq!(p.salva_collegamento("", "NAS", "nas.esempio.lan"), "");
+        p.cerca("nas");
+        assert_eq!(ids(&p)[0], "collegamento:nas");
+        assert_eq!(p.casa.config().collegamenti[0].lanci, 0);
+        // Il pannello si chiude dal gancio, fuori da questo callback.
+        let chiuso = Rc::new(std::cell::Cell::new(0));
+        let c = chiuso.clone();
+        p.su_chiudi_pannello(move || c.set(c.get() + 1));
+        p.apri_risultato("collegamento:nas", false);
+        assert_eq!(aperti.borrow().len(), 1, "un solo indirizzo aperto: {:?}", aperti.borrow());
+        assert!(aperti.borrow()[0].starts_with("https://nas.esempio.lan"));
+        assert_eq!(p.casa.config().collegamenti[0].lanci, 1, "un lancio in più");
+        assert_eq!(chiuso.get(), 1, "il pannello si chiude come dalla card");
+        assert_eq!(pannello.get_vista(), "panoramica", "la pagina non cambia: il pannello si chiude");
+    }
+
+    /// Invio su una risposta pronta: apre la pagina del suo modulo.
+    #[test]
+    fn invio_su_risposta_apre_il_modulo() {
+        let (_s, p, _pillola, _c, pannello) = ponte_con_casa();
+        p.cerca("luci");
+        let risposta = p.ricerca_voci.borrow().iter().find(|v| v.genere == Genere::Risposta).cloned().expect("la risposta di Casa");
+        assert_eq!(risposta.titolo, "1 luce accesa", "dai dati: la scrivania");
+        p.apri_risultato(&risposta.id, false);
+        assert_eq!(pannello.get_vista(), "casa");
+        // Un modulo: la sua pagina.
+        p.cerca("collegamenti");
+        p.apri_risultato("collegamenti", false);
+        assert_eq!(pannello.get_vista(), "collegamenti");
+        p.cerca("agenti");
+        p.apri_risultato("agenti", false);
+        assert_eq!(pannello.get_vista(), "agenti");
+    }
+
+    /// Ctrl+Invio sulla riga HIRIS: la vista `hiris`, inerte. Nessun comando, nessuna sessione né
+    /// luce toccata, nessun file scritto. Ctrl+Invio su un'altra riga non fa niente.
+    #[test]
+    fn ctrl_invio_apre_hiris() {
+        let (_s, p, _pillola, cartella, pannello) = ponte_con_casa();
+        let file = cartella.path().join("assistente.json");
+        let prima = std::fs::read_to_string(&file).ok();
+        p.cerca("");
+        p.apri_risultato("collegamenti", true);
+        assert_eq!(pannello.get_vista(), "panoramica", "Ctrl+Invio vale solo per HIRIS");
+        p.cerca("cucina");
+        p.apri_risultato("dispositivo:light.cucina", true);
+        assert_eq!(pannello.get_vista(), "panoramica");
+        p.cerca("apri il garage");
+        assert_eq!(ids(&p), ["hiris"]);
+        p.apri_risultato("hiris", true);
+        assert_eq!(pannello.get_vista(), "hiris");
+        assert!(p.gestione.borrow().is_none(), "nessun processo avviato");
+        assert!(p.ottimismo.borrow().numero("light.cucina").is_none(), "nessun comando alla luce");
+        assert_eq!(std::fs::read_to_string(&file).ok(), prima, "nessun dato scritto");
+        // Il testo scritto non va da nessuna parte: tornando alla Panoramica non resta nulla.
+        assert!(p.card_richiesta.borrow().is_none() && p.sessione_richiesta.borrow().is_none());
+        // Un id che non c'è più fra i risultati non apre niente.
+        p.apri_risultato("sparito", false);
+        assert_eq!(pannello.get_vista(), "hiris");
+    }
+
+    /// Dall'interfaccia: il velo aperto con un testo riempie i risultati; una riga aperta (la
+    /// callback di Slint) apre la pagina e il velo si chiude con l'indice.
+    #[test]
+    fn dal_velo_alla_pagina_e_la_chiusura() {
+        let (_s, p, _pillola, _c, pannello) = ponte_con_casa();
+        pannello.invoke_apri_ricerca("cucina".into(), false);
+        assert!(pannello.get_ricerca_aperta());
+        assert_eq!(pannello.get_risultati().row_data(0).unwrap().id, "dispositivo:light.forno");
+        pannello.invoke_apri_risultato("dispositivo:light.cucina".into(), false);
+        pannello.invoke_chiudi_ricerca();
+        assert_eq!(pannello.get_vista(), "casa");
+        assert_eq!(filtro_e_card(&pannello).1, "light.cucina");
+        assert!(!pannello.get_ricerca_aperta());
+        assert!(p.ricerca.borrow().is_none());
+    }
+}
