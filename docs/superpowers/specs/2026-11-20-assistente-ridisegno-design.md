@@ -491,9 +491,14 @@ misure di chiusura e prova dal vivo nel CHANGELOG («Ridisegno F3»). Ciò che i
 pillola a riposo 116 × 32 con orecchie e luce dal basso, attività 312, fatto 260, attenzione 400, bloccante 540 × 40 con
 «+N». Misure di chiusura nel CHANGELOG («Ridisegno F4, misure di chiusura»). Esito: test 1162 verdi, fotogrammi come da
 §5.8 (riposo = solo battito; luce 1,2 s al cambio di tono; attività un ridisegno al secondo), CPU nelle soglie, **ma la RAM
-a riposo supera la soglia di F3 (+0,52 MB contro +0,2)** e in attività/bloccante sale di ~1,1 MB: causa non cercata,
-da decidere con Paolo. Il bloccante a 540 accorcia il nome della sessione anche con un comando corto e dà «Apri» invece di
-«Consenti»: da guardare dal vivo. Rimandati: `docs/superpowers/plans/2026-11-20-assistente-ridisegno-f1-rimandati.md`
+a riposo supera la soglia di F3 (+0,52 MB contro +0,2)** e in attività/bloccante sale di ~1,1 MB. Ondata di correzione
+(03/12): a riposo la causa è il thread WinRT di «Non disturbare» di Windows (circa 0,44 MB, che non si liberano
+fermandolo); senza, +0,07. Contorno e finestra non pesano. Da decidere con Paolo (prezzo di D4, avvio solo quando serve,
+o niente lettura di Windows). Il bloccante a 540 dà «Consenti» solo se nome e comando stanno tutti nei 302 px a sinistra dei
+pulsanti (260 con «+N»): con un nome di circa 10 caratteri, comandi fino a circa 30 caratteri mono senza «+N» e circa 24
+con «+N»; oltre, il nome si accorcia per primo e compare «Apri» (regola M3). Con i comandi veri di Claude Code «Apri» sarà
+frequente: da decidere con Paolo se va bene così o se serve un bloccante più largo (modifica di §5.8, che allarga anche
+la finestra). Rimandati: `docs/superpowers/plans/2026-11-20-assistente-ridisegno-f1-rimandati.md`
 («Dopo F4»).
 
 **Scelte del coordinatore sulle fette (20/11).**
