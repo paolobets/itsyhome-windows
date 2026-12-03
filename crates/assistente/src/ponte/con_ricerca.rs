@@ -20,6 +20,7 @@ use crate::{Pannello, RisultatoUi};
 use casa_core::types::AppEntity;
 use slint::{Model, ModelRc};
 use std::collections::HashSet;
+use std::time::Instant;
 
 /// Il genere come lo conosce il velo (`RisultatoUi.genere`): 0 modulo, 1 oggetto, 2 risposta,
 /// 3 «Chiedi a HIRIS».
@@ -202,7 +203,6 @@ impl Ponte {
         if ctrl && destinazione != Destinazione::Hiris {
             return;
         }
-        // Ctrl+Invio vale solo per HIRIS (§5.7).
         match destinazione {
             Destinazione::Modulo(modulo) => self.apri_vista(modulo),
             Destinazione::Dispositivo { filtro, entity_id } => {
@@ -221,6 +221,13 @@ impl Ponte {
     /// Il pannello aperto passa alla vista `vista` come con un clic sulla sua scheda; senza pannello
     /// (non succede a velo aperto) la vista si chiede al prossimo.
     fn apri_vista(&self, vista: &'static str) {
+        // Casa con le card toccabili: un secondo Invio, la ripetizione del tasto o un doppio clic
+        // subito dopo l'apertura non devono comandare la luce o la scena appena cercata (D1). La
+        // guardia delle card di Casa (600 ms) riparte da qui, come quando la pagina passa da vuota a
+        // piena; dopo, un Invio sulla card funziona come sempre.
+        if vista == "casa" {
+            self.card_casa_dal.set(Instant::now() + super::con_pagine::GUARDIA_CASA);
+        }
         let Some(p) = self.pannello.borrow().upgrade() else { return self.chiedi_vista(vista) };
         p.invoke_vai_alla_vista(vista.into());
         // Le pagine si aprono adesso (la richiesta di card o sessione le trova aperte); il cambio che
@@ -643,6 +650,75 @@ mod test {
         // Un id che non c'è più fra i risultati non apre niente.
         p.apri_risultato("sparito", false);
         assert_eq!(pannello.get_vista(), "hiris");
+    }
+
+    /// Un pannello mostrato (backend di prova) con la finestra attiva, per i tasti veri.
+    fn mostrato(p: &Ponte) -> Pannello {
+        use slint::ComponentHandle;
+        let pannello = con_pannello(p);
+        crate::pannello::collega_fuoco(&pannello);
+        pannello.on_alt_premuto(|| false);
+        pannello.set_aperto(true);
+        pannello.show().unwrap();
+        pannello.window().dispatch_event(slint::platform::WindowEvent::WindowActiveChanged(true));
+        pannello.global::<crate::Fuochi>().set_pronti(true);
+        pannello
+    }
+
+    /// C1 (D1): dopo l'apertura dal velo un secondo Invio (anche tenuto premuto) o un doppio clic
+    /// sulla card non comandano né la luce né la scena cercate; dopo la guardia (600 ms) l'Invio sulla
+    /// card funziona come sempre. Si contano gli esiti del servizio (ogni comando ne dà uno).
+    #[test]
+    fn dopo_l_apertura_un_secondo_invio_non_comanda() {
+        use crate::test_ui::tasto;
+        use slint::platform::Key;
+        for (testo, id, scena) in [("forno", "light.forno", false), ("cinema", "scene.cinema", true)] {
+            let esiti = Arc::new(AtomicUsize::new(0));
+            let conta = esiti.clone();
+            let ascolta: Ascoltatore = Arc::new(move |e| {
+                if matches!(e, CasaEvento::Esito { .. }) {
+                    conta.fetch_add(1, Ordering::SeqCst);
+                }
+            });
+            let (_s, p, _pillola, _c) = ponte_di_prova_con_ascoltatore(None, ascolta);
+            let pannello = mostrato(&p);
+            p.ricevi(CasaEvento::Dati(Arc::new(menu_di_casa())));
+            pannello.invoke_apri_ricerca(testo.into(), true);
+            tasto(&pannello, Key::Return);
+            assert_eq!(pannello.get_vista(), "casa", "{testo}");
+            // Il secondo Invio (o la ripetizione del tasto) e il doppio clic subito dopo.
+            tasto(&pannello, Key::Return);
+            tasto(&pannello, Key::Return);
+            p.tocca_card("casa", id);
+            p.tocca_card("casa", id);
+            std::thread::sleep(Duration::from_millis(250));
+            assert_eq!(esiti.load(Ordering::SeqCst), 0, "{testo}: nessun comando nei 600 ms");
+            assert!(p.ottimismo.borrow().numero(id).is_none(), "{testo}: nessuno stato ottimistico");
+            // Passata la guardia l'Invio sulla card (o sulla scena) funziona come prima.
+            std::thread::sleep(Duration::from_millis(450));
+            tasto(&pannello, Key::Return);
+            aspetta(|| esiti.load(Ordering::SeqCst) == 1);
+            let _ = scena;
+        }
+    }
+
+    /// I1 (decisione del coordinatore): velo aperto dal pulsante con la tastiera, Invio su un
+    /// dispositivo: il fuoco va sulla card aperta, non torna al pulsante della ricerca.
+    #[test]
+    fn invio_dal_pulsante_porta_il_fuoco_sulla_card() {
+        use crate::test_ui::{etichetta_col_fuoco, tasto};
+        use slint::platform::Key;
+        let (_s, p, _pillola, _c) = crate::ponte::test::ponte_di_prova();
+        let pannello = mostrato(&p);
+        p.ricevi(CasaEvento::Dati(Arc::new(menu_di_casa())));
+        pannello.invoke_apri_ricerca("cucina".into(), true);
+        // «cucina» trova le due luci della stanza: la prima è «Luce forno».
+        tasto(&pannello, Key::DownArrow);
+        tasto(&pannello, Key::Return);
+        assert_eq!(pannello.get_vista(), "casa");
+        assert!(!pannello.get_ricerca_aperta());
+        slint::platform::update_timers_and_animations();
+        assert_eq!(etichetta_col_fuoco(&pannello), "Luce cucina, Spenta", "la card aperta, non il pulsante «Cerca»");
     }
 
     /// Dall'interfaccia: il velo aperto con un testo riempie i risultati; una riga aperta (la

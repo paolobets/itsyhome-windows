@@ -557,6 +557,8 @@ export component Pannello inherits Window {
                     apri-riga(risultati.length - 1, true);
                 }
             } else if (!evento.modifiers.alt && !evento.modifiers.control && !evento.modifiers.meta && !evento.modifiers.shift) {
+                // Da tastiera: il fuoco (con l'anello) va sull'elemento aperto.
+                da-tastiera = true;
                 apri-riga(risultato-valido, false);
             }
             return EventResult.accept;
@@ -2229,6 +2231,7 @@ export component Pannello inherits Window {
                 testo <=> root.testo-ricerca;
                 cambiato(t) => { root.cerca(t); }
                 apri(i) => {
+                    da-tastiera = false;
                     ricerca-da-pulsante = false;
                     apri-riga(i, false);
                 }
