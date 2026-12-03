@@ -94,20 +94,15 @@ fn fatto_della_testata(stato: &StatoConnessione, menu: Option<&MenuData>, accese
     }
 }
 
-/// La risposta pronta di Casa per la ricerca, con le stesse parole e le stesse luci accese della
-/// testata («3 luci accese», «1 luce accesa», «Luci spente»). Senza dati della casa (`menu` assente)
-/// nessuna riga: non si sa.
+/// La risposta pronta di Casa per la ricerca: il testo della testata («3 luci accese», «1 luce
+/// accesa», «Luci spente»), solo a casa **connessa** e coi dati arrivati. Scollegata o senza dati
+/// (le luci sarebbero quelle di prima) nessuna riga: non si sa.
 #[cfg_attr(not(test), allow(dead_code))] // il ponte la chiama dal Task 3
-pub fn risposte(menu: Option<&MenuData>, accese: usize) -> Vec<Risposta> {
-    if menu.is_none() {
+pub fn risposte(stato: &StatoConnessione, menu: Option<&MenuData>, accese: usize) -> Vec<Risposta> {
+    if !(matches!(stato, StatoConnessione::Connesso) && menu.is_some()) {
         return Vec::new();
     }
-    let testo = match accese {
-        0 => "Luci spente".to_owned(),
-        1 => "1 luce accesa".to_owned(),
-        n => format!("{n} luci accese"),
-    };
-    vec![Risposta { modulo: "casa", parole: &["luci", "luce"], testo }]
+    vec![Risposta { modulo: "casa", parole: &["luci", "luce"], testo: fatto_della_testata(stato, menu, accese) }]
 }
 
 /// La carta di Casa: lo stato della connessione, gli ultimi dati arrivati (`menu`), le luci accese
@@ -208,15 +203,19 @@ mod test {
     #[test]
     fn risposte_casa_dai_dati() {
         let m = casa(3, None, None);
-        let r = risposte(Some(&m), accese(Some(&m)));
+        use StatoConnessione as S;
+        let r = risposte(&S::Connesso, Some(&m), accese(Some(&m)));
         assert_eq!(r.len(), 1);
         assert_eq!((r[0].modulo, r[0].testo.as_str()), ("casa", "3 luci accese"));
         assert!(r[0].parole.contains(&"luci"));
         let uno = casa(1, None, None);
-        assert_eq!(risposte(Some(&uno), 1)[0].testo, "1 luce accesa");
-        assert_eq!(risposte(Some(&uno), 0)[0].testo, "Luci spente");
-        // Dato assente: nessuna riga.
-        assert!(risposte(None, 0).is_empty());
+        assert_eq!(risposte(&S::Connesso, Some(&uno), 1)[0].testo, "1 luce accesa");
+        assert_eq!(risposte(&S::Connesso, Some(&uno), 0)[0].testo, "Luci spente");
+        // Dato assente o casa non connessa (dati di prima): nessuna riga.
+        assert!(risposte(&S::Connesso, None, 0).is_empty());
+        for stato in [S::NonConfigurato, S::InConnessione, S::Errore("timeout".into())] {
+            assert!(risposte(&stato, Some(&m), 3).is_empty(), "{stato:?}");
+        }
     }
 
     #[test]

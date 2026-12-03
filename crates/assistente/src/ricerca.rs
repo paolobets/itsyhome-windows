@@ -127,7 +127,13 @@ impl Indice {
         }
         let chiave = normalizza(visibile);
         let cercate: Vec<&str> = parole_di(&chiave).collect();
-        let trovata = |i: usize| cercate.iter().all(|c| self.parole[i].iter().any(|p| p.starts_with(c)));
+        let corrisponde = |i: usize, c: &&str| self.parole[i].iter().any(|p| p.starts_with(c));
+        // Moduli e oggetti: tutte le parole scritte; le risposte: ne basta una («se la ricerca ne
+        // contiene una», Paolo).
+        let trovata = |i: usize| match self.voci[i].genere {
+            Genere::Risposta => cercate.iter().any(|c| corrisponde(i, c)),
+            _ => cercate.iter().all(|c| corrisponde(i, c)),
+        };
         let mut risultati: Vec<Voce> = [Genere::Modulo, Genere::Oggetto, Genere::Risposta]
             .into_iter()
             .flat_map(|g| (0..self.voci.len()).filter(move |&i| self.voci[i].genere == g))
@@ -265,6 +271,23 @@ mod test {
         assert!(indice.cerca("batt").iter().any(|v| v.genere == Genere::Risposta && v.titolo == "Batteria 80 %"));
         assert!(!indice.cerca("disco").iter().any(|v| v.genere == Genere::Risposta));
         assert!(!indice.cerca("").iter().any(|v| v.genere == Genere::Risposta));
+    }
+
+    /// Per le risposte basta UNA parola scritta che sia una parola chiave («se la ricerca ne
+    /// contiene una»); moduli e oggetti vogliono tutte le parole.
+    #[test]
+    fn risposta_con_una_sola_parola_chiave_fra_molte() {
+        let indice = Indice::new(
+            moduli(),
+            vec![risposta("casa", &["luci", "luce"], "3 luci accese"), risposta("pc", &["batteria"], "Batteria 80 %")],
+        );
+        let r = |t: &str| indice.cerca(t).into_iter().filter(|v| v.genere == Genere::Risposta).map(|v| v.titolo).collect::<Vec<_>>();
+        assert_eq!(r("luci accese"), ["3 luci accese"]);
+        assert_eq!(r("batteria pc"), ["Batteria 80 %"]);
+        assert_eq!(r("accese"), Vec::<String>::new(), "nessuna parola chiave");
+        assert_eq!(r("luci batteria").len(), 2, "una parola per risposta");
+        // Un modulo con due parole che non corrispondono tutte resta escluso.
+        assert!(!indice.cerca("pc zzz").iter().any(|v| v.genere == Genere::Modulo));
     }
 
     #[test]
