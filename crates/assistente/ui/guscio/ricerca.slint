@@ -5,8 +5,9 @@
 //
 // Il fuoco vero sta sempre nel campo (Narrator lo legge): le righe non sono bersagli, le scorre la
 // tastiera del pannello (`risultato-scelto`) e Narrator le legge come voci di un elenco con la
-// scelta. Le righe sono un pool fisso di 9 (8 risultati più «Chiedi a HIRIS»): ne stanno quattro
-// sopra la barra, le altre scorrono sotto la scelta (nessuna riga finisce mai sotto la barra).
+// scelta. Le righe sono un pool fisso di 8 risultati più «Chiedi a HIRIS», fissa in fondo e sempre
+// visibile: ne stanno tre sopra di lei, le altre scorrono con la scelta e una sfumatura dice che
+// ce ne sono altre (nessuna riga finisce mai sotto la barra).
 // Nessun timer, nessuna animazione: il velo compare e sparisce.
 import { Tema } from "../tema.slint";
 import { RisultatoUi } from "../voci.slint";
@@ -149,13 +150,18 @@ export component VeloRicerca inherits Rectangle {
         campo.set-selection-offsets(10000, 10000);
     }
 
-    // Quante righe stanno fra l'intestazione e la barra, e da quale parte parte l'elenco: la
-    // finestra si sposta solo quando la scelta ne esce.
-    property <int> righe-visibili: floor((root.height - 76px - 4px) / 36px);
+    // «Chiedi a HIRIS» (l'ultima del modello, genere 3) sta ferma in fondo; scorrono solo i
+    // risultati sopra di lei. Quante ne stanno e da quale parte parte l'elenco: la finestra si
+    // sposta solo quando la scelta ne esce. La scelta su HIRIS lascia la finestra dov'è.
+    property <bool> con-hiris: risultati.length > 0 && risultati[risultati.length - 1].genere == 3;
+    property <int> nrisultati: min(8, con-hiris ? risultati.length - 1 : risultati.length);
+    property <length> y-hiris: root.height - 36px;
+    property <int> righe-visibili: floor((y-hiris - 76px) / 36px);
+    property <int> scelto-in-elenco: min(scelto, max(0, nrisultati - 1));
     property <int> primo;
     property <int> da: max(0, min(
-        scelto < primo ? scelto : scelto >= primo + righe-visibili ? scelto - righe-visibili + 1 : primo,
-        risultati.length - righe-visibili));
+        scelto-in-elenco < primo ? scelto-in-elenco : scelto-in-elenco >= primo + righe-visibili ? scelto-in-elenco - righe-visibili + 1 : primo,
+        nrisultati - righe-visibili));
     changed scelto => {
         if (root.primo != root.da) {
             root.primo = root.da;
@@ -244,8 +250,9 @@ export component VeloRicerca inherits Rectangle {
         accessible-role: none;
     }
 
-    for i in 9: RigaRisultato {
-        visible: i < root.risultati.length && i >= root.da && i < root.da + root.righe-visibili;
+    // I risultati: pool fisso di 8, quelli che stanno nella finestra.
+    for i in 8: RigaRisultato {
+        visible: i < root.nrisultati && i >= root.da && i < root.da + root.righe-visibili;
         x: 0px;
         y: 76px + (i - root.da) * 36px;
         width: parent.width;
@@ -255,5 +262,38 @@ export component VeloRicerca inherits Rectangle {
         totale: root.risultati.length;
         aprire => { root.apri(i); }
         sopra => { root.sopra(i); }
+    }
+
+    // Il segno che ce ne sono altri: la sfumatura della bozza (`.scorre::after`), sopra o sotto
+    // la finestra dei risultati, sul fondo del velo; non prende clic.
+    Rectangle {
+        visible: root.da > 0;
+        x: 0px;
+        y: 76px;
+        width: parent.width;
+        height: 14px;
+        background: @linear-gradient(180deg, Tema.velo 0%, Tema.velo.with-alpha(0) 100%);
+    }
+    Rectangle {
+        visible: root.da + root.righe-visibili < root.nrisultati;
+        x: 0px;
+        y: root.y-hiris - 14px;
+        width: parent.width;
+        height: 14px;
+        background: @linear-gradient(180deg, Tema.velo.with-alpha(0) 0%, Tema.velo 100%);
+    }
+
+    // «Chiedi a HIRIS»: fissa in fondo, sempre visibile (bozza `tc-cerca.png`), l'ultima del modello.
+    hiris := RigaRisultato {
+        visible: root.con-hiris;
+        x: 0px;
+        y: root.y-hiris;
+        width: parent.width;
+        risultato: root.risultati[root.risultati.length - 1];
+        scelta: root.scelto == root.risultati.length - 1;
+        indice: root.risultati.length;
+        totale: root.risultati.length;
+        aprire => { root.apri(root.risultati.length - 1); }
+        sopra => { root.sopra(root.risultati.length - 1); }
     }
 }

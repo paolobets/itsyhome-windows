@@ -411,6 +411,14 @@ export component Pannello inherits Window {
         }
     }
 
+    // Un «Consenti» possibile compare mentre il velo è aperto: il velo si chiude subito, a
+    // guardia di Rust appena riarmata, non dopo un tempo qualunque.
+    changed permesso-aperto => {
+        if (permesso-aperto && ricerca-aperta) {
+            chiudi-ricerca();
+        }
+    }
+
     changed vista => {
         root.vista-cambiata();
         // Il velo non sopravvive a un cambio di pagina (da una scheda, da Rust): fuoco compreso.
@@ -465,14 +473,19 @@ export component Pannello inherits Window {
     pure callback carattere-stampabile(string) -> bool;
     // Il velo è stato aperto dal pulsante con la tastiera: chiuso, il fuoco torna lì.
     property <bool> ricerca-da-pulsante: false;
-    // Un permesso è aperto per intero (Coda o dettaglio di Agenti): scrivere non cerca.
+    // Sullo schermo c'è un «Consenti» possibile: il permesso aperto nella Coda, quello nel
+    // dettaglio di Agenti, la voce che ti aspetta nella Panoramica se è un permesso. La ricerca
+    // non si apre (né Ctrl+K, né scrivendo, né col pulsante): chiuso il velo, «Consenti» tornerebbe
+    // sotto un clic o un Ctrl+Invio senza il riarmo di 600 ms, il fuoco su «Nega» e il movimento
+    // obbligatorio (regole M3).
     property <bool> permesso-aperto: (vista == "coda" && coda-aperta-valida)
-        || (vista == "agenti" && elenco-lato-valido == 1 && agenti-con-permesso);
+        || (vista == "agenti" && elenco-lato-valido == 1 && agenti-con-permesso)
+        || (vista == "panoramica" && voce-mostrata && Permessi.chiede(attese[0]));
     // Il risultato evidenziato, sempre dentro il modello (-1 senza risultati).
     property <int> risultato-valido: risultati.length == 0 ? -1 : min(max(risultato-scelto, 0), risultati.length - 1);
 
     public function apri-ricerca(iniziale: string, tastiera: bool) {
-        if (ricerca-aperta) {
+        if (ricerca-aperta || permesso-aperto) {
             return;
         }
         ricerca-da-pulsante = tastiera;
@@ -1335,6 +1348,8 @@ export component Pannello inherits Window {
     // «⋯»: il menu sotto il pulsante, al suo bordo destro. Chiuso il menu senza scelta il fuoco
     // torna qui (la zona è «⋯»). Senza voci (Rust non le ha date) non si apre.
     function apri-menu(tastiera: bool) {
+        // Un solo livello prende i tasti: il velo della ricerca si chiude prima.
+        chiudi-ricerca();
         zona = Zona.menu;
         da-tastiera = tastiera;
         root.menu();
@@ -1582,7 +1597,7 @@ export component Pannello inherits Window {
             }
             // Ctrl+K (Maiusc non conta, né il Bloc Maiusc: «k» o «K») apre la ricerca, ma non con
             // AltGr (Ctrl+Alt per Windows: lo dice lo stato vero di Alt).
-            if (evento.modifiers.control && !evento.modifiers.alt && !evento.modifiers.meta
+            if (evento.modifiers.control && !evento.modifiers.alt && !evento.modifiers.meta && !permesso-aperto
                     && (evento.text == "k" || evento.text == "K") && !root.alt-premuto()) {
                 apri-ricerca("", false);
                 return accept;

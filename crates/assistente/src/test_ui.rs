@@ -9365,8 +9365,8 @@ mod accessibilita {
 
     #[test]
     fn lettera_col_permesso_aperto_non_cerca() {
-        // Review Focus 2: col permesso aperto per intero una lettera non apre la ricerca. Ctrl+K sì
-        // (è un gesto voluto) e Esc chiude prima il velo, poi il permesso.
+        // Review Focus 2: col permesso aperto per intero una lettera non apre la ricerca. Dal giro
+        // di correzione 1 nemmeno Ctrl+K (C1): vedi `ricerca_mai_sopra_un_consenti`.
         use slint::platform::Key;
         let voci = std::rc::Rc::new(VecModel::from(vec![permesso_con_dati("claude.permesso.1", "npm test -- checkout")]));
         let (p, azioni) = pannello_in_coda(ModelRc::from(voci));
@@ -9378,11 +9378,94 @@ mod accessibilita {
         scrivi_con(&p, &[Key::Shift], "N");
         assert!(!p.get_ricerca_aperta(), "una maiuscola nemmeno");
         scrivi_con(&p, &[Key::Control], "k");
-        assert!(p.get_ricerca_aperta(), "Ctrl+K invece apre");
-        tasto(&p, Key::Escape);
-        assert!(!p.get_ricerca_aperta(), "Esc chiude prima il velo");
+        assert!(!p.get_ricerca_aperta(), "Ctrl+K nemmeno");
         assert!(permesso_aperto(&p), "il permesso è ancora aperto");
         assert!(azioni.borrow().is_empty(), "nessuna decisione: {:?}", azioni.borrow());
+    }
+
+    /// Giro di correzione 1, C1 (regole M3): la ricerca non si apre mai quando sullo schermo c'è un
+    /// «Consenti» possibile, in nessun modo (Ctrl+K, scrivendo, pulsante «Ctrl K» col clic o da
+    /// Narrator, Invio sul pulsante). Altrimenti chiuderla riconsegnerebbe «Consenti» senza riarmo,
+    /// senza fuoco su «Nega» e con un clic ereditato.
+    fn ricerca_non_si_apre(p: &Pannello, dove: &str) {
+        use slint::platform::Key;
+        scrivi_con(p, &[Key::Control], "k");
+        assert!(!p.get_ricerca_aperta(), "{dove}: Ctrl+K");
+        scrivi_con(p, &[Key::Control, Key::Shift], "K");
+        assert!(!p.get_ricerca_aperta(), "{dove}: Ctrl+Maiusc+K");
+        tasto(p, "l");
+        assert!(!p.get_ricerca_aperta(), "{dove}: scrivendo");
+        elemento(p, "Cerca, Ctrl K").invoke_accessible_default_action();
+        assert!(!p.get_ricerca_aperta(), "{dove}: pulsante");
+        p.invoke_apri_ricerca("x".into(), true);
+        assert!(!p.get_ricerca_aperta(), "{dove}: da Rust");
+        assert_eq!(p.get_testo_ricerca(), "", "{dove}: nessun testo");
+    }
+
+    #[test]
+    fn ricerca_mai_sopra_un_consenti() {
+        use slint::platform::Key;
+        // Il permesso aperto nella Coda: le due sequenze del revisore, Ctrl+K, Esc, Ctrl+Invio non
+        // concede, e il doppio clic sul punto di «Consenti» non fa niente più di prima.
+        let (p, azioni) = coda_sul_consenso();
+        ricerca_non_si_apre(&p, "Coda");
+        tasto(&p, Key::Escape);
+        con_modificatori(&p, &[Key::Control], Key::Return);
+        assert!(azioni.borrow().is_empty(), "Ctrl+K, Esc, Ctrl+Invio ha concesso: {:?}", azioni.borrow());
+        // Il doppio clic: con e senza Ctrl+K prima, stesso esito (il velo non c'entra).
+        let doppio_clic = |con_ctrl_k: bool| {
+            use slint::platform::{PointerEventButton, WindowEvent};
+            let (p, azioni) = coda_sul_consenso();
+            let consenti = elemento(&p, "Consenti");
+            let (a, d) = (consenti.absolute_position(), consenti.size());
+            let position = slint::LogicalPosition::new(a.x + d.width / 2.0, a.y + d.height / 2.0);
+            p.window().dispatch_event(WindowEvent::PointerMoved { position });
+            if con_ctrl_k {
+                scrivi_con(&p, &[Key::Control], "k");
+            }
+            for _ in 0..2 {
+                p.window().dispatch_event(WindowEvent::PointerPressed { position, button: PointerEventButton::Left });
+                p.window().dispatch_event(WindowEvent::PointerReleased { position, button: PointerEventButton::Left });
+            }
+            assert!(!p.get_ricerca_aperta());
+            let esito = azioni.borrow().clone();
+            esito
+        };
+        assert_eq!(doppio_clic(true), doppio_clic(false), "il velo non cambia l'esito del doppio clic");
+        // La voce che ti aspetta nella Panoramica, quando è un permesso.
+        let (p, _) = voce_sul_consenso();
+        ricerca_non_si_apre(&p, "Panoramica");
+        // Il dettaglio di un permesso in Agenti.
+        let (p, _, _) = agenti_sul_consenso();
+        ricerca_non_si_apre(&p, "Agenti");
+    }
+
+    #[test]
+    fn un_permesso_che_compare_chiude_il_velo() {
+        // Il velo è aperto e arriva un permesso nella Panoramica: il velo si chiude subito.
+        let (p, _, _, chiusure) = pannello_ricerca();
+        tasto(&p, "l");
+        assert!(p.get_ricerca_aperta());
+        p.set_attese(ModelRc::new(VecModel::from(vec![voce_coda("p", "Permesso", LivelloUi::Bloccante, "Ti aspetta · prova", true)])));
+        lascia_girare(&p);
+        assert!(!p.get_ricerca_aperta());
+        assert_eq!(chiusure.get(), 1);
+    }
+
+    #[test]
+    fn il_menu_chiude_il_velo() {
+        // I1: aprendo «⋯» col velo aperto, il velo si chiude e un solo livello prende i tasti.
+        use slint::platform::Key;
+        let (p, _, chiusure) = pannello_con_menu(false, &[]);
+        tasto(&p, "l");
+        assert!(p.get_ricerca_aperta());
+        apri_menu(&p);
+        assert!(!p.get_ricerca_aperta(), "il velo si è chiuso");
+        assert_eq!(chiusure.get(), 0, "(il contatore del menu è un altro)");
+        assert!(riga_menu(&p, "Impostazioni").is_some(), "il menu è aperto");
+        tasto(&p, Key::Escape);
+        assert!(riga_menu(&p, "Impostazioni").is_none(), "Esc chiude il menu");
+        assert!(!p.get_ricerca_aperta());
     }
 
     #[test]
@@ -9579,7 +9662,7 @@ mod accessibilita {
         // Il velo aperto di nuovo, un clic sul vuoto sotto le righe lo chiude senza aprire niente.
         tasto(&p, "l");
         assert!(p.get_ricerca_aperta());
-        clic(400.0, 260.0);
+        clic(400.0, 200.0);
         assert!(!p.get_ricerca_aperta(), "clic fuori");
         assert_eq!(aperte.borrow().len(), 1);
         assert_eq!(chiusure.get(), 2);
@@ -9656,6 +9739,15 @@ mod accessibilita {
             let scelta = p.get_risultato_scelto() as usize;
             let nome = if scelta == 8 { "Chiedi a HIRIS: «luci», Casa, Studio".to_owned() } else { format!("Luce {}, Casa, Studio", scelta + 1) };
             assert!(sopra_la_barra(&p, &nome), "passo {passo}: la riga scelta «{nome}» si vede sopra la barra");
+            // I2: «Chiedi a HIRIS» è fissa in fondo e sempre visibile, dentro il corpo, ultima.
+            let hiris = elemento(&p, "Chiedi a HIRIS: «luci», Casa, Studio");
+            assert!(sopra_la_barra(&p, "Chiedi a HIRIS: «luci», Casa, Studio"), "passo {passo}: HIRIS in vista");
+            assert_eq!(hiris.absolute_position().y, 44.0 + 224.0 - 36.0, "passo {passo}: HIRIS ferma in fondo");
+            for n in 1..=8 {
+                if let Some(r) = ElementHandle::find_by_accessible_label(&p, &format!("Luce {n}, Casa, Studio")).next() {
+                    assert!(r.absolute_position().y + 36.0 <= hiris.absolute_position().y, "passo {passo}: Luce {n} sopra HIRIS");
+                }
+            }
             tasto(&p, Key::DownArrow);
         }
         assert_eq!(p.get_risultato_scelto(), 8);
