@@ -58,6 +58,8 @@ pub fn voce_non_attiva(s: Scorciatoia, occupata: bool, ora: Instant) -> Voce {
         pulsanti: vec![Pulsante::new(PULSANTE_HO_CAPITO, "Ho capito")],
         creata: ora,
         permesso: None,
+        destinazione: "pc",
+        raggruppa_come: Some(crate::attenzione::RAGGRUPPA_SCORCIATOIA.into()),
     }
 }
 

@@ -163,6 +163,8 @@ fn voce_non_disponibile(p: &Ponte, e: ErroreAvvio) {
             pulsanti: vec![Pulsante::new(PULSANTE_IMPOSTAZIONI, "Impostazioni")],
             creata: Instant::now(),
             permesso: None,
+            destinazione: "agenti",
+            raggruppa_come: None,
         },
         true,
     );
@@ -1764,6 +1766,13 @@ mod test {
             pulsanti: if permesso { vec![Pulsante::new("nega", "Nega"), Pulsante::delicato("consenti", "Consenti")] } else { vec![] },
             creata: Instant::now(),
             permesso: None,
+            destinazione: match fonte {
+                Fonte::Claude => "agenti",
+                Fonte::Casa => "casa",
+                Fonte::Pc => "pc",
+                Fonte::Prova => "coda",
+            },
+            raggruppa_come: None,
         }
     }
 

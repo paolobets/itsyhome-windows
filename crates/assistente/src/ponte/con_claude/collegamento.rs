@@ -300,6 +300,8 @@ impl Ponte {
                     ],
                     creata: Instant::now(),
                     permesso: None,
+                    destinazione: "agenti",
+                    raggruppa_come: None,
                 },
                 true,
             );

@@ -127,7 +127,21 @@ pub struct Voce {
     pub creata: Instant,
     /// Solo per i permessi di Claude Code: i dati divisi per il componente del permesso.
     pub permesso: Option<DatiPermesso>,
+    /// La vista del pannello a cui «vai» porta (e dove si apre un clic sulla pillola): «casa», «pc»,
+    /// «agenti», «coda»… (ridisegno F5, Task 4). Prima la ricavava dalla fonte la pillola.
+    pub destinazione: &'static str,
+    /// Le voci con la stessa chiave si raggruppano nella Coda quando sono più di due (D3):
+    /// `casa.notifica`, `pc.bt`, `sistema.scorciatoia`. `None` = mai raggruppata. Un permesso non si
+    /// raggruppa comunque (`coda::righe` lo controlla da sé).
+    pub raggruppa_come: Option<String>,
 }
+
+/// Chiave di raggruppamento delle notifiche persistenti di Home Assistant.
+pub const RAGGRUPPA_NOTIFICA: &str = "casa.notifica";
+/// Chiave di raggruppamento dei dispositivi Bluetooth scarichi.
+pub const RAGGRUPPA_BT: &str = "pc.bt";
+/// Chiave di raggruppamento delle scorciatoie non attive.
+pub const RAGGRUPPA_SCORCIATOIA: &str = "sistema.scorciatoia";
 
 /// Pulsanti di una voce: stanno anche nella pillola, quindi al massimo due.
 pub const MASSIMO_PULSANTI: usize = 2;
@@ -364,6 +378,8 @@ impl SorveglianzaCasa {
                 pulsanti: vec![Pulsante::new(PULSANTE_IMPOSTAZIONI, "Impostazioni")],
                 creata: self.non_connessa_da.unwrap_or(ora),
                 permesso: None,
+                destinazione: "casa",
+                raggruppa_come: None,
             });
         }
         let da = self.non_connessa_da.filter(|_| self.sorvegliata)?;
@@ -376,6 +392,8 @@ impl SorveglianzaCasa {
             pulsanti: vec![Pulsante::new(PULSANTE_RIPROVA, "Riprova")],
             creata: da + CASA_OFFLINE_DOPO,
             permesso: None,
+            destinazione: "casa",
+            raggruppa_come: None,
         })
     }
 
@@ -430,6 +448,8 @@ impl SorveglianzaBatteria {
                 pulsanti: vec![],
                 creata: ora,
                 permesso: None,
+                destinazione: "pc",
+                raggruppa_come: None,
             });
         }
         (p < soglia_info && !self.zittita).then(|| Voce {
@@ -441,6 +461,8 @@ impl SorveglianzaBatteria {
             pulsanti: vec![Pulsante::new(PULSANTE_HO_CAPITO, "Ho capito")],
             creata: ora,
             permesso: None,
+            destinazione: "pc",
+            raggruppa_come: None,
         })
     }
 
@@ -461,6 +483,8 @@ pub fn voce_notifica(id: &str, titolo: &str, messaggio: &str, ora: Instant) -> V
         pulsanti: vec![Pulsante::new(PULSANTE_ARCHIVIA, "Archivia")],
         creata: ora,
         permesso: None,
+        destinazione: "casa",
+        raggruppa_come: Some(RAGGRUPPA_NOTIFICA.into()),
     }
 }
 
@@ -489,6 +513,9 @@ pub fn voce_di_prova(livello: Livello, lungo: bool, ora: Instant) -> Voce {
         creata: ora,
         // La voce di prova non porta i dati di un permesso: il componente mostra titolo e dettaglio.
         permesso: None,
+        // Le voci di prova non hanno una pagina: la Coda le mostra.
+        destinazione: "coda",
+        raggruppa_come: None,
     }
 }
 
@@ -643,6 +670,8 @@ pub(crate) mod test {
             pulsanti: vec![],
             creata,
             permesso: None,
+            destinazione: "coda",
+            raggruppa_come: None,
         }
     }
 

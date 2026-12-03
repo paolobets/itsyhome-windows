@@ -5,6 +5,7 @@ mod arbitro;
 mod attenzione;
 mod avvio;
 mod claude;
+mod coda;
 mod collegamenti;
 #[cfg(any(windows, test))]
 mod connessioni;

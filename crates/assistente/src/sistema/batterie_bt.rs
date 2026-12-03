@@ -136,6 +136,8 @@ pub fn voce_bt(l: &LetturaBt, ora: Instant) -> Voce {
         pulsanti: vec![Pulsante::new(PULSANTE_HO_CAPITO, "Ho capito")],
         creata: ora,
         permesso: None,
+        destinazione: "pc",
+        raggruppa_come: Some(crate::attenzione::RAGGRUPPA_BT.into()),
     }
 }
 

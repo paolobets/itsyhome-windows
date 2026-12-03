@@ -133,6 +133,8 @@ pub fn voce_permesso(id: u64, e: &EventoHook, titolo: &str, ora: Instant, alle: 
         pulsanti,
         creata: ora,
         permesso: Some(dati),
+        destinazione: "agenti",
+        raggruppa_come: None,
     }
 }
 
@@ -148,6 +150,8 @@ pub fn voce_decisione_tardiva(ora: Instant) -> Voce {
         pulsanti: vec![Pulsante::new(crate::attenzione::PULSANTE_HO_CAPITO, "Ho capito")],
         creata: ora,
         permesso: None,
+        destinazione: "agenti",
+        raggruppa_come: None,
     }
 }
 
@@ -164,6 +168,8 @@ pub fn voce_terminale_rifiutato(ora: Instant) -> Voce {
         pulsanti: vec![Pulsante::new(crate::attenzione::PULSANTE_HO_CAPITO, "Ho capito")],
         creata: ora,
         permesso: None,
+        destinazione: "agenti",
+        raggruppa_come: None,
     }
 }
 
@@ -180,6 +186,8 @@ pub fn voce_terminale_mancante(ora: Instant) -> Voce {
         pulsanti: vec![Pulsante::new(crate::attenzione::PULSANTE_HO_CAPITO, "Ho capito")],
         creata: ora,
         permesso: None,
+        destinazione: "agenti",
+        raggruppa_come: None,
     }
 }
 
@@ -227,7 +235,18 @@ pub fn voce_sessione(s: &Sessione, ora: Instant) -> Option<Voce> {
         Stato::TiAspetta | Stato::Fatto => vec![Pulsante::new(PULSANTE_TERMINALE, "Apri il terminale")],
         _ => vec![],
     };
-    Some(Voce { id, livello, fonte: Fonte::Claude, titolo, dettaglio, pulsanti, creata: ora, permesso: None })
+    Some(Voce {
+        id,
+        livello,
+        fonte: Fonte::Claude,
+        titolo,
+        dettaglio,
+        pulsanti,
+        creata: ora,
+        permesso: None,
+        destinazione: "agenti",
+        raggruppa_come: None,
+    })
 }
 
 /// L'etichetta sopra il testo del permesso, dal nome vero dello strumento (in italiano WebFetch e
@@ -697,6 +716,8 @@ pub fn avviso_limite(f: Finestra, l: &Limite, soglia: u8, avvisato: Option<i64>,
         pulsanti: pulsante_ho_capito(),
         creata: Instant::now(),
         permesso: None,
+        destinazione: "agenti",
+        raggruppa_come: None,
     })
 }
 
@@ -751,6 +772,8 @@ pub fn avviso_spesa(spesa: &Importo, soglia: f64, mese: &str, gia: Option<u8>) -
             pulsanti: pulsante_ho_capito(),
             creata: Instant::now(),
             permesso: None,
+            destinazione: "agenti",
+            raggruppa_come: None,
         },
     ))
 }
@@ -767,6 +790,8 @@ pub fn voce_insolita(ieri: &Importo, giorno: NaiveDate) -> Voce {
         pulsanti: pulsante_ho_capito(),
         creata: Instant::now(),
         permesso: None,
+        destinazione: "agenti",
+        raggruppa_come: None,
     }
 }
 
@@ -1716,6 +1741,28 @@ mod test {
         assert_eq!(v.titolo, "Spesa API insolita ieri: 40,00 $");
         assert_eq!(v.pulsanti, vec![Pulsante::new(crate::attenzione::PULSANTE_HO_CAPITO, "Ho capito")]);
         assert!(v.dettaglio.contains("17/11"), "{}", v.dettaglio);
+    }
+
+    /// Ridisegno F5, Task 4: ogni voce di Claude porta alla pagina Agenti e nessuna si raggruppa.
+    #[test]
+    fn voci_di_claude_vanno_ad_agenti() {
+        let t = Instant::now();
+        let mut s = Sessioni::new();
+        con(&mut s, ev("a", TipoEvento::PermissionRequest), t);
+        let mut voci = vec![
+            voce_sessione(prima(&s), t).unwrap(),
+            voce_permesso(1, &ev("a", TipoEvento::PermissionRequest), "", t, 0),
+            voce_decisione_tardiva(t),
+            voce_terminale_rifiutato(t),
+            voce_terminale_mancante(t),
+            voce_insolita(&dollari("4000"), chrono::NaiveDate::from_ymd_opt(2026, 11, 17).unwrap()),
+            avviso_spesa(&dollari("20000"), 250.0, "2026-11", None).unwrap().1,
+        ];
+        con(&mut s, ev("a", TipoEvento::Stop), t);
+        voci.push(voce_sessione(prima(&s), t).unwrap());
+        for v in voci {
+            assert_eq!((v.destinazione, v.raggruppa_come.as_deref()), ("agenti", None), "{}", v.id);
+        }
     }
 
     // ─── Dettaglio API nelle schede (Task 11) ────────────────────────────────

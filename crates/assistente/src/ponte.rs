@@ -2077,13 +2077,9 @@ impl Ponte {
     pub fn apertura_dalla_pillola(&self, attivita_visibile: bool) -> DallaPillola {
         let Some(v) = self.mostrato.borrow().clone() else { return DallaPillola::Panoramica };
         let attese = self.attese.borrow();
-        let pagina = |fonte: Fonte| match fonte {
-            Fonte::Claude => DallaPillola::Vista("agenti"),
-            Fonte::Casa => DallaPillola::Vista("casa"),
-            Fonte::Pc => DallaPillola::Vista("pc"),
-            // Le voci di prova non hanno una pagina: la Coda le mostra.
-            Fonte::Prova => DallaPillola::Vista("coda"),
-        };
+        // La pagina la dice la voce stessa (`destinazione`, F5 Task 4): quelle di prova non ne
+        // hanno una e portano alla Coda.
+        let pagina = |x: &Voce| DallaPillola::Vista(x.destinazione);
         match &v.mostra {
             Mostra::Bloccante { voce_id, .. } => match attese.voce(voce_id) {
                 // Il permesso lo dice l'identità della voce, non i suoi pulsanti (senza risposta dalla
@@ -2099,10 +2095,10 @@ impl Ponte {
                         }
                     }
                 }
-                Some(x) => pagina(x.fonte),
+                Some(x) => pagina(x),
                 None => DallaPillola::Panoramica,
             },
-            Mostra::Attenzione { voce_id } => attese.voce(voce_id).map_or(DallaPillola::Panoramica, |x| pagina(x.fonte)),
+            Mostra::Attenzione { voce_id } => attese.voce(voce_id).map_or(DallaPillola::Panoramica, pagina),
             Mostra::Fatto { .. } | Mostra::Attivita { .. } if attivita_visibile && !v.modulo.is_empty() => {
                 DallaPillola::Vista(v.modulo)
             }
@@ -4126,7 +4122,7 @@ pub(crate) mod test {
 
     /// Una voce di Casa di livello `livello`, creata a `creata`.
     fn voce_di_casa(id: &str, livello: Livello, creata: Instant) -> Voce {
-        Voce { fonte: Fonte::Casa, ..crate::attenzione::test::voce(id, livello, creata) }
+        Voce { fonte: Fonte::Casa, destinazione: "casa", ..crate::attenzione::test::voce(id, livello, creata) }
     }
 
     /// Ridisegno F4, Task 6: la pillola segue l'arbitro. Un'attenzione di Casa la allarga
