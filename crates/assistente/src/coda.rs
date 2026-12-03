@@ -12,7 +12,7 @@
 // Lo disegna il Task 5: finché non c'è, il codice non di test non lo chiama.
 #![cfg_attr(not(test), allow(dead_code))]
 
-use crate::attenzione::{Attese, Livello, Voce};
+use crate::attenzione::{self, Attese, Livello, Voce};
 use std::collections::HashSet;
 
 /// Più di così voci uguali diventano un gruppo.
@@ -61,7 +61,7 @@ pub fn righe(attese: &Attese, filtro: FiltroCoda, aperti: &HashSet<String>) -> V
             righe.push(RigaCoda::Voce { id: v.id.clone() });
             continue;
         }
-        let aperto = aperti.contains(chiave);
+        let aperto = aperti.contains(&chiave_apertura(chiave, v.livello));
         // Le voci di un gruppo aperto stanno tutte sotto la sua riga, nell'ordine di `ordinate`.
         if emessi.insert((chiave, livello_indice(v.livello))) {
             righe.push(RigaCoda::Gruppo {
@@ -106,9 +106,23 @@ pub fn conteggi(attese: &Attese) -> [usize; 4] {
     n
 }
 
-/// «Notifiche di Casa: 3 avvisi».
-pub fn titolo_gruppo(modulo_nome: &str, quante: usize) -> String {
-    format!("Notifiche di {modulo_nome}: {quante} avvisi")
+/// Come un gruppo sta dentro `aperti`: la coppia chiave + livello («casa.notifica|2»), così due
+/// gruppi con la stessa chiave e livelli diversi si aprono uno alla volta. Il livello è il suo
+/// indice (0 aspetta te, 1 guarda presto, 2 quando vuoi).
+pub fn chiave_apertura(chiave: &str, livello: Livello) -> String {
+    format!("{chiave}|{}", livello_indice(livello))
+}
+
+/// Il titolo della riga del gruppo, secondo la chiave: «Notifiche di Casa: 3 avvisi»,
+/// «Dispositivi Bluetooth scarichi: 3», «Scorciatoie da sistemare: 3». Una chiave sconosciuta:
+/// «<nome del modulo>: 3 avvisi».
+pub fn titolo_gruppo(chiave: &str, modulo_nome: &str, quante: usize) -> String {
+    match chiave {
+        attenzione::RAGGRUPPA_NOTIFICA => format!("Notifiche di {modulo_nome}: {quante} avvisi"),
+        attenzione::RAGGRUPPA_BT => format!("Dispositivi Bluetooth scarichi: {quante}"),
+        attenzione::RAGGRUPPA_SCORCIATOIA => format!("Scorciatoie da sistemare: {quante}"),
+        _ => format!("{modulo_nome}: {quante} avvisi"),
+    }
 }
 
 #[cfg(test)]
@@ -240,7 +254,7 @@ mod test {
             notifica("casa.notifica.b", Livello::Informazione, t + S(1)),
             notifica("casa.notifica.c", Livello::Informazione, t + S(2)),
         ]);
-        let aperti: HashSet<String> = ["casa.notifica".to_owned()].into();
+        let aperti: HashSet<String> = [chiave_apertura("casa.notifica", Livello::Informazione)].into();
         assert_eq!(
             righe(&a, FiltroCoda::Tutte, &aperti),
             vec![
@@ -272,7 +286,7 @@ mod test {
             ..voce(i, Livello::Bloccante, creata)
         };
         let a = attese(vec![permesso("p1", t), permesso("p2", t + S(1)), permesso("p3", t + S(2))]);
-        let aperti: HashSet<String> = ["forzata".to_owned()].into();
+        let aperti: HashSet<String> = [chiave_apertura("forzata", Livello::Bloccante)].into();
         for aperti in [nessuno(), aperti] {
             assert_eq!(
                 righe(&a, FiltroCoda::Livello(Livello::Bloccante), &aperti),
@@ -314,8 +328,58 @@ mod test {
 
     #[test]
     fn titolo_del_gruppo() {
-        assert_eq!(titolo_gruppo("Casa", 3), "Notifiche di Casa: 3 avvisi");
-        assert_eq!(titolo_gruppo("PC", 12), "Notifiche di PC: 12 avvisi");
+        assert_eq!(titolo_gruppo(attenzione::RAGGRUPPA_NOTIFICA, "Casa", 3), "Notifiche di Casa: 3 avvisi");
+        assert_eq!(titolo_gruppo(attenzione::RAGGRUPPA_BT, "PC", 4), "Dispositivi Bluetooth scarichi: 4");
+        assert_eq!(titolo_gruppo(attenzione::RAGGRUPPA_SCORCIATOIA, "PC", 3), "Scorciatoie da sistemare: 3");
+        assert_eq!(titolo_gruppo("altra.cosa", "Agenti", 5), "Agenti: 5 avvisi");
+    }
+
+    #[test]
+    fn due_gruppi_con_la_stessa_chiave_si_aprono_uno_alla_volta() {
+        let t = Instant::now();
+        let a = attese(vec![
+            notifica("a1", Livello::Attenzione, t),
+            notifica("a2", Livello::Attenzione, t + S(1)),
+            notifica("a3", Livello::Attenzione, t + S(2)),
+            notifica("i1", Livello::Informazione, t),
+            notifica("i2", Livello::Informazione, t + S(1)),
+            notifica("i3", Livello::Informazione, t + S(2)),
+        ]);
+        let gruppo = |livello, aperto| RigaCoda::Gruppo {
+            chiave: "casa.notifica".into(),
+            livello,
+            modulo: "casa",
+            quante: 3,
+            aperto,
+        };
+        let aperti: HashSet<String> = [chiave_apertura("casa.notifica", Livello::Informazione)].into();
+        assert_eq!(
+            righe(&a, FiltroCoda::Tutte, &aperti),
+            vec![
+                RigaCoda::Intestazione(Livello::Attenzione),
+                gruppo(Livello::Attenzione, false),
+                RigaCoda::Intestazione(Livello::Informazione),
+                gruppo(Livello::Informazione, true),
+                id("i3"),
+                id("i2"),
+                id("i1"),
+            ]
+        );
+    }
+
+    #[test]
+    fn gruppo_aperto_con_una_voce_estranea_in_mezzo() {
+        let t = Instant::now();
+        let a = attese(vec![
+            notifica("n1", Livello::Informazione, t),
+            voce("altra", Livello::Informazione, t + S(1)),
+            notifica("n2", Livello::Informazione, t + S(2)),
+            notifica("n3", Livello::Informazione, t + S(3)),
+        ]);
+        let aperti: HashSet<String> = [chiave_apertura("casa.notifica", Livello::Informazione)].into();
+        let r = righe(&a, FiltroCoda::Livello(Livello::Informazione), &aperti);
+        assert_eq!(r[1..], [id("n3"), id("n2"), id("n1"), id("altra")]);
+        assert!(matches!(r[0], RigaCoda::Gruppo { aperto: true, quante: 3, .. }));
     }
 
     /// Per ogni costruttore di voce di oggi: la pagina del «vai» e la chiave di raggruppamento.

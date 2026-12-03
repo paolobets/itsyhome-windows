@@ -837,6 +837,7 @@ mod test {
                 .voce(ID_AGGIORNA)
                 .unwrap_or_else(|| panic!("{perche}: voce di aggiornamento"));
             assert_eq!(voce.livello, Livello::Informazione, "{perche}");
+            assert_eq!((voce.destinazione, voce.raggruppa_come.as_deref()), ("agenti", None), "{perche}");
             assert_eq!(voce.titolo, "Il collegamento con Claude Code va aggiornato");
             assert_eq!(voce.pulsanti.len(), 2);
             assert_eq!(

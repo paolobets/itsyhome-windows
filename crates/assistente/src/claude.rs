@@ -1655,6 +1655,7 @@ mod test {
         assert_eq!(v.titolo, "Limite 5 ore all'82%");
         assert_eq!(v.dettaglio, "Si azzera alle 14:30.");
         assert_eq!(v.pulsanti, vec![Pulsante::new(crate::attenzione::PULSANTE_HO_CAPITO, "Ho capito")]);
+        assert_eq!((v.destinazione, v.raggruppa_come.as_deref()), ("agenti", None));
         // Già avvisata questa finestra (anche prima di un riavvio): niente.
         assert!(avviso_limite(Finestra::CinqueOre, &lim(95.0, azzera), 80, Some(azzera), ora).is_none());
         // Una finestra nuova (azzera_alle diverso): di nuovo.

@@ -168,7 +168,13 @@ mod test {
     const S: fn(u64) -> Duration = Duration::from_secs;
 
     fn di(fonte: Fonte, id: &str, livello: Livello, creata: Instant) -> Voce {
-        Voce { fonte, ..voce(id, livello, creata) }
+        let destinazione = match fonte {
+            Fonte::Casa => "casa",
+            Fonte::Pc => "pc",
+            Fonte::Claude => "agenti",
+            Fonte::Prova => "coda",
+        };
+        Voce { fonte, destinazione, ..voce(id, livello, creata) }
     }
 
     fn attese(voci: Vec<Voce>) -> Attese {

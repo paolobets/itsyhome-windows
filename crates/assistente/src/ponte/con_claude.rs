@@ -2023,7 +2023,9 @@ mod test {
         avvia_se_collegato_con(&p, None);
         assert!(p.claude_ascolto.borrow().is_none());
         let a = p.attese.borrow();
-        assert_eq!(a.voce(ID_COLLEGAMENTO).unwrap().dettaglio, "Non è stato possibile aprire il canale.");
+        let v = a.voce(ID_COLLEGAMENTO).unwrap();
+        assert_eq!(v.dettaglio, "Non è stato possibile aprire il canale.");
+        assert_eq!((v.destinazione, v.raggruppa_come.as_deref()), ("agenti", None));
     }
 
     #[cfg(windows)]
