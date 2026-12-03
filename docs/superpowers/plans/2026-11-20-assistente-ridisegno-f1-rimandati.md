@@ -181,3 +181,34 @@ Registro di lavoro `.superpowers/sdd/2026-11-24-assistente-ridisegno-f3/`. Revis
 
 - Permesso negato e concesso da Agenti, pillola, Coda e Panoramica con una sessione vera di Claude Code; permesso lungo; doppio clic vero su «Nega»; tocco, penna e touchpad; Narrator con UI Automation vera; anello del fuoco a 125 e 150 %.
 - Pillola inerte durante l'armamento: con la pillola nuova in F4.
+
+## Dopo F4 (dicembre 2026)
+
+Registro di lavoro `.superpowers/sdd/2026-11-27-assistente-ridisegno-f4/`. Misure di chiusura nel CHANGELOG («Ridisegno F4, misure di chiusura»); la prova dal vivo con Paolo (Task 7, Step 6) è ancora da fare.
+
+### Misure: da decidere
+
+- **RAM a riposo sopra la soglia**: +0,52 MB sulla partenza (97f75ff) contro il limite di +0,2 (4 coppie di corse), e circa +1,1 MB in attività e con un bloccante fermo. La CPU è nelle soglie. Causa non cercata (sospetti: finestra della pillola 576 × 56, luce a gradiente). Decide Paolo se accettare o far indagare.
+- **Bloccante a 540**: con una sessione di nome corto («progetto-a») e un comando corto il nome si accorcia comunque («prog…») e il secondo pulsante è «Apri», non «Consenti». Da guardare con sessioni vere; se 540 non basta, è una misura da rivedere (§5.8).
+- Non misurati dal vivo: sfumatura di 2,8 s del fatto guardato, «+N», Non disturbare, lati a riposo, avviso doppio entro 10 minuti.
+
+### Da dire a Paolo
+
+- Il clic su un puntino sopra un'attività apre Agenti e non la Coda (precedenza diversa da F1, coerente con §5.4).
+- Lo strumento («Comando», «Modifica») non si vede più nel bloccante (come nel brief e nella bozza).
+- Attenzione larga 400 (ha fino a 2 pulsanti): la bozza da 280 non ne ha; «Apri» con testo tagliato resta con la tinta d'azione, non neutro; clic sulle orecchie 10 × 10 px apre il pannello; ritirata + bloccante senza schermo intero resta la linea rossa; da addormentata niente attività né fatti.
+- Il fatto non mostra la durata («4:14» della bozza): allo Stop si perde `lavora_da`, il dato non c'è oggi.
+- L'interruttore «Non disturbare» non si salva (vale fino all'uscita, D2); `AlarmsOnly` conta come Non disturbare.
+
+### Minor rimandati dalle revisioni
+
+- **Task 1 (arbitro)**: voce mostrata riconosciuta per `Instant` e non per id; `prossimo_cambio` chiede sveglie anche per elementi nascosti (innocuo); test non visti fallire prima.
+- **Task 2 (Non disturbare)**: nessun test del percorso `attese_cambiate` → applica; separatore della voce a spunta scritto a mano; nessuna mutazione eseguita; `cfg_attr` dentro il commento `///` di `da_lettura_windows`; nessun nuovo tentativo se la registrazione dell'evento di Windows fallisce (scelta dichiarata).
+- **Task 3 (riposo)**: `pillola_senza_aura_ne_timer` vieta «petalo-» in `pillola.slint` (può intralciare la luce del fatto); `caldo-4` inutilizzato in `tema.slint`; due commenti sull'aura; il nome `MARGINE_AURA` resta (toccarlo cambierebbe un test dei permessi).
+- **Task 4 (attività e fatto)**: Minor in `task-4-review.md`.
+- **Task 5 (attenzione e bloccante)**: Minor in `task-5-review.md`; scarti degli occhi nuovi da guardare dal vivo.
+- **Task 6 (ponte)**: `scrivi_pulsanti` riscrive il modello due volte con «Apri» (sincrono, senza fotogramma in mezzo); `segna_visti_i_fatti` segna visti tutti i fatti, non solo quello mostrato (coerente con D3); `linea_della_ritirata_invariata` non può fallire per il cablaggio; da addormentata `fatti_sostituiti` non si aggiorna (caso raro); commento di un test che nomina funzioni tolte; altri in `task-6-review.md`.
+
+### Da provare dal vivo (Task 7, Step 6, con Paolo)
+
+- Riposo coi lati; attività di Claude vera; fatto (visto e non visto: sfumatura di 2,8 s); avviso di prova (`--prova-avviso attenzione`) due volte in 10 minuti; permesso vero con Nega; Non disturbare dal menu e a schermo intero con un permesso (la pillola ricompare e sparisce); pillola inerte nei primi 600 ms; poi chiusura, push col suo ok e CI sui tre sistemi.

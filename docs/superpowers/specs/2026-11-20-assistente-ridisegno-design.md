@@ -485,6 +485,17 @@ misure di chiusura e prova dal vivo nel CHANGELOG («Ridisegno F3»). Ciò che i
   vista e intero per Narrator. Niente «aggiornato ora» né «piena alle…» della bozza (vorrebbero un orologio, §3).
 - **Rimandati**: elenco in `docs/superpowers/plans/2026-11-20-assistente-ridisegno-f1-rimandati.md` («Dopo F3»).
 
+**F4 fatta (dicembre 2026, ramo `v3-assistente`; prova dal vivo con Paolo ancora da fare).** Pillola nuova: arbitro puro
+(`arbitro.rs`: bloccante, attenzione, fatto, attività, riposo; 10 minuti per modulo), «Non disturbare» (schermo intero,
+«Non disturbare» di Windows con l'API documentata `ToastNotificationManager.NotificationMode`, interruttore nel menu),
+pillola a riposo 116 × 32 con orecchie e luce dal basso, attività 312, fatto 260, attenzione 400, bloccante 540 × 40 con
+«+N». Misure di chiusura nel CHANGELOG («Ridisegno F4, misure di chiusura»). Esito: test 1162 verdi, fotogrammi come da
+§5.8 (riposo = solo battito; luce 1,2 s al cambio di tono; attività un ridisegno al secondo), CPU nelle soglie, **ma la RAM
+a riposo supera la soglia di F3 (+0,52 MB contro +0,2)** e in attività/bloccante sale di ~1,1 MB: causa non cercata,
+da decidere con Paolo. Il bloccante a 540 accorcia il nome della sessione anche con un comando corto e dà «Apri» invece di
+«Consenti»: da guardare dal vivo. Rimandati: `docs/superpowers/plans/2026-11-20-assistente-ridisegno-f1-rimandati.md`
+(«Dopo F4»).
+
 **Scelte del coordinatore sulle fette (20/11).**
 - *Coda minima e via la riga «In attesa» già in F1*: le voci non bloccanti devono restare raggiungibili in ogni fetta
   da F1 a F5, così ognuna lascia isola completa; la Coda minima usa l'impianto Elenco, che F2 poi riusa.
