@@ -300,20 +300,33 @@ export component SchedaBarra inherits Rectangle {
     if root.anello: Anello { raggio: parent.border-radius; }
 }
 
-// La ricerca (F1: inerte, arriva in F5): lente come `Path` e «Ctrl K». Si raggiunge con Tab e
-// Narrator la chiama «Cerca, in arrivo»; il clic e Invio non fanno nulla.
+// La ricerca (ridisegno F5, Task 2): lente come `Path` e «Ctrl K». Si raggiunge con Tab; il clic,
+// Invio (il pannello) e Narrator aprono il velo della ricerca (`premuto`). Chiuso il velo da
+// tastiera il fuoco torna qui (`fuoco-qui`).
 export component PulsanteRicerca inherits Rectangle {
     in property <bool> anello;
     in property <bool> fuoco-chiesto;
+    callback premuto();
+
+    // Riporta il fuoco vero sul pulsante (chiuso il velo aperto da qui con la tastiera).
+    public function fuoco-qui() {
+        fuoco.focus();
+    }
 
     height: 32px;
     width: 10px + 16px + 8px + kbd.width + 6px;
     border-radius: self.height / 2;
     background: Tema.scheda-sopra;
     accessible-role: button;
-    accessible-label: "Cerca, in arrivo";
+    accessible-label: "Cerca, Ctrl K";
+    accessible-action-default => { root.premuto(); }
 
-    Fuoco { chiede: root.fuoco-chiesto; }
+    fuoco := Fuoco { chiede: root.fuoco-chiesto; }
+
+    area := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.premuto(); }
+    }
 
     Path {
         x: 10px;
@@ -412,14 +425,22 @@ export component Barra inherits Rectangle {
     callback scelta(int);
     callback muto-volume(bool);
     callback passo-volume(int);
+    // La ricerca premuta (clic, Narrator): apre il velo.
+    callback ricerca-premuta();
+
+    // Riporta il fuoco vero sul pulsante della ricerca.
+    public function fuoco-sulla-ricerca() {
+        ricerca.fuoco-qui();
+    }
 
     height: 64px;
 
-    PulsanteRicerca {
+    ricerca := PulsanteRicerca {
         x: 22px;
         y: 12px;
         anello: root.fuoco-ricerca;
         fuoco-chiesto: root.fuoco-ricerca;
+        premuto => { root.ricerca-premuta(); }
     }
 
     Rectangle {

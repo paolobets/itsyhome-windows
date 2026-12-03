@@ -1,0 +1,259 @@
+// Il velo della ricerca (ridisegno F5, Task 2; spec §5.7, bozza `tc-cerca.png`): copre il corpo
+// del pannello (752 × 232, fra la riga alta e la barra bassa, che restano visibili) col fondo
+// all'82 % (`Tema.velo`). In alto il campo (40, raggio 12, bordo ≥ 3:1, testo 15, lente 18, «Esc»
+// a destra), sotto l'intestazione «RISULTATI» (24, mono 11 maiuscolo) e le righe da 36.
+//
+// Il fuoco vero sta sempre nel campo (Narrator lo legge): le righe non sono bersagli, le scorre la
+// tastiera del pannello (`risultato-scelto`) e Narrator le legge come voci di un elenco con la
+// scelta. Le righe sono un pool fisso di 9 (8 risultati più «Chiedi a HIRIS»): ne stanno quattro
+// sopra la barra, le altre scorrono sotto la scelta (nessuna riga finisce mai sotto la barra).
+// Nessun timer, nessuna animazione: il velo compare e sparisce.
+import { Tema } from "../tema.slint";
+import { RisultatoUi } from "../voci.slint";
+import { Luce } from "luce.slint";
+
+// Il tasto mostrato come etichetta («Invio», «Esc», «Ctrl Invio»): mono 11 su capsula grigia.
+component Tasto inherits Rectangle {
+    in property <string> testo;
+    height: 20px;
+    width: etichetta.preferred-width + 12px;
+    border-radius: 6px;
+    background: Tema.g3;
+
+    etichetta := Text {
+        text: root.testo;
+        font-family: Tema.carattere-mono;
+        font-size: Tema.etichetta-corpo;
+        color: Tema.testo-2;
+        accessible-role: none;
+    }
+}
+
+export component RigaRisultato inherits Rectangle {
+    in property <RisultatoUi> risultato;
+    in property <bool> scelta;
+    // Posto fra i risultati e quanti sono (per Narrator: «3 di 5»).
+    in property <int> indice;
+    in property <int> totale;
+    // Aprire la riga (clic, Narrator) e il puntatore che si muove sopra di lei (la scelta lo segue).
+    callback aprire();
+    callback sopra();
+
+    // «Chiedi a HIRIS» è sempre aperta con Ctrl+Invio (e mostra quel tasto); le altre mostrano
+    // «Invio» solo da scelte.
+    property <bool> hiris: risultato.genere == 3;
+    property <bool> con-tasto: hiris || scelta;
+    property <length> larghezza-tasto: con-tasto ? tasto.width : 0px;
+    // Lo spazio dei testi: dopo l'icona (x 40) e prima del tasto (8 dal bordo e 10 di respiro).
+    property <length> spazio: max(0px, root.width - 40px - 8px - (con-tasto ? larghezza-tasto + 10px : 0px));
+    property <length> larghezza-titolo: min(titolo.preferred-width,
+        risultato.sotto == "" ? spazio : max(spazio * 0.6, spazio - min(sotto.preferred-width, 160px) - 10px));
+
+    height: 36px;
+    border-radius: Tema.raggio-m;
+    background: scelta ? Tema.g2 : transparent;
+    accessible-role: list-item;
+    accessible-label: risultato.narratore;
+    accessible-item-index: indice;
+    accessible-item-count: totale;
+    accessible-item-selected: scelta;
+    accessible-action-default => { root.aprire(); }
+
+    // La luce bianca tenue di «Chiedi a HIRIS»: ferma, ritagliata sul raggio della riga.
+    if root.hiris: Rectangle {
+        clip: true;
+        border-radius: root.border-radius;
+        Luce {
+            width: parent.width;
+            height: parent.height;
+            tinta: Tema.luce-hiris;
+            rx-pct: 0.5;
+            ry-pct: 1.0;
+            cy-pct: 1.05;
+            k1: 0.6;
+            k2: 0.22;
+        }
+    }
+
+    area := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.aprire(); }
+        pointer-event(evento) => {
+            if (evento.kind == PointerEventKind.move) {
+                root.sopra();
+            }
+        }
+    }
+
+    Image {
+        x: 12px;
+        y: (parent.height - self.height) / 2;
+        width: 18px;
+        height: 18px;
+        source: risultato.icona;
+        colorize: root.scelta ? Tema.icona-attiva : Tema.icona;
+        image-rendering: smooth;
+        accessible-role: none;
+    }
+
+    titolo := Text {
+        x: 40px;
+        width: root.larghezza-titolo;
+        height: parent.height;
+        text: risultato.titolo;
+        vertical-alignment: center;
+        overflow: elide;
+        font-weight: 500;
+        font-size: Tema.testo-medio;
+        color: Tema.testo;
+        accessible-role: none;
+    }
+
+    sotto := Text {
+        x: 40px + root.larghezza-titolo + 10px;
+        width: max(0px, root.spazio - root.larghezza-titolo - 10px);
+        height: parent.height;
+        text: risultato.sotto;
+        vertical-alignment: center;
+        overflow: elide;
+        font-size: Tema.testo-corpo;
+        color: Tema.testo-tenue;
+        accessible-role: none;
+    }
+
+    tasto := Tasto {
+        visible: root.con-tasto;
+        x: parent.width - self.width - 8px;
+        y: (parent.height - self.height) / 2;
+        testo: root.hiris ? "Ctrl Invio" : "Invio";
+    }
+}
+
+export component VeloRicerca inherits Rectangle {
+    // I risultati (al più 9: 8 più «Chiedi a HIRIS» in fondo) e quello scelto (-1 nessuno).
+    in property <[RisultatoUi]> risultati;
+    in property <int> scelto;
+    in property <bool> aperto;
+    in-out property <string> testo;
+    // Il testo è cambiato scrivendo (non quando lo assegna il pannello).
+    callback cambiato(string);
+    // Una riga scelta col clic o da Narrator (il suo posto); il puntatore sopra una riga; un clic
+    // sul velo fuori da campo e righe.
+    callback apri(int);
+    callback sopra(int);
+    callback fuori();
+
+    // Il fuoco vero va nel campo, col cursore in fondo al testo.
+    public function metti-fuoco() {
+        campo.focus();
+        campo.set-selection-offsets(10000, 10000);
+    }
+
+    // Quante righe stanno fra l'intestazione e la barra, e da quale parte parte l'elenco: la
+    // finestra si sposta solo quando la scelta ne esce.
+    property <int> righe-visibili: floor((root.height - 76px - 4px) / 36px);
+    property <int> primo;
+    property <int> da: max(0, min(
+        scelto < primo ? scelto : scelto >= primo + righe-visibili ? scelto - righe-visibili + 1 : primo,
+        risultati.length - righe-visibili));
+    changed scelto => {
+        if (root.primo != root.da) {
+            root.primo = root.da;
+        }
+    }
+
+    visible: root.aperto;
+    background: Tema.velo;
+    accessible-role: groupbox;
+    accessible-label: "Ricerca";
+
+    TouchArea {
+        clicked => { root.fuori(); }
+    }
+
+    campo-riquadro := Rectangle {
+        x: 0px;
+        y: 4px;
+        width: parent.width;
+        height: 40px;
+        border-radius: Tema.raggio-l;
+        background: Tema.g1;
+        border-width: Tema.sul-pixel(1.5px);
+        border-color: Tema.bordo-ctl;
+
+        Path {
+            x: 14px;
+            y: 11px;
+            width: 18px;
+            height: 18px;
+            viewbox-width: 24;
+            viewbox-height: 24;
+            commands: "M 11 4 A 7 7 0 1 0 11 18 A 7 7 0 1 0 11 4 Z M 16 16 L 21 21";
+            stroke: Tema.icona;
+            stroke-width: 1.8px;
+        }
+
+        // Il suggerimento sotto il testo, solo a campo vuoto.
+        Text {
+            x: 42px;
+            width: parent.width - 42px - esc.width - 20px;
+            height: parent.height;
+            visible: campo.text == "";
+            text: "Cerca in ItsyHome";
+            vertical-alignment: center;
+            overflow: elide;
+            font-size: Tema.testo-titolo;
+            color: Tema.segnaposto;
+            accessible-role: none;
+        }
+
+        campo := TextInput {
+            x: 42px;
+            width: parent.width - 42px - esc.width - 20px;
+            height: parent.height;
+            text <=> root.testo;
+            single-line: true;
+            vertical-alignment: center;
+            font-size: Tema.testo-titolo;
+            color: Tema.testo;
+            selection-background-color: Tema.selezione;
+            selection-foreground-color: Tema.testo;
+            accessible-role: text-input;
+            accessible-label: "Cerca";
+            accessible-placeholder-text: "Cerca in ItsyHome";
+            edited => { root.cambiato(self.text); }
+        }
+
+        esc := Tasto {
+            x: parent.width - self.width - 8px;
+            y: (parent.height - self.height) / 2;
+            testo: "Esc";
+        }
+    }
+
+    if root.risultati.length > 0: Text {
+        x: 12px;
+        y: 52px;
+        height: 24px;
+        text: "RISULTATI";
+        vertical-alignment: center;
+        font-family: Tema.carattere-mono;
+        font-size: Tema.etichetta-corpo;
+        letter-spacing: 0.88px;
+        color: Tema.testo-tenue;
+        accessible-role: none;
+    }
+
+    for i in 9: RigaRisultato {
+        visible: i < root.risultati.length && i >= root.da && i < root.da + root.righe-visibili;
+        x: 0px;
+        y: 76px + (i - root.da) * 36px;
+        width: parent.width;
+        risultato: root.risultati[i];
+        scelta: i == root.scelto;
+        indice: i + 1;
+        totale: root.risultati.length;
+        aprire => { root.apri(i); }
+        sopra => { root.sopra(i); }
+    }
+}

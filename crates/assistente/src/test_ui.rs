@@ -816,6 +816,10 @@ mod accessibilita {
         let p = Pannello::new().expect("pannello");
         // Tab nella Panoramica: l'ordine lo calcola Rust, come nel pannello vero.
         crate::pannello::collega_fuoco(&p);
+        // La tastiera della ricerca; Alt vero è spento (i test non leggono la tastiera di chi li
+        // lancia), i test di AltGr lo accendono con `alt_premuto`.
+        crate::pannello::collega_tastiera(&p);
+        p.on_alt_premuto(|| false);
         // Dove sta una voce fra le attese, come lo dice il ponte (`indice_voce` sul modello).
         let debole = p.as_weak();
         p.on_indice_voce(move |id| debole.upgrade().map_or(-1, |p| crate::pannello::indice_voce(&p.get_attese(), &id)));
@@ -917,7 +921,7 @@ mod accessibilita {
     }
 
     /// Ridisegno F1, Task 6: nella barra le schede (ruolo Tab, i nomi del modello), la ricerca
-    /// inerte («Cerca, in arrivo») e il volume («Volume 40 %») sono pulsanti; Tab dalle schede
+    /// («Cerca, Ctrl K») e il volume («Volume 40 %») sono pulsanti; Tab dalle schede
     /// arriva a ricerca, volume e «⋯», nell'ordine.
     #[test]
     fn barra_con_schede_ricerca_e_volume() {
@@ -932,7 +936,7 @@ mod accessibilita {
         for nome in ["Panoramica, scheda 1 di 5", "Agenti, scheda 2 di 5", "Casa, scheda 3 di 5", "PC, scheda 4 di 5", "Collegamenti, scheda 5 di 5"] {
             assert_eq!(elemento(&p, nome).accessible_role(), Some(AccessibleRole::Tab), "{nome}");
         }
-        let cerca = elemento(&p, "Cerca, in arrivo");
+        let cerca = elemento(&p, "Cerca, Ctrl K");
         assert_eq!(cerca.accessible_role(), Some(AccessibleRole::Button));
         let volume = elemento(&p, "Volume 40 %");
         assert_eq!(volume.accessible_role(), Some(AccessibleRole::Button));
@@ -955,7 +959,7 @@ mod accessibilita {
             assert_eq!(etichetta_col_fuoco(&p), nome);
         }
         tasto(&p, Key::Tab);
-        assert_eq!(etichetta_col_fuoco(&p), "Cerca, in arrivo");
+        assert_eq!(etichetta_col_fuoco(&p), "Cerca, Ctrl K");
         tasto(&p, Key::Tab);
         assert_eq!(etichetta_col_fuoco(&p), "Volume 40 %");
         tasto(&p, Key::Tab);
@@ -964,11 +968,14 @@ mod accessibilita {
         con_modificatori_pannello(&p, &[Key::Shift], Key::Tab);
         assert_eq!(etichetta_col_fuoco(&p), "Volume 40 %");
         con_modificatori_pannello(&p, &[Key::Shift], Key::Tab);
-        assert_eq!(etichetta_col_fuoco(&p), "Cerca, in arrivo");
-        // La ricerca è inerte: Invio non cambia nulla.
+        assert_eq!(etichetta_col_fuoco(&p), "Cerca, Ctrl K");
+        // Invio sulla ricerca apre il velo (F5, Task 2), non cambia pagina; Esc riporta il fuoco qui.
         tasto(&p, Key::Return);
+        assert!(p.get_ricerca_aperta());
         assert_eq!(p.get_vista(), "panoramica");
-        assert_eq!(etichetta_col_fuoco(&p), "Cerca, in arrivo");
+        tasto(&p, Key::Escape);
+        assert!(!p.get_ricerca_aperta());
+        assert_eq!(etichetta_col_fuoco(&p), "Cerca, Ctrl K");
     }
 
     /// Il pulsante del volume: clic = muto sì/no; la rotella in su ±2 punti per scatto (con
@@ -1035,7 +1042,7 @@ mod accessibilita {
         p.set_volume_disponibile(false);
         assert_eq!(elementi_volume(&p), 0, "nessun elemento «Volume…»");
         assert_eq!(posti(&p), con_volume, "schede ferme");
-        assert!(ElementHandle::find_by_accessible_label(&p, "Cerca, in arrivo").next().is_some());
+        assert!(ElementHandle::find_by_accessible_label(&p, "Cerca, Ctrl K").next().is_some());
     }
 
     /// Il muto premuto da fuori (tastiera del PC): il nome per Narrator diventa «Volume, muto».
@@ -1074,7 +1081,7 @@ mod accessibilita {
         p.set_volume_disponibile(false);
         // I `changed` girano al giro seguente del ciclo d'eventi.
         slint::platform::update_timers_and_animations();
-        assert_eq!(etichetta_col_fuoco(&p), "Cerca, in arrivo", "il fuoco va al vicino");
+        assert_eq!(etichetta_col_fuoco(&p), "Cerca, Ctrl K", "il fuoco va al vicino");
         tasto(&p, Key::Tab);
         assert_eq!(etichetta_col_fuoco(&p), "Altre opzioni", "il Tab seguente non si perde");
     }
@@ -9172,5 +9179,508 @@ mod accessibilita {
             tagliati.extend(pulsanti_tagliati(&f, 600.0).into_iter().map(|t| format!("sezione {sezione}: {t}")));
         }
         assert!(tagliati.is_empty(), "{}", tagliati.join("\n"));
+    }
+
+    // ─── Ridisegno F5, Task 2: il velo della ricerca e i tasti ───
+
+    type Chiamate = std::rc::Rc<std::cell::RefCell<Vec<String>>>;
+
+    /// Un tasto di testo (`testo`) con i modificatori premuti prima e rilasciati dopo.
+    fn scrivi_con(p: &Pannello, modificatori: &[slint::platform::Key], testo: &str) {
+        use slint::platform::WindowEvent;
+        for m in modificatori {
+            p.window().dispatch_event(WindowEvent::KeyPressed { text: (*m).into() });
+        }
+        tasto(p, testo);
+        for m in modificatori.iter().rev() {
+            p.window().dispatch_event(WindowEvent::KeyReleased { text: (*m).into() });
+        }
+    }
+
+    /// Un risultato di prova: genere 1 (oggetto), 3 per HIRIS.
+    fn risultato(id: &str, titolo: &str, genere: i32) -> crate::RisultatoUi {
+        crate::RisultatoUi {
+            id: id.into(),
+            genere,
+            icona: Default::default(),
+            titolo: titolo.into(),
+            sotto: "Casa, Studio".into(),
+            narratore: format!("{titolo}, Casa, Studio").into(),
+        }
+    }
+
+    /// `n` oggetti «Luce 1…» più, in fondo, la riga di HIRIS.
+    fn risultati_di(n: usize) -> ModelRc<crate::RisultatoUi> {
+        let mut v: Vec<crate::RisultatoUi> = (1..=n).map(|i| risultato(&format!("luce{i}"), &format!("Luce {i}"), 1)).collect();
+        v.push(risultato("hiris", "Chiedi a HIRIS: «luci»", 3));
+        ModelRc::new(VecModel::from(v))
+    }
+
+    /// Un pannello pronto per la ricerca, coi callback che registrano: le richieste di ricerca, le
+    /// righe aperte («id» o «id+ctrl») e quante volte il velo è stato chiuso.
+    fn pannello_ricerca() -> (Pannello, Chiamate, Chiamate, std::rc::Rc<std::cell::Cell<u32>>) {
+        piattaforma_di_prova();
+        let p = pannello();
+        p.window().dispatch_event(slint::platform::WindowEvent::WindowActiveChanged(true));
+        p.global::<crate::Fuochi>().set_pronti(true);
+        let cerche: Chiamate = Default::default();
+        let c = cerche.clone();
+        p.on_cerca(move |t| c.borrow_mut().push(t.to_string()));
+        let aperte: Chiamate = Default::default();
+        let a = aperte.clone();
+        p.on_apri_risultato(move |id, ctrl| a.borrow_mut().push(if ctrl { format!("{id}+ctrl") } else { id.to_string() }));
+        let chiusure = std::rc::Rc::new(std::cell::Cell::new(0));
+        let k = chiusure.clone();
+        p.on_ricerca_chiusa(move || k.set(k.get() + 1));
+        (p, cerche, aperte, chiusure)
+    }
+
+    /// Il fuoco vero è nel campo della ricerca.
+    fn fuoco_nel_campo(p: &Pannello) -> bool {
+        etichetta_col_fuoco(p) == "Cerca"
+    }
+
+    #[test]
+    fn ctrl_k_apre_la_ricerca() {
+        use slint::platform::Key;
+        let (p, cerche, _, _) = pannello_ricerca();
+        assert!(!p.get_ricerca_aperta());
+        scrivi_con(&p, &[Key::Control], "k");
+        assert!(p.get_ricerca_aperta());
+        assert!(fuoco_nel_campo(&p), "fuoco: {}", etichetta_col_fuoco(&p));
+        assert_eq!(*cerche.borrow(), [""], "Rust è avvisato dell'apertura, col testo vuoto");
+        assert_eq!(p.get_testo_ricerca(), "");
+    }
+
+    #[test]
+    fn ctrl_maiusc_k_apre_la_ricerca() {
+        use slint::platform::Key;
+        let (p, _, _, _) = pannello_ricerca();
+        scrivi_con(&p, &[Key::Control, Key::Shift], "K");
+        assert!(p.get_ricerca_aperta());
+        assert!(fuoco_nel_campo(&p));
+    }
+
+    #[test]
+    fn ctrl_k_con_bloc_maiusc() {
+        // Review Focus 1: col Bloc Maiusc il testo del tasto è «K» (senza Maiusc).
+        use slint::platform::Key;
+        let (p, _, _, _) = pannello_ricerca();
+        scrivi_con(&p, &[Key::Control], "K");
+        assert!(p.get_ricerca_aperta());
+        assert!(fuoco_nel_campo(&p));
+        assert_eq!(p.get_testo_ricerca(), "", "la «K» non finisce nel campo");
+    }
+
+    #[test]
+    fn altgr_non_apre_la_ricerca() {
+        // Review Focus 1: su Windows AltGr arriva come Ctrl+Alt e Slint lo toglie dai
+        // modificatori, se nasce un carattere: «[» (AltGr+è) sembra una lettera semplice. Lo salva
+        // solo la lettura vera di Alt.
+        use slint::platform::Key;
+        let (p, cerche, _, _) = pannello_ricerca();
+        p.on_alt_premuto(|| true);
+        scrivi_con(&p, &[Key::Control, Key::Alt], "k");
+        assert!(!p.get_ricerca_aperta(), "Ctrl+Alt+K");
+        scrivi_con(&p, &[Key::AltGr], "[");
+        assert!(!p.get_ricerca_aperta(), "AltGr+è");
+        scrivi_con(&p, &[Key::AltGr], "€");
+        assert!(!p.get_ricerca_aperta(), "AltGr+E");
+        scrivi_con(&p, &[], "l");
+        assert!(!p.get_ricerca_aperta(), "una lettera con Alt tenuto giù");
+        assert_eq!(p.get_testo_ricerca(), "");
+        assert!(cerche.borrow().is_empty(), "nessuna ricerca partita: {:?}", cerche.borrow());
+        // Senza Alt la stessa lettera apre: la lettura è l'unica differenza.
+        p.on_alt_premuto(|| false);
+        scrivi_con(&p, &[], "l");
+        assert!(p.get_ricerca_aperta());
+    }
+
+    #[test]
+    fn comincia_a_scrivere() {
+        use slint::platform::Key;
+        let (p, cerche, _, _) = pannello_ricerca();
+        // Spazio: non è un carattere da scrivere (resta «attiva»).
+        tasto(&p, Key::Space);
+        assert!(!p.get_ricerca_aperta(), "Spazio");
+        // Una lettera con Ctrl (che non è K) o con Alt non apre.
+        scrivi_con(&p, &[Key::Control], "l");
+        scrivi_con(&p, &[Key::Alt], "l");
+        assert!(!p.get_ricerca_aperta(), "con un modificatore");
+        // Tasti che non sono caratteri.
+        for k in [Key::Tab, Key::LeftArrow, Key::Home, Key::F1] {
+            tasto(&p, k);
+        }
+        assert!(!p.get_ricerca_aperta(), "tasti speciali");
+        assert!(cerche.borrow().is_empty());
+        // Una lettera col fuoco sulla Panoramica: il velo si apre con «l» già scritta.
+        tasto(&p, "l");
+        assert!(p.get_ricerca_aperta());
+        assert_eq!(p.get_testo_ricerca(), "l");
+        assert_eq!(*cerche.borrow(), ["l"], "cerca(\"l\") una volta sola");
+        assert!(fuoco_nel_campo(&p));
+        // La lettera dopo si scrive in fondo, nel campo (non apre di nuovo e non sostituisce).
+        tasto(&p, "u");
+        assert_eq!(p.get_testo_ricerca(), "lu");
+        assert_eq!(*cerche.borrow(), ["l", "lu"]);
+        // Maiuscola con Maiusc: anche lei comincia a scrivere.
+        tasto(&p, Key::Escape);
+        scrivi_con(&p, &[Key::Shift], "L");
+        assert_eq!(p.get_testo_ricerca(), "L");
+    }
+
+    #[test]
+    fn comincia_a_scrivere_dalla_coda_e_dalle_schede() {
+        // Anche col fuoco su una riga della Coda o su una scheda della barra.
+        use slint::platform::Key;
+        let (p, _) = pannello_in_coda(ModelRc::new(VecModel::from(vec![voce_coda(
+            "r",
+            "Casa non raggiungibile",
+            LivelloUi::Attenzione,
+            "Guarda presto · Casa",
+            false,
+        )])));
+        tasto(&p, Key::DownArrow);
+        tasto(&p, "c");
+        assert_eq!(p.get_testo_ricerca(), "c");
+        assert!(p.get_ricerca_aperta());
+    }
+
+    #[test]
+    fn lettera_col_menu_aperto_non_cerca() {
+        // Review Focus 2: a menu aperto una lettera cerca la voce che comincia così, non apre la
+        // ricerca; Esc chiude prima il menu, il velo resta chiuso.
+        use slint::platform::Key;
+        let (p, _, _) = pannello_con_menu(false, &[]);
+        apri_menu(&p);
+        tasto(&p, "n");
+        assert!(!p.get_ricerca_aperta(), "lettera");
+        scrivi_con(&p, &[Key::Control], "k");
+        assert!(!p.get_ricerca_aperta(), "nemmeno Ctrl+K: i tasti sono del menu");
+        assert!(riga_menu(&p, "Impostazioni").is_some(), "il menu è ancora aperto");
+        tasto(&p, Key::Escape);
+        assert!(riga_menu(&p, "Impostazioni").is_none(), "Esc ha chiuso il menu");
+        assert!(!p.get_ricerca_aperta());
+    }
+
+    #[test]
+    fn lettera_col_permesso_aperto_non_cerca() {
+        // Review Focus 2: col permesso aperto per intero una lettera non apre la ricerca. Ctrl+K sì
+        // (è un gesto voluto) e Esc chiude prima il velo, poi il permesso.
+        use slint::platform::Key;
+        let voci = std::rc::Rc::new(VecModel::from(vec![permesso_con_dati("claude.permesso.1", "npm test -- checkout")]));
+        let (p, azioni) = pannello_in_coda(ModelRc::from(voci));
+        tasto(&p, Key::Return);
+        lascia_girare(&p);
+        assert!(permesso_aperto(&p), "il permesso è aperto");
+        tasto(&p, "n");
+        assert!(!p.get_ricerca_aperta(), "una lettera non cerca");
+        scrivi_con(&p, &[Key::Shift], "N");
+        assert!(!p.get_ricerca_aperta(), "una maiuscola nemmeno");
+        scrivi_con(&p, &[Key::Control], "k");
+        assert!(p.get_ricerca_aperta(), "Ctrl+K invece apre");
+        tasto(&p, Key::Escape);
+        assert!(!p.get_ricerca_aperta(), "Esc chiude prima il velo");
+        assert!(permesso_aperto(&p), "il permesso è ancora aperto");
+        assert!(azioni.borrow().is_empty(), "nessuna decisione: {:?}", azioni.borrow());
+    }
+
+    #[test]
+    fn frecce_scelgono_invio_apre_la_scelta() {
+        use slint::platform::Key;
+        let (p, _, aperte, chiusure) = pannello_ricerca();
+        p.set_risultati(ModelRc::new(VecModel::from(vec![
+            risultato("a", "Alfa", 0),
+            risultato("b", "Beta", 1),
+            risultato("c", "Gamma", 1),
+        ])));
+        scrivi_con(&p, &[slint::platform::Key::Control], "k");
+        assert_eq!(p.get_risultato_scelto(), 0);
+        tasto(&p, Key::DownArrow);
+        tasto(&p, Key::DownArrow);
+        assert_eq!(p.get_risultato_scelto(), 2);
+        tasto(&p, Key::DownArrow);
+        assert_eq!(p.get_risultato_scelto(), 2, "ai bordi si resta");
+        tasto(&p, Key::Return);
+        assert_eq!(*aperte.borrow(), ["c"], "Invio apre il terzo");
+        assert!(!p.get_ricerca_aperta(), "Invio chiude il velo");
+        assert_eq!(chiusure.get(), 1);
+        assert_eq!(etichetta_col_fuoco(&p), "Pannello di ItsyHome");
+    }
+
+    #[test]
+    fn invio_senza_risultati_non_fa_niente() {
+        use slint::platform::Key;
+        let (p, _, aperte, chiusure) = pannello_ricerca();
+        scrivi_con(&p, &[Key::Control], "k");
+        tasto(&p, Key::Return);
+        tasto(&p, Key::DownArrow);
+        tasto(&p, Key::Return);
+        con_modificatori(&p, &[Key::Control], Key::Return);
+        assert!(aperte.borrow().is_empty());
+        assert!(p.get_ricerca_aperta(), "il velo resta aperto");
+        assert_eq!(chiusure.get(), 0);
+    }
+
+    #[test]
+    fn invio_con_altri_modificatori_non_apre() {
+        use slint::platform::Key;
+        let (p, _, aperte, _) = pannello_ricerca();
+        p.set_risultati(risultati_di(2));
+        scrivi_con(&p, &[Key::Control], "k");
+        for m in [Key::Shift, Key::Alt, Key::Meta] {
+            con_modificatori(&p, &[m], Key::Return);
+        }
+        assert!(aperte.borrow().is_empty(), "{:?}", aperte.borrow());
+        assert!(p.get_ricerca_aperta());
+    }
+
+    #[test]
+    fn la_scelta_fuori_dal_modello_non_apre_un_altra_riga() {
+        // Review Focus 3 (lato Slint): se il modello si accorcia sotto la scelta, Invio apre la
+        // riga evidenziata (l'ultima rimasta), mai una oltre il modello.
+        use slint::platform::Key;
+        let (p, _, aperte, _) = pannello_ricerca();
+        p.set_risultati(risultati_di(5));
+        scrivi_con(&p, &[Key::Control], "k");
+        for _ in 0..4 {
+            tasto(&p, Key::DownArrow);
+        }
+        assert_eq!(p.get_risultato_scelto(), 4);
+        p.set_risultati(ModelRc::new(VecModel::from(vec![risultato("x", "Unica", 1)])));
+        tasto(&p, Key::Return);
+        assert_eq!(*aperte.borrow(), ["x"]);
+    }
+
+    #[test]
+    fn ctrl_invio_solo_hiris() {
+        use slint::platform::Key;
+        let (p, _, aperte, chiusure) = pannello_ricerca();
+        p.set_risultati(risultati_di(3));
+        scrivi_con(&p, &[Key::Control], "k");
+        // La scelta su un oggetto: Ctrl+Invio apre comunque la riga di HIRIS, con ctrl.
+        assert_eq!(p.get_risultato_scelto(), 0);
+        con_modificatori(&p, &[Key::Control], Key::Return);
+        assert_eq!(*aperte.borrow(), ["hiris+ctrl"]);
+        assert_eq!(chiusure.get(), 1);
+        // La riga di HIRIS si sceglie anche con le frecce e Invio (senza ctrl).
+        scrivi_con(&p, &[Key::Control], "k");
+        for _ in 0..3 {
+            tasto(&p, Key::DownArrow);
+        }
+        assert_eq!(p.get_risultato_scelto(), 3);
+        tasto(&p, Key::Return);
+        assert_eq!(*aperte.borrow(), ["hiris+ctrl", "hiris"]);
+        // Senza la riga di HIRIS (modello d'altro genere) Ctrl+Invio non apre niente.
+        scrivi_con(&p, &[Key::Control], "k");
+        p.set_risultati(ModelRc::new(VecModel::from(vec![risultato("a", "Alfa", 1)])));
+        con_modificatori(&p, &[Key::Control], Key::Return);
+        assert_eq!(aperte.borrow().len(), 2);
+        assert!(p.get_ricerca_aperta());
+    }
+
+    #[test]
+    fn esc_chiude_e_riporta_il_fuoco() {
+        use slint::platform::Key;
+        let (p, _, _, chiusure) = pannello_ricerca();
+        p.set_schede(schede());
+        // Aperto da tastiera col pulsante «Ctrl K» (Tab fin lì, poi Invio): Esc torna al pulsante.
+        for _ in 0..7 {
+            tasto(&p, Key::Tab);
+            if etichetta_col_fuoco(&p) == "Cerca, Ctrl K" {
+                break;
+            }
+        }
+        assert_eq!(etichetta_col_fuoco(&p), "Cerca, Ctrl K");
+        tasto(&p, Key::Return);
+        assert!(p.get_ricerca_aperta());
+        assert!(fuoco_nel_campo(&p));
+        tasto(&p, Key::Escape);
+        assert!(!p.get_ricerca_aperta());
+        assert_eq!(etichetta_col_fuoco(&p), "Cerca, Ctrl K", "torna al pulsante");
+        assert_eq!(chiusure.get(), 1, "ricerca-chiusa chiamato");
+        // Aperto scrivendo: Esc torna al pannello; e il pannello non si chiude.
+        let richieste_di_chiusura = std::rc::Rc::new(std::cell::Cell::new(0));
+        let r = richieste_di_chiusura.clone();
+        p.on_chiudi(move || r.set(r.get() + 1));
+        tasto(&p, "l");
+        assert!(fuoco_nel_campo(&p));
+        tasto(&p, Key::Escape);
+        assert_eq!(etichetta_col_fuoco(&p), "Pannello di ItsyHome");
+        assert_eq!(chiusure.get(), 2);
+        assert_eq!(richieste_di_chiusura.get(), 0, "Esc ha chiuso solo il velo");
+        assert_eq!(p.get_testo_ricerca(), "", "il testo si butta");
+        // Un secondo Esc, a velo chiuso, chiude il pannello come sempre.
+        tasto(&p, Key::Escape);
+        assert_eq!(richieste_di_chiusura.get(), 1);
+    }
+
+    #[test]
+    fn ricerca_con_clic_apre_e_riporta_il_fuoco_al_pannello() {
+        // Col mouse (o Narrator) il fuoco non torna al pulsante: torna al pannello.
+        use slint::platform::Key;
+        let (p, _, _, _) = pannello_ricerca();
+        elemento(&p, "Cerca, Ctrl K").invoke_accessible_default_action();
+        assert!(p.get_ricerca_aperta());
+        assert!(fuoco_nel_campo(&p));
+        tasto(&p, Key::Escape);
+        assert_eq!(etichetta_col_fuoco(&p), "Pannello di ItsyHome");
+    }
+
+    #[test]
+    fn dentro_il_velo_i_tasti_restano_nel_campo() {
+        // Tab non porta il fuoco altrove, Backspace cancella nel campo (non torna indietro di
+        // pagina), Maiusc+lettere scrivono.
+        use slint::platform::Key;
+        let (p, _, _, _) = pannello_ricerca();
+        p.set_vista("coda".into());
+        tasto(&p, "a");
+        tasto(&p, "b");
+        tasto(&p, Key::Tab);
+        assert!(fuoco_nel_campo(&p));
+        tasto(&p, Key::Backspace);
+        assert_eq!(p.get_testo_ricerca(), "a");
+        assert_eq!(p.get_vista(), "coda", "Backspace non torna indietro");
+        tasto(&p, " ");
+        tasto(&p, "x");
+        assert_eq!(p.get_testo_ricerca(), "a x", "lo Spazio si scrive dentro il campo");
+    }
+
+    #[test]
+    fn un_cambio_di_pagina_chiude_il_velo() {
+        let (p, _, _, chiusure) = pannello_ricerca();
+        tasto(&p, "l");
+        assert!(p.get_ricerca_aperta());
+        p.set_vista("coda".into());
+        lascia_girare(&p);
+        assert!(!p.get_ricerca_aperta());
+        assert_eq!(chiusure.get(), 1);
+    }
+
+    #[test]
+    fn clic_fuori_chiude_e_clic_su_una_riga_la_apre() {
+        use slint::platform::{PointerEventButton, WindowEvent};
+        use slint::LogicalPosition;
+        let (p, _, aperte, chiusure) = pannello_ricerca();
+        p.set_risultati(risultati_di(1));
+        tasto(&p, "l");
+        let clic = |x: f32, y: f32| {
+            let position = LogicalPosition::new(x, y);
+            p.window().dispatch_event(WindowEvent::PointerMoved { position });
+            p.window().dispatch_event(WindowEvent::PointerPressed { position, button: PointerEventButton::Left });
+            p.window().dispatch_event(WindowEvent::PointerReleased { position, button: PointerEventButton::Left });
+        };
+        // La prima riga («Luce 1»): si apre e il velo si chiude.
+        let riga = elemento(&p, "Luce 1, Casa, Studio");
+        let (a, d) = (riga.absolute_position(), riga.size());
+        clic(a.x + d.width / 2.0, a.y + d.height / 2.0);
+        assert_eq!(*aperte.borrow(), ["luce1"]);
+        assert!(!p.get_ricerca_aperta());
+        // Il velo aperto di nuovo, un clic sul vuoto sotto le righe lo chiude senza aprire niente.
+        tasto(&p, "l");
+        assert!(p.get_ricerca_aperta());
+        clic(400.0, 260.0);
+        assert!(!p.get_ricerca_aperta(), "clic fuori");
+        assert_eq!(aperte.borrow().len(), 1);
+        assert_eq!(chiusure.get(), 2);
+        assert_eq!(etichetta_col_fuoco(&p), "Pannello di ItsyHome");
+    }
+
+    /// Le misure del velo a 100 % e a 175 %: dentro il pannello 800 × 340, la riga alta e la barra
+    /// restano libere, campo alto 40, righe da 36, nessuna riga sotto la barra, i testi lunghi in
+    /// ellissi dentro la riga.
+    #[test]
+    fn velo_geometria() {
+        use slint::platform::{Key, WindowEvent};
+        for scala in [1.0f32, 1.75] {
+            let (p, _, _, _) = pannello_ricerca();
+            p.window().dispatch_event(WindowEvent::ScaleFactorChanged { scale_factor: scala });
+            p.window().set_size(slint::PhysicalSize::new((820.0 * scala).round() as u32, (340.0 * scala).round() as u32));
+            let lungo = "Una luce dal nome davvero troppo lungo per stare in una riga sola della ricerca ".repeat(4);
+            let mut v: Vec<crate::RisultatoUi> = (1..=8).map(|i| risultato(&format!("o{i}"), &format!("Oggetto {i}"), 1)).collect();
+            v[0].titolo = lungo.clone().into();
+            v[0].sotto = lungo.into();
+            v[0].narratore = "Lungo".into();
+            v.push(risultato("hiris", "Chiedi a HIRIS: «luci»", 3));
+            p.set_risultati(ModelRc::new(VecModel::from(v)));
+            scrivi_con(&p, &[Key::Control], "k");
+            lascia_girare(&p);
+            let velo = elemento(&p, "Ricerca");
+            let (vp, vs) = (velo.absolute_position(), velo.size());
+            assert!(vp.x >= 10.0 && vp.x + vs.width <= 810.0, "scala {scala}: dentro l'isola: {vp:?} {vs:?}");
+            assert!(vp.y >= 44.0 && vp.y + vs.height <= 340.0 - 64.0, "scala {scala}: fra la riga alta e la barra: {vp:?} {vs:?}");
+            let campo = elemento(&p, "Cerca");
+            assert_eq!(campo.size().height, 40.0, "scala {scala}: campo alto 40");
+            let barra = elemento(&p, "Cerca, Ctrl K").absolute_position().y;
+            assert!(barra >= vp.y + vs.height, "scala {scala}: il pulsante della barra non è coperto");
+            let righe: Vec<ElementHandle> = ElementHandle::find_by_element_type_name(&p, "RigaRisultato").collect();
+            assert!(!righe.is_empty());
+            let mut viste = 0;
+            for r in righe {
+                let (a, d) = (r.absolute_position(), r.size());
+                // Una riga fuori dalla finestra delle visibili non si disegna: conta solo ciò che si vede.
+                if a.y + d.height > 340.0 - 64.0 || a.y < vp.y + 70.0 {
+                    continue;
+                }
+                viste += 1;
+                assert_eq!(d.height, 36.0, "scala {scala}: righe da 36");
+                assert!(a.x >= vp.x && a.x + d.width <= vp.x + vs.width + 0.5, "scala {scala}: riga dentro il velo");
+            }
+            assert!(viste >= 4, "scala {scala}: almeno quattro righe sopra la barra: {viste}");
+            // I testi lunghi finiscono in ellissi dentro la riga.
+            let riga = elemento(&p, "Lungo");
+            for id in ["RigaRisultato::titolo", "RigaRisultato::sotto"] {
+                let t = ElementHandle::find_by_element_id(&p, id).find(|t| sta_dentro(t, &riga));
+                assert!(t.is_some(), "scala {scala}: «{id}» dentro la riga lunga");
+            }
+            let titolo = ElementHandle::find_by_element_id(&p, "RigaRisultato::titolo").find(|t| sta_dentro(t, &riga)).unwrap();
+            let sotto = ElementHandle::find_by_element_id(&p, "RigaRisultato::sotto").find(|t| sta_dentro(t, &riga)).unwrap();
+            assert!(titolo.absolute_position().x + titolo.size().width <= sotto.absolute_position().x, "scala {scala}: titolo e dove non si toccano");
+            assert!(sotto.absolute_position().x + sotto.size().width <= riga.absolute_position().x + riga.size().width - 8.0, "scala {scala}: «dove» prima del bordo");
+        }
+    }
+
+    #[test]
+    fn velo_scorre_con_la_scelta_e_resta_sopra_la_barra() {
+        use slint::platform::Key;
+        let (p, _, _, _) = pannello_ricerca();
+        p.set_risultati(risultati_di(8));
+        scrivi_con(&p, &[Key::Control], "k");
+        let sopra_la_barra = |p: &Pannello, nome: &str| {
+            let r = elemento(p, nome);
+            let (a, d) = (r.absolute_position(), r.size());
+            a.y >= 44.0 + 76.0 && a.y + d.height <= 340.0 - 64.0
+        };
+        for passo in 0..=8 {
+            lascia_girare(&p);
+            let scelta = p.get_risultato_scelto() as usize;
+            let nome = if scelta == 8 { "Chiedi a HIRIS: «luci», Casa, Studio".to_owned() } else { format!("Luce {}, Casa, Studio", scelta + 1) };
+            assert!(sopra_la_barra(&p, &nome), "passo {passo}: la riga scelta «{nome}» si vede sopra la barra");
+            tasto(&p, Key::DownArrow);
+        }
+        assert_eq!(p.get_risultato_scelto(), 8);
+        // Tornando su la finestra non salta: la scelta è sempre in vista.
+        for _ in 0..8 {
+            tasto(&p, Key::UpArrow);
+            lascia_girare(&p);
+            let scelta = p.get_risultato_scelto() as usize;
+            assert!(sopra_la_barra(&p, &format!("Luce {}, Casa, Studio", scelta + 1)), "salendo, riga {scelta}");
+        }
+    }
+
+    #[test]
+    fn velo_chiuso_non_si_vede_ne_si_legge() {
+        let (p, _, _, _) = pannello_ricerca();
+        p.set_risultati(risultati_di(2));
+        assert!(ElementHandle::find_by_accessible_label(&p, "Cerca").next().is_none(), "il campo chiuso non c'è per Narrator");
+        assert!(ElementHandle::find_by_accessible_label(&p, "Luce 1, Casa, Studio").next().is_none());
+    }
+
+    #[test]
+    fn velo_fondo_all_82() {
+        // Il token del velo (nero all'82 %): lo usa il velo della ricerca.
+        let (p, _, _, _) = pannello_ricerca();
+        let alfa = f32::from(p.global::<crate::Tema>().get_velo().alpha()) / 255.0;
+        assert!((alfa - 0.82).abs() <= 0.01, "alfa del velo: {alfa}");
     }
 }

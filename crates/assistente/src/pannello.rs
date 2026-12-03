@@ -349,6 +349,13 @@ pub(crate) fn prossima_iniziale(testi: &[String], da: i32, lettera: &str) -> i32
         .unwrap_or(-1)
 }
 
+/// Collega le due letture della tastiera della ricerca (ridisegno F5, Task 2): lo stato vero di
+/// Alt (AltGr non apre la ricerca, §13.2) e se un tasto è un carattere da scrivere.
+pub(crate) fn collega_tastiera(p: &Pannello) {
+    p.on_alt_premuto(crate::sistema::tastiera::alt_premuto);
+    p.on_carattere_stampabile(|t| crate::sistema::tastiera::carattere_stampabile(t.as_str()));
+}
+
 /// Collega la ricerca per iniziale del menu «⋯» (la lettera premuta a menu aperto).
 pub(crate) fn collega_iniziali(p: &Pannello) {
     let debole = p.as_weak();
@@ -493,6 +500,7 @@ impl Apertura {
         pannello.global::<Movimento>().set_ridotto(servizi::movimento_ridotto());
         self.ponte.riempi(&pannello);
         collega_fuoco(&pannello);
+        collega_tastiera(&pannello);
 
         let a = self.io.clone();
         pannello.on_chiudi(move || dopo(&a, Apertura::chiudi));

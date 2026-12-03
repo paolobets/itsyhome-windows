@@ -93,6 +93,19 @@ export struct PulsanteUi {
     delicato: bool,
 }
 
+// Una riga del velo della ricerca (ridisegno F5, Task 2), già pronta: `id` la riconosce (la scelta
+// la segue per id, non per posto), `genere` 0 modulo, 1 oggetto, 2 risposta, 3 HIRIS (la riga
+// «Chiedi a HIRIS: …», sempre l'ultima), `sotto` il dove (Casa, Studio…), `narratore` il nome
+// intero per Narrator (composto da Rust).
+export struct RisultatoUi {
+    id: string,
+    genere: int,
+    icona: image,
+    titolo: string,
+    sotto: string,
+    narratore: string,
+}
+
 // I dati di un permesso di Claude Code per il componente del guscio (vedi `DatiPermesso` in
 // `attenzione.rs`): `sessione` = titolo della scheda di Claude Code, altrimenti la cartella;
 // `comando`: il riassunto ripulito ("" se Claude non l'ha dato); `cartella`: solo il nome finale;

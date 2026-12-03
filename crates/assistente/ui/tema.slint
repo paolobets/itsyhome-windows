@@ -85,6 +85,9 @@ export global Tema {
     out property <color> bagliore-occhio: occhio;
     // Velo sopra il corpo quando una voce si prende la scena: nero all'82 %.
     out property <color> velo: nero.with-alpha(0.82);
+    // La luce bianca tenue della riga «Chiedi a HIRIS» nella ricerca (tinta di `Luce`: la forza la
+    // moltiplica per i suoi gradini, quindi qui l'alfa è già bassa).
+    out property <color> luce-hiris: testo.with-alpha(0.4);
 
     // ─── Superfici dei componenti (derivano dai grigi: una sola regola per tutta l'app) ───
     out property <color> icona: testo-2;

@@ -56,7 +56,7 @@ import { Tema, Movimento } from "tema.slint";
 import { Occhi } from "faccia.slint";
 import { Anello, Fuoco, Fuochi, Inerzia } from "componenti.slint";
 import { ContornoIsola, RigaAlta, Barra } from "guscio/cornice.slint";
-import { SchedaBarraUi, PulsanteUi, VoceAttesaUi, UmoreUi, VoceMenuUi, SchermoMenuUi, ModuloUi, TonoModuloUi, LivelloUi, RigaModuloUi, SintesiUi, StatoPaginaUi, TipoStatoPaginaUi, CardUi, FiltroUi, MisuraUi, RigaMisuraUi, TipoRigaMisuraUi } from "voci.slint";
+import { SchedaBarraUi, PulsanteUi, VoceAttesaUi, RisultatoUi, UmoreUi, VoceMenuUi, SchermoMenuUi, ModuloUi, TonoModuloUi, LivelloUi, RigaModuloUi, SintesiUi, StatoPaginaUi, TipoStatoPaginaUi, CardUi, FiltroUi, MisuraUi, RigaMisuraUi, TipoRigaMisuraUi } from "voci.slint";
 import { ImpiantoElenco } from "impianti/elenco.slint";
 import { ImpiantoElencoDettaglio, GeometriaElencoDettaglio } from "impianti/elenco_dettaglio.slint";
 import { ImpiantoComandi } from "impianti/comandi.slint";
@@ -65,8 +65,9 @@ import { TestataPagina, StatoPagina } from "guscio/pagina.slint";
 import { Permesso, Permessi } from "guscio/permesso.slint";
 import { MenuScuro } from "menu.slint";
 import { Panoramica, Bersagli } from "guscio/panoramica.slint";
+import { VeloRicerca } from "guscio/ricerca.slint";
 
-export { SchedaBarraUi, PulsanteUi, VoceAttesaUi }
+export { SchedaBarraUi, PulsanteUi, VoceAttesaUi, RisultatoUi }
 
 // Zona del pannello col fuoco da tastiera (`dock`: le schede della barra). I filtri dei Comandi non
 // sono una zona: sono il lato 0 del contenuto (`comandi-lato`, pre-flight C4).
@@ -412,6 +413,10 @@ export component Pannello inherits Window {
 
     changed vista => {
         root.vista-cambiata();
+        // Il velo non sopravvive a un cambio di pagina (da una scheda, da Rust): fuoco compreso.
+        if (ricerca-aperta) {
+            chiudi-ricerca();
+        }
         let nuova = posizione(vista);
         if (nuova != posizione-prec) {
             // Prima il punto di partenza, senza animazione (`in-arrivo` falso = 0 ms); poi, 16 ms
@@ -436,6 +441,105 @@ export component Pannello inherits Window {
     // L'anello si vede solo dopo un tasto; un clic lo spegne.
     property <bool> da-tastiera: false;
     property <int> fuoco-dock: 0;
+
+    // ─── Ricerca (ridisegno F5, Task 2) ───
+    // I risultati li scrive Rust (`ricerca.rs`, Task 3): al più 8 più «Chiedi a HIRIS» in fondo
+    // (genere 3). `risultato-scelto` è il posto evidenziato: Invio apre sempre quello (letto
+    // dentro i limiti, anche se il modello cambia sotto).
+    in property <[RisultatoUi]> risultati;
+    in-out property <int> risultato-scelto: 0;
+    in-out property <bool> ricerca-aperta: false;
+    in-out property <string> testo-ricerca;
+    // A ogni cambio del testo, e una volta all'apertura (con il testo di partenza, anche vuoto:
+    // Rust costruisce l'indice e riempie `risultati`).
+    callback cerca(string);
+    // Id della riga aperta; `ctrl` vero solo per Ctrl+Invio sulla riga «Chiedi a HIRIS». Il velo
+    // si chiude subito dopo (`ricerca-chiusa`).
+    callback apri-risultato(string, bool);
+    callback ricerca-chiusa();
+    // Lo stato vero di Alt letto da Rust (`sistema::tastiera::alt_premuto`): AltGr sulla tastiera
+    // italiana arriva come Ctrl+Alt e Slint lo toglie dai modificatori (§13.2), quindi senza questa
+    // lettura AltGr+è aprirebbe la ricerca.
+    pure callback alt-premuto() -> bool;
+    // Il tasto è un carattere da scrivere (non Invio, Tab, frecce, modificatori, Spazio…).
+    pure callback carattere-stampabile(string) -> bool;
+    // Il velo è stato aperto dal pulsante con la tastiera: chiuso, il fuoco torna lì.
+    property <bool> ricerca-da-pulsante: false;
+    // Un permesso è aperto per intero (Coda o dettaglio di Agenti): scrivere non cerca.
+    property <bool> permesso-aperto: (vista == "coda" && coda-aperta-valida)
+        || (vista == "agenti" && elenco-lato-valido == 1 && agenti-con-permesso);
+    // Il risultato evidenziato, sempre dentro il modello (-1 senza risultati).
+    property <int> risultato-valido: risultati.length == 0 ? -1 : min(max(risultato-scelto, 0), risultati.length - 1);
+
+    public function apri-ricerca(iniziale: string, tastiera: bool) {
+        if (ricerca-aperta) {
+            return;
+        }
+        ricerca-da-pulsante = tastiera;
+        testo-ricerca = iniziale;
+        risultato-scelto = 0;
+        ricerca-aperta = true;
+        velo-ricerca.metti-fuoco();
+        root.cerca(iniziale);
+    }
+
+    // Chiude il velo e riporta il fuoco: sul pulsante se l'ha aperto da lì con la tastiera, sennò
+    // su `tasti`. Poi dice a Rust che l'indice si può buttare.
+    public function chiudi-ricerca() {
+        if (!ricerca-aperta) {
+            return;
+        }
+        if (ricerca-da-pulsante) {
+            zona = Zona.ricerca;
+            da-tastiera = true;
+            barra.fuoco-sulla-ricerca();
+        } else {
+            tasti.focus();
+        }
+        ricerca-aperta = false;
+        testo-ricerca = "";
+        risultato-scelto = 0;
+        root.ricerca-chiusa();
+    }
+
+    // Un risultato aperto (Invio, clic, Narrator): lo dice a Rust e chiude il velo.
+    function apri-riga(i: int, ctrl: bool) {
+        if (i < 0 || i >= risultati.length) {
+            return;
+        }
+        root.apri-risultato(risultati[i].id, ctrl);
+        chiudi-ricerca();
+    }
+
+    // I tasti del velo aperto (dopo il menu, prima di tutto il resto). `reject` = al campo.
+    function tasto-ricerca(evento: KeyEvent) -> EventResult {
+        if (evento.text == Key.Escape) {
+            chiudi-ricerca();
+            return EventResult.accept;
+        }
+        // Il fuoco resta nel campo: Tab non lo porta altrove.
+        if (evento.text == Key.Tab || evento.text == Key.Backtab) {
+            return EventResult.accept;
+        }
+        if (evento.text == Key.UpArrow || evento.text == Key.DownArrow) {
+            if (risultati.length > 0) {
+                risultato-scelto = min(max(risultato-valido + (evento.text == Key.DownArrow ? 1 : -1), 0), risultati.length - 1);
+            }
+            return EventResult.accept;
+        }
+        if (evento.text == Key.Return) {
+            if (evento.modifiers.control && !evento.modifiers.alt && !evento.modifiers.meta && !evento.modifiers.shift) {
+                // Solo la riga «Chiedi a HIRIS», sempre l'ultima, qualunque sia la scelta.
+                if (risultati.length > 0 && risultati[risultati.length - 1].genere == 3) {
+                    apri-riga(risultati.length - 1, true);
+                }
+            } else if (!evento.modifiers.alt && !evento.modifiers.control && !evento.modifiers.meta && !evento.modifiers.shift) {
+                apri-riga(risultato-valido, false);
+            }
+            return EventResult.accept;
+        }
+        return EventResult.reject;
+    }
     // ─── Comandi (pagine Casa e Collegamenti) ───
     // La vista è una pagina sull'impianto Comandi, e i dati scritti sono i suoi (pre-flight C8: un
     // solo modello per due pagine, dal Task 5; finché Rust non li riscrive, nessuna card dell'altra:
@@ -1377,7 +1481,7 @@ export component Pannello inherits Window {
         } else if (zona == Zona.dock) {
             apri(fuoco-dock, schede[fuoco-dock].id);
         } else if (zona == Zona.ricerca) {
-            // La ricerca arriva in F5: per ora non fa nulla.
+            apri-ricerca("", true);
         } else if (zona == Zona.volume) {
             root.muto-volume(!volume-muto);
         } else if (zona == Zona.menu) {
@@ -1430,6 +1534,11 @@ export component Pannello inherits Window {
                 menu-scuro.tasto(evento.text, evento.modifiers.shift);
                 return accept;
             }
+            // Velo della ricerca aperto: i tasti sono suoi (Esc lo chiude, ↑/↓ scelgono, Invio apre,
+            // il resto, Backspace compreso, va al campo).
+            if (ricerca-aperta) {
+                return tasto-ricerca(evento);
+            }
             // Un livello alla volta: nei Comandi dal filtro scelto a quello iniziale; poi chiude il
             // pannello (anche dalla Coda).
             if (evento.text == Key.Escape) {
@@ -1471,8 +1580,23 @@ export component Pannello inherits Window {
                     return accept;
                 }
             }
+            // Ctrl+K (Maiusc non conta, né il Bloc Maiusc: «k» o «K») apre la ricerca, ma non con
+            // AltGr (Ctrl+Alt per Windows: lo dice lo stato vero di Alt).
+            if (evento.modifiers.control && !evento.modifiers.alt && !evento.modifiers.meta
+                    && (evento.text == "k" || evento.text == "K") && !root.alt-premuto()) {
+                apri-ricerca("", false);
+                return accept;
+            }
             if (evento.modifiers.alt || evento.modifiers.control || evento.modifiers.meta) {
                 return reject;
+            }
+            // «Comincia a scrivere»: un carattere da scrivere, senza modificatori (Maiusc sì, per
+            // le maiuscole; mai AltGr), fuori dal menu e dai permessi aperti, apre la ricerca con
+            // quel carattere già scritto. Spazio, Invio e Tab non sono caratteri (restano ai loro
+            // gesti).
+            if (!root.alt-premuto() && !permesso-aperto && zona != Zona.menu && root.carattere-stampabile(evento.text)) {
+                apri-ricerca(evento.text, false);
+                return accept;
             }
             if (evento.text == Key.LeftArrow || evento.text == Key.RightArrow || evento.text == Key.UpArrow || evento.text == Key.DownArrow) {
                 da-tastiera = true;
@@ -1992,7 +2116,7 @@ export component Pannello inherits Window {
 
 
             // La barra bassa: ricerca, schede, volume. Ferma: cambiando pagina si muove solo il corpo.
-            Barra {
+            barra := Barra {
                 x: (root.larghezza-finestra - root.larghezza-isola) / 2;
                 y: root.altezza-pannello - self.height;
                 width: root.larghezza-isola;
@@ -2014,6 +2138,10 @@ export component Pannello inherits Window {
                     root.muto-volume(si);
                 }
                 passo-volume(punti) => { rotella-volume-passo(punti); }
+                ricerca-premuta => {
+                    da-tastiera = false;
+                    apri-ricerca("", false);
+                }
             }
 
             // Il menu «⋯» sopra tutto il resto (ultimo figlio): sotto il pulsante, a filo del suo
@@ -2038,6 +2166,35 @@ export component Pannello inherits Window {
                     } else {
                         tasti.focus();
                     }
+                }
+            }
+
+            // Il velo della ricerca, ultimo figlio (sopra il corpo e il menu): fisso, nascosto
+            // con `visible`; copre il corpo e lascia vedere la riga alta e la barra (bozza
+            // `tc-cerca.png`). I tasti sono di `tasti` (`tasto-ricerca`): il fuoco vero sta nel
+            // campo, che riceve ciò che `tasti` rifiuta.
+            velo-ricerca := VeloRicerca {
+                x: root.centro-x;
+                y: root.centro-y;
+                width: root.centro-l;
+                height: root.centro-a;
+                aperto: root.ricerca-aperta;
+                risultati: root.risultati;
+                scelto: root.risultato-valido;
+                testo <=> root.testo-ricerca;
+                cambiato(t) => { root.cerca(t); }
+                apri(i) => {
+                    ricerca-da-pulsante = false;
+                    apri-riga(i, false);
+                }
+                sopra(i) => {
+                    if (root.risultato-scelto != i) {
+                        root.risultato-scelto = i;
+                    }
+                }
+                fuori => {
+                    ricerca-da-pulsante = false;
+                    chiudi-ricerca();
                 }
             }
         }
