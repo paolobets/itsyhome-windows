@@ -186,6 +186,12 @@ pub(crate) fn indice_voce(voci: &impl Model<Data = crate::VoceAttesaUi>, id: &st
     voci.iter().position(|v| v.id == id).map_or(-1, |i| i as i32)
 }
 
+/// Dove sta la voce `id` fra le righe della Coda (-1: non c'è, o sta in un gruppo chiuso): la
+/// risposta a `indice-voce` e a `riga-di-voce`, la stessa per il ponte e per i test del pannello.
+pub(crate) fn indice_riga_voce(righe: &impl Model<Data = crate::RigaCodaUi>, id: &str) -> i32 {
+    righe.iter().position(|r| r.genere == 1 && r.voce.id == id).map_or(-1, |i| i as i32)
+}
+
 /// «N in attesa ›» della riga alta: quante voci in attesa la Panoramica non mostra già (con la
 /// voce che ti aspetta, nessuna: le altre le conta il suo «+N»). Solo se cambia.
 pub(crate) fn scrivi_in_attesa(p: &Pannello, voci: usize, voce_mostrata: bool) {

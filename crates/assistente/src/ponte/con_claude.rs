@@ -2851,6 +2851,41 @@ mod test {
         p.pannello_chiuso();
     }
 
+    /// Ridisegno F5, Task 5 (revisione I1): dalla pillola il permesso che si apre nella Coda è
+    /// quello scelto, anche con le intestazioni di livello davanti (con «Tutte» l'indice della voce
+    /// e quello della riga non coincidono più). Col ponte vero: due permessi in cima, un'attenzione
+    /// e un'informazione sotto; `apri-coda-su` per ciascuno, poi «Nega» sul permesso aperto: lo
+    /// riceve solo chi era stato scelto.
+    #[test]
+    fn dalla_pillola_il_permesso_giusto_con_le_intestazioni() {
+        use i_slint_backend_testing::ElementHandle;
+        let (_s, p, _pillola, _d) = ponte_di_prova();
+        let (pannello, rx1) = pannello_col_permesso(&p);
+        let rx2 = permesso(&p, 2, "b");
+        p.metti_voce(voce_di_prova("casa.info", Fonte::Casa, Livello::Informazione, false), false);
+        p.metti_voce(voce_di_prova("casa.att", Fonte::Casa, Livello::Attenzione, false), false);
+        let posto = |id: u64| p.attese.borrow().ordinate().iter().position(|v| v.id == voce_di(id)).unwrap() as i32;
+        let nega_aperto = |pannello: &crate::Pannello| {
+            slint::platform::update_timers_and_animations();
+            i_slint_backend_testing::mock_elapsed_time(Duration::from_millis(700));
+            slint::platform::update_timers_and_animations();
+            armato(&p);
+            let nega = ElementHandle::find_by_element_id(pannello, "Permesso::nega").next().expect("il permesso aperto");
+            nega.invoke_accessible_default_action();
+        };
+        // Il più recente (2) sta in cima alle voci; con l'intestazione la sua riga è la 1.
+        assert_eq!(posto(2), 0);
+        pannello.invoke_apri_coda_su(posto(2));
+        nega_aperto(&pannello);
+        assert_eq!(rx2.try_recv(), Ok(Decisione::Nega), "aperto il 2: «Nega» va al 2");
+        assert_eq!(rx1.try_recv(), Err(TryRecvError::Empty), "l'altro non riceve nulla");
+        // Poi il primo: ora è il primo delle voci, ma sotto l'intestazione.
+        pannello.invoke_apri_coda_su(posto(1));
+        nega_aperto(&pannello);
+        assert_eq!(rx1.try_recv(), Ok(Decisione::Nega), "aperto l'1: «Nega» va all'1");
+        p.pannello_chiuso();
+    }
+
     /// Fix 1 del Task 7 (I1): la Coda mostra tutti i «Consenti». Tolto il permesso di mezzo, quello
     /// più vecchio sale al suo posto (sotto il puntatore): si arma di nuovo, anche se la prima voce
     /// e il bloccante più vecchio non cambiano. Toglierne uno senza spostare gli altri no.

@@ -255,10 +255,7 @@ impl Ponte {
 
     /// Dove sta la voce `id` fra le righe della Coda (-1: non c'è, o è dentro un gruppo chiuso).
     pub(crate) fn coda_indice_riga(&self, id: &str) -> i32 {
-        self.modello_coda
-            .iter()
-            .position(|r| r.genere == 1 && r.voce.id == id)
-            .map_or(-1, |i| i as i32)
+        crate::pannello::indice_riga_voce(&*self.modello_coda, id)
     }
 
     /// La riga della voce `i` (il suo posto fra le voci in attesa) per chi entra nella Coda da fuori:

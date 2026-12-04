@@ -861,11 +861,14 @@ mod accessibilita {
         // Chi entra nella Coda dalla Panoramica («+N», «Apri») la trova con una riga per voce,
         // com'era prima delle intestazioni e dei gruppi (senza ponte nessuno scrive le righe).
         let debole = p.as_weak();
+        // La risposta è per id, come quella del ponte (`indice_riga_voce`): mai l'identità.
         p.on_riga_di_voce(move |i| {
-            if let Some(p) = debole.upgrade().filter(|p| p.get_righe_coda().row_count() == 0) {
+            let Some(p) = debole.upgrade() else { return -1 };
+            if p.get_righe_coda().row_count() == 0 {
                 righe_coda_da_voci(&p, p.get_attese());
             }
-            i
+            let voce = usize::try_from(i).ok().and_then(|i| p.get_attese().row_data(i));
+            voce.map_or(-1, |v| crate::pannello::indice_riga_voce(&p.get_righe_coda(), &v.id))
         });
         // Lo stesso per chi cambia vista da sé: la Coda trova le righe delle voci di adesso (se un
         // test le ha già scritte lui, restano le sue).

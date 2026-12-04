@@ -1165,7 +1165,11 @@ export component Pannello inherits Window {
     function apri-coda(i: int) {
         vai("coda");
         zona = Zona.contenuto;
-        scegli-riga-coda(riga-di-voce(i));
+        // Una voce sparita nel frattempo (-1): nessuna riga si apre, un permesso meno che mai.
+        let riga = riga-di-voce(i);
+        if (riga >= 0) {
+            scegli-riga-coda(riga);
+        }
     }
 
     // Da Rust: il pannello si apre dalla pillola su un permesso, già aperto nella Coda.
