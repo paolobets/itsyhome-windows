@@ -9,11 +9,12 @@
 // -1 è la testata, che sta nel pannello) e l'indice già valido su quel lato; il fuoco vero si sposta
 // da sé (`Fuoco`) perché Narrator legga ruolo e nome. Un clic su un filtro lo sceglie, su una card
 // o su una scena la tocca: decide Rust (`filtro-pagina`, `tocca-card`).
-import { Tema } from "../tema.slint";
+import { Tema, Movimento } from "../tema.slint";
 import { Icone, Icona } from "../icone.slint";
 import { CardUi, FiltroUi, GenereUi, TipoCardUi, LivelloUi } from "../voci.slint";
 import { Anello, Fuoco, EtichettaMono } from "../componenti.slint";
 import { SegnoLivello } from "../guscio/segno_livello.slint";
+import { TieniPremuto } from "../guscio/tieni.slint";
 
 // Le misure dell'impianto, condivise col pannello e coi test: i filtri larghi `largo-filtri` da y
 // `cima`, la griglia da x `x-griglia`, card alte `alto-card` con lo `spazio` fra l'una e l'altra.
@@ -121,10 +122,21 @@ export component FiltroComandi inherits Rectangle {
 export component CardComando inherits Rectangle {
     in property <CardUi> card;
     in property <bool> anello;
+    // Il pannello è aperto (una pressione lunga si ferma a pannello chiuso).
+    in property <bool> attiva: true;
     callback tocca();
+    // La card delicata (garage, cancello, serratura): «tieni premuto» (id dell'azione = `card.azione`).
+    callback tieni-premuto();
+    callback tieni-rilasciato();
+    callback tieni-completato();
 
     property <bool> lettura: root.card.tipo == TipoCardUi.lettura;
     property <bool> lancio: root.card.tipo == TipoCardUi.lancio;
+    // Tieni premuto 4 s: nessun clic, nessun Invio, nessun tocco (`toccabile` è sempre falso).
+    property <bool> delicata: root.card.tipo == TipoCardUi.delicata;
+    // La pressione è in corso, e quanti secondi restano (solo col movimento ridotto si scrive).
+    property <bool> in-corso;
+    property <int> secondi: 4;
     property <bool> numerica: root.lettura && root.card.valore != "";
     property <float> velatura: root.card.tenue ? 0.85 : 1.0;
     property <bool> sopra: area.has-hover && root.card.toccabile;
@@ -169,6 +181,35 @@ export component CardComando inherits Rectangle {
         accessible-role: text;
         accessible-label: root.card.narratore;
         Fuoco { chiede: root.anello; }
+    }
+
+    // La card delicata: il «tieni premuto» è grande quanto la card (riempimento bianco al 22 % sotto
+    // il testo, tocco, fuoco da tastiera con Spazio tenuto giù, mai Invio) e porta il nome per
+    // Narrator («Garage, aperta, tieni premuto 4 secondi per chiudere»). `verbo` è l'id dell'azione:
+    // cambia con l'entità e col verbo, e una pressione in corso si ferma da sé.
+    if root.delicata: TieniPremuto {
+        width: parent.width;
+        height: parent.height;
+        border-radius: parent.border-radius;
+        nella-card: true;
+        verbo: root.card.azione;
+        nome-accessibile: root.card.narratore;
+        ridotto: Movimento.ridotto;
+        attivo: root.attiva && root.delicata && root.card.verbo != "";
+        chiede: root.anello;
+        premuto => {
+            root.in-corso = true;
+            root.tieni-premuto();
+        }
+        rilasciato => {
+            root.in-corso = false;
+            root.tieni-rilasciato();
+        }
+        completato => {
+            root.in-corso = false;
+            root.tieni-completato();
+        }
+        changed secondi => { root.secondi = self.secondi; }
     }
 
     // Il riquadro dell'icona; nella sola lettura senza fondo, col filo.
@@ -236,7 +277,7 @@ export component CardComando inherits Rectangle {
         y: 33px;
         width: min(self.preferred-width, max(0px, root.largo-testo - valore-testo.preferred-width));
         height: 16px;
-        text: !root.numerica && root.card.valore != "" ? root.card.stato + " · " : root.card.stato;
+        text: root.delicata || (!root.numerica && root.card.valore != "") ? root.card.stato + " · " : root.card.stato;
         vertical-alignment: center;
         overflow: elide;
         font-size: Tema.testo-piccolo;
@@ -247,15 +288,18 @@ export component CardComando inherits Rectangle {
     valore-testo := Text {
         x: parola-testo.x + parola-testo.width;
         y: parola-testo.y;
-        width: !root.numerica && root.card.valore != "" ? max(0px, min(self.preferred-width, root.largo-testo - parola-testo.width)) : 0px;
+        width: root.delicata || (!root.numerica && root.card.valore != "") ? max(0px, min(self.preferred-width, root.largo-testo - parola-testo.width)) : 0px;
         height: 16px;
-        text: !root.numerica ? root.card.valore : "";
+        // Una delicata dice il suo verbo («Chiudi»); col movimento ridotto, mentre è premuta, anche
+        // i secondi che restano (il riempimento allora non si disegna).
+        text: root.delicata ? root.card.verbo + (Movimento.ridotto && root.in-corso ? " · " + root.secondi + " s" : "")
+            : !root.numerica ? root.card.valore : "";
         vertical-alignment: center;
         overflow: elide;
-        font-family: Tema.carattere-mono;
-        font-weight: 500;
+        font-family: root.delicata ? Tema.carattere : Tema.carattere-mono;
+        font-weight: root.delicata ? 700 : 500;
         font-size: Tema.testo-piccolo;
-        color: Tema.testo-2.with-alpha(root.velatura);
+        color: root.delicata ? Tema.testo.with-alpha(root.velatura) : Tema.testo-2.with-alpha(root.velatura);
         accessible-role: none;
     }
 
@@ -338,8 +382,15 @@ export component ImpiantoComandi inherits Rectangle {
     in property <bool> con-fuoco;
     // Tre colonne con i filtri, quattro senza: la card resta larga circa 182 nei due casi.
     out property <int> colonne: root.filtri.length > 0 ? 3 : 4;
+    // Il pannello è aperto su questa pagina: a pannello chiuso una pressione lunga si ferma.
+    in property <bool> attiva: true;
     callback scegli-filtro(int);
     callback tocca(string);
+    // «Tieni premuto» di una card delicata (garage, cancello, serratura), con l'id dell'azione
+    // («cover.garage/chiudi»): la guardia vera la tiene Rust.
+    callback tieni-premuto(string);
+    callback tieni-rilasciato();
+    callback tieni-completato(string);
 
     property <length> cima: GeometriaComandi.cima;
     property <length> largo-filtri: GeometriaComandi.largo-filtri;
@@ -481,7 +532,11 @@ export component ImpiantoComandi inherits Rectangle {
             height: root.alto-card;
             card: c;
             anello: root.con-fuoco && root.lato == 1 && i == root.fuoco;
+            attiva: root.attiva;
             tocca => { root.tocca(c.id); }
+            tieni-premuto => { root.tieni-premuto(c.azione); }
+            tieni-rilasciato => { root.tieni-rilasciato(); }
+            tieni-completato => { root.tieni-completato(c.azione); }
         }
 
         // «SCENE»: il nome della fila non è un secondo nome per Narrator (lo dicono i chip).

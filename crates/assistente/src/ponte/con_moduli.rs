@@ -7,7 +7,7 @@
 //! cambiato (`aggiorna_modello` tocca solo le righe diverse) e il tono dell'isola solo se è
 //! diverso da quello mostrato.
 
-use super::{aggiorna_modello, luci_accese_ora, Ponte};
+use super::{aggiorna_modello, azione_delicata, luci_accese_ora, Ponte};
 use crate::claude;
 use crate::delicata::Esito;
 use crate::finestra_impostazioni::{apri_alla_sezione, SEZIONE_CASA, SEZIONE_CLAUDE, SEZIONE_COLLEGAMENTI};
@@ -22,6 +22,16 @@ use std::time::Instant;
 /// L'id con cui la guardia delle azioni delicate riconosce un elemento: «modulo/azione».
 fn id_delicata(modulo: &str, azione: &str) -> String {
     format!("{modulo}/{azione}")
+}
+
+/// L'azione di una card delicata della Casa: il modulo è «casa» e l'azione «entity_id/verbo»
+/// (`pagina_casa::azione_card`); ne dà (entity_id, verbo). Le azioni delle carte («casa.spegni»…)
+/// non hanno la barra, quindi non sono mai card.
+fn azione_di_casa<'a>(modulo: &str, azione: &'a str) -> Option<(&'a str, &'a str)> {
+    if modulo != "casa" {
+        return None;
+    }
+    azione.rsplit_once('/').filter(|(entity, verbo)| !entity.is_empty() && !verbo.is_empty())
 }
 
 /// Scrive il tono dell'isola solo se cambia.
@@ -190,6 +200,11 @@ impl Ponte {
 
     /// L'azione delicata di una carta (ridisegno F5, Task 6): «tieni premuto» è partito.
     pub fn tieni_premuto(&self, modulo: &str, azione: &str, ora: Instant) {
+        // Una card della Casa nata da meno di `GUARDIA_CASA` (la pagina è appena passata da uno stato
+        // senza card a quello pieno) non comincia una pressione: come il primo clic, vale dopo.
+        if azione_di_casa(modulo, azione).is_some() && ora < self.card_casa_dal.get() {
+            return;
+        }
         self.delicata.borrow_mut().premi(&id_delicata(modulo, azione), ora);
     }
 
@@ -205,12 +220,10 @@ impl Ponte {
     /// L'esito dice se è successo qualcosa: `Rifiutata`, `SenzaEsecutore` o `Eseguita`.
     pub fn tieni_completato(&self, modulo: &str, azione: &str, ora: Instant) -> Esito {
         let confermata = self.delicata.borrow_mut().conferma(&id_delicata(modulo, azione), ora);
-        let ancora_delicata = self
-            .registro
-            .borrow()
-            .moduli_ui()
-            .iter()
-            .any(|m| m.id == modulo && m.azione_id == azione && m.azione_delicata);
+        // Una card della Casa non sta nel registro dei moduli: la sua seconda guardia è lo stato
+        // vero dell'entità, riletto in `esegui_delicata_casa`.
+        let ancora_delicata = azione_di_casa(modulo, azione).is_some()
+            || self.registro.borrow().moduli_ui().iter().any(|m| m.id == modulo && m.azione_id == azione && m.azione_delicata);
         if !(confermata && ancora_delicata) {
             return Esito::Rifiutata;
         }
@@ -221,12 +234,60 @@ impl Ponte {
         }
     }
 
-    /// Cosa fa un'azione delicata confermata; vero se l'ha eseguita. Oggi nessun modulo vero ne ha
-    /// una: il Task 7 aggiunge qui un braccio per ogni azione (garage, cancelli, serrature della
-    /// Casa) che risponde vero.
+    /// Cosa fa un'azione delicata confermata; vero solo se il comando è stato mandato. Oggi la sola
+    /// che ne ha uno è la card di Casa (garage, cancelli, serrature).
     fn esegui_delicata(&self, modulo: &str, azione: &str) -> bool {
+        if let Some((entity_id, verbo)) = azione_di_casa(modulo, azione) {
+            return self.esegui_delicata_casa(entity_id, verbo);
+        }
         eprintln!("azione delicata confermata ma senza esecutore: {modulo} {azione}");
         false
+    }
+
+    /// Il comando di una card delicata della Casa, un'ultima volta ricontrollato sullo stato vero:
+    /// la casa deve essere connessa e l'entità deve offrire adesso **proprio quel verbo** (una
+    /// pressione cominciata su «Chiudi» non diventa mai «Apri»: se lo stato è cambiato, non parte
+    /// nulla). Nessuno stato ottimistico: la porta vera la dice Home Assistant. `lock.open` non si
+    /// usa mai (sbloccherebbe anche lo scrocco).
+    fn esegui_delicata_casa(&self, entity_id: &str, verbo: &str) -> bool {
+        if !self.connesso() {
+            return false;
+        }
+        let azione = {
+            let menu = self.menu.borrow();
+            menu.as_ref().and_then(|m| super::entita(m, entity_id)).as_ref().and_then(azione_delicata)
+        };
+        let Some(azione) = azione.filter(|a| a.chiave() == verbo) else {
+            eprintln!("azione delicata di {entity_id} non più valida: {verbo}");
+            return false;
+        };
+        // Un «Non riuscito» di prima sparisce: il comando riparte.
+        self.errori.borrow_mut().remove(entity_id);
+        self.casa_cambiata();
+        #[cfg(test)]
+        self.comandi_delicati.borrow_mut().push((entity_id.to_owned(), azione.dominio, azione.servizio));
+        self.casa.comando(entity_id, azione.dominio, azione.servizio, 0);
+        true
+    }
+
+    /// Sono arrivati dati nuovi da Home Assistant: la pressione lunga su una card di Casa vale
+    /// ancora solo se quell'entità offre ancora lo **stesso verbo**; garage che passa a «in
+    /// chiusura», serratura bloccata, entità sparita o non disponibile: `annulla_se`. L'interfaccia
+    /// ferma da sé il riempimento (la card cambia verbo).
+    pub(super) fn delicata_dopo_dati(&self) {
+        let Some(id) = self.delicata.borrow().premuto().map(str::to_owned) else { return };
+        let Some((entity_id, verbo)) = id.strip_prefix("casa/").and_then(|resto| resto.rsplit_once('/')) else { return };
+        let vale = {
+            let menu = self.menu.borrow();
+            menu.as_ref()
+                .and_then(|m| super::entita(m, entity_id))
+                .as_ref()
+                .and_then(azione_delicata)
+                .is_some_and(|a| a.chiave() == verbo)
+        };
+        if !vale {
+            self.delicata.borrow_mut().annulla_se(&id);
+        }
     }
 
     /// `azione_modulo` all'istante `ora`. «Spegni tutte» nei `GUARDIA_CASA` dopo che è nata
@@ -873,5 +934,225 @@ mod test {
         // Anche senza la scrittura delle carte il registro è la seconda guardia.
         ponte.tieni_premuto("casa", "garage.chiudi", t);
         assert_eq!(ponte.tieni_completato("casa", "garage.chiudi", t + s(5000)), Esito::Rifiutata, "l'azione non è più delicata");
+    }
+
+    // ─── Garage, cancelli e serrature nella Casa (ridisegno F5, Task 7) ───
+
+    use crate::ponte::test::{cover, garage, non_disponibile, ponte_di_prova_con_ascoltatore, serratura_in, Spegni};
+    use crate::ponte::Ponte;
+    use casa_core::eventi::Ascoltatore;
+    use std::rc::Rc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::time::Duration;
+
+    const GARAGE: &str = "cover.garage";
+    const CHIUDI: &str = "cover.garage/chiudi";
+    const APRI: &str = "cover.garage/apri";
+
+    fn ms(n: u64) -> Duration {
+        Duration::from_millis(n)
+    }
+
+    /// Un ponte con la casa connessa e `entita` nella stanza; il servizio non si connette e ogni
+    /// comando che gli arriva è un esito: si contano (quanti comandi sono partiti).
+    fn ponte_con(entita: Vec<casa_core::types::AppEntity>) -> (Spegni, Rc<Ponte>, Arc<AtomicUsize>, tempfile::TempDir) {
+        let esiti = Arc::new(AtomicUsize::new(0));
+        let conta = esiti.clone();
+        let ascolta: Ascoltatore = Arc::new(move |e| {
+            if matches!(e, CasaEvento::Esito { .. }) {
+                conta.fetch_add(1, Ordering::SeqCst);
+            }
+        });
+        let (spegni, ponte, _pillola, cartella) = ponte_di_prova_con_ascoltatore(None, ascolta);
+        ponte.ricevi(CasaEvento::Dati(Arc::new(menu(vec![], vec![entita]))));
+        (spegni, ponte, esiti, cartella)
+    }
+
+    fn aspetta_esiti(esiti: &AtomicUsize, quanti: usize) {
+        let fine = Instant::now() + Duration::from_secs(5);
+        while esiti.load(Ordering::SeqCst) < quanti {
+            assert!(Instant::now() < fine, "il servizio non ha risposto");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+
+    /// Passa il tempo che basta perché un comando sbagliato, se partito, arrivi al servizio.
+    fn dai_tempo() {
+        std::thread::sleep(Duration::from_millis(200));
+    }
+
+    /// Pressione, 4 s, completato → una chiamata `cover.close_cover` con quell'`entity_id`; prima dei
+    /// 4 s nessuna chiamata, e un secondo completato per la stessa pressione non ne fa un'altra.
+    #[test]
+    fn garage_si_chiude_dopo_4_s() {
+        let (_s, ponte, esiti, _c) = ponte_con(vec![garage(GARAGE, "open")]);
+        let t = Instant::now();
+        ponte.tieni_premuto("casa", CHIUDI, t);
+        assert_eq!(ponte.tieni_completato("casa", CHIUDI, t + ms(3950)), Esito::Rifiutata, "a 3,95 s la guardia dice no");
+        dai_tempo();
+        assert_eq!(esiti.load(Ordering::SeqCst), 0, "prima dei 4 s nessuna chiamata");
+        assert!(ponte.comandi_delicati.borrow().is_empty());
+        ponte.tieni_premuto("casa", CHIUDI, t);
+        assert_eq!(ponte.tieni_completato("casa", CHIUDI, t + ms(4000)), Esito::Eseguita);
+        aspetta_esiti(&esiti, 1);
+        assert_eq!(*ponte.comandi_delicati.borrow(), [(GARAGE.to_owned(), "cover", "close_cover")]);
+        // Una sola chiamata per pressione: il «completato» ripetuto non ne manda un'altra.
+        assert_eq!(ponte.tieni_completato("casa", CHIUDI, t + ms(6000)), Esito::Rifiutata);
+        dai_tempo();
+        assert_eq!(esiti.load(Ordering::SeqCst), 1);
+    }
+
+    /// Chiuso: «Apri» chiama `cover.open_cover`; la serratura `lock.unlock` / `lock.lock`, mai `lock.open`.
+    #[test]
+    fn i_servizi_giusti_per_ogni_entita() {
+        let (_s, ponte, esiti, _c) = ponte_con(vec![
+            garage(GARAGE, "closed"),
+            cover("cover.cancello", Some("gate"), "open"),
+            serratura_in("lock.porta", "locked"),
+            serratura_in("lock.cantina", "unlocked"),
+        ]);
+        let t = Instant::now();
+        for (azione, atteso) in [
+            ("cover.garage/apri", ("cover.garage", "cover", "open_cover")),
+            ("cover.cancello/chiudi", ("cover.cancello", "cover", "close_cover")),
+            ("lock.porta/apri", ("lock.porta", "lock", "unlock")),
+            ("lock.cantina/chiudi", ("lock.cantina", "lock", "lock")),
+        ] {
+            ponte.tieni_premuto("casa", azione, t);
+            assert_eq!(ponte.tieni_completato("casa", azione, t + ms(4000)), Esito::Eseguita, "{azione}");
+            let fatto = ponte.comandi_delicati.borrow().last().cloned().expect("un comando");
+            assert_eq!((fatto.0.as_str(), fatto.1, fatto.2), atteso, "{azione}");
+        }
+        aspetta_esiti(&esiti, 4);
+        assert!(ponte.comandi_delicati.borrow().iter().all(|(_, _, servizio)| *servizio != "open"), "mai lock.open");
+    }
+
+    /// Review Focus 4: durante la pressione lo stato passa da «open» a «closing» (HA ha già chiuso):
+    /// la pressione si annulla (`annulla_se`), nessuna chiamata, nemmeno a 4 s.
+    #[test]
+    fn garage_cambiato_durante_la_pressione() {
+        let (_s, ponte, esiti, _c) = ponte_con(vec![garage(GARAGE, "open")]);
+        let t = Instant::now();
+        ponte.tieni_premuto("casa", CHIUDI, t);
+        assert_eq!(ponte.delicata.borrow().premuto(), Some("casa/cover.garage/chiudi"));
+        ponte.ricevi(CasaEvento::Dati(Arc::new(menu(vec![], vec![vec![garage(GARAGE, "closing")]]))));
+        assert_eq!(ponte.delicata.borrow().premuto(), None, "il cambio di stato annulla la pressione");
+        assert_eq!(ponte.tieni_completato("casa", CHIUDI, t + ms(4000)), Esito::Rifiutata);
+        dai_tempo();
+        assert_eq!(esiti.load(Ordering::SeqCst), 0, "nessuna chiamata");
+        assert!(ponte.comandi_delicati.borrow().is_empty());
+    }
+
+    /// Una pressione cominciata su «Chiudi» non finisce mai su «Apri»: se il garage è già chiuso
+    /// (stato cambiato da HA o dall'esterno) l'id vecchio non vale, e nemmeno l'id nuovo senza una
+    /// pressione nuova; il comando contrario non parte.
+    #[test]
+    fn chiudi_non_diventa_apri() {
+        let (_s, ponte, esiti, _c) = ponte_con(vec![garage(GARAGE, "open")]);
+        let t = Instant::now();
+        ponte.tieni_premuto("casa", CHIUDI, t);
+        ponte.ricevi(CasaEvento::Dati(Arc::new(menu(vec![], vec![vec![garage(GARAGE, "closed")]]))));
+        assert_eq!(ponte.delicata.borrow().premuto(), None, "ora il verbo è «Apri»: la pressione su «Chiudi» è annullata");
+        for azione in [CHIUDI, APRI] {
+            assert_eq!(ponte.tieni_completato("casa", azione, t + ms(4000)), Esito::Rifiutata, "{azione}");
+        }
+        // Anche se la pressione fosse rimasta (nessun evento di dati: lo stato cambia solo nel
+        // menu), la seconda guardia rilegge lo stato vero: «chiudi» non vale su un garage chiuso.
+        ponte.tieni_premuto("casa", CHIUDI, t);
+        assert_eq!(ponte.tieni_completato("casa", CHIUDI, t + ms(4000)), Esito::SenzaEsecutore, "garage già chiuso: nulla da chiudere");
+        dai_tempo();
+        assert_eq!(esiti.load(Ordering::SeqCst), 0, "né «Chiudi» né «Apri» sono partiti");
+        assert!(ponte.comandi_delicati.borrow().is_empty());
+    }
+
+    /// Un cambio di un altro elemento non annulla la pressione; lo stesso elemento che cambia
+    /// restando uguale (stesso verbo) nemmeno.
+    #[test]
+    fn un_altro_elemento_non_annulla_la_pressione() {
+        let (_s, ponte, esiti, _c) = ponte_con(vec![garage(GARAGE, "open"), serratura_in("lock.porta", "locked")]);
+        let t = Instant::now();
+        ponte.tieni_premuto("casa", CHIUDI, t);
+        ponte.ricevi(CasaEvento::Dati(Arc::new(menu(vec![], vec![vec![garage(GARAGE, "open"), serratura_in("lock.porta", "unlocked")]]))));
+        assert_eq!(ponte.delicata.borrow().premuto(), Some("casa/cover.garage/chiudi"));
+        assert_eq!(ponte.tieni_completato("casa", CHIUDI, t + ms(4000)), Esito::Eseguita);
+        aspetta_esiti(&esiti, 1);
+    }
+
+    /// Garage sparito dal menu o non disponibile mentre lo si tiene premuto: nessuna azione.
+    #[test]
+    fn garage_sparito_o_non_disponibile_non_si_comanda() {
+        for dopo in [vec![vec![]], vec![vec![non_disponibile(garage(GARAGE, "open"))]]] {
+            let (_s, ponte, esiti, _c) = ponte_con(vec![garage(GARAGE, "open")]);
+            let t = Instant::now();
+            ponte.tieni_premuto("casa", CHIUDI, t);
+            ponte.ricevi(CasaEvento::Dati(Arc::new(menu(vec![], dopo))));
+            assert_eq!(ponte.tieni_completato("casa", CHIUDI, t + ms(4000)), Esito::Rifiutata);
+            dai_tempo();
+            assert_eq!(esiti.load(Ordering::SeqCst), 0);
+        }
+    }
+
+    /// Senza la casa connessa nessuna azione parte, nemmeno con 4 s validi.
+    #[test]
+    fn senza_connessione_nessun_comando() {
+        let (_s, ponte, esiti, _c) = ponte_con(vec![garage(GARAGE, "open")]);
+        let t = Instant::now();
+        ponte.tieni_premuto("casa", CHIUDI, t);
+        ponte.ricevi(CasaEvento::Stato(StatoConnessione::Disconnesso));
+        assert_eq!(ponte.delicata.borrow().premuto(), None, "la casa che cade annulla la pressione");
+        assert_eq!(ponte.tieni_completato("casa", CHIUDI, t + ms(4000)), Esito::Rifiutata);
+        // Anche una pressione fatta a casa scollegata non manda nulla.
+        ponte.tieni_premuto("casa", CHIUDI, t);
+        assert_eq!(ponte.tieni_completato("casa", CHIUDI, t + ms(4000)), Esito::SenzaEsecutore);
+        dai_tempo();
+        assert_eq!(esiti.load(Ordering::SeqCst), 0);
+    }
+
+    /// Un clic semplice, un tocco sulla card (anche dopo la guardia) e il tocco diretto non
+    /// comandano mai una card delicata.
+    #[test]
+    fn un_clic_non_comanda_mai_una_card_delicata() {
+        let (_s, ponte, esiti, _c) = ponte_con(vec![garage(GARAGE, "open"), serratura_in("lock.porta", "locked")]);
+        let dopo = Instant::now() + ms(2000);
+        for id in [GARAGE, "lock.porta"] {
+            ponte.tocca(id);
+            ponte.tocca_card("casa", id);
+            ponte.tocca_card_alle("casa", id, dopo);
+            ponte.tocca_card_alle("casa", id, dopo);
+        }
+        dai_tempo();
+        assert_eq!(esiti.load(Ordering::SeqCst), 0, "nessun comando");
+        assert!(ponte.comandi_delicati.borrow().is_empty());
+        assert!(ponte.ottimismo.borrow().numero(GARAGE).is_none());
+    }
+
+    /// La guardia di 600 ms della Casa vale anche per la pressione: una card nata sotto un clic
+    /// (la pagina è appena passata a «piena») non comincia una pressione.
+    #[test]
+    fn la_guardia_di_600_ms_vale_per_la_pressione() {
+        let (_s, ponte, esiti, _c) = ponte_con(vec![garage(GARAGE, "open")]);
+        let t = Instant::now();
+        ponte.card_casa_dal.set(t + ms(600));
+        ponte.tieni_premuto("casa", CHIUDI, t + ms(100));
+        assert_eq!(ponte.delicata.borrow().premuto(), None, "nei 600 ms la pressione non comincia");
+        assert_eq!(ponte.tieni_completato("casa", CHIUDI, t + ms(4200)), Esito::Rifiutata);
+        dai_tempo();
+        assert_eq!(esiti.load(Ordering::SeqCst), 0);
+        // Passata la guardia la pressione vale.
+        ponte.tieni_premuto("casa", CHIUDI, t + ms(600));
+        assert_eq!(ponte.tieni_completato("casa", CHIUDI, t + ms(4600)), Esito::Eseguita);
+        aspetta_esiti(&esiti, 1);
+    }
+
+    /// Il comando riuscito toglie un «Non riuscito» di prima (la card riprova da capo).
+    #[test]
+    fn il_comando_riparte_senza_il_vecchio_errore() {
+        let (_s, ponte, esiti, _c) = ponte_con(vec![garage(GARAGE, "open")]);
+        ponte.errori.borrow_mut().insert(GARAGE.to_owned(), "guasto".into());
+        let t = Instant::now();
+        ponte.tieni_premuto("casa", CHIUDI, t);
+        assert_eq!(ponte.tieni_completato("casa", CHIUDI, t + ms(4000)), Esito::Eseguita);
+        assert!(ponte.errori.borrow().get(GARAGE).is_none());
+        aspetta_esiti(&esiti, 1);
     }
 }

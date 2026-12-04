@@ -13,7 +13,8 @@ use super::{Tono, R1};
 use crate::ottimismo::Ottimismo;
 use crate::pannello::icona;
 use crate::ponte::{
-    con_ottimismo, frase_errore, genere, luci_accese_in, luci_accese_ora, preferito, riprovabile, voce_toccabile, Preferito, Tipo,
+    con_ottimismo, frase_errore, genere, luci_accese_in, luci_accese_ora, preferito, riprovabile, voce_toccabile, AzioneDelicata,
+    Preferito, Tipo,
 };
 use crate::{CardUi, FiltroUi, SintesiUi, StatoPaginaUi, TipoCardUi, TipoStatoPaginaUi};
 use casa_core::eventi::StatoConnessione;
@@ -189,9 +190,18 @@ fn lettura_numerica(p: &Preferito) -> Option<String> {
 ///   (tapparella, serratura, termostato…): lettura senza valore, la parola è il suo stato;
 /// - non disponibile: «Non disponibile», tenue; un comando fallito: «Non riuscito», `errore`.
 ///
-/// Per Narrator: «{nome}, {parola}[, {valore}]», e «, sola lettura» se la card non si tocca mai.
+/// - garage, cancello e serratura **fermi** e disponibili, con la casa connessa: card *delicata*
+///   (ridisegno F5, Task 7), `toccabile` falso: la parola è il suo stato («Aperta»), il verbo
+///   («Chiudi», «Apri») dice cosa fa tenerla premuta 4 secondi; in movimento («In apertura…»),
+///   bloccati o non disponibili restano letture.
+///
+/// Per Narrator: «{nome}, {parola}[, {valore}]», e «, sola lettura» se la card non si tocca mai; una
+/// card delicata dice «{nome}, aperta, tieni premuto 4 secondi per chiudere».
 pub fn card(p: &Preferito, connesso: bool) -> CardUi {
     let errore = p.errore.is_some();
+    // Un'azione delicata si offre solo con la casa connessa e l'entità disponibile; il tipo resta
+    // lettura (nessun clic la comanda).
+    let delicata = p.azione.filter(|_| connesso && p.disponibile && p.tipo == Tipo::Lettura);
     let acceso = p.acceso && p.disponibile && p.tipo == Tipo::Interruttore;
     let numerico = if p.tipo == Tipo::Lettura && p.disponibile && !errore { lettura_numerica(p) } else { None };
     let (parola, valore) = if errore {
@@ -220,10 +230,17 @@ pub fn card(p: &Preferito, connesso: bool) -> CardUi {
             },
         }
     };
-    let sola_lettura = p.tipo == Tipo::Lettura;
+    let sola_lettura = p.tipo == Tipo::Lettura && delicata.is_none();
     // Un sensore numerico ha per parola il nome: per Narrator il nome una volta sola.
-    let parola_detta = (numerico.is_none()).then_some(parola.as_str());
-    let narratore = [Some(p.nome.as_str()), parola_detta, Some(valore.as_str()), sola_lettura.then_some("sola lettura")]
+    // (una card delicata la dice in minuscolo, dentro la frase: «Garage, aperta, tieni premuto…»).
+    let parola_minuscola = parola.to_lowercase();
+    let parola_detta = if delicata.is_some() {
+        Some(parola_minuscola.as_str())
+    } else {
+        numerico.is_none().then_some(parola.as_str())
+    };
+    let istruzione = delicata.map(|a| format!("tieni premuto 4 secondi per {}", a.infinito()));
+    let narratore = [Some(p.nome.as_str()), parola_detta, Some(valore.as_str()), istruzione.as_deref(), sola_lettura.then_some("sola lettura")]
         .into_iter()
         .flatten()
         .filter(|s| !s.is_empty())
@@ -231,11 +248,14 @@ pub fn card(p: &Preferito, connesso: bool) -> CardUi {
         .join(", ");
     CardUi {
         id: p.entity_id.as_str().into(),
-        tipo: match p.tipo {
-            Tipo::Interruttore => TipoCardUi::Interruttore,
-            Tipo::Scena => TipoCardUi::Scena,
-            Tipo::Lettura => TipoCardUi::Lettura,
+        tipo: match (p.tipo, delicata) {
+            (_, Some(_)) => TipoCardUi::Delicata,
+            (Tipo::Interruttore, _) => TipoCardUi::Interruttore,
+            (Tipo::Scena, _) => TipoCardUi::Scena,
+            (Tipo::Lettura, _) => TipoCardUi::Lettura,
         },
+        verbo: delicata.map_or("", |a| a.verbo).into(),
+        azione: delicata.map(|a| azione_card(&p.entity_id, &a)).unwrap_or_default().into(),
         genere: genere(p),
         nome: p.nome.as_str().into(),
         stato: parola.into(),
@@ -248,6 +268,13 @@ pub fn card(p: &Preferito, connesso: bool) -> CardUi {
         tinta: 0,
         narratore: narratore.into(),
     }
+}
+
+/// L'id dell'azione di una card delicata: «entity_id/verbo» (con `casa` fa l'id «casa/cover.garage/chiudi»
+/// della guardia). Lega la pressione all'entità **e** al verbo: quando lo stato cambia il verbo è
+/// un altro, e una pressione cominciata su «Chiudi» non può finire su «Apri».
+pub fn azione_card(entity_id: &str, a: &AzioneDelicata) -> String {
+    format!("{entity_id}/{}", a.chiave())
 }
 
 /// Una frase dell'azione della testata: (id, testo, primaria, con l'icona).
@@ -362,7 +389,10 @@ pub fn nota(filtro: &str, card: usize) -> &'static str {
 mod test {
     use super::*;
     use crate::moduli::controlla;
-    use crate::ponte::test::{interruttore, luce, luce_con_luminosita, luce_non_disponibile, menu, scena, sensore, serratura};
+    use crate::ponte::test::{
+        cover, garage, interruttore, luce, luce_con_luminosita, luce_non_disponibile, menu, non_disponibile, scena, sensore, serratura,
+        serratura_in,
+    };
     use crate::{GenereUi, TonoModuloUi};
     use casa_core::types::SceneEntity;
     use std::time::Instant;
@@ -481,6 +511,114 @@ mod test {
         preferito(&e)
     }
 
+    /// Ridisegno F5, Task 7: il verbo di una card delicata viene dallo stato; in movimento,
+    /// bloccata o non disponibile la card è una lettura, senza «tieni premuto».
+    #[test]
+    fn verbo_dallo_stato() {
+        let c = |e: AppEntity| card(&pref(e), true);
+        let verbo = |e: AppEntity| {
+            let k = c(e);
+            (k.tipo, k.verbo.to_string(), k.stato.to_string(), k.toccabile)
+        };
+        let d = TipoCardUi::Delicata;
+        let l = TipoCardUi::Lettura;
+        // Garage e cancello: chiuso «Apri», aperto «Chiudi».
+        assert_eq!(verbo(garage("cover.g", "closed")), (d, "Apri".into(), "Chiusa".into(), false));
+        assert_eq!(verbo(garage("cover.g", "open")), (d, "Chiudi".into(), "Aperta".into(), false));
+        assert_eq!(verbo(cover("cover.c", Some("gate"), "closed")), (d, "Apri".into(), "Chiusa".into(), false));
+        assert_eq!(verbo(cover("cover.c", Some("gate"), "open")), (d, "Chiudi".into(), "Aperta".into(), false));
+        // In movimento: lettura con la parola «In apertura…», nessun verbo.
+        assert_eq!(verbo(garage("cover.g", "opening")), (l, "".into(), "In apertura…".into(), false));
+        assert_eq!(verbo(garage("cover.g", "closing")), (l, "".into(), "In chiusura…".into(), false));
+        assert_eq!(verbo(garage("cover.g", "stopped")), (l, "".into(), "Ferma".into(), false));
+        // Serratura: aperta «Chiudi», chiusa «Apri»; bloccata o in movimento in lettura.
+        assert_eq!(verbo(serratura_in("lock.p", "unlocked")), (d, "Chiudi".into(), "Aperta".into(), false));
+        assert_eq!(verbo(serratura_in("lock.p", "locked")), (d, "Apri".into(), "Chiusa".into(), false));
+        assert_eq!(verbo(serratura_in("lock.p", "jammed")), (l, "".into(), "Bloccata".into(), false));
+        assert_eq!(verbo(serratura_in("lock.p", "unlocking")), (l, "".into(), "In apertura…".into(), false));
+        assert_eq!(verbo(serratura_in("lock.p", "locking")), (l, "".into(), "In chiusura…".into(), false));
+        // Non disponibile: lettura tenue.
+        let fuori = c(non_disponibile(garage("cover.g", "open")));
+        assert_eq!((fuori.tipo, fuori.verbo.as_str(), fuori.stato.as_str(), fuori.tenue), (l, "", "Non disponibile", true));
+        // Senza la casa connessa nessuna azione si offre: la card si legge soltanto.
+        let scollegata = card(&pref(garage("cover.g", "open")), false);
+        assert_eq!((scollegata.tipo, scollegata.verbo.as_str(), scollegata.tenue), (l, "", true));
+        // Un comando fallito: la card resta delicata (si può riprovare) e dice «Non riuscito».
+        let mut p = pref(garage("cover.g", "open"));
+        p.errore = Some("guasto".into());
+        let riuscita = card(&p, true);
+        assert_eq!((riuscita.tipo, riuscita.verbo.as_str(), riuscita.stato.as_str(), riuscita.errore), (d, "Chiudi", "Non riuscito", true));
+    }
+
+    /// Tapparelle, tende (altre `device_class` o nessuna), allarme e termostati restano in sola
+    /// lettura: né verbo, né tieni premuto, né tocco.
+    #[test]
+    fn tapparella_resta_lettura() {
+        for classe in [Some("shutter"), Some("curtain"), Some("blind"), Some("door"), Some("window"), Some("awning"), None] {
+            for stato in ["open", "closed", "opening", "closing"] {
+                let k = card(&pref(cover("cover.t", classe, stato)), true);
+                assert_eq!(
+                    (k.tipo, k.verbo.as_str(), k.azione.as_str(), k.toccabile),
+                    (TipoCardUi::Lettura, "", "", false),
+                    "{classe:?} {stato}"
+                );
+                assert!(k.narratore.ends_with("sola lettura"), "{}", k.narratore);
+            }
+        }
+    }
+
+    #[test]
+    fn allarme_resta_lettura() {
+        use casa_core::types::AlarmEntity;
+        for stato in ["disarmed", "armed_home", "armed_away", "triggered", "pending"] {
+            let allarme = AppEntity::Alarm(AlarmEntity {
+                base: casa_core::types::BaseEntity {
+                    entity_id: "alarm_control_panel.casa".into(),
+                    name: "Allarme".into(),
+                    area_id: None,
+                    state: stato.into(),
+                    is_available: true,
+                },
+                alarm_state: stato.into(),
+                supported_modes: vec![],
+            });
+            let k = card(&pref(allarme), true);
+            assert_eq!((k.tipo, k.verbo.as_str(), k.azione.as_str(), k.toccabile), (TipoCardUi::Lettura, "", "", false), "{stato}");
+        }
+    }
+
+    /// Il nome per Narrator della card delicata: nome, parola in minuscolo, istruzione col verbo
+    /// all'infinito.
+    #[test]
+    fn nome_per_narrator_della_card_delicata() {
+        let mut p = pref(garage("cover.garage", "open"));
+        p.nome = "Garage".into();
+        assert_eq!(card(&p, true).narratore, "Garage, aperta, tieni premuto 4 secondi per chiudere");
+        let mut p = pref(serratura_in("lock.p", "locked"));
+        p.nome = "Porta".into();
+        assert_eq!(card(&p, true).narratore, "Porta, chiusa, tieni premuto 4 secondi per aprire");
+    }
+
+    /// L'id della guardia lega la pressione all'entità e al verbo: cambiare stato cambia l'id.
+    #[test]
+    fn l_azione_lega_entita_e_verbo() {
+        let aperto = card(&pref(garage("cover.garage", "open")), true);
+        let chiuso = card(&pref(garage("cover.garage", "closed")), true);
+        assert_eq!((aperto.azione.as_str(), chiuso.azione.as_str()), ("cover.garage/chiudi", "cover.garage/apri"));
+        assert_ne!(aperto.azione, chiuso.azione);
+        assert_ne!(card(&pref(garage("cover.altro", "open")), true).azione, aperto.azione);
+    }
+
+    /// Il tipo (e dunque ogni tocco) non cambia: nessuna card delicata è mai toccabile.
+    #[test]
+    fn nessuna_card_delicata_e_toccabile() {
+        for e in [garage("cover.g", "open"), garage("cover.g", "closed"), serratura_in("lock.p", "locked"), serratura_in("lock.p", "unlocked")] {
+            let k = card(&pref(e), true);
+            assert_eq!(k.tipo, TipoCardUi::Delicata);
+            assert!(!k.toccabile && !k.acceso && !k.tenue);
+        }
+    }
+
     /// Il tipo, la parola, il valore e il resto di ogni genere, per Narrator compreso.
     #[test]
     fn card_per_genere() {
@@ -522,10 +660,22 @@ mod test {
         assert_eq!((parola.tipo, parola.stato.as_str(), parola.valore.as_str()), (l, "Piove", ""));
         assert_eq!(parola.narratore, "Nome sensor.m, Piove, sola lettura");
 
-        // Una serratura è una lettura e non si tocca; lo stato è la sua parola.
+        // Una serratura e un garage fermi sono card delicate (Task 7): non si toccano (`toccabile`
+        // falso), lo stato è la parola e il verbo dice cosa fa tenerle premute.
+        let d = TipoCardUi::Delicata;
         let porta = c(&pref(serratura("lock.porta")));
-        assert_eq!(riga(&porta), (l, "Chiusa".into(), "".into(), false, false, false, "Nome lock.porta, Chiusa, sola lettura".into()));
+        assert_eq!(
+            riga(&porta),
+            (d, "Chiusa".into(), "".into(), false, false, false, "Nome lock.porta, chiusa, tieni premuto 4 secondi per aprire".into())
+        );
         assert_eq!(porta.genere, GenereUi::Casa);
+        assert_eq!((porta.verbo.as_str(), porta.azione.as_str()), ("Apri", "lock.porta/apri"));
+        let garage_aperto = c(&pref(garage("cover.garage", "open")));
+        assert_eq!(
+            riga(&garage_aperto),
+            (d, "Aperta".into(), "".into(), false, false, false, "Nome cover.garage, aperta, tieni premuto 4 secondi per chiudere".into())
+        );
+        assert_eq!((garage_aperto.verbo.as_str(), garage_aperto.azione.as_str()), ("Chiudi", "cover.garage/chiudi"));
 
         // Non disponibile: tenue, nessun tocco, nessun valore.
         let spenta = c(&pref(luce_non_disponibile("light.e")));

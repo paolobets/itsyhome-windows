@@ -66,8 +66,15 @@ pub(crate) fn card_casa(id: &str, nome: &str, tipo: crate::TipoCardUi) -> crate:
         TipoCardUi::Scena => (GenereUi::Scena, "Scena", true),
         TipoCardUi::Lettura => (GenereUi::Casa, "Chiusa", false),
         TipoCardUi::Lancio => (GenereUi::Casa, "nas.lan", true),
+        // Una delicata aperta (garage): «Chiudi» tenendo premuto; mai toccabile.
+        TipoCardUi::Delicata => (GenereUi::Casa, "Aperta", false),
     };
-    let narratore = if tipo == TipoCardUi::Lettura { format!("{nome}, {stato}, sola lettura") } else { format!("{nome}, {stato}") };
+    let narratore = match tipo {
+        TipoCardUi::Lettura => format!("{nome}, {stato}, sola lettura"),
+        TipoCardUi::Delicata => format!("{nome}, aperta, tieni premuto 4 secondi per chiudere"),
+        _ => format!("{nome}, {stato}"),
+    };
+    let delicata = tipo == TipoCardUi::Delicata;
     crate::CardUi {
         id: id.into(),
         tipo,
@@ -76,6 +83,8 @@ pub(crate) fn card_casa(id: &str, nome: &str, tipo: crate::TipoCardUi) -> crate:
         stato: stato.into(),
         toccabile,
         narratore: narratore.into(),
+        verbo: if delicata { "Chiudi" } else { "" }.into(),
+        azione: if delicata { format!("{id}/chiudi") } else { String::new() }.into(),
         ..Default::default()
     }
 }
@@ -10542,6 +10551,340 @@ mod accessibilita {
             image::save_buffer(std::path::Path::new(&cartella).join(nome), &byte, l, a, image::ExtendedColorType::Rgba8).expect("foto scritta");
             rilascia_il_mouse(&p);
             passa(100);
+        }
+    }
+
+    // ─── Garage, cancelli e serrature nella Casa (ridisegno F5, Task 7) ───
+
+    const NOME_GARAGE: &str = "Garage, aperta, tieni premuto 4 secondi per chiudere";
+
+    /// La pagina Casa con una luce e un garage aperto (card delicata); le card stanno in un
+    /// `VecModel` che il test può cambiare, come fa il ponte.
+    fn pannello_garage() -> (Pannello, Eventi, std::rc::Rc<VecModel<crate::CardUi>>) {
+        use crate::TipoCardUi::{Delicata, Interruttore};
+        let carte = vec![super::card_casa("cover.garage", "Garage", Delicata), super::card_casa("light.tavolo", "Tavolo", Interruttore)];
+        let (p, eventi) = super::pannello_comandi("casa", filtri_di_prova(), carte.clone(), vec![]);
+        let modello = std::rc::Rc::new(VecModel::from(carte));
+        p.set_comandi_card(modello.clone().into());
+        let (a, b, c) = (eventi.clone(), eventi.clone(), eventi.clone());
+        p.on_tieni_premuto(move |m, az| a.borrow_mut().push(format!("premuto {m} {az}")));
+        p.on_tieni_rilasciato(move || b.borrow_mut().push("rilasciato".into()));
+        p.on_tieni_completato(move |m, az| c.borrow_mut().push(format!("completato {m} {az}")));
+        slint::platform::update_timers_and_animations();
+        (p, eventi, modello)
+    }
+
+    fn premi_il_garage(p: &Pannello) {
+        use slint::platform::{PointerEventButton, WindowEvent};
+        let posizione = punto_sul(p, &elemento(p, NOME_GARAGE));
+        p.window().dispatch_event(WindowEvent::PointerMoved { position: posizione });
+        p.window().dispatch_event(WindowEvent::PointerPressed { position: posizione, button: PointerEventButton::Left });
+        slint::platform::update_timers_and_animations();
+    }
+
+    fn rilascia_il_garage(p: &Pannello) {
+        use slint::platform::{PointerEventButton, WindowEvent};
+        let posizione = punto_sul(p, &elemento(p, NOME_GARAGE));
+        p.window().dispatch_event(WindowEvent::PointerReleased { position: posizione, button: PointerEventButton::Left });
+        slint::platform::update_timers_and_animations();
+    }
+
+    /// Il fuoco da tastiera sulla card del garage (due frecce: la prima card e la tastiera accesa).
+    fn fuoco_sul_garage(p: &Pannello) {
+        use slint::platform::Key;
+        tasto(p, Key::RightArrow);
+        tasto(p, Key::LeftArrow);
+        slint::platform::update_timers_and_animations();
+        assert_eq!(etichetta_col_fuoco(p), NOME_GARAGE, "il fuoco è sulla card del garage");
+    }
+
+    /// La card delicata ha il nome per Narrator composto da Rust, il ruolo di pulsante, e non c'è un
+    /// secondo elemento accessibile per la stessa card.
+    #[test]
+    fn card_delicata_accessibile() {
+        let (p, _, _) = pannello_garage();
+        let tutti: Vec<_> = ElementHandle::find_by_accessible_label(&p, NOME_GARAGE).collect();
+        assert_eq!(tutti.len(), 1, "un solo elemento per la card delicata");
+        assert_eq!(tutti[0].accessible_role(), Some(AccessibleRole::Button));
+        assert!(ElementHandle::find_by_accessible_label(&p, "Tieni premuto 4 secondi: Chiudi").next().is_none(), "il nome è quello della card");
+    }
+
+    /// Tenuta premuta col mouse 4 s: premuto, poi completato con l'id «entità/verbo»; mai un
+    /// «tocca-card».
+    #[test]
+    fn card_delicata_si_tiene_premuta_4_s() {
+        let (p, eventi, _) = pannello_garage();
+        premi_il_garage(&p);
+        passa(2000);
+        assert_eq!(eventi_di(&eventi), ["premuto casa cover.garage/chiudi"]);
+        passa(2100);
+        assert_eq!(eventi_di(&eventi), ["premuto casa cover.garage/chiudi", "completato casa cover.garage/chiudi"]);
+        rilascia_il_garage(&p);
+        passa(9000);
+        assert_eq!(eventi_di(&eventi).len(), 2, "il timer è una tantum");
+        assert!(!eventi_di(&eventi).iter().any(|e| e.starts_with("tocca-card")), "mai un tocco");
+    }
+
+    /// Un clic semplice (premuto e subito rilasciato), un doppio clic e il rilascio a 3,9 s non
+    /// comandano: nessun completato, nessun «tocca-card».
+    #[test]
+    fn un_clic_sulla_card_delicata_non_comanda() {
+        let (p, eventi, _) = pannello_garage();
+        for _ in 0..2 {
+            premi_il_garage(&p);
+            rilascia_il_garage(&p);
+        }
+        premi_il_garage(&p);
+        passa(3900);
+        rilascia_il_garage(&p);
+        passa(9000);
+        let e = eventi_di(&eventi);
+        assert!(!e.iter().any(|x| x.starts_with("completato") || x.starts_with("tocca-card")), "{e:?}");
+        assert_eq!(e.iter().filter(|x| x.starts_with("premuto")).count(), 3);
+        assert_eq!(e.iter().filter(|x| *x == "rilasciato").count(), 3, "ogni pressione si chiude");
+    }
+
+    /// Invio sulla card delicata (anche ripetuto, anche tenuto giù) non fa nulla: né premuto, né
+    /// completato, né tocco.
+    #[test]
+    fn nessun_comando_da_invio() {
+        use slint::platform::{Key, WindowEvent};
+        let (p, eventi, _) = pannello_garage();
+        fuoco_sul_garage(&p);
+        for _ in 0..3 {
+            tasto(&p, Key::Return);
+        }
+        p.window().dispatch_event(WindowEvent::KeyPressed { text: Key::Return.into() });
+        passa(5000);
+        p.window().dispatch_event(WindowEvent::KeyReleased { text: Key::Return.into() });
+        con_modificatori_pannello(&p, &[Key::Control], Key::Return);
+        con_modificatori_pannello(&p, &[Key::Shift], Key::Return);
+        passa(9000);
+        assert!(eventi_di(&eventi).is_empty(), "Invio non comanda mai una card delicata: {:?}", eventi_di(&eventi));
+    }
+
+    /// Spazio tenuto giù 4 s sulla card col fuoco: come il puntatore (la ripetizione non conta).
+    #[test]
+    fn spazio_tenuto_4_s_sulla_card_delicata() {
+        use slint::platform::{Key, WindowEvent};
+        let (p, eventi, _) = pannello_garage();
+        fuoco_sul_garage(&p);
+        p.window().dispatch_event(WindowEvent::KeyPressed { text: Key::Space.into() });
+        slint::platform::update_timers_and_animations();
+        assert_eq!(eventi_di(&eventi), ["premuto casa cover.garage/chiudi"]);
+        for _ in 0..3 {
+            passa(1000);
+            p.window().dispatch_event(WindowEvent::KeyPressRepeated { text: Key::Space.into() });
+        }
+        assert_eq!(eventi_di(&eventi).len(), 1, "la ripetizione non conta");
+        passa(1100);
+        assert_eq!(eventi_di(&eventi).last().map(String::as_str), Some("completato casa cover.garage/chiudi"));
+        p.window().dispatch_event(WindowEvent::KeyReleased { text: Key::Space.into() });
+        // Rilasciato prima dei 4 s: nulla.
+        let (p, eventi, _) = pannello_garage();
+        fuoco_sul_garage(&p);
+        p.window().dispatch_event(WindowEvent::KeyPressed { text: Key::Space.into() });
+        passa(3000);
+        p.window().dispatch_event(WindowEvent::KeyReleased { text: Key::Space.into() });
+        slint::platform::update_timers_and_animations();
+        passa(9000);
+        assert_eq!(eventi_di(&eventi), ["premuto casa cover.garage/chiudi", "rilasciato"]);
+    }
+
+    /// Il garage cambia stato a metà pressione (HA lo ha chiuso: ora il verbo è «Apri», o è «In
+    /// chiusura…», o sparisce): la pressione si ferma e non c'è nessun completato, mai uno sul
+    /// verbo nuovo.
+    #[test]
+    fn stato_cambiato_ferma_la_pressione() {
+        use crate::TipoCardUi::{Delicata, Lettura};
+        type Cambio = Box<dyn Fn(crate::CardUi) -> crate::CardUi>;
+        let cambi: [(&str, Cambio); 3] = [
+            ("verbo opposto", Box::new(|c| crate::CardUi { verbo: "Apri".into(), azione: "cover.garage/apri".into(), stato: "Chiusa".into(), ..c })),
+            ("in movimento", Box::new(|c| crate::CardUi { tipo: Lettura, verbo: "".into(), azione: "".into(), stato: "In chiusura…".into(), ..c })),
+            ("altra entità", Box::new(|c| crate::CardUi { id: "cover.cancello".into(), azione: "cover.cancello/chiudi".into(), ..c })),
+        ];
+        for (nome, cambia) in cambi {
+            let (p, eventi, modello) = pannello_garage();
+            premi_il_garage(&p);
+            passa(1500);
+            let prima = modello.row_data(0).expect("la card");
+            assert_eq!(prima.tipo, Delicata);
+            modello.set_row_data(0, cambia(prima));
+            slint::platform::update_timers_and_animations();
+            passa(9000);
+            assert_eq!(eventi_di(&eventi), ["premuto casa cover.garage/chiudi", "rilasciato"], "{nome}");
+        }
+    }
+
+    /// Il pannello che si chiude (o la pagina che cambia) ferma la pressione.
+    #[test]
+    fn pannello_chiuso_ferma_la_card_delicata() {
+        let (p, eventi, _) = pannello_garage();
+        premi_il_garage(&p);
+        passa(1000);
+        p.set_aperto(false);
+        slint::platform::update_timers_and_animations();
+        passa(9000);
+        assert_eq!(eventi_di(&eventi), ["premuto casa cover.garage/chiudi", "rilasciato"]);
+    }
+
+    /// Il puntatore che esce dalla card a pulsante premuto annulla.
+    #[test]
+    fn uscita_dalla_card_delicata_annulla() {
+        use slint::platform::WindowEvent;
+        let (p, eventi, _) = pannello_garage();
+        premi_il_garage(&p);
+        passa(1500);
+        p.window().dispatch_event(WindowEvent::PointerMoved { position: slint::LogicalPosition::new(5.0, 5.0) });
+        slint::platform::update_timers_and_animations();
+        passa(9000);
+        assert_eq!(eventi_di(&eventi), ["premuto casa cover.garage/chiudi", "rilasciato"]);
+    }
+
+    /// Una card in sola lettura (garage in movimento, serratura bloccata) non ha «tieni premuto»:
+    /// nessuna pressione parte, né col mouse né con Spazio.
+    #[test]
+    fn card_in_movimento_non_si_tiene_premuta() {
+        use crate::TipoCardUi::Lettura;
+        use slint::platform::{Key, WindowEvent};
+        let carte = vec![crate::CardUi {
+            stato: "In chiusura…".into(),
+            narratore: "Garage, In chiusura…, sola lettura".into(),
+            ..super::card_casa("cover.garage", "Garage", Lettura)
+        }];
+        let (p, eventi) = super::pannello_comandi("casa", filtri_di_prova(), carte, vec![]);
+        p.on_tieni_premuto({
+            let e = eventi.clone();
+            move |m, az| e.borrow_mut().push(format!("premuto {m} {az}"))
+        });
+        let posizione = punto_sul(&p, &elemento(&p, "Garage, In chiusura…, sola lettura"));
+        p.window().dispatch_event(WindowEvent::PointerMoved { position: posizione });
+        p.window().dispatch_event(WindowEvent::PointerPressed { position: posizione, button: slint::platform::PointerEventButton::Left });
+        passa(5000);
+        p.window().dispatch_event(WindowEvent::PointerReleased { position: posizione, button: slint::platform::PointerEventButton::Left });
+        p.window().dispatch_event(WindowEvent::KeyPressed { text: Key::Space.into() });
+        passa(5000);
+        p.window().dispatch_event(WindowEvent::KeyReleased { text: Key::Space.into() });
+        assert!(eventi_di(&eventi).is_empty(), "{:?}", eventi_di(&eventi));
+    }
+
+    /// A riposo la card delicata non muove nulla: nessuna animazione, nessun timer acceso.
+    #[test]
+    fn card_delicata_a_riposo_non_anima() {
+        let (p, eventi, _) = pannello_garage();
+        let attive = || {
+            slint::platform::update_timers_and_animations();
+            i_slint_core::animations::CURRENT_ANIMATION_DRIVER.with(|d| d.has_active_animations())
+        };
+        passa(300);
+        assert!(!attive(), "a riposo nessuna animazione");
+        passa(4600);
+        assert!(eventi_di(&eventi).is_empty(), "il timer è spento a riposo");
+        premi_il_garage(&p);
+        passa(300);
+        assert!(attive(), "premuta: il riempimento avanza");
+        rilascia_il_garage(&p);
+        passa(100);
+        assert!(!attive(), "rilasciata: di nuovo nulla");
+    }
+
+    /// Col movimento ridotto il riempimento non si disegna e la card dice i secondi che restano.
+    #[test]
+    fn card_delicata_col_movimento_ridotto_conta_i_secondi() {
+        let (p, _, _) = pannello_garage();
+        p.global::<crate::Movimento>().set_ridotto(true);
+        slint::platform::update_timers_and_animations();
+        let riempimento = || ElementHandle::find_by_element_id(&p, "TieniPremuto::riempimento").next().expect("il riempimento").size().width;
+        premi_il_garage(&p);
+        passa(2000);
+        assert_eq!(riempimento(), 0.0, "col movimento ridotto il riempimento non si disegna");
+        passa(2100);
+        rilascia_il_garage(&p);
+    }
+
+    /// Col movimento normale il riempimento avanza a metà strada a metà pressione (la card intera).
+    #[test]
+    fn card_delicata_si_riempie_da_sinistra() {
+        let (p, _, _) = pannello_garage();
+        let intero = elemento(&p, NOME_GARAGE).size().width;
+        let riempimento = || ElementHandle::find_by_element_id(&p, "TieniPremuto::riempimento").next().expect("il riempimento").size().width;
+        assert_eq!(riempimento(), 0.0, "a riposo nessun riempimento");
+        premi_il_garage(&p);
+        passa(2000);
+        assert!((riempimento() - intero / 2.0).abs() <= intero * 0.06, "a metà strada è a metà della card: {} su {intero}", riempimento());
+        rilascia_il_garage(&p);
+        assert_eq!(riempimento(), 0.0, "al rilascio torna a zero");
+    }
+
+    /// Le foto della Casa con un garage, un cancello e una serratura finti (100 % e 175 %), a riposo e
+    /// col garage a metà pressione, nella cartella di `FOTO_DELICATE`. Non gira nella suite:
+    /// `FOTO_DELICATE=<cartella> cargo test foto_della_casa_delicata -- --ignored`.
+    #[test]
+    #[ignore = "scrive le foto del rapporto: si lancia a mano con FOTO_DELICATE"]
+    fn foto_della_casa_delicata() {
+        use crate::TipoCardUi::{Delicata, Lettura};
+        use slint::platform::WindowEvent;
+        let Some(cartella) = std::env::var_os("FOTO_DELICATE") else { return };
+        super::piattaforma_che_disegna();
+        let delicata = |id: &str, nome: &str, stato: &str, verbo: &str| {
+            let chiave = verbo.to_lowercase();
+            let infinito = if verbo == "Apri" { "aprire" } else { "chiudere" };
+            crate::CardUi {
+                stato: stato.into(),
+                verbo: verbo.into(),
+                azione: format!("{id}/{chiave}").into(),
+                narratore: format!("{nome}, {}, tieni premuto 4 secondi per {infinito}", stato.to_lowercase()).into(),
+                ..super::card_casa(id, nome, Delicata)
+            }
+        };
+        let lettura = |id: &str, nome: &str, stato: &str| crate::CardUi {
+            stato: stato.into(),
+            narratore: format!("{nome}, {stato}, sola lettura").into(),
+            ..super::card_casa(id, nome, Lettura)
+        };
+        let carte = vec![
+            delicata("cover.garage", "Garage", "Aperta", "Chiudi"),
+            delicata("cover.cancello", "Cancello", "Chiusa", "Apri"),
+            delicata("lock.porta", "Porta d'ingresso", "Chiusa", "Apri"),
+            delicata("lock.cantina", "Porta della cantina", "Aperta", "Chiudi"),
+            lettura("cover.garage2", "Garage nuovo", "In apertura…"),
+            lettura("lock.studio", "Porta dello studio", "Bloccata"),
+        ];
+        // Sei card: due righe, tutte in vista (con una terza riga la pagina scorre e il riempimento
+        // della prova non si vede: dubbio nel rapporto).
+        let (p, eventi) = super::pannello_comandi("casa", filtri_di_prova(), carte, vec![]);
+        let e = eventi.clone();
+        p.on_tieni_premuto(move |m, az| e.borrow_mut().push(format!("premuto {m} {az}")));
+        let e = eventi.clone();
+        p.on_tieni_rilasciato(move || e.borrow_mut().push("rilasciato".into()));
+        let logica = p.window().size().to_logical(p.window().scale_factor());
+        let scatta = |p: &Pannello, nome: &str| {
+            let foto = p.window().take_snapshot().expect("il disegno del pannello");
+            let (l, a) = (foto.width(), foto.height());
+            let byte: Vec<u8> = foto.as_slice().iter().flat_map(|px| [px.r, px.g, px.b, px.a]).collect();
+            image::save_buffer(std::path::Path::new(&cartella).join(nome), &byte, l, a, image::ExtendedColorType::Rgba8).expect("foto scritta");
+        };
+        for (scala, suffisso) in [(1.0_f32, "100"), (1.75, "175")] {
+            if scala != 1.0 {
+                p.window().dispatch_event(WindowEvent::ScaleFactorChanged { scale_factor: scala });
+                p.window().set_size(slint::PhysicalSize::new((logica.width * scala).round() as u32, (logica.height * scala).round() as u32));
+                p.global::<crate::Tema>().set_scala(scala);
+            }
+            passa(400);
+            // Il garage tenuto premuto a metà (2 s su 4): la pressione prima di ogni disegno, perché
+            // l'animazione del riempimento nasce alla prima lettura (come nelle foto del Task 6).
+            let (x, y) = centro(&elemento(&p, "Garage, aperta, tieni premuto 4 secondi per chiudere"));
+            let posizione = slint::LogicalPosition::new(x, y);
+            p.window().dispatch_event(WindowEvent::PointerMoved { position: posizione });
+            p.window().dispatch_event(WindowEvent::PointerPressed { position: posizione, button: slint::platform::PointerEventButton::Left });
+            slint::platform::update_timers_and_animations();
+            passa(2000);
+            let riempito = ElementHandle::find_by_element_id(&p, "TieniPremuto::riempimento").map(|r| r.size().width).fold(0.0_f32, f32::max);
+            assert!(riempito > 10.0, "il riempimento è a metà a 2 s: {riempito}; eventi {:?}; ridotto {}", eventi_di(&eventi), p.global::<crate::Movimento>().get_ridotto());
+            scatta(&p, &format!("casa-tieni-{suffisso}.png"));
+            p.window().dispatch_event(WindowEvent::PointerReleased { position: posizione, button: slint::platform::PointerEventButton::Left });
+            passa(100);
+            scatta(&p, &format!("casa-{suffisso}.png"));
         }
     }
 

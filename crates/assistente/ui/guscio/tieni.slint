@@ -24,6 +24,13 @@ export component TieniPremuto inherits Rectangle {
     in property <bool> attivo: true;
     // Il fuoco da tastiera lo vuole questo bottone (lo decide chi lo contiene, come per `Fuoco`).
     in property <bool> chiede;
+    // Dentro una card della Casa (Task 7): la card dà aspetto e testo (nome, parola e verbo), qui
+    // restano il riempimento sotto il testo, il tocco, il fuoco e il nome per Narrator; il bottone
+    // è grande quanto la card e ne prende il raggio (`border-radius` dal chiamante).
+    in property <bool> nella-card;
+    // Il nome per Narrator, se la card lo compone da sé («Garage, aperta, tieni premuto 4 secondi per
+    // chiudere»); vuoto: «Tieni premuto 4 secondi: <verbo>».
+    in property <string> nome-accessibile;
     out property <bool> sopra: area.has-hover;
     out property <bool> premendo: false;
     // Quanti secondi restano (4, 3, 2, 1) mentre è premuto, 4 a riposo.
@@ -43,7 +50,8 @@ export component TieniPremuto inherits Rectangle {
     height: 32px;
     border-radius: self.height / 2;
     clip: true;
-    background: area.has-hover && root.attivo ? Tema.neutro-sopra : Tema.neutro-fondo;
+    background: root.nella-card ? (area.has-hover && root.attivo ? Tema.g2 : transparent)
+        : area.has-hover && root.attivo ? Tema.neutro-sopra : Tema.neutro-fondo;
     accessible-role: none;
 
     function inizia(tasto: bool) {
@@ -79,6 +87,12 @@ export component TieniPremuto inherits Rectangle {
         }
     }
 
+    // Il verbo è cambiato («Chiudi» → «Apri»: lo stato dell'elemento è cambiato): la pressione non
+    // vale più, come un rilascio. Una pressione cominciata su un verbo non finisce mai su un altro.
+    changed verbo => {
+        root.finisci();
+    }
+
     // L'unico timer: acceso dalla pressione, spento dal rilascio o dallo scatto.
     // 4050 ms, non 4000: Rust vuole 4 s pieni dalla pressione che ha annotato (`delicata`), e il
     // timer parte dopo, ma al millisecondo; il riempimento (4000 ms) arriva in fondo un attimo prima.
@@ -101,7 +115,7 @@ export component TieniPremuto inherits Rectangle {
         background: Tema.tieni-riempimento;
     }
 
-    Text {
+    if !root.nella-card: Text {
         width: parent.width;
         height: parent.height;
         text: root.verbo + " · " + root.secondi + " s";
@@ -114,7 +128,7 @@ export component TieniPremuto inherits Rectangle {
         accessible-role: none;
     }
 
-    Rectangle {
+    if !root.nella-card: Rectangle {
         border-radius: parent.border-radius;
         border-width: 1px;
         border-color: Tema.bordo-ctl;
@@ -147,7 +161,7 @@ export component TieniPremuto inherits Rectangle {
     Fuoco {
         chiede: root.chiede && root.attivo;
         accessible-role: button;
-        accessible-label: "Tieni premuto 4 secondi: " + root.verbo;
+        accessible-label: root.nome-accessibile != "" ? root.nome-accessibile : "Tieni premuto 4 secondi: " + root.verbo;
         accessible-description: root.ridotto && root.premendo ? root.secondi + " s" : "";
         key-pressed(evento) => {
             if (evento.text == Key.Space && !evento.modifiers.alt && !evento.modifiers.control

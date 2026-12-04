@@ -174,6 +174,10 @@ fn entita_iniziali() -> BTreeMap<String, Entita> {
     );
     e("light.ingresso", "off", "Luce ingresso", Some("ingresso"), luce.clone());
     e("lock.porta", "locked", "Porta d'ingresso", Some("ingresso"), json!({}));
+    // Garage e cancello finti (ridisegno F5, Task 7): `open_cover`/`close_cover` li muovono subito
+    // (nessun «in apertura»), come `lock.lock`/`lock.unlock` la serratura. Mai il garage vero.
+    e("cover.garage", "open", "Garage", Some("ingresso"), json!({ "device_class": "garage", "supported_features": 3 }));
+    e("cover.cancello", "closed", "Cancello", Some("ingresso"), json!({ "device_class": "gate", "supported_features": 3 }));
     e("light.terrazzo", "off", "Luce terrazzo", Some("terrazzo"), luce);
     let (v, a) = temperatura("9.4");
     e("sensor.temperatura_esterna", &v, "Temperatura esterna", Some("terrazzo"), a);
@@ -468,6 +472,10 @@ fn servizio(v: &Value, id: &Value, stati: &Stati) -> (Value, Option<Value>) {
         (Some("light" | "switch"), "toggle") => if e.stato == "on" { "off" } else { "on" }.into(),
         (Some("light" | "switch"), "turn_on") => "on".into(),
         (Some("light" | "switch"), "turn_off") => "off".into(),
+        (Some("cover"), "open_cover") => "open".into(),
+        (Some("cover"), "close_cover") => "closed".into(),
+        (Some("lock"), "lock") => "locked".into(),
+        (Some("lock"), "unlock") => "unlocked".into(),
         // Solo del finto HA (in HA le `weather.*` non hanno servizi per questo): cambia condizione
         // e temperatura del meteo.
         (Some("weather"), "imposta") => {

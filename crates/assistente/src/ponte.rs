@@ -90,6 +90,83 @@ pub struct Preferito {
     /// La luminosità di una luce accesa, in percento (`LightEntity.brightness`, che il mapper dà
     /// già in percento e a luce spenta non dà): `None` per tutto il resto.
     pub luminosita: Option<u8>,
+    /// L'azione delicata che l'entità offre adesso (garage, cancello o serratura che stanno fermi):
+    /// si fa solo tenendo premuto 4 s (ridisegno F5, Task 7). Il `tipo` resta `Lettura`: chi non
+    /// conosce questo campo tratta l'entità come di sola lettura, mai come toccabile.
+    pub azione: Option<AzioneDelicata>,
+}
+
+/// Ciò che garage, cancelli e serrature sanno fare con la sola pressione lunga: il verbo dallo
+/// stato di adesso e il servizio di Home Assistant che lo esegue (ridisegno F5, Task 7). Non passa
+/// mai da `comando_per`, che un clic semplice può raggiungere.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct AzioneDelicata {
+    pub verbo: &'static str,
+    pub dominio: &'static str,
+    pub servizio: &'static str,
+}
+
+impl AzioneDelicata {
+    /// La parola con cui l'azione entra nell'id della guardia: «apri», «chiudi». Cambia con lo
+    /// stato, quindi una pressione cominciata su «Chiudi» non vale mai come «Apri».
+    pub fn chiave(&self) -> &'static str {
+        match self.verbo {
+            "Apri" => "apri",
+            _ => "chiudi",
+        }
+    }
+
+    /// Il verbo all'infinito, per Narrator («tieni premuto 4 secondi per chiudere»).
+    pub fn infinito(&self) -> &'static str {
+        match self.verbo {
+            "Apri" => "aprire",
+            _ => "chiudere",
+        }
+    }
+}
+
+/// L'entità è di quelle che si muovono solo con la pressione lunga: garage e cancelli (`cover` con
+/// `device_class` `garage` o `gate`) e serrature. Tapparelle, tende, allarme e termostati no.
+pub fn classe_delicata(e: &AppEntity) -> bool {
+    match e {
+        AppEntity::Cover(c) => matches!(c.device_class.as_deref(), Some("garage" | "gate")),
+        AppEntity::Lock(_) => true,
+        _ => false,
+    }
+}
+
+/// L'azione delicata che un'entità offre adesso, dallo stato: garage e cancello chiusi «Apri»
+/// (`cover.open_cover`), aperti «Chiudi» (`cover.close_cover`); serratura chiusa «Apri»
+/// (`lock.unlock`), aperta «Chiudi» (`lock.lock`). In movimento, bloccata, non disponibile o di
+/// stato sconosciuto: nessuna, la card resta in lettura. Mai `lock.open` (sblocca anche lo scrocco).
+pub fn azione_delicata(e: &AppEntity) -> Option<AzioneDelicata> {
+    if !base(e).is_available {
+        return None;
+    }
+    let apri = |dominio, servizio| AzioneDelicata { verbo: "Apri", dominio, servizio };
+    let chiudi = |dominio, servizio| AzioneDelicata { verbo: "Chiudi", dominio, servizio };
+    match e {
+        AppEntity::Cover(c) if classe_delicata(e) => match c.cover_state.as_str() {
+            "closed" => Some(apri("cover", "open_cover")),
+            "open" => Some(chiudi("cover", "close_cover")),
+            _ => None,
+        },
+        AppEntity::Lock(l) => match l.lock_state.as_str() {
+            "locked" => Some(apri("lock", "unlock")),
+            "unlocked" => Some(chiudi("lock", "lock")),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+/// Garage, cancello o serratura che si stanno muovendo adesso.
+fn in_movimento(e: &AppEntity) -> bool {
+    match e {
+        AppEntity::Cover(c) => matches!(c.cover_state.as_str(), "opening" | "closing"),
+        AppEntity::Lock(l) => matches!(l.lock_state.as_str(), "locking" | "unlocking"),
+        _ => false,
+    }
 }
 
 /// I campi comuni di ogni entità.
@@ -125,7 +202,10 @@ pub(crate) fn preferito(e: &AppEntity) -> Preferito {
             };
             (Tipo::Lettura, false, valore)
         }
-        // Tutto il resto si legge soltanto (i controlli arrivano con la milestone Casa).
+        // Garage, cancelli e serrature in movimento: la parola dice che sta succedendo («In apertura…»).
+        _ if classe_delicata(e) && b.is_available && in_movimento(e) => (Tipo::Lettura, false, format!("{}…", stato_in_lettura(e))),
+        // Tutto il resto si legge soltanto; garage, cancelli e serrature ferme hanno in più la loro
+        // `azione` delicata (il tipo resta lettura: un clic non le comanda mai).
         _ => (Tipo::Lettura, false, stato_in_lettura(e)),
     };
     Preferito {
@@ -140,6 +220,7 @@ pub(crate) fn preferito(e: &AppEntity) -> Preferito {
             AppEntity::Light(l) if l.is_on => l.brightness.filter(|b| b.is_finite()).map(|b| b.round().clamp(0.0, 100.0) as u8).filter(|&b| b > 0),
             _ => None,
         },
+        azione: azione_delicata(e),
     }
 }
 
@@ -239,7 +320,9 @@ pub fn luci_accese_in(menu: &MenuData, area: Option<&str>, ottimismo: &Ottimismo
 }
 
 /// Il servizio di Home Assistant che un tocco invoca: accende/spegne luci e interruttori,
-/// attiva le scene. Nulla per le entità non disponibili e per tutto il resto.
+/// attiva le scene. Nulla per le entità non disponibili e per tutto il resto. **Garage, cancelli e
+/// serrature non ci sono mai**: un tocco semplice (clic, Invio, Narrator, ricerca) non le muove; si
+/// muovono solo con `azione_delicata`, dopo la pressione lunga.
 pub fn comando_per(e: &AppEntity) -> Option<(&'static str, &'static str)> {
     if !base(e).is_available {
         return None;
@@ -655,6 +738,11 @@ pub struct Ponte {
     /// Il «tieni premuto» delle azioni delicate (ridisegno F5, Task 6): cosa è premuto e da quando;
     /// la guardia vera, l'interfaccia dà solo l'aspetto.
     delicata: RefCell<crate::delicata::Delicata>,
+    /// Solo nei test: i comandi delicati che il ponte ha mandato al servizio (entità, dominio,
+    /// servizio), per leggere **quale** servizio di Home Assistant è partito (il servizio di prova
+    /// non è connesso e dà solo un esito).
+    #[cfg(test)]
+    comandi_delicati: RefCell<Vec<(String, &'static str, &'static str)>>,
     stato_casa_mostrato: Cell<Option<crate::TipoStatoPaginaUi>>,
     /// I riassunti dei moduli seguono i dati solo a pannello aperto (Task 14h): da chiuso nessuno li
     /// guarda (la pillola mostra umore e voci in attesa).
@@ -921,6 +1009,8 @@ pub fn collega(
         azione_carta_casa: Cell::new(""),
         card_casa_dal: Cell::new(Instant::now()),
         delicata: RefCell::new(crate::delicata::Delicata::default()),
+        #[cfg(test)]
+        comandi_delicati: RefCell::new(Vec::new()),
         stato_casa_mostrato: Cell::new(None),
         modelli_vivi: Cell::new(false),
         pensa_da: Cell::new(None),
@@ -1160,6 +1250,10 @@ impl Ponte {
                     self.sveglia_ottimismo.stop();
                 }
                 *self.stato.borrow_mut() = s;
+                // Senza la casa nessuna pressione lunga vale: il garage non si comanda alla cieca.
+                if !self.connesso() {
+                    self.delicata.borrow_mut().rilascia();
+                }
                 // Con la connessione cambiano la pagina (le card si possono toccare, la sintesi e lo
                 // stato) e la carta.
                 self.casa_cambiata();
@@ -1185,6 +1279,9 @@ impl Ponte {
                 sorgenti_lati::casa(&menu);
                 *self.menu.borrow_mut() = Some(menu);
                 *self.dati_delle.borrow_mut() = Some(adesso_hh_mm());
+                // Il garage, il cancello o la serratura che si stava tenendo premuti sono cambiati:
+                // la pressione non vale più (il verbo è un altro, o non c'è più).
+                self.delicata_dopo_dati();
                 self.casa_cambiata();
                 self.aggiorna_pannello();
             }
@@ -2049,7 +2146,12 @@ impl Ponte {
         });
         p.on_tieni_completato(|modulo, azione| {
             if let Some(ponte) = ponte() {
-                ponte.tieni_completato(&modulo, &azione, Instant::now());
+                // L'esito non si mostra, di proposito: un garage o una serratura non si dipingono
+                // «già fatti» (nessuno stato ottimistico: la card cambia solo quando Home Assistant
+                // dice «in chiusura»), e un comando che HA rifiuta torna da sé come «Non riuscito»
+                // (`CasaEvento::Esito`). `Rifiutata` è la guardia che dice no (nulla è successo) e
+                // `SenzaEsecutore` è già tracciato in stderr da `esegui_delicata`.
+                let _esito = ponte.tieni_completato(&modulo, &azione, Instant::now());
             }
         });
         self.aggiorna_riga_sinistra(p);
@@ -3080,10 +3182,48 @@ pub(crate) mod test {
     }
 
     pub fn serratura(id: &str) -> AppEntity {
+        serratura_in(id, "locked")
+    }
+
+    /// Una serratura nello stato di Home Assistant dato («unlocked», «jammed», «unlocking»…).
+    pub fn serratura_in(id: &str, stato: &str) -> AppEntity {
         AppEntity::Lock(LockEntity {
-            base: BaseEntity { state: "locked".into(), ..base(id, true) },
-            lock_state: "locked".into(),
+            base: BaseEntity { state: stato.into(), ..base(id, true) },
+            lock_state: stato.into(),
         })
+    }
+
+    /// Una `cover` con la sua `device_class` («garage», «gate», «shutter»…) nello stato dato
+    /// («open», «closed», «opening»…); il nome è «Nome {id}» come per gli altri aiutanti.
+    pub fn cover(id: &str, classe: Option<&str>, stato: &str) -> AppEntity {
+        AppEntity::Cover(CoverEntity {
+            base: BaseEntity { state: stato.into(), ..base(id, true) },
+            cover_state: stato.into(),
+            position: None,
+            tilt: None,
+            supports_position: false,
+            supports_tilt: false,
+            device_class: classe.map(str::to_owned),
+        })
+    }
+
+    /// Un garage nello stato dato; la stessa entità non disponibile (`unavailable`) con `non_disponibile`.
+    pub fn garage(id: &str, stato: &str) -> AppEntity {
+        cover(id, Some("garage"), stato)
+    }
+
+    pub fn non_disponibile(e: AppEntity) -> AppEntity {
+        match e {
+            AppEntity::Cover(mut c) => {
+                c.base = BaseEntity { state: "unavailable".into(), is_available: false, ..c.base };
+                AppEntity::Cover(c)
+            }
+            AppEntity::Lock(mut l) => {
+                l.base = BaseEntity { state: "unavailable".into(), is_available: false, ..l.base };
+                AppEntity::Lock(l)
+            }
+            altro => altro,
+        }
     }
 
     /// Un `MenuData` di prova; i sensori di preferiti e stanze sono anche fra i sensori numerici,
@@ -3158,6 +3298,55 @@ pub(crate) mod test {
         assert!(!preferito(&luce_non_disponibile("light.giardino")).disponibile);
     }
 
+    /// Ridisegno F5, Task 7: i servizi di garage, cancelli e serrature, dallo stato. Per la serratura
+    /// solo `lock.lock` e `lock.unlock`, mai `lock.open` (sbloccherebbe anche lo scrocco).
+    #[test]
+    fn azione_delicata_dallo_stato() {
+        let az = |e: AppEntity| azione_delicata(&e).map(|a| (a.verbo, a.dominio, a.servizio));
+        assert_eq!(az(garage("cover.g", "closed")), Some(("Apri", "cover", "open_cover")));
+        assert_eq!(az(garage("cover.g", "open")), Some(("Chiudi", "cover", "close_cover")));
+        assert_eq!(az(cover("cover.c", Some("gate"), "closed")), Some(("Apri", "cover", "open_cover")));
+        assert_eq!(az(cover("cover.c", Some("gate"), "open")), Some(("Chiudi", "cover", "close_cover")));
+        assert_eq!(az(serratura_in("lock.p", "locked")), Some(("Apri", "lock", "unlock")));
+        assert_eq!(az(serratura_in("lock.p", "unlocked")), Some(("Chiudi", "lock", "lock")));
+        for stato in ["opening", "closing", "stopped", "unknown"] {
+            assert_eq!(az(garage("cover.g", stato)), None, "{stato}");
+        }
+        for stato in ["locking", "unlocking", "jammed", "unknown"] {
+            assert_eq!(az(serratura_in("lock.p", stato)), None, "{stato}");
+        }
+        assert_eq!(az(non_disponibile(garage("cover.g", "open"))), None);
+        assert_eq!(az(non_disponibile(serratura("lock.p"))), None);
+        // Tapparelle e tende: nessuna azione, qualunque stato.
+        assert_eq!(az(cover("cover.t", Some("shutter"), "open")), None);
+        assert_eq!(az(cover("cover.t", None, "closed")), None);
+        // Il servizio `lock.open` non esiste per noi: lo si cerca in ogni stato possibile.
+        for stato in ["locked", "unlocked", "locking", "unlocking", "jammed", "open", "unknown"] {
+            assert_ne!(az(serratura_in("lock.p", stato)).map(|(_, _, s)| s), Some("open"), "{stato}");
+        }
+        // Il verbo e la sua chiave per la guardia (mai lo stesso fra «Apri» e «Chiudi»).
+        let apri = azione_delicata(&garage("cover.g", "closed")).unwrap();
+        let chiudi = azione_delicata(&garage("cover.g", "open")).unwrap();
+        assert_eq!((apri.chiave(), apri.infinito(), chiudi.chiave(), chiudi.infinito()), ("apri", "aprire", "chiudi", "chiudere"));
+    }
+
+    /// Un tocco semplice (`comando_per`, da cui passano clic, Invio, Narrator e ricerca) non ha mai
+    /// un comando per garage, cancelli e serrature, qualunque stato abbiano.
+    #[test]
+    fn un_tocco_non_comanda_le_delicate() {
+        for stato in ["open", "closed", "opening", "closing"] {
+            assert_eq!(comando_per(&garage("cover.g", stato)), None, "{stato}");
+            assert_eq!(comando_per(&cover("cover.c", Some("gate"), stato)), None, "{stato}");
+        }
+        for stato in ["locked", "unlocked", "jammed"] {
+            assert_eq!(comando_per(&serratura_in("lock.p", stato)), None, "{stato}");
+        }
+        for e in [garage("cover.g", "open"), serratura("lock.p")] {
+            assert!(!voce_toccabile(&preferito(&e), true), "una card delicata non è toccabile");
+            assert_eq!(preferito(&e).tipo, Tipo::Lettura);
+        }
+    }
+
     #[test]
     fn niente_comando_su_sensore() {
         assert_eq!(comando_per(&sensore("sensor.t", "21.5", Some("°C"))), None);
@@ -3174,6 +3363,7 @@ pub(crate) mod test {
             disponibile: true,
             errore: None,
             luminosita: None,
+            azione: None,
         }
     }
 

@@ -323,8 +323,11 @@ export component Pannello inherits Window {
     property <int> carte: min(4, moduli.length);
     // Il fuoco è sul bottone «tieni premuto» di una carta (azione delicata): Spazio tenuto giù lo
     // governa lui, Invio non fa nulla.
-    property <bool> fuoco-su-delicata: pool-attivo && fuoco >= 0 && fuoco < 2 * carte && mod(fuoco, 2) == 1
-        && moduli[floor(fuoco / 2)].azione-delicata;
+    // Anche nella Casa: la card delicata (garage, cancello, serratura: `verbo` pieno) col fuoco.
+    property <bool> fuoco-su-delicata: (pool-attivo && fuoco >= 0 && fuoco < 2 * carte && mod(fuoco, 2) == 1
+        && moduli[floor(fuoco / 2)].azione-delicata)
+        || (vista == "casa" && zona == Zona.contenuto && comandi-pieno && comandi-lato-valido == 1 && n-card > 0
+        && comandi-card[card-valida].verbo != "");
     // Dove va il fuoco quando la voce che ti aspetta compare o cambia: su «Nega»; senza «Nega» (una
     // voce col solo pulsante delicato) su «Apri», che porta al permesso intero; se quel pulsante è
     // «Consenti» (testo intero nella voce) mai su di lui, ma su «+N» o sulla prima carta (-1 se non
@@ -1982,6 +1985,7 @@ export component Pannello inherits Window {
                         fuoco: root.comandi-indice;
                         lato: root.comandi-lato-valido;
                         con-fuoco: da-tastiera && zona == Zona.contenuto && vista == "casa";
+                        attiva: root.aperto && vista == "casa";
                         // Il clic su un filtro lo sceglie; su una card o una scena la tocca.
                         scegli-filtro(i) => {
                             da-tastiera = false;
@@ -1991,6 +1995,10 @@ export component Pannello inherits Window {
                             da-tastiera = false;
                             root.tocca-card(root.comandi-modulo, id);
                         }
+                        // Garage, cancelli e serrature: solo tenendo premuto (la guardia è in Rust).
+                        tieni-premuto(azione) => { root.tieni-premuto(root.comandi-modulo, azione); }
+                        tieni-rilasciato => { root.tieni-rilasciato(); }
+                        tieni-completato(azione) => { root.tieni-completato(root.comandi-modulo, azione); }
                     }
 
                     if !root.comandi-pieno: StatoPagina {

@@ -974,6 +974,31 @@ mod tests {
         }
     }
 
+    /// Ridisegno F5, Task 7: la `device_class` di una tapparella o di un garage arriva dall'attributo
+    /// di Home Assistant (garage e cancelli si distinguono dalle tapparelle solo da lì); senza
+    /// attributo resta vuota.
+    #[test]
+    fn la_cover_porta_la_device_class() {
+        let m = EntityMapper::new();
+        let indici = Indici::new(vec![], vec![], vec![]);
+        let cover = |id: &str, stato_ha: &str, classe: Option<&str>| {
+            let mut s = stato(id);
+            s.state = stato_ha.into();
+            s.attributes = match classe {
+                Some(c) => json!({ "friendly_name": id, "device_class": c }),
+                None => json!({ "friendly_name": id }),
+            };
+            match m.mappa_entita(&indici, &s) {
+                Some(AppEntity::Cover(c)) => (c.device_class, c.cover_state),
+                altro => panic!("non è una cover: {altro:?}"),
+            }
+        };
+        assert_eq!(cover("cover.garage", "closed", Some("garage")), (Some("garage".into()), "closed".into()));
+        assert_eq!(cover("cover.cancello", "open", Some("gate")), (Some("gate".into()), "open".into()));
+        assert_eq!(cover("cover.tapparella", "open", Some("shutter")).0.as_deref(), Some("shutter"));
+        assert_eq!(cover("cover.senza", "open", None).0, None);
+    }
+
     /// Giro di correzioni 1 del 14h: un dispositivo figlio (HA 2026.9+) senza stanza prende quella
     /// del padre, come `async_get_effective_area_id`; con la sua stanza vale la sua; un livello solo.
     #[test]
