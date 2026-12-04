@@ -61,9 +61,13 @@ impl Ponte {
             (r.moduli_ui(), tono_ui(r.tono_isola()))
         };
         // L'elemento premuto non c'è più (o non ha più un'azione delicata): la pressione non vale.
+        // Le card della Casa («casa/<entità>/<verbo>») non sono carte di modulo: la loro validità
+        // la controlla `delicata_dopo_dati` sui dati veri, qui non si toccano (altrimenti ogni
+        // campione del PC farebbe cadere la pressione).
         let premuto = self.delicata.borrow().premuto().map(str::to_owned);
         if let Some(id) = premuto {
-            if !voci.iter().any(|m| m.azione_delicata && id_delicata(&m.id, &m.azione_id) == id) {
+            let e_card_di_casa = id.split_once('/').is_some_and(|(modulo, azione)| azione_di_casa(modulo, azione).is_some());
+            if !e_card_di_casa && !voci.iter().any(|m| m.azione_delicata && id_delicata(&m.id, &m.azione_id) == id) {
                 self.delicata.borrow_mut().annulla_se(&id);
             }
         }
@@ -1000,6 +1004,64 @@ mod test {
         assert_eq!(ponte.tieni_completato("casa", CHIUDI, t + ms(6000)), Esito::Rifiutata);
         dai_tempo();
         assert_eq!(esiti.load(Ordering::SeqCst), 1);
+    }
+
+    /// Un campione del PC (un riassunto che cambia) arriva durante la pressione di una card di
+    /// Casa: la pressione non cade e a 4 s il comando parte, una volta sola.
+    #[test]
+    fn campione_del_pc_non_annulla_la_pressione_di_casa() {
+        let (_s, ponte, esiti, _c) = ponte_con(vec![garage(GARAGE, "open")]);
+        let t = Instant::now();
+        ponte.tieni_premuto("casa", CHIUDI, t);
+        for titolo in ["12 %", "15 %", "9 %"] {
+            let mut r = crate::moduli::pc::riassunto(None);
+            r.titolo = titolo.into();
+            assert!(ponte.moduli_accetta("pc", r), "il riassunto del PC è cambiato");
+            ponte.moduli_scrivi();
+            assert_eq!(ponte.delicata.borrow().premuto(), Some("casa/cover.garage/chiudi"), "il campione non annulla");
+        }
+        assert_eq!(ponte.tieni_completato("casa", CHIUDI, t + ms(4000)), Esito::Eseguita);
+        aspetta_esiti(&esiti, 1);
+        assert_eq!(*ponte.comandi_delicati.borrow(), [(GARAGE.to_owned(), "cover", "close_cover")]);
+        assert_eq!(ponte.tieni_completato("casa", CHIUDI, t + ms(6000)), Esito::Rifiutata);
+        dai_tempo();
+        assert_eq!(esiti.load(Ordering::SeqCst), 1, "un solo comando");
+    }
+
+    /// Con i campioni del PC in corso, la card di Casa cade ancora se l'entità cambia verbo (via
+    /// `delicata_dopo_dati`) e non parte mai il verbo opposto.
+    #[test]
+    fn campione_del_pc_e_stato_cambiato_la_pressione_cade() {
+        let (_s, ponte, esiti, _c) = ponte_con(vec![garage(GARAGE, "open")]);
+        let t = Instant::now();
+        ponte.tieni_premuto("casa", CHIUDI, t);
+        ponte.moduli_scrivi();
+        ponte.ricevi(CasaEvento::Dati(Arc::new(menu(vec![], vec![vec![garage(GARAGE, "closed")]]))));
+        assert_eq!(ponte.delicata.borrow().premuto(), None);
+        ponte.moduli_scrivi();
+        for azione in [CHIUDI, APRI] {
+            assert_eq!(ponte.tieni_completato("casa", azione, t + ms(4000)), Esito::Rifiutata, "{azione}");
+        }
+        dai_tempo();
+        assert_eq!(esiti.load(Ordering::SeqCst), 0);
+        assert!(ponte.comandi_delicati.borrow().is_empty());
+    }
+
+    /// Una carta di MODULO delicata che sparisce dal registro annulla ancora la pressione, anche
+    /// quando la scrittura è causata da un campione del PC.
+    #[test]
+    fn carta_di_modulo_sparita_annulla_ancora_con_campione_del_pc() {
+        let (_spegni, ponte, _pillola, _cartella) = ponte_di_prova();
+        assert!(ponte.moduli_accetta("casa", riassunto_garage(true)));
+        let t = Instant::now();
+        ponte.tieni_premuto("casa", "garage.chiudi", t);
+        assert_eq!(ponte.delicata.borrow().premuto(), Some("casa/garage.chiudi"));
+        assert!(ponte.moduli_accetta("casa", riassunto_garage(false)));
+        let mut r = crate::moduli::pc::riassunto(None);
+        r.titolo = "33 %".into();
+        assert!(ponte.moduli_accetta("pc", r));
+        ponte.moduli_scrivi();
+        assert_eq!(ponte.delicata.borrow().premuto(), None);
     }
 
     /// Chiuso: «Apri» chiama `cover.open_cover`; la serratura `lock.unlock` / `lock.lock`, mai `lock.open`.
