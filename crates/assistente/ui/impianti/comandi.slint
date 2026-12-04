@@ -11,8 +11,9 @@
 // o su una scena la tocca: decide Rust (`filtro-pagina`, `tocca-card`).
 import { Tema } from "../tema.slint";
 import { Icone, Icona } from "../icone.slint";
-import { CardUi, FiltroUi, GenereUi, TipoCardUi } from "../voci.slint";
+import { CardUi, FiltroUi, GenereUi, TipoCardUi, LivelloUi } from "../voci.slint";
 import { Anello, Fuoco, EtichettaMono } from "../componenti.slint";
+import { SegnoLivello } from "../guscio/segno_livello.slint";
 
 // Le misure dell'impianto, condivise col pannello e coi test: i filtri larghi `largo-filtri` da y
 // `cima`, la griglia da x `x-griglia`, card alte `alto-card` con lo `spazio` fra l'una e l'altra.
@@ -33,6 +34,9 @@ export component FiltroComandi inherits Rectangle {
     in property <bool> anello;
     in property <int> indice;
     in property <int> totale;
+    // Il livello della Coda (ridisegno F5, Task 5): se non è `nessuno` il filtro disegna il segno
+    // del livello al posto dell'icona della stanza. Casa e Collegamenti lo lasciano `nessuno`.
+    in property <LivelloUi> livello: LivelloUi.nessuno;
     callback scegli();
 
     height: 32px;
@@ -48,13 +52,20 @@ export component FiltroComandi inherits Rectangle {
 
     Fuoco { chiede: root.anello; }
 
-    Icona {
+    // L'icona -6 («nessuna»: «Tutte» della Coda) non disegna nulla, ma il nome resta allineato.
+    if root.livello == LivelloUi.nessuno && root.filtro.icona != -6: Icona {
         x: 10px;
         y: (parent.height - self.height) / 2;
         width: 16px;
         height: 16px;
         source: Icone.di-stanza(root.filtro.icona);
         colorize: root.scelto ? Tema.icona-attiva : Tema.icona;
+    }
+
+    if root.livello != LivelloUi.nessuno: SegnoLivello {
+        x: 10px;
+        y: (parent.height - self.height) / 2;
+        livello: root.livello;
     }
 
     // Nome e numero li dice già il filtro (accessible-label): i testi non si ripetono.

@@ -137,6 +137,25 @@ export struct VoceAttesaUi {
     permesso: PermessoUi,
 }
 
+// Una riga della Coda (ridisegno F5, Task 5; `coda::righe`, scritta da `Ponte::coda_scrivi`):
+// `genere` 0 intestazione di livello (24 alta, `titolo` già maiuscolo, il livello in `voce.livello`),
+// 1 voce (`voce` intera; `aperto` vero se sta sotto un gruppo aperto: rientra), 2 gruppo (`titolo`
+// «Notifiche di Casa: 3 avvisi», `quante`, `aperto`, `voce.id` la CHIAVE DI APERTURA che
+// `apri-gruppo` rimanda a Rust, `voce.livello` e `voce.icona` quelli del gruppo). `destinazione`:
+// la vista a cui «vai» porta, vuota se la voce non ne ha una (o è un permesso: si apre col suo
+// «Apri»). `narratore`: il nome intero per Narrator di un gruppo o di un'intestazione. `y`: dove
+// sta la riga nell'elenco (le intestazioni sono più basse delle righe; lo somma Rust).
+export struct RigaCodaUi {
+    genere: int,
+    voce: VoceAttesaUi,
+    titolo: string,
+    quante: int,
+    aperto: bool,
+    destinazione: string,
+    narratore: string,
+    y: length,
+}
+
 // Un ambiente di Home Assistant nelle Impostazioni (vedi `ponte::aggiorna_ambienti`).
 // `stato`: la parola dello stato («Connesso», «Non attivo»…); `tono`: colore del pallino;
 // `collegato`: connesso o che ci prova (pulsante «Disconnetti»).

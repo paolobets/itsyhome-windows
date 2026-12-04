@@ -177,8 +177,11 @@ pub(crate) fn collega_fuoco(p: &Pannello) {
     });
 }
 
-/// Dove sta la voce `id` fra le voci in attesa (-1: non c'è). Per `indice-voce` del pannello: il
-/// permesso aperto nella Coda segue il suo id quando cambia posto (ridisegno F2, Task 3).
+/// Dove sta la voce `id` fra le voci in attesa (-1: non c'è). Dal ridisegno F5 (Task 5) il ponte
+/// risponde a `indice-voce` con le righe della Coda (`Ponte::coda_indice_riga`: ci sono anche le
+/// intestazioni e i gruppi); questa serve ai test del pannello senza ponte, dove le righe sono
+/// una per voce.
+#[cfg(test)]
 pub(crate) fn indice_voce(voci: &impl Model<Data = crate::VoceAttesaUi>, id: &str) -> i32 {
     voci.iter().position(|v| v.id == id).map_or(-1, |i| i as i32)
 }

@@ -1,0 +1,30 @@
+// Il segno del livello di una voce «In attesa» (ridisegno F1, Task 7; spostato qui nel F5, Task 5
+// perché lo disegnano insieme la riga della Coda e il filtro del suo livello): la forma dice lo
+// stato oltre al colore (occhietti tondi per «ti aspetta», a mandorla per «guarda presto», un
+// trattino per «quando vuoi»). 15 × 8, decorativo: il livello lo dice il nome di chi lo contiene.
+import { Tema } from "../tema.slint";
+import { LivelloUi, TonoModuloUi } from "../voci.slint";
+import { Occhietti } from "occhietti.slint";
+
+export component SegnoLivello inherits Rectangle {
+    in property <LivelloUi> livello;
+
+    width: 15px;
+    height: 8px;
+
+    if root.livello == LivelloUi.bloccante || root.livello == LivelloUi.attenzione: Occhietti {
+        x: 0;
+        y: 0;
+        dock: true;
+        tono: root.livello == LivelloUi.bloccante ? TonoModuloUi.aspetta : TonoModuloUi.guarda;
+        colore: Tema.colore-livello(root.livello);
+    }
+    if root.livello == LivelloUi.informazione: Rectangle {
+        x: 2px;
+        y: (parent.height - self.height) / 2;
+        width: 11px;
+        height: 2px;
+        border-radius: 1px;
+        background: Tema.colore-livello(root.livello);
+    }
+}

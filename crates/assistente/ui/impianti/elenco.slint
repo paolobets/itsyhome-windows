@@ -1,48 +1,96 @@
-// L'impianto Elenco (spec §5.7, ridisegno F1 Task 7): righe uniformi da 40 con segno, icona del
-// modulo, titolo che decide, «livello · modulo» e fino a 2 pulsanti; testata col totale scritto;
-// scorrimento con la riga col fuoco portata in vista. Lo usa la Coda minima («In attesa»); la
-// pagina Agenti sta sull'impianto Elenco + dettaglio (`elenco_dettaglio.slint`, ridisegno F2). La
-// testata è quella comune (`guscio/pagina.slint`), alta 28 qui fino a F5 (pre-flight C11).
+// L'impianto Elenco (spec §5.7, ridisegno F1 Task 7 e F5 Task 5): a sinistra, se ci sono, i filtri
+// (colonna da 172, lo stesso componente dei filtri di Casa: «Tutte» e i tre livelli col numero);
+// a destra, da x 188, le righe della Coda. Righe alte 40 sul passo di 44 (riga + 4), intestazioni di
+// livello alte 24 nel filtro «Tutte», righe di gruppo («Notifiche di Casa: 3 avvisi») che si aprono
+// sul posto. Ogni voce: segno del livello, icona del modulo, titolo che decide, «livello · modulo»,
+// fino a 2 pulsanti e «vai» alla sua destinazione. Testata col totale scritto; scorrimento con la
+// riga col fuoco portata in vista e, se ce n'è ancora sotto, la sfumatura della bozza (36). La
+// pagina Agenti sta sull'impianto Elenco + dettaglio (`elenco_dettaglio.slint`, ridisegno F2).
 //
 // Un permesso (voce con un pulsante delicato) nella riga non offre «Consenti» ma «Apri»: si apre
 // al posto dell'elenco nel componente `Permesso` del guscio (ridisegno F2, Task 3), col testo
 // intero, e «Consenti» compare solo dopo che il fondo del testo si è visto (regola M3: mai un
 // consenso a un comando che non si è potuto leggere; spec M3 r. 97, dec. 11). Il `Permesso` lo
-// tiene il pannello, fisso (pre-flight C1): qui, a permesso aperto (`aperta`), resta solo il posto.
+// tiene il pannello, fisso (pre-flight C1): qui, a permesso aperto (`aperta`), resta solo il posto
+// (niente filtri, niente righe). Un permesso non si raggruppa mai e non ha «vai».
 //
 // La tastiera la governa il pannello (`tasti`): qui arrivano solo gli indici della riga e del
-// pulsante col fuoco, già validi, e il fuoco vero si sposta da sé (`Fuoco`, `Pulsante.chiede-fuoco`)
-// perché Narrator legga ruolo e nome. Nessun pulsante si preme dalla sua tastiera. «Nega» e
-// «Consenti» sono entrambi neutri (regola M3, `RegolaPulsanti`): il colore inviterebbe a concedere.
+// pulsante col fuoco, già validi (il pulsante numero «quanti sono i pulsanti» è «vai»), e il fuoco
+// vero si sposta da sé (`Fuoco`, `Pulsante.chiede-fuoco`) perché Narrator legga ruolo e nome.
+// Nessun pulsante si preme dalla sua tastiera. «Nega» e «Consenti» sono entrambi neutri (regola
+// M3, `RegolaPulsanti`): il colore inviterebbe a concedere.
 import { Tema } from "../tema.slint";
-import { VoceAttesaUi, LivelloUi, TonoModuloUi } from "../voci.slint";
-import { Anello, Fuoco, Pulsante, RegolaPulsanti } from "../componenti.slint";
-import { Occhietti } from "../guscio/occhietti.slint";
+import { Icone } from "../icone.slint";
+import { VoceAttesaUi, LivelloUi, RigaCodaUi, FiltroUi } from "../voci.slint";
+import { Anello, Fuoco, Pulsante, RegolaPulsanti, EtichettaMono } from "../componenti.slint";
+import { SegnoLivello } from "../guscio/segno_livello.slint";
 import { Permessi } from "../guscio/permesso.slint";
 import { TestataPagina } from "../guscio/pagina.slint";
+import { FiltroComandi, GeometriaComandi } from "comandi.slint";
 
-// Il segno del livello: la forma dice lo stato oltre al colore (occhietti tondi per «ti aspetta»,
-// a mandorla per «guarda presto», un trattino per «quando vuoi»). 15 × 8, decorativo.
-component SegnoLivello inherits Rectangle {
-    in property <LivelloUi> livello;
+// «vai»: 32 × 32 neutro con la freccia (un `Path`, mai un glifo) verso la destinazione della voce.
+// Per Narrator un pulsante con nome «Vai a Casa».
+component PulsanteVai inherits Rectangle {
+    in property <string> nome;
+    in property <bool> anello;
+    callback premuto();
 
-    width: 15px;
-    height: 8px;
+    width: 32px;
+    height: 32px;
+    border-radius: 9px;
+    background: area.has-hover ? Tema.neutro-sopra : Tema.neutro-fondo;
+    accessible-role: button;
+    accessible-label: root.nome;
+    accessible-action-default => { root.premuto(); }
 
-    if root.livello == LivelloUi.bloccante || root.livello == LivelloUi.attenzione: Occhietti {
-        x: 0;
-        y: 0;
-        dock: true;
-        tono: root.livello == LivelloUi.bloccante ? TonoModuloUi.aspetta : TonoModuloUi.guarda;
-        colore: Tema.colore-livello(root.livello);
-    }
-    if root.livello == LivelloUi.informazione: Rectangle {
-        x: 2px;
+    Fuoco { chiede: root.anello; }
+
+    Path {
+        x: (parent.width - self.width) / 2;
         y: (parent.height - self.height) / 2;
-        width: 11px;
-        height: 2px;
-        border-radius: 1px;
-        background: Tema.colore-livello(root.livello);
+        width: 7px;
+        height: 12px;
+        viewbox-width: 7;
+        viewbox-height: 12;
+        commands: "M 1 1 L 6 6 L 1 11";
+        stroke: Tema.testo;
+        stroke-width: 1.8px;
+        stroke-line-cap: round;
+        stroke-line-join: round;
+        accessible-role: none;
+    }
+
+    area := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.premuto(); }
+    }
+
+    if root.anello: Anello {
+        raggio: parent.border-radius;
+        distanza: -2px;
+    }
+}
+
+// L'intestazione di un livello, 24 alta, nel filtro «Tutte»: segno e nome in mono maiuscolo nel
+// colore del livello (`titolo` è già maiuscolo, lo scrive Rust). Per Narrator un testo.
+component IntestazioneCoda inherits Rectangle {
+    in property <RigaCodaUi> riga;
+
+    height: 24px;
+    accessible-role: text;
+    accessible-label: root.riga.narratore;
+
+    SegnoLivello {
+        x: 10px;
+        y: 10px;
+        livello: root.riga.voce.livello;
+    }
+
+    EtichettaMono {
+        x: 34px;
+        y: parent.height - 4px - self.preferred-height;
+        text: root.riga.titolo;
+        color: Tema.colore-livello(root.riga.voce.livello);
     }
 }
 
@@ -53,17 +101,25 @@ export component RigaElenco inherits Rectangle {
     in property <VoceAttesaUi> voce;
     in property <int> indice;
     in property <int> totale;
-    // Il fuoco da tastiera è sulla riga (vero) o su un suo pulsante (indice, -1 nessuno).
+    // Il fuoco da tastiera è sulla riga (vero) o su un suo pulsante (indice, -1 nessuno); l'indice
+    // «quanti sono i pulsanti» è «vai».
     in property <bool> fuoco-riga;
     in property <int> fuoco-pulsante: -1;
     // La guardia di Rust in corso (l'`Inerzia` del pannello): in una riga col permesso il pulsante
     // non delicato («Nega») passa da lei e si vede inerte; «Apri» (porta solo al permesso) e i
     // pulsanti delle altre voci (`azione`, senza guardia) no.
     in property <bool> inerte;
+    // La vista a cui «vai» porta; vuota: la riga non ha «vai».
+    in property <string> destinazione;
+    // Sta sotto un gruppo aperto: rientra.
+    in property <bool> rientrata;
     property <bool> con-guardia: root.inerte && Permessi.chiede(root.voce);
+    property <length> rientro: root.rientrata ? 14px : 0px;
     // Clic sulla riga o su «Apri».
     callback scelta();
     callback azione(string);
+    // «vai».
+    callback vai();
 
     height: 40px;
     border-radius: Tema.raggio-m;
@@ -83,13 +139,13 @@ export component RigaElenco inherits Rectangle {
     }
 
     SegnoLivello {
-        x: 10px;
+        x: 10px + root.rientro;
         y: (parent.height - self.height) / 2;
         livello: root.voce.livello;
     }
 
     Image {
-        x: 34px;
+        x: 34px + root.rientro;
         y: (parent.height - self.height) / 2;
         width: 16px;
         height: 16px;
@@ -100,7 +156,7 @@ export component RigaElenco inherits Rectangle {
     }
 
     Text {
-        x: 60px;
+        x: 60px + root.rientro;
         y: 4px;
         width: pulsanti.x - self.x - 12px;
         text: voce.titolo;
@@ -112,7 +168,7 @@ export component RigaElenco inherits Rectangle {
     }
 
     Text {
-        x: 60px;
+        x: 60px + root.rientro;
         y: 22px;
         width: pulsanti.x - self.x - 12px;
         text: voce.sotto;
@@ -168,6 +224,11 @@ export component RigaElenco inherits Rectangle {
                 }
             }
         }
+        if root.destinazione != "": PulsanteVai {
+            nome: "Vai a " + root.voce.modulo;
+            anello: root.fuoco-pulsante == root.voce.pulsanti.length;
+            premuto => { root.vai(); }
+        }
     }
 
     // L'anello sul bordo della riga (dentro: la lista ritaglia ai suoi lati).
@@ -177,15 +238,99 @@ export component RigaElenco inherits Rectangle {
     }
 }
 
+// La riga di un gruppo (D3): «Notifiche di Casa: 3 avvisi» col segno del livello, l'icona del
+// modulo e la freccia giù (chiuso) o su (aperto); Invio o clic la apre e la richiude. Per Narrator
+// il nome intero e «espandibile», aperto o chiuso.
+component RigaGruppo inherits Rectangle {
+    in property <RigaCodaUi> riga;
+    in property <int> indice;
+    in property <int> totale;
+    in property <bool> fuoco-riga;
+    callback scelta();
+
+    height: 40px;
+    border-radius: Tema.raggio-m;
+    background: area.has-hover || fuoco-riga ? Tema.scheda-sopra : transparent;
+    accessible-role: list-item;
+    accessible-label: root.riga.narratore;
+    accessible-expandable: true;
+    accessible-expanded: root.riga.aperto;
+    accessible-item-index: indice;
+    accessible-item-count: totale;
+    accessible-action-default => { root.scelta(); }
+
+    Fuoco { chiede: root.fuoco-riga; }
+
+    area := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.scelta(); }
+    }
+
+    SegnoLivello {
+        x: 10px;
+        y: (parent.height - self.height) / 2;
+        livello: root.riga.voce.livello;
+    }
+
+    Image {
+        x: 34px;
+        y: (parent.height - self.height) / 2;
+        width: 16px;
+        height: 16px;
+        source: root.riga.voce.icona;
+        colorize: Tema.icona;
+        image-rendering: smooth;
+        accessible-role: none;
+    }
+
+    Text {
+        x: 60px;
+        width: freccia.x - self.x - 12px;
+        height: parent.height;
+        text: root.riga.titolo;
+        vertical-alignment: center;
+        overflow: elide;
+        font-weight: 700;
+        font-size: Tema.testo-medio;
+        color: Tema.testo;
+        accessible-role: none;
+    }
+
+    freccia := Image {
+        x: parent.width - self.width - 12px;
+        y: (parent.height - self.height) / 2;
+        width: 16px;
+        height: 16px;
+        source: root.riga.aperto ? Icone.su : Icone.giu;
+        colorize: Tema.icona;
+        image-rendering: smooth;
+        accessible-role: none;
+    }
+
+    if fuoco-riga: Anello {
+        raggio: parent.border-radius;
+        distanza: -2px;
+    }
+}
+
 export component ImpiantoElenco inherits Rectangle {
-    in property <[VoceAttesaUi]> voci;
+    // Le righe già pronte da Rust (`coda::righe`): intestazioni, voci e gruppi.
+    in property <[RigaCodaUi]> righe;
+    // I filtri («Tutte», poi i tre livelli) e quello scelto; senza filtri la colonna non c'è.
+    in property <[FiltroUi]> filtri;
+    in property <int> filtro;
+    // Quante voci ci sono in tutto (la testata), -1 = quante righe: scritto da Rust solo se cambia.
+    in property <int> totale: -1;
     // Da quanti moduli vengono le voci (lo conta Rust).
     in property <int> moduli;
     // Riga col fuoco (indice valido) e suo pulsante (-1 = la riga), decisi dal pannello.
     in property <int> fuoco-riga;
     in property <int> fuoco-pulsante: -1;
+    // Il lato col fuoco: 0 i filtri (con `fuoco-filtro`), 1 le righe.
+    in property <int> lato: 1;
+    in property <int> fuoco-filtro;
     // Un permesso è aperto: lo mostra il `Permesso` fisso del pannello, qui resta il posto (niente
-    // testata né righe).
+    // testata, filtri né righe).
     in property <bool> aperta;
     // Il fuoco da tastiera è qui (altrimenti nessun anello e nessun fuoco vero).
     in property <bool> con-fuoco;
@@ -194,62 +339,172 @@ export component ImpiantoElenco inherits Rectangle {
     // Un pulsante premuto col clic: (id della voce, id del pulsante, la voce è un permesso). Le
     // decisioni su un permesso il pannello le manda alla guardia di Rust (`azione-voce`).
     callback azione(string, string, bool);
-    // Una riga scelta col clic (o il suo «Apri»): un permesso si apre.
+    // Una riga scelta col clic (o il suo «Apri»): un permesso si apre, un gruppo si apre o si chiude.
     callback riga-scelta(int);
+    // Un filtro scelto col clic.
+    callback scegli-filtro(int);
+    // «vai» di una voce (la sua riga).
+    callback vai(int);
     // «Torna alla Panoramica» dello stato vuoto.
     callback torna();
 
-    property <length> alto-riga: 40px;
-    property <length> passo: alto-riga + 4px;
-    property <length> sotto-testata: 36px;
+    property <length> cima: GeometriaComandi.cima;
+    property <bool> con-filtri: root.filtri.length > 0;
+    property <length> x-lista: root.con-filtri ? GeometriaComandi.x-griglia : 0px;
+    property <int> n-voci: root.totale >= 0 ? root.totale : root.righe.length;
+    // I filtri: 32 l'uno, e il filo sotto «Tutte» (9 in più) come quello sopra le stanze di Casa.
+    property <length> passo-filtro: 32px;
+    property <int> indice-filo: root.filtri.length > 1 && root.filtri[1].filo ? 1 : -1;
+    property <length> alto-filtri: root.filtri.length * root.passo-filtro + (root.indice-filo >= 0 ? 9px : 0px);
+    // Quanto sta sotto l'ultima riga (la lista, a riposo, ci sta tutta).
+    property <length> alto-righe: root.righe.length > 0
+        ? root.righe[root.righe.length - 1].y + (root.righe[root.righe.length - 1].genere == 0 ? 24px : 40px) : 0px;
+    property <bool> altro-sotto: root.alto-righe + lista.content-y > lista.height + 0.5px;
 
-    // La riga col fuoco fuori vista (sopra o sotto) torna dentro, di quanto basta.
+    pure function y-filtro(i: int) -> length {
+        return i * root.passo-filtro + (root.indice-filo >= 0 && i >= root.indice-filo ? 9px : 0px);
+    }
+
+    // La riga col fuoco fuori vista (sopra o sotto) torna dentro, di quanto basta; con la sfumatura
+    // in fondo ne resta fuori il minimo.
     changed fuoco-riga => { root.porta-in-vista(); }
+    changed righe => { root.porta-in-vista(); }
     function porta-in-vista() {
-        let cima = fuoco-riga * passo;
-        if (cima + lista.content-y < 0) {
-            lista.content-y = -cima;
-        } else if (cima + alto-riga + lista.content-y > lista.height) {
-            lista.content-y = lista.height - cima - alto-riga;
+        if (root.fuoco-riga < 0 || root.fuoco-riga >= root.righe.length) {
+            return;
+        }
+        let cima-riga = root.righe[root.fuoco-riga].y;
+        if (cima-riga + lista.content-y < 0) {
+            lista.content-y = -cima-riga;
+        } else if (cima-riga + 40px + lista.content-y > lista.height) {
+            lista.content-y = lista.height - cima-riga - 40px;
         }
     }
 
-    if voci.length > 0 && !aperta: TestataPagina {
+    // Il filtro `i` in vista nella sua colonna.
+    function filtro-in-vista(i: int) {
+        let y = root.y-filtro(i);
+        if (y + colonna.content-y < 0) {
+            colonna.content-y = -y;
+        } else if (y + root.passo-filtro + colonna.content-y > colonna.height) {
+            colonna.content-y = colonna.height - y - root.passo-filtro;
+        }
+    }
+    changed fuoco-filtro => { root.filtro-in-vista(root.fuoco-filtro); }
+
+    if root.n-voci > 0 && !aperta: TestataPagina {
         x: 0;
         y: 0;
         width: parent.width;
-        alta: 28px;
-        titolo: voci.length + " in attesa";
+        titolo: root.n-voci + " in attesa";
         sotto: "da " + moduli + (moduli == 1 ? " modulo" : " moduli");
     }
 
-    lista := Flickable {
+    // La colonna dei filtri (172 da y 48): lo stesso `FiltroComandi` di Casa, col segno del livello
+    // al posto dell'icona della stanza.
+    colonna := Flickable {
+        visible: root.con-filtri && !root.aperta;
         x: 0;
-        y: sotto-testata;
-        width: parent.width;
-        height: parent.height - self.y;
-        visible: !root.aperta;
-        content-height: max(self.height, voci.length * passo - 4px);
-        accessible-role: list;
-        accessible-label: "In attesa";
+        y: root.cima;
+        width: GeometriaComandi.largo-filtri;
+        height: root.height - root.cima;
+        content-width: self.width;
+        content-height: max(self.height, root.alto-filtri);
+        accessible-role: tab-list;
+        accessible-label: "Livelli";
 
-        for v[i] in voci: RigaElenco {
+        if root.indice-filo >= 0: Rectangle {
+            x: 10px;
+            y: root.indice-filo * root.passo-filtro + 4px;
+            width: parent.width - 20px;
+            height: 1px;
+            background: Tema.filo;
+        }
+
+        for f[i] in root.filtri: FiltroComandi {
             x: 0;
-            y: i * root.passo;
-            width: lista.width;
-            voce: v;
+            y: root.y-filtro(i);
+            width: colonna.width;
+            filtro: f;
+            // Il segno: «Tutte» (0) nessuno, poi bloccante, attenzione, informazione.
+            livello: i == 1 ? LivelloUi.bloccante : i == 2 ? LivelloUi.attenzione : i == 3 ? LivelloUi.informazione : LivelloUi.nessuno;
+            scelto: i == root.filtro;
+            anello: root.con-fuoco && !root.aperta && root.lato == 0 && i == root.fuoco-filtro;
             indice: i;
-            totale: root.voci.length;
-            fuoco-riga: root.con-fuoco && !root.aperta && i == root.fuoco-riga && root.fuoco-pulsante < 0;
-            fuoco-pulsante: root.con-fuoco && !root.aperta && i == root.fuoco-riga ? root.fuoco-pulsante : -1;
-            inerte: root.inerte;
-            scelta => { root.riga-scelta(i); }
-            azione(id) => { root.azione(v.id, id, Permessi.chiede(v)); }
+            totale: root.filtri.length;
+            scegli => { root.scegli-filtro(i); }
         }
     }
 
+    lista := Flickable {
+        x: root.x-lista;
+        y: root.cima;
+        width: parent.width - root.x-lista;
+        height: parent.height - root.cima;
+        visible: !root.aperta;
+        content-height: max(self.height, root.alto-righe);
+        accessible-role: list;
+        accessible-label: "In attesa";
+
+        for r[i] in root.righe: Rectangle {
+            x: 0;
+            y: r.y;
+            width: lista.width;
+            height: r.genere == 0 ? 24px : 40px;
+
+            if r.genere == 0: IntestazioneCoda {
+                width: parent.width;
+                riga: r;
+            }
+            if r.genere == 1: RigaElenco {
+                width: parent.width;
+                voce: r.voce;
+                indice: i;
+                totale: root.righe.length;
+                destinazione: r.destinazione;
+                rientrata: r.aperto;
+                fuoco-riga: root.con-fuoco && !root.aperta && root.lato == 1 && i == root.fuoco-riga && root.fuoco-pulsante < 0;
+                fuoco-pulsante: root.con-fuoco && !root.aperta && root.lato == 1 && i == root.fuoco-riga ? root.fuoco-pulsante : -1;
+                inerte: root.inerte;
+                scelta => { root.riga-scelta(i); }
+                azione(id) => { root.azione(r.voce.id, id, Permessi.chiede(r.voce)); }
+                vai => { root.vai(i); }
+            }
+            if r.genere == 2: RigaGruppo {
+                width: parent.width;
+                riga: r;
+                indice: i;
+                totale: root.righe.length;
+                fuoco-riga: root.con-fuoco && !root.aperta && root.lato == 1 && i == root.fuoco-riga;
+                scelta => { root.riga-scelta(i); }
+            }
+        }
+    }
+
+    // Altro sotto: la sfumatura della bozza (36) verso il nero, dove la lista continua.
+    if root.altro-sotto && !root.aperta: Rectangle {
+        x: lista.x;
+        y: lista.y + lista.height - 36px;
+        width: lista.width;
+        height: 36px;
+        background: @linear-gradient(180deg, Tema.nero.with-alpha(0) 0%, Tema.nero 100%);
+    }
+
+    // Filtro scelto senza voci: lo dice (la colonna resta, per cambiare livello).
+    if root.righe.length == 0 && root.con-filtri && !root.aperta: Text {
+        x: lista.x;
+        y: lista.y;
+        width: lista.width;
+        height: 40px;
+        text: "Niente in questo livello";
+        vertical-alignment: center;
+        horizontal-alignment: center;
+        font-size: Tema.testo-corpo;
+        color: Tema.testo-tenue;
+    }
+
     // Vuota: lo dice e porta indietro.
-    if voci.length == 0: VerticalLayout {
+    if root.righe.length == 0 && !root.con-filtri: VerticalLayout {
         alignment: center;
         spacing: 14px;
 

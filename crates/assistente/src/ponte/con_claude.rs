@@ -918,8 +918,15 @@ impl Ponte {
     /// mostra i permessi: entrandoci, con un permesso in attesa, «Consenti» si arma fra
     /// `ARMAMENTO_CONSENTI` (il fuoco o il mouse vi arrivano su una riga appena comparsa).
     pub fn vista_coda(&self, si: bool) {
-        if self.vista_coda.replace(si) != si && si {
+        if self.vista_coda.replace(si) == si {
+            return;
+        }
+        if si {
             self.claude_superficie_compare(Instant::now());
+            // Righe e filtri si scrivono solo a Coda aperta (ridisegno F5, Task 5).
+            self.coda_scrivi();
+        } else {
+            self.coda_chiusa();
         }
     }
 
@@ -2825,6 +2832,8 @@ mod test {
         let rx = permesso(&p, 1, "a");
         pannello.set_vista("coda".into());
         slint::platform::update_timers_and_animations();
+        // Le righe della Coda le scrive il ponte quando la vista cambia (qui nessuno lo collega).
+        p.vista_cambiata(&pannello);
         // Nella Coda da più di 600 ms.
         armato(&p);
         let apri = ElementHandle::find_by_accessible_label(&pannello, "Apri").next().expect("«Apri» del permesso");

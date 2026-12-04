@@ -1,6 +1,6 @@
 //! La Coda come funzione pura (ridisegno F5, Task 4; spec §5.7): dalle voci «In attesa» le righe
 //! che l'elenco mostra, i numeri dei filtri e il titolo di un gruppo. Nessun tempo, nessuna
-//! interfaccia: il Task 5 le disegna.
+//! interfaccia: le disegna `ui/impianti/elenco.slint`, le scrive `Ponte::coda_scrivi` (Task 5).
 //!
 //! - **Intestazioni di livello** solo col filtro «Tutte»; un filtro di livello mostra solo le voci
 //!   di quel livello, senza intestazioni.
@@ -8,9 +8,6 @@
 //!   una riga, al posto della più recente; chi la apre (`aperti`) vede le sue voci subito sotto.
 //!   **Un permesso non si raggruppa mai**, qualunque sia la sua `raggruppa_come`: lo controlla
 //!   questo modulo, non si fida di chi crea le voci (il testo intero va letto prima di decidere).
-
-// Lo disegna il Task 5: finché non c'è, il codice non di test non lo chiama.
-#![cfg_attr(not(test), allow(dead_code))]
 
 use crate::attenzione::{self, Attese, Livello, Voce};
 use std::collections::HashSet;

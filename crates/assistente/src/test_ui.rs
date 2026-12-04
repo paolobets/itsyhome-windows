@@ -123,6 +123,41 @@ pub(crate) fn pannello_comandi(
     (p, eventi)
 }
 
+/// La riga della Coda per la voce `v` al posto `i` quando non ci sono intestazioni né gruppi: ciò
+/// che farebbe il ponte con un solo livello (`ponte::con_coda::un_livello_solo_non_ha_intestazioni`
+/// e `l_helper_dei_test_come_il_ponte` lo controllano): genere 1, passo 44, nessun rientro, nessun
+/// «vai» (i test dei permessi non ne hanno uno).
+pub(crate) fn riga_coda_da_voce(i: usize, v: crate::VoceAttesaUi) -> crate::RigaCodaUi {
+    crate::RigaCodaUi { genere: 1, voce: v, y: i as f32 * 44.0, ..Default::default() }
+}
+
+/// Le righe della Coda sempre in pari con le voci: un modello che ne rispecchia un altro, una riga
+/// per voce, nello stesso ordine (anche quando il modello delle voci cambia dopo).
+struct RigheDaVoci(slint::ModelRc<crate::VoceAttesaUi>);
+
+impl slint::Model for RigheDaVoci {
+    type Data = crate::RigaCodaUi;
+
+    fn row_count(&self) -> usize {
+        self.0.row_count()
+    }
+
+    fn row_data(&self, riga: usize) -> Option<Self::Data> {
+        self.0.row_data(riga).map(|v| riga_coda_da_voce(riga, v))
+    }
+
+    fn model_tracker(&self) -> &dyn slint::ModelTracker {
+        self.0.model_tracker()
+    }
+}
+
+/// Il pannello di prova non ha un ponte che scriva le righe della Coda: le righe sono quelle delle
+/// `voci`, una per voce (`riga_coda_da_voce`). Una riga di preparazione dei test della Coda coi
+/// permessi (fonte: «Task 5, opzione A», voluta da Paolo il 04/12).
+pub(crate) fn righe_coda_da_voci(p: &Pannello, voci: slint::ModelRc<crate::VoceAttesaUi>) {
+    p.set_righe_coda(slint::ModelRc::new(RigheDaVoci(voci)));
+}
+
 /// Tutti i file `.slint` dell'assistente e della cornice della gestione.
 fn file_slint() -> Vec<PathBuf> {
     fn raccogli(cartella: &Path, file: &mut Vec<PathBuf>) {
@@ -796,7 +831,7 @@ fn linea_riempita_a_meta() {
 
 mod accessibilita {
     //! FE13/FE16: ruoli, nomi e stati che Narrator legge (UI Automation li riceve da AccessKit).
-    use super::{etichetta_col_fuoco, piattaforma_di_prova, tasto};
+    use super::{etichetta_col_fuoco, piattaforma_di_prova, righe_coda_da_voci, tasto};
     use crate::{
         AspettoPillolaUi, FinestraImpostazioni, LivelloUi, Pannello, Pillola, PulsanteUi, SchedaBarraUi,
         VoceAttesaUi,
@@ -823,6 +858,23 @@ mod accessibilita {
         // Dove sta una voce fra le attese, come lo dice il ponte (`indice_voce` sul modello).
         let debole = p.as_weak();
         p.on_indice_voce(move |id| debole.upgrade().map_or(-1, |p| crate::pannello::indice_voce(&p.get_attese(), &id)));
+        // Chi entra nella Coda dalla Panoramica («+N», «Apri») la trova con una riga per voce,
+        // com'era prima delle intestazioni e dei gruppi (senza ponte nessuno scrive le righe).
+        let debole = p.as_weak();
+        p.on_riga_di_voce(move |i| {
+            if let Some(p) = debole.upgrade().filter(|p| p.get_righe_coda().row_count() == 0) {
+                righe_coda_da_voci(&p, p.get_attese());
+            }
+            i
+        });
+        // Lo stesso per chi cambia vista da sé: la Coda trova le righe delle voci di adesso (se un
+        // test le ha già scritte lui, restano le sue).
+        let debole = p.as_weak();
+        p.on_vista_cambiata(move || {
+            if let Some(p) = debole.upgrade().filter(|p| p.get_vista() == "coda" && p.get_righe_coda().row_count() == 0) {
+                righe_coda_da_voci(&p, p.get_attese());
+            }
+        });
         p.set_aperto(true);
         p.show().expect("pannello mostrato nel backend di prova");
         p
@@ -1191,7 +1243,8 @@ mod accessibilita {
         let p = pannello();
         p.window().dispatch_event(slint::platform::WindowEvent::WindowActiveChanged(true));
         p.global::<crate::Fuochi>().set_pronti(true);
-        p.set_attese(voci);
+        p.set_attese(voci.clone());
+        righe_coda_da_voci(&p, voci);
         let azioni = std::rc::Rc::new(std::cell::RefCell::new(Vec::<String>::new()));
         let a = azioni.clone();
         p.on_azione(move |_, id| a.borrow_mut().push(format!("azione {id}")));
@@ -2310,6 +2363,351 @@ mod accessibilita {
             slint::platform::update_timers_and_animations();
         }
         assert!(dentro(0), "risalendo la prima torna in vista");
+    }
+
+    // ─── La Coda completa (ridisegno F5, Task 5): filtri, intestazioni, gruppi e «vai» ───
+
+    /// Una voce della Coda come la scriverebbe il ponte (genere 1): `pulsanti` come (id, testo).
+    fn riga_voce(id: &str, titolo: &str, livello: LivelloUi, modulo: &str, destinazione: &str, pulsanti: &[(&str, &str)]) -> crate::RigaCodaUi {
+        let pulsanti: Vec<PulsanteUi> =
+            pulsanti.iter().map(|(i, t)| PulsanteUi { id: (*i).into(), testo: (*t).into(), delicato: false }).collect();
+        crate::RigaCodaUi {
+            genere: 1,
+            voce: VoceAttesaUi {
+                modulo: modulo.into(),
+                pulsanti: ModelRc::new(VecModel::from(pulsanti)),
+                ..voce_coda(id, titolo, livello, &format!("Guarda presto · {modulo}"), false)
+            },
+            destinazione: destinazione.into(),
+            ..Default::default()
+        }
+    }
+
+    fn riga_intestazione(livello: LivelloUi, parola: &str) -> crate::RigaCodaUi {
+        crate::RigaCodaUi {
+            genere: 0,
+            voce: VoceAttesaUi { livello, ..Default::default() },
+            titolo: parola.to_uppercase().into(),
+            narratore: parola.into(),
+            ..Default::default()
+        }
+    }
+
+    fn riga_gruppo(chiave: &str, aperto: bool) -> crate::RigaCodaUi {
+        let sotto = if aperto { "aperte, premi Invio per chiuderle" } else { "raggruppate, premi Invio per aprirle" };
+        crate::RigaCodaUi {
+            genere: 2,
+            voce: VoceAttesaUi { id: chiave.into(), livello: LivelloUi::Informazione, ..Default::default() },
+            titolo: "Notifiche di Casa: 3 avvisi".into(),
+            quante: 3,
+            aperto,
+            narratore: format!("Notifiche di Casa, 3 avvisi, {sotto}").into(),
+            ..Default::default()
+        }
+    }
+
+    /// Le righe con la loro posizione (24 le intestazioni, 44 le altre), come le scrive Rust.
+    fn posizionate(mut righe: Vec<crate::RigaCodaUi>) -> Vec<crate::RigaCodaUi> {
+        let mut y = 0.0;
+        for r in &mut righe {
+            r.y = y;
+            y += if r.genere == 0 { 24.0 } else { 44.0 };
+        }
+        righe
+    }
+
+    /// I filtri della Coda come li scrive Rust (`con_coda::filtri_ui`).
+    fn filtri_coda_di_prova(tutte: usize, a: usize, g: usize, q: usize) -> Vec<crate::FiltroUi> {
+        let f = |id: &str, nome: &str, n: usize, filo: bool, icona: i32| crate::FiltroUi {
+            id: id.into(),
+            nome: nome.into(),
+            icona,
+            numero: n.to_string().into(),
+            filo,
+            narratore: format!("{nome}, {n} {}", if n == 1 { "voce" } else { "voci" }).into(),
+        };
+        vec![
+            f("tutte", "Tutte", tutte, false, -6),
+            f("bloccante", "Aspetta te", a, true, 0),
+            f("attenzione", "Guarda presto", g, false, 0),
+            f("informazione", "Quando vuoi", q, false, 0),
+        ]
+    }
+
+    /// Il pannello, gli eventi verso Rust e il modello delle righe (per cambiarlo come farebbe Rust).
+    type CodaDiProva = (Pannello, std::rc::Rc<std::cell::RefCell<Vec<String>>>, std::rc::Rc<VecModel<crate::RigaCodaUi>>);
+
+    /// Un pannello sulla Coda con queste righe e questi filtri (le schede della barra, la tastiera
+    /// pronta). Gli eventi verso Rust: «azione {voce} {pulsante}», «filtro {i}», «gruppo {chiave}»,
+    /// «apri-app {vista}».
+    fn pannello_coda_completa(
+        righe: Vec<crate::RigaCodaUi>,
+        filtri: Vec<crate::FiltroUi>,
+    ) -> CodaDiProva {
+        piattaforma_di_prova();
+        let p = pannello();
+        p.window().dispatch_event(slint::platform::WindowEvent::WindowActiveChanged(true));
+        p.global::<crate::Fuochi>().set_pronti(true);
+        p.set_schede(schede_di("coda"));
+        let modello = std::rc::Rc::new(VecModel::from(posizionate(righe)));
+        p.set_righe_coda(ModelRc::from(modello.clone()));
+        p.set_totale_coda(modello.iter().filter(|r| r.genere == 1).count() as i32);
+        p.set_filtri_coda(ModelRc::new(VecModel::from(filtri)));
+        p.set_moduli_in_attesa(2);
+        let eventi = std::rc::Rc::new(std::cell::RefCell::new(Vec::<String>::new()));
+        let e = eventi.clone();
+        p.on_azione(move |v, id| e.borrow_mut().push(format!("azione {v} {id}")));
+        let e = eventi.clone();
+        p.on_scegli_filtro_coda(move |i| e.borrow_mut().push(format!("filtro {i}")));
+        let e = eventi.clone();
+        p.on_apri_gruppo(move |c| e.borrow_mut().push(format!("gruppo {c}")));
+        let e = eventi.clone();
+        p.on_apri_app(move |v| e.borrow_mut().push(format!("apri-app {v}")));
+        p.set_vista("coda".into());
+        slint::platform::update_timers_and_animations();
+        (p, eventi, modello)
+    }
+
+    /// Cinque voci su tre livelli: una che ti aspetta, due da guardare, una batteria con «vai» al
+    /// PC e una tendina; come nella bozza `tc-coda.png`.
+    fn coda_di_cinque() -> Vec<crate::RigaCodaUi> {
+        vec![
+            riga_intestazione(LivelloUi::Bloccante, "Aspetta te"),
+            riga_voce("a", "Primo", LivelloUi::Bloccante, "Agenti", "agenti", &[("nega", "Nega")]),
+            riga_intestazione(LivelloUi::Attenzione, "Guarda presto"),
+            riga_voce("batteria", "Batteria al 9 %", LivelloUi::Attenzione, "PC", "pc", &[("ok", "Ho capito")]),
+            riga_voce("c", "Terzo", LivelloUi::Attenzione, "Casa", "casa", &[]),
+        ]
+    }
+
+    /// F5, Task 5: la colonna dei filtri sta a sinistra (x 0, larga 172, nello stesso componente
+    /// di Casa), l'elenco a x 188; «Tutte» col totale, un filo, i tre livelli col numero, ognuno col
+    /// segno del suo livello al posto dell'icona (le forme: tondi, mandorla, trattino).
+    #[test]
+    fn coda_filtri_a_sinistra() {
+        let (p, _, _) = pannello_coda_completa(coda_di_cinque(), filtri_coda_di_prova(3, 1, 2, 0));
+        let nomi = ["Tutte, 3 voci", "Aspetta te, 1 voce", "Guarda presto, 2 voci", "Quando vuoi, 0 voci"];
+        let filtri: Vec<ElementHandle> = nomi.iter().map(|n| elemento(&p, n)).collect();
+        let x0 = filtri[0].absolute_position().x;
+        for (i, f) in filtri.iter().enumerate() {
+            assert_eq!(f.accessible_role(), Some(AccessibleRole::Tab), "{} è una scheda dell'elenco", nomi[i]);
+            assert_eq!((f.absolute_position().x, f.size().width, f.size().height), (x0, 172.0, 32.0), "{}", nomi[i]);
+        }
+        // Passo 32; il filo dopo «Tutte» vale 9 in più.
+        let ys: Vec<f32> = filtri.iter().map(|f| f.absolute_position().y).collect();
+        assert_eq!([ys[1] - ys[0], ys[2] - ys[1], ys[3] - ys[2]], [41.0, 32.0, 32.0], "il filo sta sotto «Tutte»");
+        // «Tutte» è il filtro scelto.
+        assert_eq!(filtri[0].accessible_item_selected(), Some(true));
+        assert_eq!(filtri[1].accessible_item_selected(), Some(false));
+        // L'elenco a 188 dai filtri, sotto la stessa testata (cima 48).
+        let riga = elemento(&p, "Primo, Guarda presto · Agenti");
+        assert_eq!(riga.absolute_position().x - x0, 188.0, "l'elenco a x 188");
+        assert_eq!(ys[0] - elemento(&p, "In attesa").absolute_position().y, 0.0, "stessa cima");
+        // I segni: tre nella colonna dei filtri (uno per livello), nessuna icona di stanza.
+        let in_colonna = |e: &ElementHandle| e.absolute_position().x < x0 + 172.0;
+        let segni = ElementHandle::find_by_element_type_name(&p, "SegnoLivello").filter(|e| in_colonna(e)).count();
+        assert_eq!(segni, 3, "un segno per livello al posto dell'icona");
+        let icone = ElementHandle::find_by_element_type_name(&p, "Icona").filter(|e| in_colonna(e)).count();
+        assert_eq!(icone, 0, "nessuna icona di stanza: «Tutte» non ne ha");
+        // Il clic su un filtro lo sceglie e lo dice a Rust, una volta sola (il secondo clic sullo
+        // stesso filtro non cambia nulla).
+        let (p, eventi, _) = pannello_coda_completa(coda_di_cinque(), filtri_coda_di_prova(3, 1, 2, 0));
+        elemento(&p, "Guarda presto, 2 voci").invoke_accessible_default_action();
+        elemento(&p, "Guarda presto, 2 voci").invoke_accessible_default_action();
+        assert_eq!(p.get_filtro_coda(), 2);
+        assert_eq!(*eventi.borrow(), ["filtro 2"]);
+    }
+
+    /// F5, Task 5: le righe sono alte 40 sul passo di 44 (riga + 4), le intestazioni di livello 24;
+    /// i segni dei livelli e le icone dei moduli stanno dove li voleva la bozza.
+    #[test]
+    fn coda_righe_44_e_intestazioni_24() {
+        let (p, _, _) = pannello_coda_completa(coda_di_cinque(), filtri_coda_di_prova(3, 1, 2, 0));
+        let intest = ["Aspetta te", "Guarda presto"].map(|n| {
+            ElementHandle::find_by_accessible_label(&p, n).find(|e| e.accessible_role() == Some(AccessibleRole::Text)).expect("l'intestazione")
+        });
+        let righe = ["Primo, Guarda presto · Agenti", "Batteria al 9 %, Guarda presto · PC", "Terzo, Guarda presto · Casa"].map(|n| elemento(&p, n));
+        assert_eq!(righe.iter().map(|r| r.size().height).collect::<Vec<_>>(), [40.0; 3], "le righe 40");
+        assert_eq!(intest.iter().map(|r| r.size().height).collect::<Vec<_>>(), [24.0; 2], "le intestazioni 24");
+        let y = |e: &ElementHandle| e.absolute_position().y;
+        // Intestazione, riga (24 sotto), intestazione (44 sotto la riga), riga, riga (passo 44).
+        assert_eq!(y(&righe[0]) - y(&intest[0]), 24.0);
+        assert_eq!(y(&intest[1]) - y(&righe[0]), 44.0);
+        assert_eq!(y(&righe[1]) - y(&intest[1]), 24.0);
+        assert_eq!(y(&righe[2]) - y(&righe[1]), 44.0, "passo 44");
+        // Le intestazioni sono testo (non bersagli): le righe sì.
+        assert_eq!(righe[0].accessible_role(), Some(AccessibleRole::ListItem));
+    }
+
+    /// F5, Task 5: «vai» è il pulsante secondario con la freccia, in fondo alla riga, e porta alla
+    /// destinazione della voce (una voce della batteria, il PC): col clic, con Narrator e da
+    /// tastiera (→ fino a lui, Invio); sulla riga senza destinazione non c'è.
+    #[test]
+    fn vai_porta_alla_destinazione() {
+        use slint::platform::Key;
+        let (p, eventi, _) = pannello_coda_completa(coda_di_cinque(), filtri_coda_di_prova(3, 1, 2, 0));
+        // «Terzo» (Casa) ha la sua destinazione, «Primo» (Agenti) la sua: tre «vai» in tutto.
+        assert_eq!(ElementHandle::find_by_accessible_label(&p, "Vai a PC").count(), 1);
+        assert_eq!(ElementHandle::find_by_accessible_label(&p, "Vai a Casa").count(), 1);
+        let vai = elemento(&p, "Vai a PC");
+        assert_eq!(vai.accessible_role(), Some(AccessibleRole::Button));
+        assert_eq!(vai.size().width, 32.0);
+        assert_eq!(vai.size().height, 32.0);
+        // Narrator.
+        vai.invoke_accessible_default_action();
+        slint::platform::update_timers_and_animations();
+        assert_eq!(p.get_vista().as_str(), "pc", "«vai» porta al PC");
+        assert!(eventi.borrow().contains(&"apri-app pc".to_string()), "e lo dice a Rust: {:?}", eventi.borrow());
+        // Da tastiera: sulla riga della batteria (↓ ↓), → «Ho capito», → «vai», Invio.
+        let (p, eventi, _) = pannello_coda_completa(coda_di_cinque(), filtri_coda_di_prova(3, 1, 2, 0));
+        tasto(&p, Key::DownArrow);
+        assert_eq!(etichetta_col_fuoco(&p), "Batteria al 9 %, Guarda presto · PC");
+        tasto(&p, Key::RightArrow);
+        assert_eq!(etichetta_col_fuoco(&p), "Ho capito");
+        tasto(&p, Key::RightArrow);
+        assert_eq!(etichetta_col_fuoco(&p), "Vai a PC");
+        tasto(&p, Key::Return);
+        slint::platform::update_timers_and_animations();
+        assert_eq!(p.get_vista().as_str(), "pc");
+        assert!(eventi.borrow().iter().all(|e| !e.starts_with("azione")), "«vai» non preme «Ho capito»: {:?}", eventi.borrow());
+    }
+
+    /// F5, Task 5 (D3): Invio sul gruppo dice `apri-gruppo(chiave)` e il fuoco resta sul gruppo, che
+    /// si apra (le sue voci compaiono sotto) o si chiuda (spariscono).
+    #[test]
+    fn gruppo_si_apre_e_si_chiude() {
+        use slint::platform::Key;
+        let chiusa = || {
+            vec![
+                riga_intestazione(LivelloUi::Informazione, "Quando vuoi"),
+                riga_gruppo("casa.notifica|2", false),
+                riga_voce("z", "Ultima", LivelloUi::Informazione, "Casa", "casa", &[]),
+            ]
+        };
+        let (p, eventi, modello) = pannello_coda_completa(chiusa(), filtri_coda_di_prova(4, 0, 0, 4));
+        // Il fuoco parte sul gruppo (la prima riga che non è un'intestazione); ↑ non si muove, ma
+        // accende il fuoco da tastiera.
+        tasto(&p, Key::UpArrow);
+        assert_eq!(etichetta_col_fuoco(&p), "Notifiche di Casa, 3 avvisi, raggruppate, premi Invio per aprirle", "il fuoco parte sul gruppo");
+        let gruppo = elemento(&p, "Notifiche di Casa, 3 avvisi, raggruppate, premi Invio per aprirle");
+        assert_eq!(gruppo.accessible_expandable(), Some(true));
+        assert_eq!(gruppo.accessible_expanded(), Some(false));
+        tasto(&p, Key::Return);
+        assert_eq!(*eventi.borrow(), ["gruppo casa.notifica|2"], "la chiave di apertura, composta");
+        // Rust riscrive: il gruppo aperto e le sue tre voci sotto, rientrate (sul posto: il gruppo
+        // non si ricrea, il fuoco resta).
+        let mut aperta = posizionate(vec![
+            riga_intestazione(LivelloUi::Informazione, "Quando vuoi"),
+            riga_gruppo("casa.notifica|2", true),
+            riga_voce("n1", "Uno", LivelloUi::Informazione, "Casa", "casa", &[]),
+            riga_voce("n2", "Due", LivelloUi::Informazione, "Casa", "casa", &[]),
+            riga_voce("n3", "Tre", LivelloUi::Informazione, "Casa", "casa", &[]),
+            riga_voce("z", "Ultima", LivelloUi::Informazione, "Casa", "casa", &[]),
+        ]);
+        for r in &mut aperta[2..5] {
+            r.aperto = true;
+        }
+        modello.set_row_data(1, aperta[1].clone());
+        for (k, r) in aperta[2..5].iter().enumerate() {
+            modello.insert(2 + k, r.clone());
+        }
+        modello.set_row_data(5, aperta[5].clone());
+        slint::platform::update_timers_and_animations();
+        lascia_girare(&p);
+        assert_eq!(etichetta_col_fuoco(&p), "Notifiche di Casa, 3 avvisi, aperte, premi Invio per chiuderle", "il fuoco resta sul gruppo");
+        assert_eq!(elemento(&p, "Notifiche di Casa, 3 avvisi, aperte, premi Invio per chiuderle").accessible_expanded(), Some(true));
+        let uno = elemento(&p, "Uno, Guarda presto · Casa");
+        let due = elemento(&p, "Due, Guarda presto · Casa");
+        assert_eq!(due.absolute_position().y - uno.absolute_position().y, 44.0);
+        // Il segno di livello di una voce del gruppo sta 14 più a destra di quello del gruppo.
+        let segno_di = |riga: &ElementHandle| {
+            ElementHandle::find_by_element_type_name(&p, "SegnoLivello")
+                .map(|s| s.absolute_position())
+                .find(|s| s.x >= riga.absolute_position().x && s.y >= riga.absolute_position().y && s.y < riga.absolute_position().y + 40.0)
+                .expect("il segno della riga")
+                .x
+        };
+        assert_eq!(segno_di(&uno) - segno_di(&gruppo), 14.0, "le voci del gruppo aperto rientrano");
+        // Di nuovo Invio: lo richiude, il fuoco ancora lì.
+        tasto(&p, Key::Return);
+        assert_eq!(eventi.borrow().len(), 2);
+        for _ in 0..3 {
+            modello.remove(2);
+        }
+        modello.set_row_data(1, riga_gruppo("casa.notifica|2", false));
+        slint::platform::update_timers_and_animations();
+        lascia_girare(&p);
+        assert_eq!(etichetta_col_fuoco(&p), "Notifiche di Casa, 3 avvisi, raggruppate, premi Invio per aprirle");
+        // Il clic sul gruppo lo apre come Invio.
+        elemento(&p, "Notifiche di Casa, 3 avvisi, raggruppate, premi Invio per aprirle").invoke_accessible_default_action();
+        assert_eq!(eventi.borrow().last().map(String::as_str), Some("gruppo casa.notifica|2"));
+    }
+
+    /// F5, Task 5 (§13.1): la riga col fuoco sparisce (la voce è risolta): il fuoco passa alla riga
+    /// che prende il suo posto, o alla precedente se era l'ultima; mai perso.
+    #[test]
+    fn voce_che_sparisce_passa_il_fuoco() {
+        use slint::platform::Key;
+        let tre = || {
+            vec![
+                riga_voce("a", "Uno", LivelloUi::Attenzione, "Casa", "casa", &[("ok", "Ok")]),
+                riga_voce("b", "Due", LivelloUi::Attenzione, "Casa", "casa", &[("ok", "Ok")]),
+                riga_voce("c", "Tre", LivelloUi::Attenzione, "Casa", "casa", &[("ok", "Ok")]),
+            ]
+        };
+        let (p, _, modello) = pannello_coda_completa(tre(), Vec::new());
+        tasto(&p, Key::DownArrow);
+        assert_eq!(etichetta_col_fuoco(&p), "Due, Guarda presto · Casa");
+        // La seconda sparisce: la terza prende il suo posto e il fuoco.
+        modello.remove(1);
+        for (i, r) in posizionate(modello.iter().collect()).into_iter().enumerate() {
+            modello.set_row_data(i, r);
+        }
+        slint::platform::update_timers_and_animations();
+        lascia_girare(&p);
+        assert_eq!(etichetta_col_fuoco(&p), "Tre, Guarda presto · Casa", "il fuoco passa a chi prende il posto");
+        // Era l'ultima: il fuoco passa alla precedente.
+        modello.remove(1);
+        slint::platform::update_timers_and_animations();
+        lascia_girare(&p);
+        assert_eq!(etichetta_col_fuoco(&p), "Uno, Guarda presto · Casa", "l'ultima tolta: la precedente");
+        // Con l'ultima rimasta, via anche lei: la Coda è vuota e il fuoco non resta su nulla di sparito.
+        modello.remove(0);
+        slint::platform::update_timers_and_animations();
+        lascia_girare(&p);
+        assert!(!etichetta_col_fuoco(&p).contains("Guarda presto"), "nessun fuoco su una riga sparita: «{}»", etichetta_col_fuoco(&p));
+    }
+
+    /// F5, Task 5: Tab nella Coda: i filtri, la riga col fuoco, i suoi pulsanti, «vai», poi la barra
+    /// (Maiusc+Tab il percorso inverso).
+    #[test]
+    fn tab_nella_coda() {
+        use slint::platform::Key;
+        let (p, _, _) = pannello_coda_completa(coda_di_cinque(), filtri_coda_di_prova(3, 1, 2, 0));
+        // Parte sulle righe, dalla prima voce (non sull'intestazione); Maiusc+Tab porta ai filtri.
+        // Maiusc+Tab arriva come `Backtab`.
+        let maiusc_tab = |p: &Pannello| tasto(p, Key::Backtab);
+        maiusc_tab(&p);
+        assert_eq!(etichetta_col_fuoco(&p), "Tutte, 3 voci", "Maiusc+Tab dalla riga ai filtri");
+        // Avanti: la riga, i suoi pulsanti, «vai», la barra.
+        for atteso in ["Primo, Guarda presto · Agenti", "Nega", "Vai a Agenti"] {
+            tasto(&p, Key::Tab);
+            assert_eq!(etichetta_col_fuoco(&p), atteso);
+        }
+        tasto(&p, Key::Tab);
+        assert!(etichetta_col_fuoco(&p).starts_with("Panoramica"), "dopo «vai» la barra: «{}»", etichetta_col_fuoco(&p));
+        // E indietro dalla barra: si rientra nella Coda dalle righe (non dai filtri).
+        maiusc_tab(&p);
+        assert_eq!(etichetta_col_fuoco(&p), "Primo, Guarda presto · Agenti");
+        // Invio sul filtro lo sceglie e porta il fuoco alle righe.
+        let (p, eventi, _) = pannello_coda_completa(coda_di_cinque(), filtri_coda_di_prova(3, 1, 2, 0));
+        maiusc_tab(&p);
+        tasto(&p, Key::DownArrow);
+        assert_eq!(etichetta_col_fuoco(&p), "Aspetta te, 1 voce");
+        tasto(&p, Key::Return);
+        assert_eq!(*eventi.borrow(), ["filtro 1"]);
+        assert_eq!(p.get_filtro_coda(), 1);
+        assert_eq!(etichetta_col_fuoco(&p), "Primo, Guarda presto · Agenti", "il fuoco passa alle righe");
     }
 
     /// Ridisegno F1, Task 7: la Coda senza voci dice «Niente in attesa» e offre «Torna alla
@@ -5888,6 +6286,7 @@ mod accessibilita {
             let (x, y) = centro(&elemento(p, nome));
             // Si nasconde, il puntatore va lì, ricompare sotto di lui.
             p.set_attese(ModelRc::new(VecModel::from(Vec::<VoceAttesaUi>::new())));
+            righe_coda_da_voci(p, p.get_attese());
             slint::platform::update_timers_and_animations();
             p.window().dispatch_event(WindowEvent::PointerMoved { position: slint::LogicalPosition::new(x, y) });
             mostra();
@@ -5908,6 +6307,7 @@ mod accessibilita {
             let pp = p.clone_strong();
             fermo_poi_mosso(&p, &azioni, nome, atteso, &|| {
                 pp.set_attese(ModelRc::new(VecModel::from(vec![permesso_con_dati(VOCE_P, "npm test")])));
+                righe_coda_da_voci(&pp, pp.get_attese());
                 slint::platform::update_timers_and_animations();
                 tasto(&pp, Key::Return);
                 lascia_girare(&pp);

@@ -28,7 +28,7 @@ use crate::collegamenti;
 use crate::moduli::registro::Registro;
 use crate::{
     AmbienteUi, CardUi, CollegamentoUi, FiltroUi, FinestraImpostazioni, GenereUi, ModuloUi, MisuraUi, Pannello, PermessoUi, Pillola,
-    RigaDispositivoUi, RigaMisuraUi, RigaModuloUi, RisultatoUi, SchedaBarraUi, TipoRigaUi, TonoUi, VoceAttesaUi,
+    RigaCodaUi, RigaDispositivoUi, RigaMisuraUi, RigaModuloUi, RisultatoUi, SchedaBarraUi, TipoRigaUi, TonoUi, VoceAttesaUi,
 };
 use casa_core::config::Config;
 use casa_core::diagnosi::Contatore;
@@ -45,6 +45,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 pub(crate) mod con_claude;
+mod con_coda;
 mod con_moduli;
 mod con_pagine;
 mod con_ricerca;
@@ -701,6 +702,13 @@ pub struct Ponte {
     /// Le voci «In attesa» e il loro modello per il pannello (sopravvive al pannello).
     attese: RefCell<Attese>,
     modello_attese: Rc<VecModel<VoceAttesaUi>>,
+    /// La Coda (ridisegno F5, Task 5; vedi `con_coda`): le righe e i filtri per il pannello, il
+    /// filtro scelto e i gruppi aperti («chiave|livello»). Si scrivono solo a Coda aperta e si
+    /// buttano quando la Coda si chiude.
+    modello_coda: Rc<VecModel<RigaCodaUi>>,
+    filtri_coda: Rc<VecModel<FiltroUi>>,
+    filtro_coda: Cell<crate::coda::FiltroCoda>,
+    aperti_coda: RefCell<std::collections::HashSet<String>>,
     /// I moduli del pannello (ridisegno F1): ordine, ultimi riassunti e livelli delle voci, e il
     /// modello delle carte (sopravvive al pannello). Vedi `con_moduli`.
     registro: RefCell<Registro>,
@@ -927,6 +935,10 @@ pub fn collega(
         fatti_finiti: RefCell::new(HashMap::new()),
         attese: RefCell::new(Attese::default()),
         modello_attese: Rc::new(VecModel::default()),
+        modello_coda: Rc::new(VecModel::default()),
+        filtri_coda: Rc::new(VecModel::default()),
+        filtro_coda: Cell::new(crate::coda::FiltroCoda::Tutte),
+        aperti_coda: RefCell::new(std::collections::HashSet::new()),
         registro: RefCell::new(registro),
         modello_moduli: Rc::new(VecModel::default()),
         modello_schede: Rc::new(VecModel::default()),
@@ -2001,8 +2013,11 @@ impl Ponte {
                 ponte.claude_superficie_compare(Instant::now());
             }
         });
-        // Dove sta una voce fra quelle in attesa: il permesso aperto nella Coda segue il suo id.
-        p.on_indice_voce(|id| ponte().map_or(-1, |ponte| crate::pannello::indice_voce(&*ponte.modello_attese, &id)));
+        // Le righe, i filtri e i gesti della Coda (ridisegno F5, Task 5); `indice-voce`: dove sta
+        // una voce fra le righe della Coda (il permesso aperto segue il suo id).
+        p.set_righe_coda(ModelRc::from(self.modello_coda.clone()));
+        p.set_filtri_coda(ModelRc::from(self.filtri_coda.clone()));
+        self.coda_callback(p);
         // Un pulsante della voce che ti aspetta: ignorato appena dopo un cambio della voce.
         p.on_azione_voce(|voce, pulsante| {
             if let Some(ponte) = ponte() {
@@ -2382,6 +2397,10 @@ impl Ponte {
                 .collect()
         };
         aggiorna_modello(&self.modello_attese, voci);
+        // La Coda, se si vede, segue (righe, filtri e conteggi: ridisegno F5, Task 5).
+        if self.vista_coda.get() {
+            self.coda_scrivi();
+        }
         // Le voci alzano il tono delle carte dei loro moduli (e la luce dell'isola).
         self.moduli_livelli();
         // I permessi in attesa sono voci: la carta di Agenti li dice come la pagina («1 ti aspetta»).
