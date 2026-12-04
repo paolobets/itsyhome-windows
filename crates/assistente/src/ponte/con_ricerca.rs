@@ -221,10 +221,11 @@ impl Ponte {
     /// Il pannello aperto passa alla vista `vista` come con un clic sulla sua scheda; senza pannello
     /// (non succede a velo aperto) la vista si chiede al prossimo.
     fn apri_vista(&self, vista: &'static str) {
-        // Casa con le card toccabili: un secondo Invio, la ripetizione del tasto o un doppio clic
-        // subito dopo l'apertura non devono comandare la luce o la scena appena cercata (D1). La
-        // guardia delle card di Casa (600 ms) riparte da qui, come quando la pagina passa da vuota a
-        // piena; dopo, un Invio sulla card funziona come sempre.
+        // Un secondo Invio, la ripetizione del tasto o un doppio clic subito dopo l'apertura non
+        // devono attivare ciò che ha il fuoco nella pagina appena aperta (D1): `velo_dal` vale per
+        // ogni pagina (revisione finale di F5, I1). Per Casa riparte anche la guardia delle card
+        // (600 ms), come quando la pagina passa da vuota a piena; dopo, un Invio voluto funziona.
+        self.velo_dal.set(Some(Instant::now() + super::con_pagine::GUARDIA_CASA));
         if vista == "casa" {
             self.card_casa_dal.set(Instant::now() + super::con_pagine::GUARDIA_CASA);
         }
@@ -700,6 +701,88 @@ mod test {
             aspetta(|| esiti.load(Ordering::SeqCst) == 1);
             let _ = scena;
         }
+    }
+
+    /// I1 della revisione finale di F5: dal velo, «Collegamenti» aperto come modulo: un secondo Invio
+    /// (o la sua ripetizione) nei 600 ms non lancia il primo collegamento; passata la guardia un
+    /// Invio voluto lo lancia. Anche la ripetizione automatica del tasto, dopo la guardia, non lancia.
+    #[test]
+    fn dal_velo_collegamenti_un_secondo_invio_non_lancia() {
+        use crate::test_ui::tasto;
+        use slint::platform::{Key, WindowEvent};
+        use slint::ComponentHandle;
+        let (_s, p, _pillola, _c) = crate::ponte::test::ponte_di_prova();
+        let pannello = mostrato(&p);
+        let aperti = Rc::new(RefCell::new(Vec::<String>::new()));
+        let a = aperti.clone();
+        p.su_apri_url(move |url| {
+            a.borrow_mut().push(url.to_owned());
+            Ok(())
+        });
+        assert_eq!(p.salva_collegamento("", "NAS", "nas.esempio.lan"), "");
+        pannello.invoke_apri_ricerca("collegamenti".into(), true);
+        tasto(&pannello, Key::Return);
+        assert_eq!(pannello.get_vista(), "collegamenti");
+        tasto(&pannello, Key::Return);
+        tasto(&pannello, Key::Return);
+        assert!(aperti.borrow().is_empty(), "nessun collegamento nei 600 ms: {:?}", aperti.borrow());
+        // Il tasto tenuto giù: la ripetizione automatica non lancia, nemmeno a guardia passata.
+        std::thread::sleep(Duration::from_millis(650));
+        pannello.window().dispatch_event(WindowEvent::KeyPressRepeated { text: Key::Return.into() });
+        assert!(aperti.borrow().is_empty(), "la ripetizione di Invio non lancia: {:?}", aperti.borrow());
+        // Un Invio voluto dopo la guardia sì.
+        tasto(&pannello, Key::Return);
+        assert_eq!(aperti.borrow().len(), 1, "l'Invio voluto lancia il collegamento");
+    }
+
+    /// I1 per Agenti (m6 del Task 3): dal velo, Agenti con la riga della sessione a fuoco: un secondo
+    /// Invio subito non porta davanti il terminale; dopo la guardia sì.
+    #[test]
+    fn dal_velo_agenti_un_secondo_invio_non_apre_il_terminale() {
+        use super::super::con_claude::portati_davanti_prova;
+        use crate::test_ui::tasto;
+        use slint::platform::Key;
+        let (_s, p, _pillola, _c) = crate::ponte::test::ponte_di_prova();
+        let pannello = mostrato(&p);
+        con_sessioni(&p, &["a", "b"]);
+        let catena = |n: u32| vec![(n, "claude.exe".to_owned()), (3, "WindowsTerminal.exe".to_owned())];
+        p.claude_imposta_catena("a", catena(5));
+        p.claude_imposta_catena("b", catena(6));
+        portati_davanti_prova();
+        pannello.invoke_apri_ricerca("progetto-b".into(), true);
+        tasto(&pannello, Key::Return);
+        assert_eq!(pannello.get_vista(), "agenti");
+        tasto(&pannello, Key::Return);
+        tasto(&pannello, Key::Return);
+        assert!(portati_davanti_prova().is_empty(), "nessun terminale nei 600 ms");
+        std::thread::sleep(Duration::from_millis(650));
+        tasto(&pannello, Key::Return);
+        assert_eq!(portati_davanti_prova(), vec![catena(6)], "l'Invio voluto porta davanti il terminale");
+    }
+
+    /// m1 della revisione finale: ogni apertura dal velo (anche HIRIS) arma la guardia dei gesti di
+    /// pagina e di carta per 600 ms; `azione_voce` ha il suo test in `con_claude`.
+    #[test]
+    fn dal_velo_la_guardia_vale_per_ogni_azione() {
+        let (_s, p, _pillola, _c, _pannello) = ponte_con_casa();
+        p.cerca("zzz");
+        p.apri_risultato("hiris", true);
+        let adesso = Instant::now();
+        // Dentro la guardia: ogni gesto è inerte (qui i gesti che non fanno altro che il lancio).
+        let aperti = Rc::new(RefCell::new(Vec::<String>::new()));
+        let a = aperti.clone();
+        p.su_apri_url(move |url| {
+            a.borrow_mut().push(url.to_owned());
+            Ok(())
+        });
+        assert_eq!(p.salva_collegamento("", "NAS", "nas.esempio.lan"), "");
+        p.tocca_card_alle("collegamenti", "nas", adesso);
+        p.azione_modulo_alle("collegamenti", crate::moduli::collegamenti::APRI, adesso);
+        assert!(aperti.borrow().is_empty(), "nessun lancio dentro la guardia");
+        let dopo = adesso + Duration::from_millis(700);
+        p.tocca_card_alle("collegamenti", "nas", dopo);
+        assert_eq!(aperti.borrow().len(), 1, "dopo la guardia il tocco vale");
+        assert!(p.velo_dal.get().is_some_and(|d| d > adesso));
     }
 
     /// I1 (decisione del coordinatore): velo aperto dal pulsante con la tastiera, Invio su un

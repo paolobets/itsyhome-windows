@@ -140,12 +140,23 @@ impl Ponte {
     /// avvio) a quello pieno si ignora: il doppio clic su «Riprova» non accende una luce nata al suo
     /// posto (revisione finale di F3, I1).
     pub(crate) fn tocca_card_alle(&self, modulo: &str, id: &str, ora: Instant) {
+        if self.dal_velo_inerte(ora) {
+            return;
+        }
         match modulo {
             "casa" if ora < self.card_casa_dal.get() => {}
             "casa" => self.tocca(id),
             "collegamenti" => self.lancia_collegamento(id),
             _ => eprintln!("tocco di una pagina sconosciuta: {modulo} {id}"),
         }
+    }
+
+    /// Vero se all'istante `ora` siamo nei `GUARDIA_CASA` dopo un'apertura dal velo della ricerca
+    /// (revisione finale di F5, I1): un secondo Invio, la sua ripetizione o un doppio clic non
+    /// attivano l'elemento appena aperto (la card a fuoco, la riga, il pulsante). Vale per ogni
+    /// pagina che il velo apre; dopo, un gesto voluto funziona come sempre.
+    pub(crate) fn dal_velo_inerte(&self, ora: Instant) -> bool {
+        self.velo_dal.get().is_some_and(|dal| ora < dal)
     }
 
     /// Vero se «Spegni tutte» e «Spegni la stanza» da un clic valgono all'istante `ora`: sono

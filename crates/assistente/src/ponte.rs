@@ -735,6 +735,11 @@ pub struct Ponte {
     azione_casa_mostrata: RefCell<Option<SharedString>>,
     azione_carta_casa: Cell<&'static str>,
     pub(crate) card_casa_dal: Cell<Instant>,
+    /// La guardia «aperto dal velo» (revisione finale di F5, I1): ogni destinazione della ricerca che
+    /// apre una pagina la sposta di `GUARDIA_CASA` in avanti; i gesti di carta, di pagina e di voce
+    /// prima di quell'istante si ignorano (un secondo Invio o la sua ripetizione non attivano
+    /// l'elemento appena aperto). `None` finché il velo non ha aperto nulla.
+    pub(crate) velo_dal: Cell<Option<Instant>>,
     /// Il «tieni premuto» delle azioni delicate (ridisegno F5, Task 6): cosa è premuto e da quando;
     /// la guardia vera, l'interfaccia dà solo l'aspetto.
     delicata: RefCell<crate::delicata::Delicata>,
@@ -1008,6 +1013,7 @@ pub fn collega(
         azione_casa_mostrata: RefCell::new(None),
         azione_carta_casa: Cell::new(""),
         card_casa_dal: Cell::new(Instant::now()),
+        velo_dal: Cell::new(None),
         delicata: RefCell::new(crate::delicata::Delicata::default()),
         #[cfg(test)]
         comandi_delicati: RefCell::new(Vec::new()),
@@ -2134,10 +2140,9 @@ impl Ponte {
         });
         // L'azione delicata di una carta: «tieni premuto» (ridisegno F5, Task 6). Il completato
         // esegue solo se la guardia di Rust ha visto la pressione da 4 s.
+        // Vero = la guardia ha rifiutato la pressione: l'interfaccia non riempie la card.
         p.on_tieni_premuto(|modulo, azione| {
-            if let Some(ponte) = ponte() {
-                ponte.tieni_premuto(&modulo, &azione, Instant::now());
-            }
+            ponte().is_some_and(|ponte| ponte.tieni_premuto(&modulo, &azione, Instant::now()))
         });
         p.on_tieni_rilasciato(|| {
             if let Some(ponte) = ponte() {

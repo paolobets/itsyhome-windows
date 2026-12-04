@@ -35,7 +35,9 @@ export component TieniPremuto inherits Rectangle {
     out property <bool> premendo: false;
     // Quanti secondi restano (4, 3, 2, 1) mentre è premuto, 4 a riposo.
     out property <int> secondi: premendo ? max(1, ceil(4 - corsa)) : 4;
-    callback premuto();
+    // Vero: la pressione è rifiutata da chi ascolta (la guardia di Rust): non comincia, il
+    // riempimento non parte. Senza ascoltatore è falso e la pressione comincia.
+    callback premuto() -> bool;
     callback rilasciato();
     callback completato();
 
@@ -63,9 +65,11 @@ export component TieniPremuto inherits Rectangle {
         if (root.corsa > 4) {
             return;
         }
+        if (root.premuto()) {
+            return;
+        }
         root.da-tasto = tasto;
         root.premendo = true;
-        root.premuto();
     }
 
     function finisci() {

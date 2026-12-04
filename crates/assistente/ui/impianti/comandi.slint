@@ -126,7 +126,7 @@ export component CardComando inherits Rectangle {
     in property <bool> attiva: true;
     callback tocca();
     // La card delicata (garage, cancello, serratura): «tieni premuto» (id dell'azione = `card.azione`).
-    callback tieni-premuto();
+    callback tieni-premuto() -> bool;
     callback tieni-rilasciato();
     callback tieni-completato();
 
@@ -198,8 +198,11 @@ export component CardComando inherits Rectangle {
         attivo: root.attiva && root.delicata && root.card.verbo != "";
         chiede: root.anello;
         premuto => {
+            if (root.tieni-premuto()) {
+                return true;
+            }
             root.in-corso = true;
-            root.tieni-premuto();
+            return false;
         }
         rilasciato => {
             root.in-corso = false;
@@ -388,7 +391,7 @@ export component ImpiantoComandi inherits Rectangle {
     callback tocca(string);
     // «Tieni premuto» di una card delicata (garage, cancello, serratura), con l'id dell'azione
     // («cover.garage/chiudi»): la guardia vera la tiene Rust.
-    callback tieni-premuto(string);
+    callback tieni-premuto(string) -> bool;
     callback tieni-rilasciato();
     callback tieni-completato(string);
 
@@ -534,7 +537,7 @@ export component ImpiantoComandi inherits Rectangle {
             anello: root.con-fuoco && root.lato == 1 && i == root.fuoco;
             attiva: root.attiva;
             tocca => { root.tocca(c.id); }
-            tieni-premuto => { root.tieni-premuto(c.azione); }
+            tieni-premuto => { return root.tieni-premuto(c.azione); }
             tieni-rilasciato => { root.tieni-rilasciato(); }
             tieni-completato => { root.tieni-completato(c.azione); }
         }

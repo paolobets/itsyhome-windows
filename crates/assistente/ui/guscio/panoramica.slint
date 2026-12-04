@@ -198,7 +198,7 @@ export component Panoramica inherits Rectangle {
     in property <bool> attiva: true;
     // «Tieni premuto» dell'azione delicata della carta k (premuto, rilasciato o annullato,
     // completato): il pannello li traduce per Rust.
-    callback tieni-premuto(int);
+    callback tieni-premuto(int) -> bool;
     callback tieni-rilasciato();
     callback tieni-completato(int);
 
@@ -266,7 +266,7 @@ export component Panoramica inherits Rectangle {
         // Fuori dall'elenco Slint dà il modulo vuoto (e il posto non si vede).
         modulo: root.moduli[0];
         attiva: root.attiva;
-        tieni-premuto(k) => { root.tieni-premuto(k); }
+        tieni-premuto(k) => { return root.tieni-premuto(k); }
         tieni-rilasciato => { root.tieni-rilasciato(); }
         tieni-completato(k) => { root.tieni-completato(k); }
         fuoco: root.fuoco;
@@ -283,7 +283,7 @@ export component Panoramica inherits Rectangle {
         presente: root.carte > 1;
         modulo: root.moduli[1];
         attiva: root.attiva;
-        tieni-premuto(k) => { root.tieni-premuto(k); }
+        tieni-premuto(k) => { return root.tieni-premuto(k); }
         tieni-rilasciato => { root.tieni-rilasciato(); }
         tieni-completato(k) => { root.tieni-completato(k); }
         fuoco: root.fuoco;
@@ -300,7 +300,7 @@ export component Panoramica inherits Rectangle {
         presente: root.carte > 2;
         modulo: root.moduli[2];
         attiva: root.attiva;
-        tieni-premuto(k) => { root.tieni-premuto(k); }
+        tieni-premuto(k) => { return root.tieni-premuto(k); }
         tieni-rilasciato => { root.tieni-rilasciato(); }
         tieni-completato(k) => { root.tieni-completato(k); }
         fuoco: root.fuoco;
@@ -317,7 +317,7 @@ export component Panoramica inherits Rectangle {
         presente: root.carte > 3;
         modulo: root.moduli[3];
         attiva: root.attiva;
-        tieni-premuto(k) => { root.tieni-premuto(k); }
+        tieni-premuto(k) => { return root.tieni-premuto(k); }
         tieni-rilasciato => { root.tieni-rilasciato(); }
         tieni-completato(k) => { root.tieni-completato(k); }
         fuoco: root.fuoco;

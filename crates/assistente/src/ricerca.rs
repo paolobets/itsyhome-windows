@@ -124,6 +124,10 @@ impl Indice {
         }
         let chiave = normalizza(visibile);
         let cercate: Vec<&str> = parole_di(&chiave).collect();
+        // Sola punteggiatura: nessuna parola da cercare (`all` su vuoto è vero e darebbe i primi otto).
+        if cercate.is_empty() {
+            return Vec::new();
+        }
         let corrisponde = |i: usize, c: &&str| self.parole[i].iter().any(|p| p.starts_with(c));
         // Moduli e oggetti: tutte le parole scritte; le risposte: ne basta una («se la ricerca ne
         // contiene una», Paolo).
@@ -211,6 +215,19 @@ mod test {
         assert_eq!(titoli(&r), ["Agenti", "Casa", "PC", "Collegamenti"], "i moduli nell'ordine dei moduli");
         assert!(r.iter().all(|v| v.genere == Genere::Modulo), "nessuna riga HIRIS: {r:?}");
         assert_eq!(indice.cerca("   ").len(), 4, "gli spazi non sono un testo");
+    }
+
+    /// m3 della revisione finale di F5: un testo di sola punteggiatura non è vuoto ma non ha parole da
+    /// cercare: nessun risultato (non i primi otto a caso).
+    #[test]
+    fn solo_punteggiatura_nessun_risultato() {
+        let mut voci = moduli();
+        voci.extend((0..10).map(|i| oggetto(&format!("o{i}"), &format!("Oggetto {i}"), "Sala")));
+        let indice = Indice::new(voci, vec![risposta("pc", &["batteria"], "Batteria 80 %")]);
+        for testo in ["-", "...", " - ' ", "«»"] {
+            assert!(indice.cerca(testo).is_empty(), "{testo:?}: nessun risultato, non otto a caso");
+        }
+        assert!(!indice.cerca("oggetto").is_empty(), "una parola vera cerca come prima");
     }
 
     #[test]

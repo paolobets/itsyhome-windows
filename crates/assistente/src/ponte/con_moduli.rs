@@ -203,13 +203,18 @@ impl Ponte {
     }
 
     /// L'azione delicata di una carta (ridisegno F5, Task 6): «tieni premuto» è partito.
-    pub fn tieni_premuto(&self, modulo: &str, azione: &str, ora: Instant) {
+    /// Vero se la pressione è **rifiutata** (l'interfaccia ferma il riempimento: non deve riempirsi
+    /// 4 s senza effetto); falso se è cominciata.
+    pub fn tieni_premuto(&self, modulo: &str, azione: &str, ora: Instant) -> bool {
         // Una card della Casa nata da meno di `GUARDIA_CASA` (la pagina è appena passata da uno stato
-        // senza card a quello pieno) non comincia una pressione: come il primo clic, vale dopo.
+        // senza card a quello pieno) non comincia una pressione: come il primo clic, vale dopo. Anche
+        // una pressione vecchia sullo stesso id non resta viva.
         if azione_di_casa(modulo, azione).is_some() && ora < self.card_casa_dal.get() {
-            return;
+            self.delicata.borrow_mut().rilascia();
+            return true;
         }
         self.delicata.borrow_mut().premi(&id_delicata(modulo, azione), ora);
+        false
     }
 
     /// Il «tieni premuto» è finito prima dei 4 s o è stato annullato (rilascio, puntatore uscito,
@@ -298,6 +303,9 @@ impl Ponte {
     /// un'azione della carta o della testata di Casa si ignora: il secondo clic su «Riprova» che
     /// intanto è diventato «Spegni tutte» non spegne la casa (revisione finale di F3, I1).
     pub(crate) fn azione_modulo_alle(&self, modulo: &str, azione: &str, ora: Instant) {
+        if self.dal_velo_inerte(ora) {
+            return;
+        }
         match (modulo, azione) {
             ("agenti", agenti::TERMINALE) => {
                 // La sessione di cui parla la carta, come il clic sulla sua riga nella vista.
@@ -348,6 +356,9 @@ impl Ponte {
     /// `azione_pagina` all'istante `ora`: «Spegni tutte» e «Spegni la stanza» passano dalla guardia
     /// di `azione_modulo_alle` (revisione finale di F3, I1).
     pub(crate) fn azione_pagina_alle(&self, modulo: &str, azione: &str, riga: &str, ora: Instant) {
+        if self.dal_velo_inerte(ora) {
+            return;
+        }
         match (modulo, azione) {
             ("agenti", agenti::TERMINALE) => self.claude_apri_terminale(riga),
             ("agenti", agenti::COLLEGA) => self.azione_modulo(modulo, azione),
@@ -1204,6 +1215,23 @@ mod test {
         ponte.tieni_premuto("casa", CHIUDI, t + ms(600));
         assert_eq!(ponte.tieni_completato("casa", CHIUDI, t + ms(4600)), Esito::Eseguita);
         aspetta_esiti(&esiti, 1);
+    }
+
+    /// m2 della revisione finale di F5: la pressione scartata dalla guardia dei 600 ms è dichiarata
+    /// rifiutata (l'interfaccia ferma il riempimento) e una pressione vecchia sullo stesso id non
+    /// resta viva: il completato che arriva dopo non esegue.
+    #[test]
+    fn la_pressione_rifiutata_e_dichiarata_e_rilascia() {
+        let (_s, ponte, esiti, _c) = ponte_con(vec![garage(GARAGE, "open")]);
+        let t = Instant::now();
+        ponte.delicata.borrow_mut().premi(&super::id_delicata("casa", CHIUDI), t);
+        ponte.card_casa_dal.set(t + ms(600));
+        assert!(ponte.tieni_premuto("casa", CHIUDI, t + ms(100)), "nei 600 ms la pressione è rifiutata");
+        assert_eq!(ponte.delicata.borrow().premuto(), None, "e quella vecchia è rilasciata");
+        assert_eq!(ponte.tieni_completato("casa", CHIUDI, t + ms(4100)), Esito::Rifiutata);
+        dai_tempo();
+        assert_eq!(esiti.load(Ordering::SeqCst), 0);
+        assert!(!ponte.tieni_premuto("casa", CHIUDI, t + ms(700)), "passata la guardia la pressione è accettata");
     }
 
     /// Il comando riuscito toglie un «Non riuscito» di prima (la card riprova da capo).

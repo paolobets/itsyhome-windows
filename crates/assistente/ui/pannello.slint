@@ -245,7 +245,7 @@ export component Pannello inherits Window {
     // annullato (puntatore uscito, pannello chiuso, azione cambiata), completato dal timer da 4 s
     // (id del modulo, id dell'azione). La guardia vera la tiene Rust (`delicata::Delicata`): il
     // completato esegue solo se Rust ha visto la pressione da 4 s sullo stesso elemento.
-    callback tieni-premuto(string, string);
+    callback tieni-premuto(string, string) -> bool;
     callback tieni-rilasciato();
     callback tieni-completato(string, string);
     callback apri-app(string);
@@ -582,6 +582,10 @@ export component Pannello inherits Window {
             return EventResult.accept;
         }
         if (evento.text == Key.Return) {
+            // La ripetizione automatica di Invio non apre nulla: vale solo la prima pressione.
+            if (evento.repeat) {
+                return EventResult.accept;
+            }
             if (evento.modifiers.control && !evento.modifiers.alt && !evento.modifiers.meta && !evento.modifiers.shift) {
                 // Solo la riga «Chiedi a HIRIS», sempre l'ultima, qualunque sia la scelta.
                 if (risultati.length > 0 && risultati[risultati.length - 1].genere == 3) {
@@ -1750,6 +1754,12 @@ export component Pannello inherits Window {
                 indietro();
                 return accept;
             }
+            // La ripetizione automatica di Invio (tasto tenuto giù, anche con Ctrl) non attiva nulla: vale
+            // solo la prima pressione (revisione finale di F5, I1: l'Invio che ha aperto la pagina dal
+            // velo non deve proseguire sull'elemento a fuoco).
+            if (evento.text == Key.Return && evento.repeat) {
+                return accept;
+            }
             // Ctrl+Invio esatto (niente Alt, AltGr, Maiusc o Win) prima del rifiuto dei modificatori:
             // concede il permesso col fuoco.
             if (evento.text == Key.Return && evento.modifiers.control && !evento.modifiers.alt
@@ -1924,7 +1934,7 @@ export component Pannello inherits Window {
                     fuoco: pool-attivo ? root.fuoco : -1;
                     anello: da-tastiera && pool-attivo;
                     attiva: root.aperto && vista == "panoramica";
-                    tieni-premuto(k) => { root.tieni-premuto(moduli[k].id, moduli[k].azione-id); }
+                    tieni-premuto(k) => { return root.tieni-premuto(moduli[k].id, moduli[k].azione-id); }
                     tieni-rilasciato => { root.tieni-rilasciato(); }
                     tieni-completato(k) => { root.tieni-completato(moduli[k].id, moduli[k].azione-id); }
                     scelta(id) => {
@@ -1996,7 +2006,7 @@ export component Pannello inherits Window {
                             root.tocca-card(root.comandi-modulo, id);
                         }
                         // Garage, cancelli e serrature: solo tenendo premuto (la guardia è in Rust).
-                        tieni-premuto(azione) => { root.tieni-premuto(root.comandi-modulo, azione); }
+                        tieni-premuto(azione) => { return root.tieni-premuto(root.comandi-modulo, azione); }
                         tieni-rilasciato => { root.tieni-rilasciato(); }
                         tieni-completato(azione) => { root.tieni-completato(root.comandi-modulo, azione); }
                     }

@@ -186,7 +186,7 @@ export component Posto inherits Rectangle {
     callback ripara(int);
     // «Tieni premuto» dell'azione delicata del posto k: premuto, rilasciato (o annullato),
     // completato (il timer da 4 s: la guardia vera la tiene Rust).
-    callback tieni-premuto(int);
+    callback tieni-premuto(int) -> bool;
     callback tieni-rilasciato();
     callback tieni-completato(int);
 
@@ -279,7 +279,7 @@ export component Posto inherits Rectangle {
             ridotto: Movimento.ridotto;
             attivo: root.attiva && root.presente && root.modulo.azione-delicata && root.mostra-azione;
             chiede: root.presente && root.modulo.con-azione && root.modulo.azione-delicata && root.fuoco == root.k * 2 + 1;
-            premuto => { root.tieni-premuto(root.k); }
+            premuto => { return root.tieni-premuto(root.k); }
             rilasciato => { root.tieni-rilasciato(); }
             completato => { root.tieni-completato(root.k); }
         }

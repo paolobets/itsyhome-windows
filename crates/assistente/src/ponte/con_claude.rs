@@ -872,7 +872,8 @@ impl Ponte {
     /// su «Nega» non risponde anche alla voce che prende il suo posto, sotto lo stesso punto. Poi è
     /// un'`azione` come le altre («Consenti» resta controllato dal suo armamento).
     pub fn azione_voce(&self, voce: &str, pulsante: &str, ora: Instant) {
-        if ora < self.claude_armamento.borrow().dal.get() {
+        // Aperta dal velo della ricerca (la catena velo → HIRIS → Panoramica): inerte 600 ms.
+        if self.dal_velo_inerte(ora) || ora < self.claude_armamento.borrow().dal.get() {
             return;
         }
         self.azione(voce, pulsante);
@@ -2799,6 +2800,22 @@ mod test {
         armato(&p);
         p.azione_voce(&id, PULSANTE_NEGA, Instant::now());
         assert_eq!(rx_a.try_recv(), Ok(Decisione::Nega), "passato il tempo «Nega» nega");
+    }
+
+    /// m1 della revisione finale di F5: la catena velo → HIRIS → «Torna alla Panoramica» → «Nega»:
+    /// nei 600 ms dall'apertura dal velo «Nega» non risponde; dopo sì (la guardia M3 resta).
+    #[test]
+    fn azione_voce_ignorata_dopo_l_apertura_dal_velo() {
+        let (_s, p, _pillola, _d) = ponte_di_prova();
+        let rx_a = permesso(&p, 1, "a");
+        let id = voce_di(1);
+        armato(&p);
+        let adesso = Instant::now();
+        p.velo_dal.set(Some(adesso + Duration::from_millis(600)));
+        p.azione_voce(&id, PULSANTE_NEGA, adesso);
+        assert_eq!(rx_a.try_recv(), Err(TryRecvError::Empty), "dentro la guardia dal velo «Nega» è ignorato");
+        p.azione_voce(&id, PULSANTE_NEGA, adesso + Duration::from_millis(700));
+        assert_eq!(rx_a.try_recv(), Ok(Decisione::Nega), "passata la guardia «Nega» nega");
     }
 
     /// Fix 1 del Task 7 (M2 della revisione): entrare nella Coda dal pannello vero passa da

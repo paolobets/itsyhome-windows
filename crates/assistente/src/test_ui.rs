@@ -10279,7 +10279,10 @@ mod accessibilita {
         p.set_aperto(true);
         let eventi: Eventi = Default::default();
         let (a, b, c, d) = (eventi.clone(), eventi.clone(), eventi.clone(), eventi.clone());
-        p.on_tieni_premuto(move |m, az| a.borrow_mut().push(format!("premuto {m} {az}")));
+        p.on_tieni_premuto(move |m, az| {
+            a.borrow_mut().push(format!("premuto {m} {az}"));
+            false
+        });
         p.on_tieni_rilasciato(move || b.borrow_mut().push("rilasciato".into()));
         p.on_tieni_completato(move |m, az| c.borrow_mut().push(format!("completato {m} {az}")));
         p.on_azione_modulo(move |m, az| d.borrow_mut().push(format!("azione-modulo {m} {az}")));
@@ -10355,6 +10358,23 @@ mod accessibilita {
         rilascia_il_mouse(&p);
         passa(9000);
         assert_eq!(eventi_di(&eventi).len(), 2, "il timer è una tantum");
+    }
+
+    /// m2 della revisione finale di F5: una pressione che Rust rifiuta (la guardia dei 600 ms) non
+    /// riempie la card: il riempimento resta a zero e il timer da 4 s non parte.
+    #[test]
+    fn pressione_rifiutata_dal_ponte_non_riempie() {
+        let (p, eventi) = pannello_delicato();
+        let e = eventi.clone();
+        p.on_tieni_premuto(move |m, az| {
+            e.borrow_mut().push(format!("premuto {m} {az}"));
+            true
+        });
+        premi_col_mouse(&p);
+        passa(2000);
+        assert_eq!(riempimento(&p), 0.0, "una pressione rifiutata non riempie");
+        passa(3000);
+        assert_eq!(eventi_di(&eventi), ["premuto casa garage.chiudi"], "nessun completato, nessun rilascio");
     }
 
     #[test]
@@ -10567,7 +10587,10 @@ mod accessibilita {
         let modello = std::rc::Rc::new(VecModel::from(carte));
         p.set_comandi_card(modello.clone().into());
         let (a, b, c) = (eventi.clone(), eventi.clone(), eventi.clone());
-        p.on_tieni_premuto(move |m, az| a.borrow_mut().push(format!("premuto {m} {az}")));
+        p.on_tieni_premuto(move |m, az| {
+            a.borrow_mut().push(format!("premuto {m} {az}"));
+            false
+        });
         p.on_tieni_rilasciato(move || b.borrow_mut().push("rilasciato".into()));
         p.on_tieni_completato(move |m, az| c.borrow_mut().push(format!("completato {m} {az}")));
         slint::platform::update_timers_and_animations();
@@ -10755,7 +10778,10 @@ mod accessibilita {
         let (p, eventi) = super::pannello_comandi("casa", filtri_di_prova(), carte, vec![]);
         p.on_tieni_premuto({
             let e = eventi.clone();
-            move |m, az| e.borrow_mut().push(format!("premuto {m} {az}"))
+            move |m, az| {
+                e.borrow_mut().push(format!("premuto {m} {az}"));
+                false
+            }
         });
         let posizione = punto_sul(&p, &elemento(&p, "Garage, In chiusura…, sola lettura"));
         p.window().dispatch_event(WindowEvent::PointerMoved { position: posizione });
@@ -10854,7 +10880,10 @@ mod accessibilita {
         // della prova non si vede: dubbio nel rapporto).
         let (p, eventi) = super::pannello_comandi("casa", filtri_di_prova(), carte, vec![]);
         let e = eventi.clone();
-        p.on_tieni_premuto(move |m, az| e.borrow_mut().push(format!("premuto {m} {az}")));
+        p.on_tieni_premuto(move |m, az| {
+            e.borrow_mut().push(format!("premuto {m} {az}"));
+            false
+        });
         let e = eventi.clone();
         p.on_tieni_rilasciato(move || e.borrow_mut().push("rilasciato".into()));
         let logica = p.window().size().to_logical(p.window().scale_factor());
