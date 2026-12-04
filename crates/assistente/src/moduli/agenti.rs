@@ -18,7 +18,7 @@ pub const TERMINALE: &str = "agenti.terminale";
 pub const COLLEGA: &str = "agenti.collega";
 
 fn azione_terminale() -> Option<Azione> {
-    Some(Azione { id: TERMINALE, testo: "Apri il terminale".into(), icona: "agenti" })
+    Some(Azione { id: TERMINALE, testo: "Apri il terminale".into(), icona: "agenti", delicata: false })
 }
 
 /// Un permesso in attesa come lo dà la pagina: (impronta della sessione, dati). Uno per sessione
@@ -154,7 +154,7 @@ pub fn riassunto(
 /// La carta senza il titolo della testata (`riassunto` lo aggiunge).
 fn carta(collegato: bool, s: &Sessioni, limiti: (Option<&Limite>, Option<&Limite>), permessi: &[PermessoInAttesa]) -> Riassunto {
     if !collegato {
-        let collega = Azione { id: COLLEGA, testo: "Collega".into(), icona: "collegamenti" };
+        let collega = Azione { id: COLLEGA, testo: "Collega".into(), icona: "collegamenti", delicata: false };
         return fisso(Tono::Vuoto, "Da collegare".into(), "Collega Claude", Some(collega));
     }
     if !permessi.is_empty() {

@@ -27,7 +27,7 @@ pub fn riassunto(c: &[Collegamento]) -> Riassunto {
             titolo_numerico: false,
             sec: "Aggiungine uno".into(),
             sec_intera: "Aggiungine uno".into(),
-            azione: Some(Azione { id: AGGIUNGI, testo: "Aggiungi".into(), icona: "collegamenti" }),
+            azione: Some(Azione { id: AGGIUNGI, testo: "Aggiungi".into(), icona: "collegamenti", delicata: false }),
             r1: R1 { fatto: "Nessun collegamento".into(), valore: String::new() },
         };
     };
@@ -41,7 +41,7 @@ pub fn riassunto(c: &[Collegamento]) -> Riassunto {
         titolo_numerico: false,
         sec,
         sec_intera: intera,
-        azione: Some(Azione { id: APRI, testo: format!("Apri {}", primo.nome), icona: "collegamenti" }),
+        azione: Some(Azione { id: APRI, testo: format!("Apri {}", primo.nome), icona: "collegamenti", delicata: false }),
         r1: R1 { fatto: if c.len() == 1 { "1 collegamento".into() } else { format!("{} collegamenti", c.len()) }, valore: String::new() },
     }
 }

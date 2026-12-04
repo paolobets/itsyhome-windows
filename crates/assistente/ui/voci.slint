@@ -58,6 +58,9 @@ export struct ModuloUi {
     azione-id: string,
     azione-testo: string,
     azione-icona: image,
+    // L'azione è delicata (garage, cancello, serratura): niente bottone tondo, «tieni premuto 4 s»
+    // (`guscio/tieni.slint`), e solo `delicata::Delicata` in Rust decide se vale.
+    azione-delicata: bool,
     narratore: string,
     narratore-azione: string,
 }

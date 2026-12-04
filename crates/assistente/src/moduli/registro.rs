@@ -171,6 +171,7 @@ impl Registro {
                     sec: r.sec.as_str().into(),
                     con_azione: r.azione.is_some(),
                     azione_id: r.azione.as_ref().map(|a| a.id).unwrap_or_default().into(),
+                    azione_delicata: r.azione.as_ref().is_some_and(|a| a.delicata),
                     azione_testo: r.azione.as_ref().map(|a| a.testo.as_str()).unwrap_or_default().into(),
                     // Senza azione l'icona «nessuna», mai l'`Image` vuota: in Slint un'immagine vuota
                     // non è uguale a se stessa e la carta sembrerebbe cambiata a ogni scrittura.
@@ -274,7 +275,7 @@ mod test {
         let l = larghezza(&titolo, Stile::Titolo);
         assert!(l > SPAZIO_CON_AZIONE - MARGINE && l <= SPAZIO_PIENO - MARGINE, "{titolo} = {l}");
         let mut con_azione = calmo(&titolo, "");
-        con_azione.azione = Some(Azione { id: "spegni", testo: "Spegni tutte".into(), icona: "luce" });
+        con_azione.azione = Some(Azione { id: "spegni", testo: "Spegni tutte".into(), icona: "luce", delicata: false });
         assert!(matches!(r.aggiorna("pc", con_azione), Err(FuoriMisura { campo: "titolo", .. })));
         assert_eq!(r.aggiorna("pc", calmo(&titolo, "")), Ok(true));
 
@@ -335,7 +336,7 @@ mod test {
     fn nome_per_narrator_composto() {
         let mut r = Registro::nuovo(&[]);
         let mut casa = calmo("4 luci accese", "21,5° dentro");
-        casa.azione = Some(Azione { id: "spegni", testo: "Spegni tutte".into(), icona: "luce" });
+        casa.azione = Some(Azione { id: "spegni", testo: "Spegni tutte".into(), icona: "luce", delicata: false });
         // «4 luci accese» con l'azione sta nei 113 px.
         r.aggiorna("casa", casa).unwrap();
         assert_eq!(r.nome_narrator(1), "Casa, 4 luci accese, 21,5° dentro, modulo 2 di 4, azione: Spegni tutte");
@@ -364,11 +365,24 @@ mod test {
         assert_eq!(r.nome("prova"), "Prova");
     }
 
+    /// Ridisegno F5, Task 6: l'azione delicata di un riassunto arriva alla carta come `azione-delicata`.
+    #[test]
+    fn azione_delicata_arriva_alla_carta() {
+        let mut r = Registro::nuovo(&config(&["casa"]));
+        let mut casa = calmo("Garage", "");
+        casa.azione = Some(Azione { id: "garage.chiudi", testo: "Chiudi".into(), icona: "luce", delicata: true });
+        r.aggiorna("casa", casa).unwrap();
+        let ui = r.moduli_ui();
+        assert!(ui[0].con_azione && ui[0].azione_delicata);
+        assert_eq!(ui[0].azione_id, "garage.chiudi");
+        assert!(ui.iter().skip(1).all(|m| !m.azione_delicata));
+    }
+
     #[test]
     fn moduli_per_l_interfaccia() {
         let mut r = Registro::nuovo(&config(&["casa"]));
         let mut casa = calmo("4 luci accese", "21,5° dentro");
-        casa.azione = Some(Azione { id: "spegni", testo: "Spegni tutte".into(), icona: "luce" });
+        casa.azione = Some(Azione { id: "spegni", testo: "Spegni tutte".into(), icona: "luce", delicata: false });
         r.aggiorna("casa", casa).unwrap();
         r.livelli_voci(&[("casa", Livello::Attenzione)]);
         let ui = r.moduli_ui();
@@ -377,7 +391,7 @@ mod test {
         assert_eq!((c.nome.as_str(), c.nome_breve.as_str()), ("Casa", "Casa"));
         assert_eq!((c.tono, c.parola.as_str()), (TonoModuloUi::Guarda, "Guarda"));
         assert_eq!((c.titolo.as_str(), c.sec.as_str(), c.numerico), ("4 luci accese", "21,5° dentro", false));
-        assert!(c.con_azione);
+        assert!(c.con_azione && !c.azione_delicata, "oggi nessuna azione dei moduli è delicata");
         assert_eq!(c.azione_testo, "Spegni tutte");
         assert_eq!(c.narratore, "Casa, 4 luci accese, 21,5° dentro, guarda presto, modulo 1 di 4, azione: Spegni tutte");
         assert_eq!(c.narratore_azione, "Spegni tutte, Casa");

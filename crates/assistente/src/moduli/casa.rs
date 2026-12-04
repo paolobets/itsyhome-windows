@@ -15,7 +15,7 @@ pub const RIPROVA: &str = "casa.riprova";
 pub const COLLEGA: &str = "casa.collega";
 
 fn azione(id: &'static str, testo: &str, icona: &'static str) -> Option<Azione> {
-    Some(Azione { id, testo: testo.into(), icona })
+    Some(Azione { id, testo: testo.into(), icona, delicata: false })
 }
 
 fn carta(tono: Tono, titolo: String, sec: String, sec_intera: String, azione: Option<Azione>) -> Riassunto {

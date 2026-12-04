@@ -652,6 +652,9 @@ pub struct Ponte {
     azione_casa_mostrata: RefCell<Option<SharedString>>,
     azione_carta_casa: Cell<&'static str>,
     pub(crate) card_casa_dal: Cell<Instant>,
+    /// Il «tieni premuto» delle azioni delicate (ridisegno F5, Task 6): cosa è premuto e da quando;
+    /// la guardia vera, l'interfaccia dà solo l'aspetto.
+    delicata: RefCell<crate::delicata::Delicata>,
     stato_casa_mostrato: Cell<Option<crate::TipoStatoPaginaUi>>,
     /// I riassunti dei moduli seguono i dati solo a pannello aperto (Task 14h): da chiuso nessuno li
     /// guarda (la pillola mostra umore e voci in attesa).
@@ -917,6 +920,7 @@ pub fn collega(
         azione_casa_mostrata: RefCell::new(None),
         azione_carta_casa: Cell::new(""),
         card_casa_dal: Cell::new(Instant::now()),
+        delicata: RefCell::new(crate::delicata::Delicata::default()),
         stato_casa_mostrato: Cell::new(None),
         modelli_vivi: Cell::new(false),
         pensa_da: Cell::new(None),
@@ -2029,6 +2033,23 @@ impl Ponte {
         p.on_azione_modulo(|modulo, azione| {
             if let Some(ponte) = ponte() {
                 ponte.azione_modulo(&modulo, &azione);
+            }
+        });
+        // L'azione delicata di una carta: «tieni premuto» (ridisegno F5, Task 6). Il completato
+        // esegue solo se la guardia di Rust ha visto la pressione da 4 s.
+        p.on_tieni_premuto(|modulo, azione| {
+            if let Some(ponte) = ponte() {
+                ponte.tieni_premuto(&modulo, &azione, Instant::now());
+            }
+        });
+        p.on_tieni_rilasciato(|| {
+            if let Some(ponte) = ponte() {
+                ponte.tieni_rilasciato();
+            }
+        });
+        p.on_tieni_completato(|modulo, azione| {
+            if let Some(ponte) = ponte() {
+                ponte.tieni_completato(&modulo, &azione, Instant::now());
             }
         });
         self.aggiorna_riga_sinistra(p);

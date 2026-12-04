@@ -9,6 +9,7 @@
 
 use super::{aggiorna_modello, luci_accese_ora, Ponte};
 use crate::claude;
+use crate::delicata::MARGINE_TIMER;
 use crate::finestra_impostazioni::{apri_alla_sezione, SEZIONE_CASA, SEZIONE_CLAUDE, SEZIONE_COLLEGAMENTI};
 use crate::moduli::registro::tono_ui;
 use crate::moduli::{agenti, casa, collegamenti, pagina_agenti, pagina_casa, pagina_collegamenti, pc, Riassunto};
@@ -17,6 +18,11 @@ use crate::pannello::schede_ui;
 use crate::{Pannello, TonoModuloUi};
 use slint::ModelRc;
 use std::time::Instant;
+
+/// L'id con cui la guardia delle azioni delicate riconosce un elemento: «modulo/azione».
+fn id_delicata(modulo: &str, azione: &str) -> String {
+    format!("{modulo}/{azione}")
+}
 
 /// Scrive il tono dell'isola solo se cambia.
 fn scrivi_tono_isola(p: &Pannello, tono: TonoModuloUi) {
@@ -44,6 +50,13 @@ impl Ponte {
             let r = self.registro.borrow();
             (r.moduli_ui(), tono_ui(r.tono_isola()))
         };
+        // L'elemento premuto non c'è più (o non ha più un'azione delicata): la pressione non vale.
+        let premuto = self.delicata.borrow().premuto().map(str::to_owned);
+        if let Some(id) = premuto {
+            if !voci.iter().any(|m| m.azione_delicata && id_delicata(&m.id, &m.azione_id) == id) {
+                self.delicata.borrow_mut().annulla_se(&id);
+            }
+        }
         aggiorna_modello(&self.modello_moduli, voci);
         if let Some(p) = p {
             scrivi_tono_isola(p, tono);
@@ -173,6 +186,41 @@ impl Ponte {
     /// quelli dei moduli (`agenti::TERMINALE`…). Va chiamata solo subito dopo il gesto dell'utente.
     pub fn azione_modulo(&self, modulo: &str, azione: &str) {
         self.azione_modulo_alle(modulo, azione, Instant::now());
+    }
+
+    /// L'azione delicata di una carta (ridisegno F5, Task 6): «tieni premuto» è partito.
+    pub fn tieni_premuto(&self, modulo: &str, azione: &str, ora: Instant) {
+        self.delicata.borrow_mut().premi(&id_delicata(modulo, azione), ora);
+    }
+
+    /// Il «tieni premuto» è finito prima dei 4 s o è stato annullato (rilascio, puntatore uscito,
+    /// pannello chiuso, azione cambiata).
+    pub fn tieni_rilasciato(&self) {
+        self.delicata.borrow_mut().rilascia();
+    }
+
+    /// Il timer da 4 s dell'interfaccia è scattato. La guardia vera sta qui: si esegue solo se
+    /// `Delicata::conferma` ha visto la pressione da 4 s sullo stesso elemento (con `MARGINE_TIMER`
+    /// per il tick di Slint) **e** il modulo ha ancora quell'azione, delicata. Vero se è stata eseguita.
+    pub fn tieni_completato(&self, modulo: &str, azione: &str, ora: Instant) -> bool {
+        let confermata = self.delicata.borrow_mut().conferma(&id_delicata(modulo, azione), ora + MARGINE_TIMER);
+        let ancora_delicata = self
+            .registro
+            .borrow()
+            .moduli_ui()
+            .iter()
+            .any(|m| m.id == modulo && m.azione_id == azione && m.azione_delicata);
+        if !(confermata && ancora_delicata) {
+            return false;
+        }
+        self.esegui_delicata(modulo, azione);
+        true
+    }
+
+    /// Cosa fa un'azione delicata confermata. Oggi nessun modulo vero ne ha una: il Task 7 aggiunge
+    /// qui un braccio per ogni azione (garage, cancelli, serrature della Casa).
+    fn esegui_delicata(&self, modulo: &str, azione: &str) {
+        eprintln!("azione delicata sconosciuta: {modulo} {azione}");
     }
 
     /// `azione_modulo` all'istante `ora`. «Spegni tutte» nei `GUARDIA_CASA` dopo che è nata
@@ -759,5 +807,63 @@ mod test {
         let agenti = p.get_schede().row_data(1).expect("scheda Agenti");
         assert_eq!((agenti.segno, agenti.narratore.as_str()), (1, "Agenti, ti aspetta, scheda 2 di 5"));
         assert_eq!(ponte.scrivi_schede(&p), 0, "scritte una volta sola");
+    }
+
+    /// Un riassunto della casa con l'azione «Chiudi» (garage), delicata o no.
+    fn riassunto_garage(delicata: bool) -> crate::moduli::Riassunto {
+        use crate::moduli::{Azione, Tono, R1};
+        crate::moduli::Riassunto {
+            tono: Tono::Calmo,
+            titolo: "Garage".into(),
+            titolo_numerico: false,
+            sec: String::new(),
+            sec_intera: String::new(),
+            azione: Some(Azione { id: "garage.chiudi", testo: "Chiudi".into(), icona: "luce", delicata }),
+            r1: R1::default(),
+        }
+    }
+
+    /// Ridisegno F5, Task 6: la guardia sta in Rust. Il «completato» dell'interfaccia esegue solo
+    /// se la pressione dura da 4 s (col margine del timer), sullo stesso elemento, una volta.
+    #[test]
+    fn tieni_completato_esegue_solo_dopo_4_s() {
+        let (_spegni, ponte, _pillola, _cartella) = ponte_di_prova();
+        assert!(ponte.moduli_accetta("casa", riassunto_garage(true)));
+        let t = Instant::now();
+        let s = std::time::Duration::from_millis;
+        // Senza pressione un «completato» finto non fa nulla.
+        assert!(!ponte.tieni_completato("casa", "garage.chiudi", t + s(9000)));
+        // Troppo presto (3,5 s, oltre il margine del timer): rifiutato, e la pressione è consumata.
+        ponte.tieni_premuto("casa", "garage.chiudi", t);
+        assert!(!ponte.tieni_completato("casa", "garage.chiudi", t + s(3500)));
+        assert!(!ponte.tieni_completato("casa", "garage.chiudi", t + s(5000)), "consumata dal rifiuto");
+        // 4 s (anche un soffio prima, per il tick del timer): eseguita, una sola volta.
+        ponte.tieni_premuto("casa", "garage.chiudi", t);
+        assert!(ponte.tieni_completato("casa", "garage.chiudi", t + s(3950)));
+        assert!(!ponte.tieni_completato("casa", "garage.chiudi", t + s(6000)));
+        // Un altro elemento, o un rilascio, non conferma.
+        ponte.tieni_premuto("casa", "garage.chiudi", t);
+        assert!(!ponte.tieni_completato("casa", "cancello.apri", t + s(5000)));
+        ponte.tieni_premuto("casa", "garage.chiudi", t);
+        ponte.tieni_rilasciato();
+        assert!(!ponte.tieni_completato("casa", "garage.chiudi", t + s(5000)));
+    }
+
+    /// Lo stato dell'elemento cambia durante la pressione (il garage non ha più l'azione, o non è
+    /// più delicata): la pressione si annulla e nulla si esegue, anche con 4 s passati.
+    #[test]
+    fn tieni_su_azione_cambiata_non_esegue() {
+        let (_spegni, ponte, _pillola, _cartella) = ponte_di_prova();
+        let s = std::time::Duration::from_millis;
+        assert!(ponte.moduli_accetta("casa", riassunto_garage(true)));
+        let t = Instant::now();
+        ponte.tieni_premuto("casa", "garage.chiudi", t);
+        assert!(ponte.moduli_accetta("casa", riassunto_garage(false)));
+        ponte.moduli_scrivi();
+        assert_eq!(ponte.delicata.borrow().premuto(), None, "la scrittura delle carte annulla la pressione");
+        assert!(!ponte.tieni_completato("casa", "garage.chiudi", t + s(5000)));
+        // Anche senza la scrittura delle carte il registro è la seconda guardia.
+        ponte.tieni_premuto("casa", "garage.chiudi", t);
+        assert!(!ponte.tieni_completato("casa", "garage.chiudi", t + s(5000)), "l'azione non è più delicata");
     }
 }

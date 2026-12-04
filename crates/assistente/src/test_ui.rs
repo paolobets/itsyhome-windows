@@ -10248,4 +10248,319 @@ mod accessibilita {
         let alfa = f32::from(p.global::<crate::Tema>().get_velo().alpha()) / 255.0;
         assert!((alfa - 0.82).abs() <= 0.01, "alfa del velo: {alfa}");
     }
+
+    // ─── «Tieni premuto» dell'azione delicata (ridisegno F5, Task 6) ───
+
+    type Eventi = std::rc::Rc<std::cell::RefCell<Vec<String>>>;
+
+    /// Un modulo con l'azione delicata «Chiudi» (il garage).
+    fn modulo_delicato() -> crate::ModuloUi {
+        crate::ModuloUi { azione_delicata: true, azione_id: "garage.chiudi".into(), ..modulo("casa", "Casa", "Garage", Some("Chiudi")) }
+    }
+
+    /// La Panoramica con quattro moduli, il secondo (Casa) con l'azione delicata, il pannello
+    /// aperto. Gli eventi: «premuto m a», «rilasciato», «completato m a», «azione-modulo m a».
+    fn pannello_delicato() -> (Pannello, Eventi) {
+        let p = pannello_panoramica(ModelRc::new(VecModel::from(vec![
+            modulo("agenti", "Agenti", "2 al lavoro", Some("Apri il terminale")),
+            modulo_delicato(),
+            modulo("pc", "PC", "Tutto regolare", None),
+            modulo("collegamenti", "Collegamenti", "6 link", Some("Apri NAS")),
+        ])));
+        p.set_aperto(true);
+        let eventi: Eventi = Default::default();
+        let (a, b, c, d) = (eventi.clone(), eventi.clone(), eventi.clone(), eventi.clone());
+        p.on_tieni_premuto(move |m, az| a.borrow_mut().push(format!("premuto {m} {az}")));
+        p.on_tieni_rilasciato(move || b.borrow_mut().push("rilasciato".into()));
+        p.on_tieni_completato(move |m, az| c.borrow_mut().push(format!("completato {m} {az}")));
+        p.on_azione_modulo(move |m, az| d.borrow_mut().push(format!("azione-modulo {m} {az}")));
+        slint::platform::update_timers_and_animations();
+        (p, eventi)
+    }
+
+    /// Un passo di tempo finto seguito dal giro di timer e animazioni.
+    fn passa(ms: u64) {
+        avanza(ms);
+        slint::platform::update_timers_and_animations();
+    }
+
+    fn punto_sul(p: &Pannello, e: &ElementHandle) -> slint::LogicalPosition {
+        let _ = p;
+        let (x, y) = centro(e);
+        slint::LogicalPosition::new(x, y)
+    }
+
+    /// Il puntatore sulla carta Casa e poi sul suo «tieni premuto», e un clic premuto (non ancora
+    /// rilasciato).
+    fn premi_col_mouse(p: &Pannello) {
+        use slint::platform::{PointerEventButton, WindowEvent};
+        p.window().dispatch_event(WindowEvent::PointerMoved { position: punto_sul(p, &posti(p)[1]) });
+        slint::platform::update_timers_and_animations();
+        let posizione = punto_sul(p, &nella_carta(p, 1, "TieniPremuto::area"));
+        p.window().dispatch_event(WindowEvent::PointerMoved { position: posizione });
+        p.window().dispatch_event(WindowEvent::PointerPressed { position: posizione, button: PointerEventButton::Left });
+        slint::platform::update_timers_and_animations();
+    }
+
+    fn rilascia_il_mouse(p: &Pannello) {
+        use slint::platform::{PointerEventButton, WindowEvent};
+        let posizione = punto_sul(p, &nella_carta(p, 1, "TieniPremuto::area"));
+        p.window().dispatch_event(WindowEvent::PointerReleased { position: posizione, button: PointerEventButton::Left });
+        slint::platform::update_timers_and_animations();
+    }
+
+    fn riempimento(p: &Pannello) -> f32 {
+        nella_carta(p, 1, "TieniPremuto::riempimento").size().width
+    }
+
+    /// Il fuoco da tastiera sul «tieni premuto» di Casa (Tab fino a lì).
+    fn fuoco_sul_tieni(p: &Pannello) {
+        for _ in 0..6 {
+            if etichetta_col_fuoco(p) == "Tieni premuto 4 secondi: Chiudi" {
+                return;
+            }
+            tasto(p, slint::platform::Key::Tab);
+            slint::platform::update_timers_and_animations();
+        }
+        assert_eq!(etichetta_col_fuoco(p), "Tieni premuto 4 secondi: Chiudi", "Tab arriva al «tieni premuto»");
+    }
+
+    #[test]
+    fn tieni_premuto_riempie_e_completa() {
+        let (p, eventi) = pannello_delicato();
+        assert_eq!(riempimento(&p), 0.0, "a riposo nessun riempimento");
+        premi_col_mouse(&p);
+        assert_eq!(eventi_di(&eventi), ["premuto casa garage.chiudi"]);
+        let intero = nella_carta(&p, 1, "TieniPremuto::area").size().width;
+        passa(2000);
+        let meta = riempimento(&p);
+        assert!((meta - intero / 2.0).abs() <= intero * 0.06, "a metà strada il riempimento è a metà: {meta} su {intero}");
+        passa(1000);
+        let tre_quarti = riempimento(&p);
+        assert!(tre_quarti > meta && (tre_quarti - intero * 0.75).abs() <= intero * 0.06, "lineare: {tre_quarti}");
+        assert_eq!(eventi_di(&eventi).len(), 1, "prima dei 4 s nessun completato");
+        passa(1100);
+        assert_eq!(eventi_di(&eventi), ["premuto casa garage.chiudi", "completato casa garage.chiudi"]);
+        assert_eq!(riempimento(&p), 0.0, "finita la pressione il riempimento torna a zero");
+        // Il rilascio dopo il completato non è un secondo evento, e il tempo che passa nemmeno.
+        rilascia_il_mouse(&p);
+        passa(9000);
+        assert_eq!(eventi_di(&eventi).len(), 2, "il timer è una tantum");
+    }
+
+    #[test]
+    fn rilascio_ferma_il_riempimento() {
+        let (p, eventi) = pannello_delicato();
+        premi_col_mouse(&p);
+        passa(3900);
+        assert!(riempimento(&p) > 100.0, "quasi pieno a 3,9 s");
+        rilascia_il_mouse(&p);
+        assert_eq!(eventi_di(&eventi), ["premuto casa garage.chiudi", "rilasciato"]);
+        assert_eq!(riempimento(&p), 0.0, "al rilascio torna subito a zero");
+        passa(9000);
+        assert_eq!(eventi_di(&eventi).len(), 2, "nessun completato dopo il rilascio");
+        assert!(!eventi_di(&eventi).iter().any(|e| e.starts_with("azione-modulo")), "un clic non agisce mai");
+    }
+
+    #[test]
+    fn uscita_del_puntatore_annulla() {
+        use slint::platform::WindowEvent;
+        let (p, eventi) = pannello_delicato();
+        premi_col_mouse(&p);
+        passa(1500);
+        p.window().dispatch_event(WindowEvent::PointerMoved { position: slint::LogicalPosition::new(5.0, 5.0) });
+        slint::platform::update_timers_and_animations();
+        assert_eq!(eventi_di(&eventi), ["premuto casa garage.chiudi", "rilasciato"]);
+        assert_eq!(riempimento(&p), 0.0);
+        passa(9000);
+        assert_eq!(eventi_di(&eventi).len(), 2, "nessun completato dopo l'uscita");
+    }
+
+    #[test]
+    fn pannello_chiuso_annulla() {
+        let (p, eventi) = pannello_delicato();
+        premi_col_mouse(&p);
+        passa(1000);
+        p.set_aperto(false);
+        slint::platform::update_timers_and_animations();
+        assert_eq!(eventi_di(&eventi), ["premuto casa garage.chiudi", "rilasciato"]);
+        passa(9000);
+        assert_eq!(eventi_di(&eventi).len(), 2, "nessun completato a pannello chiuso");
+    }
+
+    #[test]
+    fn azione_cambiata_annulla() {
+        // Lo stato dell'elemento cambia a metà (HA ha chiuso il garage): la pressione si ferma.
+        let (p, eventi) = pannello_delicato();
+        premi_col_mouse(&p);
+        passa(1000);
+        let moduli = p.get_moduli();
+        let mut casa = moduli.row_data(1).expect("casa");
+        casa.azione_id = "garage.apri".into();
+        moduli.set_row_data(1, casa);
+        slint::platform::update_timers_and_animations();
+        assert_eq!(eventi_di(&eventi), ["premuto casa garage.chiudi", "rilasciato"]);
+        passa(9000);
+        assert_eq!(eventi_di(&eventi).len(), 2);
+    }
+
+    #[test]
+    fn invio_non_tiene_premuto() {
+        use slint::platform::Key;
+        let (p, eventi) = pannello_delicato();
+        fuoco_sul_tieni(&p);
+        tasto(&p, Key::Return);
+        slint::platform::update_timers_and_animations();
+        passa(9000);
+        assert!(eventi_di(&eventi).is_empty(), "Invio non fa nulla: {:?}", eventi_di(&eventi));
+        // Nemmeno Invio tenuto giù né Ctrl+Invio.
+        p.window().dispatch_event(slint::platform::WindowEvent::KeyPressed { text: Key::Return.into() });
+        passa(5000);
+        p.window().dispatch_event(slint::platform::WindowEvent::KeyReleased { text: Key::Return.into() });
+        con_modificatori_pannello(&p, &[Key::Control], Key::Return);
+        passa(1000);
+        assert!(eventi_di(&eventi).is_empty(), "{:?}", eventi_di(&eventi));
+    }
+
+    #[test]
+    fn spazio_tenuto_completa() {
+        use slint::platform::{Key, WindowEvent};
+        let (p, eventi) = pannello_delicato();
+        fuoco_sul_tieni(&p);
+        p.window().dispatch_event(WindowEvent::KeyPressed { text: Key::Space.into() });
+        slint::platform::update_timers_and_animations();
+        assert_eq!(eventi_di(&eventi), ["premuto casa garage.chiudi"]);
+        // La ripetizione automatica del tasto tenuto giù non riparte da zero.
+        for _ in 0..3 {
+            passa(1000);
+            p.window().dispatch_event(WindowEvent::KeyPressRepeated { text: Key::Space.into() });
+            slint::platform::update_timers_and_animations();
+        }
+        assert_eq!(eventi_di(&eventi).len(), 1, "la ripetizione non conta: {:?}", eventi_di(&eventi));
+        passa(1100);
+        assert_eq!(eventi_di(&eventi), ["premuto casa garage.chiudi", "completato casa garage.chiudi"]);
+        p.window().dispatch_event(WindowEvent::KeyReleased { text: Key::Space.into() });
+        slint::platform::update_timers_and_animations();
+        assert_eq!(eventi_di(&eventi).len(), 2);
+        assert!(!eventi_di(&eventi).iter().any(|e| e.starts_with("azione-modulo")), "Spazio non agisce da solo");
+    }
+
+    #[test]
+    fn spazio_rilasciato_prima_non_agisce() {
+        use slint::platform::{Key, WindowEvent};
+        let (p, eventi) = pannello_delicato();
+        fuoco_sul_tieni(&p);
+        p.window().dispatch_event(WindowEvent::KeyPressed { text: Key::Space.into() });
+        passa(3000);
+        p.window().dispatch_event(WindowEvent::KeyReleased { text: Key::Space.into() });
+        slint::platform::update_timers_and_animations();
+        passa(9000);
+        assert_eq!(eventi_di(&eventi), ["premuto casa garage.chiudi", "rilasciato"]);
+    }
+
+    #[test]
+    fn movimento_ridotto_conta_i_secondi() {
+        use slint::platform::{Key, WindowEvent};
+        let (p, eventi) = pannello_delicato();
+        p.global::<crate::Movimento>().set_ridotto(true);
+        fuoco_sul_tieni(&p);
+        let bottone = || elemento(&p, "Tieni premuto 4 secondi: Chiudi");
+        assert_eq!(bottone().accessible_description().map(|d| d.to_string()).unwrap_or_default(), "", "a riposo nessun conto");
+        p.window().dispatch_event(WindowEvent::KeyPressed { text: Key::Space.into() });
+        slint::platform::update_timers_and_animations();
+        let mut visti = vec![bottone().accessible_description().map(|d| d.to_string()).unwrap_or_default()];
+        for _ in 0..3 {
+            passa(1000);
+            visti.push(bottone().accessible_description().map(|d| d.to_string()).unwrap_or_default());
+        }
+        assert_eq!(visti, ["4 s", "3 s", "2 s", "1 s"], "il numero scende ogni secondo");
+        assert_eq!(riempimento(&p), 0.0, "col movimento ridotto il riempimento non si disegna");
+        passa(1100);
+        assert!(eventi_di(&eventi).contains(&"completato casa garage.chiudi".to_string()));
+    }
+
+    #[test]
+    fn nome_per_narrator_del_tieni_premuto() {
+        let (p, _) = pannello_delicato();
+        let e = elemento(&p, "Tieni premuto 4 secondi: Chiudi");
+        assert_eq!(e.accessible_role(), Some(AccessibleRole::Button));
+        assert_eq!(pulsanti_senza_nome(&p), 0);
+    }
+
+    /// La carta con l'azione delicata ha «tieni premuto» al posto del bottone tondo; le altre
+    /// il bottone di oggi.
+    #[test]
+    fn carta_con_azione_delicata() {
+        let (p, _) = pannello_delicato();
+        let tieni: Vec<_> = ElementHandle::find_by_accessible_label(&p, "Tieni premuto 4 secondi: Chiudi").collect();
+        assert_eq!(tieni.len(), 1, "un solo «tieni premuto», sulla carta Casa");
+        assert!(ElementHandle::find_by_accessible_label(&p, "Chiudi, Casa").next().is_none(), "niente bottone tondo sulla carta delicata");
+        for nome in ["Apri il terminale, Agenti", "Apri NAS, Collegamenti"] {
+            assert_eq!(elemento(&p, nome).accessible_role(), Some(AccessibleRole::Button), "{nome}");
+        }
+        assert!(ElementHandle::find_by_accessible_label(&p, "Tieni premuto 4 secondi: Apri NAS").next().is_none());
+    }
+
+    /// Senza `delicata` la carta si comporta come oggi: il bottone tondo agisce al clic.
+    #[test]
+    fn carta_senza_delicata_resta_col_bottone_tondo() {
+        use slint::platform::{PointerEventButton, WindowEvent};
+        let p = pannello_panoramica(quattro_moduli().into());
+        p.set_aperto(true);
+        let eventi: Eventi = Default::default();
+        let e = eventi.clone();
+        p.on_azione_modulo(move |m, az| e.borrow_mut().push(format!("azione-modulo {m} {az}")));
+        let (x, y) = centro(&posti(&p)[1]);
+        p.window().dispatch_event(WindowEvent::PointerMoved { position: slint::LogicalPosition::new(x, y) });
+        let tondo = punto_sul(&p, &nella_carta(&p, 1, "Posto::tondo"));
+        p.window().dispatch_event(WindowEvent::PointerMoved { position: tondo });
+        p.window().dispatch_event(WindowEvent::PointerPressed { position: tondo, button: PointerEventButton::Left });
+        p.window().dispatch_event(WindowEvent::PointerReleased { position: tondo, button: PointerEventButton::Left });
+        assert_eq!(eventi_di(&eventi), ["azione-modulo casa Spegni tutte"], "il clic sul tondo agisce subito, come prima");
+    }
+
+    /// Le foto del «tieni premuto» a metà pressione (100 % e 175 %), nella cartella di `FOTO_TIENI`.
+    /// Non gira nella suite: `FOTO_TIENI=<cartella> cargo test foto_del_tieni_premuto -- --ignored`.
+    #[test]
+    #[ignore = "scrive le foto del rapporto: si lancia a mano con FOTO_TIENI"]
+    fn foto_del_tieni_premuto() {
+        use slint::platform::WindowEvent;
+        let Some(cartella) = std::env::var_os("FOTO_TIENI") else { return };
+        super::piattaforma_che_disegna();
+        let (p, _) = pannello_delicato();
+        let logica = p.window().size().to_logical(p.window().scale_factor());
+        for (scala, nome) in [(1.0_f32, "tieni-100.png"), (1.75, "tieni-175.png")] {
+            p.window().dispatch_event(WindowEvent::ScaleFactorChanged { scale_factor: scala });
+            p.window().set_size(slint::PhysicalSize::new((logica.width * scala).round() as u32, (logica.height * scala).round() as u32));
+            p.global::<crate::Tema>().set_scala(scala);
+            slint::platform::update_timers_and_animations();
+            premi_col_mouse(&p);
+            passa(2000);
+            let foto = p.window().take_snapshot().expect("il disegno del pannello");
+            let (l, a) = (foto.width(), foto.height());
+            let byte: Vec<u8> = foto.as_slice().iter().flat_map(|px| [px.r, px.g, px.b, px.a]).collect();
+            image::save_buffer(std::path::Path::new(&cartella).join(nome), &byte, l, a, image::ExtendedColorType::Rgba8).expect("foto scritta");
+            rilascia_il_mouse(&p);
+            passa(100);
+        }
+    }
+
+    /// A riposo il componente non muove nulla: nessuna animazione in corso né timer acceso;
+    /// mentre è premuto sì, e dopo il rilascio di nuovo no.
+    #[test]
+    fn a_riposo_nessuna_animazione() {
+        let (p, _) = pannello_delicato();
+        passa(10_000);
+        let attive = || i_slint_core::animations::CURRENT_ANIMATION_DRIVER.with(|d| d.has_active_animations());
+        assert!(!attive(), "a riposo nessuna animazione in corso");
+        premi_col_mouse(&p);
+        passa(500);
+        // Il valore si legge (come fa il disegno a ogni fotogramma): è la lettura che dichiara l'animazione.
+        let _ = riempimento(&p);
+        assert!(attive(), "premuto: il riempimento avanza");
+        rilascia_il_mouse(&p);
+        passa(100);
+        let _ = riempimento(&p);
+        assert!(!attive(), "rilasciato: di nuovo nulla in corso");
+    }
 }

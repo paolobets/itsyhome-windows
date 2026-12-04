@@ -241,6 +241,13 @@ export component Pannello inherits Window {
     // Il bottone d'azione di una carta: (id del modulo, id dell'azione). Lo traduce Rust
     // (`Ponte::azione_modulo`).
     callback azione-modulo(string, string);
+    // L'azione delicata di una carta (ridisegno F5, Task 6): «tieni premuto» premuto, rilasciato o
+    // annullato (puntatore uscito, pannello chiuso, azione cambiata), completato dal timer da 4 s
+    // (id del modulo, id dell'azione). La guardia vera la tiene Rust (`delicata::Delicata`): il
+    // completato esegue solo se Rust ha visto la pressione da 4 s sullo stesso elemento.
+    callback tieni-premuto(string, string);
+    callback tieni-rilasciato();
+    callback tieni-completato(string, string);
     callback apri-app(string);
     // La vista è cambiata (Rust decide quali fonti lente del PC campionare).
     callback vista-cambiata();
@@ -314,6 +321,10 @@ export component Pannello inherits Window {
     // Il pool vale solo nella Panoramica col fuoco sul contenuto.
     property <bool> pool-attivo: vista == "panoramica" && zona == Zona.contenuto;
     property <int> carte: min(4, moduli.length);
+    // Il fuoco è sul bottone «tieni premuto» di una carta (azione delicata): Spazio tenuto giù lo
+    // governa lui, Invio non fa nulla.
+    property <bool> fuoco-su-delicata: pool-attivo && fuoco >= 0 && fuoco < 2 * carte && mod(fuoco, 2) == 1
+        && moduli[floor(fuoco / 2)].azione-delicata;
     // Dove va il fuoco quando la voce che ti aspetta compare o cambia: su «Nega»; senza «Nega» (una
     // voce col solo pulsante delicato) su «Apri», che porta al permesso intero; se quel pulsante è
     // «Consenti» (testo intero nella voce) mai su di lui, ma su «+N» o sulla prima carta (-1 se non
@@ -1029,7 +1040,9 @@ export component Pannello inherits Window {
             return;
         }
         if (mod(id, 2) == 1) {
-            if (moduli[k].con-azione) {
+            // Un'azione delicata non parte mai da un gesto istantaneo (clic, Invio, Narrator):
+            // solo dal «tieni premuto» (`tieni-completato`, poi la guardia di Rust).
+            if (moduli[k].con-azione && !moduli[k].azione-delicata) {
                 root.azione-modulo(moduli[k].id, moduli[k].azione-id);
             }
         } else if (moduli[k].id == "casa" && moduli[k].con-azione && moduli[k].azione-id == "casa.spegni") {
@@ -1749,6 +1762,16 @@ export component Pannello inherits Window {
                     return accept;
                 }
             }
+            // Fuoco su un «tieni premuto»: Invio non fa nulla (§5.7); Spazio (senza modificatori) va
+            // al bottone, che lo tiene come il puntatore.
+            if (fuoco-su-delicata) {
+                if (evento.text == Key.Return) {
+                    return accept;
+                }
+                if (evento.text == Key.Space) {
+                    return da-tastiera ? reject : accept;
+                }
+            }
             // Ctrl+K (Maiusc non conta, né il Bloc Maiusc: «k» o «K») apre la ricerca, ma non con
             // AltGr (Ctrl+Alt per Windows: lo dice lo stato vero di Alt).
             if (evento.modifiers.control && !evento.modifiers.alt && !evento.modifiers.meta && !permesso-aperto
@@ -1897,6 +1920,10 @@ export component Pannello inherits Window {
                     altre: root.voce-mostrata ? root.attese.length - 1 : 0;
                     fuoco: pool-attivo ? root.fuoco : -1;
                     anello: da-tastiera && pool-attivo;
+                    attiva: root.aperto && vista == "panoramica";
+                    tieni-premuto(k) => { root.tieni-premuto(moduli[k].id, moduli[k].azione-id); }
+                    tieni-rilasciato => { root.tieni-rilasciato(); }
+                    tieni-completato(k) => { root.tieni-completato(moduli[k].id, moduli[k].azione-id); }
                     scelta(id) => {
                         da-tastiera = false;
                         zona = Zona.contenuto;

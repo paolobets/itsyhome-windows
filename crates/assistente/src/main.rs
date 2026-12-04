@@ -9,6 +9,7 @@ mod coda;
 mod collegamenti;
 #[cfg(any(windows, test))]
 mod connessioni;
+mod delicata;
 mod diagnosi;
 mod dispositivi;
 mod finestra_impostazioni;

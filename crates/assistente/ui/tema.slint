@@ -112,6 +112,8 @@ export global Tema {
 
     // Pulsanti (un solo stile, vedi componenti.slint): neutro (grigio pieno), azione (bianco con
     // testo nero), pericolo (rosa dell'errore).
+    // «Tieni premuto» (ridisegno F5, Task 6): il riempimento bianco al 22 % che avanza da sinistra.
+    out property <color> tieni-riempimento: testo.with-alpha(0.22);
     out property <color> neutro-fondo: g3;
     out property <color> neutro-sopra: g4;
     out property <color> azione-fondo: primario;

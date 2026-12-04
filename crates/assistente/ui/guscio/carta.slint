@@ -17,6 +17,7 @@ import { Anello, EtichettaMono, Fuoco } from "../componenti.slint";
 import { ModuloUi, TonoModuloUi } from "../voci.slint";
 import { Luce } from "luce.slint";
 import { Occhietti } from "occhietti.slint";
+import { TieniPremuto } from "tieni.slint";
 
 // La capsula del tono: occhietti e parola nel colore del tono, su un fondo dello stesso colore
 // trasparente. Decorativa: lo stato lo dice il nome per Narrator di chi la contiene.
@@ -60,6 +61,10 @@ export component CartaVista inherits Rectangle {
     in property <bool> sopra;
     // Il bottone d'azione si vede: valore e riga lasciano il suo posto.
     in property <bool> azione-visibile;
+    // L'azione è delicata (Task 6, F5): al posto del bottone tondo c'è «tieni premuto», largo
+    // quanto la carta e sul fondo; mentre si vede copre valore e riga, che si fanno da parte.
+    in property <bool> azione-delicata;
+    property <bool> copre: azione-visibile && azione-delicata;
     // 108 la carta della Griglia, 84 la tessera dell'Orologio (spec §5.5, Task 9): nella tessera
     // il valore è più piccolo (Inter 700 16, Mono 500 20) e tutto sta 2 px più in basso.
     in property <length> altezza: 108px;
@@ -131,6 +136,7 @@ export component CartaVista inherits Rectangle {
         width: spazio;
         height: alto-valore;
         text: root.modulo.titolo;
+        opacity: root.copre ? 0 : 1;
         font-family: root.modulo.numerico ? Tema.carattere-mono : Tema.carattere;
         font-weight: root.modulo.numerico ? 500 : 700;
         font-size: tessera ? (root.modulo.numerico ? 20px : 16px) : (root.modulo.numerico ? 26px : 18px);
@@ -147,6 +153,7 @@ export component CartaVista inherits Rectangle {
         width: spazio;
         height: 16px;
         text: root.modulo.sec;
+        opacity: root.copre ? 0 : 1;
         font-size: Tema.testo-piccolo;
         color: Tema.testo-2;
         vertical-alignment: center;
@@ -168,13 +175,24 @@ export component Posto inherits Rectangle {
     // stesso posto del pool nelle due modalità.
     in property <length> altezza: 108px;
     in property <bool> azione-sempre;
-    out property <bool> sopra: area.has-hover || area-azione.has-hover;
+    // Il pannello è aperto sulla Panoramica: fuori da qui un «tieni premuto» in corso si annulla.
+    in property <bool> attiva: true;
+    out property <bool> sopra: area.has-hover || area-azione.has-hover || tieni.sopra;
     // Il bottone si vede sempre (tessera) o al passaggio o col fuoco sulla carta o sul bottone.
     out property <bool> mostra-azione: modulo.con-azione && (azione-sempre || sopra || fuoco == k * 2 || fuoco == k * 2 + 1);
     // Clic (o Narrator) sul corpo (`2k`) o sul bottone (`2k + 1`).
     callback scelta(int);
     // Il bottone d'azione sparisce col fuoco addosso: il pannello porta il fuoco sul corpo.
     callback ripara(int);
+    // «Tieni premuto» dell'azione delicata del posto k: premuto, rilasciato (o annullato),
+    // completato (il timer da 4 s: la guardia vera la tiene Rust).
+    callback tieni-premuto(int);
+    callback tieni-rilasciato();
+    callback tieni-completato(int);
+
+    // Se l'azione cambia (o sparisce, o diventa un'altra) la pressione in corso non vale più.
+    property <string> chiave-azione: (presente ? "1" : "0") + (modulo.azione-delicata ? "!" : "") + modulo.azione-id;
+    changed chiave-azione => { tieni.ferma(); }
 
     property <bool> azione-viva: presente && modulo.con-azione;
     changed azione-viva => {
@@ -192,6 +210,7 @@ export component Posto inherits Rectangle {
         modulo: root.modulo;
         sopra: root.sopra;
         azione-visibile: root.mostra-azione;
+        azione-delicata: root.modulo.azione-delicata;
     }
 
     area := TouchArea {
@@ -212,35 +231,57 @@ export component Posto inherits Rectangle {
     // un'azione; nascosto (trasparente) a riposo, raggiungibile da Tab dopo il corpo.
     azione := Rectangle {
         visible: root.modulo.con-azione;
-        x: parent.width - 14px - self.width;
+        // Delicata: «tieni premuto» largo quanto la carta (margine 14) sul fondo; se no, il tondo.
+        x: root.modulo.azione-delicata ? 14px : parent.width - 14px - self.width;
         y: parent.height - 14px - self.height;
-        width: 32px;
+        width: root.modulo.azione-delicata ? parent.width - 28px : 32px;
         height: 32px;
         border-radius: self.height / 2;
-        background: area-azione.has-hover ? Tema.primario-sopra : Tema.primario;
         opacity: root.mostra-azione ? 1 : 0;
         animate opacity { duration: Movimento.ridotto ? 0ms : 120ms; }
 
-        Image {
-            width: 16px;
-            height: 16px;
-            source: root.modulo.azione-icona;
-            colorize: Tema.testo-su-primario;
-            image-rendering: smooth;
-            accessible-role: none;
+        // Il bottone tondo di sempre, solo per le azioni non delicate (nascosto: nessun nodo per Narrator).
+        tondo := Rectangle {
+            visible: !root.modulo.azione-delicata;
+            border-radius: parent.border-radius;
+            background: area-azione.has-hover ? Tema.primario-sopra : Tema.primario;
+
+            Image {
+                width: 16px;
+                height: 16px;
+                source: root.modulo.azione-icona;
+                colorize: Tema.testo-su-primario;
+                image-rendering: smooth;
+                accessible-role: none;
+            }
+
+            area-azione := TouchArea {
+                enabled: root.mostra-azione && !root.modulo.azione-delicata;
+                mouse-cursor: pointer;
+                clicked => { root.scelta(root.k * 2 + 1); }
+            }
+
+            Fuoco {
+                chiede: root.presente && root.modulo.con-azione && !root.modulo.azione-delicata && root.fuoco == root.k * 2 + 1;
+                accessible-role: button;
+                accessible-label: root.modulo.narratore-azione;
+                accessible-action-default => { root.scelta(root.k * 2 + 1); }
+            }
         }
 
-        area-azione := TouchArea {
-            enabled: root.mostra-azione;
-            mouse-cursor: pointer;
-            clicked => { root.scelta(root.k * 2 + 1); }
-        }
-
-        Fuoco {
-            chiede: root.presente && root.modulo.con-azione && root.fuoco == root.k * 2 + 1;
-            accessible-role: button;
-            accessible-label: root.modulo.narratore-azione;
-            accessible-action-default => { root.scelta(root.k * 2 + 1); }
+        // L'azione delicata: tieni premuto 4 s (mai un clic, mai Invio). Sempre qui, mai dentro un
+        // `if`: il pool di fuoco è fisso.
+        tieni := TieniPremuto {
+            visible: root.modulo.azione-delicata;
+            width: parent.width;
+            height: parent.height;
+            verbo: root.modulo.azione-testo;
+            ridotto: Movimento.ridotto;
+            attivo: root.attiva && root.presente && root.modulo.azione-delicata && root.mostra-azione;
+            chiede: root.presente && root.modulo.con-azione && root.modulo.azione-delicata && root.fuoco == root.k * 2 + 1;
+            premuto => { root.tieni-premuto(root.k); }
+            rilasciato => { root.tieni-rilasciato(); }
+            completato => { root.tieni-completato(root.k); }
         }
 
         if root.anello && root.fuoco == root.k * 2 + 1: Anello { raggio: parent.border-radius; }

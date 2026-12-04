@@ -116,12 +116,16 @@ pub const MODULI: [Identita; 4] = [
 ];
 
 /// L'azione di una carta (il bottone tondo): `id` lo ritraduce il modulo, `testo` è per Narrator
-/// e per il suggerimento.
+/// e per il suggerimento. `delicata`: l'azione muove qualcosa che non si deve muovere per sbaglio
+/// (garage, cancello, serratura): la carta non ha il bottone tondo ma «tieni premuto 4 s»
+/// (`ui/guscio/tieni.slint`), e solo `delicata::Delicata` decide se vale. Oggi nessun modulo vero
+/// ne ha una.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Azione {
     pub id: &'static str,
     pub testo: String,
     pub icona: &'static str,
+    pub delicata: bool,
 }
 
 /// Il titolo della testata di pagina di un modulo (spec §5.10): `fatto` è la frase («2 al lavoro»,

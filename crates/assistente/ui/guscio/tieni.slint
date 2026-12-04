@@ -1,0 +1,184 @@
+// «Tieni premuto» (ridisegno F5, Task 6; spec §5.7): l'azione delicata (garage, cancelli,
+// serrature) non si fa con un clic ma tenendo premuto 4 secondi. Il riempimento bianco al 22 %
+// avanza da sinistra in 4000 ms lineari e solo mentre è premuto; al rilascio, all'uscita del
+// puntatore, a pannello chiuso o quando chi lo contiene lo ferma (`ferma()`: l'elemento è cambiato
+// o sparito) torna a zero e non succede nulla. Mai con Invio: Invio è ignorato, lo Spazio tenuto
+// giù vale come il puntatore (la ripetizione automatica del tasto non conta).
+//
+// Questo è solo l'aspetto. La guardia vera sta in Rust: `completato()` arriva al ponte, che esegue
+// solo se `delicata::Delicata::conferma` ha visto la pressione da almeno 4 s sullo stesso elemento.
+//
+// Leggerezza: nessuna animazione continua e un solo `Timer` una tantum, acceso dalla pressione
+// (`running: premendo`) e spento dal rilascio o dallo scatto. `corsa` è l'unica cosa che si
+// anima, e solo mentre è premuto: da 0 a 4 in 4000 ms, a riposo non c'è nulla che si muova. Col
+// movimento ridotto il riempimento non si disegna: la stessa `corsa` dà il numero di secondi che
+// scende («Chiudi · 4 s», «3 s», «2 s», «1 s»), e Narrator lo legge nella descrizione.
+import { Tema } from "../tema.slint";
+import { Fuoco } from "../componenti.slint";
+
+export component TieniPremuto inherits Rectangle {
+    // Il verbo («Chiudi»): il nome per Narrator è «Tieni premuto 4 secondi: Chiudi».
+    in property <string> verbo;
+    in property <bool> ridotto;
+    // Falso: nessuna pressione parte, e se ce n'è una si ferma (pannello chiuso, bottone nascosto).
+    in property <bool> attivo: true;
+    // Il fuoco da tastiera lo vuole questo bottone (lo decide chi lo contiene, come per `Fuoco`).
+    in property <bool> chiede;
+    out property <bool> sopra: area.has-hover;
+    out property <bool> premendo: false;
+    // Quanti secondi restano (4, 3, 2, 1) mentre è premuto, 4 a riposo.
+    out property <int> secondi: premendo ? max(1, ceil(4 - corsa)) : 4;
+    callback premuto();
+    callback rilasciato();
+    callback completato();
+
+    // 0 a riposo, 4 a pressione compiuta: lineare, 4000 ms, solo salendo; a riposo torna subito a 0.
+    property <float> corsa: premendo ? 4 : 0;
+    animate corsa {
+        duration: root.premendo ? 4000ms : 0ms;
+        easing: linear;
+    }
+    property <bool> da-tasto;
+
+    height: 32px;
+    border-radius: self.height / 2;
+    clip: true;
+    background: area.has-hover && root.attivo ? Tema.neutro-sopra : Tema.neutro-fondo;
+    accessible-role: none;
+
+    function inizia(tasto: bool) {
+        if (!root.attivo || root.premendo) {
+            return;
+        }
+        // Un'animazione di Slint nasce al primo calcolo del valore, non alla modifica di chi lo
+        // guida: se nessuno ha mai letto `corsa` (col movimento ridotto il riempimento non la
+        // legge, e a riposo il testo nemmeno) partirebbe già finita, e il conto mostrerebbe subito
+        // «1 s». Si legge qui, prima e dopo (mai vero: nessun valore sfora 4), così parte
+        // dall'istante della pressione.
+        if (root.corsa > 4) {
+            return;
+        }
+        root.da-tasto = tasto;
+        root.premendo = true;
+        if (root.corsa > 4) {
+            return;
+        }
+        root.premuto();
+    }
+
+    function finisci() {
+        if (root.premendo) {
+            root.premendo = false;
+            root.da-tasto = false;
+            root.rilasciato();
+        }
+    }
+
+    // Da fuori: l'elemento è cambiato di stato o è sparito. Come un rilascio.
+    public function ferma() {
+        root.finisci();
+    }
+
+    changed attivo => {
+        if (!root.attivo) {
+            root.finisci();
+        }
+    }
+
+    // L'unico timer: acceso dalla pressione, spento dal rilascio o dallo scatto.
+    Timer {
+        interval: 4s;
+        running: root.premendo;
+        triggered => {
+            root.premendo = false;
+            root.da-tasto = false;
+            root.completato();
+        }
+    }
+
+    // Il riempimento (col movimento ridotto non c'è: c'è il numero).
+    riempimento := Rectangle {
+        x: 0;
+        y: 0;
+        width: root.ridotto ? 0px : parent.width * root.corsa / 4;
+        height: parent.height;
+        background: Tema.tieni-riempimento;
+    }
+
+    Text {
+        width: parent.width;
+        height: parent.height;
+        text: root.verbo + " · " + root.secondi + " s";
+        font-size: Tema.testo-corpo;
+        font-weight: 500;
+        color: Tema.testo;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+        overflow: elide;
+        accessible-role: none;
+    }
+
+    Rectangle {
+        border-radius: parent.border-radius;
+        border-width: 1px;
+        border-color: Tema.bordo-ctl;
+    }
+
+    area := TouchArea {
+        enabled: root.attivo;
+        mouse-cursor: pointer;
+        changed pressed => {
+            if (self.pressed) {
+                root.inizia(false);
+            } else if (!root.da-tasto) {
+                root.finisci();
+            }
+        }
+        // Il puntatore esce a pulsante premuto: la pressione si annulla. Premuto, il puntatore è
+        // «catturato» e `has-hover` non cala: lo dicono i movimenti, fuori dal bottone.
+        moved => {
+            if (!root.da-tasto && (self.mouse-x < 0px || self.mouse-x > self.width || self.mouse-y < 0px || self.mouse-y > self.height)) {
+                root.finisci();
+            }
+        }
+        changed has-hover => {
+            if (!self.has-hover && !root.da-tasto) {
+                root.finisci();
+            }
+        }
+    }
+
+    Fuoco {
+        chiede: root.chiede && root.attivo;
+        accessible-role: button;
+        accessible-label: "Tieni premuto 4 secondi: " + root.verbo;
+        accessible-description: root.ridotto && root.premendo ? root.secondi + " s" : "";
+        key-pressed(evento) => {
+            if (evento.text == Key.Space && !evento.modifiers.alt && !evento.modifiers.control
+                    && !evento.modifiers.meta && !evento.modifiers.shift) {
+                // La ripetizione automatica del tasto tenuto giù non riparte da zero.
+                if (!evento.repeat) {
+                    root.inizia(true);
+                }
+                return accept;
+            }
+            // Invio mai: l'azione delicata non si fa con un gesto istantaneo (§5.7).
+            if (evento.text == Key.Return) {
+                return accept;
+            }
+            return reject;
+        }
+        key-released(evento) => {
+            if (evento.text == Key.Space && root.da-tasto) {
+                root.finisci();
+                return accept;
+            }
+            return reject;
+        }
+        changed has-focus => {
+            if (!self.has-focus && root.da-tasto) {
+                root.finisci();
+            }
+        }
+    }
+}
