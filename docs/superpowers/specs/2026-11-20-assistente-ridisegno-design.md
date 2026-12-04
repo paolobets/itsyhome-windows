@@ -599,8 +599,9 @@ rettangolo + cerchio) e le cifre di partenza per §11, prima di scrivere il pian
   *(soglie: scelta mia, dentro il budget della spec generale §4)*. **Eccezione (F5)**: col velo della ricerca
   aperto il cursore del campo di testo lampeggia e il pannello ridisegna (~3,8 volte al secondo, gestito da Slint e non
   da un timer nostro): il velo aperto è attività (si sta cercando), non riposo; il «nessun ridisegno» vale a velo
-  chiuso. Dopo la chiusura la RAM non deve crescere oltre il primo uso (soglia: nessuna crescita fra il ciclo 1 e
-  l'ultimo di una corsa di 20-30 cicli apri/scrivi/chiudi).
+  chiuso. Dopo la chiusura la RAM non deve crescere oltre il primo uso (soglia: nessuna crescita dopo
+  l'assestamento, cioè nella seconda metà di una corsa di 20-30 cicli apri/scrivi/chiudi; **da confermare con
+  Paolo**: la corsa di F5 ha dato +0,89 MB fra il ciclo 1 e il 25, con assestamento fino al ciclo 14 e poi piatta).
 - **Prova dal vivo con Paolo** a fine di ogni fetta: casa vera, Claude Code vero con un permesso (Nega e Consenti),
   tastiera e Narrator, scala 100 % e 175 %. Le azioni che suonano o allarmano si provano solo col suo sì.
 

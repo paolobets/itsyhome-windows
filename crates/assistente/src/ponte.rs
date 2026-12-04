@@ -2204,7 +2204,11 @@ impl Ponte {
                     ponte.commuta_radio(connessioni::tipo_da(tipo), acceso);
                 }
             });
-            p.on_apri_pagina(|i| apri_pagina(connessioni::pagina_da(i)));
+            p.on_apri_pagina(|i| {
+                if let Some(pagina) = ponte().and_then(|ponte| ponte.pagina_windows_da_aprire(i, Instant::now())) {
+                    apri_pagina(pagina);
+                }
+            });
         }
     }
 
@@ -2814,11 +2818,26 @@ impl Ponte {
     /// Un tocco su Wi-Fi o Bluetooth (clic, Invio, Narrator): la riga mostra subito il valore
     /// voluto e il rifiuto di prima sparisce; poi il comando al thread delle radio.
     fn commuta_radio(&self, tipo: radio::TipoRadio, acceso: bool) {
+        self.commuta_radio_alle(tipo, acceso, Instant::now());
+    }
+
+    /// `commuta_radio` all'istante `ora`: nei 600 ms dopo un'apertura dal velo si ignora (il secondo
+    /// Invio sulla prima riga della pagina PC non spegne il Wi-Fi; ri-revisione finale di F5, N1).
+    fn commuta_radio_alle(&self, tipo: radio::TipoRadio, acceso: bool, ora: Instant) {
+        if self.dal_velo_inerte(ora) {
+            return;
+        }
         self.radio_voluta(tipo, acceso);
         match self.radio.borrow().as_ref() {
             Some(r) => r.commuta(tipo, acceso, consegna_esito),
             None => self.esito_radio(tipo, radio::EsitoRadio::Errore),
         }
+    }
+
+    /// La pagina di Windows di un rimando della pagina PC, se il gesto vale: nei 600 ms dopo
+    /// un'apertura dal velo no (N1).
+    pub(super) fn pagina_windows_da_aprire(&self, i: i32, ora: Instant) -> Option<crate::sistema::browser::PaginaWindows> {
+        (!self.dal_velo_inerte(ora)).then(|| connessioni::pagina_da(i))
     }
 
     /// Il valore voluto di una radio, mostrato subito finché non arriva lo stato vero.
@@ -3076,6 +3095,14 @@ impl Ponte {
     /// `imposta_volume` con chi comanda il volume passato da fuori (un finto nei test: il volume
     /// vero del PC non si tocca).
     fn imposta_volume_con(&self, livello: f32, audio: &dyn Volume) {
+        self.imposta_volume_con_alle(livello, audio, Instant::now());
+    }
+
+    /// `imposta_volume_con` all'istante `ora`: inerte nei 600 ms dopo un'apertura dal velo (N1).
+    fn imposta_volume_con_alle(&self, livello: f32, audio: &dyn Volume, ora: Instant) {
+        if self.dal_velo_inerte(ora) {
+            return;
+        }
         // Alzando il livello da muto l'audio torna, come con la rotella (una regola sola).
         let nuovo = volume::imposta_da_cursore(self.volume.get(), livello, audio);
         self.mostra_volume_comandato(nuovo);
@@ -3089,6 +3116,14 @@ impl Ponte {
 
     /// `muto_volume` con chi comanda il volume passato da fuori (un finto nei test).
     fn muto_volume_con(&self, si: bool, audio: &dyn Volume) {
+        self.muto_volume_con_alle(si, audio, Instant::now());
+    }
+
+    /// `muto_volume_con` all'istante `ora`: inerte nei 600 ms dopo un'apertura dal velo (N1).
+    fn muto_volume_con_alle(&self, si: bool, audio: &dyn Volume, ora: Instant) {
+        if self.dal_velo_inerte(ora) {
+            return;
+        }
         let nuovo = volume::muta(self.volume.get(), si, audio);
         self.mostra_volume_comandato(nuovo);
     }
@@ -4353,6 +4388,36 @@ pub(crate) mod test {
         let su = volume::muovi(&mut volume::Rotella::default(), p.volume.get(), 60.0, &finto).expect("uno scatto");
         assert!(!su.muto);
         assert_eq!(*finto.comandi.borrow(), ["imposta 44", "muto false"]);
+    }
+
+    /// N1 della ri-revisione finale di F5: dal velo la pagina PC si apre col fuoco sulla prima riga e
+    /// un secondo Invio dentro i 600 ms non deve spegnere il Wi-Fi, mutare il volume né aprire
+    /// Windows. Dopo la guardia un gesto voluto funziona.
+    #[cfg(windows)]
+    #[test]
+    fn dal_velo_la_pagina_pc_non_comanda_nulla() {
+        let (_spegni, p, _pillola, _dir) = ponte_di_prova();
+        let pannello = crate::Pannello::new().unwrap();
+        p.pannello_aperto(&pannello);
+        p.volume.set(Some(StatoVolume { livello: 0.40, muto: false }));
+        let aperto = Instant::now();
+        p.velo_dal.set(Some(aperto + Duration::from_millis(600)));
+        let dentro = aperto + Duration::from_millis(100);
+        let fuori = aperto + Duration::from_millis(700);
+        // Il volume: muto e cursore ignorati dentro la guardia, il comando non arriva al finto.
+        let finto = VolumeFinto::default();
+        p.muto_volume_con_alle(true, &finto, dentro);
+        p.imposta_volume_con_alle(0.10, &finto, dentro);
+        assert!(finto.comandi.borrow().is_empty(), "nessun comando al volume: {:?}", finto.comandi.borrow());
+        assert_eq!(p.volume.get(), Some(StatoVolume { livello: 0.40, muto: false }));
+        // Le radio: il valore voluto non cambia (e nessuna pagina di Windows si apre).
+        p.commuta_radio_alle(radio::TipoRadio::WiFi, false, dentro);
+        assert_eq!(p.radio_volute.get(), [None; 2], "il Wi-Fi non è toccato");
+        assert!(p.pagina_windows_da_aprire(0, dentro).is_none(), "Windows non si apre");
+        // Passata la guardia i gesti valgono.
+        p.muto_volume_con_alle(true, &finto, fuori);
+        assert_eq!(*finto.comandi.borrow(), ["muto true"]);
+        assert!(p.pagina_windows_da_aprire(1, fuori).is_some());
     }
 
     /// Una voce di Casa di livello `livello`, creata a `creata`.

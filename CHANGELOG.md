@@ -50,6 +50,7 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ### Fixed (Ridisegno F5, ondata di correzione dopo la revisione finale)
 - **Guardia «aperto dal velo» per ogni pagina** (I1/m1): ogni destinazione della ricerca che apre una pagina (Collegamenti, Agenti, Casa, HIRIS) rende inerti per 600 ms i gesti di carta, di pagina, di modulo e di voce; un secondo Invio dal velo non lancia più il primo collegamento né apre il terminale, e la catena velo, HIRIS, Panoramica, «Nega» non risponde nei 600 ms. La ripetizione automatica di Invio (anche con Ctrl) non attiva più nulla.
+- **Pagina PC aperta dal velo** (N1 della ri-revisione): nei 600 ms dopo l'apertura Wi-Fi/Bluetooth, muto, cursore del volume e rimandi a Windows sono inerti (un secondo Invio non spegne più il Wi-Fi).
 - **Pressione rifiutata dalla guardia** (m2): la card non si riempie più per 4 s senza effetto (`tieni-premuto` restituisce «rifiutata» all'interfaccia) e una pressione vecchia sullo stesso id viene rilasciata.
 - **Testo di sola punteggiatura nella ricerca** (m3): nessun risultato, non i primi otto a caso.
 - **Spec §11**: eccezione scritta, col velo aperto il cursore ridisegna (attività, non riposo).
