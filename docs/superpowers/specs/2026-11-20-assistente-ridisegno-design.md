@@ -502,6 +502,42 @@ frequente: da decidere con Paolo se va bene così o se serve un bloccante più l
 la finestra). Rimandati: `docs/superpowers/plans/2026-11-20-assistente-ridisegno-f1-rimandati.md`
 («Dopo F4»).
 
+**F5 fatta (dicembre 2026, ramo `v3-assistente`, commit locali, niente push; prova dal vivo con Paolo ancora da fare).** La ricerca (§5.7): velo
+all'82 % con campo, Ctrl+K (anche con Maiusc o Bloc Maiusc, mai con AltGr, letto da `GetKeyState(VK_MENU)`) e «comincia a scrivere» (un
+carattere stampabile senza modificatori, Spazio escluso), al più 8 risultati in ordine moduli, oggetti, risposte dei moduli con parole
+chiave (decisione di Paolo, 03/12), riga «Chiedi a HIRIS» sempre ultima con Ctrl+Invio che apre l'impianto Conversazione («HIRIS non è
+ancora disponibile»); indice costruito all'apertura del velo e ricostruito a ogni tasto (Ruling del Task 3), buttato alla chiusura. La Coda
+completa (livelli a sinistra, intestazioni, voci raggruppate che si aprono sul posto, «vai» alla destinazione). Il tieni premuto 4 s
+(`TieniPremuto` e la guardia `delicata.rs` in Rust: l'azione vale solo se Rust ha visto 4 s pieni sullo stesso elemento) e, per decisione di
+Paolo (03/12), garage, cancelli e serrature della Casa come card delicate (verbo dallo stato, mai `lock.open`, nessuno stato ottimistico;
+**l'allarme resta in sola lettura**, tapparelle e termostati come prima). Decisioni del coordinatore confermate o da confermare: D1 nessun
+comando diretto dalla ricerca (Invio apre la pagina del modulo con l'elemento scelto; una scena o una luce non partono mai), D2 la riga
+HIRIS non conta negli 8 e c'è anche senza risultati, D3 più di 2 voci con lo stesso `raggruppa_come` diventano una riga (un permesso non si
+raggruppa mai), D4 tieni premuto anche con Spazio (mai con Invio), D5 nessuna voce «Garage aperto da 40 min» (servirebbe una sorveglianza
+dello stato nel tempo). Ruling del registro: la ricerca non si apre con un «Consenti» possibile (Coda, Agenti, voce-permesso in Panoramica:
+M3 prima della comodità); la riga HIRIS è fissa in fondo e scorrono solo i risultati; una sessione con un permesso, dalla ricerca, apre la
+sua riga senza entrare nel permesso; dopo Invio il fuoco va sull'elemento aperto; i gruppi della Coda hanno il titolo e l'apertura per
+chiave e livello («Notifiche di Casa: N avvisi», «Dispositivi Bluetooth scarichi: N», «Scorciatoie da sistemare: N»); nessun pulsante
+delicato nelle voci della Coda (`Pulsante.delicato` resta il consenso del permesso); la guardia a 4 s pieni sta in Rust e il cuscinetto sta
+nel componente (Timer a 4 050 ms, riempimento a 4 000). Decisioni di Paolo del 04/12: nei test dei permessi si aggiunge solo una riga di
+preparazione delle righe della Coda (`righe_coda_da_voci`), asserzioni e logica invariate; Narrator va bene così, nessuna alternativa al
+tieni premuto (il nome dice «tieni premuto 4 secondi: <verbo>»). Misure di chiusura nel CHANGELOG («Ridisegno F5, misure di chiusura»).
+Esito: test 1303 verdi, clippy pulito, **a riposo RAM +0,06 MB e CPU 0,011 % (soglie rispettate)**; la ricerca costa 0,56 % di CPU media
+(picco 1,04 %) a 10 tasti al secondo con 40 oggetti, **ma la RAM dopo la chiusura del velo resta di +1,7 MB sopra il riposo** (soglia +0,2 non
+rispettata, costo soprattutto del primo uso) e **il velo fermo non è «solo battito»** (il cursore del campo lampeggia: ~3,8 ridisegni al
+secondo); Coda ferma e tieni premuto come da §5.8 (36 fotogrammi in 12 s, ~52 al secondo solo durante la pressione). **Difetto aperto, da
+correggere prima della prova dal vivo**: con la Casa vera il tieni premuto non manda quasi mai il comando (`moduli_scrivi_in` annulla la
+pressione di una card della Casa ogni volta che un riassunto di modulo cambia, per esempio a ogni campione del PC; provato con `finto_ha`:
+5 prove su 43 hanno mandato la chiamata). Il circa +1 MB in attività di F4 resta per ~0,8 MB non attribuito (la luce ne vale ~0,3).
+Rimandati: `docs/superpowers/plans/2026-11-20-assistente-ridisegno-f1-rimandati.md` («Dopo F5»).
+
+**Richiesta di Paolo del 03/12: dopo F5, un giro di revisione e allineamento grafico di tutta isola.** Pillola, cornice, pagine, ricerca, Coda,
+Impostazioni e Gestione, tutte rivedute contro il linguaggio UI/UX scelto ad oggi (§5.2 e le bozze `tc-*`). Lo fanno specialisti UI/UX su
+un'istanza di prova a 100 e a 175 %, che producono un elenco di correzioni con priorità; poi un giro di correzione. Non è una fetta di
+funzioni: è la passata che rimette d'accordo le superfici fatte in fette diverse (F1-F5). Punti già visti nelle foto di chiusura di F5
+(velo che lascia leggere la pagina sotto, riga HIRIS e riga scelta rispetto a `tc-cerca.png`, righe della Coda su due linee rispetto a
+`tc-coda.png`) stanno nei rimandati «Dopo F5».
+
 **Scelte del coordinatore sulle fette (20/11).**
 - *Coda minima e via la riga «In attesa» già in F1*: le voci non bloccanti devono restare raggiungibili in ogni fetta
   da F1 a F5, così ognuna lascia isola completa; la Coda minima usa l'impianto Elenco, che F2 poi riusa.
