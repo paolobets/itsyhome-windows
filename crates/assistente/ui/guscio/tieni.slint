@@ -50,19 +50,13 @@ export component TieniPremuto inherits Rectangle {
         if (!root.attivo || root.premendo) {
             return;
         }
-        // Un'animazione di Slint nasce al primo calcolo del valore, non alla modifica di chi lo
-        // guida: se nessuno ha mai letto `corsa` (col movimento ridotto il riempimento non la
-        // legge, e a riposo il testo nemmeno) partirebbe già finita, e il conto mostrerebbe subito
-        // «1 s». Si legge qui, prima e dopo (mai vero: nessun valore sfora 4), così parte
-        // dall'istante della pressione.
+        // Legge `corsa` (mai vero: sta fra 0 e 4) perché un'animazione di Slint nasce al primo
+        // calcolo del valore: se nessuno l'ha mai letta (movimento ridotto) partirebbe già finita.
         if (root.corsa > 4) {
             return;
         }
         root.da-tasto = tasto;
         root.premendo = true;
-        if (root.corsa > 4) {
-            return;
-        }
         root.premuto();
     }
 
@@ -86,8 +80,10 @@ export component TieniPremuto inherits Rectangle {
     }
 
     // L'unico timer: acceso dalla pressione, spento dal rilascio o dallo scatto.
+    // 4050 ms, non 4000: Rust vuole 4 s pieni dalla pressione che ha annotato (`delicata`), e il
+    // timer parte dopo, ma al millisecondo; il riempimento (4000 ms) arriva in fondo un attimo prima.
     Timer {
-        interval: 4s;
+        interval: 4050ms;
         running: root.premendo;
         triggered => {
             root.premendo = false;

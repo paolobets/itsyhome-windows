@@ -146,7 +146,8 @@ impl Registro {
         }
         let mut nome = format!("{}, modulo {} di {}", parti.join(", "), posizione + 1, self.posti.len());
         if let Some(a) = &r.azione {
-            nome.push_str(", azione: ");
+            // Un'azione delicata non si invoca: si tiene premuto (come dice il bottone).
+            nome.push_str(if a.delicata { ", tieni premuto 4 secondi: " } else { ", azione: " });
             nome.push_str(&a.testo);
         }
         nome
@@ -375,6 +376,7 @@ mod test {
         let ui = r.moduli_ui();
         assert!(ui[0].con_azione && ui[0].azione_delicata);
         assert_eq!(ui[0].azione_id, "garage.chiudi");
+        assert_eq!(ui[0].narratore, "Casa, Garage, modulo 1 di 4, tieni premuto 4 secondi: Chiudi");
         assert!(ui.iter().skip(1).all(|m| !m.azione_delicata));
     }
 

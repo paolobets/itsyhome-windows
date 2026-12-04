@@ -9,7 +9,7 @@
 
 use super::{aggiorna_modello, luci_accese_ora, Ponte};
 use crate::claude;
-use crate::delicata::MARGINE_TIMER;
+use crate::delicata::Esito;
 use crate::finestra_impostazioni::{apri_alla_sezione, SEZIONE_CASA, SEZIONE_CLAUDE, SEZIONE_COLLEGAMENTI};
 use crate::moduli::registro::tono_ui;
 use crate::moduli::{agenti, casa, collegamenti, pagina_agenti, pagina_casa, pagina_collegamenti, pc, Riassunto};
@@ -200,10 +200,11 @@ impl Ponte {
     }
 
     /// Il timer da 4 s dell'interfaccia è scattato. La guardia vera sta qui: si esegue solo se
-    /// `Delicata::conferma` ha visto la pressione da 4 s sullo stesso elemento (con `MARGINE_TIMER`
-    /// per il tick di Slint) **e** il modulo ha ancora quell'azione, delicata. Vero se è stata eseguita.
-    pub fn tieni_completato(&self, modulo: &str, azione: &str, ora: Instant) -> bool {
-        let confermata = self.delicata.borrow_mut().conferma(&id_delicata(modulo, azione), ora + MARGINE_TIMER);
+    /// `Delicata::conferma` ha visto la pressione da 4 s pieni sullo stesso elemento **e** il modulo
+    /// ha ancora quell'azione, delicata (il cuscinetto sul timer sta nell'interfaccia: 4050 ms).
+    /// L'esito dice se è successo qualcosa: `Rifiutata`, `SenzaEsecutore` o `Eseguita`.
+    pub fn tieni_completato(&self, modulo: &str, azione: &str, ora: Instant) -> Esito {
+        let confermata = self.delicata.borrow_mut().conferma(&id_delicata(modulo, azione), ora);
         let ancora_delicata = self
             .registro
             .borrow()
@@ -211,16 +212,21 @@ impl Ponte {
             .iter()
             .any(|m| m.id == modulo && m.azione_id == azione && m.azione_delicata);
         if !(confermata && ancora_delicata) {
-            return false;
+            return Esito::Rifiutata;
         }
-        self.esegui_delicata(modulo, azione);
-        true
+        if self.esegui_delicata(modulo, azione) {
+            Esito::Eseguita
+        } else {
+            Esito::SenzaEsecutore
+        }
     }
 
-    /// Cosa fa un'azione delicata confermata. Oggi nessun modulo vero ne ha una: il Task 7 aggiunge
-    /// qui un braccio per ogni azione (garage, cancelli, serrature della Casa).
-    fn esegui_delicata(&self, modulo: &str, azione: &str) {
-        eprintln!("azione delicata sconosciuta: {modulo} {azione}");
+    /// Cosa fa un'azione delicata confermata; vero se l'ha eseguita. Oggi nessun modulo vero ne ha
+    /// una: il Task 7 aggiunge qui un braccio per ogni azione (garage, cancelli, serrature della
+    /// Casa) che risponde vero.
+    fn esegui_delicata(&self, modulo: &str, azione: &str) -> bool {
+        eprintln!("azione delicata confermata ma senza esecutore: {modulo} {azione}");
+        false
     }
 
     /// `azione_modulo` all'istante `ora`. «Spegni tutte» nei `GUARDIA_CASA` dopo che è nata
@@ -306,6 +312,7 @@ impl Ponte {
 mod test {
     use super::super::con_claude::portati_davanti_prova;
     use crate::attenzione::Livello;
+    use crate::delicata::Esito;
     use crate::moduli::casa;
     use crate::ponte::test::{luce, menu, ponte_di_prova, ponte_di_prova_con};
     use crate::test_ui::{etichetta_col_fuoco, tasto};
@@ -832,21 +839,22 @@ mod test {
         let t = Instant::now();
         let s = std::time::Duration::from_millis;
         // Senza pressione un «completato» finto non fa nulla.
-        assert!(!ponte.tieni_completato("casa", "garage.chiudi", t + s(9000)));
-        // Troppo presto (3,5 s, oltre il margine del timer): rifiutato, e la pressione è consumata.
+        assert_eq!(ponte.tieni_completato("casa", "garage.chiudi", t + s(9000)), Esito::Rifiutata);
+        // A 3,95 s: rifiutato (Rust vuole 4 s pieni), e la pressione è consumata.
         ponte.tieni_premuto("casa", "garage.chiudi", t);
-        assert!(!ponte.tieni_completato("casa", "garage.chiudi", t + s(3500)));
-        assert!(!ponte.tieni_completato("casa", "garage.chiudi", t + s(5000)), "consumata dal rifiuto");
-        // 4 s (anche un soffio prima, per il tick del timer): eseguita, una sola volta.
+        assert_eq!(ponte.tieni_completato("casa", "garage.chiudi", t + s(3950)), Esito::Rifiutata);
+        assert_eq!(ponte.tieni_completato("casa", "garage.chiudi", t + s(5000)), Esito::Rifiutata, "consumata dal rifiuto");
+        // A 4 s: la guardia dice sì, una sola volta. Oggi nessun modulo ha un esecutore per
+        // l'azione di prova: l'esito lo dice, non finge di aver eseguito.
         ponte.tieni_premuto("casa", "garage.chiudi", t);
-        assert!(ponte.tieni_completato("casa", "garage.chiudi", t + s(3950)));
-        assert!(!ponte.tieni_completato("casa", "garage.chiudi", t + s(6000)));
+        assert_eq!(ponte.tieni_completato("casa", "garage.chiudi", t + s(4000)), Esito::SenzaEsecutore);
+        assert_eq!(ponte.tieni_completato("casa", "garage.chiudi", t + s(6000)), Esito::Rifiutata);
         // Un altro elemento, o un rilascio, non conferma.
         ponte.tieni_premuto("casa", "garage.chiudi", t);
-        assert!(!ponte.tieni_completato("casa", "cancello.apri", t + s(5000)));
+        assert_eq!(ponte.tieni_completato("casa", "cancello.apri", t + s(5000)), Esito::Rifiutata);
         ponte.tieni_premuto("casa", "garage.chiudi", t);
         ponte.tieni_rilasciato();
-        assert!(!ponte.tieni_completato("casa", "garage.chiudi", t + s(5000)));
+        assert_eq!(ponte.tieni_completato("casa", "garage.chiudi", t + s(5000)), Esito::Rifiutata);
     }
 
     /// Lo stato dell'elemento cambia durante la pressione (il garage non ha più l'azione, o non è
@@ -861,9 +869,9 @@ mod test {
         assert!(ponte.moduli_accetta("casa", riassunto_garage(false)));
         ponte.moduli_scrivi();
         assert_eq!(ponte.delicata.borrow().premuto(), None, "la scrittura delle carte annulla la pressione");
-        assert!(!ponte.tieni_completato("casa", "garage.chiudi", t + s(5000)));
+        assert_eq!(ponte.tieni_completato("casa", "garage.chiudi", t + s(5000)), Esito::Rifiutata);
         // Anche senza la scrittura delle carte il registro è la seconda guardia.
         ponte.tieni_premuto("casa", "garage.chiudi", t);
-        assert!(!ponte.tieni_completato("casa", "garage.chiudi", t + s(5000)), "l'azione non è più delicata");
+        assert_eq!(ponte.tieni_completato("casa", "garage.chiudi", t + s(5000)), Esito::Rifiutata, "l'azione non è più delicata");
     }
 }

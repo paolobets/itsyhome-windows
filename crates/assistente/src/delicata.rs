@@ -10,11 +10,16 @@ use std::time::{Duration, Instant};
 /// Quanto va tenuto premuto.
 pub const TIENI_PER: Duration = Duration::from_secs(4);
 
-/// Quanto prima di `TIENI_PER` può arrivare il «completato» dell'interfaccia: il suo timer parte
-/// dal tick di Slint, preso un soffio prima dell'`Instant` che Rust annota alla pressione. Chi
-/// chiama `conferma` dal ponte sposta `ora` avanti di questo margine; un «completato» senza
-/// pressione, o dopo un rilascio, resta comunque rifiutato.
-pub const MARGINE_TIMER: Duration = Duration::from_millis(100);
+/// Com'è finito un «completato» dell'interfaccia (`Ponte::tieni_completato`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Esito {
+    /// La guardia ha detto no (pressione troppo breve, altro elemento, azione cambiata): nulla è successo.
+    Rifiutata,
+    /// Pressione valida ma nessuno sa ancora eseguire quell'azione (oggi nessun modulo ne ha una).
+    SenzaEsecutore,
+    /// Pressione valida e azione eseguita.
+    Eseguita,
+}
 
 /// Cosa è premuto adesso: l'id dell'elemento e da quando.
 #[derive(Debug, Default)]

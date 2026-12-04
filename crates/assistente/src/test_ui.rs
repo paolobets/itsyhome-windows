@@ -10549,18 +10549,59 @@ mod accessibilita {
     /// mentre è premuto sì, e dopo il rilascio di nuovo no.
     #[test]
     fn a_riposo_nessuna_animazione() {
-        let (p, _) = pannello_delicato();
-        passa(10_000);
-        let attive = || i_slint_core::animations::CURRENT_ANIMATION_DRIVER.with(|d| d.has_active_animations());
+        let (p, eventi) = pannello_delicato();
+        // Come a ogni fotogramma: si legge il valore (è la lettura che dichiara l'animazione) e
+        // gira un giro di animazioni; se ne resta una, sta ancora andando.
+        let attive = || {
+            let _ = riempimento(&p);
+            slint::platform::update_timers_and_animations();
+            i_slint_core::animations::CURRENT_ANIMATION_DRIVER.with(|d| d.has_active_animations())
+        };
+        assert!(!attive(), "al primo fotogramma nessuna animazione");
+        // I tempi stanno sotto i 4600 ms del battito degli occhi, l'unica altra animazione del
+        // pannello (un battito in corso sarebbe preso per una nostra).
+        passa(2000);
         assert!(!attive(), "a riposo nessuna animazione in corso");
+        // Un `Timer` acceso a riposo scatterebbe da solo (a 4050 ms) e direbbe «completato».
+        passa(2100);
+        assert!(eventi_di(&eventi).is_empty(), "a riposo il timer è spento: {:?}", eventi_di(&eventi));
         premi_col_mouse(&p);
-        passa(500);
-        // Il valore si legge (come fa il disegno a ogni fotogramma): è la lettura che dichiara l'animazione.
-        let _ = riempimento(&p);
+        passa(300);
         assert!(attive(), "premuto: il riempimento avanza");
         rilascia_il_mouse(&p);
         passa(100);
-        let _ = riempimento(&p);
         assert!(!attive(), "rilasciato: di nuovo nulla in corso");
+        passa(20_000);
+        assert_eq!(eventi_di(&eventi), ["premuto casa garage.chiudi", "rilasciato"], "rilasciato: il timer è spento");
+        // Dopo il completato il timer non ricomincia da solo (una tantum).
+        premi_col_mouse(&p);
+        passa(4100);
+        passa(20_000);
+        let completati = eventi_di(&eventi).iter().filter(|e| e.starts_with("completato")).count();
+        assert_eq!(completati, 1, "completato una sola volta, il timer non si ripete");
+    }
+
+    /// Il timer del componente non scende mai sotto i 4000 ms (Rust vuole 4 s pieni: il cuscinetto
+    /// sta qui, 4050 ms): a 4000 ms non è ancora scattato, subito dopo sì.
+    #[test]
+    fn timer_del_tieni_non_scatta_prima_di_4_s() {
+        let (p, eventi) = pannello_delicato();
+        premi_col_mouse(&p);
+        passa(3990);
+        assert_eq!(eventi_di(&eventi), ["premuto casa garage.chiudi"], "a 3,99 s nessun completato");
+        passa(10);
+        assert_eq!(eventi_di(&eventi).len(), 1, "a 4,000 s ancora no: c'è il cuscinetto");
+        passa(100);
+        assert_eq!(eventi_di(&eventi).last().map(String::as_str), Some("completato casa garage.chiudi"));
+        // E il sorgente dichiara un intervallo di almeno 4000 ms.
+        let tieni = std::fs::read_to_string(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("ui/guscio/tieni.slint")).expect("tieni.slint");
+        let dopo_timer = tieni.split("Timer {").nth(1).expect("un Timer");
+        let ms: u32 = dopo_timer
+            .split("interval:")
+            .nth(1)
+            .and_then(|r| r.trim_start().split("ms").next())
+            .and_then(|n| n.trim().parse().ok())
+            .expect("interval in ms");
+        assert!(ms >= 4000, "il timer del tieni premuto dura {ms} ms: meno di 4000 abbassa la guardia");
     }
 }
