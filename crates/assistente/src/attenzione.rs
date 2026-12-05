@@ -8,7 +8,7 @@
 //! - *informazione* (blu, quando vuoi): solo il puntino, l'umore non cambia.
 //!
 //! Fonti di M1: notifiche persistenti di Home Assistant (informazione, «Archivia»), batteria del PC
-//! sotto il 10% e scollegata (attenzione; da M2 anche sotto il 20%: informazione con «Ho capito»), Home Assistant irraggiungibile da oltre 5 minuti
+//! sotto il 10% e scollegata (attenzione; da M2 anche sotto il 20%: informazione con «Archivia»), Home Assistant irraggiungibile da oltre 5 minuti
 //! (attenzione, «Riprova»), token di Home Assistant rifiutato o mancante (attenzione, subito,
 //! «Impostazioni»), e `--prova-avviso <livello>`.
 
@@ -288,7 +288,7 @@ pub const PREFISSO_NOTIFICA: &str = "casa.notifica.";
 pub const ID_PROVA: &str = "prova.avviso";
 /// Pulsante della pillola al posto di un consenso col testo tagliato: apre il pannello sulla voce.
 pub const PULSANTE_APRI: &str = "apri";
-/// Voci dei servizi di sistema (scorciatoia occupata): «Ho capito» le toglie.
+/// Voci dei servizi di sistema (scorciatoia occupata): «Archivia» le toglie.
 pub const PREFISSO_SISTEMA: &str = "sistema.";
 pub const PULSANTE_HO_CAPITO: &str = "ho-capito";
 /// Prefisso dell'id delle voci dei dispositivi Bluetooth scarichi («pc.bt.<impronta>»).
@@ -411,8 +411,8 @@ impl SorveglianzaCasa {
 /// La voce della batteria del PC, con due livelli sullo stesso `ID_BATTERIA`:
 /// - scollegata sotto il 10% (12% se la voce è già un'attenzione): *attenzione*, senza pulsanti;
 /// - scollegata sotto il 20% (22% se la voce è già presente) e non zittita: *informazione*, con
-///   «Ho capito» (zittisce fino alla ricarica);
-/// - in carica, piena o da 22% in su: nessuna voce, e il «Ho capito» si dimentica.
+///   «Archivia» (zittisce fino alla ricarica);
+/// - in carica, piena o da 22% in su: nessuna voce, e l'«Archivia» si dimentica.
 ///
 /// Le due isteresi evitano che una batteria che oscilla attorno alla soglia faccia comparire e
 /// sparire la voce ogni minuto.
@@ -426,8 +426,8 @@ impl SorveglianzaBatteria {
     pub fn osserva(&mut self, l: &LetturaBatteria, presente: Option<Livello>, ora: Instant) -> Option<Voce> {
         let p = l.percentuale;
         // Stato sconosciuto (es. portatile con limite di carica che non sta caricando): nessuna
-        // voce, ma il «Ho capito» resta: se lo stato oscilla fra Scarica e Sconosciuto l'avviso non
-        // rinasce. Il «Ho capito» si dimentica solo con alimentatore sicuramente collegato o ≥ 22%.
+        // voce, ma l'«Archivia» resta: se lo stato oscilla fra Scarica e Sconosciuto l'avviso non
+        // rinasce. L'«Archivia» si dimentica solo con alimentatore sicuramente collegato o ≥ 22%.
         if l.collegata() || p >= SOGLIA_BATTERIA_INFO_FINE {
             self.zittita = false;
             return None;
@@ -466,7 +466,7 @@ impl SorveglianzaBatteria {
         })
     }
 
-    /// «Ho capito»: niente più voce informativa finché la batteria non torna in carica (o ≥ 22%).
+    /// «Archivia»: niente più voce informativa finché la batteria non torna in carica (o ≥ 22%).
     pub fn zittisci(&mut self) {
         self.zittita = true;
     }

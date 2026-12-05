@@ -299,11 +299,17 @@ export component Pannello inherits Window {
     // fuoco, mai da un cambio delle righe); una riga che non è una voce (gruppo) non ha un id
     // che si ritrovi, e lì vale l'indice com'era.
     property <string> id-fuoco-coda;
-    changed fuoco-coda-riga => { id-fuoco-coda = righe-coda[coda-riga].voce.id; }
+    changed fuoco-coda-riga => { ancora-fuoco-coda(); }
+    function ancora-fuoco-coda() {
+        id-fuoco-coda = righe-coda[coda-riga].voce.id;
+    }
     property <int> n-righe-coda: righe-coda.length;
     changed n-righe-coda => {
         let i = id-fuoco-coda != "" ? root.indice-voce(id-fuoco-coda) : -1;
         fuoco-coda-riga = i >= 0 ? i : coda-riga;
+        // Dopo la ricaduta sull'indice l'àncora è la voce che ha preso il posto: senza, se ne
+        // arriva una sopra il fuoco la abbandona.
+        ancora-fuoco-coda();
         segui-permesso-aperto();
     }
     // Il permesso aperto nella Coda segue il suo id (pre-flight C14: la validità la decide l'id,
@@ -1075,6 +1081,7 @@ export component Pannello inherits Window {
         vai("coda");
         zona = Zona.contenuto;
         fuoco-coda-riga = max(0, riga-di-voce(i));
+        ancora-fuoco-coda();
         fuoco-coda-pulsante = -1;
         coda-lato = 1;
     }
@@ -1292,6 +1299,7 @@ export component Pannello inherits Window {
         }
         fuoco-filtro-coda = i;
         fuoco-coda-riga = 0;
+        ancora-fuoco-coda();
         fuoco-coda-pulsante = -1;
         if (i != filtro-coda) {
             filtro-coda = i;
@@ -1461,6 +1469,8 @@ export component Pannello inherits Window {
         fuoco-scena = 0;
         misure-fuoco = 0;
         fuoco-coda-riga = 0;
+        // Il fuoco si posa sulla prima riga entrando: l'àncora è lei (non una di una visita prima).
+        ancora-fuoco-coda();
         fuoco-coda-pulsante = -1;
         // La Coda si apre sulle righe; il filtro col fuoco è quello scelto.
         coda-lato = 1;

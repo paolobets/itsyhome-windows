@@ -191,7 +191,7 @@ pub fn azione(p: &Ponte, voce: &str, pulsante: &str) {
             p.claude_apri_terminale(impronta);
         }
     } else if voce == ID_TERMINALE_MANCANTE {
-        // «Ho capito» (e ogni altro pulsante): la voce ha detto quel che doveva.
+        // «Archivia» (e ogni altro pulsante): la voce ha detto quel che doveva.
         p.sveglia_terminale.stop();
         p.togli_voce(voce);
     } else if voce == ID_COLLEGAMENTO && pulsante == PULSANTE_IMPOSTAZIONI {
@@ -208,7 +208,7 @@ pub fn azione(p: &Ponte, voce: &str, pulsante: &str) {
             p.chiedi_impostazioni()
         });
     } else if claude::e_voce_di_avviso(voce) {
-        // «Ho capito» (e ogni altro pulsante): l'avviso è già segnato come dato e non torna.
+        // «Archivia» (e ogni altro pulsante): l'avviso è già segnato come dato e non torna.
         p.togli_voce(voce);
     } else if let Some(id) = claude::id_permesso_da_voce(voce) {
         let decisione = match pulsante {
@@ -3724,7 +3724,7 @@ mod test {
         let ora = ora_adesso();
         p.claude_barra(barra("a", Some((82.0, ora + 600)), None));
         assert!(ha_voce_claude(&p, "claude.limite.5h"));
-        // «Ho capito»: via, e con altre barre della stessa finestra non torna.
+        // «Archivia»: via, e con altre barre della stessa finestra non torna.
         p.azione("claude.limite.5h", crate::attenzione::PULSANTE_HO_CAPITO);
         assert!(!ha_voce_claude(&p, "claude.limite.5h"));
         p.claude_barra(barra("a", Some((95.0, ora + 600)), None));

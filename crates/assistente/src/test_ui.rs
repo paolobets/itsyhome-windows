@@ -2724,8 +2724,8 @@ mod accessibilita {
         }
     }
 
-    /// Giro grafico, A3: la voce «Claude ha finito» ha il segno «^ ^» nel colore di fatto (verde
-    /// acqua), non il trattino blu né un colore di livello.
+    /// Giro grafico, A3: la voce «Claude ha finito» ha il segno «^ ^» nel colore del fatto non
+    /// visto (blu, spec §5.2 e §5.8), non il trattino né un colore di livello.
     #[test]
     fn claude_ha_finito_segno_fatto_icona_agenti() {
         let fatto = crate::RigaCodaUi {
@@ -2734,16 +2734,17 @@ mod accessibilita {
         };
         let altra = riga_voce("i1", "Lavatrice finita", LivelloUi::Informazione, "Casa", "casa", &[("archivia", "Archivia")]);
         let (p, foto, scala) = coda_fotografata(vec![fatto, altra], vec![]);
+        // La voce «fatto» c'è solo finché non è vista: nella Coda è un fatto non visto, blu.
         let (acqua, blu, tenue) = (rgb_del_token("fatto"), rgb_del_token("petalo-3"), rgb_del_token("testo-tenue"));
         let segno = |nome: &str| {
             let (x0, y0, _, y1) = rettangolo(&elemento(&p, nome));
             (x0 + 8.0, y0 + (y1 - y0) / 2.0 - 6.0, x0 + 28.0, y0 + (y1 - y0) / 2.0 + 6.0)
         };
         let del_fatto = segno("Claude ha finito · blog, Guarda presto · Agenti");
-        assert!(ha_il_colore(&foto, scala, del_fatto, acqua), "il «^ ^» è nel colore di fatto");
-        assert!(!ha_il_colore(&foto, scala, del_fatto, blu) && !ha_il_colore(&foto, scala, del_fatto, tenue), "né blu né il trattino");
+        assert!(ha_il_colore(&foto, scala, del_fatto, blu), "il «^ ^» è blu, fatto non visto");
+        assert!(!ha_il_colore(&foto, scala, del_fatto, acqua) && !ha_il_colore(&foto, scala, del_fatto, tenue), "né verde acqua né il trattino");
         let dell_altra = segno("Lavatrice finita, Guarda presto · Casa");
-        assert!(ha_il_colore(&foto, scala, dell_altra, tenue) && !ha_il_colore(&foto, scala, dell_altra, acqua), "le altre hanno il trattino");
+        assert!(ha_il_colore(&foto, scala, dell_altra, tenue) && !ha_il_colore(&foto, scala, dell_altra, blu), "le altre hanno il trattino");
     }
 
     /// Giro grafico, A13: il titolo di «collegamento da aggiornare» e il suo motivo (seconda riga)
@@ -2878,6 +2879,55 @@ mod accessibilita {
         voci.remove(3);
         giro();
         assert_eq!(etichetta_col_fuoco(&p), "Terzo, Guarda presto · Agenti", "una voce sotto è sparita");
+    }
+
+    /// Revisione del Task 3 (I2, caso a): sparisce la voce col fuoco, il fuoco cade sulla voce che
+    /// prende il suo posto e SI RIANCORA a lei: se poi ne arriva una sopra, il fuoco la segue.
+    /// Dopo la ricaduta il tasto ↓ va alla voce che sta sotto quella ancorata.
+    #[test]
+    fn fuoco_si_riancora_dopo_la_ricaduta() {
+        use slint::platform::Key;
+        let voce = |id: &str, titolo: &str| voce_coda(id, titolo, LivelloUi::Attenzione, "Guarda presto · Agenti", false);
+        let voci = std::rc::Rc::new(VecModel::from(vec![voce("a", "Primo"), voce("b", "Secondo"), voce("c", "Terzo"), voce("d", "Quarto")]));
+        let (p, _) = pannello_in_coda(ModelRc::from(voci.clone()));
+        let giro = || {
+            slint::platform::update_timers_and_animations();
+            slint::platform::update_timers_and_animations();
+        };
+        tasto(&p, Key::DownArrow);
+        giro();
+        // Sparisce proprio «Secondo»: il fuoco cade su «Terzo» (lo stesso indice).
+        voci.remove(1);
+        giro();
+        // Arriva una voce sopra: il fuoco resta su «Terzo»; ↓ va a «Quarto» (con l'àncora vecchia
+        // sarebbe andato da «Primo» a «Terzo»).
+        voci.insert(0, voce("z", "Nuovo"));
+        giro();
+        tasto(&p, Key::DownArrow);
+        giro();
+        assert_eq!(etichetta_col_fuoco(&p), "Quarto, Guarda presto · Agenti", "il fuoco seguiva «Terzo»");
+    }
+
+    /// Revisione del Task 3 (I2, caso b): si entra nella Coda senza muovere il fuoco; arriva una
+    /// voce sopra e il fuoco resta sulla prima voce di prima.
+    #[test]
+    fn fuoco_non_mosso_segue_la_prima_voce() {
+        use slint::platform::Key;
+        let voce = |id: &str, titolo: &str| voce_coda(id, titolo, LivelloUi::Attenzione, "Guarda presto · Agenti", false);
+        let voci = std::rc::Rc::new(VecModel::from(vec![voce("a", "Primo"), voce("b", "Secondo")]));
+        let (p, _) = pannello_in_coda(ModelRc::from(voci.clone()));
+        let giro = || {
+            slint::platform::update_timers_and_animations();
+            slint::platform::update_timers_and_animations();
+        };
+        giro();
+        voci.insert(0, voce("z", "Nuovo"));
+        giro();
+        tasto(&p, Key::DownArrow);
+        giro();
+        // Ancorato a «Primo» (ora in seconda riga): ↓ va a «Secondo»; seguendo l'indice sarebbe
+        // andato a «Primo».
+        assert_eq!(etichetta_col_fuoco(&p), "Secondo, Guarda presto · Agenti");
     }
 
     // ─── La Coda completa (ridisegno F5, Task 5): filtri, intestazioni, gruppi e «vai» ───

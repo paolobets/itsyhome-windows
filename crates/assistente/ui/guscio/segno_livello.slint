@@ -8,8 +8,9 @@ import { Occhietti } from "occhietti.slint";
 
 export component SegnoLivello inherits Rectangle {
     in property <LivelloUi> livello;
-    // «Claude ha finito»: gli occhietti «^ ^» nel colore del fatto (verde acqua: la voce c'è
-    // perché la si guardi ora, nella Coda), qualunque sia il livello (giro grafico, A3).
+    // «Claude ha finito»: gli occhietti «^ ^» nel colore del tono fatto (blu: la voce esiste solo
+    // finché non è vista, quindi nella Coda è sempre un fatto non visto; spec §5.2, §5.8),
+    // qualunque sia il livello (giro grafico, A3).
     in property <bool> fatto;
 
     width: 15px;
@@ -21,7 +22,7 @@ export component SegnoLivello inherits Rectangle {
         // centro del segno, come il trattino e gli altri occhietti.
         y: (parent.height - self.height) / 2 - 1px;
         tono: TonoModuloUi.fatto;
-        colore: Tema.fatto;
+        colore: Tema.colore-tono(TonoModuloUi.fatto);
     }
     if !root.fatto && (root.livello == LivelloUi.bloccante || root.livello == LivelloUi.attenzione): Occhietti {
         x: 0;

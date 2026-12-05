@@ -125,7 +125,7 @@ pub fn da_togliere(letture: &[LetturaBt], presenti: &[String]) -> Vec<String> {
         .collect()
 }
 
-/// La voce di un dispositivo scarico: *informazione*, con «Ho capito».
+/// La voce di un dispositivo scarico: *informazione*, con «Archivia».
 pub fn voce_bt(l: &LetturaBt, ora: Instant) -> Voce {
     Voce {
         id: id_voce(&l.impronta),

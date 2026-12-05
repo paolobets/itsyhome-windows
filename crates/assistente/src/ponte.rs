@@ -821,7 +821,7 @@ pub struct Ponte {
     prova_avanzamento: slint::Timer,
     /// Da quanto la casa non è connessa; la sua sveglia suona solo allo scadere dei 5 minuti.
     sorveglianza: RefCell<SorveglianzaCasa>,
-    /// La voce della batteria (due livelli) e il «Ho capito» che la zittisce fino alla ricarica.
+    /// La voce della batteria (due livelli) e l'«Archivia» che la zittisce fino alla ricarica.
     batteria: RefCell<SorveglianzaBatteria>,
     sveglia_casa: slint::Timer,
     /// Vero da `Connesso` ai primi dati: le notifiche di HA che arrivano lì sono quelle già
@@ -4120,7 +4120,7 @@ pub(crate) mod test {
         assert_eq!(numero_italiano(""), "");
     }
 
-    /// Il percorso del Ponte: la voce del 19% nasce informazione, «Ho capito» la toglie e la
+    /// Il percorso del Ponte: la voce del 19% nasce informazione, «Archivia» la toglie e la
     /// zittisce (18% niente), la ricarica la riattiva. (Niente 9%: l'attenzione manderebbe un
     /// toast vero; la salita di livello è coperta in `attenzione.rs`.)
     #[test]
@@ -4133,7 +4133,7 @@ pub(crate) mod test {
         assert_eq!(livello(), Some(Livello::Informazione));
 
         p.azione(ID_BATTERIA, PULSANTE_HO_CAPITO);
-        assert_eq!(livello(), None, "«Ho capito» toglie la voce");
+        assert_eq!(livello(), None, "«Archivia» toglie la voce");
         p.batteria(&lettura(18.0, StatoBatteria::Scarica));
         assert_eq!(livello(), None, "zittita fino alla ricarica");
 
@@ -4142,7 +4142,7 @@ pub(crate) mod test {
         assert_eq!(livello(), Some(Livello::Informazione), "dopo la ricarica torna");
     }
 
-    /// «Ho capito» sulla voce di un dispositivo Bluetooth la toglie (senza toast: `avvisa` falso).
+    /// «Archivia» sulla voce di un dispositivo Bluetooth la toglie (senza toast: `avvisa` falso).
     #[test]
     fn ho_capito_sulla_voce_bluetooth_la_toglie() {
         use crate::sistema::batterie_bt::{voce_bt, LetturaBt};

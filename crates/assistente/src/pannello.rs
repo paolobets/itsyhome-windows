@@ -71,7 +71,7 @@ thread_local! {
 }
 
 /// Le icone che Rust passa all'interfaccia: un solo elenco, nome e SVG insieme.
-const ICONE_SVG: [(&str, &[u8]); 21] = [
+const ICONE_SVG: [(&str, &[u8]); 20] = [
     ("panoramica", include_bytes!("../assets/icone/panoramica.svg")),
     // Il modulo Agenti (ridisegno F1): il terminale di Lucide (ISC).
     ("agenti", include_bytes!("../assets/icone/lucide/terminal.svg")),
@@ -81,8 +81,6 @@ const ICONE_SVG: [(&str, &[u8]); 21] = [
     ("collegamenti", include_bytes!("../assets/icone/lucide/link.svg")),
     // Fonte «prova» delle voci in attesa (un campanello).
     ("avviso", include_bytes!("../assets/icone/avviso.svg")),
-    // Fonte «Claude» delle voci in attesa (M3): una stella a otto raggi, disegnata qui.
-    ("claude", include_bytes!("../assets/icone/claude.svg")),
     // L'azione «Spegni tutte» della carta Casa (ridisegno F1).
     ("luce", include_bytes!("../assets/icone/luce.svg")),
     // Le icone della pagina Casa che Rust passa alle strutture (ridisegno F3): la stella dei
@@ -852,8 +850,8 @@ mod test {
             let dimensioni = app.icona.size();
             assert!(dimensioni.width > 0 && dimensioni.height > 0, "icona di {}", app.id);
         }
-        // Agenti ha il terminale di Lucide, non la stella di Claude (che resta per le voci).
-        assert_ne!(icona("agenti"), icona("claude"));
+        // Agenti ha il terminale di Lucide, per il modulo e per le voci di Claude (la stella non c'è più).
+        assert_eq!(icona("claude").size().width, 0, "la stella di Claude è stata tolta");
         // Tutte le icone dell'elenco si leggono, comprese quelle che non sono app («avviso»).
         for (nome, _) in ICONE_SVG {
             let dimensioni = icona(nome).size();

@@ -281,7 +281,7 @@ impl Ponte {
     /// All'avvio: se il collegamento va aggiornato lo si dice con una voce informativa. Non scrive
     /// mai nulla.
     pub fn controlla_all_avvio(&self, cx: &Contesto) {
-        // «Ho capito» detto una volta: non si ripete a ogni avvio (chi vuole solo una parte
+        // «Archivia» detto una volta: non si ripete a ogni avvio (chi vuole solo una parte
         // dell'integrazione ha tolto le voci di proposito); tornerà dopo un nuovo collega/scollega.
         if self.casa.con_config(|c| c.claude.aggiornamento_ignorato) {
             self.togli_voce(ID_AGGIORNA);
@@ -950,7 +950,7 @@ mod test {
         scrivi_file(&cx, "{}");
         p.controlla_all_avvio(&cx);
         assert!(p.attese.borrow().contiene(ID_AGGIORNA));
-        // «Ho capito»: sparisce e non torna al prossimo avvio.
+        // «Archivia»: sparisce e non torna al prossimo avvio.
         crate::ponte::con_claude::azione(&p, ID_AGGIORNA, crate::attenzione::PULSANTE_HO_CAPITO);
         assert!(!p.attese.borrow().contiene(ID_AGGIORNA));
         p.controlla_all_avvio(&cx);

@@ -64,7 +64,7 @@ pub(super) fn righe_coda_ui(
 ) -> Vec<RigaCodaUi> {
     let mut y = 0.0;
     // Il bianco della vista: un'azione sola, o nessuna se aspetta un permesso (A2).
-    let primaria = coda::voce_primaria(attese);
+    let primaria = coda::voce_primaria(attese, righe);
     // I gruppi aperti già incontrati: le loro voci (dopo la riga del gruppo) rientrano.
     let mut aperti: Vec<(&str, Livello)> = Vec::new();
     let mut ui = Vec::with_capacity(righe.len());
@@ -546,7 +546,6 @@ mod test {
         let agenti = crate::pannello::icona("agenti");
         assert_eq!(f.voce.icona, agenti, "l'icona di Agenti, `>_`");
         assert_eq!(a.voce.icona, agenti, "la stessa per tutte le voci di Claude");
-        assert_ne!(f.voce.icona, crate::pannello::icona("claude"), "non la stella");
         // Il motivo sta nella seconda riga, al posto del livello.
         assert_eq!(f.voce.sotto, "Ha finito di rispondere · Agenti");
     }
