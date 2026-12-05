@@ -22,11 +22,11 @@
 import { Tema } from "../tema.slint";
 import { Icone } from "../icone.slint";
 import { VoceAttesaUi, LivelloUi, RigaCodaUi, FiltroUi } from "../voci.slint";
-import { Anello, Fuoco, Pulsante, RegolaPulsanti, EtichettaMono } from "../componenti.slint";
+import { Anello, Fuoco, Pulsante, RegolaPulsanti, EtichettaMono, Filtro, SfondoRiga } from "../componenti.slint";
 import { SegnoLivello } from "../guscio/segno_livello.slint";
 import { Permessi } from "../guscio/permesso.slint";
 import { TestataPagina } from "../guscio/pagina.slint";
-import { FiltroComandi, GeometriaComandi } from "comandi.slint";
+import { GeometriaComandi } from "comandi.slint";
 
 // «vai»: 32 × 32 neutro con la freccia (un `Path`, mai un glifo) verso la destinazione della voce.
 // Per Narrator un pulsante con nome «Vai a Casa».
@@ -67,7 +67,7 @@ component PulsanteVai inherits Rectangle {
 
     if root.anello: Anello {
         raggio: parent.border-radius;
-        distanza: -2px;
+        dentro: true;
     }
 }
 
@@ -122,14 +122,20 @@ export component RigaElenco inherits Rectangle {
     callback vai();
 
     height: 40px;
-    border-radius: Tema.raggio-m;
-    background: area.has-hover || fuoco-riga || fuoco-pulsante >= 0 ? Tema.scheda-sopra : transparent;
+    border-radius: Tema.raggio-riga;
     accessible-role: list-item;
     accessible-label: voce.titolo + ", " + voce.sotto;
     accessible-description: voce.dettaglio;
     accessible-item-index: indice;
     accessible-item-count: totale;
     accessible-action-default => { root.scelta(); }
+
+    // La riga col fuoco (o un suo pulsante) è la scelta; l'anello dentro solo se il fuoco è sulla riga.
+    SfondoRiga {
+        sopra: area.has-hover;
+        scelta: root.fuoco-riga || root.fuoco-pulsante >= 0;
+        fuoco: root.fuoco-riga;
+    }
 
     Fuoco { chiede: root.fuoco-riga; }
 
@@ -188,8 +194,6 @@ export component RigaElenco inherits Rectangle {
         if voce.pulsanti.length > 0: Pulsante {
             testo: root.voce.pulsanti[0].delicato ? "Apri" : root.voce.pulsanti[0].testo;
             tipo: RegolaPulsanti.tipo(root.voce.pulsanti.length == 1, root.voce.pulsanti[0].delicato);
-            altezza: 32px;
-            raggio: Tema.raggio-pulsante;
             largo-min: 72px;
             anello: root.fuoco-pulsante == 0;
             chiede-fuoco: root.fuoco-pulsante == 0;
@@ -208,8 +212,6 @@ export component RigaElenco inherits Rectangle {
         if voce.pulsanti.length > 1: Pulsante {
             testo: root.voce.pulsanti[1].delicato ? "Apri" : root.voce.pulsanti[1].testo;
             tipo: RegolaPulsanti.tipo(true, root.voce.pulsanti[1].delicato);
-            altezza: 32px;
-            raggio: Tema.raggio-pulsante;
             largo-min: 72px;
             anello: root.fuoco-pulsante == 1;
             chiede-fuoco: root.fuoco-pulsante == 1;
@@ -230,12 +232,6 @@ export component RigaElenco inherits Rectangle {
             premuto => { root.vai(); }
         }
     }
-
-    // L'anello sul bordo della riga (dentro: la lista ritaglia ai suoi lati).
-    if fuoco-riga: Anello {
-        raggio: parent.border-radius;
-        distanza: -2px;
-    }
 }
 
 // La riga di un gruppo (D3): «Notifiche di Casa: 3 avvisi» col segno del livello, l'icona del
@@ -249,8 +245,7 @@ component RigaGruppo inherits Rectangle {
     callback scelta();
 
     height: 40px;
-    border-radius: Tema.raggio-m;
-    background: area.has-hover || fuoco-riga ? Tema.scheda-sopra : transparent;
+    border-radius: Tema.raggio-riga;
     accessible-role: list-item;
     accessible-label: root.riga.narratore;
     accessible-expandable: true;
@@ -258,6 +253,12 @@ component RigaGruppo inherits Rectangle {
     accessible-item-index: indice;
     accessible-item-count: totale;
     accessible-action-default => { root.scelta(); }
+
+    SfondoRiga {
+        sopra: area.has-hover;
+        scelta: root.fuoco-riga;
+        fuoco: root.fuoco-riga;
+    }
 
     Fuoco { chiede: root.fuoco-riga; }
 
@@ -305,11 +306,6 @@ component RigaGruppo inherits Rectangle {
         colorize: Tema.icona;
         image-rendering: smooth;
         accessible-role: none;
-    }
-
-    if fuoco-riga: Anello {
-        raggio: parent.border-radius;
-        distanza: -2px;
     }
 }
 
@@ -400,7 +396,7 @@ export component ImpiantoElenco inherits Rectangle {
         sotto: "da " + moduli + (moduli == 1 ? " modulo" : " moduli");
     }
 
-    // La colonna dei filtri (172 da y 48): lo stesso `FiltroComandi` di Casa, col segno del livello
+    // La colonna dei filtri (172 da y 48): lo stesso `Filtro` di Casa, col segno del livello
     // al posto dell'icona della stanza.
     colonna := Flickable {
         visible: root.con-filtri && !root.aperta;
@@ -417,15 +413,19 @@ export component ImpiantoElenco inherits Rectangle {
             x: 10px;
             y: root.indice-filo * root.passo-filtro + 4px;
             width: parent.width - 20px;
-            height: 1px;
+            height: Tema.filo-1;
             background: Tema.filo;
         }
 
-        for f[i] in root.filtri: FiltroComandi {
+        for f[i] in root.filtri: Filtro {
             x: 0;
             y: root.y-filtro(i);
             width: colonna.width;
-            filtro: f;
+            testo: f.nome;
+            numero: f.numero;
+            narratore: f.narratore;
+            icona: Icone.di-stanza(f.icona);
+            con-icona: f.icona != -6;
             // Il segno: «Tutte» (0) nessuno, poi bloccante, attenzione, informazione.
             livello: i == 1 ? LivelloUi.bloccante : i == 2 ? LivelloUi.attenzione : i == 3 ? LivelloUi.informazione : LivelloUi.nessuno;
             scelto: i == root.filtro;

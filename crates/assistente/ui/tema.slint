@@ -289,6 +289,9 @@ export global Tema {
     // ─── Fili e colori di controllo ───
     // Ogni bordo da 1 px: sul pixel fisico, così a 175 % resta netto.
     out property <length> filo-1: sul-pixel(1px);
+    // Bordo di un campo di testo: 1,5 px (2 px in errore), sul pixel fisico.
+    out property <length> campo-bordo: sul-pixel(1.5px);
+    out property <length> campo-bordo-errore: sul-pixel(2px);
     // Pollice della barra di scorrimento e bordo di una riga scelta.
     out property <color> cursore-scorrimento: #4a4a50;
     out property <color> riga-scelta-bordo: #34343a;

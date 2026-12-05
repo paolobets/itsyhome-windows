@@ -42,7 +42,7 @@ component RigaMenu inherits Rectangle {
         x: 8px;
         y: 4px;
         width: parent.width - 16px;
-        height: 1px;
+        height: Tema.filo-1;
         background: Tema.vetro-bordo;
     }
 
@@ -126,7 +126,7 @@ component RigaMenu inherits Rectangle {
 
         if root.anello && root.evidenziata: Anello {
             raggio: parent.border-radius;
-            distanza: -2px;
+            dentro: true;
         }
     }
 }

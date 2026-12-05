@@ -12,8 +12,7 @@
 import { Tema, Movimento } from "../tema.slint";
 import { Icone, Icona } from "../icone.slint";
 import { CardUi, FiltroUi, GenereUi, TipoCardUi, LivelloUi } from "../voci.slint";
-import { Anello, Fuoco, EtichettaMono } from "../componenti.slint";
-import { SegnoLivello } from "../guscio/segno_livello.slint";
+import { Anello, Fuoco, EtichettaMono, Filtro, Cursore } from "../componenti.slint";
 import { TieniPremuto } from "../guscio/tieni.slint";
 
 // Le misure dell'impianto, condivise col pannello e coi test: i filtri larghi `largo-filtri` da y
@@ -24,88 +23,6 @@ export global GeometriaComandi {
     out property <length> x-griglia: 188px;
     out property <length> alto-card: 64px;
     out property <length> spazio: 8px;
-}
-
-// Un filtro della colonna di sinistra, alto 32 r10: icona, nome, numero mono a destra. Una scheda
-// di un elenco di schede: Narrator dice il nome col numero («Soggiorno, 6 dispositivi»),
-// «selezionato» e la posizione. Quello scelto ha il fondo `scheda-attiva`.
-export component FiltroComandi inherits Rectangle {
-    in property <FiltroUi> filtro;
-    in property <bool> scelto;
-    in property <bool> anello;
-    in property <int> indice;
-    in property <int> totale;
-    // Il livello della Coda (ridisegno F5, Task 5): se non è `nessuno` il filtro disegna il segno
-    // del livello al posto dell'icona della stanza. Casa e Collegamenti lo lasciano `nessuno`.
-    in property <LivelloUi> livello: LivelloUi.nessuno;
-    callback scegli();
-
-    height: 32px;
-    border-radius: Tema.raggio-m;
-    background: root.scelto ? Tema.scheda-attiva : area.has-hover ? Tema.scheda-sopra : transparent;
-    accessible-role: tab;
-    accessible-label: root.filtro.narratore;
-    accessible-item-selectable: true;
-    accessible-item-selected: root.scelto;
-    accessible-item-index: root.indice;
-    accessible-item-count: root.totale;
-    accessible-action-default => { root.scegli(); }
-
-    Fuoco { chiede: root.anello; }
-
-    // L'icona -6 («nessuna»: «Tutte» della Coda) non disegna nulla, ma il nome resta allineato.
-    if root.livello == LivelloUi.nessuno && root.filtro.icona != -6: Icona {
-        x: 10px;
-        y: (parent.height - self.height) / 2;
-        width: 16px;
-        height: 16px;
-        source: Icone.di-stanza(root.filtro.icona);
-        colorize: root.scelto ? Tema.icona-attiva : Tema.icona;
-    }
-
-    if root.livello != LivelloUi.nessuno: SegnoLivello {
-        x: 10px;
-        y: (parent.height - self.height) / 2;
-        livello: root.livello;
-    }
-
-    // Nome e numero li dice già il filtro (accessible-label): i testi non si ripetono.
-    nome-testo := Text {
-        x: 34px;
-        width: max(0px, numero-testo.x - self.x - 8px);
-        height: parent.height;
-        text: root.filtro.nome;
-        vertical-alignment: center;
-        overflow: elide;
-        font-size: Tema.testo-corpo;
-        font-weight: root.scelto ? 700 : 500;
-        color: root.scelto ? Tema.testo : Tema.testo-2;
-        accessible-role: none;
-    }
-
-    numero-testo := Text {
-        x: parent.width - 10px - self.width;
-        width: root.filtro.numero != "" ? self.preferred-width : 0px;
-        height: parent.height;
-        text: root.filtro.numero;
-        vertical-alignment: center;
-        font-family: Tema.carattere-mono;
-        font-weight: 500;
-        font-size: Tema.testo-piccolo;
-        color: Tema.testo-tenue;
-        accessible-role: none;
-    }
-
-    area := TouchArea {
-        mouse-cursor: pointer;
-        clicked => { root.scegli(); }
-    }
-
-    // Dentro il filtro: la colonna scorre e ritaglia ai suoi lati.
-    if root.anello: Anello {
-        raggio: parent.border-radius;
-        distanza: -2px;
-    }
 }
 
 // Una card dei Comandi, 64 r16, nelle quattro forme delle «Decisioni» del piano:
@@ -492,15 +409,20 @@ export component ImpiantoComandi inherits Rectangle {
             x: 10px;
             y: root.indice-filo * root.passo-filtro + 4px;
             width: parent.width - 20px;
-            height: 1px;
+            height: Tema.filo-1;
             background: Tema.filo;
         }
 
-        for f[i] in root.filtri: FiltroComandi {
+        for f[i] in root.filtri: Filtro {
             x: 0;
             y: root.y-filtro(i);
             width: lista.width;
-            filtro: f;
+            testo: f.nome;
+            numero: f.numero;
+            narratore: f.narratore;
+            icona: Icone.di-stanza(f.icona);
+            // L'icona -6 («nessuna») non disegna nulla, ma il nome resta allineato.
+            con-icona: f.icona != -6;
             scelto: i == root.filtro;
             anello: root.con-fuoco && root.lato == 0 && i == root.fuoco;
             indice: i;
@@ -510,13 +432,12 @@ export component ImpiantoComandi inherits Rectangle {
     }
 
     // Quanti filtri ci sono oltre la colonna: un filo nello spazio fra filtri e griglia, solo se scorre.
-    if root.alto-filtri > lista.height: Rectangle {
+    Cursore {
         x: root.largo-filtri + 6px;
-        y: lista.y + 4px + (lista.height - 8px - self.height) * (-lista.content-y / (root.alto-filtri - lista.height));
-        width: 3px;
-        height: max(16px, (lista.height - 8px) * lista.height / root.alto-filtri);
-        border-radius: 1.5px;
-        background: Tema.testo-tenue.with-alpha(0.5);
+        y-pista: lista.y;
+        alto-pista: lista.height;
+        content-y: lista.content-y;
+        alto-contenuto: root.alto-filtri;
     }
 
     griglia := Flickable {
@@ -577,12 +498,11 @@ export component ImpiantoComandi inherits Rectangle {
     }
 
     // Lo stesso filo per la griglia, appena fuori dal suo lato destro.
-    if griglia.content-height > griglia.height + 0.5px: Rectangle {
+    Cursore {
         x: root.width + 2px;
-        y: griglia.y + 4px + (griglia.height - 8px - self.height) * (-griglia.content-y / (griglia.content-height - griglia.height));
-        width: 3px;
-        height: max(16px, (griglia.height - 8px) * griglia.height / griglia.content-height);
-        border-radius: 1.5px;
-        background: Tema.testo-tenue.with-alpha(0.5);
+        y-pista: griglia.y;
+        alto-pista: griglia.height;
+        content-y: griglia.content-y;
+        alto-contenuto: griglia.content-height;
     }
 }

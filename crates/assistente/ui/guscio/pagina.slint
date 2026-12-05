@@ -62,7 +62,7 @@ component LimiteBarra inherits Rectangle {
                 y: (parent.height - self.height) / 2;
                 width: parent.width;
                 height: 4px;
-                border-radius: 2px;
+                border-radius: self.height / 2;
                 background: Tema.traccia;
                 clip: true;
 
@@ -70,7 +70,7 @@ component LimiteBarra inherits Rectangle {
                     x: 0;
                     width: parent.width * max(0, min(1, limite.frazione));
                     height: parent.height;
-                    border-radius: 2px;
+                    border-radius: self.height / 2;
                     background: tinta;
                 }
             }
@@ -205,8 +205,6 @@ export component TestataPagina inherits Rectangle {
             tipo: root.azione-primaria ? TipoPulsante.azione : TipoPulsante.neutro;
             con-icona: root.azione-primaria;
             icona: root.azione-icona;
-            altezza: 32px;
-            raggio: Tema.raggio-pulsante;
             largo-min: 72px;
             anello: root.fuoco-azione;
             chiede-fuoco: root.fuoco-azione;
@@ -253,8 +251,6 @@ export component StatoPagina inherits Rectangle {
             Pulsante {
                 testo: root.stato.azione-testo;
                 tipo: TipoPulsante.azione;
-                altezza: 32px;
-                raggio: Tema.raggio-pulsante;
                 anello: root.con-fuoco;
                 chiede-fuoco: root.con-fuoco;
                 tasti-propri: false;

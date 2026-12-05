@@ -557,8 +557,9 @@ fn sovrapposizioni_staccate_dalle_righe() {
 fn bordo_dei_campi_come_i_controlli() {
     // Task 10: la casella di un campo delle Impostazioni sta su una card g1; il suo bordo è quello
     // dei controlli (≥ 3:1 sulla carta), non il filo fra le superfici (≈ 1,2:1).
-    let campo = componente_slint("impostazioni.slint", "Campo");
-    assert!(campo.contains("Tema.caldo-2 : Tema.bordo-ctl"), "il bordo della casella non è bordo-ctl");
+    // Il campo è `CampoTesto` (componenti.slint): lo usano le Impostazioni e la ricerca.
+    let campo = componente_slint("componenti.slint", "CampoTesto");
+    assert!(campo.contains("Tema.errore : Tema.bordo-ctl"), "il bordo della casella non è bordo-ctl");
 }
 
 /// Il valore di `text:` di ogni `Etichetta { … }` (mono maiuscolo) nel sorgente, fino al `;`.
@@ -716,6 +717,66 @@ fn ui_senza_colori_a_mano() {
     assert!(trovati.is_empty(), "colori scritti a mano fuori da tema.slint:\n{}", trovati.join("\n"));
 }
 
+/// Un token `out property <length> nome: Npx;` di `Tema`, in pixel.
+fn lunghezza_del_token(tema: &str, nome: &str) -> f32 {
+    let cerca = format!("out property <length> {nome}:");
+    let i = tema.find(&cerca).unwrap_or_else(|| panic!("token {nome} non trovato")) + cerca.len();
+    let valore = tema[i..].split(';').next().unwrap_or("").trim();
+    valore.trim_end_matches("px").parse().unwrap_or_else(|_| panic!("token {nome}: «{valore}» non è una misura"))
+}
+
+#[test]
+fn pulsante_default_32_r9_700() {
+    // Giro grafico, Task 2: un `Pulsante` senza proprietà è alto 32, raggio 9, peso 700 (`grande`:
+    // 40 e 12). I numeri stanno nei token; il componente li legge e basta.
+    let tema = tema_slint();
+    assert_eq!(lunghezza_del_token(&tema, "pulsante-alto"), 32.0);
+    assert_eq!(lunghezza_del_token(&tema, "pulsante-raggio"), 9.0);
+    assert_eq!(lunghezza_del_token(&tema, "pulsante-alto-grande"), 40.0);
+    assert_eq!(lunghezza_del_token(&tema, "pulsante-raggio-grande"), 12.0);
+    assert!(tema.contains("out property <int> peso-pulsante: 700;"), "il peso dei pulsanti non è 700");
+    let pulsante = componente_slint("componenti.slint", "Pulsante");
+    assert!(pulsante.contains("in property <length> altezza: grande ? Tema.pulsante-alto-grande : Tema.pulsante-alto;"), "altezza di default");
+    assert!(pulsante.contains("in property <length> raggio: grande ? Tema.pulsante-raggio-grande : Tema.pulsante-raggio;"), "raggio di default");
+    assert!(pulsante.contains("font-weight: Tema.peso-pulsante;"), "il testo non è a peso-pulsante");
+}
+
+/// Dove comincia un nome di proprietà `distanza` seguito subito dai due punti, fuori dai commenti
+/// (`distanza-lato:` della pillola è un'altra cosa).
+fn distanze_dell_anello(testo: &str) -> Vec<usize> {
+    let mut trovate = Vec::new();
+    for (n, riga) in testo.lines().enumerate() {
+        let codice = senza_commento(riga);
+        for (i, _) in codice.match_indices("distanza:") {
+            let prima = codice[..i].chars().next_back();
+            if !prima.is_some_and(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_') {
+                trovate.push(n + 1);
+            }
+        }
+    }
+    trovate
+}
+
+#[test]
+fn riconosce_le_distanze_dell_anello() {
+    assert_eq!(distanze_dell_anello("Anello { distanza: -2px; }\n a distanza: 1px\n"), [1, 2]);
+    assert!(distanze_dell_anello("property <length> distanza-lato: 12px; // distanza: 3px").is_empty());
+    assert!(distanze_dell_anello("Anello { dentro: true; }").is_empty());
+}
+
+#[test]
+fn nessuna_distanza_anello_numerica() {
+    // L'anello ha tre modi con nome (`fuori`, `dentro`, `stretto`): nessun `distanza:` a numero.
+    let mut trovate = Vec::new();
+    for percorso in file_slint() {
+        let testo = std::fs::read_to_string(&percorso).expect("file .slint leggibile");
+        for n in distanze_dell_anello(&testo) {
+            trovate.push(format!("{}:{n}", percorso.display()));
+        }
+    }
+    assert!(trovate.is_empty(), "`distanza:` scritta a mano (usare `dentro`, `stretto` o niente):\n{}", trovate.join("\n"));
+}
+
 /// Eccezioni con nome del recinto delle misure (`ui_senza_misure_a_mano`): `(file relativo ai
 /// crate, frammento della violazione, quante volte scatta, motivo)`. Una violazione è esente se è
 /// in quel file e il suo testo contiene il frammento; il numero dev'essere esatto. Le note «Task N»
@@ -733,16 +794,10 @@ const ECCEZIONI_MISURE: &[(&str, &str, usize, &str)] = &[
     ("gestione/ui/cornice.slint", "Tema.petalo-1", 1, "marchio di Gestione: pallino con i tre petali"),
     // Barre e tracce sottili: il raggio è metà dello spessore (2 su 4, 1,5 su 3).
     ("assistente/ui/impianti/misure.slint", "border-radius: 2px", 4, "tracce da 4 px delle misure e del volume: raggio metà spessore"),
-    // Task 2: li sostituiscono i componenti condivisi (barra di scorrimento, campo, anello).
-    ("assistente/ui/guscio/pagina.slint", "border-radius: 2px", 2, "Task 2: barra di scorrimento della pagina"),
-    ("assistente/ui/impianti/comandi.slint", "border-radius: 1.5px", 2, "Task 2: barra di scorrimento dei Comandi"),
-    ("assistente/ui/impianti/elenco_dettaglio.slint", "border-radius: 1.5px", 1, "Task 2: barra di scorrimento dell'elenco"),
-    ("assistente/ui/impostazioni.slint", "errore != \"\" ? 2px : 1px", 1, "Task 2: bordo del campo di Impostazioni (2 px in errore)"),
-    ("assistente/ui/guscio/ricerca.slint", "Tema.sul-pixel(1.5px)", 1, "Task 2: bordo del campo di ricerca"),
     // Dispositivi accesi: il colore è la loro tinta, non uno stato.
     ("assistente/ui/impianti/comandi.slint", "Tema.luce-accesa", 1, "luce accesa: il riquadro dell'icona si fa giallo"),
     // Task 9: Impostazioni dice «errore» e «ok» con la tavolozza grezza (FE A2).
-    ("assistente/ui/impostazioni.slint", "Tema.caldo-", 13, "Task 9: errore e conferma di Impostazioni con la tavolozza grezza"),
+    ("assistente/ui/impostazioni.slint", "Tema.caldo-", 12, "Task 9: errore e conferma di Impostazioni con la tavolozza grezza"),
     ("assistente/ui/impostazioni.slint", "Tema.presa-accesa", 2, "Task 9: l'esito positivo di Impostazioni è `fatto`"),
     ("assistente/ui/impostazioni.slint", "Tema.luce-accesa", 2, "Task 9: la stella dei preferiti non è un dispositivo acceso"),
 ];
@@ -4637,7 +4692,7 @@ mod accessibilita {
         let ultimo = format!("Stanza 29 {}", "molto lunga ".repeat(4));
         assert_eq!(etichetta_col_fuoco(&p), ultimo);
         assert!(in_vista(&filtro_tab(&p, &ultimo)), "il filtro col fuoco in vista");
-        for f in ElementHandle::find_by_element_type_name(&p, "FiltroComandi") {
+        for f in ElementHandle::find_by_element_type_name(&p, "Filtro") {
             assert_eq!(f.size().width, 172.0);
             let fine = f.absolute_position().x + f.size().width;
             for e in f.query_descendants().match_type_name("Text").find_all() {
@@ -4655,7 +4710,7 @@ mod accessibilita {
         fine_arrivo();
         let testata = ElementHandle::find_by_element_type_name(&p, "TestataPagina").next().expect("testata");
         assert_eq!((testata.absolute_position().y, testata.size().height), (44.0, 40.0));
-        for f in ElementHandle::find_by_element_type_name(&p, "FiltroComandi") {
+        for f in ElementHandle::find_by_element_type_name(&p, "Filtro") {
             let (a, l) = (f.absolute_position(), f.size());
             assert_eq!((a.x, l.width, l.height), (34.0, 172.0, 32.0), "un filtro");
             assert!(a.y >= 44.0 + 48.0);
@@ -9798,6 +9853,63 @@ mod accessibilita {
             tagliati.extend(pulsanti_tagliati(&f, 600.0).into_iter().map(|t| format!("sezione {sezione}: {t}")));
         }
         assert!(tagliati.is_empty(), "{}", tagliati.join("\n"));
+    }
+
+    /// Giro grafico, Task 2: «Aggiorna il collegamento» a peso 700 sta nel suo pulsante, a 100 % e a
+    /// 175 %, a finestra minima: il testo non tocca il bordo (accorciato) né esce dalla finestra, e
+    /// il pulsante, senza altezza propria, è alto 32.
+    #[test]
+    fn testi_lunghi_non_sforano_a_700() {
+        for scala in [1.0_f32, 1.75] {
+            piattaforma_di_prova();
+            let f = FinestraImpostazioni::new().expect("impostazioni");
+            f.show().expect("impostazioni mostrate nel backend di prova");
+            f.window().dispatch_event(slint::platform::WindowEvent::ScaleFactorChanged { scale_factor: scala });
+            f.window().set_size(slint::LogicalSize::new(600.0, 420.0));
+            assert_eq!(f.window().scale_factor(), scala, "la scala della finestra di prova");
+            f.global::<crate::Tema>().set_scala(scala);
+            f.set_claude_collegato(true);
+            f.set_claude_da_aggiornare(true);
+            f.set_claude_stato("Da aggiornare".into());
+            f.set_api_presente(true);
+            f.set_sezione(crate::finestra_impostazioni::SEZIONE_CLAUDE);
+            let tagliati = pulsanti_tagliati(&f, 600.0);
+            assert!(tagliati.is_empty(), "scala {scala}: {}", tagliati.join("\n"));
+            let aggiorna = elemento(&f, "Aggiorna il collegamento");
+            assert_eq!(aggiorna.size().height, 32.0, "scala {scala}: il pulsante senza altezza propria è alto 32");
+            let testo = aggiorna
+                .query_descendants()
+                .find_all()
+                .into_iter()
+                .find(|t| t.type_name().as_deref() == Some("Text"))
+                .expect("il testo del pulsante");
+            assert!(testo.size().width <= aggiorna.size().width - 12.0 - 0.5, "scala {scala}: il testo sfora: {} su {}", testo.size().width, aggiorna.size().width);
+            assert!(testo.size().width > 100.0, "scala {scala}: il testo c'è intero: {}", testo.size().width);
+        }
+    }
+
+    /// Giro grafico, Task 2: l'anello `dentro` sta esattamente sul bordo dell'elemento a ogni scala
+    /// (la distanza è −spessore, `sul-pixel(2px)`: a 175 % non −2). Il filtro col fuoco della Casa.
+    #[test]
+    fn anello_dentro_sul_bordo_a_175() {
+        use slint::platform::{Key, WindowEvent};
+        for scala in [1.0_f32, 1.75] {
+            let (p, _) = pannello_casa();
+            p.window().dispatch_event(WindowEvent::ScaleFactorChanged { scale_factor: scala });
+            p.window().set_size(slint::PhysicalSize::new((820.0 * scala).round() as u32, (340.0 * scala).round() as u32));
+            p.global::<crate::Tema>().set_scala(scala);
+            fine_arrivo();
+            // Il fuoco dalle card ai filtri.
+            tasto(&p, Key::LeftArrow);
+            let filtro = elemento(&p, &etichetta_col_fuoco(&p));
+            assert_eq!(filtro.accessible_role(), Some(AccessibleRole::Tab), "scala {scala}: il fuoco è su un filtro");
+            let (fp, fl) = (filtro.absolute_position(), filtro.size());
+            let interno = ElementHandle::find_by_element_id(&p, "Anello::interno")
+                .find(|a| (a.absolute_position().x - fp.x).abs() < 0.01 && (a.absolute_position().y - fp.y).abs() < 0.01)
+                .unwrap_or_else(|| panic!("scala {scala}: nessun anello sul filtro"));
+            assert!((interno.size().width - fl.width).abs() < 0.01, "scala {scala}: anello largo {} su un filtro largo {}", interno.size().width, fl.width);
+            assert!((interno.size().height - fl.height).abs() < 0.01, "scala {scala}: anello alto {} su un filtro alto {}", interno.size().height, fl.height);
+        }
     }
 
     // ─── Ridisegno F5, Task 2: il velo della ricerca e i tasti ───

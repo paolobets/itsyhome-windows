@@ -32,7 +32,8 @@
 import { Tema, Movimento } from "tema.slint";
 import { AmbienteUi, TonoUi, RigaDispositivoUi, TipoRigaUi, CollegamentoUi } from "voci.slint";
 import { AboutSlint, Palette } from "std-widgets.slint";
-import { Anello, Fuoco, Pulsante, TipoPulsante, Etichetta, Scelta } from "componenti.slint";
+// Il campo del modulo è `CampoTesto` (etichetta a sinistra, casella a destra).
+import { Anello, Fuoco, Pulsante, TipoPulsante, Etichetta, Scelta, Cursore, CampoTesto as Campo } from "componenti.slint";
 import { Icone } from "icone.slint";
 
 export { AmbienteUi, TonoUi, RigaDispositivoUi, TipoRigaUi, CollegamentoUi }
@@ -124,7 +125,7 @@ component ComandiClaude inherits HorizontalLayout {
 
 // Una colonna che scorre (elenchi e sezioni lunghe): i figli stanno in una Flickable larga quanto
 // lei e `alto-contenuto` è l'altezza della colonna dei figli (la sua `preferred-height`). La
-// barretta di scorrimento disegnata (4 px, nel margine a destra) si vede solo se il contenuto non
+// barretta di scorrimento disegnata (il `Cursore` comune, nel margine a destra) si vede solo se il contenuto non
 // sta tutto.
 component Scorrevole inherits Rectangle {
     in property <length> alto-contenuto;
@@ -147,118 +148,12 @@ component Scorrevole inherits Rectangle {
         @children
     }
 
-    if lista.content-height > lista.height + 0.5px: Rectangle {
+    Cursore {
         x: parent.width + 8px;
-        y: (-lista.content-y / lista.content-height) * lista.height;
-        width: 4px;
-        height: lista.height * lista.height / lista.content-height;
-        border-radius: self.width / 2;
-        background: Tema.vetro-bordo;
-    }
-}
-
-// Un campo del modulo: etichetta sempre visibile a sinistra, casella a destra. Il suggerimento
-// (formato atteso) compare solo a casella vuota. `errore` (vuoto = nessuno) colora il bordo e
-// Narrator lo legge come descrizione del campo; il testo lo mostra chi usa il campo, sotto.
-component Campo inherits Rectangle {
-    in property <string> etichetta;
-    in property <string> suggerimento;
-    in property <bool> password;
-    in property <string> errore;
-    // Il nome per Narrator, se dev'essere più preciso dell'etichetta («Quadrante 1, massimo»).
-    in property <string> nome-accessibile: etichetta;
-    // Quanto spazio ha l'etichetta a sinistra del campo (le più lunghe ne vogliono di più).
-    in property <length> larghezza-etichetta: 92px;
-    in-out property <string> testo <=> input.text;
-    // Esc nel campo (il fuoco torna alla finestra) e Invio (salva).
-    callback esci();
-    callback invio();
-    // Il fuoco ha lasciato il campo (controllo al blur) e il testo è cambiato.
-    callback lasciato();
-    callback modificato();
-    // Ha appena preso il fuoco (Tab): chi lo contiene lo porta in vista.
-    callback fuoco-preso();
-
-    public function prendi() {
-        input.focus();
-    }
-
-    height: 34px;
-
-    HorizontalLayout {
-        spacing: 8px;
-
-        // Un'etichetta più lunga della sua colonna va a capo (due righe stanno nei 34 px).
-        Text {
-            width: larghezza-etichetta;
-            text: etichetta;
-            wrap: word-wrap;
-            vertical-alignment: center;
-            font-size: Tema.testo-corpo;
-            color: Tema.testo-2;
-        }
-
-        // Col fuoco il bordo resta quello di sempre e fuori compare l'anello bianco di tutti gli
-        // altri controlli (R1-17: un solo anello del fuoco nella finestra); l'errore resta arancio.
-        casella := Rectangle {
-            horizontal-stretch: 1;
-            border-radius: Tema.raggio-m;
-            border-width: errore != "" ? 2px : 1px;
-            // Il bordo del controllo (≥ 3:1 sulla carta): il campo si vede anche vuoto sulla card g1.
-            border-color: errore != "" ? Tema.caldo-2 : Tema.bordo-ctl;
-            background: Tema.riquadro-fondo;
-
-            // Suggerimento e testo stanno uno sopra l'altro, a 12 dal bordo. Il suggerimento è più
-            // tenue del testo vero: non sembra un valore già scritto.
-            Text {
-                x: 12px;
-                width: parent.width - 24px;
-                height: parent.height;
-                text: input.text == "" ? suggerimento : "";
-                vertical-alignment: center;
-                overflow: elide;
-                font-size: Tema.testo-corpo;
-                color: Tema.segnaposto;
-            }
-
-            input := TextInput {
-                x: 12px;
-                width: parent.width - 24px;
-                height: parent.height;
-                single-line: true;
-                vertical-alignment: center;
-                input-type: password ? InputType.password : InputType.text;
-                font-size: Tema.testo-medio;
-                color: Tema.testo;
-                selection-background-color: Tema.selezione;
-                selection-foreground-color: Tema.testo;
-                accessible-role: text-input;
-                accessible-label: nome-accessibile;
-                accessible-placeholder-text: suggerimento;
-                accessible-description: errore;
-                edited => { root.modificato(); }
-                changed has-focus => {
-                    if (self.has-focus) {
-                        root.fuoco-preso();
-                    } else {
-                        root.lasciato();
-                    }
-                }
-                key-pressed(evento) => {
-                    if (evento.text == Key.Escape) {
-                        root.esci();
-                        return accept;
-                    }
-                    if (evento.text == Key.Return) {
-                        root.invio();
-                        return accept;
-                    }
-                    return reject;
-                }
-            }
-
-            if input.has-focus: Anello { raggio: Tema.raggio-m; }
-        }
+        y-pista: 0px;
+        alto-pista: lista.height;
+        content-y: lista.content-y;
+        alto-contenuto: lista.content-height;
     }
 }
 
@@ -594,7 +489,7 @@ component SceltaIcona inherits FocusScope {
                     clicked => { root.scelta-fatta(i); }
                 }
 
-                if i == root.scelta: Anello { raggio: Tema.raggio-s; distanza: -1px; }
+                if i == root.scelta: Anello { raggio: Tema.raggio-s; dentro: true; }
             }
         }
     }
@@ -1221,7 +1116,7 @@ export component FinestraImpostazioni inherits Window {
             }
 
             Rectangle {
-                width: 1px;
+                width: Tema.filo-1;
                 background: Tema.vetro-bordo;
             }
 

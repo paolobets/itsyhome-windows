@@ -381,7 +381,7 @@ export component Permesso inherits Rectangle {
         }
 
         // Il fuoco sul testo: l'anello sul bordo del riquadro.
-        if root.con-fuoco && root.fuoco == -2: Anello { raggio: parent.border-radius; distanza: -2px; }
+        if root.con-fuoco && root.fuoco == -2: Anello { raggio: parent.border-radius; dentro: true; }
     }
 
     // In fondo a sinistra: perché «Consenti» non c'è ancora, o il tasto che lo concede.

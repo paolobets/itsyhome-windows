@@ -2,7 +2,8 @@
 // fuoco, un solo pulsante di testo, una sola etichetta maiuscola. Gli occhi stanno in faccia.slint.
 import { Tema } from "tema.slint";
 import { LivelloUi, TintaBatteriaUi, TipoReteUi } from "voci.slint";
-import { Icone } from "icone.slint";
+import { Icone, Icona } from "icone.slint";
+import { SegnoLivello } from "guscio/segno_livello.slint";
 
 // Il pannello tiene i tasti in un solo FocusScope (`tasti`, che li intercetta tutti) ma porta il
 // fuoco vero sull'elemento scelto da tastiera, perché Narrator lo legga (FE13). Falso nei primi
@@ -78,49 +79,56 @@ export global RegolaPulsanti {
 }
 
 // Anello del fuoco da tastiera, come quello di Windows: 2 px bianchi e, fuori, 1 px nero (si vede
-// sul nero e sul bianco del primario), a `distanza` dall'elemento che lo contiene. Si mette dentro
-// l'elemento (`if …: Anello { raggio: parent.border-radius; }`) e ne prende le misure: senza
-// larghezza e altezza un elemento fuori da un layout riempie il genitore.
+// sul nero e sul bianco del primario). Si mette dentro l'elemento (`if …: Anello { raggio:
+// parent.border-radius; }`) e ne prende le misure: senza larghezza e altezza un elemento fuori da
+// un layout riempie il genitore. Dove sta lo dicono tre modi con nome, mai un numero:
+// - `fuori` (di norma): a 2 px dall'elemento;
+// - `dentro`: tutto dentro l'elemento, esattamente sul suo bordo a ogni scala (le liste che
+//   ritagliano ai lati: l'anello fuori verrebbe tagliato);
+// - `stretto`: a 1 px, per le sovrapposizioni (menu, schede dove manca lo spazio).
 export component Anello inherits Rectangle {
     // Raggio dell'elemento circondato: l'anello lo segue, più largo di quanto sta fuori.
     in property <length> raggio;
-    // Spazio fra l'elemento e l'anello (negativo meno di 2 = dentro l'elemento).
-    in property <length> distanza: 2px;
-    in property <length> distanza-y: distanza;
-    in property <length> raggio-anello: raggio + distanza + spessore;
+    in property <bool> dentro;
+    in property <bool> stretto;
+    // Spazio fra l'elemento e l'anello (negativo = dentro l'elemento, di tutto lo spessore).
+    property <length> spazio: dentro ? -spessore : stretto ? Tema.filo-1 : 2px;
+    property <length> raggio-anello: raggio + spazio + spessore;
     property <length> spessore: Tema.sul-pixel(2px);
     property <length> filo-nero: Tema.sul-pixel(1px);
 
-    Rectangle {
-        x: -(distanza + spessore + filo-nero);
-        y: -(distanza-y + spessore + filo-nero);
-        width: root.width + 2 * (distanza + spessore + filo-nero);
-        height: root.height + 2 * (distanza-y + spessore + filo-nero);
+    esterno := Rectangle {
+        x: -(spazio + spessore + filo-nero);
+        y: -(spazio + spessore + filo-nero);
+        width: root.width + 2 * (spazio + spessore + filo-nero);
+        height: root.height + 2 * (spazio + spessore + filo-nero);
         border-radius: raggio-anello + filo-nero;
         border-width: filo-nero;
         border-color: Tema.anello-esterno;
     }
 
-    Rectangle {
-        x: -(distanza + spessore);
-        y: -(distanza-y + spessore);
-        width: root.width + 2 * (distanza + spessore);
-        height: root.height + 2 * (distanza-y + spessore);
+    interno := Rectangle {
+        x: -(spazio + spessore);
+        y: -(spazio + spessore);
+        width: root.width + 2 * (spazio + spessore);
+        height: root.height + 2 * (spazio + spessore);
         border-radius: raggio-anello;
         border-width: spessore;
         border-color: Tema.anello;
     }
 }
 
-// Il pulsante di testo (UX16: una sola forma). Alto 30 e raggio 10 (nella pillola 26/28 e 8);
-// neutro grigio pieno (g3, g4 al passaggio), azione bianco con testo nero, pericolo rosa con il bordo. Fra
+// Il pulsante di testo (UX16: una sola forma). Alto 32 e raggio 9, peso 700 (`grande`: 40 e 12;
+// nella pillola 26/28 e 8); neutro grigio pieno (g3, g4 al passaggio), azione bianco con testo nero, pericolo rosa con il bordo. Fra
 // due pulsanti affiancati ha la tinta d'azione l'ultimo. Il clic non gli dà il fuoco: l'anello
 // si vede solo da tastiera (`anello`, di norma quando ha il fuoco).
 export component Pulsante inherits FocusScope {
     in property <string> testo;
     in property <TipoPulsante> tipo: TipoPulsante.neutro;
-    in property <length> altezza: 30px;
-    in property <length> raggio: Tema.raggio-m;
+    // La versione grande (40 r12) per i pochi pulsanti che reggono una vista.
+    in property <bool> grande;
+    in property <length> altezza: grande ? Tema.pulsante-alto-grande : Tema.pulsante-alto;
+    in property <length> raggio: grande ? Tema.pulsante-raggio-grande : Tema.pulsante-raggio;
     // Larghezza: il testo più `margine-testo`, fra `largo-min` e `largo-max` (oltre si accorcia).
     in property <length> largo-min: 84px;
     in property <length> largo-max: 360px;
@@ -250,7 +258,7 @@ export component Pulsante inherits FocusScope {
             // Esplicito: la pillola non ha un carattere predefinito, e senza questo il testo dei suoi
             // pulsanti andava nel carattere di sistema (un font in più caricato, circa 1 MB).
             font-family: Tema.carattere;
-            font-weight: 500;
+            font-weight: Tema.peso-pulsante;
             font-size: corpo-testo;
             // Sul primario bianco il testo è nero; inerte, tenue.
             color: inerte ? Tema.testo-tenue : tipo-visto == TipoPulsante.azione ? Tema.testo-su-primario : Tema.testo;
@@ -596,9 +604,436 @@ export component Scelta inherits FocusScope {
                         clicked => { scegli(i); }
                     }
 
-                    if i == evidenziata: Anello { raggio: Tema.raggio-s; distanza: -1px; }
+                    if i == evidenziata: Anello { raggio: Tema.raggio-s; dentro: true; }
                 }
             }
         }
+    }
+}
+
+// L'interruttore (WinUI, 40 × 20): acceso bianco col pomello nero; spento col filo `bordo-ctl` e il
+// pomello 12 grigio; non attivabile (`attivo` falso) tenue. Da solo è solo il disegno: chi lo
+// contiene decide clic e ruolo (la riga della pagina PC è lei l'interruttore). Con `con-tastiera`
+// diventa un interruttore a sé: ruolo `switch` col `nome`, raggiungibile con Tab, Invio o Spazio
+// lo commutano (`commutato`), il clic anche.
+export component Interruttore inherits Rectangle {
+    in property <bool> acceso;
+    in property <bool> attivo: true;
+    in property <bool> con-tastiera;
+    in property <string> nome;
+    callback commutato();
+
+    width: 40px;
+    height: 20px;
+    border-radius: self.height / 2;
+    border-width: root.acceso && root.attivo ? 0px : Tema.filo-1;
+    border-color: root.attivo ? Tema.bordo-ctl : Tema.icona-spenta;
+    background: root.acceso && root.attivo ? Tema.interruttore-acceso : transparent;
+
+    Rectangle {
+        x: root.acceso && root.attivo ? parent.width - self.width - 4px : 4px;
+        y: (parent.height - self.height) / 2;
+        width: 12px;
+        height: 12px;
+        border-radius: self.height / 2;
+        background: !root.attivo ? Tema.icona-spenta : root.acceso ? Tema.pomello-acceso : Tema.testo-2;
+    }
+
+    if root.con-tastiera: tastiera-el := FocusScope {
+        focus-on-click: false;
+        accessible-role: switch;
+        accessible-label: root.nome;
+        accessible-checked: root.acceso;
+        accessible-action-default => { root.commutato(); }
+        key-pressed(evento) => {
+            if (evento.text == Key.Return || evento.text == Key.Space) {
+                root.commutato();
+                return accept;
+            }
+            return reject;
+        }
+
+        TouchArea {
+            mouse-cursor: pointer;
+            clicked => { root.commutato(); }
+        }
+
+        if tastiera-el.has-focus: Anello { raggio: root.height / 2; }
+    }
+}
+
+// Il campo di testo di una riga: alto 40, `raggio-l`, bordo 1,5 px in `bordo-ctl` (≥ 3:1 sul
+// fondo: il campo si vede anche vuoto), testo 15. Con `errore` (vuoto = nessuno) il bordo è
+// `errore` da 2 px e Narrator lo legge come descrizione del campo; il testo dell'errore lo mostra
+// chi usa il campo. `etichetta`, se c'è, sta a sinistra e va a capo (`larghezza-etichetta`); il
+// suggerimento (formato atteso) compare solo a campo vuoto. I figli (una lente, un tasto «Esc»)
+// stanno dentro la casella, sopra il testo: chi li mette riserva i margini del testo
+// (`margine-sinistro`, `margine-destro`). Col fuoco il bordo resta quello di sempre e fuori
+// compare l'anello bianco (un solo anello del fuoco). Esc (`esci`) e Invio (`invio`) li decide chi
+// lo usa; `lasciato` dice che il fuoco è uscito, `modificato` che si è scritto.
+export component CampoTesto inherits Rectangle {
+    in property <string> etichetta;
+    in property <string> suggerimento;
+    in property <bool> password;
+    in property <string> errore;
+    // Il nome per Narrator, se dev'essere più preciso dell'etichetta («Quadrante 1, massimo»).
+    in property <string> nome-accessibile: etichetta;
+    // Quanto spazio ha l'etichetta a sinistra del campo (le più lunghe ne vogliono di più).
+    in property <length> larghezza-etichetta: 92px;
+    in property <length> margine-sinistro: 12px;
+    in property <length> margine-destro: 12px;
+    in-out property <string> testo <=> input.text;
+    callback esci();
+    callback invio();
+    callback lasciato();
+    callback modificato();
+    // Ha appena preso il fuoco (Tab): chi lo contiene lo porta in vista.
+    callback fuoco-preso();
+
+    public function prendi() {
+        input.focus();
+    }
+
+    // Il fuoco nel campo con il cursore in fondo al testo.
+    public function prendi-in-fondo() {
+        input.focus();
+        input.set-selection-offsets(10000, 10000);
+    }
+
+    height: 40px;
+
+    HorizontalLayout {
+        spacing: 8px;
+
+        // Un'etichetta più lunga della sua colonna va a capo (due righe stanno nei 40 px).
+        if root.etichetta != "": Text {
+            width: root.larghezza-etichetta;
+            text: root.etichetta;
+            wrap: word-wrap;
+            vertical-alignment: center;
+            font-size: Tema.testo-corpo;
+            color: Tema.testo-2;
+        }
+
+        casella := Rectangle {
+            horizontal-stretch: 1;
+            border-radius: Tema.raggio-l;
+            border-width: root.errore != "" ? Tema.campo-bordo-errore : Tema.campo-bordo;
+            border-color: root.errore != "" ? Tema.errore : Tema.bordo-ctl;
+            background: Tema.g1;
+
+            // Suggerimento e testo stanno uno sopra l'altro. Il suggerimento è più tenue del testo
+            // vero: non sembra un valore già scritto.
+            Text {
+                x: root.margine-sinistro;
+                width: max(0px, parent.width - root.margine-sinistro - root.margine-destro);
+                height: parent.height;
+                text: input.text == "" ? root.suggerimento : "";
+                vertical-alignment: center;
+                overflow: elide;
+                font-size: Tema.testo-titolo;
+                color: Tema.segnaposto;
+                accessible-role: none;
+            }
+
+            input := TextInput {
+                x: root.margine-sinistro;
+                width: max(0px, parent.width - root.margine-sinistro - root.margine-destro);
+                height: parent.height;
+                single-line: true;
+                vertical-alignment: center;
+                input-type: root.password ? InputType.password : InputType.text;
+                font-size: Tema.testo-titolo;
+                color: Tema.testo;
+                selection-background-color: Tema.selezione;
+                selection-foreground-color: Tema.testo;
+                accessible-role: text-input;
+                accessible-label: root.nome-accessibile;
+                accessible-placeholder-text: root.suggerimento;
+                accessible-description: root.errore;
+                edited => { root.modificato(); }
+                changed has-focus => {
+                    if (self.has-focus) {
+                        root.fuoco-preso();
+                    } else {
+                        root.lasciato();
+                    }
+                }
+                key-pressed(evento) => {
+                    if (evento.text == Key.Escape) {
+                        root.esci();
+                        return accept;
+                    }
+                    if (evento.text == Key.Return) {
+                        root.invio();
+                        return accept;
+                    }
+                    return reject;
+                }
+            }
+
+            @children
+
+            if input.has-focus: Anello { raggio: Tema.raggio-l; }
+        }
+    }
+}
+
+// La barretta di scorrimento: un pollice da 3 px (`cursore-scorrimento`), a lato di una colonna che
+// scorre. Si mette dove va (`x`, in coordinate del genitore) e dice la colonna con la sua cima
+// (`y-pista`, `alto-pista`) e con ciò che scorre (`content-y`, `alto-contenuto`: quelli della
+// Flickable). Si vede solo se il contenuto non sta tutto; resta 4 px dentro la pista, alta almeno
+// 16. Non prende clic.
+export component Cursore inherits Rectangle {
+    in property <length> y-pista;
+    in property <length> alto-pista;
+    in property <length> content-y;
+    in property <length> alto-contenuto;
+
+    property <length> margine: 4px;
+    property <length> libero: max(0px, root.alto-pista - 2 * root.margine);
+    property <length> scorribile: max(1px, root.alto-contenuto - root.alto-pista);
+
+    visible: root.alto-contenuto > root.alto-pista + 0.5px;
+    y: root.y-pista + root.margine + (root.libero - self.height) * min(max(-root.content-y / root.scorribile, 0), 1);
+    width: 3px;
+    height: max(16px, root.libero * root.alto-pista / max(1px, root.alto-contenuto));
+    border-radius: self.width / 2;
+    background: Tema.cursore-scorrimento;
+    accessible-role: none;
+}
+
+// Un filtro di una colonna (la Casa, la Coda, le sezioni): alto 32, `raggio-m`, icona 16 (o il
+// segno del livello della Coda) facoltativa, nome e numero mono a destra. Una scheda di un elenco
+// di schede: Narrator dice `narratore` («Soggiorno, 6 dispositivi»), «selezionato» e la posizione.
+// Quello scelto ha il fondo `g3` e il nome 700; gli altri `testo-2` e 500, e `g2` al passaggio.
+export component Filtro inherits Rectangle {
+    in property <string> testo;
+    in property <string> numero;
+    in property <string> narratore;
+    in property <image> icona;
+    // L'icona si mostra solo se c'è: mai in base all'immagine (un'`Image` vuota non è mai uguale a
+    // se stessa).
+    in property <bool> con-icona: true;
+    in property <bool> scelto;
+    in property <bool> anello;
+    in property <int> indice;
+    in property <int> totale;
+    // Il livello della Coda: se non è `nessuno` il filtro disegna il segno del livello al posto
+    // dell'icona.
+    in property <LivelloUi> livello: LivelloUi.nessuno;
+    callback scegli();
+
+    height: 32px;
+    border-radius: Tema.raggio-m;
+    background: root.scelto ? Tema.g3 : area.has-hover ? Tema.g2 : transparent;
+    accessible-role: tab;
+    accessible-label: root.narratore;
+    accessible-item-selectable: true;
+    accessible-item-selected: root.scelto;
+    accessible-item-index: root.indice;
+    accessible-item-count: root.totale;
+    accessible-action-default => { root.scegli(); }
+
+    Fuoco { chiede: root.anello; }
+
+    if root.livello == LivelloUi.nessuno && root.con-icona: Icona {
+        x: 10px;
+        y: (parent.height - self.height) / 2;
+        width: 16px;
+        height: 16px;
+        source: root.icona;
+        colorize: root.scelto ? Tema.icona-attiva : Tema.icona;
+    }
+
+    if root.livello != LivelloUi.nessuno: SegnoLivello {
+        x: 10px;
+        y: (parent.height - self.height) / 2;
+        livello: root.livello;
+    }
+
+    // Nome e numero li dice già `narratore`: i testi non si ripetono.
+    nome-testo := Text {
+        x: 34px;
+        width: max(0px, numero-testo.x - self.x - 8px);
+        height: parent.height;
+        text: root.testo;
+        vertical-alignment: center;
+        overflow: elide;
+        font-size: Tema.testo-corpo;
+        font-weight: root.scelto ? 700 : 500;
+        color: root.scelto ? Tema.testo : Tema.testo-2;
+        accessible-role: none;
+    }
+
+    numero-testo := Text {
+        x: parent.width - 10px - self.width;
+        width: root.numero != "" ? self.preferred-width : 0px;
+        height: parent.height;
+        text: root.numero;
+        vertical-alignment: center;
+        font-family: Tema.carattere-mono;
+        font-weight: 500;
+        font-size: Tema.testo-piccolo;
+        color: Tema.testo-tenue;
+        accessible-role: none;
+    }
+
+    area := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.scegli(); }
+    }
+
+    // Dentro il filtro: la colonna scorre e ritaglia ai suoi lati.
+    if root.anello: Anello {
+        raggio: parent.border-radius;
+        dentro: true;
+    }
+}
+
+// Un pulsante tondo d'icona (32, cerchio al passaggio): «⋯» e volume della cornice, le azioni
+// delle righe. Senza `tastiera` non si raggiunge con Tab (lo fa chi lo contiene, col suo `Fuoco`
+// fra i figli); con `tastiera` sì, e Invio o Spazio lo premono. `premuto(da-narratore)`: vero da
+// Narrator o da tastiera, falso col mouse. La rotella sopra il pulsante: `rotella` dice se
+// l'ha usata (chi non la gestisce la lascia passare).
+export component PulsanteIcona inherits FocusScope {
+    in property <image> icona;
+    in property <bool> anello;
+    in property <string> nome;
+    in property <bool> tastiera;
+    callback premuto(bool);
+    callback rotella(length) -> bool;
+
+    width: 32px;
+    height: 32px;
+    focus-on-click: false;
+    focus-on-tab-navigation: root.tastiera;
+    accessible-role: button;
+    accessible-label: root.nome;
+    accessible-action-default => { root.premuto(true); }
+    key-pressed(evento) => {
+        if (!root.tastiera || evento.modifiers.alt || evento.modifiers.control || evento.modifiers.meta || evento.modifiers.shift) {
+            return reject;
+        }
+        if (evento.text == Key.Return || evento.text == Key.Space) {
+            root.premuto(true);
+            return accept;
+        }
+        return reject;
+    }
+
+    fondo := Rectangle {
+        border-radius: self.height / 2;
+        background: area.has-hover ? Tema.g3 : transparent;
+
+        @children
+
+        Image {
+            source: root.icona;
+            width: 18px;
+            height: 18px;
+            accessible-role: none;
+            colorize: area.has-hover ? Tema.icona-attiva : Tema.icona;
+            image-rendering: smooth;
+        }
+
+        area := TouchArea {
+            mouse-cursor: pointer;
+            clicked => { root.premuto(false); }
+            scroll-event(evento) => {
+                return root.rotella(evento.delta-y) ? EventResult.accept : EventResult.reject;
+            }
+        }
+
+        if root.anello: Anello { raggio: parent.height / 2; }
+    }
+}
+
+// Il tasto mostrato come etichetta («Invio», «Esc», «Ctrl K»): mono 11 su capsula grigia, alto 20.
+export component Tasto inherits Rectangle {
+    in property <string> testo;
+    height: 20px;
+    width: etichetta.preferred-width + 12px;
+    border-radius: Tema.raggio-xs;
+    background: Tema.g3;
+
+    etichetta := Text {
+        width: parent.width;
+        height: parent.height;
+        text: root.testo;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+        font-family: Tema.carattere-mono;
+        font-size: Tema.etichetta-corpo;
+        color: Tema.testo-2;
+        accessible-role: none;
+    }
+}
+
+// Il collegamento «N in attesa ›» / «N avvisi ›»: testo 13 `testo-2` e la freccia, alto 32 a capsula
+// (r16, `g3` al passaggio). Un pulsante per Narrator col nome `nome` (la freccia non si legge).
+// Fuoco e anello li decide chi lo contiene (`chiede-fuoco`, `anello`).
+export component PulsanteTesto inherits Rectangle {
+    in property <string> testo;
+    in property <string> nome: testo;
+    in property <bool> anello;
+    in property <bool> chiede-fuoco;
+    callback premuto();
+
+    height: 32px;
+    width: etichetta.preferred-width + 8px + 4px + 14px + 12px;
+    border-radius: self.height / 2;
+    background: area.has-hover ? Tema.g3 : transparent;
+    accessible-role: button;
+    accessible-label: root.nome;
+    accessible-action-default => { root.premuto(); }
+
+    etichetta := Text {
+        x: 8px;
+        height: parent.height;
+        text: root.testo;
+        vertical-alignment: center;
+        font-size: Tema.testo-corpo;
+        color: Tema.testo-2;
+        accessible-role: none;
+    }
+
+    Image {
+        x: etichetta.x + etichetta.preferred-width + 4px;
+        y: (parent.height - self.height) / 2;
+        width: 14px;
+        height: 14px;
+        source: Icone.destra;
+        colorize: Tema.testo-2;
+        accessible-role: none;
+    }
+
+    area := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.premuto(); }
+    }
+
+    Fuoco { chiede: root.chiede-fuoco; }
+
+    if root.anello: Anello { raggio: root.height / 2; }
+}
+
+// Il fondo di una riga d'elenco (Coda, Agenti, ricerca): alta quanto la riga, `raggio-riga`, con
+// una regola sola. Al passaggio `g1`; scelta `g2` più il filo `riga-scelta-bordo`; col fuoco da
+// tastiera l'anello dentro, esattamente sul bordo (la lista ritaglia ai suoi lati). Va come primo
+// figlio della riga, sotto i suoi testi e il suo `TouchArea`.
+export component SfondoRiga inherits Rectangle {
+    in property <bool> sopra;
+    in property <bool> scelta;
+    in property <bool> fuoco;
+
+    border-radius: Tema.raggio-riga;
+    border-width: root.scelta ? Tema.filo-1 : 0px;
+    border-color: Tema.riga-scelta-bordo;
+    background: root.scelta ? Tema.g2 : root.sopra ? Tema.g1 : transparent;
+
+    if root.fuoco: Anello {
+        raggio: root.border-radius;
+        dentro: true;
     }
 }

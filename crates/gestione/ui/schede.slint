@@ -114,7 +114,7 @@ component Linguetta inherits FocusScope {
         clicked => { root.scelta-da-clic(); }
     }
 
-    if root.has-focus: Anello { raggio: Tema.raggio-s; distanza: 1px; }
+    if root.has-focus: Anello { raggio: Tema.raggio-s; stretto: true; }
 }
 
 // Una riga della tabella: un elemento `list-item` col fuoco che legge tutte le sue celle.
@@ -240,7 +240,7 @@ component RigaTabella inherits FocusScope {
         width: root.width;
         height: alto-riga;
         raggio: Tema.raggio-s;
-        distanza: -Tema.sul-pixel(2px);
+        dentro: true;
     }
 }
 
@@ -408,7 +408,7 @@ export component Schede inherits Rectangle {
         x: 8px;
         y: alto-testa + 52px;
         width: root.width - 16px;
-        height: 1px;
+        height: Tema.filo-1;
         background: Tema.vetro-bordo;
     }
 

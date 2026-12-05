@@ -14,7 +14,7 @@
 import { Tema } from "../tema.slint";
 import { Icone, Icona } from "../icone.slint";
 import { MisuraUi, RigaMisuraUi, TipoRigaMisuraUi, TonoModuloUi, LivelloUi } from "../voci.slint";
-import { Anello, Fuoco, EtichettaMono } from "../componenti.slint";
+import { Anello, Fuoco, EtichettaMono, Interruttore } from "../componenti.slint";
 
 // Le misure dell'impianto, condivise col pannello e coi test.
 export global GeometriaMisure {
@@ -156,28 +156,6 @@ export component CartaMisura inherits Rectangle {
     }
 }
 
-// L'interruttore di una riga (WinUI, 40 × 20): acceso bianco col pomello nero; spento col filo;
-// non attivabile (radio assente o non letta) tenue.
-component Interruttore inherits Rectangle {
-    in property <bool> acceso;
-    in property <bool> attivo;
-    width: 40px;
-    height: 20px;
-    border-radius: Tema.raggio-m;
-    border-width: root.acceso && root.attivo ? 0px : Tema.filo-1;
-    border-color: root.attivo ? Tema.bordo-ctl : Tema.icona-spenta;
-    background: root.acceso && root.attivo ? Tema.interruttore-acceso : transparent;
-
-    Rectangle {
-        x: root.acceso && root.attivo ? parent.width - self.width - 4px : 4px;
-        y: 4px;
-        width: 12px;
-        height: 12px;
-        border-radius: Tema.raggio-xs;
-        background: !root.attivo ? Tema.icona-spenta : root.acceso ? Tema.pomello-acceso : Tema.testo-2;
-    }
-}
-
 // Il traffico del Wi-Fi acceso (o della rete): giù e su con le frecce SVG, in mono 12. Largo quanto
 // serve: non si accorcia mai (lo spazio lo cede il nome della rete).
 component Traffico inherits Rectangle {
@@ -265,7 +243,7 @@ component Rimando inherits Rectangle {
         clicked => { root.apri(); }
     }
 
-    if root.anello: Anello { raggio: Tema.raggio-s; distanza: 0px; }
+    if root.anello: Anello { raggio: Tema.raggio-s; stretto: true; }
 }
 
 // Una riga della pagina PC, 372 × 36: icona 16, nome 13 e, a destra, quello che la riga fa.
@@ -535,7 +513,7 @@ export component RigaMisura inherits Rectangle {
         }
     }
 
-    if root.interruttore && root.fuoco == 0: Anello { raggio: root.border-radius; distanza: 0px; }
+    if root.interruttore && root.fuoco == 0: Anello { raggio: root.border-radius; stretto: true; }
 }
 
 export component ImpiantoMisure inherits Rectangle {

@@ -9,7 +9,7 @@
 // `panoramica.rs` (un test le confronta). I bersagli sono posti fissi, mai dentro `if`/`for`: un
 // elemento distrutto col fuoco addosso lascerebbe il pannello senza tastiera.
 import { Tema, Movimento } from "../tema.slint";
-import { Anello, Fuoco } from "../componenti.slint";
+import { PulsanteTesto } from "../componenti.slint";
 import { Icone } from "../icone.slint";
 import { ModuloUi, VoceAttesaUi } from "../voci.slint";
 import { Posto } from "carta.slint";
@@ -114,46 +114,14 @@ export component Fascia inherits Rectangle {
         accessible-role: none;
     }
 
-    avvisi-el := Rectangle {
+    avvisi-el := PulsanteTesto {
         visible: con-avvisi;
         x: punto.x + punto.preferred-width + 2px;
         y: (root.height - self.height) / 2;
-        height: 28px;
-        width: testo-avvisi.preferred-width + 4px + 14px + 16px;
-        border-radius: Tema.raggio-m;
-        background: area-avvisi.has-hover ? Tema.g3 : transparent;
-        accessible-role: button;
-        accessible-label: root.avvisi;
-        accessible-action-default => { root.avvisi-premuto(); }
-
-        testo-avvisi := Text {
-            x: 8px;
-            height: parent.height;
-            text: root.avvisi;
-            font-size: Tema.testo-corpo;
-            color: Tema.testo-2;
-            vertical-alignment: center;
-            accessible-role: none;
-        }
-
-        Image {
-            x: testo-avvisi.x + testo-avvisi.preferred-width + 4px;
-            y: (parent.height - self.height) / 2;
-            width: 14px;
-            height: 14px;
-            source: Icone.destra;
-            colorize: Tema.testo-2;
-            accessible-role: none;
-        }
-
-        area-avvisi := TouchArea {
-            mouse-cursor: pointer;
-            clicked => { root.avvisi-premuto(); }
-        }
-
-        Fuoco { chiede: con-avvisi && root.fuoco-avvisi; }
-
-        if con-avvisi && root.anello-avvisi: Anello { raggio: parent.border-radius; }
+        testo: root.avvisi;
+        chiede-fuoco: con-avvisi && root.fuoco-avvisi;
+        anello: con-avvisi && root.anello-avvisi;
+        premuto => { root.avvisi-premuto(); }
     }
 }
 

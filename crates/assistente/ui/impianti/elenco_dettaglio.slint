@@ -14,7 +14,7 @@
 // misure di `GeometriaElencoDettaglio` che il pannello usa per metterlo lì.
 import { Tema } from "../tema.slint";
 import { RigaModuloUi } from "../voci.slint";
-import { Anello, Fuoco, Pulsante, TipoPulsante } from "../componenti.slint";
+import { Fuoco, Pulsante, TipoPulsante, SfondoRiga, Cursore } from "../componenti.slint";
 import { Occhietti } from "../guscio/occhietti.slint";
 import { Capsula } from "../guscio/carta.slint";
 
@@ -41,15 +41,18 @@ export component RigaModulo inherits Rectangle {
 
     height: 40px;
     border-radius: Tema.raggio-riga;
-    border-width: root.scelta ? Tema.filo-1 : 0px;
-    border-color: Tema.g4;
-    background: root.scelta ? Tema.g2 : area.has-hover ? Tema.g1 : transparent;
     accessible-role: list-item;
     accessible-label: root.riga.narratore;
     accessible-item-index: root.indice;
     accessible-item-count: root.totale;
     accessible-item-selected: root.scelta;
     accessible-action-default => { root.scegli(); }
+
+    SfondoRiga {
+        sopra: area.has-hover;
+        scelta: root.scelta;
+        fuoco: root.fuoco;
+    }
 
     Fuoco { chiede: root.fuoco; }
 
@@ -126,12 +129,6 @@ export component RigaModulo inherits Rectangle {
         color: Tema.testo-2;
         accessible-role: none;
     }
-
-    // L'anello sul bordo della riga (dentro: la colonna scorre e ritaglia ai suoi lati).
-    if root.fuoco: Anello {
-        raggio: parent.border-radius;
-        distanza: -2px;
-    }
 }
 
 // Un campo del dettaglio: etichetta 12 tenue e, sotto, il valore 13 (caldo nel colore del lavoro).
@@ -188,8 +185,6 @@ export component DettaglioRiga inherits Rectangle {
         y: 0;
         testo: root.riga.azione-testo;
         tipo: TipoPulsante.azione;
-        altezza: 32px;
-        raggio: Tema.raggio-pulsante;
         largo-max: parent.width / 2;
         anello: root.fuoco-azione;
         chiede-fuoco: root.fuoco-azione;
@@ -323,13 +318,12 @@ export component ImpiantoElencoDettaglio inherits Rectangle {
     }
 
     // Quante ce ne sono oltre la colonna: un filo nello spazio fra le colonne, solo se scorre.
-    if root.alto-elenco > lista.height: Rectangle {
+    Cursore {
         x: root.largo-elenco + 6px;
-        y: lista.y + 4px + (lista.height - 8px - self.height) * (-lista.content-y / (root.alto-elenco - lista.height));
-        width: 3px;
-        height: max(16px, (lista.height - 8px) * lista.height / root.alto-elenco);
-        border-radius: 1.5px;
-        background: Tema.testo-tenue.with-alpha(0.5);
+        y-pista: lista.y;
+        alto-pista: lista.height;
+        content-y: lista.content-y;
+        alto-contenuto: root.alto-elenco;
     }
 
     if root.righe.length > 0 && !root.dettaglio-permesso: DettaglioRiga {

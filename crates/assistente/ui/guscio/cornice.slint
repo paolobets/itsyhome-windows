@@ -4,7 +4,7 @@
 // I simboli sono `Path` o SVG, mai glifi. Il fuoco vero lo portano i `Fuoco` interni, chiesti dal
 // pannello (che tiene i tasti in `tasti`); qui nessun tasto si gestisce.
 import { Tema, Movimento } from "../tema.slint";
-import { Anello, EtichettaMono, Fuoco } from "../componenti.slint";
+import { Anello, EtichettaMono, Fuoco, PulsanteIcona, PulsanteTesto, Tasto } from "../componenti.slint";
 import { Icone } from "../icone.slint";
 import { SchedaBarraUi, TonoModuloUi } from "../voci.slint";
 import { Luce } from "luce.slint";
@@ -72,46 +72,6 @@ export component ContornoIsola inherits Rectangle {
     }
 }
 
-// Un pulsante tondo d'icona della cornice (32, cerchio al passaggio): «⋯» e volume.
-component PulsanteTondo inherits Rectangle {
-    in property <image> icona;
-    in property <bool> anello;
-    in property <string> nome;
-    // Vero: da Narrator; falso: col mouse.
-    callback premuto(bool);
-    // La rotella sopra il pulsante: vero se l'ha usata (chi non la gestisce la lascia passare).
-    callback rotella(length) -> bool;
-
-    width: 32px;
-    height: 32px;
-    border-radius: self.height / 2;
-    background: area.has-hover ? Tema.g3 : transparent;
-    accessible-role: button;
-    accessible-label: nome;
-    accessible-action-default => { root.premuto(true); }
-
-    @children
-
-    Image {
-        source: root.icona;
-        width: 18px;
-        height: 18px;
-        accessible-role: none;
-        colorize: area.has-hover ? Tema.icona-attiva : Tema.icona;
-        image-rendering: smooth;
-    }
-
-    area := TouchArea {
-        mouse-cursor: pointer;
-        clicked => { root.premuto(false); }
-        scroll-event(evento) => {
-            return root.rotella(evento.delta-y) ? EventResult.accept : EventResult.reject;
-        }
-    }
-
-    if root.anello: Anello { raggio: parent.border-radius; }
-}
-
 // La riga alta (44): a sinistra data e meteo (mono maiuscolo 12, `testo-2`, solo dove il pannello
 // li dà), a destra l'ora (mono 13, `testo`) e «⋯». Gli occhi, al centro, li mette il pannello.
 export component RigaAlta inherits Rectangle {
@@ -144,47 +104,14 @@ export component RigaAlta inherits Rectangle {
     property <length> fine-sinistra: root.sinistra-visibile && root.sinistra != ""
         ? 38px + min(sinistra-el.width, sinistra-el.preferred-width) : 26px;
 
-    in-attesa-el := Rectangle {
+    in-attesa-el := PulsanteTesto {
         visible: root.in-attesa > 0;
         x: fine-sinistra + 12px;
         y: (root.height - self.height) / 2;
-        height: 28px;
-        width: testo-in-attesa.preferred-width + 4px + 14px + 16px;
-        border-radius: Tema.raggio-m;
-        background: area-in-attesa.has-hover ? Tema.g3 : transparent;
-        accessible-role: button;
-        // La freccia non si legge (§13.10).
-        accessible-label: root.in-attesa + " in attesa";
-        accessible-action-default => { root.in-attesa-premuto(); }
-
-        testo-in-attesa := Text {
-            x: 8px;
-            height: parent.height;
-            text: root.in-attesa + " in attesa";
-            vertical-alignment: center;
-            font-size: Tema.testo-piccolo;
-            color: Tema.testo-2;
-            accessible-role: none;
-        }
-
-        Image {
-            x: testo-in-attesa.x + testo-in-attesa.preferred-width + 4px;
-            y: (parent.height - self.height) / 2;
-            width: 14px;
-            height: 14px;
-            source: Icone.destra;
-            colorize: Tema.testo-2;
-            accessible-role: none;
-        }
-
-        area-in-attesa := TouchArea {
-            mouse-cursor: pointer;
-            clicked => { root.in-attesa-premuto(); }
-        }
-
-        Fuoco { chiede: root.fuoco-in-attesa; }
-
-        if root.anello-in-attesa: Anello { raggio: parent.border-radius; }
+        testo: root.in-attesa + " in attesa";
+        anello: root.anello-in-attesa;
+        chiede-fuoco: root.fuoco-in-attesa;
+        premuto => { root.in-attesa-premuto(); }
     }
 
     sinistra-el := Text {
@@ -220,7 +147,7 @@ export component RigaAlta inherits Rectangle {
     }
 
     // «⋯» (Task 14i): il menu dell'isola senza «Apri», con Impostazioni in testa.
-    PulsanteTondo {
+    PulsanteIcona {
         x: root.piu-x;
         y: root.piu-y;
         icona: Icone.altre-opzioni;
@@ -342,21 +269,10 @@ export component PulsanteRicerca inherits Rectangle {
         stroke-width: 1.8px;
     }
 
-    kbd := Rectangle {
+    kbd := Tasto {
         x: 34px;
         y: 6px;
-        height: 20px;
-        width: testo-kbd.preferred-width + 12px;
-        border-radius: Tema.raggio-xs;
-        background: Tema.g3;
-
-        testo-kbd := Text {
-            text: "Ctrl K";
-            font-family: Tema.carattere-mono;
-            font-size: Tema.testo-piccolo;
-            color: Tema.testo-2;
-            accessible-role: none;
-        }
+        testo: "Ctrl K";
     }
 
     if root.anello: Anello { raggio: parent.border-radius; }
@@ -382,7 +298,7 @@ export component PulsanteVolume inherits Rectangle {
     width: 32px;
     height: 32px;
 
-    PulsanteTondo {
+    PulsanteIcona {
         icona: root.muto ? Icone.altoparlante-muto : Icone.altoparlante;
         nome: root.muto ? "Volume, muto" : "Volume " + round(root.volume * 100) + " %";
         anello: root.anello;
@@ -474,7 +390,7 @@ export component Barra inherits Rectangle {
             x: root.schede[1].x - 7px;
             animate x { duration: Movimento.ridotto ? 0ms : 200ms; easing: ease-out; }
             y: 9px;
-            width: 1px;
+            width: Tema.filo-1;
             height: 18px;
             background: Tema.g4;
         }
