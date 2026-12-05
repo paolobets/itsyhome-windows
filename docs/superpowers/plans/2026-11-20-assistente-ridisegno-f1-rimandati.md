@@ -261,3 +261,10 @@ Registro di lavoro `.superpowers/sdd/2026-12-03-assistente-ridisegno-f5/`. Misur
 Dopo F5, in coda: un giro di revisione e **allineamento grafico di tutta isola** (pillola, cornice, pagine, ricerca, Coda, Impostazioni, Gestione) al linguaggio UI/UX scelto ad oggi (spec ridisegno §5.2, bozze `tc-*`).
 - **Chi e come**: specialisti UI/UX su un'istanza di prova a 100 e a 175 %; elenco di correzioni con priorità; poi un giro di correzione. Non una fetta di funzioni.
 - **Ingressi già pronti**: le foto di `task-8-foto\` (ricerca e Coda a 100 e 175 %, Casa con il garage a un terzo di pressione) e le differenze elencate nel CHANGELOG: il velo che lascia leggere la pagina sotto e la scritta «RISULTATI» che si sovrappone al filtro; riga scelta senza bordo e luce di HIRIS più forte della bozza; «risponde qui» mancante; righe della Coda su due linee; «Tutte» senza icona e «Aspetta te» contro «Ti aspetta»; nessuna scheda attiva nella vista HIRIS (T3 m5); fuoco della Coda per indice (T5 m2); il pulsante «Cerca» muto con un «Consenti» (T2).
+
+### Richiesta di Paolo del 05/12: modulo «Musica» (dopo il giro grafico)
+
+In coda dopo il giro di allineamento grafico (insieme a Focus o subito dopo): **cosa sta suonando nel PC**, da qualsiasi app, col servizio media di Windows (`GlobalSystemMediaTransportControlsSessionManager`, a eventi, niente polling).
+- **Proposta di partenza (accettata da Paolo)**: pillola media ~290 con copertina piccola, titolo e **linea di avanzamento aggiornata ogni pochi secondi**; **icona «in riproduzione» ferma, niente onda dal suono vero** (leggerezza); gesti di lato sulla pillola = brano successivo/precedente; pagina «Musica» con copertina, titolo, artista, comandi e app di provenienza; Narrator «In riproduzione: titolo, artista».
+- **Fuori**: testi delle canzoni, Spotify Web API, isola tinta col colore della copertina.
+- **Da decidere nello studio**: opzione per nascondere il titolo nella pillola (riservatezza); Linux via MPRIS, macOS dopo o ridotto (nessuna API pubblica); misura RAM con brano in riproduzione e a riposo.
