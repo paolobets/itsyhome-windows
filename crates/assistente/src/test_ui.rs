@@ -10550,6 +10550,8 @@ mod accessibilita {
 
     /// Le foto del «tieni premuto» a metà pressione (100 % e 175 %), nella cartella di `FOTO_TIENI`.
     /// Non gira nella suite: `FOTO_TIENI=<cartella> cargo test foto_del_tieni_premuto -- --ignored`.
+    // `image` è una dipendenza solo di Windows (icona della tray).
+    #[cfg(windows)]
     #[test]
     #[ignore = "scrive le foto del rapporto: si lancia a mano con FOTO_TIENI"]
     fn foto_del_tieni_premuto() {
@@ -10845,6 +10847,8 @@ mod accessibilita {
     /// Le foto della Casa con un garage, un cancello e una serratura finti (100 % e 175 %), a riposo e
     /// col garage a metà pressione, nella cartella di `FOTO_DELICATE`. Non gira nella suite:
     /// `FOTO_DELICATE=<cartella> cargo test foto_della_casa_delicata -- --ignored`.
+    // `image` è una dipendenza solo di Windows (icona della tray).
+    #[cfg(windows)]
     #[test]
     #[ignore = "scrive le foto del rapporto: si lancia a mano con FOTO_DELICATE"]
     fn foto_della_casa_delicata() {
