@@ -63,6 +63,8 @@ pub(super) fn righe_coda_ui(
     non_archiviate: &HashSet<String>,
 ) -> Vec<RigaCodaUi> {
     let mut y = 0.0;
+    // Il bianco della vista: un'azione sola, o nessuna se aspetta un permesso (A2).
+    let primaria = coda::voce_primaria(attese);
     // I gruppi aperti già incontrati: le loro voci (dopo la riga del gruppo) rientrano.
     let mut aperti: Vec<(&str, Livello)> = Vec::new();
     let mut ui = Vec::with_capacity(righe.len());
@@ -80,11 +82,25 @@ pub(super) fn righe_coda_ui(
                 let Some(v) = attese.voce(id) else { continue };
                 let rientrata = v.permesso.is_none()
                     && v.raggruppa_come.as_deref().is_some_and(|c| aperti.contains(&(c, v.livello)));
+                let mut voce = voce_attesa_ui(v, registro, non_archiviate.contains(&v.id));
+                // Un permesso dice chi chiede e cosa (A22: «my-shop vuole eseguire un comando»);
+                // il comando sta sotto, in mono (lo disegna la riga). Narrator legge il titolo.
+                if let Some(d) = &v.permesso {
+                    // Senza i dati della sessione (la voce di prova) il titolo resta quello della voce.
+                    if !d.sessione.is_empty() {
+                        voce.titolo = coda::titolo_permesso(d).into();
+                    }
+                } else if let Some(motivo) = coda::motivo(v) {
+                    // Il motivo prende il posto del livello: lo dice già l'intestazione o il filtro.
+                    voce.sotto = format!("{motivo} · {}", registro.nome(v.fonte.modulo())).into();
+                }
                 RigaCodaUi {
                     genere: 1,
-                    voce: voce_attesa_ui(v, registro, non_archiviate.contains(&v.id)),
+                    voce,
                     aperto: rientrata,
                     destinazione: destinazione_vai(v).into(),
+                    primaria: primaria == Some(v.id.as_str()),
+                    fatto: crate::claude::voce_e_fatto(&v.id),
                     y,
                     ..Default::default()
                 }
@@ -419,6 +435,120 @@ mod test {
         assert_eq!(ui[0].destinazione, "casa");
         let senza = RigaCodaUi { destinazione: Default::default(), ..ui[0].clone() };
         assert_eq!(senza, crate::test_ui::riga_coda_da_voce(0, ui[0].voce.clone()));
+    }
+
+    /// La Coda come la scrive il ponte per queste voci, sul filtro «Tutte».
+    fn righe_di(voci: Vec<Voce>) -> Vec<RigaCodaUi> {
+        let mut a = Attese::default();
+        for v in voci {
+            a.metti(v);
+        }
+        let r = coda::righe(&a, FiltroCoda::Tutte, &HashSet::new());
+        righe_coda_ui(&a, &r, &Registro::nuovo(&[]), &HashSet::new())
+    }
+
+    /// Un permesso vero (`claude::voce_permesso`) di una sessione «my-shop».
+    fn permesso_vero(id: u64, comando: &str, t: Instant) -> Voce {
+        use claude_hook::evento::{EventoHook, TipoEvento};
+        let e = EventoHook {
+            sessione: "s".into(),
+            tipo: TipoEvento::PermissionRequest,
+            cartella: "my-shop".into(),
+            strumento: Some("PowerShell".into()),
+            notifica: None,
+            errore: None,
+            riassunto: Some(comando.into()),
+        };
+        crate::claude::voce_permesso(id, &e, "", t, 0)
+    }
+
+    /// Giro grafico, A22: la riga del permesso dice chi chiede e cosa («my-shop vuole eseguire un
+    /// comando»); il comando intero resta nei dati divisi, da cui la riga lo disegna in mono. La
+    /// voce (pillola, Panoramica) conserva il suo titolo di sempre.
+    #[test]
+    fn voce_permesso_dice_chi() {
+        let t = Instant::now();
+        let v = permesso_vero(1, "npm test -- checkout", t);
+        assert_eq!(v.titolo, "Claude chiede: Comando npm test -- checkout", "il titolo della voce non cambia");
+        let ui = righe_di(vec![v]);
+        assert_eq!(ui[1].voce.titolo, "my-shop vuole eseguire un comando");
+        assert_eq!(ui[1].voce.permesso.comando, "npm test -- checkout", "il comando sta sotto, nei dati divisi");
+        assert_eq!(ui[1].voce.sotto, "Aspetta te · Agenti", "il nome per Narrator ha ancora livello e modulo");
+        // Un permesso senza la sessione (la voce di prova) tiene il titolo della voce.
+        let ui = righe_di(vec![Voce { titolo: "Avviso di prova".into(), ..permesso("claude.permesso.2", t) }]);
+        assert_eq!(ui[1].voce.titolo, "Avviso di prova");
+    }
+
+    /// Giro grafico, A2: solo la voce più urgente che chiede qualcosa è `primaria`; con un permesso
+    /// nella Coda nessuna riga lo è, e i pulsanti del permesso restano quelli di prima.
+    #[test]
+    fn un_bianco_per_vista_nella_coda() {
+        use attenzione::Pulsante;
+        let t = Instant::now();
+        let con = |id: &str, livello, s: u64, pulsanti: Vec<Pulsante>| Voce {
+            fonte: Fonte::Claude,
+            destinazione: "agenti",
+            pulsanti,
+            ..voce(id, livello, t + Duration::from_secs(s))
+        };
+        let apri = || Pulsante::new("terminale", "Apri il terminale");
+        let toglie = || Pulsante::new(attenzione::PULSANTE_HO_CAPITO, coda::VERBO_TOGLI);
+        let voci = vec![
+            con("i1", Livello::Informazione, 1, vec![toglie()]),
+            con("i2", Livello::Informazione, 2, vec![toglie()]),
+            con("claude.0123456789abcdef.fatto", Livello::Informazione, 3, vec![apri(), toglie()]),
+            con("claude.aspetta", Livello::Attenzione, 0, vec![apri()]),
+        ];
+        let primarie = |ui: &[RigaCodaUi]| ui.iter().filter(|r| r.primaria).map(|r| r.voce.id.to_string()).collect::<Vec<_>>();
+        assert_eq!(primarie(&righe_di(voci.clone())), ["claude.aspetta"]);
+        // Il permesso della Coda: nessuna primaria, e i suoi pulsanti sono quelli del permesso.
+        let mut con_permesso = voci;
+        con_permesso.push(permesso_vero(1, "ls", t));
+        let ui = righe_di(con_permesso);
+        assert!(primarie(&ui).is_empty(), "con un permesso nessun altro bianco: {:?}", primarie(&ui));
+        let p = ui.iter().find(|r| r.voce.id == "claude.permesso.1").expect("il permesso");
+        let pulsanti: Vec<_> = p.voce.pulsanti.iter().map(|b| (b.testo.to_string(), b.delicato)).collect();
+        assert_eq!(pulsanti, [("Nega".to_owned(), false), ("Consenti".to_owned(), true)], "Nega e Consenti come prima");
+    }
+
+    /// Giro grafico, A3: la voce «Claude ha finito» di Agenti ha il segno «^ ^» (`fatto`) e l'icona
+    /// `>_` del modulo, la stessa di tutte le voci di Claude; le altre non hanno il segno.
+    #[test]
+    fn claude_ha_finito_segno_fatto_icona_agenti() {
+        use crate::claude::{voce_e_fatto, voce_sessione};
+        use claude_hook::evento::{EventoHook, TipoEvento};
+        use claude_hook::sessioni::Sessioni;
+        let t = Instant::now();
+        // Le voci vere di due sessioni: una ha finito, l'altra aspetta.
+        let voce_di = |sessione: &str, tipo| {
+            let e = EventoHook {
+                sessione: sessione.into(),
+                tipo,
+                cartella: "my-shop".into(),
+                strumento: None,
+                notifica: None,
+                errore: None,
+                riassunto: None,
+            };
+            let mut s = Sessioni::new();
+            s.ricevi(&e, t);
+            voce_sessione(s.elenco()[0], t).expect("la sessione ha una voce")
+        };
+        let fatto = voce_di("a", TipoEvento::Stop);
+        let aspetta = voce_di("b", TipoEvento::PermissionRequest);
+        assert!(voce_e_fatto(&fatto.id) && !voce_e_fatto(&aspetta.id));
+        assert!(!voce_e_fatto("claude.permesso.1") && !voce_e_fatto("casa.notifica.x.fatto"));
+        let (id_fatto, id_aspetta) = (fatto.id.clone(), aspetta.id.clone());
+        let ui = righe_di(vec![fatto, aspetta]);
+        let riga = |id: &str| ui.iter().find(|r| r.voce.id == id).expect("la riga");
+        let (f, a) = (riga(&id_fatto), riga(&id_aspetta));
+        assert!(f.fatto && !a.fatto, "il segno è solo di «ha finito»");
+        let agenti = crate::pannello::icona("agenti");
+        assert_eq!(f.voce.icona, agenti, "l'icona di Agenti, `>_`");
+        assert_eq!(a.voce.icona, agenti, "la stessa per tutte le voci di Claude");
+        assert_ne!(f.voce.icona, crate::pannello::icona("claude"), "non la stella");
+        // Il motivo sta nella seconda riga, al posto del livello.
+        assert_eq!(f.voce.sotto, "Ha finito di rispondere · Agenti");
     }
 
     #[test]

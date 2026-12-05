@@ -23,6 +23,11 @@ pub const PREFISSO_CLAUDE: &str = "claude.";
 pub const ID_COLLEGAMENTO: &str = "claude.collegamento";
 /// La voce informativa «il collegamento va aggiornato» (le voci di `settings.json` non corrispondono più).
 pub const ID_AGGIORNA: &str = "claude.aggiorna";
+/// Il suo titolo: sta nella misura della riga della Coda senza ellissi (giro grafico, A13;
+/// lo controlla `titolo_voce_dentro_il_limite`).
+pub const TITOLO_AGGIORNA: &str = "Collegamento Claude da aggiornare";
+/// Il suo motivo, la prima frase del dettaglio: va nella seconda riga della Coda (`coda::motivo`).
+pub const MOTIVO_AGGIORNA: &str = "Le voci non corrispondono più";
 
 /// Il prefisso delle voci dei permessi (`claude.permesso.<id>`).
 pub const PREFISSO_PERMESSO: &str = "claude.permesso.";
@@ -63,6 +68,12 @@ pub fn impronta_da_voce(voce: &str) -> Option<&str> {
     let (impronta, suffisso) = resto.split_once('.')?;
     let valida = impronta.len() == 16 && impronta.bytes().all(|b| b.is_ascii_hexdigit());
     (valida && matches!(suffisso, "aspetta" | "errore" | "fatto")).then_some(impronta)
+}
+
+/// La voce `voce` è «Claude ha finito» (`claude.<impronta>.fatto`): la Coda le dà il segno «^ ^»
+/// e il colore del fatto (giro grafico, A3).
+pub fn voce_e_fatto(voce: &str) -> bool {
+    impronta_da_voce(voce).is_some() && voce.ends_with(".fatto")
 }
 
 /// I tre id che una sessione può avere in «In attesa» (uno alla volta, a seconda dello stato).
@@ -147,7 +158,7 @@ pub fn voce_decisione_tardiva(ora: Instant) -> Voce {
         fonte: Fonte::Claude,
         titolo: "La risposta è arrivata troppo tardi".into(),
         dettaglio: "Claude ha già smesso di aspettare: rispondi nel terminale.".into(),
-        pulsanti: vec![Pulsante::new(crate::attenzione::PULSANTE_HO_CAPITO, "Ho capito")],
+        pulsanti: vec![Pulsante::new(crate::attenzione::PULSANTE_HO_CAPITO, crate::coda::VERBO_TOGLI)],
         creata: ora,
         permesso: None,
         destinazione: "agenti",
@@ -165,7 +176,7 @@ pub fn voce_terminale_rifiutato(ora: Instant) -> Voce {
         fonte: Fonte::Claude,
         titolo: "Il terminale non è passato davanti".into(),
         dettaglio: "Windows non ha permesso di portare davanti il terminale: cliccalo nella barra.".into(),
-        pulsanti: vec![Pulsante::new(crate::attenzione::PULSANTE_HO_CAPITO, "Ho capito")],
+        pulsanti: vec![Pulsante::new(crate::attenzione::PULSANTE_HO_CAPITO, crate::coda::VERBO_TOGLI)],
         creata: ora,
         permesso: None,
         destinazione: "agenti",
@@ -183,7 +194,7 @@ pub fn voce_terminale_mancante(ora: Instant) -> Voce {
         fonte: Fonte::Claude,
         titolo: "Non trovo il terminale di questa sessione".into(),
         dettaglio: "Non è stata portata davanti nessuna finestra: aprila tu dalla barra.".into(),
-        pulsanti: vec![Pulsante::new(crate::attenzione::PULSANTE_HO_CAPITO, "Ho capito")],
+        pulsanti: vec![Pulsante::new(crate::attenzione::PULSANTE_HO_CAPITO, crate::coda::VERBO_TOGLI)],
         creata: ora,
         permesso: None,
         destinazione: "agenti",
@@ -681,7 +692,7 @@ fn alla_percentuale(n: u32) -> String {
 }
 
 fn pulsante_ho_capito() -> Vec<Pulsante> {
-    vec![Pulsante::new(crate::attenzione::PULSANTE_HO_CAPITO, "Ho capito")]
+    vec![Pulsante::new(crate::attenzione::PULSANTE_HO_CAPITO, crate::coda::VERBO_TOGLI)]
 }
 
 /// Due fini di finestra a meno di questo scarto (secondi) sono la stessa finestra: `resets_at` può
@@ -1654,7 +1665,7 @@ mod test {
         assert_eq!((v.livello, v.fonte), (Livello::Attenzione, Fonte::Claude));
         assert_eq!(v.titolo, "Limite 5 ore all'82%");
         assert_eq!(v.dettaglio, "Si azzera alle 14:30.");
-        assert_eq!(v.pulsanti, vec![Pulsante::new(crate::attenzione::PULSANTE_HO_CAPITO, "Ho capito")]);
+        assert_eq!(v.pulsanti, vec![Pulsante::new(crate::attenzione::PULSANTE_HO_CAPITO, crate::coda::VERBO_TOGLI)]);
         assert_eq!((v.destinazione, v.raggruppa_come.as_deref()), ("agenti", None));
         // Già avvisata questa finestra (anche prima di un riavvio): niente.
         assert!(avviso_limite(Finestra::CinqueOre, &lim(95.0, azzera), 80, Some(azzera), ora).is_none());
@@ -1717,7 +1728,7 @@ mod test {
         assert_eq!((v.id.as_str(), v.livello, v.fonte), ("claude.spesa", Livello::Attenzione, Fonte::Claude));
         assert_eq!(v.titolo, "Spesa API all'80% della soglia (250,00 $)");
         assert!(v.dettaglio.contains("200,00 $") && v.dettaglio.contains("novembre 2026"), "{}", v.dettaglio);
-        assert_eq!(v.pulsanti, vec![Pulsante::new(crate::attenzione::PULSANTE_HO_CAPITO, "Ho capito")]);
+        assert_eq!(v.pulsanti, vec![Pulsante::new(crate::attenzione::PULSANTE_HO_CAPITO, crate::coda::VERBO_TOGLI)]);
         // Già avvisato a 80 e ancora a 80: niente.
         assert!(avviso_spesa(&dollari("20000"), 250.0, "2026-11", Some(80)).is_none());
         assert!(avviso_spesa(&dollari("22000"), 250.0, "2026-11", Some(80)).is_none());
@@ -1740,7 +1751,7 @@ mod test {
         let v = voce_insolita(&dollari("4000"), giorno);
         assert_eq!((v.id.as_str(), v.livello, v.fonte), ("claude.spesa.insolita", Livello::Informazione, Fonte::Claude));
         assert_eq!(v.titolo, "Spesa API insolita ieri: 40,00 $");
-        assert_eq!(v.pulsanti, vec![Pulsante::new(crate::attenzione::PULSANTE_HO_CAPITO, "Ho capito")]);
+        assert_eq!(v.pulsanti, vec![Pulsante::new(crate::attenzione::PULSANTE_HO_CAPITO, crate::coda::VERBO_TOGLI)]);
         assert!(v.dettaglio.contains("17/11"), "{}", v.dettaglio);
     }
 

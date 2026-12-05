@@ -16,6 +16,9 @@ pub enum Stile {
     /// Inter 700, 11 px. Solo i test lo misurano (la capsula la dimensiona Slint).
     #[cfg(test)]
     Capsula,
+    /// Inter 700, 14 px: il titolo di una riga della Coda (`Tema.testo-medio`). Solo i test.
+    #[cfg(test)]
+    TitoloRiga,
 }
 
 /// Spazio per il testo di una carta senza il bottone d'azione: 182 − 2 × 14.
@@ -72,6 +75,8 @@ impl Stile {
             Stile::Etichetta => (2, 11.0, 0.77),
             #[cfg(test)]
             Stile::Capsula => (1, 11.0, 0.0),
+            #[cfg(test)]
+            Stile::TitoloRiga => (1, 14.0, 0.0),
         }
     }
 }

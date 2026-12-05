@@ -458,7 +458,7 @@ impl SorveglianzaBatteria {
             fonte: Fonte::Pc,
             titolo,
             dettaglio: "Collega l'alimentatore quando puoi.".into(),
-            pulsanti: vec![Pulsante::new(PULSANTE_HO_CAPITO, "Ho capito")],
+            pulsanti: vec![Pulsante::new(PULSANTE_HO_CAPITO, crate::coda::VERBO_TOGLI)],
             creata: ora,
             permesso: None,
             destinazione: "pc",
@@ -480,7 +480,7 @@ pub fn voce_notifica(id: &str, titolo: &str, messaggio: &str, ora: Instant) -> V
         fonte: Fonte::Casa,
         titolo: titolo.into(),
         dettaglio: messaggio.into(),
-        pulsanti: vec![Pulsante::new(PULSANTE_ARCHIVIA, "Archivia")],
+        pulsanti: vec![Pulsante::new(PULSANTE_ARCHIVIA, crate::coda::VERBO_TOGLI)],
         creata: ora,
         permesso: None,
         destinazione: "casa",
@@ -960,7 +960,7 @@ pub(crate) mod test {
         let v = s.osserva(&lettura(19.0, StatoBatteria::Scarica), None, Instant::now()).expect("19% scollegata");
         assert_eq!(v.livello, Livello::Informazione);
         assert_eq!(v.id, ID_BATTERIA);
-        assert_eq!(v.pulsanti, vec![Pulsante::new(PULSANTE_HO_CAPITO, "Ho capito")]);
+        assert_eq!(v.pulsanti, vec![Pulsante::new(PULSANTE_HO_CAPITO, crate::coda::VERBO_TOGLI)]);
         assert_eq!(v.titolo, "Batteria al 19%");
         assert_eq!(v.dettaglio, "Collega l'alimentatore quando puoi.");
         // A 20% esatti la voce non parte (il glifo sì).

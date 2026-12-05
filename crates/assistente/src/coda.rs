@@ -15,6 +15,56 @@ use std::collections::HashSet;
 /// Più di così voci uguali diventano un gruppo.
 pub const SOGLIA_GRUPPO: usize = 2;
 
+/// L'unico verbo per togliere una voce che non è un permesso (giro grafico, A12): prima c'erano
+/// «Ho capito» e «Archivia» per la stessa cosa. L'id del pulsante resta quello di prima
+/// (`PULSANTE_HO_CAPITO`, `PULSANTE_ARCHIVIA`): cambia solo la parola che si legge.
+pub const VERBO_TOGLI: &str = "Archivia";
+
+/// Quanti caratteri al più ha il motivo nella seconda riga di una voce: più lungo non ci sta.
+const MASSIMO_MOTIVO: usize = 40;
+
+/// L'id della voce a cui va il bianco della Coda (giro grafico, A2; «un bianco per vista»): solo
+/// l'azione consigliata, cioè il primo pulsante della voce più urgente che non è un'informazione
+/// e ne ha uno. Niente bianco se c'è un permesso: «Nega» e «Consenti» restano neutri e nessun altro
+/// pulsante deve chiamare più di loro (decisione del coordinatore, ruling 2).
+pub fn voce_primaria(attese: &Attese) -> Option<&str> {
+    let tutte = attese.ordinate();
+    if tutte.iter().any(|v| v.permesso.is_some() || v.pulsanti.iter().any(|p| p.delicato)) {
+        return None;
+    }
+    tutte
+        .into_iter()
+        .find(|v| v.livello != Livello::Informazione && !v.pulsanti.is_empty())
+        .map(|v| v.id.as_str())
+}
+
+/// Il titolo con cui la Coda mostra un permesso (giro grafico, A22): chi chiede e che cosa, come
+/// nelle bozze («my-shop vuole eseguire un comando»); il comando sta sotto, in mono. Lo strumento
+/// è quello in italiano di `claude::strumento_italiano`.
+pub fn titolo_permesso(d: &attenzione::DatiPermesso) -> String {
+    let cosa = match d.strumento.as_str() {
+        "Comando" => "eseguire un comando",
+        "Modifica" => "modificare un file",
+        "Scrive" => "scrivere un file",
+        "Legge" => "leggere un file",
+        "Cerca" => "cercare nei file",
+        "Web" => "usare il web",
+        "Agente" => "avviare un agente",
+        altro => return format!("{} vuole usare {altro}", d.sessione),
+    };
+    format!("{} vuole {cosa}", d.sessione)
+}
+
+/// Il motivo di una voce di Claude, per la seconda riga della Coda (giro grafico, A13): la prima
+/// frase del dettaglio, se è breve. Un permesso non ne ha (sotto ha il comando).
+pub fn motivo(v: &Voce) -> Option<String> {
+    if v.permesso.is_some() || v.fonte != attenzione::Fonte::Claude {
+        return None;
+    }
+    let frase = v.dettaglio.split(". ").next()?.trim().trim_end_matches('.');
+    (!frase.is_empty() && frase.chars().count() <= MASSIMO_MOTIVO).then(|| frase.to_owned())
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FiltroCoda {
     Tutte,
@@ -377,6 +427,117 @@ mod test {
         let r = righe(&a, FiltroCoda::Livello(Livello::Informazione), &aperti);
         assert_eq!(r[1..], [id("n3"), id("n2"), id("n1"), id("altra")]);
         assert!(matches!(r[0], RigaCoda::Gruppo { aperto: true, quante: 3, .. }));
+    }
+
+    /// Giro grafico, A12: un verbo solo per togliere una voce che non è un permesso. «Ho capito» (le
+    /// voci di sistema) e «Archivia» (Casa) facevano la stessa cosa con due nomi: ora tutte dicono
+    /// `VERBO_TOGLI`. L'id del pulsante non cambia (lo ascoltano i gestori).
+    #[test]
+    fn un_verbo_solo_per_togliere() {
+        use crate::attenzione::{voce_notifica, SorveglianzaBatteria, PULSANTE_ARCHIVIA, PULSANTE_HO_CAPITO};
+        use crate::claude::{voce_decisione_tardiva, voce_terminale_mancante, voce_terminale_rifiutato};
+        use crate::pc_stats::{LetturaBatteria, StatoBatteria};
+        use crate::sistema::batterie_bt::{voce_bt, LetturaBt};
+        use crate::sistema::scorciatoie::{voce_non_attiva, Scorciatoia};
+
+        assert_eq!(VERBO_TOGLI, "Archivia");
+        let t = Instant::now();
+        let mut batteria = SorveglianzaBatteria::default();
+        let bassa = batteria
+            .osserva(&LetturaBatteria { percentuale: 15.0, stato: StatoBatteria::Scarica }, None, t)
+            .expect("sotto il 20%");
+        let voci = vec![
+            voce_notifica("lavatrice", "Lavatrice", "Finita", t),
+            bassa,
+            voce_bt(&LetturaBt { impronta: "ab".into(), nome: "Cuffie".into(), percentuale: 9, connesso: true }, t),
+            voce_non_attiva(Scorciatoia::Apri, true, t),
+            voce_non_attiva(Scorciatoia::Ritirata, false, t),
+            voce_decisione_tardiva(t),
+            voce_terminale_rifiutato(t),
+            voce_terminale_mancante(t),
+        ];
+        for v in &voci {
+            assert!(v.permesso.is_none(), "{}: non è un permesso", v.id);
+            assert!(v.pulsanti.iter().all(|p| p.testo != "Ho capito"), "{}: «Ho capito»", v.id);
+            let toglie: Vec<_> =
+                v.pulsanti.iter().filter(|p| p.id == PULSANTE_HO_CAPITO || p.id == PULSANTE_ARCHIVIA).collect();
+            assert_eq!(toglie.len(), 1, "{}: un pulsante per togliere", v.id);
+            assert_eq!(toglie[0].testo, VERBO_TOGLI, "{}", v.id);
+        }
+    }
+
+    /// Giro grafico, A2: il bianco della Coda va solo all'azione della voce più urgente che chiede
+    /// qualcosa; «Archivia» e «Apri il terminale» delle voci informative e fatte sono grigi. Con un
+    /// permesso nella Coda nessun altro è bianco: «Nega» e «Consenti» restano neutri e non devono
+    /// avere un concorrente (ruling 2 del coordinatore).
+    #[test]
+    fn un_bianco_per_vista_nella_coda() {
+        use crate::attenzione::Pulsante;
+        let t = Instant::now();
+        let con = |id: &str, livello, s: u64, pulsanti: Vec<Pulsante>| Voce {
+            fonte: Fonte::Claude,
+            destinazione: "agenti",
+            pulsanti,
+            ..voce(id, livello, t + S(s))
+        };
+        let apri = || Pulsante::new("terminale", "Apri il terminale");
+        let toglie = || Pulsante::new(attenzione::PULSANTE_HO_CAPITO, VERBO_TOGLI);
+        let mut v = vec![
+            con("i1", Livello::Informazione, 1, vec![toglie()]),
+            con("i2", Livello::Informazione, 2, vec![apri()]),
+            con("fatto", Livello::Informazione, 3, vec![apri(), toglie()]),
+        ];
+        // Solo informazione (e «fatto»): nessun bianco, qualunque azione abbiano.
+        assert_eq!(voce_primaria(&attese(v.clone())), None);
+        // Una che aspetta (attenzione, «Apri il terminale»): è lei, e solo lei.
+        v.push(con("aspetta", Livello::Attenzione, 0, vec![apri()]));
+        assert_eq!(voce_primaria(&attese(v.clone())), Some("aspetta"));
+        // Una più urgente ma senza pulsanti non porta via il bianco a chi ne ha uno.
+        v.push(con("errore", Livello::Attenzione, 9, vec![]));
+        assert_eq!(voce_primaria(&attese(v.clone())), Some("aspetta"));
+        // Con un permesso nella Coda nessun altro è primario, qualunque sia il suo livello.
+        v.push(Voce {
+            permesso: Some(DatiPermesso::default()),
+            pulsanti: vec![Pulsante::new("nega", "Nega"), Pulsante::delicato("consenti", "Consenti")],
+            ..voce("claude.permesso.1", Livello::Bloccante, t)
+        });
+        assert_eq!(voce_primaria(&attese(v.clone())), None, "col permesso nessun altro bianco");
+        // Anche un permesso senza i dati divisi (un pulsante delicato basta a riconoscerlo).
+        let mut v2 = v.clone();
+        v2.pop();
+        v2.push(Voce {
+            pulsanti: vec![Pulsante::new("nega", "Nega"), Pulsante::delicato("consenti", "Consenti")],
+            ..voce("p", Livello::Bloccante, t)
+        });
+        assert_eq!(voce_primaria(&attese(v2)), None);
+    }
+
+    /// Giro grafico, A22: «<sessione> vuole eseguire un comando», per ogni strumento la sua frase.
+    #[test]
+    fn titolo_del_permesso_dice_chi() {
+        let dati = |strumento: &str| DatiPermesso { sessione: "my-shop".into(), strumento: strumento.into(), ..Default::default() };
+        assert_eq!(titolo_permesso(&dati("Comando")), "my-shop vuole eseguire un comando");
+        assert_eq!(titolo_permesso(&dati("Modifica")), "my-shop vuole modificare un file");
+        assert_eq!(titolo_permesso(&dati("Web")), "my-shop vuole usare il web");
+        assert_eq!(titolo_permesso(&dati("mcp__x")), "my-shop vuole usare mcp__x", "uno strumento che non conosciamo");
+    }
+
+    /// Giro grafico, A13: il motivo è la prima frase del dettaglio, solo per le voci di Claude e se è
+    /// breve; un permesso non ne ha.
+    #[test]
+    fn il_motivo_e_la_prima_frase_breve() {
+        let t = Instant::now();
+        let claude = |dettaglio: &str| Voce { fonte: Fonte::Claude, dettaglio: dettaglio.into(), ..voce("x", Livello::Informazione, t) };
+        assert_eq!(motivo(&claude("Ha finito di rispondere.")).as_deref(), Some("Ha finito di rispondere"));
+        assert_eq!(
+            motivo(&claude("Aggiornalo da Impostazioni › Claude. Le voci in settings.json non corrispondono più.")).as_deref(),
+            Some("Aggiornalo da Impostazioni › Claude"),
+            "«settings.json» non chiude la frase"
+        );
+        assert_eq!(motivo(&claude(&"molto lunga ".repeat(10))), None, "troppo lunga per la riga");
+        assert_eq!(motivo(&claude("")), None);
+        assert_eq!(motivo(&Voce { fonte: Fonte::Casa, ..claude("Breve.") }), None, "solo Claude");
+        assert_eq!(motivo(&Voce { permesso: Some(DatiPermesso::default()), ..claude("Breve.") }), None);
     }
 
     /// Per ogni costruttore di voce di oggi: la pagina del «vai» e la chiave di raggruppamento.

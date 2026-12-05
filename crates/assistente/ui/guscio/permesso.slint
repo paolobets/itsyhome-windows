@@ -280,11 +280,17 @@ export component Permesso inherits Rectangle {
     // Il testo intero in un riquadro nero: col comando «TERMINALE», «$» e il comando (mono 14, a
     // capo, scorrevole con una sfumatura se c'è altro) e sotto, sempre in vista, la sessione;
     // senza dati il dettaglio intero in mono 13.
+    // Il riquadro è alto quanto il suo contenuto (etichetta, comando, sessione sotto di lui): con un
+    // comando di una riga non resta vuoto per due terzi (giro grafico, A17). Un testo più alto di
+    // quanto c'è sale fino al massimo e scorre. Nega e Consenti non dipendono da lui: la loro `y`
+    // e la loro `x` sono quelle di prima.
+    property <length> alto-riquadro-massimo: root.height - (root.alto-testata + 8px) - root.alto-fondo - 8px;
+    property <length> alto-riquadro-naturale: (root.con-campo ? 34px : 12px) + comando.height + 8px + sessione.height + 12px;
     riquadro := Rectangle {
         x: 0;
         y: root.alto-testata + 8px;
         width: root.width;
-        height: root.height - self.y - root.alto-fondo - 8px;
+        height: root.con-dati ? min(root.alto-riquadro-massimo, root.alto-riquadro-naturale) : root.alto-riquadro-massimo;
         border-radius: Tema.raggio-xl;
         background: Tema.nero;
         border-width: Tema.filo-1;
@@ -384,8 +390,10 @@ export component Permesso inherits Rectangle {
         if root.con-fuoco && root.fuoco == -2: Anello { raggio: parent.border-radius; dentro: true; }
     }
 
-    // In fondo a sinistra: perché «Consenti» non c'è ancora, o il tasto che lo concede.
-    property <length> y-fondo: root.height - root.alto-fondo;
+    // Perché «Consenti» non c'è ancora, o il tasto che lo concede: sulla riga dei pulsanti, in
+    // basso a sinistra (il dettaglio di Agenti); con i pulsanti in alto (la Coda) subito sotto il
+    // riquadro, che ora è alto quanto il suo contenuto.
+    property <length> y-fondo: root.pulsanti-in-alto && root.con-dati ? riquadro.y + riquadro.height + 8px : root.height - root.alto-fondo;
     // Mai sotto i pulsanti (in basso, nel dettaglio di Agenti, stanno sulla stessa riga): fino a
     // 12 px da «Nega», a capo se non ci sta.
     if Permessi.chiede(root.voce) && !root.visto: Text {

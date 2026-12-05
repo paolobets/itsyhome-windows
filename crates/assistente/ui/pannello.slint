@@ -293,9 +293,17 @@ export component Pannello inherits Window {
     property <length> piu-y: (altezza-riga - 32px) / 2;
     // Nella Coda la riga col fuoco è già tenuta dentro le righe che ci sono (`coda-riga`); qui
     // l'indice scritto la raggiunge, così una riga che arriva dopo non si prende il fuoco da sola.
+    // Il fuoco segue la voce, non l'indice (§13.1, rimandato F5 Task 5 m2): se una voce sopra
+    // quella col fuoco sparisce o ne arriva una, il fuoco resta sulla stessa voce. `id-fuoco-coda` è
+    // l'id della voce dove il fuoco è stato messo l'ultima volta (scritto solo da chi sposta il
+    // fuoco, mai da un cambio delle righe); una riga che non è una voce (gruppo) non ha un id
+    // che si ritrovi, e lì vale l'indice com'era.
+    property <string> id-fuoco-coda;
+    changed fuoco-coda-riga => { id-fuoco-coda = righe-coda[coda-riga].voce.id; }
     property <int> n-righe-coda: righe-coda.length;
     changed n-righe-coda => {
-        fuoco-coda-riga = coda-riga;
+        let i = id-fuoco-coda != "" ? root.indice-voce(id-fuoco-coda) : -1;
+        fuoco-coda-riga = i >= 0 ? i : coda-riga;
         segui-permesso-aperto();
     }
     // Il permesso aperto nella Coda segue il suo id (pre-flight C14: la validità la decide l'id,

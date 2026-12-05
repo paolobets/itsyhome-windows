@@ -2606,6 +2606,280 @@ mod accessibilita {
         assert!(dentro(0), "risalendo la prima torna in vista");
     }
 
+    // ─── Coda e colori di stato (giro grafico, Task 3) ───
+
+    /// Il pannello di prova che disegna, aperto sulla Coda con queste righe e senza filtri, e la sua
+    /// foto con la scala (pixel per punto logico).
+    fn coda_fotografata(righe: Vec<crate::RigaCodaUi>, filtri: Vec<crate::FiltroUi>) -> (Pannello, slint::SharedPixelBuffer<slint::Rgba8Pixel>, f32) {
+        super::piattaforma_che_disegna();
+        let (p, _, _) = pannello_coda_completa(righe, filtri);
+        fine_arrivo();
+        let foto = p.window().take_snapshot().expect("il disegno del pannello");
+        let scala = foto.width() as f32 / p.window().size().to_logical(p.window().scale_factor()).width;
+        (p, foto, scala)
+    }
+
+    /// Il punto (x, y) logico della foto: il colore del pixel.
+    fn pixel(foto: &slint::SharedPixelBuffer<slint::Rgba8Pixel>, scala: f32, x: f32, y: f32) -> (u8, u8, u8) {
+        let px = foto.as_slice()[(y * scala) as usize * foto.width() as usize + (x * scala) as usize];
+        (px.r, px.g, px.b)
+    }
+
+    /// Giro grafico, A1: «Quando vuoi» è neutro (`testo-tenue`), non il blu di «Guarda presto»:
+    /// il livello nel token, l'intestazione, il trattino della riga e quello del filtro nel disegno.
+    #[test]
+    fn quando_vuoi_e_neutro() {
+        let tema = super::tema_slint();
+        assert_eq!(
+            super::colore_del_token(&tema, "informazione"),
+            super::colore_del_token(&tema, "testo-tenue"),
+            "il livello informazione è neutro"
+        );
+        assert_ne!(super::colore_del_token(&tema, "informazione"), super::colore_del_token(&tema, "petalo-3"));
+        let righe = vec![
+            riga_intestazione(LivelloUi::Informazione, "Quando vuoi"),
+            riga_voce("i1", "Lavatrice finita", LivelloUi::Informazione, "Casa", "casa", &[("archivia", "Archivia")]),
+        ];
+        let (p, foto, scala) = coda_fotografata(righe, filtri_coda_di_prova(1, 0, 0, 1));
+        let (tenue, blu) = (rgb_del_token("testo-tenue"), rgb_del_token("petalo-3"));
+        let intestazione = rettangolo(&elemento(&p, "Quando vuoi"));
+        let riga = rettangolo(&elemento(&p, "Lavatrice finita, Guarda presto · Casa"));
+        let filtro = rettangolo(&elemento(&p, "Quando vuoi, 1 voce"));
+        // Il trattino 11 × 2 del livello: in cima all'intestazione, nella riga, nel filtro.
+        let trattino_intestazione = (intestazione.0 + 10.0, intestazione.1 + 8.0, intestazione.0 + 26.0, intestazione.1 + 16.0);
+        let trattino_riga = (riga.0 + 10.0, riga.1 + 14.0, riga.0 + 26.0, riga.1 + 26.0);
+        for (nome, r) in [("intestazione", trattino_intestazione), ("riga", trattino_riga)] {
+            assert!(ha_il_colore(&foto, scala, r, tenue), "il trattino {nome} è tenue");
+            assert!(!ha_il_colore(&foto, scala, r, blu), "il trattino {nome} non è blu");
+        }
+        // Il testo dell'intestazione e tutto il filtro: nessun pixel blu.
+        for (nome, r) in [("intestazione", intestazione), ("filtro", filtro), ("riga", riga)] {
+            assert!(!ha_il_colore(&foto, scala, r, blu), "{nome}: blu di «guarda presto»");
+        }
+        assert!(ha_il_colore(&foto, scala, intestazione, tenue), "il nome del livello è tenue");
+    }
+
+    /// Il colore di sfondo di un pulsante (a sinistra del testo, dentro l'angolo arrotondato).
+    fn fondo_del_pulsante(foto: &slint::SharedPixelBuffer<slint::Rgba8Pixel>, scala: f32, e: &ElementHandle) -> (u8, u8, u8) {
+        let (x0, y0, _, y1) = rettangolo(e);
+        pixel(foto, scala, x0 + 5.0, (y0 + y1) / 2.0)
+    }
+
+    /// Giro grafico, A2: «un bianco per vista». Con una voce che aspetta, solo la sua azione è
+    /// bianca; «Archivia» e «Apri il terminale» delle voci informative e fatte sono grigi (`g3`).
+    #[test]
+    fn un_bianco_per_vista_nella_coda() {
+        let aspetta = crate::RigaCodaUi {
+            primaria: true,
+            ..riga_voce("a", "Claude ti aspetta · my-shop", LivelloUi::Attenzione, "Agenti", "agenti", &[("terminale", "Apri il terminale")])
+        };
+        let fatto = crate::RigaCodaUi {
+            fatto: true,
+            ..riga_voce("f", "Claude ha finito · blog", LivelloUi::Informazione, "Agenti", "agenti", &[("terminale", "Apri il terminale"), ("ho-capito", "Archivia")])
+        };
+        let righe = vec![
+            aspetta,
+            riga_voce("i1", "Lavatrice finita", LivelloUi::Informazione, "Casa", "casa", &[("archivia", "Archivia")]),
+            fatto,
+            riga_voce("i2", "Cuffie al 9 %", LivelloUi::Informazione, "PC", "pc", &[("ho-capito", "Archivia")]),
+        ];
+        let (p, foto, scala) = coda_fotografata(righe, vec![]);
+        let (bianco, grigio) = (rgb_del_token("primario"), rgb_del_token("g3"));
+        let bottoni: Vec<(String, ElementHandle)> = ["Apri il terminale", "Archivia"]
+            .iter()
+            .flat_map(|n| ElementHandle::find_by_accessible_label(&p, n).map(move |e| ((*n).to_owned(), e)))
+            .collect();
+        assert_eq!(bottoni.len(), 5, "un «Apri il terminale» + due «Archivia» + i due della voce fatta");
+        let bianchi: Vec<_> = bottoni.iter().filter(|(_, e)| fondo_del_pulsante(&foto, scala, e) == bianco).collect();
+        assert_eq!(bianchi.len(), 1, "un solo bianco: {:?}", bianchi.iter().map(|(n, e)| (n, rettangolo(e))).collect::<Vec<_>>());
+        let (_, il_bianco) = bianchi[0];
+        let aspetta = rettangolo(&elemento(&p, "Claude ti aspetta · my-shop, Guarda presto · Agenti"));
+        let bb = rettangolo(il_bianco);
+        assert!(bb.1 >= aspetta.1 && bb.3 <= aspetta.3, "il bianco è nella riga della voce che aspetta");
+        for (n, e) in bottoni.iter().filter(|(_, e)| fondo_del_pulsante(&foto, scala, e) != bianco) {
+            assert_eq!(fondo_del_pulsante(&foto, scala, e), grigio, "«{n}» è grigio");
+        }
+    }
+
+    /// Giro grafico, A2 con un permesso (ruling 2): nessun altro pulsante è bianco e quelli del
+    /// permesso restano com'erano, entrambi neutri.
+    #[test]
+    fn con_un_permesso_nessun_bianco() {
+        let permesso = crate::RigaCodaUi {
+            genere: 1,
+            voce: permesso_con_dati("claude.permesso.1", "npm test"),
+            ..Default::default()
+        };
+        let righe = vec![
+            permesso,
+            riga_voce("i1", "Lavatrice finita", LivelloUi::Informazione, "Casa", "casa", &[("archivia", "Archivia")]),
+            riga_voce("a", "Claude ti aspetta · blog", LivelloUi::Attenzione, "Agenti", "agenti", &[("terminale", "Apri il terminale")]),
+        ];
+        let (p, foto, scala) = coda_fotografata(righe, vec![]);
+        let (bianco, grigio) = (rgb_del_token("primario"), rgb_del_token("g3"));
+        for nome in ["Nega", "Apri", "Archivia", "Apri il terminale"] {
+            let e = elemento(&p, nome);
+            assert_ne!(fondo_del_pulsante(&foto, scala, &e), bianco, "«{nome}» è bianco con un permesso nella Coda");
+            assert_eq!(fondo_del_pulsante(&foto, scala, &e), grigio, "«{nome}» è grigio");
+        }
+    }
+
+    /// Giro grafico, A3: la voce «Claude ha finito» ha il segno «^ ^» nel colore di fatto (verde
+    /// acqua), non il trattino blu né un colore di livello.
+    #[test]
+    fn claude_ha_finito_segno_fatto_icona_agenti() {
+        let fatto = crate::RigaCodaUi {
+            fatto: true,
+            ..riga_voce("f", "Claude ha finito · blog", LivelloUi::Informazione, "Agenti", "agenti", &[("terminale", "Apri il terminale")])
+        };
+        let altra = riga_voce("i1", "Lavatrice finita", LivelloUi::Informazione, "Casa", "casa", &[("archivia", "Archivia")]);
+        let (p, foto, scala) = coda_fotografata(vec![fatto, altra], vec![]);
+        let (acqua, blu, tenue) = (rgb_del_token("fatto"), rgb_del_token("petalo-3"), rgb_del_token("testo-tenue"));
+        let segno = |nome: &str| {
+            let (x0, y0, _, y1) = rettangolo(&elemento(&p, nome));
+            (x0 + 8.0, y0 + (y1 - y0) / 2.0 - 6.0, x0 + 28.0, y0 + (y1 - y0) / 2.0 + 6.0)
+        };
+        let del_fatto = segno("Claude ha finito · blog, Guarda presto · Agenti");
+        assert!(ha_il_colore(&foto, scala, del_fatto, acqua), "il «^ ^» è nel colore di fatto");
+        assert!(!ha_il_colore(&foto, scala, del_fatto, blu) && !ha_il_colore(&foto, scala, del_fatto, tenue), "né blu né il trattino");
+        let dell_altra = segno("Lavatrice finita, Guarda presto · Casa");
+        assert!(ha_il_colore(&foto, scala, dell_altra, tenue) && !ha_il_colore(&foto, scala, dell_altra, acqua), "le altre hanno il trattino");
+    }
+
+    /// Giro grafico, A13: il titolo di «collegamento da aggiornare» e il suo motivo (seconda riga)
+    /// stanno nella misura della riga con i suoi pulsanti, senza ellissi. Misura: i caratteri
+    /// incorporati (`moduli::misura`, `MARGINE` per la crenatura).
+    #[test]
+    fn titolo_voce_dentro_il_limite() {
+        use crate::moduli::misura::{larghezza, Stile, MARGINE};
+        let mut riga = riga_voce(
+            "claude.aggiorna",
+            crate::claude::TITOLO_AGGIORNA,
+            LivelloUi::Informazione,
+            "Agenti",
+            "agenti",
+            &[("impostazioni", "Impostazioni"), ("ho-capito", crate::coda::VERBO_TOGLI)],
+        );
+        riga.voce.sotto = format!("{} · Agenti", crate::claude::MOTIVO_AGGIORNA).into();
+        // Coi filtri a sinistra, com'è la Coda vera: l'elenco è largo 564.
+        let (p, _, _) = pannello_coda_completa(vec![riga], filtri_coda_di_prova(1, 0, 0, 1));
+        let r = rettangolo(&elemento(&p, &format!("{}, {} · Agenti", crate::claude::TITOLO_AGGIORNA, crate::claude::MOTIVO_AGGIORNA)));
+        assert_eq!(r.2 - r.0, 564.0, "la riga dell'elenco con i filtri");
+        let impostazioni = rettangolo(&elemento(&p, "Impostazioni"));
+        // Il testo parte a 60 dal bordo e si ferma 12 prima dei pulsanti (`RigaElenco`).
+        let spazio = impostazioni.0 - (r.0 + 60.0) - 12.0;
+        let titolo = larghezza(crate::claude::TITOLO_AGGIORNA, Stile::TitoloRiga);
+        assert!(titolo + MARGINE <= spazio, "il titolo ({titolo:.1}) non sta in {spazio:.1}: ellissi");
+        let sotto = larghezza(&format!("{} · Agenti", crate::claude::MOTIVO_AGGIORNA), Stile::Riga);
+        assert!(sotto + MARGINE <= spazio, "il motivo ({sotto:.1}) non sta in {spazio:.1}: ellissi");
+        // E quello di prima non ci stava: la prova che la misura può dire di no.
+        let prima = larghezza("Il collegamento con Claude Code va aggiornato", Stile::TitoloRiga);
+        assert!(prima > spazio, "il titolo di prima ({prima:.1}) stava in {spazio:.1}; ora {titolo:.1}, motivo {sotto:.1}");
+    }
+
+    /// Giro grafico, A22: la riga di un permesso ha sotto il titolo il comando, in mono (non
+    /// «livello · modulo» in Inter): la larghezza dei pixel accesi nella seconda riga è quella di
+    /// «npm test» a 12 px mono (7,2 per carattere), non quella del nome per Narrator.
+    #[test]
+    fn voce_permesso_dice_chi() {
+        let voce = VoceAttesaUi {
+            titolo: "my-shop vuole eseguire un comando".into(),
+            ..permesso_con_dati("claude.permesso.1", "npm test")
+        };
+        let (p, foto, scala) = coda_fotografata(vec![crate::test_ui::riga_coda_da_voce(0, voce)], vec![]);
+        let (x0, y0, x1, _) = rettangolo(&elemento(&p, "my-shop vuole eseguire un comando, Ti aspetta · Agenti"));
+        // La seconda riga: da y 22 a 36 della riga, a destra dell'icona (x 60) fino a «Nega».
+        let nega = rettangolo(&elemento(&p, "Nega"));
+        let limite = nega.0.min(x1) - 8.0;
+        let accesi: Vec<f32> = (((x0 + 60.0) as usize)..(limite as usize))
+            .filter(|&x| {
+                ((y0 + 23.0) as usize..(y0 + 36.0) as usize).any(|y| {
+                    let (r, g, b) = pixel(&foto, scala, x as f32, y as f32);
+                    r.max(g).max(b) > 90
+                })
+            })
+            .map(|x| x as f32)
+            .collect();
+        let larghezza_accesa = accesi.last().unwrap_or(&0.0) - accesi.first().unwrap_or(&0.0);
+        assert!((50.0..=66.0).contains(&larghezza_accesa), "«npm test» in mono è largo ~58, non {larghezza_accesa}");
+        // Il titolo, la riga col permesso per Narrator, resta quello che dice chi.
+        assert!(ElementHandle::find_by_accessible_label(&p, "my-shop vuole eseguire un comando, Ti aspetta · Agenti").next().is_some());
+    }
+
+    /// Giro grafico, A17: con un comando di una riga il riquadro del terminale è alto quanto il
+    /// contenuto, la cartella (la sessione) sta subito sotto il comando e «Ctrl Invio consente»
+    /// subito sotto il riquadro (Coda) o sulla riga dei pulsanti (dettaglio di Agenti). «Nega» e
+    /// «Consenti» stanno dov'erano (coordinate lette prima della modifica: M3).
+    #[test]
+    fn riquadro_terminale_alla_misura() {
+        use slint::platform::Key;
+        let comando = "npm test -- checkout --watch=false";
+        let v = std::rc::Rc::new(VecModel::from(vec![permesso_con_dati("claude.permesso.1", comando)]));
+        let (p, _) = pannello_in_coda(ModelRc::from(v));
+        tasto(&p, Key::Return);
+        lascia_girare(&p);
+        // Le coordinate di prima: in alto a destra, alte 32, a 112 l'una e 8 fra loro.
+        assert_eq!(rettangolo(&elemento(&p, "Nega")), (580.0, 44.0, 692.0, 76.0), "«Nega» della Coda");
+        assert_eq!(rettangolo(&elemento(&p, "Consenti")), (700.0, 44.0, 812.0, 76.0), "«Consenti» della Coda");
+        let riquadro = rettangolo(&parte(&p, "riquadro"));
+        let (comando_r, sessione) = (rettangolo(&parte(&p, "comando")), rettangolo(&parte(&p, "sessione")));
+        assert_eq!((riquadro.0, riquadro.1, riquadro.2), (60.0, 84.0, 812.0), "il riquadro parte dov'era");
+        assert!(riquadro.3 - riquadro.1 < 100.0, "prima era alto 152, un comando di una riga non lo riempie: {riquadro:?}");
+        // La cartella subito sotto il comando, il fondo del riquadro 12 sotto la cartella.
+        assert!(sessione.1 >= comando_r.3 && sessione.1 - comando_r.3 <= 12.0, "cartella sotto il comando: {comando_r:?} {sessione:?}");
+        assert!((riquadro.3 - sessione.3 - 12.0).abs() <= 0.6, "il riquadro finisce 12 sotto la cartella: {riquadro:?} {sessione:?}");
+        // Il suggerimento sotto il riquadro.
+        let chip = rettangolo(&elemento(&p, "Control Invio"));
+        assert!(chip.1 >= riquadro.3 && chip.1 - riquadro.3 <= 12.0, "«Ctrl Invio» sotto il riquadro: {chip:?} {riquadro:?}");
+        // Nel dettaglio di Agenti (pulsanti in basso): il suggerimento è sulla riga dei pulsanti.
+        let (p, _, _) = agenti_col_permesso(
+            vec![riga_col_permesso("pppp", "my-shop", VOCE_P, 0)],
+            vec![permesso_con_dati(VOCE_P, comando)],
+        );
+        let (nega, consenti) = (rettangolo(&elemento(&p, "Nega")), rettangolo(&elemento(&p, "Consenti")));
+        assert_eq!(nega, (554.0, 228.0, 666.0, 268.0), "«Nega» di Agenti");
+        assert_eq!(consenti, (674.0, 228.0, 786.0, 268.0), "«Consenti» di Agenti");
+        let chip = rettangolo(&elemento(&p, "Control Invio"));
+        assert!(chip.1 >= nega.1 && chip.3 <= nega.3, "«Ctrl Invio» sulla riga dei pulsanti: {chip:?} {nega:?}");
+        let riquadro = rettangolo(&parte(&p, "riquadro"));
+        assert!(riquadro.3 <= nega.1 - 8.0 + 0.5, "il riquadro sta sopra la riga dei pulsanti: {riquadro:?}");
+    }
+
+    /// §13.1 (rimandato F5 Task 5 m2): se sparisce una voce sopra quella col fuoco, o ne arriva una,
+    /// il fuoco resta sulla stessa voce, non sullo stesso numero di riga.
+    #[test]
+    fn fuoco_segue_la_voce_non_l_indice() {
+        use slint::platform::Key;
+        let voce = |id: &str, titolo: &str| voce_coda(id, titolo, LivelloUi::Attenzione, "Guarda presto · Agenti", false);
+        let voci = std::rc::Rc::new(VecModel::from(vec![voce("a", "Primo"), voce("b", "Secondo"), voce("c", "Terzo"), voce("d", "Quarto")]));
+        let (p, _) = pannello_in_coda(ModelRc::from(voci.clone()));
+        // I `changed` girano a ogni giro del ciclo d'eventi: qui due, perché uno può scrivere ciò
+        // che aspetta l'altro.
+        let giro = || {
+            slint::platform::update_timers_and_animations();
+            slint::platform::update_timers_and_animations();
+        };
+        tasto(&p, Key::DownArrow);
+        giro();
+        assert_eq!(etichetta_col_fuoco(&p), "Secondo, Guarda presto · Agenti");
+        // Sparisce quella sopra: il fuoco resta su «Secondo» (prima passava a «Terzo»).
+        voci.remove(0);
+        giro();
+        assert_eq!(etichetta_col_fuoco(&p), "Secondo, Guarda presto · Agenti", "una voce sopra è sparita");
+        // Ne arriva una sopra: il fuoco resta ancora su «Secondo».
+        voci.insert(0, voce("z", "Nuovo"));
+        giro();
+        assert_eq!(etichetta_col_fuoco(&p), "Secondo, Guarda presto · Agenti", "una voce è arrivata sopra");
+        // Una frecciata dopo parte da lì.
+        tasto(&p, Key::DownArrow);
+        giro();
+        assert_eq!(etichetta_col_fuoco(&p), "Terzo, Guarda presto · Agenti");
+        // Un'altra voce sparisce sotto quella col fuoco: nulla si muove.
+        voci.remove(3);
+        giro();
+        assert_eq!(etichetta_col_fuoco(&p), "Terzo, Guarda presto · Agenti", "una voce sotto è sparita");
+    }
+
     // ─── La Coda completa (ridisegno F5, Task 5): filtri, intestazioni, gruppi e «vai» ───
 
     /// Una voce della Coda come la scriverebbe il ponte (genere 1): `pulsanti` come (id, testo).

@@ -113,7 +113,14 @@ export component RigaElenco inherits Rectangle {
     in property <string> destinazione;
     // Sta sotto un gruppo aperto: rientra.
     in property <bool> rientrata;
+    // L'azione consigliata della vista (`coda::voce_primaria`): il suo primo pulsante è l'unico
+    // bianco; gli altri sono grigi. Mai un permesso: «Nega» e «Consenti» restano neutri.
+    in property <bool> primaria;
+    // «Claude ha finito»: il segno è «^ ^» nel colore del fatto.
+    in property <bool> fatto;
     property <bool> con-guardia: root.inerte && Permessi.chiede(root.voce);
+    // Un permesso coi dati divisi: sotto il titolo il comando, in mono (A22).
+    property <bool> con-comando: Permessi.chiede(root.voce) && root.voce.permesso.comando != "";
     property <length> rientro: root.rientrata ? 14px : 0px;
     // Clic sulla riga o su «Apri».
     callback scelta();
@@ -148,6 +155,7 @@ export component RigaElenco inherits Rectangle {
         x: 10px + root.rientro;
         y: (parent.height - self.height) / 2;
         livello: root.voce.livello;
+        fatto: root.fatto;
     }
 
     Image {
@@ -177,8 +185,9 @@ export component RigaElenco inherits Rectangle {
         x: 60px + root.rientro;
         y: 22px;
         width: pulsanti.x - self.x - 12px;
-        text: voce.sotto;
+        text: root.con-comando ? root.voce.permesso.comando : root.voce.sotto;
         overflow: elide;
+        font-family: root.con-comando ? Tema.carattere-mono : Tema.carattere;
         font-size: Tema.testo-piccolo;
         color: Tema.testo-tenue;
         accessible-role: none;
@@ -193,7 +202,7 @@ export component RigaElenco inherits Rectangle {
 
         if voce.pulsanti.length > 0: Pulsante {
             testo: root.voce.pulsanti[0].delicato ? "Apri" : root.voce.pulsanti[0].testo;
-            tipo: RegolaPulsanti.tipo(root.voce.pulsanti.length == 1, root.voce.pulsanti[0].delicato);
+            tipo: RegolaPulsanti.tipo(root.primaria, root.voce.pulsanti[0].delicato);
             largo-min: 72px;
             anello: root.fuoco-pulsante == 0;
             chiede-fuoco: root.fuoco-pulsante == 0;
@@ -211,7 +220,7 @@ export component RigaElenco inherits Rectangle {
         }
         if voce.pulsanti.length > 1: Pulsante {
             testo: root.voce.pulsanti[1].delicato ? "Apri" : root.voce.pulsanti[1].testo;
-            tipo: RegolaPulsanti.tipo(true, root.voce.pulsanti[1].delicato);
+            tipo: RegolaPulsanti.tipo(false, root.voce.pulsanti[1].delicato);
             largo-min: 72px;
             anello: root.fuoco-pulsante == 1;
             chiede-fuoco: root.fuoco-pulsante == 1;
@@ -463,6 +472,8 @@ export component ImpiantoElenco inherits Rectangle {
                 totale: root.righe.length;
                 destinazione: r.destinazione;
                 rientrata: r.aperto;
+                primaria: r.primaria;
+                fatto: r.fatto;
                 fuoco-riga: root.con-fuoco && !root.aperta && root.lato == 1 && i == root.fuoco-riga && root.fuoco-pulsante < 0;
                 fuoco-pulsante: root.con-fuoco && !root.aperta && root.lato == 1 && i == root.fuoco-riga ? root.fuoco-pulsante : -1;
                 inerte: root.inerte;

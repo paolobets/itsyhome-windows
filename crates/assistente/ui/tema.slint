@@ -170,11 +170,12 @@ export global Tema {
     out property <color> menu-ombra: rgba(0, 0, 0, 0.55);
 
     // Livelli dell'attenzione (riga «In attesa», puntino e bordo della pillola): stessa tinta dei
-    // toni (spec §5.2): bloccante = aspetta (ambra), attenzione e informazione = guarda (blu). Il
-    // colore è sempre accompagnato dalla parola del livello o dalla forma.
+    // toni (spec §5.2): bloccante = aspetta (ambra), attenzione = guarda (blu). L'informazione è
+    // neutra (`testo-tenue`): il blu vale solo per «guarda presto» e per il fatto non visto
+    // (giro grafico, A1). Il colore è sempre accompagnato dalla parola del livello o dalla forma.
     out property <color> bloccante: aspetta;
     out property <color> attenzione: guarda;
-    out property <color> informazione: guarda;
+    out property <color> informazione: testo-tenue;
 
     // Riquadri Wi-Fi e Bluetooth accesi nella vista PC (M2, Task 8): fondo e bordo dal tono
     // «guarda», icona piena. Il testo resta `testo` (contrasto invariato sul fondo tenue).

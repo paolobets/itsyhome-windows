@@ -133,7 +133,7 @@ pub fn voce_bt(l: &LetturaBt, ora: Instant) -> Voce {
         fonte: Fonte::Pc,
         titolo: format!("{} al {}%", l.nome, l.percentuale),
         dettaglio: "Ricarica il dispositivo Bluetooth quando puoi.".into(),
-        pulsanti: vec![Pulsante::new(PULSANTE_HO_CAPITO, "Ho capito")],
+        pulsanti: vec![Pulsante::new(PULSANTE_HO_CAPITO, crate::coda::VERBO_TOGLI)],
         creata: ora,
         permesso: None,
         destinazione: "pc",
@@ -392,7 +392,7 @@ mod tests {
         assert_eq!(v.id, "pc.bt.0123456789abcdef");
         assert_eq!(v.titolo, "Cuffie finte al 18%");
         assert_eq!(v.dettaglio, "Ricarica il dispositivo Bluetooth quando puoi.");
-        assert_eq!(v.pulsanti, vec![Pulsante::new(PULSANTE_HO_CAPITO, "Ho capito")]);
+        assert_eq!(v.pulsanti, vec![Pulsante::new(PULSANTE_HO_CAPITO, crate::coda::VERBO_TOGLI)]);
     }
 
     #[test]

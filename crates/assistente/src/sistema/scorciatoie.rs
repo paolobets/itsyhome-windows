@@ -55,7 +55,7 @@ pub fn voce_non_attiva(s: Scorciatoia, occupata: bool, ora: Instant) -> Voce {
         fonte: Fonte::Pc,
         titolo,
         dettaglio: format!("La scorciatoia per {} non funziona. {}", s.cosa_fa(), s.altro_modo()),
-        pulsanti: vec![Pulsante::new(PULSANTE_HO_CAPITO, "Ho capito")],
+        pulsanti: vec![Pulsante::new(PULSANTE_HO_CAPITO, crate::coda::VERBO_TOGLI)],
         creata: ora,
         permesso: None,
         destinazione: "pc",
@@ -171,7 +171,7 @@ mod test {
         assert_eq!(v.livello, Livello::Informazione);
         assert_eq!(v.titolo, "Ctrl+Alt+Maiusc+Spazio è già usata da un'altra app");
         assert!(v.id.starts_with(PREFISSO_SISTEMA));
-        assert_eq!(v.pulsanti, vec![Pulsante::new(PULSANTE_HO_CAPITO, "Ho capito")]);
+        assert_eq!(v.pulsanti, vec![Pulsante::new(PULSANTE_HO_CAPITO, crate::coda::VERBO_TOGLI)]);
         assert!(!crate::attenzione::merita_notifica_di_sistema(&v), "niente toast per questo");
         let v = voce_non_attiva(Scorciatoia::Ritirata, false, Instant::now());
         assert_eq!(v.titolo, "Ctrl+Alt+Maiusc+I non è attiva");

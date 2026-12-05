@@ -291,12 +291,16 @@ impl Ponte {
                     id: ID_AGGIORNA.into(),
                     livello: Livello::Informazione,
                     fonte: Fonte::Claude,
-                    titolo: "Il collegamento con Claude Code va aggiornato".into(),
-                    dettaglio: "Le voci in settings.json non corrispondono più a questo programma. Apri Impostazioni › Claude per aggiornarle: non cambio nulla senza il tuo ok."
-                        .into(),
+                    // Il titolo sta nella misura della riga della Coda senza ellissi; il motivo, la
+                    // prima frase del dettaglio, va nella sua seconda riga (giro grafico, A13).
+                    titolo: crate::claude::TITOLO_AGGIORNA.into(),
+                    dettaglio: format!(
+                        "{}. Quelle in settings.json non sono più di questo programma: aggiornale da Impostazioni › Claude, non cambio nulla senza il tuo ok.",
+                        crate::claude::MOTIVO_AGGIORNA
+                    ),
                     pulsanti: vec![
                         Pulsante::new(PULSANTE_IMPOSTAZIONI, "Impostazioni"),
-                        Pulsante::new(crate::attenzione::PULSANTE_HO_CAPITO, "Ho capito"),
+                        Pulsante::new(crate::attenzione::PULSANTE_HO_CAPITO, crate::coda::VERBO_TOGLI),
                     ],
                     creata: Instant::now(),
                     permesso: None,
@@ -838,7 +842,9 @@ mod test {
                 .unwrap_or_else(|| panic!("{perche}: voce di aggiornamento"));
             assert_eq!(voce.livello, Livello::Informazione, "{perche}");
             assert_eq!((voce.destinazione, voce.raggruppa_come.as_deref()), ("agenti", None), "{perche}");
-            assert_eq!(voce.titolo, "Il collegamento con Claude Code va aggiornato");
+            assert_eq!(voce.titolo, crate::claude::TITOLO_AGGIORNA);
+            assert_eq!(crate::coda::motivo(voce).as_deref(), Some(crate::claude::MOTIVO_AGGIORNA), "il motivo va nella seconda riga");
+            assert_eq!(voce.pulsanti[1].testo, crate::coda::VERBO_TOGLI);
             assert_eq!(voce.pulsanti.len(), 2);
             assert_eq!(
                 voce.pulsanti[0].id,
