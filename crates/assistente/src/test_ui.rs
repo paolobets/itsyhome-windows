@@ -9912,6 +9912,25 @@ mod accessibilita {
         }
     }
 
+    /// Giro di correzione del Task 2 (I1): il fuoco della ricerca sta sempre nel campo, quindi il
+    /// campo non porta l'anello (FE13: solo da tastiera); il campo di un modulo, col fuoco, sì.
+    #[test]
+    fn campo_della_ricerca_senza_anello_quello_dei_moduli_con() {
+        use slint::platform::Key;
+        let (p, _, _, _) = pannello_ricerca();
+        p.set_risultati(risultati_di(3));
+        scrivi_con(&p, &[Key::Control], "k");
+        lascia_girare(&p);
+        assert_eq!(etichetta_col_fuoco(&p), "Cerca", "il fuoco è nel campo");
+        assert!(ElementHandle::find_by_element_id(&p, "Anello::interno").next().is_none(), "ricerca: anello acceso sul campo");
+        piattaforma_di_prova();
+        let f = FinestraImpostazioni::new().expect("impostazioni");
+        f.show().expect("impostazioni mostrate nel backend di prova");
+        f.window().dispatch_event(slint::platform::WindowEvent::WindowActiveChanged(true));
+        elemento(&f, "Aggiungi una casa").invoke_accessible_default_action();
+        assert!(ElementHandle::find_by_element_id(&f, "Anello::interno").next().is_some(), "Impostazioni: nessun anello sul campo col fuoco");
+    }
+
     // ─── Ridisegno F5, Task 2: il velo della ricerca e i tasti ───
 
     type Chiamate = std::rc::Rc<std::cell::RefCell<Vec<String>>>;

@@ -83,8 +83,9 @@ export global RegolaPulsanti {
 // parent.border-radius; }`) e ne prende le misure: senza larghezza e altezza un elemento fuori da
 // un layout riempie il genitore. Dove sta lo dicono tre modi con nome, mai un numero:
 // - `fuori` (di norma): a 2 px dall'elemento;
-// - `dentro`: tutto dentro l'elemento, esattamente sul suo bordo a ogni scala (le liste che
-//   ritagliano ai lati: l'anello fuori verrebbe tagliato);
+// - `dentro`: i 2 px bianchi tutti dentro l'elemento, esattamente sul suo bordo a ogni scala (le
+//   liste che ritagliano ai lati: l'anello fuori verrebbe tagliato); solo il filo nero esterno
+//   da 1 px resta fuori dal bordo;
 // - `stretto`: a 1 px, per le sovrapposizioni (menu, schede dove manca lo spazio).
 export component Anello inherits Rectangle {
     // Raggio dell'elemento circondato: l'anello lo segue, più largo di quanto sta fuori.
@@ -92,7 +93,7 @@ export component Anello inherits Rectangle {
     in property <bool> dentro;
     in property <bool> stretto;
     // Spazio fra l'elemento e l'anello (negativo = dentro l'elemento, di tutto lo spessore).
-    property <length> spazio: dentro ? -spessore : stretto ? Tema.filo-1 : 2px;
+    property <length> spazio: dentro ? -spessore : stretto ? Tema.sul-pixel(1px) : 2px;
     property <length> raggio-anello: raggio + spazio + spessore;
     property <length> spessore: Tema.sul-pixel(2px);
     property <length> filo-nero: Tema.sul-pixel(1px);
@@ -682,6 +683,9 @@ export component CampoTesto inherits Rectangle {
     in property <length> larghezza-etichetta: 92px;
     in property <length> margine-sinistro: 12px;
     in property <length> margine-destro: 12px;
+    // L'anello del fuoco: vero dove il fuoco arriva da tastiera; falso dove sta sempre nel campo
+    // (la ricerca), così non resta acceso anche col mouse.
+    in property <bool> con-anello: true;
     in-out property <string> testo <=> input.text;
     callback esci();
     callback invio();
@@ -774,7 +778,7 @@ export component CampoTesto inherits Rectangle {
 
             @children
 
-            if input.has-focus: Anello { raggio: Tema.raggio-l; }
+            if root.con-anello && input.has-focus: Anello { raggio: Tema.raggio-l; }
         }
     }
 }
