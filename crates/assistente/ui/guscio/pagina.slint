@@ -140,10 +140,10 @@ export component TestataPagina inherits Rectangle {
         vertical-alignment: center;
         overflow: elide;
         font-weight: 700;
-        font-size: 18px;
+        font-size: Tema.testo-valore;
         // Lo stesso tracking dello stile Titolo della carta (`misura.slint`): la misura in pixel
         // di `moduli::misura` (SPAZIO_R1) vale così anche qui.
-        letter-spacing: -0.27px;
+        letter-spacing: Tema.traccia-titolo;
         color: Tema.testo;
     }
 
@@ -206,7 +206,7 @@ export component TestataPagina inherits Rectangle {
             con-icona: root.azione-primaria;
             icona: root.azione-icona;
             altezza: 32px;
-            raggio: 9px;
+            raggio: Tema.raggio-pulsante;
             largo-min: 72px;
             anello: root.fuoco-azione;
             chiede-fuoco: root.fuoco-azione;
@@ -254,7 +254,7 @@ export component StatoPagina inherits Rectangle {
                 testo: root.stato.azione-testo;
                 tipo: TipoPulsante.azione;
                 altezza: 32px;
-                raggio: 9px;
+                raggio: Tema.raggio-pulsante;
                 anello: root.con-fuoco;
                 chiede-fuoco: root.con-fuoco;
                 tasti-propri: false;

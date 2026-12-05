@@ -16,6 +16,18 @@ export global Movimento {
     in property <bool> ridotto: false;
 }
 
+// Movimento: durate e curva delle animazioni nuove (le usano i task seguenti, sempre dietro
+// `Movimento.ridotto`). Qui solo la dichiarazione.
+export global Moto {
+    out property <duration> breve: 120ms;
+    out property <duration> capsula: 200ms;
+    out property <duration> pagina: 280ms;
+    out property <duration> apri: 420ms;
+    out property <duration> chiudi: 340ms;
+    // Curva «molla»: parte svelta, supera appena il traguardo e si assesta.
+    out property <easing> molla: cubic-bezier(0.2, 0.9, 0.3, 1.06);
+}
+
 export global Tema {
     // ─── Grigi: il nero è il fondo, i grigi sono superfici piene (niente trasparenze) ───
     // Fondo di ogni finestra e dell'isola: nero vero, come TwoCode.
@@ -216,34 +228,70 @@ export global Tema {
         return petalo-6;
     }
 
-    // ─── Scale (FE11): raggi e corpi del testo, pochi valori e sempre gli stessi ───
-    // Raggi: pulsanti della pillola e suggerimenti 8, pulsanti 10, voci e card piccole 12, card
-    // e riquadri 16. Le forme a capsula usano metà dell'altezza.
+    // ─── Scale (FE11, giro grafico Task 1): raggi e corpi del testo, pochi valori e sempre gli
+    // stessi. Fuori da questo file nessuna misura di raggio, corpo, tracking o bordo scritta a
+    // mano: lo controlla `ui_senza_misure_a_mano`. ───
+    // Raggi: tasti e chip piccoli 6, pulsanti della pillola e suggerimenti 8, pulsanti 9, controlli
+    // 10, voci e card piccole 12, card e riquadri 16, carte grandi 20. Le forme a capsula usano
+    // metà dell'altezza.
+    out property <length> raggio-xs: 6px;
     out property <length> raggio-s: 8px;
+    out property <length> raggio-pulsante: 9px;
     out property <length> raggio-m: 10px;
     out property <length> raggio-l: 12px;
+    // Riga di un elenco (Agenti, Coda) e menu: oggi 12 come `raggio-l`, ma ruoli distinti.
+    out property <length> raggio-riga: 12px;
+    out property <length> raggio-menu: 12px;
     out property <length> raggio-xl: 16px;
+    out property <length> raggio-carta: 20px;
     // Angoli bassi dell'isola (TwoCode): proporzionali all'altezza, 34.
     out property <length> raggio-isola: 34px;
     // Corpi del testo: etichette e righe piccole 12, testo 13, campi e nomi 14, titoli 15,
-    // frecce e titolo di un elenco vuoto 16, vista vuota di un'app 17, intestazione di finestra
-    // 20, ora grande 68.
+    // frecce e titolo di un elenco vuoto 16.
     out property <length> testo-piccolo: 12px;
     out property <length> testo-corpo: 13px;
     out property <length> testo-medio: 14px;
     out property <length> testo-titolo: 15px;
     out property <length> testo-sottotitolo: 16px;
-    out property <length> testo-vuoto: 17px;
-    out property <length> testo-intestazione: 20px;
-    out property <length> testo-ora-grande: 68px;
+    // Valori: titolo di pagina, titolo della voce e valore della carta 18; valore mono 26; misura
+    // grande dei riquadri 28; orologio della Panoramica 96; valore di una tessera 16 / 20.
+    out property <length> testo-valore: 18px;
+    out property <length> testo-valore-mono: 26px;
+    out property <length> testo-misura: 28px;
+    out property <length> testo-orologio: 96px;
+    out property <length> testo-tessera-piccolo: 16px;
+    out property <length> testo-tessera: 20px;
+    // Tracking dei valori: stesso valore in `moduli/misura.rs` e in `guscio/misura.slint`.
+    out property <length> traccia-titolo: -0.27px;
+    out property <length> traccia-valore-mono: -0.52px;
+    out property <length> traccia-tessera: -0.24px;
+    out property <length> traccia-tessera-mono: -0.4px;
+    // Etichetta di gruppo (mono maiuscolo, 11 px): .08em = 0,88 px.
+    out property <length> traccia-etichetta: 0.88px;
     // Etichetta mono maiuscola (nome della scheda della barra e della carta): JetBrains Mono NL
     // 500, 11 px, tracking .07em. Gli stessi valori di `Stile::Etichetta` in `moduli/misura.rs`
     // (che ne misura la larghezza) e di `MisuraTesto`: chi la disegna usa questi token, così
     // misura e disegno non si separano. Non è il componente `Etichetta` (12 px, delle sezioni).
+    // `etichetta-spaziatura` (0,77 px) resta finché Rust non misura a 0,88: portarla a
+    // `traccia-etichetta` cambia la larghezza delle schede (giro grafico, Task 9).
     out property <length> etichetta-corpo: 11px;
     out property <length> etichetta-spaziatura: 0.77px;
     // Mono maiuscolo della riga alta (data e meteo), 12 px: tracking .07em.
     out property <length> riga-alta-spaziatura: 0.84px;
+
+    // ─── Pulsanti (misure del linguaggio: li adotta `Pulsante` nel Task 2) ───
+    out property <length> pulsante-alto: 32px;
+    out property <length> pulsante-raggio: 9px;
+    out property <length> pulsante-alto-grande: 40px;
+    out property <length> pulsante-raggio-grande: 12px;
+    out property <int> peso-pulsante: 700;
+
+    // ─── Fili e colori di controllo ───
+    // Ogni bordo da 1 px: sul pixel fisico, così a 175 % resta netto.
+    out property <length> filo-1: sul-pixel(1px);
+    // Pollice della barra di scorrimento e bordo di una riga scelta.
+    out property <color> cursore-scorrimento: #4a4a50;
+    out property <color> riga-scelta-bordo: #34343a;
 
     // ─── Pixel fisici (FE27) ───
     // Scala della finestra (1, 1,25, 1,75…): la scrive Rust per ogni finestra, all'avvio e quando

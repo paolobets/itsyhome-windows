@@ -18,7 +18,7 @@ component Tasto inherits Rectangle {
     in property <string> testo;
     height: 20px;
     width: etichetta.preferred-width + 12px;
-    border-radius: 6px;
+    border-radius: Tema.raggio-xs;
     background: Tema.g3;
 
     etichetta := Text {
@@ -245,7 +245,7 @@ export component VeloRicerca inherits Rectangle {
         vertical-alignment: center;
         font-family: Tema.carattere-mono;
         font-size: Tema.etichetta-corpo;
-        letter-spacing: 0.88px;
+        letter-spacing: Tema.traccia-etichetta;
         color: Tema.testo-tenue;
         accessible-role: none;
     }

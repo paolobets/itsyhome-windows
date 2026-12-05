@@ -44,13 +44,13 @@ export component OrologioGrande inherits Rectangle {
         visible: false;
         text: "0";
         font-weight: 700;
-        font-size: 96px;
+        font-size: Tema.testo-orologio;
     }
     due-punti := Text {
         visible: false;
         text: ":";
         font-weight: 700;
-        font-size: 96px;
+        font-size: Tema.testo-orologio;
     }
 
     for i in 5: cifra := Text {
@@ -59,7 +59,7 @@ export component OrologioGrande inherits Rectangle {
         height: root.height;
         text: i < root.cifre.length ? root.cifre[i] : "";
         font-weight: 700;
-        font-size: 96px;
+        font-size: Tema.testo-orologio;
         color: Tema.testo;
         horizontal-alignment: center;
         vertical-alignment: center;

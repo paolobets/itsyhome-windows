@@ -47,7 +47,7 @@ export component Capsula inherits Rectangle {
         text: root.mono ? root.parola.to-uppercase() : root.parola;
         font-family: root.mono ? Tema.carattere-mono : Tema.carattere;
         font-weight: root.mono ? 500 : 700;
-        font-size: root.mono ? Tema.etichetta-corpo : 11px;
+        font-size: Tema.etichetta-corpo;
         letter-spacing: root.mono ? Tema.etichetta-spaziatura : 0px;
         color: Tema.colore-tono(root.tono);
         vertical-alignment: center;
@@ -82,7 +82,7 @@ export component CartaVista inherits Rectangle {
 
     width: 182px;
     height: root.altezza;
-    border-radius: 20px;
+    border-radius: Tema.raggio-carta;
     clip: true;
     background: sopra ? Tema.g2 : Tema.g1;
     accessible-role: none;
@@ -95,7 +95,7 @@ export component CartaVista inherits Rectangle {
 
     Rectangle {
         border-radius: parent.border-radius;
-        border-width: 1px;
+        border-width: Tema.filo-1;
         border-color: Tema.filo;
     }
 
@@ -139,8 +139,10 @@ export component CartaVista inherits Rectangle {
         opacity: root.copre ? 0 : 1;
         font-family: root.modulo.numerico ? Tema.carattere-mono : Tema.carattere;
         font-weight: root.modulo.numerico ? 500 : 700;
-        font-size: tessera ? (root.modulo.numerico ? 20px : 16px) : (root.modulo.numerico ? 26px : 18px);
-        letter-spacing: tessera ? (root.modulo.numerico ? -0.4px : -0.24px) : (root.modulo.numerico ? -0.52px : -0.27px);
+        font-size: tessera ? (root.modulo.numerico ? Tema.testo-tessera : Tema.testo-tessera-piccolo)
+            : (root.modulo.numerico ? Tema.testo-valore-mono : Tema.testo-valore);
+        letter-spacing: tessera ? (root.modulo.numerico ? Tema.traccia-tessera-mono : Tema.traccia-tessera)
+            : (root.modulo.numerico ? Tema.traccia-valore-mono : Tema.traccia-titolo);
         color: Tema.testo;
         vertical-alignment: center;
         overflow: elide;

@@ -49,9 +49,9 @@ export component VoceInAttesa inherits Rectangle {
 
     width: 752px;
     height: 108px;
-    border-radius: 20px;
+    border-radius: Tema.raggio-carta;
     background: Tema.g1;
-    border-width: 1px;
+    border-width: Tema.filo-1;
     border-color: Tema.filo;
     accessible-role: groupbox;
     accessible-label: "Ti aspetta · " + voce.modulo + ": " + voce.titolo;
@@ -194,8 +194,8 @@ export component VoceInAttesa inherits Rectangle {
         height: 24px;
         text: root.voce.titolo;
         font-weight: 700;
-        font-size: 18px;
-        letter-spacing: -0.27px;
+        font-size: Tema.testo-valore;
+        letter-spacing: Tema.traccia-titolo;
         color: Tema.testo;
         vertical-alignment: center;
         overflow: elide;
@@ -210,7 +210,7 @@ export component VoceInAttesa inherits Rectangle {
         height: 26px;
         border-radius: Tema.raggio-s;
         background: Tema.nero;
-        border-width: 1px;
+        border-width: Tema.filo-1;
         border-color: Tema.filo;
         clip: true;
 

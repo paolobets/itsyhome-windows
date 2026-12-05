@@ -57,7 +57,7 @@ component CardRiga inherits Rectangle {
     height: max(64px, corpo.preferred-height);
     border-radius: Tema.raggio-xl;
     background: Tema.card-fondo;
-    border-width: 1px;
+    border-width: Tema.filo-1;
     border-color: Tema.vetro-bordo;
 
     corpo := HorizontalLayout {
@@ -527,7 +527,7 @@ component SceltaIcona inherits FocusScope {
     Rectangle {
         border-radius: Tema.raggio-xl;
         background: Tema.menu-fondo;
-        border-width: 1px;
+        border-width: Tema.filo-1;
         border-color: Tema.vetro-bordo;
         drop-shadow-blur: 24px;
         drop-shadow-color: Tema.menu-ombra;
@@ -638,7 +638,7 @@ component ConfermaElimina inherits FocusScope {
     Rectangle {
         border-radius: Tema.raggio-xl;
         background: Tema.menu-fondo;
-        border-width: 1px;
+        border-width: Tema.filo-1;
         border-color: Tema.pericolo-filo;
         drop-shadow-blur: 24px;
         drop-shadow-color: Tema.menu-ombra;
@@ -701,7 +701,7 @@ component RigaScelta inherits Rectangle {
     height: corpo.preferred-height;
     border-radius: Tema.raggio-xl;
     background: Tema.card-fondo;
-    border-width: 1px;
+    border-width: Tema.filo-1;
     border-color: Tema.vetro-bordo;
 
     corpo := VerticalLayout {
@@ -1306,7 +1306,7 @@ export component FinestraImpostazioni inherits Window {
                                 height: alto-riga;
                                 border-radius: Tema.raggio-xl;
                                 background: conferma ? Tema.pericolo-velo : Tema.card-fondo;
-                                border-width: 1px;
+                                border-width: Tema.filo-1;
                                 border-color: conferma ? Tema.pericolo-filo : Tema.vetro-bordo;
 
                                 // Riga 1: nome e stato (oppure la domanda che nomina l'ambiente);
@@ -2247,7 +2247,7 @@ export component FinestraImpostazioni inherits Window {
                             height: max(64px, corpo-stato.preferred-height);
                             border-radius: Tema.raggio-xl;
                             background: Tema.card-fondo;
-                            border-width: 1px;
+                            border-width: Tema.filo-1;
                             border-color: Tema.vetro-bordo;
 
                             corpo-stato := VerticalLayout {
@@ -2316,7 +2316,7 @@ export component FinestraImpostazioni inherits Window {
                             height: corpo-anteprima.preferred-height;
                             border-radius: Tema.raggio-xl;
                             background: Tema.card-fondo;
-                            border-width: 1px;
+                            border-width: Tema.filo-1;
                             border-color: Tema.vetro-bordo;
                             // Il fuoco parte da «Annulla»: Invio per sbaglio non scrive.
                             init => { annulla-claude.focus(); }
@@ -2350,7 +2350,7 @@ export component FinestraImpostazioni inherits Window {
                                     height: 120px;
                                     border-radius: Tema.raggio-m;
                                     background: Tema.riquadro-fondo;
-                                    border-width: 1px;
+                                    border-width: Tema.filo-1;
                                     border-color: Tema.vetro-bordo;
                                     clip: true;
 
@@ -2430,7 +2430,7 @@ export component FinestraImpostazioni inherits Window {
                             height: corpo-scollega.preferred-height;
                             border-radius: Tema.raggio-xl;
                             background: Tema.g1;
-                            border-width: 1px;
+                            border-width: Tema.filo-1;
                             border-color: Tema.pericolo-filo;
                             init => { annulla-scollega.focus(); }
                             accessible-role: groupbox;
@@ -2509,7 +2509,7 @@ export component FinestraImpostazioni inherits Window {
                             height: colonna-api.preferred-height;
                             border-radius: Tema.raggio-xl;
                             background: Tema.card-fondo;
-                            border-width: 1px;
+                            border-width: Tema.filo-1;
                             border-color: Tema.vetro-bordo;
 
                             colonna-api := VerticalLayout {
@@ -2606,7 +2606,7 @@ export component FinestraImpostazioni inherits Window {
                                     border-radius: Tema.raggio-l;
                                     // Dentro la card g1: un gradino sopra, come le altre conferme.
                                     background: Tema.menu-fondo;
-                                    border-width: 1px;
+                                    border-width: Tema.filo-1;
                                     border-color: Tema.pericolo-filo;
                                     init => { annulla-togli.focus(); }
                                     accessible-role: groupbox;
@@ -2695,7 +2695,7 @@ export component FinestraImpostazioni inherits Window {
                             height: colonna-avvisi.preferred-height;
                             border-radius: Tema.raggio-xl;
                             background: Tema.card-fondo;
-                            border-width: 1px;
+                            border-width: Tema.filo-1;
                             border-color: Tema.vetro-bordo;
 
                             colonna-avvisi := VerticalLayout {

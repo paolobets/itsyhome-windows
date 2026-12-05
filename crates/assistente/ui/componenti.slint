@@ -219,7 +219,7 @@ export component Pulsante inherits FocusScope {
 
     fondo := Rectangle {
         border-radius: raggio;
-        border-width: tipo-visto == TipoPulsante.neutro ? 0px : 1px;
+        border-width: tipo-visto == TipoPulsante.neutro ? 0px : Tema.filo-1;
         border-color: tipo-visto == TipoPulsante.azione ? Tema.azione-bordo : Tema.pericolo-bordo;
         background: tipo-visto == TipoPulsante.azione
             ? (sopra ? Tema.azione-sopra : Tema.azione-fondo)
@@ -391,7 +391,7 @@ export component Etichetta inherits Text {
     font-family: Tema.carattere-mono;
     font-size: Tema.testo-piccolo;
     // Tracking .07em (spec §5.2): 12 px → 0,84.
-    letter-spacing: 0.84px;
+    letter-spacing: Tema.riga-alta-spaziatura;
     color: Tema.testo-2;
     vertical-alignment: center;
 }
@@ -544,7 +544,7 @@ export component Scelta inherits FocusScope {
             Rectangle {
                 border-radius: Tema.raggio-m;
                 background: Tema.menu-fondo;
-                border-width: 1px;
+                border-width: Tema.filo-1;
                 border-color: Tema.vetro-bordo;
                 drop-shadow-blur: 24px;
                 drop-shadow-color: Tema.menu-ombra;

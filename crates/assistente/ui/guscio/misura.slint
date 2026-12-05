@@ -19,7 +19,9 @@ export component MisuraTesto inherits Window {
         text: root.stile == 3 ? "" : root.testo;
         font-family: root.stile == 1 ? Tema.carattere-mono : Tema.carattere;
         font-weight: (root.stile == 0 || root.stile == 4) ? 700 : 500;
-        font-size: root.stile == 0 ? 18px : (root.stile == 1 ? 26px : (root.stile == 2 ? 12px : 11px));
-        letter-spacing: root.stile == 0 ? -0.27px : (root.stile == 1 ? -0.52px : 0px);
+        // Gli stessi token con cui si disegna (`Tema`): misura e disegno non si separano.
+        font-size: root.stile == 0 ? Tema.testo-valore
+            : (root.stile == 1 ? Tema.testo-valore-mono : (root.stile == 2 ? Tema.testo-piccolo : Tema.etichetta-corpo));
+        letter-spacing: root.stile == 0 ? Tema.traccia-titolo : (root.stile == 1 ? Tema.traccia-valore-mono : 0px);
     }
 }

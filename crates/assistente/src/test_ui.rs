@@ -716,6 +716,130 @@ fn ui_senza_colori_a_mano() {
     assert!(trovati.is_empty(), "colori scritti a mano fuori da tema.slint:\n{}", trovati.join("\n"));
 }
 
+/// Eccezioni con nome del recinto delle misure (`ui_senza_misure_a_mano`): `(fine del percorso,
+/// frammento della riga, motivo)`. Una riga è esente se il percorso finisce così e il codice la
+/// contiene. Le note «Task N» dicono quale task del giro grafico le toglie.
+const ECCEZIONI_MISURE: &[(&str, &str, &str)] = &[
+    // Glifi disegnati a pixel, non componenti: la forma è la misura.
+    ("ui/componenti.slint", "border-radius: 2px", "glifo della batteria: contorno 17 × 8"),
+    ("ui/componenti.slint", "border-radius: 1px", "glifo della batteria: riempimento"),
+    ("ui/guscio/segno_livello.slint", "border-radius: 1px", "segno del livello «informazione»: trattino 11 × 2"),
+    ("ui/pillola.slint", "1.5px : 0px", "puntino del livello nella pillola: contorno del «guarda»"),
+    ("ui/pillola.slint", "border-radius: 3px", "barra del volume della pillola: 40 × 6, raggio metà altezza"),
+    ("ui/pillola.slint", "Tema.caldo-2", "occhi: il bagliore dell'allerta ha la tinta degli occhi"),
+    ("gestione/ui/cornice.slint", "Tema.petalo-1", "marchio di Gestione: pallino con i tre petali"),
+    // Barre e tracce sottili: il raggio è metà dello spessore (2 su 4, 1,5 su 3).
+    ("ui/impianti/misure.slint", "border-radius: 2px", "tracce da 4 px delle misure e del volume: raggio metà spessore"),
+    // Task 2: li sostituiscono i componenti condivisi (barra di scorrimento, campo, anello).
+    ("ui/guscio/pagina.slint", "border-radius: 2px", "Task 2: barra di scorrimento della pagina"),
+    ("ui/impianti/comandi.slint", "border-radius: 1.5px", "Task 2: barra di scorrimento dei Comandi"),
+    ("ui/impianti/elenco_dettaglio.slint", "border-radius: 1.5px", "Task 2: barra di scorrimento dell'elenco"),
+    ("ui/impostazioni.slint", "errore != \"\" ? 2px : 1px", "Task 2: bordo del campo di Impostazioni (2 px in errore)"),
+    ("ui/guscio/ricerca.slint", "Tema.sul-pixel(1.5px)", "Task 2: bordo del campo di ricerca"),
+    // Dispositivi accesi: il colore è la loro tinta, non uno stato.
+    ("ui/impianti/comandi.slint", "Tema.luce-accesa", "luce accesa: il riquadro dell'icona si fa giallo"),
+    // Task 9: Impostazioni dice «errore» e «ok» con la tavolozza grezza (FE A2).
+    ("ui/impostazioni.slint", "Tema.caldo-", "Task 9: errore e conferma di Impostazioni con la tavolozza grezza"),
+    ("ui/impostazioni.slint", "Tema.presa-accesa", "Task 9: l'esito positivo di Impostazioni è `fatto`"),
+    ("ui/impostazioni.slint", "Tema.luce-accesa", "Task 9: la stella dei preferiti non è un dispositivo acceso"),
+];
+
+/// Il primo letterale `px` diverso da zero nel valore di una proprietà di misura (`font-size`,
+/// `border-radius`, `letter-spacing`, `border-width`) di una riga di codice, se c'è. `0px` è
+/// «niente», non una misura. Un `Tema.x` o un'espressione senza `px` non conta.
+fn misura_a_mano(codice: &str) -> Option<String> {
+    for chiave in ["font-size:", "border-radius:", "letter-spacing:", "border-width:"] {
+        let Some(i) = codice.find(chiave) else { continue };
+        let valore = codice[i + chiave.len()..].split(';').next().unwrap_or("");
+        let c: Vec<char> = valore.chars().collect();
+        let mut j = 0;
+        while j < c.len() {
+            // Un numero (anche negativo o decimale) non attaccato a un nome (`filo-1`, `a_2`).
+            let nel_nome = j > 0
+                && (c[j - 1].is_alphanumeric()
+                    || c[j - 1] == '_'
+                    || c[j - 1] == '.'
+                    || (c[j - 1] == '-' && j >= 2 && c[j - 2].is_alphabetic()));
+            if c[j].is_ascii_digit() && !nel_nome {
+                let mut f = j;
+                while f < c.len() && (c[f].is_ascii_digit() || c[f] == '.') {
+                    f += 1;
+                }
+                let numero: String = c[j..f].iter().collect();
+                let seguito_da_px = c[f..].iter().take(2).collect::<String>() == "px";
+                if seguito_da_px && numero.parse::<f64>().is_ok_and(|n| n != 0.0) {
+                    return Some(format!("{chiave} … {numero}px"));
+                }
+                j = f;
+            } else {
+                j += 1;
+            }
+        }
+    }
+    None
+}
+
+#[test]
+fn riconosce_le_misure_a_mano() {
+    assert!(misura_a_mano("font-size: 18px;").is_some());
+    assert!(misura_a_mano("letter-spacing: -0.27px;").is_some());
+    assert!(misura_a_mano("border-width: errore != \"\" ? 2px : 1px;").is_some());
+    assert!(misura_a_mano("border-width: Tema.sul-pixel(1.5px);").is_some());
+    assert!(misura_a_mano("border-radius: root.h / 2;").is_none());
+    assert!(misura_a_mano("border-width: root.scelta ? Tema.filo-1 : 0px;").is_none());
+    assert!(misura_a_mano("font-size: root.numerica ? Tema.testo-valore : Tema.testo-corpo;").is_none());
+    // Un nome di token che contiene una cifra non è un letterale.
+    assert!(misura_a_mano("border-width: Tema.filo-1;").is_none());
+    assert!(misura_a_mano("height: 18px; font-size: Tema.testo-piccolo;").is_none());
+}
+
+#[test]
+fn ui_senza_misure_a_mano() {
+    // Giro grafico, Task 1: raggi, corpi, tracking e bordi stanno solo in tema.slint, come
+    // token. Fuori, né un letterale `px` in `font-size`, `border-radius`, `letter-spacing` e
+    // `border-width`, né la tavolozza grezza (`caldo-*`, `petalo-*`) o i colori dei dispositivi
+    // accesi (`luce-accesa`, `presa-accesa`) usati per dire uno stato. Le eccezioni stanno, con
+    // nome e motivo, in `ECCEZIONI_MISURE`; una eccezione che non scatta più è un errore (la
+    // lista non deve invecchiare).
+    let mut trovati = Vec::new();
+    let mut usate = vec![false; ECCEZIONI_MISURE.len()];
+    for percorso in file_slint() {
+        if percorso.file_name().is_some_and(|n| n == "tema.slint") {
+            continue;
+        }
+        let nome = percorso.to_string_lossy().replace('\\', "/");
+        let testo = std::fs::read_to_string(&percorso).expect("file .slint leggibile");
+        for (n, riga) in testo.lines().enumerate() {
+            let codice = senza_commento(riga);
+            let mut cosa = Vec::new();
+            if let Some(m) = misura_a_mano(codice) {
+                cosa.push(m);
+            }
+            for tavolozza in ["Tema.caldo-", "Tema.petalo-", "Tema.luce-accesa", "Tema.presa-accesa"] {
+                if codice.contains(tavolozza) {
+                    cosa.push(format!("colore grezzo {tavolozza}…"));
+                }
+            }
+            if cosa.is_empty() {
+                continue;
+            }
+            let esente = ECCEZIONI_MISURE.iter().position(|(fine, frammento, _)| nome.ends_with(fine) && codice.contains(frammento));
+            match esente {
+                Some(k) => usate[k] = true,
+                None => trovati.push(format!("{}:{}: {} — {}", percorso.display(), n + 1, cosa.join(", "), riga.trim())),
+            }
+        }
+    }
+    let inutili: Vec<String> = ECCEZIONI_MISURE
+        .iter()
+        .zip(&usate)
+        .filter(|(_, u)| !**u)
+        .map(|((fine, frammento, _), _)| format!("{fine}: «{frammento}»"))
+        .collect();
+    assert!(trovati.is_empty(), "misure o colori grezzi fuori da tema.slint:\n{}", trovati.join("\n"));
+    assert!(inutili.is_empty(), "eccezioni che non scattano più (da togliere):\n{}", inutili.join("\n"));
+}
+
 #[test]
 fn misure_slint_e_rust() {
     // FE10: le misure che Rust usa per posizione, ritaglio e scarti degli occhi coincidono con

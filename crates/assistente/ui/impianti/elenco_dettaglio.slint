@@ -40,8 +40,8 @@ export component RigaModulo inherits Rectangle {
     callback scegli();
 
     height: 40px;
-    border-radius: 12px;
-    border-width: root.scelta ? 1px : 0px;
+    border-radius: Tema.raggio-riga;
+    border-width: root.scelta ? Tema.filo-1 : 0px;
     border-color: Tema.g4;
     background: root.scelta ? Tema.g2 : area.has-hover ? Tema.g1 : transparent;
     accessible-role: list-item;
@@ -189,7 +189,7 @@ export component DettaglioRiga inherits Rectangle {
         testo: root.riga.azione-testo;
         tipo: TipoPulsante.azione;
         altezza: 32px;
-        raggio: 9px;
+        raggio: Tema.raggio-pulsante;
         largo-max: parent.width / 2;
         anello: root.fuoco-azione;
         chiede-fuoco: root.fuoco-azione;
@@ -206,7 +206,7 @@ export component DettaglioRiga inherits Rectangle {
         vertical-alignment: center;
         overflow: elide;
         font-weight: 700;
-        font-size: 18px;
+        font-size: Tema.testo-valore;
         color: Tema.testo;
     }
 

@@ -147,7 +147,7 @@ export component CardComando inherits Rectangle {
     property <bool> luce-accesa: root.card.acceso && root.card.genere == GenereUi.luce;
 
     border-radius: Tema.raggio-xl;
-    border-width: 1px;
+    border-width: Tema.filo-1;
     border-color: root.luce-accesa ? Tema.luce-bordo : Tema.filo;
     // Sola lettura: nessun riempimento, solo il filo.
     background: root.lettura ? transparent : root.luce-accesa ? Tema.luce-card : root.sopra ? Tema.g2 : Tema.g1;
@@ -222,7 +222,7 @@ export component CardComando inherits Rectangle {
         width: 32px;
         height: 32px;
         border-radius: Tema.raggio-m;
-        border-width: root.lettura ? 1px : 0px;
+        border-width: root.lettura ? Tema.filo-1 : 0px;
         border-color: Tema.filo;
         background: root.luce-accesa ? Tema.luce-accesa : root.card.acceso ? Tema.primario : root.lettura ? transparent : Tema.g3;
 
@@ -242,7 +242,7 @@ export component CardComando inherits Rectangle {
         y: (parent.height - self.height) / 2;
         width: 32px;
         height: 32px;
-        border-radius: 16px;
+        border-radius: Tema.raggio-xl;
         background: Tema.colore-collegamento(root.card.tinta).with-alpha(root.velatura);
 
         Text {
@@ -269,7 +269,7 @@ export component CardComando inherits Rectangle {
         overflow: elide;
         font-family: root.numerica ? Tema.carattere-mono : Tema.carattere;
         font-weight: 700;
-        font-size: root.numerica ? 18px : Tema.testo-corpo;
+        font-size: root.numerica ? Tema.testo-valore : Tema.testo-corpo;
         color: Tema.testo.with-alpha(root.velatura);
         accessible-role: none;
     }

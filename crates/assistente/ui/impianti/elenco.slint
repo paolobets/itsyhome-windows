@@ -37,7 +37,7 @@ component PulsanteVai inherits Rectangle {
 
     width: 32px;
     height: 32px;
-    border-radius: 9px;
+    border-radius: Tema.raggio-pulsante;
     background: area.has-hover ? Tema.neutro-sopra : Tema.neutro-fondo;
     accessible-role: button;
     accessible-label: root.nome;
@@ -189,7 +189,7 @@ export component RigaElenco inherits Rectangle {
             testo: root.voce.pulsanti[0].delicato ? "Apri" : root.voce.pulsanti[0].testo;
             tipo: RegolaPulsanti.tipo(root.voce.pulsanti.length == 1, root.voce.pulsanti[0].delicato);
             altezza: 32px;
-            raggio: 9px;
+            raggio: Tema.raggio-pulsante;
             largo-min: 72px;
             anello: root.fuoco-pulsante == 0;
             chiede-fuoco: root.fuoco-pulsante == 0;
@@ -209,7 +209,7 @@ export component RigaElenco inherits Rectangle {
             testo: root.voce.pulsanti[1].delicato ? "Apri" : root.voce.pulsanti[1].testo;
             tipo: RegolaPulsanti.tipo(true, root.voce.pulsanti[1].delicato);
             altezza: 32px;
-            raggio: 9px;
+            raggio: Tema.raggio-pulsante;
             largo-min: 72px;
             anello: root.fuoco-pulsante == 1;
             chiede-fuoco: root.fuoco-pulsante == 1;

@@ -287,7 +287,7 @@ export component Permesso inherits Rectangle {
         height: root.height - self.y - root.alto-fondo - 8px;
         border-radius: Tema.raggio-xl;
         background: Tema.nero;
-        border-width: 1px;
+        border-width: Tema.filo-1;
         border-color: Tema.filo;
 
         // Cosa è il testo, dallo strumento (ruling del coordinatore, fix 1): «TERMINALE» per un
@@ -413,7 +413,7 @@ export component Permesso inherits Rectangle {
             Rectangle {
                 height: 20px;
                 width: chip.preferred-width + 12px;
-                border-radius: 6px;
+                border-radius: Tema.raggio-xs;
                 background: Tema.g3;
 
                 chip := Text {
