@@ -178,10 +178,10 @@ export component Cornice inherits Window {
         // Filo intorno al contenuto: il riquadro web sta dentro, la cornice tutt'intorno.
         Rectangle {
             visible: !con-schede;
-            x: contenuto-x - 1px;
-            y: contenuto-y - 1px;
-            width: contenuto-l + 2px;
-            height: contenuto-a + 2px;
+            x: contenuto-x - Tema.filo-1;
+            y: contenuto-y - Tema.filo-1;
+            width: contenuto-l + 2 * Tema.filo-1;
+            height: contenuto-a + 2 * Tema.filo-1;
             border-width: Tema.filo-1;
             border-color: Tema.vetro-bordo;
         }

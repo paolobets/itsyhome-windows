@@ -716,81 +716,129 @@ fn ui_senza_colori_a_mano() {
     assert!(trovati.is_empty(), "colori scritti a mano fuori da tema.slint:\n{}", trovati.join("\n"));
 }
 
-/// Eccezioni con nome del recinto delle misure (`ui_senza_misure_a_mano`): `(fine del percorso,
-/// frammento della riga, motivo)`. Una riga è esente se il percorso finisce così e il codice la
-/// contiene. Le note «Task N» dicono quale task del giro grafico le toglie.
-const ECCEZIONI_MISURE: &[(&str, &str, &str)] = &[
+/// Eccezioni con nome del recinto delle misure (`ui_senza_misure_a_mano`): `(file relativo ai
+/// crate, frammento della violazione, quante volte scatta, motivo)`. Una violazione è esente se è
+/// in quel file e il suo testo contiene il frammento; il numero dev'essere esatto. Le note «Task N»
+/// dicono quale task del giro grafico le toglie.
+const ECCEZIONI_MISURE: &[(&str, &str, usize, &str)] = &[
     // Glifi disegnati a pixel, non componenti: la forma è la misura.
-    ("ui/componenti.slint", "border-radius: 2px", "glifo della batteria: contorno 17 × 8"),
-    ("ui/componenti.slint", "border-radius: 1px", "glifo della batteria: riempimento"),
-    ("ui/guscio/segno_livello.slint", "border-radius: 1px", "segno del livello «informazione»: trattino 11 × 2"),
-    ("ui/pillola.slint", "1.5px : 0px", "puntino del livello nella pillola: contorno del «guarda»"),
-    ("ui/pillola.slint", "border-radius: 3px", "barra del volume della pillola: 40 × 6, raggio metà altezza"),
-    ("ui/pillola.slint", "Tema.caldo-2", "occhi: il bagliore dell'allerta ha la tinta degli occhi"),
-    ("gestione/ui/cornice.slint", "Tema.petalo-1", "marchio di Gestione: pallino con i tre petali"),
+    ("assistente/ui/componenti.slint", "border-radius: 2px", 1, "glifo della batteria: contorno 17 × 8"),
+    ("assistente/ui/componenti.slint", "border-radius: 1px", 1, "glifo della batteria: riempimento"),
+    ("assistente/ui/componenti.slint", "border-top-right-radius: 1px", 1, "glifo della batteria: punta"),
+    ("assistente/ui/componenti.slint", "border-bottom-right-radius: 1px", 1, "glifo della batteria: punta"),
+    ("assistente/ui/guscio/segno_livello.slint", "border-radius: 1px", 1, "segno del livello «informazione»: trattino 11 × 2"),
+    ("assistente/ui/pillola.slint", "1.5px : 0px", 1, "puntino del livello nella pillola: contorno del «guarda»"),
+    ("assistente/ui/pillola.slint", "border-radius: 3px", 1, "barra del volume della pillola: 40 × 6, raggio metà altezza"),
+    ("assistente/ui/pillola.slint", "Tema.caldo-2", 1, "occhi: il bagliore dell'allerta ha la tinta degli occhi"),
+    ("gestione/ui/cornice.slint", "Tema.petalo-1", 1, "marchio di Gestione: pallino con i tre petali"),
     // Barre e tracce sottili: il raggio è metà dello spessore (2 su 4, 1,5 su 3).
-    ("ui/impianti/misure.slint", "border-radius: 2px", "tracce da 4 px delle misure e del volume: raggio metà spessore"),
+    ("assistente/ui/impianti/misure.slint", "border-radius: 2px", 4, "tracce da 4 px delle misure e del volume: raggio metà spessore"),
     // Task 2: li sostituiscono i componenti condivisi (barra di scorrimento, campo, anello).
-    ("ui/guscio/pagina.slint", "border-radius: 2px", "Task 2: barra di scorrimento della pagina"),
-    ("ui/impianti/comandi.slint", "border-radius: 1.5px", "Task 2: barra di scorrimento dei Comandi"),
-    ("ui/impianti/elenco_dettaglio.slint", "border-radius: 1.5px", "Task 2: barra di scorrimento dell'elenco"),
-    ("ui/impostazioni.slint", "errore != \"\" ? 2px : 1px", "Task 2: bordo del campo di Impostazioni (2 px in errore)"),
-    ("ui/guscio/ricerca.slint", "Tema.sul-pixel(1.5px)", "Task 2: bordo del campo di ricerca"),
+    ("assistente/ui/guscio/pagina.slint", "border-radius: 2px", 2, "Task 2: barra di scorrimento della pagina"),
+    ("assistente/ui/impianti/comandi.slint", "border-radius: 1.5px", 2, "Task 2: barra di scorrimento dei Comandi"),
+    ("assistente/ui/impianti/elenco_dettaglio.slint", "border-radius: 1.5px", 1, "Task 2: barra di scorrimento dell'elenco"),
+    ("assistente/ui/impostazioni.slint", "errore != \"\" ? 2px : 1px", 1, "Task 2: bordo del campo di Impostazioni (2 px in errore)"),
+    ("assistente/ui/guscio/ricerca.slint", "Tema.sul-pixel(1.5px)", 1, "Task 2: bordo del campo di ricerca"),
     // Dispositivi accesi: il colore è la loro tinta, non uno stato.
-    ("ui/impianti/comandi.slint", "Tema.luce-accesa", "luce accesa: il riquadro dell'icona si fa giallo"),
+    ("assistente/ui/impianti/comandi.slint", "Tema.luce-accesa", 1, "luce accesa: il riquadro dell'icona si fa giallo"),
     // Task 9: Impostazioni dice «errore» e «ok» con la tavolozza grezza (FE A2).
-    ("ui/impostazioni.slint", "Tema.caldo-", "Task 9: errore e conferma di Impostazioni con la tavolozza grezza"),
-    ("ui/impostazioni.slint", "Tema.presa-accesa", "Task 9: l'esito positivo di Impostazioni è `fatto`"),
-    ("ui/impostazioni.slint", "Tema.luce-accesa", "Task 9: la stella dei preferiti non è un dispositivo acceso"),
+    ("assistente/ui/impostazioni.slint", "Tema.caldo-", 13, "Task 9: errore e conferma di Impostazioni con la tavolozza grezza"),
+    ("assistente/ui/impostazioni.slint", "Tema.presa-accesa", 2, "Task 9: l'esito positivo di Impostazioni è `fatto`"),
+    ("assistente/ui/impostazioni.slint", "Tema.luce-accesa", 2, "Task 9: la stella dei preferiti non è un dispositivo acceso"),
 ];
 
-/// Il primo letterale `px` diverso da zero nel valore di una proprietà di misura (`font-size`,
-/// `border-radius`, `letter-spacing`, `border-width`) di una riga di codice, se c'è. `0px` è
-/// «niente», non una misura. Un `Tema.x` o un'espressione senza `px` non conta.
-fn misura_a_mano(codice: &str) -> Option<String> {
-    for chiave in ["font-size:", "border-radius:", "letter-spacing:", "border-width:"] {
-        let Some(i) = codice.find(chiave) else { continue };
-        let valore = codice[i + chiave.len()..].split(';').next().unwrap_or("");
-        let c: Vec<char> = valore.chars().collect();
-        let mut j = 0;
-        while j < c.len() {
-            // Un numero (anche negativo o decimale) non attaccato a un nome (`filo-1`, `a_2`).
-            let nel_nome = j > 0
-                && (c[j - 1].is_alphanumeric()
-                    || c[j - 1] == '_'
-                    || c[j - 1] == '.'
-                    || (c[j - 1] == '-' && j >= 2 && c[j - 2].is_alphabetic()));
-            if c[j].is_ascii_digit() && !nel_nome {
-                let mut f = j;
-                while f < c.len() && (c[f].is_ascii_digit() || c[f] == '.') {
-                    f += 1;
-                }
-                let numero: String = c[j..f].iter().collect();
-                let seguito_da_px = c[f..].iter().take(2).collect::<String>() == "px";
-                if seguito_da_px && numero.parse::<f64>().is_ok_and(|n| n != 0.0) {
-                    return Some(format!("{chiave} … {numero}px"));
-                }
-                j = f;
-            } else {
-                j += 1;
+/// Il primo letterale `px` diverso da zero in un valore, se c'è. `0px` è «niente», non una
+/// misura. Un `Tema.x` o un'espressione senza `px` non conta.
+fn px_a_mano(valore: &str) -> Option<String> {
+    let c: Vec<char> = valore.chars().collect();
+    let mut j = 0;
+    while j < c.len() {
+        // Un numero (anche negativo o decimale) non attaccato a un nome (`filo-1`, `a_2`).
+        let nel_nome = j > 0
+            && (c[j - 1].is_alphanumeric()
+                || c[j - 1] == '_'
+                || c[j - 1] == '.'
+                || (c[j - 1] == '-' && j >= 2 && c[j - 2].is_alphabetic()));
+        if c[j].is_ascii_digit() && !nel_nome {
+            let mut f = j;
+            while f < c.len() && (c[f].is_ascii_digit() || c[f] == '.') {
+                f += 1;
             }
+            let numero: String = c[j..f].iter().collect();
+            let seguito_da_px = c[f..].iter().take(2).collect::<String>() == "px";
+            if seguito_da_px && numero.parse::<f64>().is_ok_and(|n| n != 0.0) {
+                return Some(format!("{numero}px"));
+            }
+            j = f;
+        } else {
+            j += 1;
         }
     }
     None
 }
 
+/// Le misure scritte a mano in un testo `.slint` intero: `(riga di partenza, istruzione)`.
+/// Le proprietà di misura sono `font-size`, `letter-spacing`, `border-width`, ogni `…-radius` e
+/// il `raggio` dei componenti. Il valore va dai due punti al `;`, anche su più righe (il commento
+/// `//` è tolto prima), e la riga è quella in cui comincia la proprietà.
+fn misure_nel_testo(testo: &str) -> Vec<(usize, String)> {
+    let pulito: String = testo.lines().map(senza_commento).collect::<Vec<_>>().join("\n");
+    let mut trovate = Vec::new();
+    for chiave in ["font-size:", "radius:", "letter-spacing:", "border-width:", "raggio:"] {
+        for (i, _) in pulito.match_indices(chiave) {
+            // Il nome intero della proprietà: risale finché i caratteri sono di un identificatore.
+            let inizio = pulito[..i]
+                .char_indices()
+                .rev()
+                .find(|(_, c)| !(c.is_ascii_alphanumeric() || *c == '-' || *c == '_'))
+                .map_or(0, |(p, c)| p + c.len_utf8());
+            let nome = &pulito[inizio..i + chiave.len()];
+            // `radius:` vale solo come `…-radius:`; `raggio:` solo se è proprio quel nome.
+            if (chiave == "radius:" && !nome.ends_with("-radius:")) || (chiave == "raggio:" && nome != chiave) {
+                continue;
+            }
+            let valore = pulito[i + chiave.len()..].split(';').next().unwrap_or("");
+            if px_a_mano(valore).is_some() {
+                let riga = pulito[..i].matches('\n').count() + 1;
+                trovate.push((riga, format!("{nome} {}", valore.split_whitespace().collect::<Vec<_>>().join(" "))));
+            }
+        }
+    }
+    trovate.sort();
+    trovate
+}
+
 #[test]
 fn riconosce_le_misure_a_mano() {
-    assert!(misura_a_mano("font-size: 18px;").is_some());
-    assert!(misura_a_mano("letter-spacing: -0.27px;").is_some());
-    assert!(misura_a_mano("border-width: errore != \"\" ? 2px : 1px;").is_some());
-    assert!(misura_a_mano("border-width: Tema.sul-pixel(1.5px);").is_some());
-    assert!(misura_a_mano("border-radius: root.h / 2;").is_none());
-    assert!(misura_a_mano("border-width: root.scelta ? Tema.filo-1 : 0px;").is_none());
-    assert!(misura_a_mano("font-size: root.numerica ? Tema.testo-valore : Tema.testo-corpo;").is_none());
+    let a_mano = |t: &str| !misure_nel_testo(t).is_empty();
+    assert!(a_mano("font-size: 18px;"));
+    assert!(a_mano("letter-spacing: -0.27px;"));
+    assert!(a_mano("border-width: errore != \"\" ? 2px : 1px;"));
+    assert!(a_mano("border-width: Tema.sul-pixel(1.5px);"));
+    assert!(!a_mano("border-radius: root.h / 2;"));
+    assert!(!a_mano("border-width: root.scelta ? Tema.filo-1 : 0px;"));
+    assert!(!a_mano("font-size: root.numerica ? Tema.testo-valore : Tema.testo-corpo;"));
     // Un nome di token che contiene una cifra non è un letterale.
-    assert!(misura_a_mano("border-width: Tema.filo-1;").is_none());
-    assert!(misura_a_mano("height: 18px; font-size: Tema.testo-piccolo;").is_none());
+    assert!(!a_mano("border-width: Tema.filo-1;"));
+    assert!(!a_mano("height: 18px; font-size: Tema.testo-piccolo;"));
+    // Un `raggio` con un altro nome (`alto-raggio`) non è la proprietà dei componenti.
+    assert!(!a_mano("alto-raggio: 20px;"));
+}
+
+#[test]
+fn misure_a_mano_anche_a_capo_e_nel_raggio() {
+    // Un valore che va a capo prima del `;` è ancora il valore della proprietà.
+    assert_eq!(misure_nel_testo("font-size: tessera ? Tema.testo-tessera\n    : 18px;\n").len(), 1);
+    assert_eq!(misure_nel_testo("letter-spacing: a ? Tema.x\n    : (b ? Tema.y\n    : -0.27px);").len(), 1);
+    // Anche la proprietà `raggio:` dei componenti e le varianti `border-*-radius:`.
+    assert_eq!(misure_nel_testo("if x: Anello { raggio: 20px; }").len(), 1);
+    assert_eq!(misure_nel_testo("border-top-right-radius: 1px;").len(), 1);
+    // La riga della proprietà è quella di partenza.
+    assert_eq!(misure_nel_testo("a;\nfont-size: x\n  : 18px;")[0].0, 2);
+    // Niente falsi positivi: token, zero, commento, misure di altre proprietà.
+    assert!(misure_nel_testo("font-size: x\n    : Tema.testo-valore;\nheight: 18px;").is_empty());
+    assert!(misure_nel_testo("border-radius: Tema.raggio-xl; // era 16px").is_empty());
+    assert!(misure_nel_testo("raggio: Tema.raggio-carta;\nborder-width: 0px;").is_empty());
 }
 
 #[test]
@@ -801,43 +849,45 @@ fn ui_senza_misure_a_mano() {
     // accesi (`luce-accesa`, `presa-accesa`) usati per dire uno stato. Le eccezioni stanno, con
     // nome e motivo, in `ECCEZIONI_MISURE`; una eccezione che non scatta più è un errore (la
     // lista non deve invecchiare).
+    let radice = Path::new(env!("CARGO_MANIFEST_DIR")).parent().expect("cartella dei crate").to_path_buf();
     let mut trovati = Vec::new();
-    let mut usate = vec![false; ECCEZIONI_MISURE.len()];
+    let mut usate = vec![0usize; ECCEZIONI_MISURE.len()];
     for percorso in file_slint() {
-        if percorso.file_name().is_some_and(|n| n == "tema.slint") {
+        // Percorso relativo ai crate, senza `..`: `assistente/ui/pillola.slint`, `gestione/ui/…`.
+        let nome = percorso.to_string_lossy().replace('\\', "/").replace("assistente/../gestione", "gestione");
+        let nome = nome.strip_prefix(&radice.to_string_lossy().replace('\\', "/")).unwrap_or(&nome).trim_start_matches('/').to_string();
+        if nome == "assistente/ui/tema.slint" {
             continue;
         }
-        let nome = percorso.to_string_lossy().replace('\\', "/");
         let testo = std::fs::read_to_string(&percorso).expect("file .slint leggibile");
+        let mut violazioni: Vec<(usize, String)> = misure_nel_testo(&testo);
         for (n, riga) in testo.lines().enumerate() {
             let codice = senza_commento(riga);
-            let mut cosa = Vec::new();
-            if let Some(m) = misura_a_mano(codice) {
-                cosa.push(m);
-            }
             for tavolozza in ["Tema.caldo-", "Tema.petalo-", "Tema.luce-accesa", "Tema.presa-accesa"] {
                 if codice.contains(tavolozza) {
-                    cosa.push(format!("colore grezzo {tavolozza}…"));
+                    violazioni.push((n + 1, format!("colore grezzo {tavolozza}… {}", codice.trim())));
                 }
             }
-            if cosa.is_empty() {
-                continue;
-            }
-            let esente = ECCEZIONI_MISURE.iter().position(|(fine, frammento, _)| nome.ends_with(fine) && codice.contains(frammento));
+        }
+        // Ogni violazione cerca la sua eccezione (file uguale, frammento contenuto).
+        for (riga, testo_violazione) in violazioni {
+            let esente = ECCEZIONI_MISURE.iter().position(|(file, frammento, _, _)| *file == nome && testo_violazione.contains(frammento));
             match esente {
-                Some(k) => usate[k] = true,
-                None => trovati.push(format!("{}:{}: {} — {}", percorso.display(), n + 1, cosa.join(", "), riga.trim())),
+                Some(k) => usate[k] += 1,
+                None => trovati.push(format!("{nome}:{riga}: {testo_violazione}")),
             }
         }
     }
-    let inutili: Vec<String> = ECCEZIONI_MISURE
+    // Ogni eccezione scatta esattamente quante volte dichiarato: né di meno (è invecchiata) né
+    // di più (si è infilata una riga nuova sotto la sua ombra).
+    let sbagliate: Vec<String> = ECCEZIONI_MISURE
         .iter()
         .zip(&usate)
-        .filter(|(_, u)| !**u)
-        .map(|((fine, frammento, _), _)| format!("{fine}: «{frammento}»"))
+        .filter(|((_, _, attese, _), trovate)| attese != *trovate)
+        .map(|((file, frammento, attese, _), trovate)| format!("{file}: «{frammento}» scatta {trovate} volte, attese {attese}"))
         .collect();
     assert!(trovati.is_empty(), "misure o colori grezzi fuori da tema.slint:\n{}", trovati.join("\n"));
-    assert!(inutili.is_empty(), "eccezioni che non scattano più (da togliere):\n{}", inutili.join("\n"));
+    assert!(sbagliate.is_empty(), "eccezioni da aggiornare:\n{}", sbagliate.join("\n"));
 }
 
 #[test]

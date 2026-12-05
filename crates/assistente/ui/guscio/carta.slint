@@ -227,7 +227,7 @@ export component Posto inherits Rectangle {
         accessible-action-default => { root.scelta(root.k * 2); }
     }
 
-    if root.anello && root.fuoco == root.k * 2: Anello { raggio: 20px; }
+    if root.anello && root.fuoco == root.k * 2: Anello { raggio: Tema.raggio-carta; }
 
     // Il bottone d'azione: bianco 32, l'icona dell'azione in nero. Solo per i moduli con
     // un'azione; nascosto (trasparente) a riposo, raggiungibile da Tab dopo il corpo.
