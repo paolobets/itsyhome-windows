@@ -7,9 +7,10 @@
 //! ottimistico dei tocchi in corso, così una luce appena spenta esce subito da «Luci accese», dal
 //! conteggio e da «Spegni tutte», senza aspettare la conferma di Home Assistant.
 
-use super::casa::{gradi, COLLEGA, RIPROVA, SPEGNI};
+use super::casa::{gradi, COLLEGA, IMPOSTAZIONI, RIPROVA, SPEGNI};
 use super::registro::tono_ui;
 use super::{Tono, R1};
+use crate::delicata::TIENI_PER;
 use crate::ottimismo::Ottimismo;
 use crate::pannello::icona;
 use crate::ponte::{
@@ -20,6 +21,7 @@ use crate::{CardUi, FiltroUi, SintesiUi, StatoPaginaUi, TipoCardUi, TipoStatoPag
 use casa_core::eventi::StatoConnessione;
 use casa_core::types::{AppEntity, MenuData, Room};
 use std::collections::HashMap;
+use std::time::Duration;
 
 /// «★ Preferiti»: solo se fra i preferiti scelti c'è qualcosa che non è una scena (le scene preferite
 /// stanno nella fila «SCENE»).
@@ -149,8 +151,12 @@ pub fn scene(menu: &MenuData, filtro: &str) -> Vec<Preferito> {
 }
 
 /// Le luci accese di adesso di un filtro: quelle della stanza se il filtro è una stanza, altrimenti
-/// quelle di tutta la casa. È il numero di «{a} accese su {n}» e di «Spegni la stanza».
+/// quelle di tutta la casa. È il numero di «{a} accese su {n}» e di «Spegni la stanza». In «Preferiti»
+/// (Giro grafico, Task 6, A5) sono le luci accese **fra i preferiti**: la testata parla di ciò che si vede.
 pub fn luci_accese_del_filtro(menu: &MenuData, filtro: &str, ottimismo: &Ottimismo<bool>) -> usize {
+    if filtro == FILTRO_PREFERITI {
+        return del_filtro(menu, filtro, ottimismo).iter().filter(|p| p.entity_id.starts_with("light.") && p.acceso && p.disponibile).count();
+    }
     match stanza_di(menu, filtro) {
         Some(r) => luci_accese_in(menu, Some(&r.area_id), ottimismo).len(),
         None => luci_accese_ora(menu, ottimismo).len(),
@@ -225,21 +231,22 @@ pub fn card(p: &Preferito, connesso: bool) -> CardUi {
             }
             Tipo::Scena => ("Scena".to_owned(), String::new()),
             Tipo::Lettura => match numerico.clone() {
-                Some(v) => (p.nome.clone(), v),
-                None => (p.valore.clone(), String::new()),
+                Some(v) => (nome_breve(&p.nome), v),
+                None => (concorda(p, &p.valore), String::new()),
             },
         }
     };
-    let sola_lettura = p.tipo == Tipo::Lettura && delicata.is_none();
+    let sola_lettura = p.tipo == Tipo::Lettura && delicata.is_none() && p.disponibile;
     // Un sensore numerico ha per parola il nome: per Narrator il nome una volta sola.
-    // (una card delicata la dice in minuscolo, dentro la frase: «Garage, aperta, tieni premuto…»).
+    // (una card delicata la dice in minuscolo, dentro la frase: «Garage, aperto, tieni premuto…»;
+    // una non disponibile la dice in minuscolo e basta: «Lampada, non disponibile»).
     let parola_minuscola = parola.to_lowercase();
-    let parola_detta = if delicata.is_some() {
+    let parola_detta = if delicata.is_some() || (!p.disponibile && !errore) {
         Some(parola_minuscola.as_str())
     } else {
         numerico.is_none().then_some(parola.as_str())
     };
-    let istruzione = delicata.map(|a| format!("tieni premuto 4 secondi per {}", a.infinito()));
+    let istruzione = delicata.map(|a| format!("tieni premuto {} secondi per {}", TIENI_PER.as_secs(), a.infinito()));
     let narratore = [Some(p.nome.as_str()), parola_detta, Some(valore.as_str()), istruzione.as_deref(), sola_lettura.then_some("sola lettura")]
         .into_iter()
         .flatten()
@@ -256,8 +263,18 @@ pub fn card(p: &Preferito, connesso: bool) -> CardUi {
         },
         verbo: delicata.map_or("", |a| a.verbo).into(),
         azione: delicata.map(|a| azione_card(&p.entity_id, &a)).unwrap_or_default().into(),
+        // La delicata si spiega da sé (A1): cosa dice al passaggio e col fuoco, dopo un clic breve e
+        // durante la pressione («{corso} fra 3…»).
+        suggerimento: delicata.map(|a| format!("Tieni premuto: {}", a.verbo)).unwrap_or_default().into(),
+        promemoria: delicata
+            .map(|a| format!("Tieni premuto {} s per {}", TIENI_PER.as_secs(), a.infinito()))
+            .unwrap_or_default()
+            .into(),
+        corso: delicata.map_or("", |a| a.prima_persona()).into(),
+        non_disponibile: !p.disponibile,
         genere: genere(p),
-        nome: p.nome.as_str().into(),
+        // Una lettura col nome breve (A28): il tipo lo dice l'icona; il nome intero sta in `narratore`.
+        nome: if p.tipo == Tipo::Lettura && delicata.is_none() { nome_breve(&p.nome) } else { p.nome.clone() }.into(),
         stato: parola.into(),
         valore: valore.into(),
         acceso,
@@ -267,7 +284,83 @@ pub fn card(p: &Preferito, connesso: bool) -> CardUi {
         iniziale: Default::default(),
         tinta: 0,
         narratore: narratore.into(),
+        // L'esito di una pressione lunga lo mette il ponte, per 3 s (`con_esito`).
+        esito: Default::default(),
+        esito_errore: false,
     }
+}
+
+/// Le parole che dicono il tipo di una lettura («Temperatura soggiorno»): l'icona lo dice già, la
+/// card tiene il resto (Giro grafico, Task 6, A28).
+const PAROLE_DEL_TIPO: [&str; 8] = ["temperatura", "umidità", "luminosità", "pressione", "sensore", "tapparella", "tenda", "termostato"];
+/// Le preposizioni che restano in testa dopo averla tolta («Temperatura **della** camera»).
+const PREPOSIZIONI: [&str; 7] = ["di", "del", "dello", "della", "dei", "degli", "delle"];
+
+/// Il nome breve di una lettura: via la parola del tipo in testa e la preposizione che la seguiva
+/// («Temperatura soggiorno» → «Soggiorno», «Tapparella camera da letto» → «Camera da letto»).
+/// Resta com'è se non c'è nulla da togliere o se non resterebbe nulla. Il nome intero lo legge
+/// Narrator (`CardUi.narratore`).
+pub fn nome_breve(nome: &str) -> String {
+    let mut parole = nome.split_whitespace();
+    let Some(prima) = parole.next() else { return nome.to_owned() };
+    if !PAROLE_DEL_TIPO.contains(&prima.to_lowercase().as_str()) {
+        return nome.to_owned();
+    }
+    let resto: Vec<&str> = parole.collect();
+    let da = resto.first().is_some_and(|p| PREPOSIZIONI.contains(&p.to_lowercase().as_str())) as usize;
+    let resto = &resto[da.min(resto.len())..];
+    let Some((testa, coda)) = resto.split_first() else { return nome.to_owned() };
+    let mut lettere = testa.chars();
+    let iniziale: String = lettere.next().map(|c| c.to_uppercase().collect()).unwrap_or_default();
+    std::iter::once(format!("{iniziale}{}", lettere.as_str())).chain(coda.iter().map(|p| (*p).to_owned())).collect::<Vec<_>>().join(" ")
+}
+
+/// Lo stato di un ingresso concordato col dispositivo (A9): garage e cancelli «Aperto» e «Chiuso»,
+/// serrature «Bloccata» e «Sbloccata» (una serratura inceppata è «Inceppata»: «Bloccata» è la chiusa).
+/// Una tapparella, che è femminile, resta «Aperta» e «Chiusa»; le parole in movimento («In
+/// apertura…») non hanno genere e restano.
+fn concorda(p: &Preferito, parola: &str) -> String {
+    if p.entity_id.starts_with("lock.") {
+        return match parola {
+            "Chiusa" => "Bloccata",
+            "Aperta" => "Sbloccata",
+            "Bloccata" => "Inceppata",
+            altro => altro,
+        }
+        .to_owned();
+    }
+    if p.classe.is_empty() {
+        return parola.to_owned();
+    }
+    for (femminile, maschile) in [("Aperta", "Aperto"), ("Chiusa", "Chiuso")] {
+        if let Some(resto) = parola.strip_prefix(femminile) {
+            return format!("{maschile}{resto}");
+        }
+    }
+    parola.to_owned()
+}
+
+/// «Chiusura inviata» / «Apertura inviata»: il comando è partito (non dice che la porta si sia
+/// mossa: lo dice Home Assistant, con «In chiusura…», e nessuno stato si dipinge in anticipo).
+pub fn esito_inviato(verbo: &str) -> &'static str {
+    if verbo == "apri" { "Apertura inviata" } else { "Chiusura inviata" }
+}
+
+/// La pressione lunga non ha mandato nulla (la guardia ha detto no, o nessuno sa eseguirla).
+pub const ESITO_NON_PARTITO: &str = "Non partito, riprova";
+
+/// La card con l'esito dell'ultima pressione lunga (3 s, poi lo toglie il ponte): `esito` prende il
+/// posto della seconda riga e Narrator lo legge in coda al nome. `errore`: è un rifiuto.
+pub fn con_esito(mut c: CardUi, esito: &str, errore: bool) -> CardUi {
+    c.narratore = format!("{}, {}", c.narratore, esito.to_lowercase()).into();
+    c.esito = esito.into();
+    c.esito_errore = errore;
+    c
+}
+
+/// «Spegni le 3 luci» (la casa: il verbo dice l'ambito e quante luci spegne), «Spegni la luce» se ce n'è una.
+fn spegni_le(n: usize) -> String {
+    if n == 1 { "Spegni la luce".into() } else { format!("Spegni le {n} luci") }
 }
 
 /// L'id dell'azione di una card delicata: «entity_id/verbo» (con `casa` fa l'id «casa/cover.garage/chiudi»
@@ -278,43 +371,66 @@ pub fn azione_card(entity_id: &str, a: &AzioneDelicata) -> String {
 }
 
 /// Una frase dell'azione della testata: (id, testo, primaria, con l'icona).
-type Azione = (&'static str, &'static str, bool, bool);
+type Azione = (&'static str, String, bool, bool);
 
-/// La sintesi in cima alla pagina. Il titolo è `r1.fatto` (lo stesso della carta) nei filtri della
-/// casa e il nome della stanza in una stanza, col suo «{a} accese su {n}» (o «{n} dispositivi»).
-/// `accese`: le luci accese **del filtro come si vedono adesso** (`luci_accese_del_filtro`: con
-/// l'ottimismo), per il «Spegni tutte» e il «Spegni la stanza» che spariscono al tocco. Azioni:
-/// «Spegni tutte» primaria (bianca, con l'icona) nei filtri della casa, «Spegni la stanza»
-/// secondaria in una stanza, «Riprova» o «Collega» secondarie a casa scollegata coi dati, che dice
-/// anche «dati delle 10:42» (senza dati l'azione è nello stato della pagina, una volta sola).
+/// «{a} accese su {n}», «1 accesa su {n}», «{n} dispositivi» se nessuna è accesa.
+fn accese_su(accese: usize, n: usize) -> String {
+    match accese {
+        0 => dispositivi(n),
+        1 => format!("1 accesa su {n}"),
+        a => format!("{a} accese su {n}"),
+    }
+}
+
+/// La sintesi in cima alla pagina, **del filtro scelto** (Giro grafico, Task 6, A5): il titolo è
+/// `r1.fatto` (lo stesso della carta) in «Luci accese» e «Tutta la casa», «Preferiti» in «Preferiti»
+/// e il nome della stanza in una stanza, questi ultimi due col loro «{a} accese su {n}» (o «{n}
+/// dispositivi»). `accese`: le luci accese **del filtro come si vedono adesso**
+/// (`luci_accese_del_filtro`: con l'ottimismo), per il «Spegni la stanza» che sparisce al tocco;
+/// `accese_casa`: quelle di tutta la casa, il numero del «Spegni le 3 luci». Azioni: il verbo dice
+/// l'ambito, con il numero: «Spegni le 3 luci» primaria (bianca, con l'icona) nei filtri della casa,
+/// anche in «Preferiti» (spegne la casa, e il numero lo dice), «Spegni la stanza» secondaria in una
+/// stanza; «Riprova» o «Collega» secondarie a casa scollegata coi dati, che dice anche «ultimo
+/// contatto 10:42» (senza dati l'azione è nello stato della pagina, una volta sola).
 /// Niente «aggiornato ora»: servirebbe un orologio che lo rinfresca.
-pub fn sintesi(stato: &StatoConnessione, r1: &R1, filtro: &str, menu: Option<&MenuData>, accese: usize, dati_delle: Option<&str>) -> SintesiUi {
+pub fn sintesi(
+    stato: &StatoConnessione,
+    r1: &R1,
+    filtro: &str,
+    menu: Option<&MenuData>,
+    accese: usize,
+    accese_casa: usize,
+    dati_delle: Option<&str>,
+) -> SintesiUi {
+    let spegni_casa = || (accese_casa > 0).then(|| (SPEGNI, spegni_le(accese_casa), true, true));
     let (tono, titolo, sotto, azione): (Tono, String, String, Option<Azione>) = match (stato, menu) {
         (StatoConnessione::NonConfigurato, _) => (Tono::Vuoto, r1.fatto.clone(), String::new(), None),
         // In connessione con dati vecchi (a ogni tentativo): come scollegata con dati, più sotto.
         (StatoConnessione::InConnessione, None) | (StatoConnessione::Connesso, None) => (Tono::Calmo, r1.fatto.clone(), String::new(), None),
         (StatoConnessione::Connesso, Some(m)) => match stanza_di(m, filtro) {
-            Some(r) => {
-                let n = r.entities.len();
-                let sotto = match accese {
-                    0 => dispositivi(n),
-                    1 => format!("1 accesa su {n}"),
-                    a => format!("{a} accese su {n}"),
-                };
-                (Tono::Calmo, r.name.clone(), sotto, (accese > 0).then_some((SPEGNI_STANZA, "Spegni la stanza", false, true)))
+            Some(r) => (
+                Tono::Calmo,
+                r.name.clone(),
+                accese_su(accese, r.entities.len()),
+                (accese > 0).then(|| (SPEGNI_STANZA, "Spegni la stanza".to_owned(), false, true)),
+            ),
+            None if filtro == FILTRO_PREFERITI => {
+                let n = m.favorites.iter().filter(|e| !matches!(e, AppEntity::Scene(_))).count();
+                (Tono::Calmo, "Preferiti".into(), accese_su(accese, n), spegni_casa())
             }
-            None => (Tono::Calmo, r1.fatto.clone(), String::new(), (accese > 0).then_some((SPEGNI, "Spegni tutte", true, true))),
+            None => (Tono::Calmo, r1.fatto.clone(), String::new(), spegni_casa()),
         },
         // Scollegata: Riprova se la casa non risponde, Collega se serve un passo nelle Impostazioni.
         // Senza dati l'azione sta solo nello stato della pagina (fuori servizio, con lo stesso
         // pulsante): un solo «Riprova», come Collegamenti nello stato vuoto (revisione finale di F3).
+        // Senza dati il sotto è vuoto: «nessun dato» lo dice già il corpo, una volta sola (A16).
         _ => {
-            let sotto = dati_delle.map_or_else(|| "nessun dato".to_owned(), |ora| format!("dati delle {ora}"));
-            let azione = if riprovabile(stato) { (RIPROVA, "Riprova", false, false) } else { (COLLEGA, "Collega", false, false) };
+            let sotto = dati_delle.map_or_else(String::new, |ora| format!("ultimo contatto {ora}"));
+            let azione = if riprovabile(stato) { (RIPROVA, "Riprova".to_owned(), false, false) } else { (COLLEGA, "Collega".to_owned(), false, false) };
             (Tono::Fermo, r1.fatto.clone(), sotto, menu.map(|_| azione))
         }
     };
-    let (azione_id, azione_testo, azione_primaria, con_icona) = azione.unwrap_or(("", "", false, false));
+    let (azione_id, azione_testo, azione_primaria, con_icona) = azione.unwrap_or(("", String::new(), false, false));
     SintesiUi {
         tono: tono_ui(tono),
         titolo: titolo.into(),
@@ -330,18 +446,43 @@ pub fn sintesi(stato: &StatoConnessione, r1: &R1, filtro: &str, menu: Option<&Me
     }
 }
 
+/// Com'è andato l'ultimo «Riprova» della pagina fuori servizio (Giro grafico, Task 6, A16): il
+/// pulsante dice «Provo…» finché il tentativo è in corso, poi la pagina dice l'esito.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Riprova {
+    #[default]
+    Nessuna,
+    InCorso,
+    Fallita,
+}
+
+/// Da quanto la casa non risponde, a parole: «da 6 min», «da 1 h 5 min». Sotto il minuto niente: un
+/// «da 0 min» direbbe il falso o niente.
+pub fn da_quanto(da: Duration) -> Option<String> {
+    let minuti = da.as_secs() / 60;
+    match minuti {
+        0 => None,
+        1..=59 => Some(format!("da {minuti} min")),
+        _ if minuti.is_multiple_of(60) => Some(format!("da {} h", minuti / 60)),
+        _ => Some(format!("da {} h {} min", minuti / 60, minuti % 60)),
+    }
+}
+
 /// Lo stato della pagina (spec §5.6): non configurata → un invito con «Collega»; in connessione (o
 /// connessa) senza dati → primo avvio; scollegata senza dati → fuori servizio con la frase
-/// dell'errore, «Nessun dato» e «Riprova» (o «Collega» se non si può riprovare); con dati, connessa,
-/// scollegata o in connessione (a ogni tentativo di riconnessione) → la pagina piena; connessa
-/// senza dispositivi → vuoto, senza azione.
-pub fn stato(stato: &StatoConnessione, menu: Option<&MenuData>) -> StatoPaginaUi {
+/// dell'errore e **da quanto** («Casa non raggiungibile da 6 min»), senza ripetere «nessun dato», e «Riprova»
+/// (che dice «Provo…» e poi l'esito) con «Impostazioni della casa», o «Collega» se non si può
+/// riprovare; con dati, connessa, scollegata o in connessione (a ogni tentativo di riconnessione) →
+/// la pagina piena; connessa senza dispositivi → vuoto, senza azione. `fuori_da`: da quanto la
+/// casa non è connessa.
+pub fn stato(stato: &StatoConnessione, menu: Option<&MenuData>, fuori_da: Option<Duration>, riprova: Riprova) -> StatoPaginaUi {
     let frase = |tipo, frase: &str, sotto: &str, (azione_id, azione_testo): (&str, &str)| StatoPaginaUi {
         tipo,
         frase: frase.into(),
         sotto: sotto.into(),
         azione_id: azione_id.into(),
         azione_testo: azione_testo.into(),
+        ..Default::default()
     };
     match (stato, menu) {
         (StatoConnessione::NonConfigurato, _) => {
@@ -349,7 +490,11 @@ pub fn stato(stato: &StatoConnessione, menu: Option<&MenuData>) -> StatoPaginaUi
         }
         // Con dati vecchi la pagina resta piena anche mentre ci si riconnette (nessuna griglia che
         // sparisce e torna a ogni tentativo): vale il ramo «scollegata con dati» qui sotto.
-        (StatoConnessione::InConnessione, None) | (StatoConnessione::Connesso, None) => {
+        // (Durante un «Riprova» la pagina resta fuori servizio: «Provo…», non un primo avvio che
+        // fa sparire il pulsante a ogni tentativo.)
+        (StatoConnessione::InConnessione, None) | (StatoConnessione::Connesso, None)
+            if !(riprova == Riprova::InCorso && *stato == StatoConnessione::InConnessione) =>
+        {
             frase(TipoStatoPaginaUi::PrimoAvvio, "Mi collego alla casa", "", ("", ""))
         }
         (StatoConnessione::Connesso, Some(m)) => {
@@ -367,10 +512,23 @@ pub fn stato(stato: &StatoConnessione, menu: Option<&MenuData>) -> StatoPaginaUi
                 StatoConnessione::Errore(e) => frase_errore(e),
                 StatoConnessione::TokenNonValido => "Token non valido",
                 StatoConnessione::TokenMancante => "Token mancante",
+                StatoConnessione::InConnessione => "Casa non raggiungibile",
                 _ => "Casa non connessa",
             };
-            let azione = if riprovabile(scollegata) { (RIPROVA, "Riprova") } else { (COLLEGA, "Collega") };
-            frase(TipoStatoPaginaUi::FuoriServizio, intera, "Nessun dato", azione)
+            // L'età solo dove la frase dice «non raggiungibile» (un token rifiutato non ha una durata).
+            let eta = fuori_da.and_then(da_quanto).filter(|_| intera == "Casa non raggiungibile");
+            let intera = eta.map_or_else(|| intera.to_owned(), |e| format!("{intera} {e}"));
+            if !riprovabile(scollegata) {
+                return frase(TipoStatoPaginaUi::FuoriServizio, &intera, "", (COLLEGA, "Collega"));
+            }
+            let in_corso = riprova == Riprova::InCorso;
+            StatoPaginaUi {
+                sotto: if riprova == Riprova::Fallita { "Non risponde ancora" } else { "" }.into(),
+                azione2_id: IMPOSTAZIONI.into(),
+                azione2_testo: "Impostazioni della casa".into(),
+                azione_occupata: in_corso,
+                ..frase(TipoStatoPaginaUi::FuoriServizio, &intera, "", (RIPROVA, if in_corso { "Provo…" } else { "Riprova" }))
+            }
         }
     }
 }
@@ -396,6 +554,18 @@ mod test {
     use crate::{GenereUi, TonoModuloUi};
     use casa_core::types::SceneEntity;
     use std::time::Instant;
+
+    /// `super::sintesi` con le luci della casa uguali a quelle del filtro (i test per stato non
+    /// distinguono i due numeri; `sintesi_segue_il_filtro` e `spegni_dice_l_ambito` sì, e chiamano
+    /// `super::sintesi`).
+    fn sintesi(stato: &StatoConnessione, r1: &R1, filtro: &str, menu: Option<&MenuData>, accese: usize, dati: Option<&str>) -> SintesiUi {
+        super::sintesi(stato, r1, filtro, menu, accese, accese, dati)
+    }
+
+    /// `super::stato` senza età né tentativi (`fuori_servizio_con_eta` li prova con `super::stato`).
+    fn stato(stato: &StatoConnessione, menu: Option<&MenuData>) -> StatoPaginaUi {
+        super::stato(stato, menu, None, Riprova::Nessuna)
+    }
 
     fn nessun_tocco() -> Ottimismo<bool> {
         Ottimismo::default()
@@ -523,18 +693,18 @@ mod test {
         let d = TipoCardUi::Delicata;
         let l = TipoCardUi::Lettura;
         // Garage e cancello: chiuso «Apri», aperto «Chiudi».
-        assert_eq!(verbo(garage("cover.g", "closed")), (d, "Apri".into(), "Chiusa".into(), false));
-        assert_eq!(verbo(garage("cover.g", "open")), (d, "Chiudi".into(), "Aperta".into(), false));
-        assert_eq!(verbo(cover("cover.c", Some("gate"), "closed")), (d, "Apri".into(), "Chiusa".into(), false));
-        assert_eq!(verbo(cover("cover.c", Some("gate"), "open")), (d, "Chiudi".into(), "Aperta".into(), false));
+        assert_eq!(verbo(garage("cover.g", "closed")), (d, "Apri".into(), "Chiuso".into(), false));
+        assert_eq!(verbo(garage("cover.g", "open")), (d, "Chiudi".into(), "Aperto".into(), false));
+        assert_eq!(verbo(cover("cover.c", Some("gate"), "closed")), (d, "Apri".into(), "Chiuso".into(), false));
+        assert_eq!(verbo(cover("cover.c", Some("gate"), "open")), (d, "Chiudi".into(), "Aperto".into(), false));
         // In movimento: lettura con la parola «In apertura…», nessun verbo.
         assert_eq!(verbo(garage("cover.g", "opening")), (l, "".into(), "In apertura…".into(), false));
         assert_eq!(verbo(garage("cover.g", "closing")), (l, "".into(), "In chiusura…".into(), false));
         assert_eq!(verbo(garage("cover.g", "stopped")), (l, "".into(), "Ferma".into(), false));
         // Serratura: aperta «Chiudi», chiusa «Apri»; bloccata o in movimento in lettura.
-        assert_eq!(verbo(serratura_in("lock.p", "unlocked")), (d, "Chiudi".into(), "Aperta".into(), false));
-        assert_eq!(verbo(serratura_in("lock.p", "locked")), (d, "Apri".into(), "Chiusa".into(), false));
-        assert_eq!(verbo(serratura_in("lock.p", "jammed")), (l, "".into(), "Bloccata".into(), false));
+        assert_eq!(verbo(serratura_in("lock.p", "unlocked")), (d, "Chiudi".into(), "Sbloccata".into(), false));
+        assert_eq!(verbo(serratura_in("lock.p", "locked")), (d, "Apri".into(), "Bloccata".into(), false));
+        assert_eq!(verbo(serratura_in("lock.p", "jammed")), (l, "".into(), "Inceppata".into(), false));
         assert_eq!(verbo(serratura_in("lock.p", "unlocking")), (l, "".into(), "In apertura…".into(), false));
         assert_eq!(verbo(serratura_in("lock.p", "locking")), (l, "".into(), "In chiusura…".into(), false));
         // Non disponibile: lettura tenue.
@@ -593,10 +763,10 @@ mod test {
     fn nome_per_narrator_della_card_delicata() {
         let mut p = pref(garage("cover.garage", "open"));
         p.nome = "Garage".into();
-        assert_eq!(card(&p, true).narratore, "Garage, aperta, tieni premuto 4 secondi per chiudere");
+        assert_eq!(card(&p, true).narratore, "Garage, aperto, tieni premuto 4 secondi per chiudere");
         let mut p = pref(serratura_in("lock.p", "locked"));
         p.nome = "Porta".into();
-        assert_eq!(card(&p, true).narratore, "Porta, chiusa, tieni premuto 4 secondi per aprire");
+        assert_eq!(card(&p, true).narratore, "Porta, bloccata, tieni premuto 4 secondi per aprire");
     }
 
     /// L'id della guardia lega la pressione all'entità e al verbo: cambiare stato cambia l'id.
@@ -666,26 +836,26 @@ mod test {
         let porta = c(&pref(serratura("lock.porta")));
         assert_eq!(
             riga(&porta),
-            (d, "Chiusa".into(), "".into(), false, false, false, "Nome lock.porta, chiusa, tieni premuto 4 secondi per aprire".into())
+            (d, "Bloccata".into(), "".into(), false, false, false, "Nome lock.porta, bloccata, tieni premuto 4 secondi per aprire".into())
         );
-        assert_eq!(porta.genere, GenereUi::Casa);
+        assert_eq!(porta.genere, GenereUi::Serratura, "A10: la serratura ha il suo segno, non la casetta");
         assert_eq!((porta.verbo.as_str(), porta.azione.as_str()), ("Apri", "lock.porta/apri"));
         let garage_aperto = c(&pref(garage("cover.garage", "open")));
         assert_eq!(
             riga(&garage_aperto),
-            (d, "Aperta".into(), "".into(), false, false, false, "Nome cover.garage, aperta, tieni premuto 4 secondi per chiudere".into())
+            (d, "Aperto".into(), "".into(), false, false, false, "Nome cover.garage, aperto, tieni premuto 4 secondi per chiudere".into())
         );
         assert_eq!((garage_aperto.verbo.as_str(), garage_aperto.azione.as_str()), ("Chiudi", "cover.garage/chiudi"));
 
         // Non disponibile: tenue, nessun tocco, nessun valore.
         let spenta = c(&pref(luce_non_disponibile("light.e")));
-        assert_eq!(riga(&spenta), (t, "Non disponibile".into(), "".into(), false, false, true, "Nome light.e, Non disponibile".into()));
+        assert_eq!(riga(&spenta), (t, "Non disponibile".into(), "".into(), false, false, true, "Nome light.e, non disponibile".into()));
         assert!(!c(&pref(sensore("sensor.t", "21", Some("°C")))).tenue);
         let mut fuori = pref(sensore("sensor.t", "21", Some("°C")));
         fuori.disponibile = false;
         let fuori = c(&fuori);
         assert_eq!((fuori.stato.as_str(), fuori.valore.as_str(), fuori.tenue), ("Non disponibile", "", true));
-        assert_eq!(fuori.narratore, "Nome sensor.t, Non disponibile, sola lettura");
+        assert_eq!(fuori.narratore, "Nome sensor.t, non disponibile");
 
         // Un comando fallito: «Non riuscito», con il segno dell'errore.
         let mut guasta = pref(luce_con_luminosita("light.a", 80.0));
@@ -776,11 +946,14 @@ mod test {
             (s.tono, s.titolo.to_string(), s.sotto.to_string(), s.azione_id.to_string(), s.azione_testo.to_string(), s.azione_primaria, s.azione_icona == icona("spegni"))
         };
 
-        // Connessa con 4 accese: «Spegni tutte», primaria, con l'icona (nei tre filtri della casa).
-        for filtro in [FILTRO_PREFERITI, FILTRO_LUCI, FILTRO_TUTTA] {
+        // Connessa con 4 accese: «Spegni le 4 luci», primaria, con l'icona (nei due filtri della casa).
+        for filtro in [FILTRO_LUCI, FILTRO_TUTTA] {
             let s = sintesi(&S::Connesso, &r1("4 luci accese"), filtro, Some(&m), 4, Some("10:42"));
-            assert_eq!(v(&s), (TonoModuloUi::Calmo, "4 luci accese".into(), "".into(), SPEGNI.into(), "Spegni tutte".into(), true, true), "{filtro}");
+            assert_eq!(v(&s), (TonoModuloUi::Calmo, "4 luci accese".into(), "".into(), SPEGNI.into(), "Spegni le 4 luci".into(), true, true), "{filtro}");
         }
+        // «Preferiti» parla dei preferiti (una luce, accesa), ma il verbo dice la casa e il numero.
+        let s = super::sintesi(&S::Connesso, &r1("4 luci accese"), FILTRO_PREFERITI, Some(&m), 1, 4, None);
+        assert_eq!((s.titolo.as_str(), s.sotto.as_str(), s.azione_testo.as_str()), ("Preferiti", "1 accesa su 1", "Spegni le 4 luci"));
         // Zero accese: nessuna azione.
         let s = sintesi(&S::Connesso, &r1("Luci spente"), FILTRO_TUTTA, Some(&m), 0, None);
         assert_eq!(v(&s), (TonoModuloUi::Calmo, "Luci spente".into(), "".into(), "".into(), "".into(), false, false));
@@ -793,14 +966,15 @@ mod test {
         let s = sintesi(&S::Connesso, &r1("Luci spente"), "a0", Some(&m), 0, None);
         assert_eq!(v(&s), (TonoModuloUi::Calmo, "Soggiorno".into(), "4 dispositivi".into(), "".into(), "".into(), false, false));
 
-        // Scollegata con dati: «Scollegata», «dati delle 10:42», «Riprova» (errore) o «Collega».
+        // Scollegata con dati: «Scollegata», «ultimo contatto 10:42», «Riprova» (errore) o «Collega».
         let s = sintesi(&S::Errore("timeout".into()), &r1("Scollegata"), "a0", Some(&m), 2, Some("10:42"));
-        assert_eq!(v(&s), (TonoModuloUi::Fermo, "Scollegata".into(), "dati delle 10:42".into(), RIPROVA.into(), "Riprova".into(), false, false));
+        assert_eq!(v(&s), (TonoModuloUi::Fermo, "Scollegata".into(), "ultimo contatto 10:42".into(), RIPROVA.into(), "Riprova".into(), false, false));
         let s = sintesi(&S::Disconnesso, &r1("Scollegata"), FILTRO_TUTTA, Some(&m), 4, Some("10:42"));
         assert_eq!((s.azione_id.as_str(), s.azione_testo.as_str(), s.azione_primaria), (COLLEGA, "Collega", false), "nessun «Spegni» a casa scollegata");
         // Senza dati l'azione sta solo nello stato della pagina: un solo «Riprova» (o «Collega»).
         let s = sintesi(&S::TokenNonValido, &r1("Scollegata"), FILTRO_TUTTA, None, 0, None);
-        assert_eq!((s.sotto.as_str(), s.azione_id.as_str(), s.azione_testo.as_str()), ("nessun dato", "", ""));
+        // Senza dati il sotto è vuoto: «nessun dato» lo dice una volta sola il corpo della pagina (A16).
+        assert_eq!((s.sotto.as_str(), s.azione_id.as_str(), s.azione_testo.as_str()), ("", "", ""));
         assert_eq!(stato(&S::TokenNonValido, None).azione_id, COLLEGA, "l'azione è nello stato");
         let s = sintesi(&S::Errore("timeout".into()), &r1("Scollegata"), FILTRO_TUTTA, None, 0, None);
         assert_eq!((s.tono, s.azione_id.as_str()), (TonoModuloUi::Fermo, ""));
@@ -879,16 +1053,17 @@ mod test {
         // resta piena, la griglia non sparisce e non torna.
         assert_eq!(stato(&S::InConnessione, Some(&m)).tipo, TipoStatoPaginaUi::Pieno);
         assert_eq!(stato(&S::InConnessione, Some(&m)), stato(&S::Errore("x".into()), Some(&m)));
-        // E la sintesi è quella dello scollegato con dati: «dati delle», «Riprova».
+        // E la sintesi è quella dello scollegato con dati: «ultimo contatto», «Riprova».
         let r1 = R1 { fatto: "Scollegata".into(), valore: String::new() };
         let con = |s: &S| sintesi(s, &r1, FILTRO_TUTTA, Some(&m), 2, Some("10:42"));
         let s = con(&S::InConnessione);
-        assert_eq!((s.sotto.as_str(), s.azione_id.as_str(), s.azione_primaria), ("dati delle 10:42", RIPROVA, false));
+        assert_eq!((s.sotto.as_str(), s.azione_id.as_str(), s.azione_primaria), ("ultimo contatto 10:42", RIPROVA, false));
         assert_eq!(s, con(&S::Errore("x".into())));
-        // Scollegata senza dati: fuori servizio con la frase dell'errore, «Riprova» o «Collega».
+        // Scollegata senza dati: fuori servizio con la frase dell'errore, senza ripetere «nessun
+        // dato», «Riprova» o «Collega».
         assert_eq!(
             v(&stato(&S::Errore("timeout".into()), None)),
-            (TipoStatoPaginaUi::FuoriServizio, "Casa non raggiungibile".into(), "Nessun dato".into(), RIPROVA.into(), "Riprova".into())
+            (TipoStatoPaginaUi::FuoriServizio, "Casa non raggiungibile".into(), "".into(), RIPROVA.into(), "Riprova".into())
         );
         let p = stato(&S::Errore("portachiavi: x".into()), None);
         assert_eq!((p.frase.as_str(), p.azione_id.as_str()), ("Token salvato non leggibile", RIPROVA));
@@ -920,6 +1095,227 @@ mod test {
             assert_eq!(nota(f, 0), "");
             assert_eq!(nota(f, 5), "");
         }
+    }
+
+    // ─── Giro grafico, Task 6 ───
+
+    /// A1: la card delicata si spiega da sé. Rust scrive le tre frasi che l'interfaccia mostra:
+    /// il suggerimento (passaggio e fuoco), il promemoria (clic breve) e il verbo del conto.
+    #[test]
+    fn delicata_dice_tieni_premuto() {
+        let garage_aperto = card(&pref(garage("cover.g", "open")), true);
+        assert_eq!(
+            (garage_aperto.suggerimento.as_str(), garage_aperto.promemoria.as_str(), garage_aperto.corso.as_str()),
+            ("Tieni premuto: Chiudi", "Tieni premuto 4 s per chiudere", "Chiudo")
+        );
+        let porta = card(&pref(serratura_in("lock.p", "locked")), true);
+        assert_eq!(
+            (porta.suggerimento.as_str(), porta.promemoria.as_str(), porta.corso.as_str()),
+            ("Tieni premuto: Apri", "Tieni premuto 4 s per aprire", "Apro")
+        );
+        // I secondi della frase sono quelli della guardia (`delicata::TIENI_PER`), non un numero a parte.
+        assert!(garage_aperto.promemoria.contains(&TIENI_PER.as_secs().to_string()));
+        // Una card che non è delicata non dice nulla di tutto ciò.
+        for k in [card(&pref(luce("light.a", true)), true), card(&pref(garage("cover.g", "opening")), true), card(&pref(garage("cover.g", "open")), false)] {
+            assert_eq!((k.suggerimento.as_str(), k.promemoria.as_str(), k.corso.as_str()), ("", "", ""), "{k:?}");
+        }
+    }
+
+    /// A1: l'esito prende il posto della seconda riga e Narrator lo legge in coda al nome.
+    #[test]
+    fn l_esito_si_legge_sulla_card() {
+        let c = card(&pref(garage("cover.g", "open")), true);
+        assert_eq!(c.esito.as_str(), "");
+        let fatto = con_esito(c.clone(), esito_inviato("chiudi"), false);
+        assert_eq!((fatto.esito.as_str(), fatto.esito_errore), ("Chiusura inviata", false));
+        assert_eq!(fatto.narratore, "Nome cover.g, aperto, tieni premuto 4 secondi per chiudere, chiusura inviata");
+        let no = con_esito(c, ESITO_NON_PARTITO, true);
+        assert_eq!((no.esito.as_str(), no.esito_errore), ("Non partito, riprova", true));
+        assert_eq!(esito_inviato("apri"), "Apertura inviata");
+    }
+
+    /// A5: nel filtro «Preferiti» con 1 luce accesa su 6 la testata dice «Preferiti · 1 accesa su 6»;
+    /// il conto è dei preferiti, non della casa.
+    #[test]
+    fn sintesi_segue_il_filtro() {
+        use StatoConnessione as S;
+        let mut m = casa(false);
+        m.favorites = vec![
+            luce("light.a", true),
+            luce("light.b", false),
+            luce_non_disponibile("light.e"),
+            interruttore("switch.c", true),
+            sensore("sensor.t", "21.5", Some("°C")),
+            luce("light.d", false),
+            scena("scene.sera"),
+        ];
+        let r1 = R1 { fatto: "3 luci accese".into(), valore: String::new() };
+        let o = nessun_tocco();
+        // Sei card (la scena sta nella fila SCENE), una sola luce accesa e disponibile.
+        assert_eq!(del_filtro(&m, FILTRO_PREFERITI, &o).len(), 6);
+        let accese = luci_accese_del_filtro(&m, FILTRO_PREFERITI, &o);
+        assert_eq!(accese, 1, "una luce accesa fra i preferiti (le tre accese della casa non contano)");
+        assert_eq!(luci_accese_del_filtro(&m, FILTRO_TUTTA, &o), 2, "in «Tutta la casa» il conto è della casa");
+        let s = super::sintesi(&S::Connesso, &r1, FILTRO_PREFERITI, Some(&m), accese, 3, None);
+        assert_eq!(format!("{} · {}", s.titolo, s.sotto), "Preferiti · 1 accesa su 6");
+        // Appena spenta (l'ottimismo): il conto scende subito, e con zero accese dice i dispositivi.
+        let mut tocchi = nessun_tocco();
+        tocchi.tocca("light.a", false, &true, Instant::now());
+        let accese = luci_accese_del_filtro(&m, FILTRO_PREFERITI, &tocchi);
+        assert_eq!(accese, 0);
+        let s = super::sintesi(&S::Connesso, &r1, FILTRO_PREFERITI, Some(&m), accese, 2, None);
+        assert_eq!((s.titolo.as_str(), s.sotto.as_str()), ("Preferiti", "6 dispositivi"));
+        // Una stanza e «Luci accese» restano come erano.
+        let s = super::sintesi(&S::Connesso, &r1, "a0", Some(&m), 2, 3, None);
+        assert_eq!((s.titolo.as_str(), s.sotto.as_str()), ("Soggiorno", "2 accese su 4"));
+        let s = super::sintesi(&S::Connesso, &r1, FILTRO_LUCI, Some(&m), 3, 3, None);
+        assert_eq!((s.titolo.as_str(), s.sotto.as_str()), ("3 luci accese", ""));
+    }
+
+    /// A5: il verbo dice l'ambito e quante luci spegne.
+    #[test]
+    fn spegni_dice_l_ambito() {
+        use StatoConnessione as S;
+        let m = casa(true);
+        let r1 = R1 { fatto: "3 luci accese".into(), valore: String::new() };
+        for filtro in [FILTRO_TUTTA, FILTRO_LUCI, FILTRO_PREFERITI] {
+            let s = super::sintesi(&S::Connesso, &r1, filtro, Some(&m), 3, 3, None);
+            assert_eq!((s.azione_id.as_str(), s.azione_testo.as_str(), s.azione_primaria), (SPEGNI, "Spegni le 3 luci", true), "{filtro}");
+        }
+        // Preferiti con una sola luce accesa nella stanza ma tre nella casa: il numero è della casa.
+        let s = super::sintesi(&S::Connesso, &r1, FILTRO_PREFERITI, Some(&m), 1, 3, None);
+        assert_eq!(s.azione_testo.as_str(), "Spegni le 3 luci");
+        let s = super::sintesi(&S::Connesso, &r1, FILTRO_TUTTA, Some(&m), 1, 1, None);
+        assert_eq!(s.azione_testo.as_str(), "Spegni la luce", "una sola: al singolare");
+        let s = super::sintesi(&S::Connesso, &r1, "a0", Some(&m), 2, 3, None);
+        assert_eq!((s.azione_id.as_str(), s.azione_testo.as_str(), s.azione_primaria), (SPEGNI_STANZA, "Spegni la stanza", false));
+        // Nessuna luce accesa: nessuna azione.
+        let s = super::sintesi(&S::Connesso, &r1, FILTRO_TUTTA, Some(&m), 0, 0, None);
+        assert_eq!((s.azione_id.as_str(), s.azione_testo.as_str()), ("", ""));
+    }
+
+    /// A9: gli stati si accordano col dispositivo.
+    #[test]
+    fn stati_concordati() {
+        let parola = |e: AppEntity| card(&pref(e), true).stato.to_string();
+        for (cancello, garage_, atteso) in [("closed", "closed", "Chiuso"), ("open", "open", "Aperto")] {
+            assert_eq!(parola(cover("cover.c", Some("gate"), cancello)), atteso, "cancello {cancello}");
+            assert_eq!(parola(garage("cover.g", garage_)), atteso, "garage {garage_}");
+        }
+        assert_eq!(parola(serratura_in("lock.p", "locked")), "Bloccata");
+        assert_eq!(parola(serratura_in("lock.p", "unlocked")), "Sbloccata");
+        assert_ne!(parola(serratura_in("lock.p", "jammed")), "Bloccata", "una inceppata non si legge come una chiusa a chiave");
+        // Una tapparella è femminile: resta «Aperta» e «Chiusa»; le parole in movimento non hanno genere.
+        assert_eq!(parola(cover("cover.t", Some("shutter"), "open")), "Aperta");
+        assert_eq!(parola(cover("cover.t", Some("shutter"), "closed")), "Chiusa");
+        assert_eq!(parola(garage("cover.g", "opening")), "In apertura…");
+        // Anche a casa scollegata (la card è tenue ma la parola resta quella giusta).
+        assert_eq!(card(&pref(garage("cover.g", "open")), false).stato.as_str(), "Aperto");
+        assert_eq!(card(&pref(serratura_in("lock.p", "locked")), false).stato.as_str(), "Bloccata");
+    }
+
+    /// A10: cancello, garage, serratura e presa hanno ognuno la sua icona, e nessuna è la casetta.
+    #[test]
+    fn icona_per_tipo() {
+        let g = |e: AppEntity| card(&pref(e), true).genere;
+        let cancello = g(cover("cover.c", Some("gate"), "closed"));
+        let garage_ = g(garage("cover.g", "open"));
+        let serratura_ = g(serratura_in("lock.p", "locked"));
+        let presa = g(interruttore("switch.c", true));
+        assert_eq!((cancello, garage_, serratura_, presa), (GenereUi::Cancello, GenereUi::Garage, GenereUi::Serratura, GenereUi::Presa));
+        let tutti = [cancello, garage_, serratura_, presa];
+        for (i, a) in tutti.iter().enumerate() {
+            assert_ne!(*a, GenereUi::Casa, "mai la casetta del modulo");
+            for b in &tutti[i + 1..] {
+                assert_ne!(a, b, "icone distinte");
+            }
+        }
+        // Anche in movimento o a casa scollegata il segno è lo stesso; una tapparella resta sulla casa.
+        assert_eq!(g(garage("cover.g", "opening")), GenereUi::Garage);
+        assert_eq!(card(&pref(cover("cover.c", Some("gate"), "open")), false).genere, GenereUi::Cancello);
+        assert_eq!(g(cover("cover.t", Some("shutter"), "open")), GenereUi::Casa);
+    }
+
+    /// A29: una card non disponibile lo dice (attenuata, `non_disponibile`) e Narrator dice
+    /// «non disponibile»; non è uguale a una spenta.
+    #[test]
+    fn non_disponibile_attenuata() {
+        let fuori = card(&pref(luce_non_disponibile("light.e")), true);
+        assert!(fuori.non_disponibile && fuori.tenue && !fuori.toccabile && !fuori.acceso);
+        assert_eq!(fuori.narratore, "Nome light.e, non disponibile");
+        let spenta = card(&pref(luce("light.b", false)), true);
+        assert!(!spenta.non_disponibile && !spenta.tenue && spenta.toccabile);
+        assert_eq!(spenta.narratore, "Nome light.b, Spenta");
+        // Una casa scollegata attenua tutto ma non dice «non disponibile».
+        let scollegata = card(&pref(luce("light.b", false)), false);
+        assert!(scollegata.tenue && !scollegata.non_disponibile);
+        // Un sensore fuori: lo stesso, senza «sola lettura».
+        let mut s = pref(sensore("sensor.t", "21", Some("°C")));
+        s.disponibile = false;
+        assert_eq!(card(&s, true).narratore, "Nome sensor.t, non disponibile");
+    }
+
+    /// A28: il nome di una lettura si accorcia (il tipo lo dice l'icona) e per Narrator resta intero.
+    #[test]
+    fn nome_sola_lettura_intero_per_narrator() {
+        assert_eq!(nome_breve("Temperatura soggiorno"), "Soggiorno");
+        assert_eq!(nome_breve("Tapparella camera da letto"), "Camera da letto");
+        assert_eq!(nome_breve("Temperatura della camera"), "Camera");
+        assert_eq!(nome_breve("Umidità bagno"), "Bagno");
+        // Niente da togliere, o non resterebbe nulla: com'è.
+        assert_eq!(nome_breve("Soggiorno"), "Soggiorno");
+        assert_eq!(nome_breve("Temperatura"), "Temperatura");
+        assert_eq!(nome_breve("Temperatura di"), "Temperatura di");
+        let mut p = pref(sensore("sensor.t", "21.5", Some("°C")));
+        p.nome = "Temperatura soggiorno".into();
+        let c = card(&p, true);
+        assert_eq!((c.nome.as_str(), c.stato.as_str(), c.valore.as_str()), ("Soggiorno", "Soggiorno", "21,5°"));
+        assert_eq!(c.narratore, "Temperatura soggiorno, 21,5°, sola lettura", "Narrator ha il nome intero");
+        let mut t = pref(cover("cover.t", Some("shutter"), "open"));
+        t.nome = "Tapparella camera da letto".into();
+        let c = card(&t, true);
+        assert_eq!(c.nome.as_str(), "Camera da letto");
+        assert!(c.narratore.starts_with("Tapparella camera da letto, Aperta"), "{}", c.narratore);
+        // Una luce, un garage, una scena: il nome com'è.
+        let mut l = pref(luce("light.a", true));
+        l.nome = "Temperatura strana".into();
+        assert_eq!(card(&l, true).nome.as_str(), "Temperatura strana");
+    }
+
+    /// A16: casa non raggiungibile da 6 min, senza ripetere «nessun dato»; «Riprova» (che dice «Provo…»
+    /// e poi l'esito) e «Impostazioni della casa».
+    #[test]
+    fn fuori_servizio_con_eta() {
+        use StatoConnessione as S;
+        let errore = S::Errore("timeout".into());
+        let minuti = |n: u64| Some(Duration::from_secs(n * 60));
+        let p = super::stato(&errore, None, minuti(6), Riprova::Nessuna);
+        assert_eq!(p.tipo, TipoStatoPaginaUi::FuoriServizio);
+        assert_eq!(p.frase.as_str(), "Casa non raggiungibile da 6 min");
+        assert_eq!(p.sotto.as_str(), "", "«nessun dato» non si ripete: lo dice già la testata o niente");
+        assert!(!p.frase.to_lowercase().contains("nessun dato") && !p.sotto.to_lowercase().contains("nessun dato"));
+        assert_eq!((p.azione_id.as_str(), p.azione_testo.as_str(), p.azione_occupata), (RIPROVA, "Riprova", false));
+        assert_eq!((p.azione2_id.as_str(), p.azione2_testo.as_str()), (IMPOSTAZIONI, "Impostazioni della casa"));
+        // Il tentativo in corso: «Provo…», il pulsante c'è ma non si preme.
+        let provo = super::stato(&errore, None, minuti(6), Riprova::InCorso);
+        assert_eq!((provo.azione_testo.as_str(), provo.azione_occupata, provo.azione_id.as_str()), ("Provo…", true, RIPROVA));
+        assert_eq!(provo.azione2_id.as_str(), IMPOSTAZIONI, "le Impostazioni si aprono anche mentre si prova");
+        // Poi l'esito.
+        let ancora = super::stato(&errore, None, minuti(6), Riprova::Fallita);
+        assert_eq!((ancora.sotto.as_str(), ancora.azione_testo.as_str(), ancora.azione_occupata), ("Non risponde ancora", "Riprova", false));
+        // L'età: sotto il minuto niente, poi minuti e ore.
+        assert_eq!(super::stato(&errore, None, Some(Duration::from_secs(40)), Riprova::Nessuna).frase.as_str(), "Casa non raggiungibile");
+        assert_eq!(super::stato(&errore, None, None, Riprova::Nessuna).frase.as_str(), "Casa non raggiungibile");
+        assert_eq!(da_quanto(Duration::from_secs(59 * 60 + 59)).as_deref(), Some("da 59 min"));
+        assert_eq!(da_quanto(Duration::from_secs(3600)).as_deref(), Some("da 1 h"));
+        assert_eq!(da_quanto(Duration::from_secs(3600 + 5 * 60)).as_deref(), Some("da 1 h 5 min"));
+        assert_eq!(da_quanto(Duration::from_secs(10)), None);
+        // Un token rifiutato non ha una durata e si sistema nelle Impostazioni: solo «Collega».
+        let token = super::stato(&S::TokenNonValido, None, minuti(6), Riprova::Nessuna);
+        assert_eq!((token.frase.as_str(), token.azione_id.as_str(), token.azione2_id.as_str()), ("Token non valido", COLLEGA, ""));
+        // Con gli ultimi dati la pagina c'è: l'età non cambia nulla.
+        let m = casa(true);
+        assert_eq!(super::stato(&errore, Some(&m), minuti(6), Riprova::Nessuna).tipo, TipoStatoPaginaUi::Pieno);
     }
 
     /// Senza dato nessuno «0 %»: una luce accesa senza luminosità nota, o con una che arrotonda a

@@ -71,6 +71,12 @@ pub enum DallaPillola {
 /// La sveglia dell'umore suona appena dopo la scadenza, mai un attimo prima.
 const MARGINE_SVEGLIA: Duration = Duration::from_millis(20);
 
+/// Dopo quanto un «Riprova» senza risposta smette di dire «Provo…» (Giro grafico, Task 6, A16).
+const RIPROVA_PER: Duration = Duration::from_secs(10);
+
+/// Quanto resta sulla card l'esito di una pressione lunga («Chiusura inviata»), poi sparisce (A1).
+pub(crate) const ESITO_PER: Duration = Duration::from_secs(3);
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Tipo {
     Interruttore,
@@ -94,6 +100,10 @@ pub struct Preferito {
     /// si fa solo tenendo premuto 4 s (ridisegno F5, Task 7). Il `tipo` resta `Lettura`: chi non
     /// conosce questo campo tratta l'entità come di sola lettura, mai come toccabile.
     pub azione: Option<AzioneDelicata>,
+    /// «garage» o «gate» per una `cover` di quelle classi (anche mentre si muove: l'`azione` allora
+    /// non c'è), vuoto per tutto il resto. Dà l'icona e l'accordo grammaticale delle card (Giro
+    /// grafico, Task 6, A9 e A10).
+    pub classe: &'static str,
 }
 
 /// Ciò che garage, cancelli e serrature sanno fare con la sola pressione lunga: il verbo dallo
@@ -121,6 +131,14 @@ impl AzioneDelicata {
         match self.verbo {
             "Apri" => "aprire",
             _ => "chiudere",
+        }
+    }
+
+    /// Il verbo alla prima persona, per il conto della pressione («Chiudo fra 3…»).
+    pub fn prima_persona(&self) -> &'static str {
+        match self.verbo {
+            "Apri" => "Apro",
+            _ => "Chiudo",
         }
     }
 }
@@ -221,6 +239,14 @@ pub(crate) fn preferito(e: &AppEntity) -> Preferito {
             _ => None,
         },
         azione: azione_delicata(e),
+        classe: match e {
+            AppEntity::Cover(c) => match c.device_class.as_deref() {
+                Some("garage") => "garage",
+                Some("gate") => "gate",
+                _ => "",
+            },
+            _ => "",
+        },
     }
 }
 
@@ -367,6 +393,11 @@ pub fn genere(p: &Preferito) -> GenereUi {
         "switch" => GenereUi::Presa,
         "scene" => GenereUi::Scena,
         "climate" => GenereUi::Termo,
+        // Un'icona per tipo di ingresso (A10): mai la casetta del modulo. Una tapparella (`cover`
+        // senza la classe garage o gate) resta sulla casa.
+        "cover" if p.classe == "garage" => GenereUi::Garage,
+        "cover" if p.classe == "gate" => GenereUi::Cancello,
+        "lock" => GenereUi::Serratura,
         "sensor" if p.valore.contains('°') => GenereUi::Termo,
         "sensor" if p.valore.ends_with('%') => GenereUi::Goccia,
         "sensor" => GenereUi::Sensore,
@@ -821,6 +852,16 @@ pub struct Ponte {
     prova_avanzamento: slint::Timer,
     /// Da quanto la casa non è connessa; la sua sveglia suona solo allo scadere dei 5 minuti.
     sorveglianza: RefCell<SorveglianzaCasa>,
+    /// L'esito dell'ultima pressione lunga su una card della Casa (entità, testo, rifiuto): 3 s sulla
+    /// card, poi lo toglie `sveglia_esito_casa`, una tantum (Giro grafico, Task 6, A1).
+    esito_casa: RefCell<Option<(String, &'static str, bool)>>,
+    sveglia_esito_casa: slint::Timer,
+    /// Il «Riprova» della pagina Casa fuori servizio: «Provo…» finché il tentativo è in corso. Si
+    /// scioglie al primo errore **dopo** un «in connessione» o alla connessione; `sveglia_riprova` lo
+    /// chiude comunque dopo `RIPROVA_PER` se nessuno stato arriva.
+    riprova: Cell<crate::moduli::pagina_casa::Riprova>,
+    riprova_visto: Cell<bool>,
+    sveglia_riprova: slint::Timer,
     /// La voce della batteria (due livelli) e l'«Archivia» che la zittisce fino alla ricarica.
     batteria: RefCell<SorveglianzaBatteria>,
     sveglia_casa: slint::Timer,
@@ -1046,6 +1087,11 @@ pub fn collega(
         avanzamenti: RefCell::new(Vec::new()),
         prova_avanzamento: slint::Timer::default(),
         sorveglianza: RefCell::new(SorveglianzaCasa::new(Instant::now())),
+        esito_casa: RefCell::new(None),
+        sveglia_esito_casa: slint::Timer::default(),
+        riprova: Cell::new(crate::moduli::pagina_casa::Riprova::Nessuna),
+        riprova_visto: Cell::new(false),
+        sveglia_riprova: slint::Timer::default(),
         batteria: RefCell::new(SorveglianzaBatteria::default()),
         sveglia_casa: slint::Timer::default(),
         appena_connesso: Cell::new(false),
@@ -1259,6 +1305,16 @@ impl Ponte {
                 // Senza la casa nessuna pressione lunga vale: il garage non si comanda alla cieca.
                 if !self.connesso() {
                     self.delicata.borrow_mut().rilascia();
+                }
+                // Il «Riprova» in corso: la connessione lo chiude bene; un errore dopo un «in
+                // connessione» (casa-core lo dice a ogni tentativo) lo chiude male.
+                if self.riprova.get() == crate::moduli::pagina_casa::Riprova::InCorso {
+                    match self.stato.borrow().clone() {
+                        StatoConnessione::Connesso => self.riprova_finita(true),
+                        StatoConnessione::InConnessione => self.riprova_visto.set(true),
+                        _ if self.riprova_visto.get() => self.riprova_finita(false),
+                        _ => {}
+                    }
                 }
                 // Con la connessione cambiano la pagina (le card si possono toccare, la sintesi e lo
                 // stato) e la carta.
@@ -1519,7 +1575,28 @@ impl Ponte {
     /// «Riprova» (voce della casa irraggiungibile, testata della pagina Casa).
     pub fn riprova_casa(&self) {
         self.azione_utente();
+        // La pagina fuori servizio dice «Provo…» finché il tentativo è in corso (A16); se nessuno
+        // stato arriva, dopo `RIPROVA_PER` dice che la casa non risponde ancora.
+        self.riprova.set(crate::moduli::pagina_casa::Riprova::InCorso);
+        self.riprova_visto.set(false);
+        self.sveglia_riprova.start(slint::TimerMode::SingleShot, RIPROVA_PER, || {
+            if let Some(p) = ponte() {
+                p.riprova_finita(false);
+            }
+        });
+        self.casa_cambiata();
         self.casa.connetti_attivo();
+    }
+
+    /// Il tentativo di «Riprova» è finito: con la connessione (`riuscito`) la pagina si riempie da
+    /// sola; altrimenti dice che la casa non risponde ancora. Nessun timer resta acceso.
+    fn riprova_finita(&self, riuscito: bool) {
+        use crate::moduli::pagina_casa::Riprova;
+        self.sveglia_riprova.stop();
+        self.riprova_visto.set(false);
+        if self.riprova.replace(if riuscito { Riprova::Nessuna } else { Riprova::Fallita }) == Riprova::InCorso {
+            self.casa_cambiata();
+        }
     }
 
     fn connesso(&self) -> bool {
@@ -2151,12 +2228,13 @@ impl Ponte {
         });
         p.on_tieni_completato(|modulo, azione| {
             if let Some(ponte) = ponte() {
-                // L'esito non si mostra, di proposito: un garage o una serratura non si dipingono
-                // «già fatti» (nessuno stato ottimistico: la card cambia solo quando Home Assistant
-                // dice «in chiusura»), e un comando che HA rifiuta torna da sé come «Non riuscito»
-                // (`CasaEvento::Esito`). `Rifiutata` è la guardia che dice no (nulla è successo) e
-                // `SenzaEsecutore` è già tracciato in stderr da `esegui_delicata`.
-                let _esito = ponte.tieni_completato(&modulo, &azione, Instant::now());
+                // L'esito si dice per 3 s sulla card («Chiusura inviata», «Non partito, riprova»):
+                // dice che il comando è partito, non che la porta si sia mossa. Un garage o una
+                // serratura non si dipingono «già fatti» (nessuno stato ottimistico: la card cambia
+                // solo quando Home Assistant dice «in chiusura»), e un comando che HA rifiuta torna da
+                // sé come «Non riuscito» (`CasaEvento::Esito`). `Rifiutata` è la guardia che dice no
+                // (nulla è successo) e `SenzaEsecutore` è già tracciato in stderr da `esegui_delicata`.
+                let _esito = ponte.tieni_completato_con_esito(&modulo, &azione, Instant::now());
             }
         });
         self.aggiorna_riga_sinistra(p);
@@ -3404,6 +3482,7 @@ pub(crate) mod test {
             errore: None,
             luminosita: None,
             azione: None,
+            classe: "",
         }
     }
 
@@ -4084,7 +4163,12 @@ pub(crate) mod test {
         assert_eq!(genere(&p("sensor.t", Tipo::Lettura, false, "21.5 °C")), GenereUi::Termo);
         assert_eq!(genere(&p("sensor.u", Tipo::Lettura, false, "48 %")), GenereUi::Goccia);
         assert_eq!(genere(&p("sensor.x", Tipo::Lettura, false, "7")), GenereUi::Sensore);
-        assert_eq!(genere(&p("lock.porta", Tipo::Lettura, false, "locked")), GenereUi::Casa);
+        // Giro grafico, Task 6 (A10): ogni ingresso ha il suo segno; una tapparella resta sulla casa.
+        assert_eq!(genere(&p("lock.porta", Tipo::Lettura, false, "locked")), GenereUi::Serratura);
+        let con_classe = |id: &str, classe: &'static str| Preferito { classe, ..p(id, Tipo::Lettura, false, "closed") };
+        assert_eq!(genere(&con_classe("cover.g", "garage")), GenereUi::Garage);
+        assert_eq!(genere(&con_classe("cover.c", "gate")), GenereUi::Cancello);
+        assert_eq!(genere(&con_classe("cover.t", "")), GenereUi::Casa);
     }
 
     #[test]

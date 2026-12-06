@@ -13,6 +13,9 @@ pub const SPEGNI: &str = "casa.spegni";
 pub const RIPROVA: &str = "casa.riprova";
 /// «Collega»: le Impostazioni sulle case.
 pub const COLLEGA: &str = "casa.collega";
+/// «Impostazioni della casa»: la stessa scheda, dalla pagina fuori servizio che ha già «Riprova»
+/// (Giro grafico, Task 6, A16).
+pub const IMPOSTAZIONI: &str = "casa.impostazioni";
 
 fn azione(id: &'static str, testo: &str, icona: &'static str) -> Option<Azione> {
     Some(Azione { id, testo: testo.into(), icona, delicata: false })

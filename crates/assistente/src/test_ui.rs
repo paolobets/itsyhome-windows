@@ -5174,6 +5174,7 @@ mod accessibilita {
             sotto: "Sotto".into(),
             azione_id: azione.0.into(),
             azione_testo: azione.1.into(),
+            ..Default::default()
         };
         p.set_comandi_stato(stato(TipoStatoPaginaUi::Vuoto, "Collega la casa", ("casa.collega", "Collega")));
         slint::platform::update_timers_and_animations();
@@ -11471,6 +11472,248 @@ mod accessibilita {
         assert!((riempimento() - intero / 2.0).abs() <= intero * 0.06, "a metà strada è a metà della card: {} su {intero}", riempimento());
         rilascia_il_garage(&p);
         assert_eq!(riempimento(), 0.0, "al rilascio torna a zero");
+    }
+
+    // ─── Giro grafico, Task 6: Casa ───
+
+    /// La card vera di Rust (`pagina_casa::card`) per un'entità di prova col nome dato.
+    fn card_vera(e: casa_core::types::AppEntity, nome: &str) -> crate::CardUi {
+        let mut p = crate::ponte::preferito(&e);
+        p.nome = nome.into();
+        crate::moduli::pagina_casa::card(&p, true)
+    }
+
+    const GARAGE_VERO: &str = "Garage, aperto, tieni premuto 4 secondi per chiudere";
+
+    /// La pagina Casa con queste card (vere), come `pannello_garage`.
+    fn pannello_casa_con(carte: Vec<crate::CardUi>) -> (Pannello, Eventi, std::rc::Rc<VecModel<crate::CardUi>>) {
+        let (p, eventi) = super::pannello_comandi("casa", filtri_di_prova(), carte.clone(), vec![]);
+        let modello = std::rc::Rc::new(VecModel::from(carte));
+        p.set_comandi_card(modello.clone().into());
+        let (a, b, c) = (eventi.clone(), eventi.clone(), eventi.clone());
+        p.on_tieni_premuto(move |m, az| {
+            a.borrow_mut().push(format!("premuto {m} {az}"));
+            false
+        });
+        p.on_tieni_rilasciato(move || b.borrow_mut().push("rilasciato".into()));
+        p.on_tieni_completato(move |m, az| c.borrow_mut().push(format!("completato {m} {az}")));
+        slint::platform::update_timers_and_animations();
+        (p, eventi, modello)
+    }
+
+    /// Ciò che la seconda riga della card `nome` dice adesso quando non è la riga di sempre: lo
+    /// legge Narrator come descrizione della card (vuoto a riposo).
+    fn riga_di(p: &Pannello, nome: &str) -> String {
+        elemento(p, nome).accessible_description().map(|s| s.to_string()).unwrap_or_default()
+    }
+
+    fn mouse_sulla_card(p: &Pannello, nome: &str, premuto: bool) {
+        use slint::platform::{PointerEventButton, WindowEvent};
+        let posizione = punto_sul(p, &elemento(p, nome));
+        p.window().dispatch_event(WindowEvent::PointerMoved { position: posizione });
+        if premuto {
+            p.window().dispatch_event(WindowEvent::PointerPressed { position: posizione, button: PointerEventButton::Left });
+        }
+        slint::platform::update_timers_and_animations();
+    }
+
+    fn mouse_via(p: &Pannello) {
+        p.window().dispatch_event(slint::platform::WindowEvent::PointerMoved { position: slint::LogicalPosition::new(5.0, 5.0) });
+        p.window().dispatch_event(slint::platform::WindowEvent::PointerExited);
+        passa(20);
+    }
+
+    fn garage_e_luce() -> Vec<crate::CardUi> {
+        use crate::ponte::test::{garage, luce};
+        vec![card_vera(garage("cover.garage", "open"), "Garage"), card_vera(luce("light.tavolo", false), "Tavolo")]
+    }
+
+    /// A1: al passaggio e col fuoco la seconda riga dice «Tieni premuto: Chiudi»; un clic breve
+    /// mostra per 2 s «Tieni premuto 4 s per chiudere» (e Narrator lo legge); a riposo la riga di sempre.
+    #[test]
+    fn delicata_dice_tieni_premuto() {
+        let (p, eventi, _) = pannello_casa_con(garage_e_luce());
+        assert_eq!(riga_di(&p, GARAGE_VERO), "", "a riposo: la riga di sempre, stato e verbo");
+        mouse_sulla_card(&p, GARAGE_VERO, false);
+        assert_eq!(riga_di(&p, GARAGE_VERO), "Tieni premuto: Chiudi", "al passaggio");
+        mouse_via(&p);
+        assert_eq!(riga_di(&p, GARAGE_VERO), "");
+        // Il clic breve: premuto e subito rilasciato.
+        mouse_sulla_card(&p, GARAGE_VERO, true);
+        rilascia_il_garage_vero(&p);
+        assert_eq!(riga_di(&p, GARAGE_VERO), "Tieni premuto 4 s per chiudere");
+        assert_eq!(elemento(&p, GARAGE_VERO).accessible_description().map(|d| d.to_string()).unwrap_or_default(), "Tieni premuto 4 s per chiudere");
+        passa(1900);
+        assert_eq!(riga_di(&p, GARAGE_VERO), "Tieni premuto 4 s per chiudere", "a 1,9 s c'è ancora");
+        passa(200);
+        assert_eq!(riga_di(&p, GARAGE_VERO), "Tieni premuto: Chiudi", "dopo 2 s torna il suggerimento (il puntatore è ancora sopra)");
+        assert_eq!(eventi_di(&eventi), ["premuto casa cover.garage/chiudi", "rilasciato"], "un clic non comanda");
+        // Col fuoco da tastiera (e senza puntatore).
+        let (p, _, _) = pannello_casa_con(garage_e_luce());
+        tasto(&p, slint::platform::Key::RightArrow);
+        tasto(&p, slint::platform::Key::LeftArrow);
+        slint::platform::update_timers_and_animations();
+        assert_eq!(etichetta_col_fuoco(&p), GARAGE_VERO);
+        assert_eq!(riga_di(&p, GARAGE_VERO), "Tieni premuto: Chiudi", "col fuoco");
+        // Una pressione annullata (puntatore uscito) non è un clic breve: nessun promemoria.
+        let (p, _, _) = pannello_casa_con(garage_e_luce());
+        mouse_sulla_card(&p, GARAGE_VERO, true);
+        passa(500);
+        mouse_via(&p);
+        assert_eq!(riga_di(&p, GARAGE_VERO), "");
+    }
+
+    fn rilascia_il_garage_vero(p: &Pannello) {
+        use slint::platform::{PointerEventButton, WindowEvent};
+        let posizione = punto_sul(p, &elemento(p, GARAGE_VERO));
+        p.window().dispatch_event(WindowEvent::PointerReleased { position: posizione, button: PointerEventButton::Left });
+        slint::platform::update_timers_and_animations();
+    }
+
+    /// A1: durante la pressione si vedono i secondi che restano (4, 3, 2, 1), una volta al secondo e
+    /// solo durante la pressione; anche col movimento ridotto (dove il riempimento non si disegna).
+    #[test]
+    fn delicata_conta_i_secondi() {
+        for ridotto in [false, true] {
+            let (p, _, _) = pannello_casa_con(garage_e_luce());
+            p.global::<crate::Movimento>().set_ridotto(ridotto);
+            slint::platform::update_timers_and_animations();
+            for _ in 0..3 {
+                passa(1000);
+                assert!(!riga_di(&p, GARAGE_VERO).contains("fra"), "a riposo nessun conto");
+            }
+            mouse_sulla_card(&p, GARAGE_VERO, true);
+            let mut visti = vec![riga_di(&p, GARAGE_VERO)];
+            for _ in 0..15 {
+                passa(250);
+                visti.push(riga_di(&p, GARAGE_VERO));
+            }
+            visti.dedup();
+            assert_eq!(visti, ["Chiudo fra 4…", "Chiudo fra 3…", "Chiudo fra 2…", "Chiudo fra 1…"], "ridotto {ridotto}");
+            assert_eq!(
+                elemento(&p, GARAGE_VERO).accessible_description().map(|d| d.to_string()).unwrap_or_default(),
+                "Chiudo fra 1…",
+                "Narrator legge lo stesso conto"
+            );
+            if ridotto {
+                let r = ElementHandle::find_by_element_id(&p, "TieniPremuto::riempimento").next().expect("il riempimento").size().width;
+                assert_eq!(r, 0.0, "col movimento ridotto il riempimento non si disegna");
+            }
+            rilascia_il_garage_vero(&p);
+            assert!(!riga_di(&p, GARAGE_VERO).contains("fra"), "rilasciata: il conto sparisce");
+            passa(3000);
+            assert!(!riga_di(&p, GARAGE_VERO).contains("fra"));
+        }
+    }
+
+    /// A1: l'esito prende il posto della seconda riga, anche su una card diventata lettura.
+    #[test]
+    fn delicata_dice_l_esito_sulla_card() {
+        use crate::moduli::pagina_casa::{con_esito, esito_inviato, ESITO_NON_PARTITO};
+        use crate::ponte::test::garage;
+        let base = card_vera(garage("cover.garage", "open"), "Garage");
+        let (p, _, m) = pannello_casa_con(vec![con_esito(base.clone(), esito_inviato("chiudi"), false)]);
+        let nome = "Garage, aperto, tieni premuto 4 secondi per chiudere, chiusura inviata";
+        assert_eq!(riga_di(&p, nome), "Chiusura inviata");
+        m.set_row_data(0, con_esito(base, ESITO_NON_PARTITO, true));
+        slint::platform::update_timers_and_animations();
+        assert_eq!(riga_di(&p, "Garage, aperto, tieni premuto 4 secondi per chiudere, non partito, riprova"), "Non partito, riprova");
+    }
+
+    /// A29: una card non disponibile è di testo (non un interruttore), attenuata e dice «non disponibile».
+    #[test]
+    fn non_disponibile_attenuata() {
+        use crate::ponte::test::{luce, luce_non_disponibile};
+        let carte = vec![card_vera(luce_non_disponibile("light.e"), "Lampada"), card_vera(luce("light.b", false), "Tavolo")];
+        let (p, _) = super::pannello_comandi("casa", filtri_di_prova(), carte, vec![]);
+        let fuori = elemento(&p, "Lampada, non disponibile");
+        assert_eq!(fuori.accessible_role(), Some(AccessibleRole::Text), "nessun ruolo di interruttore");
+        assert_eq!(elemento(&p, "Tavolo, Spenta").accessible_role(), Some(AccessibleRole::Switch));
+    }
+
+    /// A28: il nome tagliato nella vista resta intero per Narrator.
+    #[test]
+    fn nome_sola_lettura_intero_per_narrator() {
+        use crate::ponte::test::cover;
+        let t = card_vera(cover("cover.t", Some("shutter"), "open"), "Tapparella camera da letto");
+        assert_eq!(t.nome.as_str(), "Camera da letto");
+        let (p, _) = super::pannello_comandi("casa", filtri_di_prova(), vec![t], vec![]);
+        assert!(elemento(&p, "Tapparella camera da letto, Aperta, sola lettura").accessible_role() == Some(AccessibleRole::Text));
+    }
+
+    /// A23: la griglia che scorre sfuma in fondo come la Coda; senza altro sotto non c'è.
+    #[test]
+    fn griglia_che_scorre_sfuma_in_fondo() {
+        use crate::TipoCardUi::Interruttore;
+        let molte: Vec<_> = (0..18).map(|i| super::card_casa(&format!("light.l{i}"), &format!("Luce {i}"), Interruttore)).collect();
+        let (p, _) = super::pannello_comandi("casa", filtri_di_prova(), molte, vec![]);
+        slint::platform::update_timers_and_animations();
+        let sfuma = || ElementHandle::find_by_element_id(&p, "ImpiantoComandi::sfumatura").count();
+        assert_eq!(sfuma(), 1, "altro sotto: la sfumatura");
+        let (p2, _) = super::pannello_comandi("casa", filtri_di_prova(), card_di_prova(), vec![]);
+        assert_eq!(ElementHandle::find_by_element_id(&p2, "ImpiantoComandi::sfumatura").count(), 0, "tutto in vista: nessuna sfumatura");
+    }
+
+    /// A6: aperta Casa dalla barra, il primo Tab va al filtro scelto, poi alle card.
+    #[test]
+    fn tab_entra_nella_pagina() {
+        use slint::platform::Key;
+        let (p, _) = pannello_casa();
+        // Tab dalle card alle schede, poi si sceglie «Casa» con Invio.
+        tasto(&p, Key::RightArrow);
+        tasto(&p, Key::Tab);
+        for _ in 0..6 {
+            if etichetta_col_fuoco(&p).contains("Casa") {
+                break;
+            }
+            tasto(&p, Key::RightArrow);
+        }
+        assert!(etichetta_col_fuoco(&p).contains("Casa"), "la scheda Casa: {}", etichetta_col_fuoco(&p));
+        tasto(&p, Key::Return);
+        assert_eq!(p.get_vista(), "casa");
+        tasto(&p, Key::Tab);
+        assert_eq!(etichetta_col_fuoco(&p), "Preferiti", "il primo Tab entra nel filtro scelto");
+        tasto(&p, Key::Tab);
+        assert_eq!(etichetta_col_fuoco(&p), "Divano, Accesa, 80 %", "poi le card");
+    }
+
+    /// A16: fuori servizio con due pulsanti: Tab e frecce li percorrono, «Provo…» non si preme.
+    #[test]
+    fn fuori_servizio_con_due_pulsanti_da_tastiera() {
+        use crate::{StatoPaginaUi, TipoStatoPaginaUi};
+        use slint::platform::Key;
+        let (p, eventi) = pannello_casa();
+        p.set_comandi_stato(StatoPaginaUi {
+            tipo: TipoStatoPaginaUi::FuoriServizio,
+            frase: "Casa non raggiungibile da 6 min".into(),
+            azione_id: "casa.riprova".into(),
+            azione_testo: "Riprova".into(),
+            azione2_id: "casa.impostazioni".into(),
+            azione2_testo: "Impostazioni della casa".into(),
+            ..Default::default()
+        });
+        slint::platform::update_timers_and_animations();
+        // Il primo tasto accende l'anello sul primo pulsante; → passa al secondo.
+        tasto(&p, Key::LeftArrow);
+        assert_eq!(etichetta_col_fuoco(&p), "Riprova");
+        tasto(&p, Key::RightArrow);
+        assert_eq!(etichetta_col_fuoco(&p), "Impostazioni della casa");
+        tasto(&p, Key::Return);
+        assert_eq!(eventi_di(&eventi).last().map(String::as_str), Some("azione-pagina casa casa.impostazioni"));
+        tasto(&p, Key::LeftArrow);
+        tasto(&p, Key::Return);
+        assert_eq!(eventi_di(&eventi).last().map(String::as_str), Some("azione-pagina casa casa.riprova"));
+        let prima = eventi_di(&eventi).len();
+        p.set_comandi_stato(StatoPaginaUi {
+            tipo: TipoStatoPaginaUi::FuoriServizio,
+            azione_id: "casa.riprova".into(),
+            azione_testo: "Provo…".into(),
+            azione_occupata: true,
+            ..Default::default()
+        });
+        slint::platform::update_timers_and_animations();
+        tasto(&p, Key::Return);
+        assert_eq!(eventi_di(&eventi).len(), prima, "«Provo…» non si preme");
     }
 
     /// Le foto della Casa con un garage, un cancello e una serratura finti (100 % e 175 %), a riposo e

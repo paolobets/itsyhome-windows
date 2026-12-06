@@ -16,7 +16,9 @@ export enum StatoPillolaUi { riposo, attivita, attenzione, fatto, bloccante }
 export enum LivelloUi { nessuno, informazione, attenzione, bloccante }
 
 // Che cosa è un preferito della casa (icona e tinta), vedi `ponte::genere`.
-export enum GenereUi { casa, luce, presa, scena, termo, goccia, sensore }
+// (Giro grafico, Task 6, A10: cancello, garage e serratura hanno ognuno il suo segno, mai più la
+// casetta del modulo.)
+export enum GenereUi { casa, luce, presa, scena, termo, goccia, sensore, cancello, garage, serratura }
 
 // Tono di uno stato nelle Impostazioni: decide solo il colore del pallino (la parola c'è sempre).
 export enum TonoUi { spento, ok, attesa, errore }
@@ -323,6 +325,11 @@ export enum TipoCardUi { interruttore, scena, lettura, lancio, delicata }
 // in `Tema.colore-collegamento`) servono solo al lancio. `narratore`: il nome intero per Narrator.
 // `verbo` («Chiudi», «Apri») e `azione` («cover.garage/chiudi», l'id che lega la pressione all'entità
 // e al verbo) servono solo alla delicata; vuoti per tutto il resto.
+// Giro grafico, Task 6 (A1): la delicata si spiega da sé. `suggerimento` («Tieni premuto: Chiudi»,
+// al passaggio e col fuoco), `promemoria` («Tieni premuto 4 s per chiudere», 2 s dopo un clic
+// breve) e `corso` («Chiudo», prima di «fra 3…» durante la pressione) li scrive Rust; `esito`
+// («Chiusura inviata», «Non partito, riprova») lo mette il ponte per 3 s e `esito-errore` dice se è
+// un rifiuto. `non-disponibile` (A29): attenuata e senza ruolo di interruttore.
 export struct CardUi {
     id: string,
     tipo: TipoCardUi,
@@ -339,6 +346,12 @@ export struct CardUi {
     narratore: string,
     verbo: string,
     azione: string,
+    suggerimento: string,
+    promemoria: string,
+    corso: string,
+    esito: string,
+    esito-errore: bool,
+    non-disponibile: bool,
 }
 
 // Un filtro della colonna di sinistra dei Comandi. `icona`: indice in `Icone.stanze` per le
@@ -362,6 +375,11 @@ export struct StatoPaginaUi {
     sotto: string,
     azione-id: string,
     azione-testo: string,
+    // Giro grafico, Task 6 (A16): una seconda azione («Impostazioni della casa») e il tentativo in
+    // corso («Provo…»: il pulsante c'è ma non si preme).
+    azione2-id: string,
+    azione2-testo: string,
+    azione-occupata: bool,
 }
 
 // ─── La pagina PC sull'impianto Misure (ridisegno F3) ───────────────────────────────────────────

@@ -243,6 +243,35 @@ impl Ponte {
         }
     }
 
+    /// `tieni_completato` e poi l'esito sulla card, per 3 s (Giro grafico, Task 6, A1): «Chiusura
+    /// inviata» se il comando è partito, «Non partito, riprova» se la guardia ha detto no o nessuno
+    /// sa eseguirlo. Solo per le card della Casa (le altre azioni delicate non hanno card). Il timer
+    /// è uno, una tantum: dopo 3 s toglie l'esito e non resta nulla di acceso.
+    pub fn tieni_completato_con_esito(&self, modulo: &str, azione: &str, ora: Instant) -> Esito {
+        let esito = self.tieni_completato(modulo, azione, ora);
+        if let Some((entity_id, verbo)) = azione_di_casa(modulo, azione) {
+            let (testo, errore) = match esito {
+                Esito::Eseguita => (pagina_casa::esito_inviato(verbo), false),
+                Esito::Rifiutata | Esito::SenzaEsecutore => (pagina_casa::ESITO_NON_PARTITO, true),
+            };
+            *self.esito_casa.borrow_mut() = Some((entity_id.to_owned(), testo, errore));
+            self.sveglia_esito_casa.start(slint::TimerMode::SingleShot, super::ESITO_PER, || {
+                if let Some(p) = super::ponte() {
+                    p.togli_esito_casa();
+                }
+            });
+            self.casa_cambiata();
+        }
+        esito
+    }
+
+    /// Sono passati 3 s: l'esito sparisce dalla card.
+    pub(super) fn togli_esito_casa(&self) {
+        if self.esito_casa.borrow_mut().take().is_some() {
+            self.casa_cambiata();
+        }
+    }
+
     /// Cosa fa un'azione delicata confermata; vero solo se il comando è stato mandato. Oggi la sola
     /// che ne ha uno è la card di Casa (garage, cancelli, serrature).
     fn esegui_delicata(&self, modulo: &str, azione: &str) -> bool {
@@ -325,7 +354,7 @@ impl Ponte {
                 }
             }
             ("casa", casa::RIPROVA) => self.riprova_casa(),
-            ("casa", casa::COLLEGA) => apri_alla_sezione(SEZIONE_CASA, || self.chiedi_impostazioni()),
+            ("casa", casa::COLLEGA | casa::IMPOSTAZIONI) => apri_alla_sezione(SEZIONE_CASA, || self.chiedi_impostazioni()),
             ("collegamenti", collegamenti::APRI) => {
                 // Il più usato di adesso (lo stesso della carta), aperto come il clic sulla sua
                 // card: se il browser parte il pannello si chiude, se no resta aperto con l'errore.
@@ -363,7 +392,7 @@ impl Ponte {
             ("agenti", agenti::TERMINALE) => self.claude_apri_terminale(riga),
             ("agenti", agenti::COLLEGA) => self.azione_modulo(modulo, azione),
             ("agenti", pagina_agenti::DETTAGLI) => self.claude_apri_dettagli(),
-            ("casa", casa::SPEGNI | casa::RIPROVA | casa::COLLEGA) => self.azione_modulo_alle(modulo, azione, ora),
+            ("casa", casa::SPEGNI | casa::RIPROVA | casa::COLLEGA | casa::IMPOSTAZIONI) => self.azione_modulo_alle(modulo, azione, ora),
             ("casa", pagina_casa::SPEGNI_STANZA) => {
                 if self.azione_casa_armata(ora) {
                     self.spegni_la_stanza_scelta();

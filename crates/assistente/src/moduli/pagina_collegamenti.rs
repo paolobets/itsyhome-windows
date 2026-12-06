@@ -67,6 +67,7 @@ pub fn stato(n: usize) -> StatoPaginaUi {
         sotto: "Le pagine si aprono nel browser.".into(),
         azione_id: AGGIUNGI.into(),
         azione_testo: "Aggiungi un collegamento".into(),
+        ..Default::default()
     }
 }
 

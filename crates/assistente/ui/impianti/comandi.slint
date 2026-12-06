@@ -54,22 +54,46 @@ export component CardComando inherits Rectangle {
     // La pressione è in corso, e quanti secondi restano (solo col movimento ridotto si scrive).
     property <bool> in-corso;
     property <int> secondi: 4;
+    // Il puntatore è sulla card delicata, e un clic breve appena fatto (per 2 s ricorda come si fa).
+    property <bool> tieni-sopra;
+    property <bool> promemoria-visibile;
     property <bool> numerica: root.lettura && root.card.valore != "";
-    property <float> velatura: root.card.tenue ? 0.85 : 1.0;
+    // Una card non disponibile si attenua più di una scollegata (e non si confonde con una spenta).
+    property <float> velatura: root.card.non-disponibile ? 0.55 : root.card.tenue ? 0.85 : 1.0;
     property <bool> sopra: area.has-hover && root.card.toccabile;
     property <length> x-testo: 56px;
     property <length> largo-testo: max(0px, root.width - root.x-testo - 12px);
+    // La seconda riga che prende il posto di «Aperto · Chiudi» (Giro grafico, Task 6, A1): l'esito
+    // della pressione (3 s), il conto («Chiudo fra 3…»), il promemoria dopo un clic breve (2 s), e
+    // al passaggio o col fuoco il suggerimento («Tieni premuto: Chiudi»). Vuoto: la riga di sempre.
+    property <string> riga-speciale: root.card.esito != "" ? root.card.esito
+        : root.in-corso ? root.card.corso + " fra " + root.secondi + "…"
+        : root.promemoria-visibile ? root.card.promemoria
+        : root.delicata && (root.tieni-sopra || root.anello) ? root.card.suggerimento : "";
+    // La riga speciale va a capo se non sta in una riga: il nome sale e lei ne prende due.
+    property <bool> speciale-su-due: root.riga-speciale != "" && parola-testo.preferred-height > 16px;
+
+    // Il promemoria dopo un clic breve dura 2 s e si spegne da sé; il timer gira solo allora.
+    Timer {
+        interval: 2000ms;
+        running: root.promemoria-visibile;
+        triggered => { root.promemoria-visibile = false; }
+    }
     // Una luce accesa si colora di giallo (chiesto da Paolo nella prova dal vivo di F3): bordo,
     // fondo e riquadro dell'icona nella tinta della luce. Le prese accese restano col primario.
     property <bool> luce-accesa: root.card.acceso && root.card.genere == GenereUi.luce;
+
+    // Sola lettura, e un dispositivo non disponibile (A29: non si deve confondere con uno spento, né
+    // dire «interruttore» a Narrator): nessun riempimento, solo il filo, ruolo di testo.
+    property <bool> passiva: root.lettura || root.card.non-disponibile;
 
     border-radius: Tema.raggio-xl;
     border-width: Tema.filo-1;
     border-color: root.luce-accesa ? Tema.luce-bordo : Tema.filo;
     // Sola lettura: nessun riempimento, solo il filo.
-    background: root.lettura ? transparent : root.luce-accesa ? Tema.luce-card : root.sopra ? Tema.g2 : Tema.g1;
+    background: root.passiva ? transparent : root.luce-accesa ? Tema.luce-card : root.sopra ? Tema.g2 : Tema.g1;
 
-    if root.card.tipo == TipoCardUi.interruttore: Rectangle {
+    if root.card.tipo == TipoCardUi.interruttore && !root.card.non-disponibile: Rectangle {
         accessible-role: switch;
         accessible-label: root.card.narratore;
         accessible-checked: root.card.acceso;
@@ -82,7 +106,7 @@ export component CardComando inherits Rectangle {
         Fuoco { chiede: root.anello; }
     }
 
-    if root.card.tipo == TipoCardUi.scena || root.lancio: Rectangle {
+    if (root.card.tipo == TipoCardUi.scena && !root.card.non-disponibile) || root.lancio: Rectangle {
         accessible-role: button;
         accessible-label: root.card.narratore;
         accessible-enabled: root.card.toccabile;
@@ -94,7 +118,7 @@ export component CardComando inherits Rectangle {
         Fuoco { chiede: root.anello; }
     }
 
-    if root.lettura: Rectangle {
+    if root.passiva && !root.delicata: Rectangle {
         accessible-role: text;
         accessible-label: root.card.narratore;
         Fuoco { chiede: root.anello; }
@@ -111,6 +135,8 @@ export component CardComando inherits Rectangle {
         nella-card: true;
         verbo: root.card.azione;
         nome-accessibile: root.card.narratore;
+        // Narrator legge ciò che la seconda riga dice adesso (suggerimento, conto, promemoria, esito).
+        descrizione: root.riga-speciale;
         ridotto: Movimento.ridotto;
         attivo: root.attiva && root.delicata && root.card.verbo != "";
         chiede: root.anello;
@@ -118,6 +144,8 @@ export component CardComando inherits Rectangle {
             if (root.tieni-premuto()) {
                 return true;
             }
+            root.secondi = 4;
+            root.promemoria-visibile = false;
             root.in-corso = true;
             return false;
         }
@@ -125,11 +153,14 @@ export component CardComando inherits Rectangle {
             root.in-corso = false;
             root.tieni-rilasciato();
         }
+        // Un clic breve: per 2 s la card dice come si fa.
+        breve => { root.promemoria-visibile = true; }
         completato => {
             root.in-corso = false;
             root.tieni-completato();
         }
         changed secondi => { root.secondi = self.secondi; }
+        changed sopra => { root.tieni-sopra = self.sopra; }
     }
 
     // Il riquadro dell'icona; nella sola lettura senza fondo, col filo.
@@ -139,9 +170,9 @@ export component CardComando inherits Rectangle {
         width: 32px;
         height: 32px;
         border-radius: Tema.raggio-m;
-        border-width: root.lettura ? Tema.filo-1 : 0px;
+        border-width: root.passiva ? Tema.filo-1 : 0px;
         border-color: Tema.filo;
-        background: root.luce-accesa ? Tema.luce-accesa : root.card.acceso ? Tema.primario : root.lettura ? transparent : Tema.g3;
+        background: root.luce-accesa ? Tema.luce-accesa : root.card.acceso ? Tema.primario : root.passiva ? transparent : Tema.g3;
 
         Icona {
             x: 8px;
@@ -178,7 +209,7 @@ export component CardComando inherits Rectangle {
     // Il testo principale: il nome, o il valore di una lettura numerica (mono 18).
     Text {
         x: root.x-testo;
-        y: root.numerica ? 9px : 13px;
+        y: root.numerica ? 9px : root.speciale-su-due ? 6px : 13px;
         width: root.largo-testo;
         height: root.numerica ? 24px : 18px;
         text: root.numerica ? root.card.valore : root.card.nome;
@@ -194,21 +225,27 @@ export component CardComando inherits Rectangle {
     // Sotto: la parola (o il nome, per una lettura numerica) e, dopo « · », il valore mono.
     parola-testo := Text {
         x: root.x-testo;
-        y: 33px;
-        width: min(self.preferred-width, max(0px, root.largo-testo - valore-testo.preferred-width));
-        height: 16px;
-        text: root.delicata || (!root.numerica && root.card.valore != "") ? root.card.stato + " · " : root.card.stato;
-        vertical-alignment: center;
+        y: root.speciale-su-due ? 26px : 33px;
+        // La riga speciale prende tutta la larghezza e, se non basta, va a capo su due righe.
+        width: root.riga-speciale != "" ? root.largo-testo : min(self.preferred-width, max(0px, root.largo-testo - valore-testo.preferred-width));
+        height: root.speciale-su-due ? 32px : 16px;
+        text: root.riga-speciale != "" ? root.riga-speciale
+            : root.delicata || (!root.numerica && root.card.valore != "") ? root.card.stato + " · " : root.card.stato;
+        vertical-alignment: root.speciale-su-due ? top : center;
+        wrap: root.riga-speciale != "" ? word-wrap : no-wrap;
         overflow: elide;
         font-size: Tema.testo-piccolo;
-        color: root.card.errore ? Tema.errore : Tema.testo-2.with-alpha(root.velatura);
+        font-weight: root.riga-speciale != "" ? 700 : 500;
+        color: root.card.errore || root.card.esito-errore ? Tema.errore
+            : (root.riga-speciale != "" ? Tema.testo : Tema.testo-2).with-alpha(root.velatura);
         accessible-role: none;
     }
 
     valore-testo := Text {
         x: parola-testo.x + parola-testo.width;
         y: parola-testo.y;
-        width: root.delicata || (!root.numerica && root.card.valore != "") ? max(0px, min(self.preferred-width, root.largo-testo - parola-testo.width)) : 0px;
+        width: root.riga-speciale != "" ? 0px
+            : root.delicata || (!root.numerica && root.card.valore != "") ? max(0px, min(self.preferred-width, root.largo-testo - parola-testo.width)) : 0px;
         height: 16px;
         // Una delicata dice il suo verbo («Chiudi»); col movimento ridotto, mentre è premuta, anche
         // i secondi che restano (il riempimento allora non si disegna).
@@ -347,6 +384,8 @@ export component ImpiantoComandi inherits Rectangle {
     property <length> alto-filtri: root.filtri.length * root.passo-filtro + (root.indice-filo >= 0 ? 9px : 0px);
     property <int> n-card: root.card.length;
     property <int> n-filtri: root.filtri.length;
+    // Resta altro sotto quel che si vede (la griglia scorre e non è arrivata in fondo).
+    property <bool> altro-sotto: root.alto-contenuto + griglia.content-y > root.height - root.cima + 0.5px;
 
     pure function y-filtro(i: int) -> length {
         return i * root.passo-filtro + (root.indice-filo >= 0 && i >= root.indice-filo ? 9px : 0px);
@@ -495,6 +534,16 @@ export component ImpiantoComandi inherits Rectangle {
             font-size: Tema.testo-piccolo;
             color: Tema.testo-tenue;
         }
+    }
+
+    // Altro sotto: la sfumatura della Coda (36) verso il nero, dove la griglia continua (Giro grafico,
+    // Task 6, A23): una riga di card non si taglia più netta contro la barra. Sparisce in fondo.
+    if root.altro-sotto: sfumatura := Rectangle {
+        x: root.x-griglia;
+        y: root.height - 36px;
+        width: root.largo-griglia;
+        height: 36px;
+        background: @linear-gradient(180deg, Tema.nero.with-alpha(0) 0%, Tema.nero 100%);
     }
 
     // Lo stesso filo per la griglia, appena fuori dal suo lato destro.

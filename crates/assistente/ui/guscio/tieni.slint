@@ -10,9 +10,11 @@
 //
 // Leggerezza: nessuna animazione continua e un solo `Timer` una tantum, acceso dalla pressione
 // (`running: premendo`) e spento dal rilascio o dallo scatto. `corsa` è l'unica cosa che si
-// anima, e solo mentre è premuto: da 0 a 4 in 4000 ms, a riposo non c'è nulla che si muova. Col
-// movimento ridotto il riempimento non si disegna: la stessa `corsa` dà il numero di secondi che
-// scende («Chiudi · 4 s», «3 s», «2 s», «1 s»), e Narrator lo legge nella descrizione.
+// anima, e solo mentre è premuto: da 0 a 4 in 4000 ms, a riposo non c'è nulla che si muova. Il
+// conto («4, 3, 2, 1», Giro grafico, Task 6, A1) è un intero derivato da `corsa`: cambia una volta
+// al secondo e solo durante la pressione. Col movimento ridotto il riempimento non si disegna:
+// resta il numero che scende («Chiudi · 4 s», «3 s», «2 s», «1 s»), e Narrator lo legge nella
+// descrizione.
 import { Tema } from "../tema.slint";
 import { Fuoco } from "../componenti.slint";
 
@@ -31,14 +33,24 @@ export component TieniPremuto inherits Rectangle {
     // Il nome per Narrator, se la card lo compone da sé («Garage, aperta, tieni premuto 4 secondi per
     // chiudere»); vuoto: «Tieni premuto 4 secondi: <verbo>».
     in property <string> nome-accessibile;
+    // Ciò che la card dice mentre la pressione va avanti o dopo un clic breve («Chiudo fra 3…»,
+    // «Tieni premuto 4 s per chiudere»): Narrator lo legge come descrizione, lo stesso testo che
+    // si vede. Vuoto: la descrizione è solo il numero di secondi, col movimento ridotto.
+    in property <string> descrizione;
     out property <bool> sopra: area.has-hover;
     out property <bool> premendo: false;
-    // Quanti secondi restano (4, 3, 2, 1) mentre è premuto, 4 a riposo.
+    // Quanti secondi restano (4, 3, 2, 1) mentre è premuto, 4 a riposo. Un intero che scende una volta
+    // al secondo per costruzione, dalla stessa `corsa` che riempie la card: una sola fonte di tempo
+    // (un secondo `Timer` la farebbe scostare dal riempimento) e nessun conto a riposo.
     out property <int> secondi: premendo ? max(1, ceil(4 - corsa)) : 4;
     // Vero: la pressione è rifiutata da chi ascolta (la guardia di Rust): non comincia, il
     // riempimento non parte. Senza ascoltatore è falso e la pressione comincia.
     callback premuto() -> bool;
     callback rilasciato();
+    // Rilasciata prima dei 4 s da un gesto voluto (il puntatore alzato sul pulsante, lo Spazio
+    // lasciato): un clic breve. Non scatta se la pressione si annulla da sé (puntatore uscito, stato
+    // cambiato, pannello chiuso): chi ascolta ricorda come si fa («Tieni premuto 4 s…»).
+    callback breve();
     callback completato();
 
     // 0 a riposo, 4 a pressione compiuta: lineare, 4000 ms, solo salendo; a riposo torna subito a 0.
@@ -72,32 +84,36 @@ export component TieniPremuto inherits Rectangle {
         root.premendo = true;
     }
 
-    function finisci() {
+    // `voluto`: il rilascio è un gesto dell'utente (un clic breve), non una pressione annullata.
+    function finisci(voluto: bool) {
         if (root.premendo) {
             root.premendo = false;
             root.da-tasto = false;
             root.rilasciato();
+            if (voluto) {
+                root.breve();
+            }
         }
     }
 
     // Da fuori: l'elemento è cambiato di stato o è sparito. Come un rilascio.
     public function ferma() {
-        root.finisci();
+        root.finisci(false);
     }
 
     changed attivo => {
         if (!root.attivo) {
-            root.finisci();
+            root.finisci(false);
         }
     }
 
     // Il verbo è cambiato («Chiudi» → «Apri»: lo stato dell'elemento è cambiato): la pressione non
     // vale più, come un rilascio. Una pressione cominciata su un verbo non finisce mai su un altro.
     changed verbo => {
-        root.finisci();
+        root.finisci(false);
     }
 
-    // L'unico timer: acceso dalla pressione, spento dal rilascio o dallo scatto.
+    // Il primo timer: acceso dalla pressione, spento dal rilascio o dallo scatto.
     // 4050 ms, non 4000: Rust vuole 4 s pieni dalla pressione che ha annotato (`delicata`), e il
     // timer parte dopo, ma al millisecondo; il riempimento (4000 ms) arriva in fondo un attimo prima.
     Timer {
@@ -145,19 +161,19 @@ export component TieniPremuto inherits Rectangle {
             if (self.pressed) {
                 root.inizia(false);
             } else if (!root.da-tasto) {
-                root.finisci();
+                root.finisci(true);
             }
         }
         // Il puntatore esce a pulsante premuto: la pressione si annulla. Premuto, il puntatore è
         // «catturato» e `has-hover` non cala: lo dicono i movimenti, fuori dal bottone.
         moved => {
             if (!root.da-tasto && (self.mouse-x < 0px || self.mouse-x > self.width || self.mouse-y < 0px || self.mouse-y > self.height)) {
-                root.finisci();
+                root.finisci(false);
             }
         }
         changed has-hover => {
             if (!self.has-hover && !root.da-tasto) {
-                root.finisci();
+                root.finisci(false);
             }
         }
     }
@@ -166,7 +182,7 @@ export component TieniPremuto inherits Rectangle {
         chiede: root.chiede && root.attivo;
         accessible-role: button;
         accessible-label: root.nome-accessibile != "" ? root.nome-accessibile : "Tieni premuto 4 secondi: " + root.verbo;
-        accessible-description: root.ridotto && root.premendo ? root.secondi + " s" : "";
+        accessible-description: root.descrizione != "" ? root.descrizione : root.ridotto && root.premendo ? root.secondi + " s" : "";
         key-pressed(evento) => {
             if (evento.text == Key.Space && !evento.modifiers.alt && !evento.modifiers.control
                     && !evento.modifiers.meta && !evento.modifiers.shift) {
@@ -184,14 +200,14 @@ export component TieniPremuto inherits Rectangle {
         }
         key-released(evento) => {
             if (evento.text == Key.Space && root.da-tasto) {
-                root.finisci();
+                root.finisci(true);
                 return accept;
             }
             return reject;
         }
         changed has-focus => {
             if (!self.has-focus && root.da-tasto) {
-                root.finisci();
+                root.finisci(false);
             }
         }
     }

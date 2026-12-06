@@ -90,6 +90,10 @@ impl Ponte {
         }
         *self.filtro_casa.borrow_mut() = None;
         self.filtro_mostrato.borrow_mut().clear();
+        // «Non risponde ancora» di un tentativo di prima non resta per la prossima apertura.
+        if self.riprova.get() == pagina_casa::Riprova::Fallita {
+            self.riprova.set(pagina_casa::Riprova::Nessuna);
+        }
         // La pagina Casa che si apre non ha ancora mostrato nulla: la sua prima testata e il suo
         // primo stato non «nascono sotto il clic» (la guardia guarda solo i cambi a pagina aperta).
         *self.azione_casa_mostrata.borrow_mut() = None;
@@ -217,9 +221,15 @@ impl Ponte {
             (Some(m), None) => pagina_casa::filtro_iniziale(m).to_owned(),
             (None, s) => s.unwrap_or_default().to_owned(),
         };
+        let esito = self.esito_casa.borrow();
         let pronta = |mut p: super::Preferito| {
             p.errore = errori.get(&p.entity_id).cloned();
-            pagina_casa::card(&p, connesso)
+            let c = pagina_casa::card(&p, connesso);
+            // L'esito dell'ultima pressione lunga, per 3 s, sulla card di quell'entità (A1).
+            match esito.as_ref() {
+                Some((id, testo, errore)) if *id == p.entity_id => pagina_casa::con_esito(c, testo, *errore),
+                _ => c,
+            }
         };
         let accese_casa = menu.map_or(0, |m| luci_accese_ora(m, &ottimismo).len());
         let (filtri, card, scene, accese, iniziale) = match menu {
@@ -235,11 +245,14 @@ impl Ponte {
         // Il titolo della sintesi è `r1.fatto` della carta di Casa (un solo testo per i due posti).
         let r1 = casa::riassunto(&stato, menu, accese_casa, dati.as_deref()).r1;
         let posto = |id: &str| filtri.iter().position(|f| f.id.as_str() == id).unwrap_or(0) as i32;
+        // Da quanto la casa non risponde (la pagina fuori servizio lo dice a minuti); a ogni tentativo
+        // di riconnessione la pagina si riscrive, quindi il numero si rinfresca da sé, senza timer.
+        let fuori_da = self.sorveglianza.borrow().non_connessa_da().map(|da| Instant::now().saturating_duration_since(da));
         PaginaCasa {
             indice: posto(&filtro),
             iniziale: posto(iniziale),
-            sintesi: pagina_casa::sintesi(&stato, &r1, &filtro, menu, accese, dati.as_deref()),
-            stato: pagina_casa::stato(&stato, menu),
+            sintesi: pagina_casa::sintesi(&stato, &r1, &filtro, menu, accese, accese_casa, dati.as_deref()),
+            stato: pagina_casa::stato(&stato, menu, fuori_da, self.riprova.get()),
             nota: pagina_casa::nota(&filtro, card.len()),
             filtro,
             filtri,
@@ -1217,5 +1230,102 @@ mod test {
         ponte.ricevi(CasaEvento::Stato(StatoConnessione::Connesso));
         ponte.ricevi(CasaEvento::Dati(Arc::new(menu(vec![], vec![]))));
         assert_eq!(p.get_comandi_stato().tipo, TipoStatoPaginaUi::Vuoto);
+    }
+
+    // ─── Giro grafico, Task 6 ───
+
+    /// A1: dopo la pressione lunga la card dice per 3 s «Chiusura inviata» (o «Non partito, riprova»);
+    /// poi l'esito sparisce e nessun timer resta acceso.
+    #[test]
+    fn delicata_dice_l_esito() {
+        use crate::delicata::Esito;
+        use crate::ponte::test::garage;
+        let casa = || menu(vec![], vec![vec![garage("cover.garage", "open")]]);
+        let (_s, ponte, p, _t) = casa_aperta(casa());
+        let card = || p.get_comandi_card().row_data(0).expect("la card del garage");
+        let passa = |ms: u64| {
+            i_slint_backend_testing::mock_elapsed_time(std::time::Duration::from_millis(ms));
+            slint::platform::update_timers_and_animations();
+        };
+        assert_eq!((card().esito.as_str(), ponte.sveglia_esito_casa.running()), ("", false));
+        // Eseguita: «Chiusura inviata», sul garage e con l'esito anche per Narrator.
+        let t = Instant::now();
+        ponte.tieni_premuto("casa", "cover.garage/chiudi", t);
+        assert_eq!(ponte.tieni_completato_con_esito("casa", "cover.garage/chiudi", t + std::time::Duration::from_secs(4)), Esito::Eseguita);
+        assert_eq!((card().esito.as_str(), card().esito_errore), ("Chiusura inviata", false));
+        assert!(card().narratore.ends_with("chiusura inviata"), "{}", card().narratore);
+        assert!(ponte.sveglia_esito_casa.running());
+        passa(2900);
+        assert_eq!(card().esito.as_str(), "Chiusura inviata", "a 2,9 s c'è ancora");
+        passa(200);
+        assert_eq!(card().esito.as_str(), "", "dopo 3 s non c'è più");
+        assert!(!card().narratore.contains("inviata"));
+        assert!(!ponte.sveglia_esito_casa.running(), "nessun timer resta acceso");
+        passa(10_000);
+        assert_eq!(card().esito.as_str(), "");
+
+        // Rifiutata (pressione troppo breve): «Non partito, riprova», col segno del rifiuto.
+        ponte.tieni_premuto("casa", "cover.garage/chiudi", t);
+        assert_eq!(ponte.tieni_completato_con_esito("casa", "cover.garage/chiudi", t + std::time::Duration::from_millis(3000)), Esito::Rifiutata);
+        assert_eq!((card().esito.as_str(), card().esito_errore), ("Non partito, riprova", true));
+        passa(3100);
+        assert_eq!((card().esito.as_str(), card().esito_errore, ponte.sveglia_esito_casa.running()), ("", false, false));
+
+        // Nessun esecutore (casa non connessa: il comando non parte): lo stesso rifiuto.
+        ponte.tieni_premuto("casa", "cover.garage/chiudi", t);
+        ponte.ricevi(CasaEvento::Stato(StatoConnessione::Disconnesso));
+        let esito = ponte.tieni_completato_con_esito("casa", "cover.garage/chiudi", t + std::time::Duration::from_secs(4));
+        assert_ne!(esito, Esito::Eseguita);
+        assert_eq!(card().esito.as_str(), "Non partito, riprova");
+        passa(3100);
+        assert_eq!(card().esito.as_str(), "");
+
+        // L'esito è di quella card: un'altra entità non lo prende, e una pressione di un'altra
+        // pagina (nessuna card della Casa) non scrive nulla.
+        let senza = ponte.tieni_completato_con_esito("agenti", "agenti.apri", t);
+        assert_eq!(senza, Esito::Rifiutata);
+        assert!(!ponte.sveglia_esito_casa.running());
+    }
+
+    /// A16: «Riprova» dice «Provo…» finché il tentativo è in corso, poi «Non risponde ancora»; con la
+    /// connessione la pagina si riempie. Il timer di sicurezza chiude un tentativo senza risposta.
+    #[test]
+    fn riprova_dice_provo_e_poi_l_esito() {
+        let (_s, ponte, p, _t) = casa_aperta(casa_di_prova(false, false));
+        *ponte.menu.borrow_mut() = None;
+        *ponte.dati_delle.borrow_mut() = None;
+        ponte.ricevi(CasaEvento::Stato(StatoConnessione::Errore("timeout".into())));
+        let s =|| p.get_comandi_stato();
+        assert_eq!((s().tipo, s().frase.as_str(), s().azione_testo.as_str()), (TipoStatoPaginaUi::FuoriServizio, "Casa non raggiungibile", "Riprova"));
+        assert_eq!((s().azione2_id.as_str(), s().azione2_testo.as_str()), (crate::moduli::casa::IMPOSTAZIONI, "Impostazioni della casa"));
+        assert_eq!(p.get_comandi_sintesi().sotto.as_str(), "", "nessun «nessun dato» in testata");
+
+        ponte.azione_pagina("casa", RIPROVA, "");
+        assert_eq!((s().azione_testo.as_str(), s().azione_occupata), ("Provo…", true));
+        ponte.ricevi(CasaEvento::Stato(StatoConnessione::InConnessione));
+        assert_eq!((s().azione_testo.as_str(), s().azione_occupata), ("Provo…", true), "in connessione: ancora «Provo…»");
+        ponte.ricevi(CasaEvento::Stato(StatoConnessione::Errore("timeout".into())));
+        assert_eq!((s().azione_testo.as_str(), s().azione_occupata, s().sotto.as_str()), ("Riprova", false, "Non risponde ancora"));
+        assert!(!ponte.sveglia_riprova.running(), "tentativo chiuso: nessun timer acceso");
+
+        // Un errore vecchio, arrivato prima del «in connessione» del tentativo, non chiude «Provo…».
+        ponte.azione_pagina("casa", RIPROVA, "");
+        ponte.ricevi(CasaEvento::Stato(StatoConnessione::Errore("timeout".into())));
+        assert_eq!(s().azione_testo.as_str(), "Provo…");
+        // Nessuna risposta: dopo 10 s il tentativo si chiude da sé.
+        i_slint_backend_testing::mock_elapsed_time(std::time::Duration::from_secs(10));
+        slint::platform::update_timers_and_animations();
+        assert_eq!((s().azione_testo.as_str(), s().sotto.as_str()), ("Riprova", "Non risponde ancora"));
+        assert!(!ponte.sveglia_riprova.running());
+
+        // Riaprendo la pagina «Non risponde ancora» di prima non resta; con la connessione la pagina si riempie.
+        ponte.vista_pagina("panoramica");
+        ponte.vista_pagina("casa");
+        assert_eq!(s().sotto.as_str(), "");
+        ponte.azione_pagina("casa", RIPROVA, "");
+        ponte.ricevi(CasaEvento::Stato(StatoConnessione::Connesso));
+        ponte.ricevi(CasaEvento::Dati(Arc::new(casa_di_prova(false, false))));
+        assert_eq!(s().tipo, TipoStatoPaginaUi::Pieno);
+        assert!(!ponte.sveglia_riprova.running());
     }
 }

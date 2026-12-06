@@ -327,6 +327,12 @@ impl SorveglianzaCasa {
         SorveglianzaCasa { non_connessa_da: Some(ora), sorvegliata: true, token: None }
     }
 
+    /// Da quando la casa non è connessa (dall'avvio, se non lo è mai stata): la pagina Casa fuori
+    /// servizio dice «da 6 min». `None` se è connessa o non c'è nulla da sorvegliare.
+    pub fn non_connessa_da(&self) -> Option<Instant> {
+        self.non_connessa_da.filter(|_| self.sorvegliata)
+    }
+
     pub fn ricevi(&mut self, s: &StatoConnessione, ora: Instant) {
         // Il tempo passato col token rotto non conta per i 5 minuti: uscendo da un problema di
         // token (token sistemato, nuovo tentativo) il conto riparte da adesso.

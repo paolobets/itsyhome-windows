@@ -184,6 +184,7 @@ pub fn stato(collegato: bool, righe: usize) -> StatoPaginaUi {
         sotto: sotto.into(),
         azione_id: azione_id.into(),
         azione_testo: azione_testo.into(),
+        ..Default::default()
     };
     if !collegato {
         vuoto("Collega Claude Code", "Qui vedrai sessioni, limiti e spesa.", (COLLEGA, "Collega"))

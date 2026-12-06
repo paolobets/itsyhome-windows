@@ -28,6 +28,11 @@ export global Icone {
     out property <image> termo: @image-url("../assets/icone/termo.svg");
     out property <image> goccia: @image-url("../assets/icone/goccia.svg");
     out property <image> sensore: @image-url("../assets/icone/sensore.svg");
+    // Gli ingressi (Giro grafico, Task 6, A10): un segno per tipo, mai la casetta del modulo. Il
+    // lucchetto è quello di Lucide (ISC); il cancello e il garage sono disegnati con lo stesso tratto.
+    out property <image> cancello: @image-url("../assets/icone/cancello.svg");
+    out property <image> garage: @image-url("../assets/icone/garage.svg");
+    out property <image> serratura: @image-url("../assets/icone/lucide/lock.svg");
 
     // Comandi della scheda Dispositivi delle Impostazioni (Lucide, licenza ISC).
     out property <image> su: @image-url("../assets/icone/lucide/chevron-up.svg");
@@ -148,6 +153,9 @@ export global Icone {
         if (genere == GenereUi.termo) { return termo; }
         if (genere == GenereUi.goccia) { return goccia; }
         if (genere == GenereUi.sensore) { return sensore; }
+        if (genere == GenereUi.cancello) { return cancello; }
+        if (genere == GenereUi.garage) { return garage; }
+        if (genere == GenereUi.serratura) { return serratura; }
         return casa;
     }
 }

@@ -219,7 +219,10 @@ export component StatoPagina inherits Rectangle {
     in property <StatoPaginaUi> stato;
     // Il fuoco da tastiera è sul suo pulsante (se c'è).
     in property <bool> con-fuoco;
+    // Quale dei due pulsanti ha il fuoco: 0 la prima azione, 1 la seconda («Impostazioni della casa»).
+    in property <int> fuoco-azione: 0;
     callback azione();
+    callback azione2();
 
     VerticalLayout {
         alignment: center;
@@ -247,14 +250,26 @@ export component StatoPagina inherits Rectangle {
         if root.stato.azione-testo != "": HorizontalLayout {
             alignment: center;
             padding-top: 8px;
+            spacing: 8px;
 
+            // «Provo…»: il tentativo è in corso, il pulsante c'è ma non si preme (inerte, spento per
+            // Narrator). Il bianco resta alla prima azione; la seconda è grigia (un bianco per vista).
             Pulsante {
                 testo: root.stato.azione-testo;
                 tipo: TipoPulsante.azione;
-                anello: root.con-fuoco;
-                chiede-fuoco: root.con-fuoco;
+                inerte: root.stato.azione-occupata;
+                anello: root.con-fuoco && root.fuoco-azione == 0;
+                chiede-fuoco: root.con-fuoco && root.fuoco-azione == 0;
                 tasti-propri: false;
                 premuto => { root.azione(); }
+            }
+
+            if root.stato.azione2-testo != "": Pulsante {
+                testo: root.stato.azione2-testo;
+                anello: root.con-fuoco && root.fuoco-azione == 1;
+                chiede-fuoco: root.con-fuoco && root.fuoco-azione == 1;
+                tasti-propri: false;
+                premuto => { root.azione2(); }
             }
         }
     }
