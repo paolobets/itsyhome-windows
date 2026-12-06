@@ -11634,11 +11634,11 @@ mod accessibilita {
     /// A28: il nome tagliato nella vista resta intero per Narrator.
     #[test]
     fn nome_sola_lettura_intero_per_narrator() {
-        use crate::ponte::test::cover;
-        let t = card_vera(cover("cover.t", Some("shutter"), "open"), "Tapparella camera da letto");
-        assert_eq!(t.nome.as_str(), "Camera da letto");
+        use crate::ponte::test::sensore;
+        let t = card_vera(sensore("sensor.t", "21.5", Some("°C")), "Temperatura soggiorno");
+        assert_eq!(t.nome.as_str(), "Soggiorno");
         let (p, _) = super::pannello_comandi("casa", filtri_di_prova(), vec![t], vec![]);
-        assert!(elemento(&p, "Tapparella camera da letto, Aperta, sola lettura").accessible_role() == Some(AccessibleRole::Text));
+        assert!(elemento(&p, "Temperatura soggiorno, 21,5°, sola lettura").accessible_role() == Some(AccessibleRole::Text));
     }
 
     /// A23: la griglia che scorre sfuma in fondo come la Coda; senza altro sotto non c'è.
@@ -11675,6 +11675,78 @@ mod accessibilita {
         assert_eq!(etichetta_col_fuoco(&p), "Preferiti", "il primo Tab entra nel filtro scelto");
         tasto(&p, Key::Tab);
         assert_eq!(etichetta_col_fuoco(&p), "Divano, Accesa, 80 %", "poi le card");
+    }
+
+    /// A6 (ramo clic): un clic sulla scheda della barra porta il primo Tab nel corpo della pagina,
+    /// sul filtro scelto, non sulla ricerca.
+    #[test]
+    fn clic_sulla_scheda_poi_tab_entra_nella_pagina() {
+        use slint::platform::{Key, PointerEventButton};
+        let (p, _) = pannello_casa();
+        tasto(&p, Key::RightArrow);
+        let scheda = i_slint_backend_testing::ElementQuery::from_root(&p)
+            .match_descendants()
+            .match_accessible_role(AccessibleRole::Tab)
+            .find_all()
+            .into_iter()
+            .find(|e| e.accessible_label().is_some_and(|l| l.contains("Casa") && l.contains("scheda")))
+            .expect("la scheda Casa");
+        scheda.mock_single_click(PointerEventButton::Left);
+        slint::platform::update_timers_and_animations();
+        assert_eq!(p.get_vista(), "casa");
+        tasto(&p, Key::Tab);
+        assert_eq!(etichetta_col_fuoco(&p), "Preferiti", "il primo Tab dopo il clic entra nel filtro scelto");
+        tasto(&p, Key::Tab);
+        assert_eq!(etichetta_col_fuoco(&p), "Divano, Accesa, 80 %");
+    }
+
+    /// Dal fuori servizio (fuoco sul secondo pulsante) alla pagina piena l'anello riparte dalla prima
+    /// card, non dalla seconda.
+    #[test]
+    fn dal_fuori_servizio_alla_pagina_piena_il_fuoco_riparte() {
+        use crate::{StatoPaginaUi, TipoStatoPaginaUi};
+        use slint::platform::Key;
+        let (p, _) = pannello_casa();
+        p.set_comandi_stato(StatoPaginaUi {
+            tipo: TipoStatoPaginaUi::FuoriServizio,
+            azione_id: "casa.riprova".into(),
+            azione_testo: "Riprova".into(),
+            azione2_id: "casa.impostazioni".into(),
+            azione2_testo: "Impostazioni della casa".into(),
+            ..Default::default()
+        });
+        slint::platform::update_timers_and_animations();
+        tasto(&p, Key::LeftArrow);
+        tasto(&p, Key::RightArrow);
+        assert_eq!(etichetta_col_fuoco(&p), "Impostazioni della casa");
+        p.set_comandi_stato(StatoPaginaUi { tipo: TipoStatoPaginaUi::Pieno, ..Default::default() });
+        slint::platform::update_timers_and_animations();
+        p.set_comandi_lato(1);
+        slint::platform::update_timers_and_animations();
+        assert_eq!(p.get_comandi_fuoco(), 0, "il pulsante non è l'indice di una card");
+        tasto(&p, Key::RightArrow);
+        tasto(&p, Key::LeftArrow);
+        assert_eq!(etichetta_col_fuoco(&p), "Divano, Accesa, 80 %");
+    }
+
+    /// La card col fuoco si porta in vista sopra la sfumatura, non sotto.
+    #[test]
+    fn la_sfumatura_non_copre_la_card_col_fuoco() {
+        use crate::TipoCardUi::Interruttore;
+        use slint::platform::Key;
+        let molte: Vec<_> = (0..18).map(|i| super::card_casa(&format!("light.l{i}"), &format!("Luce {i}"), Interruttore)).collect();
+        let (p, _) = super::pannello_comandi("casa", filtri_di_prova(), molte, vec![]);
+        tasto(&p, Key::RightArrow);
+        tasto(&p, Key::LeftArrow);
+        for passo in 0..5 {
+            slint::platform::update_timers_and_animations();
+            let card = elemento(&p, &etichetta_col_fuoco(&p));
+            let (_, _, _, fondo) = rettangolo(&card);
+            if let Some(sfuma) = ElementHandle::find_by_element_id(&p, "ImpiantoComandi::sfumatura").next() {
+                assert!(fondo <= sfuma.absolute_position().y + 0.5, "passo {passo}: la card finisce a {fondo}, la sfumatura comincia a {}", sfuma.absolute_position().y);
+            }
+            tasto(&p, Key::DownArrow);
+        }
     }
 
     /// A16: fuori servizio con due pulsanti: Tab e frecce li percorrono, «Provo…» non si preme.

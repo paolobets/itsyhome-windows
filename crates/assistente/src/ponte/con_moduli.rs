@@ -393,6 +393,11 @@ impl Ponte {
             ("agenti", agenti::COLLEGA) => self.azione_modulo(modulo, azione),
             ("agenti", pagina_agenti::DETTAGLI) => self.claude_apri_dettagli(),
             ("casa", casa::SPEGNI | casa::RIPROVA | casa::COLLEGA | casa::IMPOSTAZIONI) => self.azione_modulo_alle(modulo, azione, ora),
+            ("casa", pagina_casa::SPEGNI_PREFERITI) => {
+                if self.azione_casa_armata(ora) {
+                    self.spegni_preferite();
+                }
+            }
             ("casa", pagina_casa::SPEGNI_STANZA) => {
                 if self.azione_casa_armata(ora) {
                     self.spegni_la_stanza_scelta();

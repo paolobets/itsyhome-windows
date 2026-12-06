@@ -404,10 +404,13 @@ export component ImpiantoComandi inherits Rectangle {
     // Un elemento della griglia (cima `y`, alto `alto`, in coordinate del contenuto senza bordo) in
     // vista, anello compreso.
     function griglia-in-vista(y: length, alto: length) {
+        // Se sotto c'è ancora altro la sfumatura (36) copre il fondo: l'elemento si porta in vista
+        // sopra di lei, non sotto (Giro grafico, Task 6, revisione 7); in fondo alla lista non c'è.
+        let margine = root.alto-contenuto - (y + alto) > 0.5px ? 36px : 0px;
         if (y + griglia.content-y < 0) {
             griglia.content-y = -y;
-        } else if (y + alto + 2 * root.bordo + griglia.content-y > griglia.height) {
-            griglia.content-y = griglia.height - y - alto - 2 * root.bordo;
+        } else if (y + alto + 2 * root.bordo + griglia.content-y > griglia.height - margine) {
+            griglia.content-y = griglia.height - margine - y - alto - 2 * root.bordo;
         }
     }
 

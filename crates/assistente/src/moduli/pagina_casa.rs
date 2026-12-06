@@ -35,6 +35,8 @@ pub const FILTRO_TUTTA: &str = "casa.tutta";
 pub const FILTRO_ALTRO: &str = "casa.altro";
 /// «Spegni la stanza»: l'azione della testata in una stanza.
 pub const SPEGNI_STANZA: &str = "casa.spegni-stanza";
+/// «Spegni le N luci preferite»: l'azione della testata in «Preferiti», solo le luci accese fra i preferiti.
+pub const SPEGNI_PREFERITI: &str = "casa.spegni-preferiti";
 
 /// Le icone dei filtri che non sono una stanza (`FiltroUi.icona`): una stanza ha l'indice in
 /// `Icone.stanze` (≥ 0, quello scelto dall'utente o quello predefinito dal nome); «Altro» -1 come
@@ -292,12 +294,13 @@ pub fn card(p: &Preferito, connesso: bool) -> CardUi {
 
 /// Le parole che dicono il tipo di una lettura («Temperatura soggiorno»): l'icona lo dice già, la
 /// card tiene il resto (Giro grafico, Task 6, A28).
-const PAROLE_DEL_TIPO: [&str; 8] = ["temperatura", "umidità", "luminosità", "pressione", "sensore", "tapparella", "tenda", "termostato"];
+/// (Tapparella e tenda no: non hanno un'icona propria, e senza la parola non si saprebbe cos'è.)
+const PAROLE_DEL_TIPO: [&str; 6] = ["temperatura", "umidità", "luminosità", "pressione", "sensore", "termostato"];
 /// Le preposizioni che restano in testa dopo averla tolta («Temperatura **della** camera»).
 const PREPOSIZIONI: [&str; 7] = ["di", "del", "dello", "della", "dei", "degli", "delle"];
 
 /// Il nome breve di una lettura: via la parola del tipo in testa e la preposizione che la seguiva
-/// («Temperatura soggiorno» → «Soggiorno», «Tapparella camera da letto» → «Camera da letto»).
+/// («Temperatura soggiorno» → «Soggiorno»).
 /// Resta com'è se non c'è nulla da togliere o se non resterebbe nulla. Il nome intero lo legge
 /// Narrator (`CardUi.narratore`).
 pub fn nome_breve(nome: &str) -> String {
@@ -332,7 +335,7 @@ fn concorda(p: &Preferito, parola: &str) -> String {
     if p.classe.is_empty() {
         return parola.to_owned();
     }
-    for (femminile, maschile) in [("Aperta", "Aperto"), ("Chiusa", "Chiuso")] {
+    for (femminile, maschile) in [("Aperta", "Aperto"), ("Chiusa", "Chiuso"), ("Ferma", "Fermo")] {
         if let Some(resto) = parola.strip_prefix(femminile) {
             return format!("{maschile}{resto}");
         }
@@ -356,6 +359,11 @@ pub fn con_esito(mut c: CardUi, esito: &str, errore: bool) -> CardUi {
     c.esito = esito.into();
     c.esito_errore = errore;
     c
+}
+
+/// «Spegni la luce preferita» / «Spegni le 3 luci preferite».
+fn spegni_preferite(n: usize) -> String {
+    if n == 1 { "Spegni la luce preferita".into() } else { format!("Spegni le {n} luci preferite") }
 }
 
 /// «Spegni le 3 luci» (la casa: il verbo dice l'ambito e quante luci spegne), «Spegni la luce» se ce n'è una.
@@ -414,9 +422,11 @@ pub fn sintesi(
                 accese_su(accese, r.entities.len()),
                 (accese > 0).then(|| (SPEGNI_STANZA, "Spegni la stanza".to_owned(), false, true)),
             ),
+            // In «Preferiti» il pulsante agisce solo su ciò che la testata conta: le luci preferite
+            // accese, mai le altre della casa; secondario (grigio), come in una stanza (A5).
             None if filtro == FILTRO_PREFERITI => {
                 let n = m.favorites.iter().filter(|e| !matches!(e, AppEntity::Scene(_))).count();
-                (Tono::Calmo, "Preferiti".into(), accese_su(accese, n), spegni_casa())
+                (Tono::Calmo, "Preferiti".into(), accese_su(accese, n), (accese > 0).then(|| (SPEGNI_PREFERITI, spegni_preferite(accese), false, true)))
             }
             None => (Tono::Calmo, r1.fatto.clone(), String::new(), spegni_casa()),
         },
@@ -700,7 +710,7 @@ mod test {
         // In movimento: lettura con la parola «In apertura…», nessun verbo.
         assert_eq!(verbo(garage("cover.g", "opening")), (l, "".into(), "In apertura…".into(), false));
         assert_eq!(verbo(garage("cover.g", "closing")), (l, "".into(), "In chiusura…".into(), false));
-        assert_eq!(verbo(garage("cover.g", "stopped")), (l, "".into(), "Ferma".into(), false));
+        assert_eq!(verbo(garage("cover.g", "stopped")), (l, "".into(), "Fermo".into(), false));
         // Serratura: aperta «Chiudi», chiusa «Apri»; bloccata o in movimento in lettura.
         assert_eq!(verbo(serratura_in("lock.p", "unlocked")), (d, "Chiudi".into(), "Sbloccata".into(), false));
         assert_eq!(verbo(serratura_in("lock.p", "locked")), (d, "Apri".into(), "Bloccata".into(), false));
@@ -953,7 +963,7 @@ mod test {
         }
         // «Preferiti» parla dei preferiti (una luce, accesa), ma il verbo dice la casa e il numero.
         let s = super::sintesi(&S::Connesso, &r1("4 luci accese"), FILTRO_PREFERITI, Some(&m), 1, 4, None);
-        assert_eq!((s.titolo.as_str(), s.sotto.as_str(), s.azione_testo.as_str()), ("Preferiti", "1 accesa su 1", "Spegni le 4 luci"));
+        assert_eq!((s.titolo.as_str(), s.sotto.as_str(), s.azione_testo.as_str()), ("Preferiti", "1 accesa su 1", "Spegni la luce preferita"));
         // Zero accese: nessuna azione.
         let s = sintesi(&S::Connesso, &r1("Luci spente"), FILTRO_TUTTA, Some(&m), 0, None);
         assert_eq!(v(&s), (TonoModuloUi::Calmo, "Luci spente".into(), "".into(), "".into(), "".into(), false, false));
@@ -1178,13 +1188,18 @@ mod test {
         use StatoConnessione as S;
         let m = casa(true);
         let r1 = R1 { fatto: "3 luci accese".into(), valore: String::new() };
-        for filtro in [FILTRO_TUTTA, FILTRO_LUCI, FILTRO_PREFERITI] {
+        for filtro in [FILTRO_TUTTA, FILTRO_LUCI] {
             let s = super::sintesi(&S::Connesso, &r1, filtro, Some(&m), 3, 3, None);
             assert_eq!((s.azione_id.as_str(), s.azione_testo.as_str(), s.azione_primaria), (SPEGNI, "Spegni le 3 luci", true), "{filtro}");
         }
-        // Preferiti con una sola luce accesa nella stanza ma tre nella casa: il numero è della casa.
+        // Preferiti: agisce solo sulle luci preferite accese (una, tre nella casa), con un id suo,
+        // secondario (grigio); con due, al plurale; con zero, nessun pulsante.
         let s = super::sintesi(&S::Connesso, &r1, FILTRO_PREFERITI, Some(&m), 1, 3, None);
-        assert_eq!(s.azione_testo.as_str(), "Spegni le 3 luci");
+        assert_eq!((s.azione_id.as_str(), s.azione_testo.as_str(), s.azione_primaria), (SPEGNI_PREFERITI, "Spegni la luce preferita", false));
+        let s = super::sintesi(&S::Connesso, &r1, FILTRO_PREFERITI, Some(&m), 2, 3, None);
+        assert_eq!((s.azione_id.as_str(), s.azione_testo.as_str()), (SPEGNI_PREFERITI, "Spegni le 2 luci preferite"));
+        let s = super::sintesi(&S::Connesso, &r1, FILTRO_PREFERITI, Some(&m), 0, 3, None);
+        assert_eq!((s.azione_id.as_str(), s.azione_testo.as_str()), ("", ""));
         let s = super::sintesi(&S::Connesso, &r1, FILTRO_TUTTA, Some(&m), 1, 1, None);
         assert_eq!(s.azione_testo.as_str(), "Spegni la luce", "una sola: al singolare");
         let s = super::sintesi(&S::Connesso, &r1, "a0", Some(&m), 2, 3, None);
@@ -1209,6 +1224,8 @@ mod test {
         assert_eq!(parola(cover("cover.t", Some("shutter"), "open")), "Aperta");
         assert_eq!(parola(cover("cover.t", Some("shutter"), "closed")), "Chiusa");
         assert_eq!(parola(garage("cover.g", "opening")), "In apertura…");
+        assert_eq!(parola(garage("cover.g", "stopped")), "Fermo", "un garage fermo si accorda");
+        assert_eq!(parola(cover("cover.t", Some("shutter"), "stopped")), "Ferma");
         // Anche a casa scollegata (la card è tenue ma la parola resta quella giusta).
         assert_eq!(card(&pref(garage("cover.g", "open")), false).stato.as_str(), "Aperto");
         assert_eq!(card(&pref(serratura_in("lock.p", "locked")), false).stato.as_str(), "Bloccata");
@@ -1259,7 +1276,7 @@ mod test {
     #[test]
     fn nome_sola_lettura_intero_per_narrator() {
         assert_eq!(nome_breve("Temperatura soggiorno"), "Soggiorno");
-        assert_eq!(nome_breve("Tapparella camera da letto"), "Camera da letto");
+        assert_eq!(nome_breve("Tapparella camera da letto"), "Tapparella camera da letto", "senza icona propria il tipo resta");
         assert_eq!(nome_breve("Temperatura della camera"), "Camera");
         assert_eq!(nome_breve("Umidità bagno"), "Bagno");
         // Niente da togliere, o non resterebbe nulla: com'è.
@@ -1274,7 +1291,7 @@ mod test {
         let mut t = pref(cover("cover.t", Some("shutter"), "open"));
         t.nome = "Tapparella camera da letto".into();
         let c = card(&t, true);
-        assert_eq!(c.nome.as_str(), "Camera da letto");
+        assert_eq!(c.nome.as_str(), "Tapparella camera da letto");
         assert!(c.narratore.starts_with("Tapparella camera da letto, Aperta"), "{}", c.narratore);
         // Una luce, un garage, una scena: il nome com'è.
         let mut l = pref(luce("light.a", true));

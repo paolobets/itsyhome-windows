@@ -2499,9 +2499,32 @@ impl Ponte {
         self.spegni_luci(Some(area));
     }
 
+    /// «Spegni le N luci preferite» (Preferiti): solo le luci accese **fra i preferiti** come si vedono
+    /// adesso, mai le altre della casa (Giro grafico, Task 6, A5).
+    pub fn spegni_preferite(&self) {
+        let accese: Vec<String> = {
+            let menu = self.menu.borrow();
+            let ottimismo = self.ottimismo.borrow();
+            let mut ids: Vec<String> = menu
+                .as_ref()
+                .map(|m| {
+                    crate::moduli::pagina_casa::del_filtro(m, crate::moduli::pagina_casa::FILTRO_PREFERITI, &ottimismo)
+                        .into_iter()
+                        .filter(|p| p.entity_id.starts_with("light.") && p.acceso && p.disponibile)
+                        .map(|p| p.entity_id)
+                        .collect()
+                })
+                .unwrap_or_default();
+            // Un preferito ripetuto non si tocca due volte (`toggle` lo riaccenderebbe).
+            let mut visti = std::collections::HashSet::new();
+            ids.retain(|id| visti.insert(id.clone()));
+            ids
+        };
+        self.spegni_ids(accese);
+    }
+
     /// Spegne le luci accese di una stanza (`Some(area)`) o di tutta la casa.
     fn spegni_luci(&self, area: Option<&str>) {
-        let ora = Instant::now();
         // Le luci accese come si vedono adesso (C1): dal menu e dall'ottimismo, non da un modello
         // dell'interfaccia (che a pagina chiusa è vuoto e può restare indietro).
         let accese: Vec<String> = {
@@ -2509,6 +2532,12 @@ impl Ponte {
             let ottimismo = self.ottimismo.borrow();
             menu.as_ref().map(|m| luci_accese_in(m, area, &ottimismo).into_iter().map(|p| p.entity_id).collect()).unwrap_or_default()
         };
+        self.spegni_ids(accese);
+    }
+
+    /// Un tocco (stato ottimistico e comando) per ciascuna di queste luci.
+    fn spegni_ids(&self, accese: Vec<String>) {
+        let ora = Instant::now();
         let partiti: Vec<_> = accese
             .iter()
             .filter_map(|id| self.avvia_tocco(id, ora).map(|(dominio, servizio, numero, _)| (id, dominio, servizio, numero)))
@@ -3807,6 +3836,29 @@ pub(crate) mod test {
         p.ricevi(CasaEvento::Stato(StatoConnessione::Disconnesso));
         p.spegni_tutte();
         assert!(p.ottimismo.borrow().numero("light.d").is_none(), "casa non connessa: nessun comando");
+    }
+
+    /// A5: «Spegni le N luci preferite» tocca solo le luci accese fra i preferiti: le altre luci accese
+    /// della casa, gli interruttori e le luci spente non ricevono nessun comando (servizio di prova,
+    /// mai Home Assistant vero).
+    #[test]
+    fn spegni_preferite_tocca_solo_i_preferiti_accesi() {
+        let (_spegni, p, _pillola, _c) = ponte_sulle_luci();
+        p.ricevi(CasaEvento::Dati(Arc::new(menu(
+            vec![luce("light.a", true), luce("light.b", false), interruttore("switch.c", true), luce_non_disponibile("light.e")],
+            vec![vec![luce("light.a", true), luce("light.b", false), luce("light.d", true), luce("light.f", true)], vec![interruttore("switch.c", true)]],
+        ))));
+        assert_eq!(id_luci(&p), ["light.a", "light.d", "light.f"], "tre accese nella casa");
+        p.spegni_preferite();
+        assert!(p.ottimismo.borrow().numero("light.a").is_some(), "la luce preferita accesa è stata spenta");
+        for altro in ["light.d", "light.f", "light.b", "light.e", "switch.c"] {
+            assert!(p.ottimismo.borrow().numero(altro).is_none(), "{altro}: non è una luce preferita accesa, nessun comando");
+        }
+        assert_eq!(id_luci(&p), ["light.d", "light.f"], "le altre restano accese");
+        // Una seconda pressione non riaccende nulla.
+        let n = numero_attesa(&p, "light.a");
+        p.spegni_preferite();
+        assert_eq!(numero_attesa(&p, "light.a"), n);
     }
 
     /// Le righe della carta di Casa nel modello dei moduli: (titolo, c'è l'azione «Spegni tutte»).
