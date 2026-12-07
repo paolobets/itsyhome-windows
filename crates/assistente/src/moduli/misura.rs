@@ -16,6 +16,10 @@ pub enum Stile {
     /// Inter 700, 11 px. Solo i test lo misurano (la capsula la dimensiona Slint).
     #[cfg(test)]
     Capsula,
+    /// Inter 700, 13 px: il nome della sessione nella pillola bloccante (`Tema.testo-corpo`).
+    NomeBloccante,
+    /// JetBrains Mono NL 500, 12 px: il comando nella pillola bloccante (`Tema.testo-piccolo`).
+    ComandoBloccante,
     /// Inter 700, 14 px: il titolo di una riga della Coda (`Tema.testo-medio`). Solo i test.
     #[cfg(test)]
     TitoloRiga,
@@ -75,6 +79,8 @@ impl Stile {
             Stile::Etichetta => (2, 11.0, 0.77),
             #[cfg(test)]
             Stile::Capsula => (1, 11.0, 0.0),
+            Stile::NomeBloccante => (1, 13.0, 0.0),
+            Stile::ComandoBloccante => (2, 12.0, 0.0),
             #[cfg(test)]
             Stile::TitoloRiga => (1, 14.0, 0.0),
         }

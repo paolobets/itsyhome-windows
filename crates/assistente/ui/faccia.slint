@@ -37,9 +37,11 @@ export component Occhio inherits Rectangle {
     in property <color> bagliore: Tema.bagliore-occhio;
     // Il colore della luce (la tinta dell'attenzione di Claude Code la cambia, M3).
     in property <color> colore: Tema.occhio;
+    // «Non disturbare» (giro grafico, Task 4, tavola 11A): aperto a metà e senza bagliore, fermo.
+    in property <bool> socchiuso: false;
 
     width: forma == FormaOcchio.arco ? Faccia.larghezza-arco : larghezza-occhio;
-    height: forma == FormaOcchio.arco ? Faccia.altezza-arco : forma == FormaOcchio.trattino ? 2px : (chiuso ? 1px : altezza-occhio);
+    height: forma == FormaOcchio.arco ? Faccia.altezza-arco : forma == FormaOcchio.trattino ? 2px : (chiuso ? 1px : socchiuso ? altezza-occhio / 2 : altezza-occhio);
     animate height { duration: 60ms; }
 
     luce := Rectangle {
@@ -47,7 +49,7 @@ export component Occhio inherits Rectangle {
         border-radius: Faccia.raggio-occhio;
         // Trasparenza nel colore, non `opacity` (che disegnerebbe un livello a parte).
         background: forma == FormaOcchio.trattino ? colore.with-alpha(0.6) : colore;
-        drop-shadow-blur: forma == FormaOcchio.aperto ? 5px : 0px;
+        drop-shadow-blur: forma == FormaOcchio.aperto && !socchiuso ? 5px : 0px;
         drop-shadow-color: bagliore;
     }
 
@@ -76,6 +78,8 @@ export component Occhi inherits Rectangle {
     in property <color> colore: Tema.occhio;
     // Ad arco qualunque sia l'umore (ridisegno F4, Task 4: il fatto nella pillola, «^ ^»).
     in property <bool> ad-arco: false;
+    // «Non disturbare»: occhi socchiusi e senza bagliore, e niente battito (stanno fermi).
+    in property <bool> socchiusi: false;
     property <bool> contento: umore == UmoreUi.contento || ad-arco;
     property <bool> dorme: umore == UmoreUi.dorme;
     out property <length> ingombro: 2 * (contento ? Faccia.larghezza-arco : larghezza-occhio) + spazio;
@@ -84,7 +88,7 @@ export component Occhi inherits Rectangle {
 
     Timer {
         interval: 4600ms;
-        running: attivo && !dorme && !contento;
+        running: attivo && !dorme && !contento && !socchiusi;
         triggered => {
             palpebra = true;
             riapri.running = true;
@@ -105,6 +109,7 @@ export component Occhi inherits Rectangle {
         y: (parent.height - self.height) / 2;
         forma: root.forma;
         chiuso: palpebra;
+        socchiuso: root.socchiusi;
         larghezza-occhio: root.larghezza-occhio;
         altezza-occhio: root.altezza-occhio;
         bagliore: root.bagliore;
@@ -116,6 +121,7 @@ export component Occhi inherits Rectangle {
         y: (parent.height - self.height) / 2;
         forma: root.forma;
         chiuso: palpebra;
+        socchiuso: root.socchiusi;
         larghezza-occhio: root.larghezza-occhio;
         altezza-occhio: root.altezza-occhio;
         bagliore: root.bagliore;

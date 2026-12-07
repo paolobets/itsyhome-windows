@@ -69,6 +69,9 @@ pub struct VistaPillola {
     /// altre attività a parole, per Narrator («altre 2 attività: blog, conti»).
     pub altre: String,
     pub nome_altre: String,
+    /// «Non disturbare» acceso (giro grafico, Task 4, tavola 11A): a riposo gli occhi sono
+    /// socchiusi e senza bagliore, fermi. Lo scrive chi sceglie la vista (`Ponte::scegli_pillola`).
+    pub non_disturbare: bool,
 }
 
 impl VistaPillola {
@@ -94,6 +97,15 @@ impl VistaPillola {
             fatto_visto: false,
             altre: String::new(),
             nome_altre: String::new(),
+            non_disturbare: false,
+        }
+    }
+
+    /// Il resto del fatto senza la durata («ha finito in 3:12» → «ha finito»), per dirla a parole.
+    fn resto_senza_durata(&self) -> &str {
+        match (&self.mostra, self.durata) {
+            (Mostra::Fatto { .. }, Some(d)) => self.dettaglio.strip_suffix(&format!(" in {}", durata_breve(d))).unwrap_or(&self.dettaglio),
+            _ => &self.dettaglio,
         }
     }
 
@@ -158,7 +170,11 @@ pub fn da_mostra(umore: Umore, m: &Mostra, attese: &Attese, attivita: &[Attivita
             Some(f) => {
                 v.modulo = f.modulo;
                 v.nome = f.nome.clone();
-                v.dettaglio = f.resto.clone();
+                // «ha finito in 3:12»: senza «in», «3:12» accanto si legge come un'ora (UX A23).
+                v.dettaglio = match f.durata {
+                    Some(d) => format!("{} in {}", f.resto, durata_breve(d)),
+                    None => f.resto.clone(),
+                };
                 v.durata = f.durata;
                 v.fatto_visto = visto_alle.is_some();
                 v.col_puntino(attese, livello_massimo(attese));
@@ -200,12 +216,12 @@ pub fn nome_altre(altre: &[String]) -> String {
     }
 }
 
-/// Il cronometro dell'attività («3:12», da `dal` a `ora`), la durata del fatto (se c'è) e nient'altro
-/// negli altri stati.
+/// Il cronometro dell'attività («3:12», da `dal` a `ora`) e nient'altro negli altri stati: la
+/// durata del fatto è nel suo testo («ha finito in 3:12»).
 pub fn cronometro(v: &VistaPillola, ora: Instant) -> String {
     match v.mostra {
         Mostra::Attivita { .. } => v.dal.map(|d| durata_breve(ora.saturating_duration_since(d))).unwrap_or_default(),
-        Mostra::Fatto { .. } => v.durata.map(durata_breve).unwrap_or_default(),
+        // La durata del fatto sta nel suo testo («ha finito in 3:12»), non da sola a destra.
         _ => String::new(),
     }
 }
@@ -220,6 +236,7 @@ pub fn nome_parlato(v: &VistaPillola, ora: Instant) -> String {
         _ => return String::new(),
     };
     match durata {
+        Some(d) if matches!(v.mostra, Mostra::Fatto { .. }) => format!("{}, {} in {}", v.nome, v.resto_senza_durata(), durata_parlata(d)),
         Some(d) => format!("{}, {}, {}", v.nome, v.dettaglio, durata_parlata(d)),
         None => format!("{}, {}", v.nome, v.dettaglio),
     }
@@ -244,9 +261,39 @@ pub fn icona_fonte(f: Fonte) -> Image {
     })
 }
 
+/// Il minimo garantito al nome della sessione nel bloccante, in px (come `minimo-nome-bloccante`
+/// in `pillola.slint`; li confronta un test). Il nome si accorcia per primo, ma non sotto questo:
+/// da lì si accorcia il comando.
+pub const MINIMO_NOME_BLOCCANTE: f32 = 88.0;
+/// Lo spazio fra il nome e il comando nel bloccante (`fra-nome-e-resto-allerta`).
+pub const SPAZIO_NOME_COMANDO: f32 = 8.0;
+
+/// Divide lo spazio di testo `largo` (px, fra gli occhi e i pulsanti o la capsula «+N») fra il
+/// nome della sessione e il comando del bloccante (decisione di Paolo, 05/12): il nome cede per
+/// primo ma ne restano `MINIMO_NOME_BLOCCANTE` (ellissi solo oltre), poi cede il comando.
+/// Restituisce il nome e il comando come si vedono (accorciati con «…» se non ci stanno) e
+/// `taglia_comando`: vero se il comando non ci sta intero, l'unica ragione per cui «Consenti»
+/// diventa «Apri». La misura è quella dei caratteri incorporati, senza crenatura: ai due estremi
+/// si tiene `MARGINE` di sicurezza, così «Consenti» resta solo col comando certamente intero.
+pub fn dividi_testo_bloccante(nome: &str, comando: &str, largo: f32) -> (String, String, bool) {
+    use crate::moduli::misura::{accorcia, larghezza, Stile, MARGINE};
+    let fra = if comando.is_empty() { 0.0 } else { SPAZIO_NOME_COMANDO };
+    let (l_nome, l_comando) = (larghezza(nome, Stile::NomeBloccante), larghezza(comando, Stile::ComandoBloccante));
+    // Al comando si lascia anche il margine di misura, così se «ci sta» ci sta davvero.
+    let al_nome = l_nome.min((largo - fra - l_comando - MARGINE).max(MINIMO_NOME_BLOCCANTE.min(largo)));
+    let al_comando = (largo - al_nome - fra).max(0.0);
+    let taglia_comando = l_comando + MARGINE > al_comando + 0.01;
+    (
+        accorcia(nome, Stile::NomeBloccante, al_nome),
+        accorcia(comando, Stile::ComandoBloccante, al_comando),
+        taglia_comando,
+    )
+}
+
 /// I pulsanti della pillola allargata: quelli della voce, ma con il testo tagliato un consenso
 /// (pulsante delicato) diventa «Apri» (pannello su quella voce, testo intero, lì si decide). Nel
-/// bloccante il testo è la sessione più il comando: basta che uno dei due si accorci.
+/// bloccante conta solo il comando (il nome della sessione può accorciarsi: non decide nulla),
+/// vedi `dividi_testo_bloccante`.
 pub fn pulsanti_pillola(pulsanti: &[Pulsante], testo_tagliato: bool) -> Vec<Pulsante> {
     pulsanti
         .iter()
@@ -372,11 +419,15 @@ pub fn imposta(ui: &Pillola, v: &VistaPillola) {
         scrivi_se_cambia(ui.get_icona_modulo(), pannello::icona(v.modulo), |x| ui.set_icona_modulo(x));
     }
     scrivi_se_cambia(ui.get_fatto_visto(), v.fatto_visto, |x| ui.set_fatto_visto(x));
+    scrivi_se_cambia(ui.get_non_disturbare(), v.non_disturbare, |x| ui.set_non_disturbare(x));
     scrivi_pulsanti(ui, &v.pulsanti);
     // Con i pulsanti della voce la riga sa se il testo ci sta (misura sulle larghezze finali, non
-    // su quelle animate): se no, il consenso diventa «Apri».
+    // su quelle animate): se no, il consenso diventa «Apri». Nel bloccante decide solo il
+    // comando: lo dicono insieme la misura di Slint (`testo-tagliato`) e quella di Rust coi
+    // caratteri incorporati (`dividi_testo_bloccante`, con margine); basta una.
     if allargata {
-        scrivi_pulsanti(ui, &pulsanti_pillola(&v.pulsanti, ui.get_testo_tagliato()));
+        let comando_tagliato = ferma && !v.sessione.is_empty() && dividi_testo_bloccante(&v.sessione, &v.comando, ui.get_spazio_allerta_testo()).2;
+        scrivi_pulsanti(ui, &pulsanti_pillola(&v.pulsanti, ui.get_testo_tagliato() || comando_tagliato));
     }
     scrivi_stato(ui, stato_ui(&v.mostra));
 
@@ -629,7 +680,61 @@ mod test {
         let con_durata = [Fatto { durata: Some(Duration::from_secs(254)), ..fatto("f", "blog", t, None) }];
         let m = Arbitro::default().scegli(&Attese::default(), &[], &con_durata, false, t);
         let v = da_mostra(Umore::Tranquillo, &m, &Attese::default(), &[], &con_durata);
-        assert_eq!((cronometro(&v, t), nome_parlato(&v, t)), ("4:14".to_owned(), "blog, ha finito, 4 minuti".to_owned()));
+        // UX A23: «ha finito in 4:14», la durata nel testo e non da sola a destra.
+        assert_eq!(v.dettaglio, "ha finito in 4:14");
+        assert_eq!((cronometro(&v, t), nome_parlato(&v, t)), (String::new(), "blog, ha finito in 4 minuti".to_owned()));
+    }
+
+    /// Giro grafico, Task 4 (A4): il nome della sessione ha un minimo garantito (88 px, ellissi
+    /// solo oltre) e cede per primo; il comando prende il resto.
+    #[test]
+    fn nome_ha_un_minimo_garantito() {
+        use crate::moduli::misura::{larghezza, Stile};
+        // Spazio abbondante: tutto intero, niente «Apri».
+        let (n, c, taglia) = dividi_testo_bloccante("progetto-alfa", "npm test", 302.0);
+        assert_eq!((n.as_str(), c.as_str(), taglia), ("progetto-alfa", "npm test", false));
+        // Poco spazio: il nome cede ma resta almeno MINIMO_NOME_BLOCCANTE (quando ne ha tanti),
+        // il comando prende il resto.
+        let lungo = "progetto-con-un-nome-molto-lungo";
+        let (n, _, _) = dividi_testo_bloccante(lungo, "ls", 120.0);
+        assert!(larghezza(&n, Stile::NomeBloccante) >= MINIMO_NOME_BLOCCANTE - 8.0, "il nome ha il suo minimo: {n}");
+        assert!(n.ends_with('…'), "ellissi solo oltre: {n}");
+        // Un comando che ci sta con il nome al minimo: nome accorciato, comando intero, «Consenti».
+        let comando = "npm test -- app";
+        let (n, c, taglia) = dividi_testo_bloccante(lungo, comando, 230.0);
+        assert_eq!((c.as_str(), taglia), (comando, false));
+        assert!(larghezza(&n, Stile::NomeBloccante) >= MINIMO_NOME_BLOCCANTE - 8.0, "{n}");
+    }
+
+    /// «Apri» solo se è il comando a non starci (decisione di Paolo, 05/12).
+    #[test]
+    fn apri_solo_se_il_comando_non_ci_sta() {
+        let lungo = "x".repeat(80);
+        let (_, c, taglia) = dividi_testo_bloccante("blog", &lungo, 302.0);
+        assert!(taglia && c.ends_with('…'), "un comando di 80 caratteri non ci sta: {c}");
+        let permesso = [Pulsante::new("nega", "Nega"), Pulsante::delicato("consenti", "Consenti")];
+        let p = pulsanti_pillola(&permesso, taglia);
+        assert_eq!(p[1], Pulsante::new(PULSANTE_APRI, "Apri"));
+        // Un nome lunghissimo con un comando corto: il nome si taglia, il comando ci sta.
+        let (n, c, taglia) = dividi_testo_bloccante(&"n".repeat(60), "ls", 302.0);
+        assert!(n.ends_with('…') && c == "ls" && !taglia);
+        assert_eq!(pulsanti_pillola(&permesso, taglia)[1].testo, "Consenti");
+        // Senza spazio non c'è nulla da dire e il comando non ci sta.
+        assert!(dividi_testo_bloccante("blog", "ls", 0.0).2);
+    }
+
+    /// «Non disturbare» e il fatto «in» (Task 4): la vista riposa senza segno finché Ponte non
+    /// lo scrive, e `imposta` lo porta a Slint solo se cambia.
+    #[test]
+    fn non_disturbare_nella_vista() {
+        let mut v = VistaPillola::riposo(Umore::Tranquillo);
+        assert!(!v.non_disturbare);
+        v.non_disturbare = true;
+        let ui = Pillola::new().expect("pillola");
+        imposta(&ui, &v);
+        assert!(ui.get_non_disturbare());
+        imposta(&ui, &VistaPillola::riposo(Umore::Tranquillo));
+        assert!(!ui.get_non_disturbare());
     }
 
     /// Il nome della sessione (col titolo, se c'è) è il nome dell'attività e di Narrator (prima in

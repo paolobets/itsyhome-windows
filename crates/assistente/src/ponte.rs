@@ -1460,7 +1460,9 @@ impl Ponte {
         let mut arbitro = self.arbitro.borrow_mut();
         let m = arbitro.scegli(&attese, &attivita, &fatti, self.non_disturbare.get(), ora);
         let tra = arbitro.prossimo_cambio(&attese, &fatti, ora);
-        (pillola::da_mostra(umore, &m, &attese, &attivita, &fatti), tra)
+        let mut vista = pillola::da_mostra(umore, &m, &attese, &attivita, &fatti);
+        vista.non_disturbare = self.non_disturbare.get();
+        (vista, tra)
     }
 
     /// I servizi di sistema dicono se «Non disturbare» è acceso (interruttore, schermo intero o

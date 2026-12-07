@@ -135,6 +135,10 @@ export component Pillola inherits Window {
     in property <string> messaggio-resto;
     in property <string> sessione;
     in property <string> comando;
+    // «Non disturbare» acceso (giro grafico, Task 4, tavola 11A): a riposo (e col puntino) gli
+    // occhi sono socchiusi e senza bagliore, fermi; il nome per Narrator lo dice. Rust lo scrive
+    // solo quando cambia.
+    in property <bool> non-disturbare;
     // L'aspetto inerte dei pulsanti per i 600 ms della guardia di Rust (`ARMAMENTO_CONSENTI`):
     // `armamenti` conta gli spostamenti della guardia (`sposta_armamento`, +1 ogni volta), come
     // `Pannello.armamenti`. Un solo `Inerzia`, fisso fuori da ogni `if` e `for` (animazione lineare
@@ -332,18 +336,22 @@ export component Pillola inherits Window {
     // Lo spazio che prende «+N» (fuori dal testo tagliato): la capsula alta 28, larga almeno 32.
     out property <length> larghezza-altri: altri == "" ? 0px : max(32px, capsula-testo.preferred-width + 14px);
     out property <length> x-nome-allerta: margine-media + fascia-occhi-media + spazio-media + (blocca ? 0px : lato-icona-media + spazio-media);
-    property <length> spazio-allerta-testo: max(0px, (capsula-larghezza > 0 ? capsula-x - spazio-media : limite-allerta) - x-nome-allerta);
+    out property <length> spazio-allerta-testo: max(0px, (capsula-larghezza > 0 ? capsula-x - spazio-media : limite-allerta) - x-nome-allerta);
     property <length> fra-nome-e-resto-allerta: resto-allerta.text == "" ? 0px : con-permesso ? 8px : 4px;
-    // Nel permesso si accorcia prima la sessione (ne restano almeno 48 px), poi il comando;
-    // nell'attenzione prima il resto, poi il fatto.
+    // Nel permesso si accorcia prima la sessione (ne restano almeno 88 px, ellissi solo oltre:
+    // decisione di Paolo, 05/12), poi il comando; nell'attenzione prima il resto, poi il fatto.
+    // Rust fa lo stesso conto (`pillola::dividi_testo_bloccante`, `MINIMO_NOME_BLOCCANTE`).
+    out property <length> minimo-nome-bloccante: 88px;
     out property <length> larghezza-nome-allerta: con-permesso
-        ? min(nome-allerta.preferred-width, max(spazio-allerta-testo - fra-nome-e-resto-allerta - resto-allerta.preferred-width, min(spazio-allerta-testo, 48px)))
+        ? min(nome-allerta.preferred-width, max(spazio-allerta-testo - fra-nome-e-resto-allerta - resto-allerta.preferred-width, min(spazio-allerta-testo, minimo-nome-bloccante)))
         : min(nome-allerta.preferred-width, spazio-allerta-testo);
     out property <length> larghezza-resto-allerta: min(resto-allerta.preferred-width, max(0px, spazio-allerta-testo - larghezza-nome-allerta - fra-nome-e-resto-allerta));
     out property <length> x-resto-allerta: x-nome-allerta + larghezza-nome-allerta + fra-nome-e-resto-allerta;
     out property <bool> nome-tagliato: nome-allerta.preferred-width > larghezza-nome-allerta;
     out property <bool> resto-tagliato: resto-allerta.preferred-width > larghezza-resto-allerta;
-    out property <bool> testo-tagliato: nome-tagliato || resto-tagliato;
+    // Nel permesso decide solo il comando (il nome può accorciarsi): «Apri» solo se è lui a non
+    // starci; nell'attenzione basta uno dei due.
+    out property <bool> testo-tagliato: con-permesso ? resto-tagliato : nome-tagliato || resto-tagliato;
 
     no-frame: true;
     always-on-top: true;
@@ -450,6 +458,7 @@ export component Pillola inherits Window {
                 ? messaggio + (messaggio-resto != "" ? " " + messaggio-resto : "") + (con-permesso ? ", sessione " + sessione : "") + altri
                 : con-barra ? nome-volume
                 : "ItsyHome" + (media ? ", " + (nome-attivita != "" ? nome-attivita : testo-nome + " " + testo-resto) : nome-lati)
+                    + (non-disturbare && !media ? ", Non disturbare" : "")
                     + (aspetto == AspettoPillolaUi.puntino ? ", una voce in attesa" : "")
                     + (in-attivita && nome-altre != "" ? ", " + nome-altre : "");
             accessible-action-default => { root.cliccata(); }
@@ -486,6 +495,7 @@ export component Pillola inherits Window {
             umore: root.umore;
             attivo: attiva && !ritirata && !con-barra;
             ad-arco: occhi-ad-arco;
+            socchiusi: non-disturbare && !allargata && !media;
             spazio: allargata || media ? spazio-occhi-media : allerta ? spazio-allerta : Faccia.spazio-occhi;
             larghezza-occhio: allargata || media ? occhio-media : allerta ? occhio-allerta : Faccia.larghezza-occhio;
             altezza-occhio: blocca ? altezza-occhi-sorpresi : allargata || media ? altezza-occhio-media
@@ -507,18 +517,17 @@ export component Pillola inherits Window {
             width: self.ingombro;
             height: parent.height;
 
-            // Il puntino: qualcosa è in attesa. Fermo, sotto gli occhi, 5 × 5 con un leggero
-            // bagliore; il livello si legge anche dalla forma, non solo dal colore: attenzione =
-            // pieno (ambra), informazione = anello (blu). Il bloccante non ha puntino (resta larga).
+            // Il puntino: qualcosa è in attesa. Fermo, PIENO e accanto agli occhi (spec §5.8,
+            // giro grafico A19): a destra dell'occhio destro, alla sua quota, 5 × 5 col colore del
+            // livello e un leggero bagliore. Sta fra l'occhio e il lato destro (mai a contatto:
+            // la distanza dal lato è 12). Il bloccante non ha puntino (resta larga).
             if aspetto == AspettoPillolaUi.puntino: Rectangle {
-                x: (parent.width - self.width) / 2;
-                y: parent.height - 8px;
+                x: parent.width + 4px;
+                y: (parent.height - self.height) / 2;
                 width: 5px;
                 height: 5px;
                 border-radius: self.height / 2;
-                background: livello == LivelloUi.informazione ? transparent : Tema.colore-livello(livello);
-                border-width: livello == LivelloUi.informazione ? 1.5px : 0px;
-                border-color: Tema.colore-livello(livello);
+                background: Tema.colore-livello(livello);
                 drop-shadow-blur: 3px;
                 drop-shadow-color: Tema.colore-livello(livello).with-alpha(0.5);
             }

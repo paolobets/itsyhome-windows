@@ -188,17 +188,18 @@ pub fn numero_breve(v: f64) -> String {
     }
 }
 
-/// Un valore con la sua unità: «1523 W», «12,5 kWh», «55%», «21,5 °C».
+/// Un valore con la sua unità: «1523 W», «12,5 kWh», «55 %», «21,5 °C». Il percento vuole lo
+/// spazio come nel pannello (giro grafico, UX A26).
 pub fn testo_con_unita(v: f64, unita: &str) -> String {
     match unita.trim() {
         "" => numero_breve(v),
-        "%" => format!("{}%", numero_breve(v)),
+        "%" => format!("{} %", numero_breve(v)),
         u => format!("{} {u}", numero_breve(v)),
     }
 }
 
 /// Il valore di un sensore in un lato: le temperature in gradi brevi («21,5°»), il resto col
-/// numero e la sua unità («55%», «1523 W»).
+/// numero e la sua unità («55 %», «1523 W»).
 fn testo_sensore(v: f64, unita: &str) -> String {
     if di_temperatura(unita) {
         format!("{}°", numero_breve(v))
@@ -207,18 +208,18 @@ fn testo_sensore(v: f64, unita: &str) -> String {
     }
 }
 
-/// Il contenuto di un lato: «CPU 23%», «RAM 61%», «14:05», «80%» col glifo, «9°», «21,5°». Senza
+/// Il contenuto di un lato: «CPU 23 %», «RAM 61 %», «14:05», «80 %» col glifo, «9°», «21,5°». Senza
 /// dato meteo, sensore e batteria restano vuoti (mai «0°»); la CPU illeggibile è «CPU —».
 pub fn contenuto(l: &Lato, d: &DatiLati) -> ContenutoLato {
     let percentuale = |sigla: &str, v: Option<f32>| match v {
-        Some(v) => ContenutoLato::Testo(format!("{sigla} {}%", v.round() as i32)),
+        Some(v) => ContenutoLato::Testo(format!("{sigla} {} %", v.round() as i32)),
         None => ContenutoLato::Testo(format!("{sigla} —")),
     };
     match l {
         Lato::Ora if !d.ora.is_empty() => ContenutoLato::Testo(d.ora.clone()),
         Lato::Batteria => match &d.batteria {
             Some(b) => ContenutoLato::Batteria {
-                testo: format!("{}%", b.percentuale.round() as i32),
+                testo: format!("{} %", b.percentuale.round() as i32),
                 frazione: (b.percentuale / 100.0).clamp(0.0, 1.0),
                 tinta: tinta_batteria(b),
             },
@@ -255,9 +256,9 @@ pub fn campione(l: &Lato, d: &DatiLati) -> Option<String> {
     Some(match l {
         Lato::Niente | Lato::Rete => return None,
         Lato::Ora => "00:00".into(),
-        Lato::Batteria => "100%".into(),
-        Lato::Cpu => "CPU 100%".into(),
-        Lato::Ram => "RAM 100%".into(),
+        Lato::Batteria => "100 %".into(),
+        Lato::Cpu => "CPU 100 %".into(),
+        Lato::Ram => "RAM 100 %".into(),
         Lato::Meteo => CAMPIONE_GRADI.into(),
         // Finché il sensore non arriva la sua unità non si sa: per i lati si offrono le temperature.
         Lato::Sensore(id) => d.sensori.get(id).map_or_else(|| CAMPIONE_GRADI.into(), |s| campione_unita(&s.unita)),
@@ -270,7 +271,7 @@ const CAMPIONE_GRADI: &str = "-10,5°";
 fn campione_unita(unita: &str) -> String {
     match unita.trim() {
         u if di_temperatura(u) => CAMPIONE_GRADI.into(),
-        "%" => "100%".into(),
+        "%" => "100 %".into(),
         // Una potenza può essere negativa (immissione in rete) e arrivare alle migliaia.
         "W" => "-9999 W".into(),
         u => testo_con_unita(-99.9, u),
@@ -431,18 +432,18 @@ mod test {
         d.sensori.insert("sensor.u".into(), sensore("sensor.u", "Umidità", Some(55.04), "%"));
         d.sensori.insert("sensor.fv".into(), sensore("sensor.fv", "FV", Some(1523.4), "W"));
         let testo = |s: &str| ContenutoLato::Testo(s.into());
-        assert_eq!(contenuto(&Lato::Cpu, &d), testo("CPU 23%"));
-        assert_eq!(contenuto(&Lato::Ram, &d), testo("RAM 61%"));
+        assert_eq!(contenuto(&Lato::Cpu, &d), testo("CPU 23 %"));
+        assert_eq!(contenuto(&Lato::Ram, &d), testo("RAM 61 %"));
         assert_eq!(contenuto(&Lato::Sensore("sensor.sala_t".into()), &d), testo("21,5°"));
         assert_eq!(contenuto(&Lato::Sensore("sensor.studio_t".into()), &d), testo("20°"));
-        assert_eq!(contenuto(&Lato::Sensore("sensor.u".into()), &d), testo("55%"));
+        assert_eq!(contenuto(&Lato::Sensore("sensor.u".into()), &d), testo("55 %"));
         assert_eq!(contenuto(&Lato::Sensore("sensor.fv".into()), &d), testo("1523 W"));
         assert_eq!(contenuto(&Lato::Meteo, &d), testo("9°"));
         assert_eq!(contenuto(&Lato::Ora, &d), testo("14:05"));
         d.batteria = Some(LetturaBatteria { percentuale: 80.4, stato: StatoBatteria::Scarica });
         assert_eq!(
             contenuto(&Lato::Batteria, &d),
-            ContenutoLato::Batteria { testo: "80%".into(), frazione: 0.804, tinta: TintaBatteria::Normale }
+            ContenutoLato::Batteria { testo: "80 %".into(), frazione: 0.804, tinta: TintaBatteria::Normale }
         );
     }
 
@@ -466,7 +467,7 @@ mod test {
         assert_eq!(numero_breve(1523.4), "1523");
         assert_eq!(numero_breve(-250.6), "-251");
         assert_eq!(testo_con_unita(12.5, "kWh"), "12,5 kWh");
-        assert_eq!(testo_con_unita(48.0, "%"), "48%");
+        assert_eq!(testo_con_unita(48.0, "%"), "48 %");
         assert_eq!(testo_con_unita(3.0, ""), "3");
     }
 
@@ -476,15 +477,15 @@ mod test {
     fn campione_per_tipo_e_mai_dal_valore() {
         let mut d = DatiLati::default();
         let caratteri = |s: &str| s.chars().count();
-        for (l, atteso) in [(Lato::Cpu, "CPU 100%"), (Lato::Ram, "RAM 100%"), (Lato::Ora, "00:00"), (Lato::Batteria, "100%"), (Lato::Meteo, "-10,5°")] {
+        for (l, atteso) in [(Lato::Cpu, "CPU 100 %"), (Lato::Ram, "RAM 100 %"), (Lato::Ora, "00:00"), (Lato::Batteria, "100 %"), (Lato::Meteo, "-10,5°")] {
             assert_eq!(campione(&l, &d).as_deref(), Some(atteso));
         }
         assert_eq!(campione(&Lato::Niente, &d), None);
         for cpu in [0.0, 9.0, 10.0, 99.6, 100.0] {
             d.cpu = Some(cpu);
             let ContenutoLato::Testo(t) = contenuto(&Lato::Cpu, &d) else { panic!() };
-            assert!(caratteri(&t) <= caratteri("CPU 100%"), "{t}");
-            assert_eq!(campione(&Lato::Cpu, &d).as_deref(), Some("CPU 100%"));
+            assert!(caratteri(&t) <= caratteri("CPU 100 %"), "{t}");
+            assert_eq!(campione(&Lato::Cpu, &d).as_deref(), Some("CPU 100 %"));
         }
         // Un sensore: prima che arrivi le temperature, poi dalla sua unità.
         let id = Lato::Sensore("sensor.t".into());

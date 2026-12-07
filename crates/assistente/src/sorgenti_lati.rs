@@ -350,23 +350,23 @@ mod test {
         assert_eq!(accesi(), (false, false, true));
         // Da addormentata i lati a tempo sono vuoti, col loro posto; un dato nuovo non si
         // riscrive, una scelta nuova sì.
-        assert_eq!((p.get_lato_sinistro().tipo, p.get_lato_sinistro().campione.as_str()), (0, "CPU 100%"));
+        assert_eq!((p.get_lato_sinistro().tipo, p.get_lato_sinistro().campione.as_str()), (0, "CPU 100 %"));
         assert_eq!((p.get_lato_destro().tipo, p.get_lato_destro().campione.as_str()), (0, "00:00"));
         batteria(LetturaBatteria { percentuale: 50.0, stato: StatoBatteria::Scarica });
         assert_eq!(p.get_lato_sinistro().tipo, 0, "un dato nuovo non ridisegna");
         scegli(Lato::Batteria, Lato::Niente);
-        assert_eq!(p.get_lato_sinistro().testo, "50%", "la scelta nuova si vede");
+        assert_eq!(p.get_lato_sinistro().testo, "50 %", "la scelta nuova si vede");
         aggiorna(bisogni_scelti(), true, false);
         assert_eq!(accesi(), (false, false, false), "batteria sola: nessun timer, e il campionatore va via");
         assert_eq!(p.get_lato_sinistro().tipo, 2);
-        assert_eq!(p.get_lato_sinistro().testo, "50%");
+        assert_eq!(p.get_lato_sinistro().testo, "50 %");
         assert_eq!(p.get_lato_destro().tipo, 0);
         assert!(ha_batteria());
         spegni();
     }
 
     /// Giro di correzioni 1: la larghezza della pillola si misura sul campione del lato, quindi
-    /// non cambia col numero di cifre («CPU 9%» → «CPU 10%» → «CPU 100%»), né con un lato solo
+    /// non cambia col numero di cifre («CPU 9%» → «CPU 10%» → «CPU 100 %»), né con un lato solo
     /// né con due.
     #[test]
     fn larghezza_non_cambia_col_valore() {
@@ -407,27 +407,27 @@ mod test {
             s.dati.cpu = Some(23.0);
             ridisegna(s);
         });
-        assert_eq!(p.get_lato_sinistro().testo, "CPU 23%");
+        assert_eq!(p.get_lato_sinistro().testo, "CPU 23 %");
         let larghezza = p.get_larghezza_pillola();
 
         aggiorna(bisogni_scelti(), true, true);
         let (sx, dx) = (p.get_lato_sinistro(), p.get_lato_destro());
-        assert_eq!((sx.tipo, sx.testo.as_str(), sx.campione.as_str()), (0, "", "CPU 100%"), "la CPU si svuota");
-        assert_eq!((dx.tipo, dx.testo.as_str()), (2, "80%"), "la batteria resta");
+        assert_eq!((sx.tipo, sx.testo.as_str(), sx.campione.as_str()), (0, "", "CPU 100 %"), "la CPU si svuota");
+        assert_eq!((dx.tipo, dx.testo.as_str()), (2, "80 %"), "la batteria resta");
         assert_eq!(p.get_larghezza_pillola(), larghezza, "stessa larghezza");
-        assert!(elemento_con_nome(&p, "ItsyHome, batteria 80%"), "Narrator non legge la CPU ferma");
+        assert!(elemento_con_nome(&p, "ItsyHome, batteria 80 %"), "Narrator non legge la CPU ferma");
         // Poi più nulla: né un dato nuovo né un altro «dorme».
         let scritti = con(|s| s.mostrati.clone()).unwrap();
         batteria(LetturaBatteria { percentuale: 79.0, stato: StatoBatteria::Scarica });
         aggiorna(bisogni_scelti(), true, true);
-        assert_eq!(p.get_lato_destro().testo, "80%");
+        assert_eq!(p.get_lato_destro().testo, "80 %");
         assert_eq!(con(|s| s.mostrati.clone()).unwrap(), scritti);
 
         // Al risveglio la CPU torna subito (un campione nuovo) e la batteria è quella di adesso.
         aggiorna(bisogni_scelti(), true, false);
         assert_eq!(p.get_lato_sinistro().tipo, 1);
         assert!(p.get_lato_sinistro().testo.starts_with("CPU "), "{}", p.get_lato_sinistro().testo);
-        assert_eq!(p.get_lato_destro().testo, "79%");
+        assert_eq!(p.get_lato_destro().testo, "79 %");
         assert_eq!(p.get_larghezza_pillola(), larghezza);
         spegni();
     }

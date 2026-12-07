@@ -788,7 +788,6 @@ const ECCEZIONI_MISURE: &[(&str, &str, usize, &str)] = &[
     ("assistente/ui/componenti.slint", "border-top-right-radius: 1px", 1, "glifo della batteria: punta"),
     ("assistente/ui/componenti.slint", "border-bottom-right-radius: 1px", 1, "glifo della batteria: punta"),
     ("assistente/ui/guscio/segno_livello.slint", "border-radius: 1px", 1, "segno del livello «informazione»: trattino 11 × 2"),
-    ("assistente/ui/pillola.slint", "1.5px : 0px", 1, "puntino del livello nella pillola: contorno del «guarda»"),
     ("assistente/ui/pillola.slint", "border-radius: 3px", 1, "barra del volume della pillola: 40 × 6, raggio metà altezza"),
     ("assistente/ui/pillola.slint", "Tema.caldo-2", 1, "occhi: il bagliore dell'allerta ha la tinta degli occhi"),
     ("gestione/ui/cornice.slint", "Tema.petalo-1", 1, "marchio di Gestione: pallino con i tre petali"),
@@ -8505,6 +8504,118 @@ mod accessibilita {
         crate::pillola::imposta(p, &crate::pillola::da_mostra(crate::umore::Umore::TiCerca, &scelta, &a, &[], &[]));
     }
 
+    /// Giro grafico, Task 4 (A4): nel bloccante fermo 540 × 40 il nome ha il suo minimo e il
+    /// comando intero tiene «Consenti»; «Apri» scatta solo se è il comando a non starci. I
+    /// pulsanti restano dove erano (Nega 364, secondo 454, larghi 80).
+    #[test]
+    fn geometria_bloccante_ferma_e_nome_col_minimo() {
+        use crate::moduli::misura::{larghezza, Stile};
+        piattaforma_di_prova();
+        let p = Pillola::new().expect("pillola");
+        p.show().expect("pillola mostrata nel backend di prova");
+        // Un comando che ci sta anche col nome al minimo: «Consenti», nome oltre i 40 px di prima.
+        permesso_nella_pillola(&p, "claude.permesso.1", "progetto-alfa", "npm test -- app", 0);
+        assert_eq!((p.get_larghezza_pillola(), p.get_altezza_pillola()), (540.0, 40.0));
+        assert!(!p.get_testo_tagliato(), "il comando ci sta intero");
+        assert_eq!(p.get_pulsanti().row_data(1).expect("secondo").testo, "Consenti");
+        // «progetto-alfa» intero (84 px) ci sta: il minimo garantito è 88, non lo si taglia prima.
+        assert!(!p.get_nome_tagliato() && p.get_larghezza_nome_allerta() >= 80.0, "nome intero: {}", p.get_larghezza_nome_allerta());
+        // Le posizioni dei pulsanti dentro la pillola.
+        let sinistra = (p.get_larghezza_finestra() - 540.0) / 2.0;
+        let x = |nome: &str| ElementHandle::find_by_accessible_label(&p, nome).next().unwrap_or_else(|| panic!("«{nome}»")).absolute_position().x - sinistra;
+        assert_eq!((x("Nega"), x("Consenti")), (364.0, 454.0));
+        // Il comando lungo (34 caratteri) con questo nome non ci sta a 88 + 8: «Apri».
+        permesso_nella_pillola(&p, "claude.permesso.1", "progetto-alfa", "npm test -- checkout --watch=false", 0);
+        let comando = larghezza("npm test -- checkout --watch=false", Stile::ComandoBloccante);
+        assert_eq!(p.get_testo_tagliato(), comando > p.get_spazio_allerta_testo() - 8.0 - 88.0, "comando {comando}");
+        // 80 caratteri: sempre «Apri».
+        permesso_nella_pillola(&p, "claude.permesso.1", "blog", &"x".repeat(80), 0);
+        assert!(p.get_testo_tagliato());
+        assert_eq!(p.get_pulsanti().row_data(1).expect("secondo").testo, "Apri");
+        assert_eq!((p.get_larghezza_pillola(), p.get_altezza_pillola()), (540.0, 40.0));
+    }
+
+    /// «Nega» e il secondo pulsante della pillola hanno lo stesso peso: nessun peso scritto nel
+    /// blocco dei pulsanti e il componente li pesa tutti con `Tema.peso-pulsante`.
+    #[test]
+    fn nega_e_secondo_stesso_peso() {
+        let pillola = include_str!("../ui/pillola.slint");
+        let blocco = &pillola[pillola.find("for p[i] in pulsanti: Pulsante {").expect("blocco dei pulsanti")..];
+        assert!(!blocco.contains("font-weight"), "la pillola non pesa i suoi pulsanti");
+        assert!(include_str!("../ui/componenti.slint").contains("font-weight: Tema.peso-pulsante;"));
+    }
+
+    /// Giro grafico, Task 4 (tavola 11A): con «Non disturbare» la pillola a riposo ha gli occhi
+    /// socchiusi (metà altezza, senza bagliore) e il suo nome per Narrator lo dice.
+    #[test]
+    fn non_disturbare_si_vede() {
+        piattaforma_di_prova();
+        let p = Pillola::new().expect("pillola");
+        p.show().expect("pillola mostrata nel backend di prova");
+        // Il segno: occhi socchiusi (metà altezza) e senza bagliore, fermi, solo a riposo.
+        assert!(include_str!("../ui/pillola.slint").contains("socchiusi: non-disturbare && !allargata && !media;"));
+        let faccia = include_str!("../ui/faccia.slint");
+        assert!(faccia.contains("socchiuso ? altezza-occhio / 2") && faccia.contains("forma == FormaOcchio.aperto && !socchiuso ? 5px : 0px"));
+        assert!(faccia.contains("running: attivo && !dorme && !contento && !socchiusi;"), "niente battito");
+        assert!(elemento(&p, "ItsyHome").accessible_role().is_some());
+        p.set_non_disturbare(true);
+        assert!(elemento(&p, "ItsyHome, Non disturbare").accessible_role().is_some(), "il nome dice «Non disturbare»");
+        p.set_aspetto(AspettoPillolaUi::Puntino);
+        assert!(elemento(&p, "ItsyHome, Non disturbare, una voce in attesa").accessible_role().is_some());
+        p.set_non_disturbare(false);
+        assert!(ElementHandle::find_by_accessible_label(&p, "ItsyHome, Non disturbare").next().is_none());
+    }
+
+    /// G A19: il puntino è pieno e sta accanto agli occhi, non sotto (e nessun anello nel codice).
+    #[test]
+    fn puntino_pieno_accanto_agli_occhi() {
+        let pillola = include_str!("../ui/pillola.slint");
+        let puntino = &pillola[pillola.find("if aspetto == AspettoPillolaUi.puntino: Rectangle {").expect("puntino")..];
+        let puntino = &puntino[..puntino.find("\n            }").expect("fine del puntino")];
+        assert!(puntino.contains("x: parent.width + 4px;"), "accanto all'occhio destro: {puntino}");
+        assert!(puntino.contains("y: (parent.height - self.height) / 2;"), "alla quota degli occhi");
+        assert!(puntino.contains("background: Tema.colore-livello(livello);"), "pieno per ogni livello");
+        assert!(!puntino.contains("border-width") && !puntino.contains("transparent"), "mai un anello");
+    }
+
+    /// UX A23: il fatto con la durata dice «ha finito in 3:12» (e a parole «in 3 minuti»).
+    #[test]
+    fn fatto_dice_in() {
+        use crate::arbitro::{Arbitro, Fatto};
+        use crate::attenzione::Attese;
+        piattaforma_di_prova();
+        let p = Pillola::new().expect("pillola");
+        let t = std::time::Instant::now();
+        let f = [Fatto {
+            modulo: "agenti",
+            id: "f".into(),
+            nome: "progetto-a".into(),
+            resto: "ha finito".into(),
+            durata: Some(std::time::Duration::from_secs(192)),
+            finito: t,
+            visto_alle: None,
+        }];
+        let m = Arbitro::default().scegli(&Attese::default(), &[], &f, false, t);
+        let v = crate::pillola::da_mostra(crate::umore::Umore::Tranquillo, &m, &Attese::default(), &[], &f);
+        crate::pillola::imposta(&p, &v);
+        crate::pillola::scrivi_tempo(&p, &v, t);
+        assert_eq!((p.get_testo_nome().as_str(), p.get_testo_resto().as_str()), ("progetto-a", "ha finito in 3:12"));
+        assert_eq!(p.get_cronometro().as_str(), "");
+        assert_eq!(p.get_nome_attivita().as_str(), "progetto-a, ha finito in 3 minuti");
+    }
+
+    /// UX A26: i lati scrivono «80 %» come il pannello. Il carattere dei lati (mono) non ha lo
+    /// spazio stretto U+202F (il pannello scrive lo spazio comune): eccezione documentata, si usa
+    /// lo spazio comune, lo stesso del pannello.
+    #[test]
+    fn percento_con_spazio_stretto() {
+        use crate::lati::{contenuto, ContenutoLato, DatiLati, Lato};
+        let mono = ttf_parser::Face::parse(include_bytes!("../assets/font/JetBrainsMonoNL-Medium.ttf"), 0).expect("mono");
+        assert!(mono.glyph_index('\u{202f}').is_none(), "se il mono avesse U+202F andrebbe usato");
+        let d = DatiLati { cpu: Some(80.0), ..Default::default() };
+        assert_eq!(contenuto(&Lato::Cpu, &d), ContenutoLato::Testo("CPU 80 %".into()));
+    }
+
     /// Un clic sinistro sulla pillola nel punto (x, y) della finestra: `mosso` = il puntatore ci
     /// arriva da un punto accanto (come una mano), altrimenti premuto e rilasciato da fermo.
     fn clic_sulla_pillola(p: &Pillola, x: f32, y: f32, mosso: bool) {
@@ -8676,20 +8787,20 @@ mod accessibilita {
             );
             assert_eq!(rettangoli(&p), corti, "scala {scala}: nulla si sposta col comando lungo");
 
-            // Nome lungo, comando corto: si accorcia il nome, il comando resta intero; il testo non
-            // si legge tutto, quindi «Apri».
+            // Nome lungo, comando corto: si accorcia il nome, il comando resta intero; «Apri» solo
+            // se è il comando a non starci (decisione di Paolo, 05/12): qui «Consenti».
             permesso_nella_pillola(&p, "claude.permesso.1", &sessione_lunga, "ls -la", 2);
             fine_arrivo();
             assert!(p.get_nome_tagliato() && !p.get_resto_tagliato(), "scala {scala}: prima il nome");
-            assert!(p.get_testo_tagliato());
-            assert_eq!((secondo(&p).id.as_str(), secondo(&p).testo.as_str()), (crate::attenzione::PULSANTE_APRI, "Apri"));
+            assert!(!p.get_testo_tagliato(), "scala {scala}: il nome non decide");
+            assert_eq!(secondo(&p).testo, "Consenti");
             assert_eq!(rettangoli(&p), corti, "scala {scala}: nulla si sposta col nome lungo");
 
-            // Tutti e due lunghi: il nome resta a 48 px, il comando prende il resto; fermi.
+            // Tutti e due lunghi: il nome resta a 88 px, il comando prende il resto; fermi.
             permesso_nella_pillola(&p, "claude.permesso.1", &sessione_lunga, &comando_lungo, 2);
             fine_arrivo();
             assert!(p.get_nome_tagliato() && p.get_resto_tagliato() && p.get_testo_tagliato());
-            assert_eq!(p.get_larghezza_nome_allerta(), 48.0, "scala {scala}: il nome si ferma a 48 px");
+            assert_eq!(p.get_larghezza_nome_allerta(), 88.0, "scala {scala}: il nome si ferma a 88 px");
             assert!(p.get_larghezza_resto_allerta() > 100.0, "scala {scala}: il comando prende il resto");
             assert_eq!(secondo(&p).testo, "Apri");
             assert_eq!(rettangoli(&p), corti, "scala {scala}: nulla si sposta coi testi lunghi");
