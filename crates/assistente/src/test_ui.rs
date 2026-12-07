@@ -800,10 +800,6 @@ const ECCEZIONI_MISURE: &[(&str, &str, usize, &str)] = &[
     ("assistente/ui/impianti/misure.slint", "border-radius: 2px", 4, "tracce da 4 px delle misure e del volume: raggio metà spessore"),
     // Dispositivi accesi: il colore è la loro tinta, non uno stato.
     ("assistente/ui/impianti/comandi.slint", "Tema.luce-accesa", 1, "luce accesa: il riquadro dell'icona si fa giallo"),
-    // Task 9: Impostazioni dice «errore» e «ok» con la tavolozza grezza (FE A2).
-    ("assistente/ui/impostazioni.slint", "Tema.caldo-", 12, "Task 9: errore e conferma di Impostazioni con la tavolozza grezza"),
-    ("assistente/ui/impostazioni.slint", "Tema.presa-accesa", 2, "Task 9: l'esito positivo di Impostazioni è `fatto`"),
-    ("assistente/ui/impostazioni.slint", "Tema.luce-accesa", 2, "Task 9: la stella dei preferiti non è un dispositivo acceso"),
 ];
 
 /// Il primo letterale `px` diverso da zero in un valore, se c'è. `0px` è «niente», non una
@@ -947,6 +943,61 @@ fn ui_senza_misure_a_mano() {
         .collect();
     assert!(trovati.is_empty(), "misure o colori grezzi fuori da tema.slint:\n{}", trovati.join("\n"));
     assert!(sbagliate.is_empty(), "eccezioni da aggiornare:\n{}", sbagliate.join("\n"));
+}
+
+/// Il sorgente delle Impostazioni senza i commenti.
+fn impostazioni_slint() -> String {
+    let testo = std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("ui/impostazioni.slint")).expect("impostazioni.slint leggibile");
+    senza_commenti(&testo)
+}
+
+#[test]
+fn errori_in_rosa() {
+    // Giro grafico, Task 9 (FE A2): l'errore delle Impostazioni è `errore` (il rosa), mai
+    // `caldo-1` («ti aspetta») o `caldo-2` («al lavoro»); l'esito positivo è `fatto`; il pallino di
+    // `Stato` dice `fatto`, `aspetta` ed `errore`. Il recinto del Task 1 non ha più eccezioni
+    // «Task 9».
+    let codice = impostazioni_slint();
+    for vietato in ["Tema.caldo-", "Tema.presa-accesa", "Tema.luce-accesa", "Tema.attenzione", "Tema.bloccante"] {
+        assert!(!codice.contains(vietato), "impostazioni.slint usa ancora «{vietato}»");
+    }
+    // Dodici testi d'errore (elenco, conferma di rimozione, modulo, due righe dei collegamenti, il
+    // loro esito, avvisi e esiti di Claude e della chiave, le due soglie, il file non salvato) e il
+    // pallino di `Stato`.
+    assert_eq!(codice.matches("Tema.errore").count(), 13, "i punti d'errore");
+    assert_eq!(codice.matches("Tema.aspetta").count(), 1, "il pallino «attesa»");
+    assert!(codice.matches("Tema.fatto").count() >= 2, "il pallino «ok» e l'esito della prova");
+    assert!(
+        !ECCEZIONI_MISURE.iter().any(|(_, _, _, motivo)| motivo.contains("Task 9")),
+        "il recinto ha ancora eccezioni «Task 9»"
+    );
+}
+
+#[test]
+fn rosa_leggibile() {
+    // Il rosa dell'errore, a 13 px (corpo del testo d'errore), si legge sui fondi delle Impostazioni:
+    // la finestra, la carta g1 e il fondo dei menu (la conferma di «Togli»).
+    let tema = tema_slint();
+    for fondo in ["nero", "g1", "card-fondo", "menu-fondo"] {
+        let c = contrasto(&colore_del_token(&tema, "errore"), &colore_del_token(&tema, fondo));
+        assert!(c >= 4.5, "errore su {fondo}: {c:.2}:1");
+    }
+}
+
+#[test]
+fn una_sola_traccia_delle_etichette() {
+    // Giro grafico, Task 9: il tracking delle etichette mono è uno solo, `traccia-etichetta`
+    // (.08em di 11 px); `etichetta-spaziatura` (0,77) non esiste più, in nessun file.
+    let tema = tema_slint();
+    assert!(tema.contains("out property <length> traccia-etichetta: 0.88px;"), "il token unico");
+    assert!(!tema.contains("etichetta-spaziatura"), "tema.slint ha ancora l'alias");
+    for percorso in file_slint() {
+        let testo = std::fs::read_to_string(&percorso).expect("leggibile");
+        assert!(!testo.contains("etichetta-spaziatura"), "{} usa ancora l'alias", percorso.display());
+    }
+    // EtichettaMono, la carta e il permesso scrivono il token unico.
+    let mono = componente_slint("componenti.slint", "EtichettaMono");
+    assert!(mono.contains("letter-spacing: Tema.traccia-etichetta;"), "EtichettaMono");
 }
 
 #[test]
@@ -4261,7 +4312,7 @@ mod accessibilita {
         assert_eq!(*eventi.borrow(), ["cliccata"]);
     }
 
-    /// Task 14d: «Mostra icona nella barra» in Impostazioni › Sistema, spenta di serie; il
+    /// Task 14d: «Mostra l'icona nell'area di notifica» in Impostazioni › Sistema, spenta di serie; il
     /// commutatore la accende (e lo dice a Rust); fuori da Windows non si mostra.
     #[test]
     fn interruttore_dell_icona_nella_barra() {
@@ -4273,15 +4324,15 @@ mod accessibilita {
         let c = chiesti.clone();
         f.on_cambia_icona_barra(move |si| c.borrow_mut().push(si));
         // Lo stesso nome ha anche il titolo (un testo): si prende il commutatore.
-        let interruttore = ElementHandle::find_by_accessible_label(&f, "Mostra icona nella barra")
+        let interruttore = ElementHandle::find_by_accessible_label(&f, "Mostra l'icona nell'area di notifica")
             .find(|e| e.accessible_role() == Some(AccessibleRole::Switch))
-            .expect("commutatore «Mostra icona nella barra»");
+            .expect("commutatore «Mostra l'icona nell'area di notifica»");
         assert_eq!(interruttore.accessible_checked(), Some(false), "spenta di serie");
         interruttore.invoke_accessible_default_action();
         assert_eq!(*chiesti.borrow(), [true]);
         assert_eq!(interruttore.accessible_checked(), Some(true));
         f.set_icona_barra_disponibile(false);
-        assert!(ElementHandle::find_by_accessible_label(&f, "Mostra icona nella barra").next().is_none());
+        assert!(ElementHandle::find_by_accessible_label(&f, "Mostra l'icona nell'area di notifica").next().is_none());
         assert!(ElementHandle::find_by_accessible_label(&f, "Avvia con il sistema").next().is_some());
     }
 
@@ -9240,7 +9291,7 @@ mod accessibilita {
         let (f, _) = scheda_isola();
         f.set_sezione(0);
         assert_eq!(elemento(&f, "Isola").accessible_item_index(), Some(3));
-        assert_eq!(elemento(&f, "Claude").accessible_item_index(), Some(4));
+        assert_eq!(elemento(&f, "Agenti").accessible_item_index(), Some(4));
         assert_eq!(elemento(&f, "Sistema").accessible_item_index(), Some(5));
         assert_eq!(elemento(&f, "Informazioni").accessible_item_index(), Some(6));
         assert_eq!(crate::finestra_impostazioni::SEZIONE_CLAUDE, 4);
@@ -12633,5 +12684,353 @@ mod accessibilita {
             .and_then(|n| n.trim().parse().ok())
             .expect("interval in ms");
         assert!(ms >= 4000, "il timer del tieni premuto dura {ms} ms: meno di 4000 abbassa la guardia");
+    }
+
+    /// Giro grafico, Task 9: le Impostazioni coi componenti comuni, i colori di stato, le parole
+    /// neutre e il nome «Agenti».
+    mod impostazioni_giro_grafico {
+        use super::{
+            ha_il_colore, rgb_del_token, scheda_collegamenti, tasto_finestra, con_modificatori_finestra, FinestraImpostazioni,
+        };
+        use super::{elemento, piattaforma_di_prova};
+        use crate::{AmbienteUi, RigaDispositivoUi, TipoRigaUi, TonoUi};
+        use i_slint_backend_testing::{AccessibleRole, ElementHandle};
+        use slint::platform::{Key, PointerEventButton, WindowEvent};
+        use slint::{ComponentHandle, ModelRc, VecModel};
+
+        const SEZIONI: [&str; 7] = ["Casa", "Dispositivi", "Collegamenti", "Isola", "Agenti", "Sistema", "Informazioni"];
+
+        fn finestra(sezione: i32) -> FinestraImpostazioni {
+            piattaforma_di_prova();
+            let f = FinestraImpostazioni::new().expect("impostazioni");
+            f.set_sezione(sezione);
+            f.show().expect("impostazioni mostrate nel backend di prova");
+            f.window().dispatch_event(WindowEvent::WindowActiveChanged(true));
+            f
+        }
+
+        /// Il nome accessibile dell'elemento col fuoco, o del primo suo antenato che ne ha uno.
+        fn etichetta_fuoco(f: &FinestraImpostazioni) -> String {
+            use i_slint_core::accessibility::AccessibleStringProperty;
+            use i_slint_core::item_tree::ParentItemTraversalMode;
+            let mut corrente = i_slint_core::window::WindowInner::from_pub(f.window()).focus_item.borrow().upgrade();
+            while let Some(item) = corrente {
+                if let Some(e) = item.accessible_string_property(AccessibleStringProperty::Label).filter(|e| !e.is_empty()) {
+                    return e.to_string();
+                }
+                corrente = item.parent_item(ParentItemTraversalMode::StopAtPopups);
+            }
+            String::new()
+        }
+
+        fn anelli(f: &FinestraImpostazioni) -> usize {
+            ElementHandle::find_by_element_type_name(f, "Anello").count()
+        }
+
+        fn clic(f: &FinestraImpostazioni, e: &ElementHandle) {
+            let (pos, lato) = (e.absolute_position(), e.size());
+            let centro = slint::LogicalPosition::new(pos.x + lato.width / 2.0, pos.y + lato.height / 2.0);
+            f.window().dispatch_event(WindowEvent::PointerMoved { position: centro });
+            f.window().dispatch_event(WindowEvent::PointerPressed { position: centro, button: PointerEventButton::Left });
+            f.window().dispatch_event(WindowEvent::PointerReleased { position: centro, button: PointerEventButton::Left });
+        }
+
+        fn case(toni: &[(&str, TonoUi)]) -> ModelRc<AmbienteUi> {
+            ModelRc::new(VecModel::from(
+                toni.iter()
+                    .map(|(nome, tono)| AmbienteUi {
+                        id: (*nome).into(),
+                        nome: (*nome).into(),
+                        url: "casa.esempio.lan:8123".into(),
+                        stato: "stato".into(),
+                        tono: *tono,
+                        attivo: false,
+                        collegato: false,
+                    })
+                    .collect::<Vec<_>>(),
+            ))
+        }
+
+        /// Le sezioni sono `Filtro` coi loro segni: schede con nome, posizione e selezione, alte
+        /// 32; una per sezione, senza un secondo elemento accessibile dentro.
+        #[test]
+        fn sezioni_sono_filtri() {
+            let f = finestra(0);
+            let filtri: Vec<_> = ElementHandle::find_by_element_type_name(&f, "Filtro").collect();
+            assert_eq!(filtri.len(), 7, "un Filtro per sezione");
+            for (i, nome) in SEZIONI.iter().enumerate() {
+                let e = elemento(&f, nome);
+                assert_eq!(e.accessible_role(), Some(AccessibleRole::Tab), "{nome}");
+                assert_eq!((e.accessible_item_index(), e.accessible_item_count()), (Some(i), Some(7)), "{nome}");
+                assert_eq!(e.accessible_item_selected(), Some(i == 0), "{nome}");
+                let schede = ElementHandle::find_by_accessible_label(&f, nome).filter(|e| e.accessible_role() == Some(AccessibleRole::Tab)).count();
+                assert_eq!(schede, 1, "«{nome}»: una scheda sola, non due una dentro l'altra");
+                assert!(e.size().height >= 32.0, "{nome}: bersaglio alto {}", e.size().height);
+            }
+            for filtro in &filtri {
+                assert_eq!(filtro.size().height, 32.0, "il Filtro è alto 32");
+            }
+            let sezione = super::super::componente_slint("impostazioni.slint", "Sezione");
+            assert!(sezione.contains("Filtro {") && sezione.contains("icona:"), "Sezione disegna un Filtro con l'icona");
+            assert!(!sezione.contains("Tema.scheda-attiva") && !sezione.contains("Tema.scheda-sopra"), "niente pillola disegnata a mano");
+        }
+
+        #[test]
+        fn sezione_si_chiama_agenti() {
+            let f = finestra(4);
+            let agenti = elemento(&f, "Agenti");
+            assert_eq!(agenti.accessible_role(), Some(AccessibleRole::Tab));
+            assert_eq!((agenti.accessible_item_index(), agenti.accessible_item_selected()), (Some(4), Some(true)));
+            assert!(ElementHandle::find_by_accessible_label(&f, "Claude").next().is_none(), "nessuna sezione «Claude»");
+            // La sezione si chiama Agenti, il suo contenuto no: il blocco resta «CLAUDE CODE».
+            assert!(ElementHandle::find_by_accessible_label(&f, "CLAUDE CODE").next().is_some());
+        }
+
+        /// UX A7: entrando nella colonna delle sezioni il fuoco va sulla sezione scelta e la segue
+        /// (↑ e ↓ cambiano sezione e il fuoco con lei); Tab ne esce senza passare per le altre.
+        #[test]
+        fn fuoco_sulla_sezione_scelta() {
+            let f = finestra(3);
+            tasto_finestra(&f, Key::Tab);
+            assert_eq!(etichetta_fuoco(&f), "Isola", "il primo Tab entra sulla sezione scelta");
+            tasto_finestra(&f, Key::DownArrow);
+            assert_eq!((f.get_sezione(), etichetta_fuoco(&f).as_str()), (4, "Agenti"), "↓: la sezione e il fuoco");
+            tasto_finestra(&f, Key::UpArrow);
+            tasto_finestra(&f, Key::UpArrow);
+            assert_eq!((f.get_sezione(), etichetta_fuoco(&f).as_str()), (2, "Collegamenti"));
+            // Ai capi non si esce.
+            for _ in 0..5 {
+                tasto_finestra(&f, Key::UpArrow);
+            }
+            assert_eq!((f.get_sezione(), etichetta_fuoco(&f).as_str()), (0, "Casa"));
+            // Tab esce dalla colonna: non passa per le altre sezioni.
+            tasto_finestra(&f, Key::Tab);
+            assert!(!SEZIONI.contains(&etichetta_fuoco(&f).as_str()), "fuori dalla colonna: {}", etichetta_fuoco(&f));
+            // Invio e Spazio sulla sezione scelta non cambiano nulla; il clic sì.
+            con_modificatori_finestra(&f, &[Key::Shift], Key::Tab);
+            assert_eq!(etichetta_fuoco(&f), "Casa");
+            tasto_finestra(&f, Key::Return);
+            assert_eq!(f.get_sezione(), 0);
+            clic(&f, &elemento(&f, "Sistema"));
+            assert_eq!(f.get_sezione(), 5, "il clic sceglie");
+        }
+
+        /// I campi sono `CampoTesto`: alti 40, bordo 1,5 px sul pixel fisico (`campo-bordo`).
+        #[test]
+        fn campi_40_bordo_netto() {
+            let f = finestra(0);
+            elemento(&f, "Aggiungi una casa").invoke_accessible_default_action();
+            let campi: Vec<_> = ElementHandle::find_by_element_type_name(&f, "CampoTesto").collect();
+            assert_eq!(campi.len(), 3, "nome, indirizzo e token");
+            for c in &campi {
+                assert_eq!(c.size().height, 40.0, "campo alto 40");
+            }
+            let tema = super::super::tema_slint();
+            assert!(tema.contains("out property <length> campo-bordo: sul-pixel(1.5px);"), "bordo sul pixel fisico");
+            let campo = super::super::componente_slint("componenti.slint", "CampoTesto");
+            assert!(campo.contains("Tema.campo-bordo"), "la casella usa il token");
+            let codice = super::super::impostazioni_slint();
+            assert!(!codice.contains("component Campo "), "nessun campo fatto in casa");
+        }
+
+        /// Il pallino di `Stato` dice «fatto», «aspetta» o «errore» col colore del suo stato.
+        #[test]
+        fn pallino_dello_stato_ha_i_colori_di_stato() {
+            super::super::piattaforma_che_disegna();
+            let f = FinestraImpostazioni::new().expect("impostazioni");
+            f.show().expect("mostrate");
+            f.set_ambienti(case(&[("Uno", TonoUi::Ok), ("Due", TonoUi::Attesa), ("Tre", TonoUi::Errore)]));
+            let foto = f.window().take_snapshot().expect("il disegno delle impostazioni");
+            let scala = foto.width() as f32 / f.window().size().to_logical(f.window().scale_factor()).width;
+            let righe: Vec<_> = ElementHandle::find_by_element_id(&f, "FinestraImpostazioni::riga-ambiente").collect();
+            assert_eq!(righe.len(), 3);
+            let (fatto, aspetta, errore) = (rgb_del_token("fatto"), rgb_del_token("aspetta"), rgb_del_token("errore"));
+            for (riga, atteso, altri) in [(&righe[0], fatto, [aspetta, errore]), (&righe[1], aspetta, [fatto, errore]), (&righe[2], errore, [fatto, aspetta])] {
+                let (p, d) = (riga.absolute_position(), riga.size());
+                let r = (p.x, p.y, p.x + d.width, p.y + d.height);
+                assert!(ha_il_colore(&foto, scala, r, atteso), "il pallino ha il colore dello stato {atteso:?}");
+                for altro in altri {
+                    assert!(!ha_il_colore(&foto, scala, r, altro), "e non {altro:?}");
+                }
+            }
+        }
+
+        /// «Le sessioni compaiono nella pillola, coi permessi da decidere» (UX A21), il commutatore
+        /// «Mostra l'icona nell'area di notifica» e «Da aggiornare» con la riga del motivo (A27, A30).
+        #[test]
+        fn parole_neutre() {
+            let f = finestra(4);
+            let ce = |f: &FinestraImpostazioni, nome: &str| ElementHandle::find_by_accessible_label(f, nome).next().is_some();
+            let frase = ElementHandle::find_by_accessible_label(&f, "Le sessioni compaiono nella pillola, coi permessi da decidere.");
+            assert_eq!(frase.count(), 1, "la frase neutra (non «da consentire», non «di Claude Code»)");
+            assert!(!ElementHandle::find_by_accessible_label(&f, "Le sessioni di Claude Code compaiono nella pillola, coi permessi da consentire.").next().is_some());
+            // Da aggiornare: lo stato e, sotto, il motivo.
+            f.set_claude_stato("Da aggiornare".into());
+            f.set_claude_collegato(true);
+            f.set_claude_da_aggiornare(true);
+            assert!(!ce(&f, "Le voci non corrispondono più"), "senza motivo nessuna riga");
+            f.set_claude_motivo("Le voci non corrispondono più".into());
+            let stato = elemento(&f, "Da aggiornare");
+            let motivo = elemento(&f, "Le voci non corrispondono più");
+            assert!(motivo.absolute_position().y >= stato.absolute_position().y + stato.size().height - 1.0, "il motivo sta sotto lo stato");
+            // Sistema.
+            f.set_sezione(5);
+            assert!(ce(&f, "Mostra l'icona nell'area di notifica"), "il nuovo nome");
+            assert!(!ce(&f, "Mostra icona nella barra"), "il vecchio non c'è più");
+        }
+
+        /// Le stelle dei preferiti sono bianche e piene, non gialle (`luce-accesa` è di un
+        /// dispositivo acceso, non di un preferito).
+        #[test]
+        fn stelle_bianche() {
+            super::super::piattaforma_che_disegna();
+            let f = FinestraImpostazioni::new().expect("impostazioni");
+            f.set_sezione(1);
+            f.show().expect("mostrate");
+            let riga = |id: &str, tipo, chiave: &str, nome: &str, preferito| RigaDispositivoUi {
+                id: id.into(),
+                tipo,
+                chiave: chiave.into(),
+                area: "cucina".into(),
+                nome: nome.into(),
+                icona: 6,
+                preferito,
+                ..Default::default()
+            };
+            f.set_righe_dispositivi(ModelRc::new(VecModel::from(vec![
+                riga("h:", TipoRigaUi::TestataPreferiti, "__preferiti__", "Preferiti · 1", false),
+                riga("d:light.a", TipoRigaUi::Dispositivo, "light.a", "Luce A", true),
+            ])));
+            let foto = f.window().take_snapshot().expect("il disegno delle impostazioni");
+            let scala = foto.width() as f32 / f.window().size().to_logical(f.window().scale_factor()).width;
+            let (bianco, giallo) = ((255, 255, 255), rgb_del_token("luce-accesa"));
+            // La stella del dispositivo (il pulsante) e quella della testata (a destra del comprimi).
+            let (p, d) = (elemento(&f, "Togli «Luce A» dai preferiti").absolute_position(), elemento(&f, "Togli «Luce A» dai preferiti").size());
+            let stella = (p.x, p.y, p.x + d.width, p.y + d.height);
+            assert!(ha_il_colore(&foto, scala, stella, bianco), "stella del dispositivo bianca");
+            assert!(!ha_il_colore(&foto, scala, stella, giallo), "e non gialla");
+            let comprimi = elemento(&f, "Comprimi «Preferiti · 1»");
+            let (p, d) = (comprimi.absolute_position(), comprimi.size());
+            let testata = (p.x + d.width, p.y, p.x + d.width + 36.0, p.y + d.height);
+            assert!(ha_il_colore(&foto, scala, testata, bianco), "stella della testata bianca");
+            assert!(!ha_il_colore(&foto, scala, testata, giallo), "e non gialla");
+        }
+
+        /// I pulsanti d'icona di Dispositivi e Collegamenti sono bersagli da 32.
+        #[test]
+        fn pulsanti_d_icona_da_32() {
+            let f = finestra(1);
+            let riga = |id: &str, tipo, chiave: &str, nome: &str| RigaDispositivoUi {
+                id: id.into(),
+                tipo,
+                chiave: chiave.into(),
+                area: "cucina".into(),
+                nome: nome.into(),
+                icona: 6,
+                su: true,
+                giu: true,
+                puo_icona: tipo == TipoRigaUi::TestataStanza,
+                ..Default::default()
+            };
+            f.set_righe_dispositivi(ModelRc::new(VecModel::from(vec![
+                riga("s:cucina", TipoRigaUi::TestataStanza, "cucina", "Cucina"),
+                riga("d:light.a", TipoRigaUi::Dispositivo, "light.a", "Luce A"),
+            ])));
+            for nome in ["Comprimi «Cucina»", "Cambia icona di «Cucina»", "Sposta su «Cucina»", "Sposta giù «Luce A»", "Aggiungi «Luce A» ai preferiti", "Nascondi «Luce A»"] {
+                let d = elemento(&f, nome).size();
+                assert!(d.width >= 32.0 && d.height >= 32.0, "«{nome}» è {}×{}", d.width, d.height);
+            }
+            let (c, _) = scheda_collegamenti();
+            for nome in ["Sposta su «NAS»", "Modifica «NAS»", "Elimina «NAS»"] {
+                let d = elemento(&c, nome).size();
+                assert!(d.width >= 32.0 && d.height >= 32.0, "«{nome}» è {}×{}", d.width, d.height);
+            }
+        }
+
+        /// `Interruttore.con-tastiera` in uso: gli interruttori delle Impostazioni sono interruttori
+        /// a sé (ruolo `switch`, Tab, Spazio, anello da tastiera), con un bersaglio di almeno 32.
+        #[test]
+        fn interruttori_con_tastiera() {
+            let f = finestra(5);
+            let chiamate = std::rc::Rc::new(std::cell::RefCell::new(Vec::<bool>::new()));
+            let c = chiamate.clone();
+            f.on_cambia_avvio(move |si| c.borrow_mut().push(si));
+            let interruttore = ElementHandle::find_by_accessible_label(&f, "Avvia con il sistema")
+                .find(|e| e.accessible_role() == Some(AccessibleRole::Switch))
+                .expect("interruttore");
+            let d = interruttore.size();
+            assert!(d.width >= 32.0 && d.height >= 32.0, "bersaglio {}×{}", d.width, d.height);
+            // Tab: prima la sezione, poi l'interruttore; l'anello c'è solo sull'elemento col fuoco.
+            tasto_finestra(&f, Key::Tab);
+            assert_eq!(etichetta_fuoco(&f), "Sistema");
+            tasto_finestra(&f, Key::Tab);
+            assert_eq!(etichetta_fuoco(&f), "Avvia con il sistema", "Tab raggiunge l'interruttore");
+            assert_eq!(anelli(&f), 1, "l'anello dell'interruttore");
+            tasto_finestra(&f, Key::Space);
+            assert_eq!(*chiamate.borrow(), [true], "Spazio lo commuta");
+            assert_eq!(interruttore.accessible_checked(), Some(true));
+            tasto_finestra(&f, Key::Return);
+            assert_eq!(*chiamate.borrow(), [true, false], "Invio anche");
+            // Col mouse: commuta ma non lascia l'anello (il clic non dà il fuoco).
+            con_modificatori_finestra(&f, &[Key::Shift], Key::Tab);
+            assert_eq!(etichetta_fuoco(&f), "Sistema");
+            clic(&f, &interruttore);
+            assert_eq!(*chiamate.borrow(), [true, false, true], "il clic lo commuta");
+            assert_eq!(anelli(&f), 1, "solo l'anello della sezione: il clic non ne aggiunge");
+            // Il bersaglio è più grande del disegno (20 di altezza): un clic 2 px sotto il bordo
+            // alto del bersaglio, fuori dal disegno, commuta lo stesso.
+            let (p, d) = (interruttore.absolute_position(), interruttore.size());
+            let alto = slint::LogicalPosition::new(p.x + d.width / 2.0, p.y + 2.0);
+            f.window().dispatch_event(WindowEvent::PointerMoved { position: alto });
+            f.window().dispatch_event(WindowEvent::PointerPressed { position: alto, button: PointerEventButton::Left });
+            f.window().dispatch_event(WindowEvent::PointerReleased { position: alto, button: PointerEventButton::Left });
+            assert_eq!(chiamate.borrow().len(), 4, "il clic sul margine del bersaglio commuta");
+        }
+
+        /// Nei campi l'anello compare col fuoco da tastiera (Tab) o dato dal modulo che si apre, come
+        /// per ogni altro controllo; non col clic, che dà il fuoco ma non l'anello.
+        #[test]
+        fn anello_del_campo_solo_da_tastiera() {
+            let f = finestra(0);
+            elemento(&f, "Aggiungi una casa").invoke_accessible_default_action();
+            slint::platform::update_timers_and_animations();
+            assert_eq!(anelli(&f), 1, "il modulo si apre col fuoco nel primo campo: l'anello, come per ogni controllo");
+            // Come fa il ciclo degli eventi: fra la pressione e il rilascio i `changed` girano.
+            let tab = |f: &FinestraImpostazioni, maiusc: bool| {
+                if maiusc {
+                    f.window().dispatch_event(WindowEvent::KeyPressed { text: Key::Shift.into() });
+                }
+                f.window().dispatch_event(WindowEvent::KeyPressed { text: Key::Tab.into() });
+                slint::platform::update_timers_and_animations();
+                f.window().dispatch_event(WindowEvent::KeyReleased { text: Key::Tab.into() });
+                if maiusc {
+                    f.window().dispatch_event(WindowEvent::KeyReleased { text: Key::Shift.into() });
+                }
+                slint::platform::update_timers_and_animations();
+            };
+            assert_eq!(etichetta_fuoco(&f), "Nome");
+            tab(&f, false);
+            assert_eq!(etichetta_fuoco(&f), "Indirizzo");
+            assert_eq!(anelli(&f), 1, "con Tab l'anello c'è, uno solo");
+            tab(&f, true);
+            assert_eq!(etichetta_fuoco(&f), "Nome");
+            assert_eq!(anelli(&f), 1, "anche all'indietro");
+            // Il clic su un altro campo: il fuoco ci va, l'anello no.
+            let token = ElementHandle::find_by_accessible_label(&f, "Token").find(|e| e.accessible_role() == Some(AccessibleRole::TextInput)).expect("campo");
+            clic(&f, &token);
+            slint::platform::update_timers_and_animations();
+            assert_eq!(etichetta_fuoco(&f), "Token", "il clic dà il fuoco");
+            assert_eq!(anelli(&f), 0, "ma niente anello");
+            // E dopo il clic, Tab riporta l'anello.
+            tab(&f, true);
+            assert_eq!(etichetta_fuoco(&f), "Indirizzo");
+            assert_eq!(anelli(&f), 1);
+            // Un clic sullo stesso campo che ha già il fuoco non cambia nulla; uno su un altro lo
+            // toglie di nuovo (anche dopo un fuoco dato dal modulo).
+            let nome = ElementHandle::find_by_accessible_label(&f, "Nome").find(|e| e.accessible_role() == Some(AccessibleRole::TextInput)).expect("campo");
+            clic(&f, &nome);
+            slint::platform::update_timers_and_animations();
+            assert_eq!((etichetta_fuoco(&f).as_str(), anelli(&f)), ("Nome", 0), "il clic non mette l'anello");
+        }
     }
 }

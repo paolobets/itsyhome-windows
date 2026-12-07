@@ -49,6 +49,14 @@ export global Icone {
     out property <image> matita: @image-url("../assets/icone/lucide/pencil.svg");
     out property <image> cestino: @image-url("../assets/icone/lucide/trash-2.svg");
 
+    // Le sezioni delle Impostazioni (Lucide, ISC): l'ingranaggio di Sistema, la «i» di Informazioni;
+    // l'isola è la sua panoramica. Casa, Dispositivi (la lampadina), Collegamenti e Agenti
+    // (il terminale) usano i segni che hanno già.
+    out property <image> ingranaggio: @image-url("../assets/icone/lucide/settings.svg");
+    out property <image> informazioni: @image-url("../assets/icone/lucide/info.svg");
+    out property <image> panoramica: @image-url("../assets/icone/panoramica.svg");
+    out property <[image]> sezioni: [casa, luce, collegamento, panoramica, terminale, ingranaggio, informazioni];
+
     // «⋯» in alto a destra del pannello: apre il menu dell'isola (Task 14i, Lucide, ISC).
     out property <image> altre-opzioni: @image-url("../assets/icone/lucide/ellipsis.svg");
     // La spunta dello schermo scelto nel menu «⋯» (Task 8, Lucide «check», ISC).

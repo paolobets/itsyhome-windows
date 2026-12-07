@@ -217,12 +217,9 @@ pub fn righe(catalogo: &[StanzaCatalogo], c: &Config, compresse: &HashSet<String
         tipo: TipoRiga::TestataPreferiti,
         chiave: CHIAVE_PREFERITI.into(),
         area: String::new(),
-        nome: "Preferiti".into(),
-        sotto: if preferiti.is_empty() {
-            "Nessuno: aggiungili con la stella".into()
-        } else {
-            quanti(preferiti.len(), "preferito", "preferiti")
-        },
+        // «Preferiti · 7»: il numero sta nel titolo, la riga sotto serve solo a chi non ne ha.
+        nome: if preferiti.is_empty() { "Preferiti".into() } else { format!("Preferiti · {}", preferiti.len()) },
+        sotto: if preferiti.is_empty() { "Nessuno: aggiungili con la stella".into() } else { String::new() },
         icona: -3,
         kind: String::new(),
         nascosto: false,
@@ -449,6 +446,20 @@ mod test {
         assert_eq!(r[2].chiave, "cucina");
         assert!(r[2].compressa);
         assert_eq!(r[3].chiave, "sala");
+    }
+
+    /// Giro grafico, Task 9: la testata dei preferiti dice quanti sono nel titolo, «Preferiti · 7»;
+    /// senza preferiti resta «Preferiti» con la riga che dice come aggiungerli.
+    #[test]
+    fn testata_dei_preferiti_col_numero() {
+        let tutti = ["light.a", "light.b", "switch.c", "light.z", "scene.sera"];
+        for (quanti, nome) in [(5, "Preferiti · 5"), (1, "Preferiti · 1")] {
+            let c = Config { favorites: tutti[..quanti].iter().map(|s| (*s).into()).collect(), ..Config::default() };
+            let r = righe(&catalogo(), &c, &HashSet::new());
+            assert_eq!((r[0].tipo, r[0].nome.as_str(), r[0].sotto.as_str()), (TipoRiga::TestataPreferiti, nome, ""));
+        }
+        let r = righe(&catalogo(), &Config::default(), &HashSet::new());
+        assert_eq!((r[0].nome.as_str(), r[0].sotto.as_str()), ("Preferiti", "Nessuno: aggiungili con la stella"));
     }
 
     /// Ogni modifica è nella configurazione salvata e ricaricata (le chiavi della v2).

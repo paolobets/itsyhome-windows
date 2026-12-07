@@ -30,6 +30,8 @@ notify-rust = "4"
 windows-sys = { version = "0.52", features = [
     "Win32_Foundation",
     "Win32_Graphics_Gdi",
+    # Barra del titolo scura delle Impostazioni (DwmSetWindowAttribute).
+    "Win32_Graphics_Dwm",
     "Win32_UI_WindowsAndMessaging",
     "Win32_UI_Input_KeyboardAndMouse",
     "Win32_UI_Shell",

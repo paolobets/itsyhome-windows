@@ -360,6 +360,8 @@ impl Ponte {
         f.set_claude_stato(stato.into());
         f.set_claude_collegato(collegato);
         f.set_claude_da_aggiornare(da_aggiornare);
+        // Sotto «Da aggiornare» il perché (lo stesso della riga della Coda); altrimenti niente.
+        f.set_claude_motivo(if stato == "Da aggiornare" { crate::claude::MOTIVO_AGGIORNA } else { "" }.into());
         f.set_claude_file(cx.file.display().to_string().into());
     }
 
@@ -718,6 +720,30 @@ mod test {
         assert!(!p.casa.con_config(|c| c.claude.collegato));
         assert_eq!(f.get_api_esito().as_str(), "");
         assert!(f.get_claude_esito().starts_with("Scollegato"), "{}", f.get_claude_esito());
+    }
+
+    /// Giro grafico, Task 9: sotto «Da aggiornare» la finestra mostra il motivo (lo stesso della
+    /// riga della Coda); collegato e aggiornato non ce n'è.
+    #[cfg(windows)]
+    #[test]
+    fn da_aggiornare_dice_anche_il_motivo() {
+        let (_s, p, _pillola, d) = ponte_di_prova();
+        let cx = contesto(&d);
+        scrivi_file(&cx, "{}");
+        collega(&p, &cx);
+        let f = crate::FinestraImpostazioni::new().unwrap();
+        p.mostra_stato_claude(&f, &cx);
+        assert_eq!((f.get_claude_stato().as_str(), f.get_claude_motivo().as_str()), ("Collegato", ""));
+        let altro = Piano {
+            aiutante: PathBuf::from(r"D:\vecchio\isola-hook.exe"),
+            comando_barra: None,
+        };
+        installa::scrivi_sicuro(&cx.file, &installa::unisci(installa::togli(letto(&cx)), &altro)).unwrap();
+        p.mostra_stato_claude(&f, &cx);
+        assert_eq!(
+            (f.get_claude_stato().as_str(), f.get_claude_motivo().as_str()),
+            ("Da aggiornare", crate::claude::MOTIVO_AGGIORNA)
+        );
     }
 
     #[test]

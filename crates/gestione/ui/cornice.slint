@@ -45,7 +45,7 @@ export component Cornice inherits Window {
 
     // Il titolo della barra di Windows (e della barra delle applicazioni, di Alt+Tab): prima la
     // parte fidata, poi il titolo non fidato. Un oggetto «Impostazioni» non dà la barra delle
-    // Impostazioni vere («ItsyHome — Impostazioni»).
+    // Impostazioni vere («isola — Impostazioni»).
     out property <string> titolo-finestra: "ItsyHome · " + (con-schede ? "Dettaglio" : "Contenuto esterno")
         + (titolo == "" ? "" : " — " + titolo);
 

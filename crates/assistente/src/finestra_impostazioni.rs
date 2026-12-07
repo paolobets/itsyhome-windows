@@ -12,7 +12,12 @@ use std::time::Duration;
 /// (pillola e pannello no).
 // Lo usa solo il codice di Windows.
 #[cfg_attr(not(windows), allow(dead_code))]
-pub const TITOLO: &str = "ItsyHome — Impostazioni";
+pub const TITOLO: &str = "isola — Impostazioni";
+
+/// `DWMWA_USE_IMMERSIVE_DARK_MODE`: l'attributo di `DwmSetWindowAttribute` che chiede la barra del
+/// titolo scura (dalla build 18985 di Windows 10; prima il valore era 19, non documentato).
+#[cfg_attr(not(windows), allow(dead_code))]
+const DWMWA_USE_IMMERSIVE_DARK_MODE: u32 = 20;
 
 thread_local! {
     static FINESTRA: RefCell<Option<FinestraImpostazioni>> = const { RefCell::new(None) };
@@ -58,6 +63,24 @@ fn mostra_sezione_chiesta(f: &FinestraImpostazioni) {
     }
 }
 
+/// Chiede a Windows la barra del titolo scura per la finestra (come tutto il resto dell'isola).
+/// Un errore si ignora, in silenzio: Windows più vecchi non conoscono l'attributo e la barra
+/// resta chiara.
+#[cfg(windows)]
+fn barra_del_titolo_scura(finestra: &slint::Window) {
+    use windows_sys::Win32::Graphics::Dwm::DwmSetWindowAttribute;
+    let Some(hwnd) = crate::finestre::maniglia(finestra) else { return };
+    let vero: i32 = 1;
+    // SAFETY: hwnd di una finestra viva di questo thread; il puntatore è a un BOOL (4 byte) che
+    // vive fino alla fine della chiamata.
+    unsafe {
+        DwmSetWindowAttribute(hwnd, DWMWA_USE_IMMERSIVE_DARK_MODE, std::ptr::from_ref(&vero).cast(), 4);
+    }
+}
+
+#[cfg(not(windows))]
+fn barra_del_titolo_scura(_finestra: &slint::Window) {}
+
 /// Apre la finestra delle Impostazioni, o porta davanti quella già aperta. Va chiamata dal ciclo
 /// eventi (anche dal menu, Task 12).
 pub fn apri_impostazioni() {
@@ -93,6 +116,8 @@ pub fn apri_impostazioni() {
         dimentica_sezione();
         return;
     }
+    // La finestra di sistema c'è solo da `show()`: ora si può chiedere la barra scura.
+    barra_del_titolo_scura(finestra.window());
     // Spessori sul pixel fisico: la scala di adesso e, se la finestra cambia monitor, la nuova.
     crate::finestre::scrivi_scala(&finestra.global::<crate::Tema>(), finestra.window().scale_factor());
     let debole = finestra.as_weak();
@@ -138,6 +163,28 @@ mod test {
 
     fn in_attesa() -> Option<i32> {
         SEZIONE.with(Cell::get)
+    }
+
+    /// Giro grafico, Task 9: la finestra si chiama «isola — Impostazioni» (in Rust, per il gancio
+    /// di winit, e in Slint, per la barra) e chiede la barra del titolo scura: su Windows,
+    /// `DwmSetWindowAttribute` con `DWMWA_USE_IMMERSIVE_DARK_MODE` (20).
+    #[test]
+    fn titolo_isola_e_barra_scura() {
+        assert_eq!(TITOLO, "isola — Impostazioni");
+        let slint = std::fs::read_to_string(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("ui/impostazioni.slint")).expect("impostazioni.slint");
+        assert!(slint.contains(&format!("title: \"{TITOLO}\";")), "il titolo della finestra Slint è TITOLO");
+        assert_eq!(DWMWA_USE_IMMERSIVE_DARK_MODE, 20);
+        // Il sorgente (senza questo modulo di prova): la chiamata sta sotto `cfg(windows)`, e la si
+        // fa dopo `show()` (prima la finestra di sistema non c'è).
+        let sorgente = include_str!("finestra_impostazioni.rs");
+        let codice = sorgente.split("#[cfg(test)]\nmod test").next().expect("codice");
+        let chiamata = codice.find("DwmSetWindowAttribute(").expect("la chiamata a DwmSetWindowAttribute");
+        let prima = &codice[..chiamata];
+        assert!(prima.rfind("#[cfg(windows)]").is_some_and(|i| prima[i..].contains("fn barra_del_titolo_scura")), "sotto cfg(windows)");
+        assert!(codice.contains("DWMWA_USE_IMMERSIVE_DARK_MODE,"), "con l'attributo 20");
+        let mostra = codice.find("finestra.show()").expect("show");
+        let scura = codice.find("barra_del_titolo_scura(finestra.window())").expect("la barra scura si chiede");
+        assert!(mostra < scura, "dopo show()");
     }
 
     #[test]

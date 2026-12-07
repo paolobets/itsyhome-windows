@@ -13,7 +13,8 @@
 // - Isola (M2, Task 4): che cosa mostra la pillola a sinistra e a destra degli occhi, da quale
 //   entità meteo viene la temperatura esterna. I Task 7 e 9 ci aggiungono i loro interruttori.
 //   (I quadranti configurabili non ci sono più: la Panoramica è a carte, ridisegno F1.)
-// - Sistema: «Avvia con il sistema» e «Mostra icona nella barra» (spenta di serie).
+// - Agenti (era «Claude»): il collegamento con Claude Code, la chiave da amministratore e gli avvisi.
+// - Sistema: «Avvia con il sistema» e «Mostra l'icona nell'area di notifica» (spenta di serie).
 // - Informazioni: nome, versione, «© Paolo Bets», il riquadro AboutSlint (la licenza Slint
 //   royalty-free 2.0, punto 2(a), chiede proprio quel widget in una schermata «Informazioni») e
 //   il dettaglio tecnico degli errori.
@@ -32,8 +33,10 @@
 import { Tema, Movimento } from "tema.slint";
 import { AmbienteUi, TonoUi, RigaDispositivoUi, TipoRigaUi, CollegamentoUi } from "voci.slint";
 import { AboutSlint, Palette } from "std-widgets.slint";
-// Il campo del modulo è `CampoTesto` (etichetta a sinistra, casella a destra).
-import { Anello, Fuoco, Pulsante, TipoPulsante, Etichetta, Scelta, Cursore, CampoTesto as Campo } from "componenti.slint";
+// Solo componenti comuni: il campo del modulo è `CampoTesto` (alto 40, etichetta a sinistra,
+// casella a destra), le sezioni sono `Filtro`, gli interruttori `Interruttore` con la tastiera,
+// i pulsanti d'icona `PulsanteIcona` da 32, la barretta `Cursore`, i gruppi `EtichettaMono`.
+import { Anello, Fuoco, Pulsante, TipoPulsante, EtichettaMono, Scelta, Cursore, CampoTesto as Campo, Filtro, Interruttore, PulsanteIcona, Tastiera } from "componenti.slint";
 import { Icone } from "icone.slint";
 
 export { AmbienteUi, TonoUi, RigaDispositivoUi, TipoRigaUi, CollegamentoUi }
@@ -46,6 +49,14 @@ enum ModoAmbienti { elenco, modulo }
 component Bottone inherits Pulsante {
     largo-min: 72px;
     margine-testo: 28px;
+}
+
+// Il titolo di un gruppo: `EtichettaMono` (11 px, maiuscolo mono) in `testo-tenue`. Resta un testo
+// per Narrator (il componente comune non lo è: nelle schede il nome lo dà chi le contiene).
+component Etichetta inherits EtichettaMono {
+    color: Tema.testo-tenue;
+    vertical-alignment: center;
+    accessible-role: text;
 }
 
 // La card di una riga delle Impostazioni: titolo e descrizione a sinistra, il comando (i figli:
@@ -157,17 +168,25 @@ component Scorrevole inherits Rectangle {
     }
 }
 
-// Una sezione nella colonna di sinistra.
+// Una sezione nella colonna di sinistra: un `Filtro` (alto 32, col suo segno) dentro un FocusScope
+// che porta il fuoco e dice a Narrator di essere una scheda (il `Filtro` dentro tace: un nome solo).
+// Si comporta da schede: con Tab si entra nella colonna sulla sezione scelta (le altre non sono
+// tappe), ↑ e ↓ passano alla sezione prima e dopo e il fuoco le segue, Invio e Spazio scelgono.
 component Sezione inherits FocusScope {
     in property <string> nome;
+    in property <image> icona;
     in property <bool> attiva;
     // Posizione fra le sezioni (per Narrator: «scheda 2 di 3», quella scelta è selezionata).
     in property <int> indice;
     in property <int> quante;
+    // Sale a ogni ↑ o ↓: la sezione scelta riceve il fuoco (la sua `attiva` è già vera).
+    in property <int> richiesta;
     callback scelta();
+    callback sposta(int);
 
-    height: 36px;
+    height: 32px;
     focus-on-click: false;
+    focus-on-tab-navigation: attiva;
     accessible-role: tab;
     accessible-label: nome;
     accessible-item-selectable: true;
@@ -175,39 +194,42 @@ component Sezione inherits FocusScope {
     accessible-item-index: indice;
     accessible-item-count: quante;
     accessible-action-default => { root.scelta(); }
+    changed richiesta => {
+        if (attiva) {
+            self.focus();
+        }
+    }
     key-pressed(evento) => {
+        if (evento.modifiers.alt || evento.modifiers.control || evento.modifiers.meta || evento.modifiers.shift) {
+            return reject;
+        }
         if (evento.text == Key.Return || evento.text == Key.Space) {
             root.scelta();
+            return accept;
+        }
+        if (evento.text == Key.UpArrow) {
+            root.sposta(-1);
+            return accept;
+        }
+        if (evento.text == Key.DownArrow) {
+            root.sposta(1);
             return accept;
         }
         return reject;
     }
 
-    Rectangle {
-        border-radius: self.height / 2;
-        background: attiva ? Tema.scheda-attiva : area.has-hover ? Tema.scheda-sopra : transparent;
-
-        HorizontalLayout {
-            padding-left: 16px;
-            padding-right: 8px;
-
-            Text {
-                text: nome;
-                vertical-alignment: center;
-                overflow: elide;
-                font-size: Tema.testo-medio;
-                font-weight: attiva ? 700 : 500;
-                color: attiva ? Tema.testo : Tema.testo-2;
-            }
-        }
+    Filtro {
+        testo: root.nome;
+        icona: root.icona;
+        scelto: root.attiva;
+        indice: root.indice;
+        totale: root.quante;
+        // Il nome lo dà la sezione: qui niente secondo elemento accessibile.
+        accessible-role: none;
+        scegli => { root.scelta(); }
     }
 
-    area := TouchArea {
-        mouse-cursor: pointer;
-        clicked => { root.scelta(); }
-    }
-
-    if root.has-focus: Anello { raggio: self.height / 2; }
+    if root.has-focus: Anello { raggio: Tema.raggio-m; }
 }
 
 // Pallino + parola dello stato (il colore non basta mai da solo). Largo quanto il suo testo
@@ -227,9 +249,9 @@ component Stato inherits Rectangle {
                 width: 8px;
                 height: 8px;
                 border-radius: self.height / 2;
-                background: tono == TonoUi.ok ? Tema.presa-accesa
-                    : tono == TonoUi.attesa ? Tema.attenzione
-                    : tono == TonoUi.errore ? Tema.bloccante
+                background: tono == TonoUi.ok ? Tema.fatto
+                    : tono == TonoUi.attesa ? Tema.aspetta
+                    : tono == TonoUi.errore ? Tema.errore
                     : Tema.icona-spenta;
             }
         }
@@ -245,86 +267,26 @@ component Stato inherits Rectangle {
     }
 }
 
-// Interruttore raggiungibile con Tab (Invio o Spazio lo commutano).
-component Interruttore inherits FocusScope {
-    in property <bool> acceso;
-    in property <string> nome;
-    callback commutato();
-
-    width: 44px;
-    height: 24px;
-    focus-on-click: false;
-    accessible-role: switch;
-    accessible-label: nome;
-    accessible-checked: acceso;
-    accessible-action-default => { root.commutato(); }
-    key-pressed(evento) => {
-        if (evento.text == Key.Return || evento.text == Key.Space) {
-            root.commutato();
-            return accept;
-        }
-        return reject;
-    }
-
-    Rectangle {
-        border-radius: self.height / 2;
-        background: acceso ? Tema.interruttore-acceso : Tema.interruttore-spento;
-
-        // Il pomello scivola da un capo all'altro: la sua x è l'animazione.
-        Rectangle {
-            x: acceso ? parent.width - self.width - 3px : 3px;
-            y: 3px;
-            width: 18px;
-            height: 18px;
-            border-radius: self.height / 2;
-            background: acceso ? Tema.pomello-acceso : Tema.testo-2;
-            animate x { duration: Movimento.ridotto ? 0ms : 120ms; easing: ease-out; }
-        }
-    }
-
-    TouchArea {
-        mouse-cursor: pointer;
-        clicked => { root.commutato(); }
-    }
-
-    if root.has-focus: Anello { raggio: self.height / 2; }
-}
-
-// Pulsante d'icona della scheda Dispositivi (28 × 28, icona 18): raggiungibile con Tab, Invio o
-// Spazio lo premono; spento (`attivo` falso) resta al suo posto ma non si raggiunge né si preme.
-// `richiesta` / `mio`: quando la richiesta cambia e il pulsante è «mio», prende il fuoco (così
-// il fuoco segue un dispositivo spostato su o giù).
-component BottoneIcona inherits FocusScope {
-    in property <image> icona;
-    in property <string> nome;
-    in property <bool> attivo: true;
-    in property <brush> tinta: Tema.icona;
+// Pulsante d'icona della scheda Dispositivi e Collegamenti: il `PulsanteIcona` comune (32 × 32,
+// icona 18), raggiungibile con Tab, Invio o Spazio lo premono; spento (`attivo` falso) resta al
+// suo posto ma non si raggiunge né si preme. `richiesta` / `mio`: quando la richiesta cambia e il
+// pulsante è «mio», prende il fuoco (così il fuoco segue un dispositivo spostato su o giù).
+component BottoneIcona inherits PulsanteIcona {
     in property <int> richiesta;
     in property <bool> mio;
-    callback premuto();
     callback fuoco-preso();
 
-    width: 28px;
-    height: 28px;
-    focus-on-click: false;
-    focus-on-tab-navigation: attivo;
-    accessible-role: button;
-    accessible-label: nome;
-    accessible-enabled: attivo;
-    accessible-action-default => {
-        if (attivo) {
-            root.premuto();
-        }
-    }
+    tastiera: root.attivo;
+    anello: root.has-focus;
     changed richiesta => {
-        if (mio && attivo) {
+        if (root.mio && root.attivo) {
             self.focus();
         }
     }
     // Un elenco rifatto (una stanza compressa, un preferito tolto) ricrea i pulsanti: quello
     // chiesto prende il fuoco appena nasce.
     init => {
-        if (mio && attivo) {
+        if (root.mio && root.attivo) {
             self.focus();
         }
     }
@@ -333,38 +295,6 @@ component BottoneIcona inherits FocusScope {
             root.fuoco-preso();
         }
     }
-    key-pressed(evento) => {
-        if (!attivo || evento.modifiers.alt || evento.modifiers.control || evento.modifiers.meta || evento.modifiers.shift) {
-            return reject;
-        }
-        if (evento.text == Key.Return || evento.text == Key.Space) {
-            root.premuto();
-            return accept;
-        }
-        return reject;
-    }
-
-    Rectangle {
-        border-radius: Tema.raggio-s;
-        background: area.has-hover && attivo ? Tema.scheda-sopra : transparent;
-    }
-
-    Image {
-        source: icona;
-        width: 18px;
-        height: 18px;
-        colorize: attivo ? tinta : Tema.traccia;
-        image-rendering: smooth;
-        accessible-role: none;
-    }
-
-    area := TouchArea {
-        enabled: attivo;
-        mouse-cursor: attivo ? pointer : default;
-        clicked => { root.premuto(); }
-    }
-
-    if root.has-focus: Anello { raggio: Tema.raggio-s; }
 }
 
 // La scelta dell'icona di una stanza: le 60 icone in una griglia di 10 colonne (come il selettore
@@ -725,6 +655,8 @@ export component FinestraImpostazioni inherits Window {
     in property <string> claude-stato: "Non collegato";
     in property <bool> claude-collegato;
     in property <bool> claude-da-aggiornare;
+    // Perché va aggiornato (la riga sotto «Da aggiornare»); vuoto se non c'è nulla da dire.
+    in property <string> claude-motivo;
     // Il file di Claude Code che si scriverebbe.
     in property <string> claude-file;
     // Fuori da Windows il collegamento non c'è: «Disponibile solo su Windows», nessun pulsante.
@@ -770,8 +702,12 @@ export component FinestraImpostazioni inherits Window {
     property <string> errore-soglia-limite;
     property <string> errore-soglia-spesa;
 
-    // 0 Home Assistant, 1 Dispositivi, 2 Collegamenti, 3 Isola, 4 Claude, 5 Sistema, 6 Informazioni.
+    // 0 Home Assistant, 1 Dispositivi, 2 Collegamenti, 3 Isola, 4 Agenti (Claude Code e le
+    // chiavi), 5 Sistema, 6 Informazioni.
     in-out property <int> sezione: 0;
+    property <[string]> nomi-sezioni: ["Casa", "Dispositivi", "Collegamenti", "Isola", "Agenti", "Sistema", "Informazioni"];
+    // Sale a ogni ↑ o ↓ nella colonna delle sezioni: la sezione scelta prende il fuoco.
+    property <int> richiesta-sezione;
     // L'elenco o il modulo (aggiungi/modifica).
     property <ModoAmbienti> modo: ModoAmbienti.elenco;
 
@@ -819,7 +755,7 @@ export component FinestraImpostazioni inherits Window {
     property <string> conferma-c-id;
     property <string> conferma-c-nome;
 
-    title: "ItsyHome — Impostazioni";
+    title: "isola — Impostazioni";
     preferred-width: 720px;
     preferred-height: 520px;
     min-width: 600px;
@@ -1034,6 +970,14 @@ export component FinestraImpostazioni inherits Window {
         }
     }
 
+    // ↑ e ↓ nella colonna: la sezione prima o dopo (ai capi nulla) e il fuoco con lei.
+    function sposta-sezione(verso: int) {
+        if (sezione + verso >= 0 && sezione + verso < nomi-sezioni.length) {
+            sezione = sezione + verso;
+            richiesta-sezione += 1;
+        }
+    }
+
     function cambia-avvio-ora() {
         avvio-con-sistema = !avvio-con-sistema;
         root.cambia-avvio(avvio-con-sistema);
@@ -1061,7 +1005,17 @@ export component FinestraImpostazioni inherits Window {
     // presi da un pulsante o da un campo arrivano qui.
     radice := FocusScope {
         focus-on-click: false;
+        // Tab e Maiusc+Tab non li prende nessun controllo e arrivano qui prima che il fuoco si
+        // sposti: i campi leggono `Tastiera.tab` per mostrare l'anello solo se ci arrivano da lì.
+        key-released(evento) => {
+            Tastiera.tab = false;
+            return reject;
+        }
         key-pressed(evento) => {
+            if (evento.text == Key.Tab || evento.text == Key.Backtab) {
+                Tastiera.tab = true;
+                return reject;
+            }
             if (evento.text == Key.Escape) {
                 // Un livello alla volta: la conferma, il modulo (ambienti o collegamenti), la finestra.
                 if (sezione == 4 && claude-passo != 0) {
@@ -1106,12 +1060,15 @@ export component FinestraImpostazioni inherits Window {
                 alignment: start;
                 spacing: 6px;
 
-                for nome[i] in ["Casa", "Dispositivi", "Collegamenti", "Isola", "Claude", "Sistema", "Informazioni"]: Sezione {
+                for nome[i] in nomi-sezioni: Sezione {
                     nome: nome;
+                    icona: Icone.sezioni[i];
                     attiva: sezione == i;
                     indice: i;
-                    quante: 7;
+                    quante: nomi-sezioni.length;
+                    richiesta: richiesta-sezione;
                     scelta => { sezione = i; }
+                    sposta(verso) => { sposta-sezione(verso); }
                 }
             }
 
@@ -1145,7 +1102,7 @@ export component FinestraImpostazioni inherits Window {
                             vertical-alignment: center;
                             overflow: elide;
                             font-size: Tema.testo-corpo;
-                            color: Tema.caldo-2;
+                            color: Tema.errore;
                         }
 
                         if ambienti.length > 0: Bottone {
@@ -1224,7 +1181,7 @@ export component FinestraImpostazioni inherits Window {
                                             overflow: elide;
                                             font-weight: 500;
                                             font-size: Tema.testo-medio;
-                                            color: conferma ? Tema.caldo-1 : Tema.testo;
+                                            color: conferma ? Tema.errore : Tema.testo;
                                         }
 
                                         // A destra, al bordo della card (largo quanto la parola, al più 150).
@@ -1361,8 +1318,8 @@ export component FinestraImpostazioni inherits Window {
                             text: errore-modulo != "" ? errore-modulo : esito-prova;
                             wrap: word-wrap;
                             font-size: Tema.testo-corpo;
-                            color: errore-modulo != "" || tono-prova == TonoUi.errore ? Tema.caldo-2
-                                : tono-prova == TonoUi.ok ? Tema.presa-accesa
+                            color: errore-modulo != "" || tono-prova == TonoUi.errore ? Tema.errore
+                                : tono-prova == TonoUi.ok ? Tema.fatto
                                 : Tema.testo-tenue;
                             accessible-role: text;
                         }
@@ -1435,7 +1392,7 @@ export component FinestraImpostazioni inherits Window {
                                     border-radius: Tema.raggio-m;
                                     background: testata ? Tema.card-fondo : transparent;
 
-                                    // Una testata: comprimi, icona (28 ciascuno), nome. Un
+                                    // Una testata: comprimi, icona (32 ciascuno), nome. Un
                                     // dispositivo: rientrato, icona del genere e nome. Poi i comandi.
                                     HorizontalLayout {
                                         padding-left: testata ? 4px : 50px;
@@ -1464,7 +1421,7 @@ export component FinestraImpostazioni inherits Window {
                                         // è una stanza vera) o la stella dei preferiti, nel posto di
                                         // un pulsante.
                                         if testata: VerticalLayout {
-                                            width: 28px;
+                                            width: 32px;
                                             alignment: center;
 
                                             if riga.tipo == TipoRigaUi.testata-stanza && riga.puo-icona: BottoneIcona {
@@ -1486,7 +1443,7 @@ export component FinestraImpostazioni inherits Window {
                                                     width: 18px;
                                                     height: 18px;
                                                     source: riga.tipo == TipoRigaUi.testata-preferiti ? Icone.stella-piena : Icone.di-stanza(riga.icona);
-                                                    colorize: riga.tipo == TipoRigaUi.testata-preferiti ? Tema.luce-accesa
+                                                    colorize: riga.tipo == TipoRigaUi.testata-preferiti ? Tema.icona-attiva
                                                         : riga.nascosto ? Tema.icona-spenta : Tema.icona;
                                                     image-rendering: smooth;
                                                     accessible-role: none;
@@ -1535,12 +1492,12 @@ export component FinestraImpostazioni inherits Window {
 
                                         Rectangle { width: 8px; }
 
-                                        // Al massimo quattro pulsanti da 28 (più gli spazi), allineati a destra.
+                                        // Al massimo quattro pulsanti da 32 (più gli spazi), allineati a destra.
                                         VerticalLayout {
                                             alignment: center;
 
                                             HorizontalLayout {
-                                                width: 120px;
+                                                width: 136px;
                                                 spacing: 2px;
                                                 alignment: end;
 
@@ -1574,7 +1531,7 @@ export component FinestraImpostazioni inherits Window {
                                                 // La stella: preferito sì/no (i dispositivi e i preferiti stessi).
                                                 if !testata: BottoneIcona {
                                                     icona: riga.preferito ? Icone.stella-piena : Icone.stella;
-                                                    tinta: riga.preferito ? Tema.luce-accesa : Tema.icona;
+                                                    tinta: riga.preferito ? Tema.icona-attiva : Tema.icona;
                                                     nome: riga.preferito ? "Togli " + tra-virgolette + " dai preferiti" : "Aggiungi " + tra-virgolette + " ai preferiti";
                                                     richiesta: root.richiesta-fuoco;
                                                     mio: riga.id == root.fuoco-riga && root.fuoco-azione == "preferito";
@@ -1765,12 +1722,12 @@ export component FinestraImpostazioni inherits Window {
                                                 }
                                             }
 
-                                            // Quattro pulsanti da 28 (più gli spazi), allineati a destra.
+                                            // Quattro pulsanti da 32 (più gli spazi), allineati a destra.
                                             VerticalLayout {
                                                 alignment: center;
 
                                                 HorizontalLayout {
-                                                    width: 120px;
+                                                    width: 136px;
                                                     spacing: 2px;
                                                     alignment: end;
 
@@ -1922,7 +1879,7 @@ export component FinestraImpostazioni inherits Window {
                                 text: errore-c-nome;
                                 overflow: elide;
                                 font-size: Tema.testo-piccolo;
-                                color: Tema.caldo-2;
+                                color: Tema.errore;
                             }
                         }
                     }
@@ -1959,7 +1916,7 @@ export component FinestraImpostazioni inherits Window {
                                 text: errore-c-url != "" ? errore-c-url : "Solo http:// o https://; senza, si aggiunge https://.";
                                 overflow: elide;
                                 font-size: Tema.testo-piccolo;
-                                color: errore-c-url != "" ? Tema.caldo-2 : Tema.testo-tenue;
+                                color: errore-c-url != "" ? Tema.errore : Tema.testo-tenue;
                             }
                         }
                     }
@@ -1989,7 +1946,7 @@ export component FinestraImpostazioni inherits Window {
                             text: errore-c;
                             wrap: word-wrap;
                             font-size: Tema.testo-corpo;
-                            color: Tema.caldo-2;
+                            color: Tema.errore;
                             accessible-role: text;
                         }
                     }
@@ -2061,17 +2018,14 @@ export component FinestraImpostazioni inherits Window {
                             descrizione: "Due punti a scatto; al posto degli occhi compare la barra del volume.";
 
                             Interruttore {
+                                con-tastiera: true;
                                 nome: "Volume con la rotella sulla pillola";
                                 acceso: volume-rotella;
                                 commutato => {
                                     volume-rotella = !volume-rotella;
                                     root.cambia-volume-rotella(volume-rotella);
                                 }
-                                changed has-focus => {
-                                    if (self.has-focus) {
-                                        isola.porta-in-vista(card-volume.y, card-volume.height);
-                                    }
-                                }
+                                fuoco-preso => { isola.porta-in-vista(card-volume.y, card-volume.height); }
                             }
                         }
 
@@ -2086,17 +2040,14 @@ export component FinestraImpostazioni inherits Window {
                             descrizione: "Una volta al giorno, al 20% o meno.";
 
                             Interruttore {
+                                con-tastiera: true;
                                 nome: "Avvisa quando le cuffie Bluetooth sono scariche";
                                 acceso: avvisi-bt;
                                 commutato => {
                                     avvisi-bt = !avvisi-bt;
                                     root.cambia-avvisi-bt(avvisi-bt);
                                 }
-                                changed has-focus => {
-                                    if (self.has-focus) {
-                                        isola.porta-in-vista(card-bt.y, card-bt.height);
-                                    }
-                                }
+                                fuoco-preso => { isola.porta-in-vista(card-bt.y, card-bt.height); }
                             }
                         }
 
@@ -2168,12 +2119,20 @@ export component FinestraImpostazioni inherits Window {
                                             color: Tema.testo;
                                         }
 
+                                        // «Da aggiornare» dice anche perché (la riga la scrive Rust).
+                                        if claude-motivo != "": Text {
+                                            text: claude-motivo;
+                                            wrap: word-wrap;
+                                            font-size: Tema.testo-piccolo;
+                                            color: Tema.testo-2;
+                                        }
+
                                         Text {
                                             text: !claude-disponibile
                                                 ? "Il collegamento con le sessioni di Claude Code è solo per Windows; la lettura dei consumi via API funziona ovunque."
                                                 : claude-collegato
-                                                    ? "Le sessioni di Claude Code compaiono nella pillola, coi permessi da consentire. «Scollega» toglie da settings.json solo le voci di isola."
-                                                    : "Le sessioni di Claude Code compaiono nella pillola, coi permessi da consentire.";
+                                                    ? "Le sessioni compaiono nella pillola, coi permessi da decidere. «Scollega» toglie da settings.json solo le voci di isola."
+                                                    : "Le sessioni compaiono nella pillola, coi permessi da decidere.";
                                             wrap: word-wrap;
                                             font-size: Tema.testo-piccolo;
                                             color: Tema.testo-tenue;
@@ -2278,7 +2237,7 @@ export component FinestraImpostazioni inherits Window {
                                     text: claude-avvisi;
                                     wrap: word-wrap;
                                     font-size: Tema.testo-corpo;
-                                    color: Tema.caldo-1;
+                                    color: Tema.errore;
                                 }
 
                                 Text {
@@ -2390,7 +2349,7 @@ export component FinestraImpostazioni inherits Window {
                             text: claude-esito;
                             wrap: word-wrap;
                             font-size: Tema.testo-corpo;
-                            color: claude-esito-errore ? Tema.caldo-1 : Tema.testo-tenue;
+                            color: claude-esito-errore ? Tema.errore : Tema.testo-tenue;
                         }
 
                         // Chiave da amministratore: consumi e dati dell'organizzazione, solo letture.
@@ -2568,7 +2527,7 @@ export component FinestraImpostazioni inherits Window {
                                     text: api-esito;
                                     wrap: word-wrap;
                                     font-size: Tema.testo-corpo;
-                                    color: api-esito-errore ? Tema.caldo-1 : Tema.testo-tenue;
+                                    color: api-esito-errore ? Tema.errore : Tema.testo-tenue;
                                 }
 
                                 if api-stato != "": Text {
@@ -2622,7 +2581,7 @@ export component FinestraImpostazioni inherits Window {
                                     text: errore-soglia-limite;
                                     wrap: word-wrap;
                                     font-size: Tema.testo-corpo;
-                                    color: Tema.caldo-1;
+                                    color: Tema.errore;
                                     accessible-role: none;
                                 }
 
@@ -2643,7 +2602,7 @@ export component FinestraImpostazioni inherits Window {
                                     text: errore-soglia-spesa;
                                     wrap: word-wrap;
                                     font-size: Tema.testo-corpo;
-                                    color: Tema.caldo-1;
+                                    color: Tema.errore;
                                     accessible-role: none;
                                 }
                             }
@@ -2667,6 +2626,7 @@ export component FinestraImpostazioni inherits Window {
                         descrizione: "Apre l'assistente quando accedi al computer.";
 
                         Interruttore {
+                            con-tastiera: true;
                             nome: "Avvia con il sistema";
                             acceso: avvio-con-sistema;
                             commutato => { cambia-avvio-ora(); }
@@ -2674,11 +2634,12 @@ export component FinestraImpostazioni inherits Window {
                     }
 
                     if icona-barra-disponibile: CardRiga {
-                        titolo: "Mostra icona nella barra";
+                        titolo: "Mostra l'icona nell'area di notifica";
                         descrizione: "L'icona vicino all'orologio, con lo stesso menu del «…» del pannello.";
 
                         Interruttore {
-                            nome: "Mostra icona nella barra";
+                            con-tastiera: true;
+                            nome: "Mostra l'icona nell'area di notifica";
                             acceso: icona-barra;
                             commutato => { cambia-icona-barra-ora(); }
                         }
@@ -2699,7 +2660,7 @@ export component FinestraImpostazioni inherits Window {
                         text: "Le impostazioni non sono state salvate su disco: il dettaglio è in Informazioni.";
                         wrap: word-wrap;
                         font-size: Tema.testo-corpo;
-                        color: Tema.caldo-1;
+                        color: Tema.errore;
                     }
                 }
 

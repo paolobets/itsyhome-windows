@@ -78,6 +78,13 @@ export global RegolaPulsanti {
     }
 }
 
+// L'ultimo tasto premuto era Tab o Maiusc+Tab: la finestra lo scrive (a `true` alla pressione, a
+// `false` al rilascio), chi nasce col fuoco lo legge per sapere se mostrare l'anello. Un campo di
+// testo prende il fuoco anche col clic, e Slint non dice con che cosa: questo lo dice.
+export global Tastiera {
+    in-out property <bool> tab;
+}
+
 // Anello del fuoco da tastiera, come quello di Windows: 2 px bianchi e, fuori, 1 px nero (si vede
 // sul nero e sul bianco del primario). Si mette dentro l'elemento (`if …: Anello { raggio:
 // parent.border-radius; }`) e ne prende le misure: senza larghezza e altezza un elemento fuori da
@@ -387,17 +394,18 @@ export global NomeRete {
 // maiuscolo chi la usa (un `Text` non si può trasformare da dentro). Senza ruolo accessibile: il nome
 // lo dà chi la contiene. Ogni uso scrive comunque `accessible-role: none` (provato con
 // `scheda_attiva_ha_il_nome_e_lo_stato`: né il valore scritto qui né quello dell'uso bastano da
-// soli, e Narrator leggerebbe un secondo nome, «AGENTI», accanto a quello della scheda). Diversa da `Etichetta` qui sotto (12 px, le sezioni delle Impostazioni).
+// soli, e Narrator leggerebbe un secondo nome, «AGENTI», accanto a quello della scheda). Diversa da `Etichetta` qui sotto (12 px, la gestione). I gruppi delle Impostazioni sono questa, in `testo-tenue`.
 export component EtichettaMono inherits Text {
     font-family: Tema.carattere-mono;
     font-weight: 500;
     font-size: Tema.etichetta-corpo;
-    letter-spacing: Tema.etichetta-spaziatura;
+    letter-spacing: Tema.traccia-etichetta;
     accessible-role: none;
 }
 
-// Etichetta di sezione in maiuscoletto mono (12 px, spaziata): le sezioni delle Impostazioni. Per
-// il nome di una scheda o di una carta c'è `EtichettaMono` (11 px, token `Tema.etichetta-*`).
+// Etichetta di sezione in maiuscoletto mono (12 px, spaziata): la finestra di gestione. Per il
+// nome di una scheda, di una carta o di un gruppo delle Impostazioni c'è `EtichettaMono` (11 px,
+// token `Tema.etichetta-*`).
 export component Etichetta inherits Text {
     font-family: Tema.carattere-mono;
     font-size: Tema.testo-piccolo;
@@ -618,13 +626,16 @@ export component Scelta inherits FocusScope {
 // pomello 12 grigio; non attivabile (`attivo` falso) tenue. Da solo è solo il disegno: chi lo
 // contiene decide clic e ruolo (la riga della pagina PC è lei l'interruttore). Con `con-tastiera`
 // diventa un interruttore a sé: ruolo `switch` col `nome`, raggiungibile con Tab, Invio o Spazio
-// lo commutano (`commutato`), il clic anche.
+// lo commutano (`commutato`), il clic anche. Il disegno è 40 × 20 ma il bersaglio (fuoco e clic)
+// è 52 × 32: sei pixel in più su ogni lato; l'anello gira attorno al disegno, solo da tastiera.
 export component Interruttore inherits Rectangle {
     in property <bool> acceso;
     in property <bool> attivo: true;
     in property <bool> con-tastiera;
     in property <string> nome;
     callback commutato();
+    // Ha preso il fuoco (Tab): chi lo contiene lo porta in vista.
+    callback fuoco-preso();
 
     width: 40px;
     height: 20px;
@@ -643,13 +654,28 @@ export component Interruttore inherits Rectangle {
     }
 
     if root.con-tastiera: tastiera-el := FocusScope {
+        x: -6px;
+        y: -6px;
+        width: root.width + 12px;
+        height: root.height + 12px;
         focus-on-click: false;
+        focus-on-tab-navigation: root.attivo;
         accessible-role: switch;
         accessible-label: root.nome;
         accessible-checked: root.acceso;
-        accessible-action-default => { root.commutato(); }
+        accessible-enabled: root.attivo;
+        accessible-action-default => {
+            if (root.attivo) {
+                root.commutato();
+            }
+        }
+        changed has-focus => {
+            if (self.has-focus) {
+                root.fuoco-preso();
+            }
+        }
         key-pressed(evento) => {
-            if (evento.text == Key.Return || evento.text == Key.Space) {
+            if (root.attivo && (evento.text == Key.Return || evento.text == Key.Space)) {
                 root.commutato();
                 return accept;
             }
@@ -657,11 +683,18 @@ export component Interruttore inherits Rectangle {
         }
 
         TouchArea {
-            mouse-cursor: pointer;
+            enabled: root.attivo;
+            mouse-cursor: root.attivo ? pointer : default;
             clicked => { root.commutato(); }
         }
 
-        if tastiera-el.has-focus: Anello { raggio: root.height / 2; }
+        if tastiera-el.has-focus: Anello {
+            x: 6px;
+            y: 6px;
+            width: root.width;
+            height: root.height;
+            raggio: root.height / 2;
+        }
     }
 }
 
@@ -685,9 +718,16 @@ export component CampoTesto inherits Rectangle {
     in property <length> larghezza-etichetta: 92px;
     in property <length> margine-sinistro: 12px;
     in property <length> margine-destro: 12px;
-    // L'anello del fuoco: vero dove il fuoco arriva da tastiera; falso dove sta sempre nel campo
-    // (la ricerca), così non resta acceso anche col mouse.
+    // L'anello del fuoco: come per ogni altro controllo c'è quando il fuoco arriva da Tab
+    // (`Tastiera.tab`, che la finestra scrive) o lo dà chi usa il campo (`prendi`); non col clic,
+    // dove il fuoco c'è (il cursore lampeggia) e l'anello no. Falso dove il fuoco sta sempre nel
+    // campo (la ricerca, che disegna il suo).
     in property <bool> con-anello: true;
+    // Il fuoco è arrivato con Tab: deciso al momento in cui arriva, vale finché dura. Un
+    // `changed` non scatta per il primo valore: il fuoco dato appena nato lo dice `fuoco-chiesto`.
+    property <bool> fuoco-da-tastiera;
+    // `prendi` ha dato il fuoco al campo: vale finché lo ha.
+    property <bool> fuoco-chiesto;
     in-out property <string> testo <=> input.text;
     callback esci();
     callback invio();
@@ -697,11 +737,17 @@ export component CampoTesto inherits Rectangle {
     callback fuoco-preso();
 
     public function prendi() {
+        if (!input.has-focus) {
+            root.fuoco-chiesto = true;
+        }
         input.focus();
     }
 
     // Il fuoco nel campo con il cursore in fondo al testo.
     public function prendi-in-fondo() {
+        if (!input.has-focus) {
+            root.fuoco-chiesto = true;
+        }
         input.focus();
         input.set-selection-offsets(10000, 10000);
     }
@@ -760,8 +806,11 @@ export component CampoTesto inherits Rectangle {
                 edited => { root.modificato(); }
                 changed has-focus => {
                     if (self.has-focus) {
+                        root.fuoco-da-tastiera = Tastiera.tab;
                         root.fuoco-preso();
                     } else {
+                        root.fuoco-da-tastiera = false;
+                        root.fuoco-chiesto = false;
                         root.lasciato();
                     }
                 }
@@ -780,7 +829,7 @@ export component CampoTesto inherits Rectangle {
 
             @children
 
-            if root.con-anello && input.has-focus: Anello { raggio: Tema.raggio-l; }
+            if root.con-anello && input.has-focus && (root.fuoco-da-tastiera || root.fuoco-chiesto): Anello { raggio: Tema.raggio-l; }
         }
     }
 }
@@ -907,6 +956,11 @@ export component PulsanteIcona inherits FocusScope {
     in property <bool> anello;
     in property <string> nome;
     in property <bool> tastiera;
+    // Spento resta al suo posto ma non si preme (né da tastiera né da Narrator) e il segno si
+    // abbassa a `traccia`.
+    in property <bool> attivo: true;
+    // Il colore del segno a riposo (la stella dei preferiti è bianca, il resto `icona`).
+    in property <brush> tinta: Tema.icona;
     callback premuto(bool);
     callback rotella(length) -> bool;
 
@@ -916,9 +970,14 @@ export component PulsanteIcona inherits FocusScope {
     focus-on-tab-navigation: root.tastiera;
     accessible-role: button;
     accessible-label: root.nome;
-    accessible-action-default => { root.premuto(true); }
+    accessible-enabled: root.attivo;
+    accessible-action-default => {
+        if (root.attivo) {
+            root.premuto(true);
+        }
+    }
     key-pressed(evento) => {
-        if (!root.tastiera || evento.modifiers.alt || evento.modifiers.control || evento.modifiers.meta || evento.modifiers.shift) {
+        if (!root.tastiera || !root.attivo || evento.modifiers.alt || evento.modifiers.control || evento.modifiers.meta || evento.modifiers.shift) {
             return reject;
         }
         if (evento.text == Key.Return || evento.text == Key.Space) {
@@ -930,7 +989,7 @@ export component PulsanteIcona inherits FocusScope {
 
     fondo := Rectangle {
         border-radius: self.height / 2;
-        background: area.has-hover ? Tema.g3 : transparent;
+        background: area.has-hover && root.attivo ? Tema.g3 : transparent;
 
         @children
 
@@ -939,12 +998,13 @@ export component PulsanteIcona inherits FocusScope {
             width: 18px;
             height: 18px;
             accessible-role: none;
-            colorize: area.has-hover ? Tema.icona-attiva : Tema.icona;
+            colorize: !root.attivo ? Tema.traccia : area.has-hover ? Tema.icona-attiva : root.tinta;
             image-rendering: smooth;
         }
 
         area := TouchArea {
-            mouse-cursor: pointer;
+            enabled: root.attivo;
+            mouse-cursor: root.attivo ? pointer : default;
             clicked => { root.premuto(false); }
             scroll-event(evento) => {
                 return root.rotella(evento.delta-y) ? EventResult.accept : EventResult.reject;

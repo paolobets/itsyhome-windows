@@ -9,9 +9,9 @@ pub enum Stile {
     TitoloNumerico,
     /// Inter 500, 12 px.
     Riga,
-    /// JetBrains Mono NL 500, 11 px, tracking +0,77 (.07em): il nome della scheda della barra
+    /// JetBrains Mono NL 500, 11 px, tracking +0,88 (.08em): il nome della scheda della barra
     /// (`panoramica::geometria_schede`) e della carta. In Slint gli stessi valori sono
-    /// `Tema.etichetta-corpo` e `Tema.etichetta-spaziatura`, i token di `EtichettaMono`.
+    /// `Tema.etichetta-corpo` e `Tema.traccia-etichetta`, i token di `EtichettaMono`.
     Etichetta,
     /// Inter 700, 12 px (`Tema.testo-piccolo`): la parola della capsula sulla carta, senza
     /// occhietti (tavola 12A). Solo i test lo misurano (la capsula la dimensiona Slint).
@@ -81,7 +81,7 @@ impl Stile {
             Stile::Titolo => (1, 18.0, -0.27),
             Stile::TitoloNumerico => (2, 26.0, -0.52),
             Stile::Riga => (0, 12.0, 0.0),
-            Stile::Etichetta => (2, 11.0, 0.77),
+            Stile::Etichetta => (2, 11.0, 0.88),
             #[cfg(test)]
             Stile::Capsula => (1, 12.0, 0.0),
             Stile::NomeBloccante => (1, 13.0, 0.0),
@@ -152,6 +152,20 @@ mod test {
             let l = larghezza(testo, stile);
             assert!((l - atteso).abs() <= 3.0, "«{testo}» {stile:?} = {l}, atteso {atteso}");
         }
+    }
+
+    /// Giro grafico, Task 9: il tracking dell'etichetta mono è quello del token `traccia-etichetta`
+    /// di `tema.slint` (.08em di 11 px = 0,88): Rust misura quanto Slint disegna.
+    #[test]
+    fn tracking_dell_etichetta_come_il_token() {
+        let tema = std::fs::read_to_string(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("ui/tema.slint")).expect("tema.slint");
+        let riga = tema
+            .lines()
+            .find(|r| r.contains("out property <length> traccia-etichetta:"))
+            .expect("token traccia-etichetta");
+        let valore: f32 = riga.split(':').nth(1).and_then(|v| v.trim().trim_end_matches(';').trim_end_matches("px").parse().ok()).expect("valore in px");
+        assert_eq!(Stile::Etichetta.parametri().2, valore, "il tracking di Stile::Etichetta");
+        assert!((valore - 11.0 * 0.08).abs() < 1e-5, "è .08em di 11 px");
     }
 
     #[test]
