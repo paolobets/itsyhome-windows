@@ -222,6 +222,19 @@ impl Ponte {
         }
     }
 
+    /// Dati nuovi con il velo aperto: la ricerca si rifà sul testo di adesso, così le righe non
+    /// mostrano uno stato vecchio. I modelli si riscrivono solo se cambiano (`cerca`); nessun timer;
+    /// a velo chiuso non c'è indice e non si fa nulla.
+    pub(super) fn ricerca_aggiorna(&self) {
+        if self.ricerca.borrow().is_none() {
+            return;
+        }
+        let Some(p) = self.pannello.borrow().upgrade() else { return };
+        if p.get_ricerca_aperta() {
+            self.cerca(&p.get_testo_ricerca());
+        }
+    }
+
     /// Un risultato aperto (Invio o clic: `ctrl` falso; Ctrl+Invio sulla riga «Chiedi a HIRIS»: vero).
     /// Dalla ricerca nessun comando diretto (D1): si apre la pagina con l'elemento a fuoco. Il velo
     /// lo chiude il pannello, subito dopo.
@@ -878,17 +891,43 @@ mod test {
         assert_eq!(ids(&p).iter().filter(|i| i.starts_with("dispositivo:")).count(), 0, "{:?}", ids(&p));
     }
 
+    /// Il menu di casa con un sensore, un interruttore e un termostato in cucina; Claude collegato
+    /// con la sessione «a».
+    fn m_clima_e_sessione(p: &Ponte) {
+        use casa_core::types::{BaseEntity, ClimateEntity};
+        let mut m = menu_di_casa();
+        m.rooms[0].entities.push(crate::ponte::test::sensore("sensor.temp_cucina", "21.5", Some("°C")));
+        m.rooms[0].entities.push(crate::ponte::test::interruttore("switch.forno", true));
+        m.rooms[0].entities.push(AppEntity::Climate(ClimateEntity {
+            base: BaseEntity { entity_id: "climate.sala".into(), name: "Termostato sala".into(), area_id: None, state: "heat".into(), is_available: true },
+            hvac_mode: "heat".into(),
+            hvac_action: None,
+            hvac_modes: vec![],
+            current_temp: Some(19.5),
+            target_temp: None,
+            target_temp_high: None,
+            target_temp_low: None,
+            min_temp: 7.0,
+            max_temp: 35.0,
+            temp_step: 0.5,
+        }));
+        p.ricevi(CasaEvento::Dati(Arc::new(m)));
+        con_sessioni(p, &["a"]);
+    }
+
     /// Le temperature («21,5°») e l'interruttore («Acceso»); una sessione al lavoro lo dice nel suo
     /// colore di stato, una scena e un collegamento non hanno valore.
     #[test]
     fn valori_di_sensori_sessioni_e_senza() {
         let (_s, p, _pillola, _c, pannello) = ponte_con_casa();
-        let mut m = menu_di_casa();
-        m.rooms[0].entities.push(crate::ponte::test::sensore("sensor.temp_cucina", "21.5", Some("°C")));
-        m.rooms[0].entities.push(crate::ponte::test::interruttore("switch.forno", true));
-        p.ricevi(CasaEvento::Dati(Arc::new(m)));
-        con_sessioni(&p, &["a"]);
+        m_clima_e_sessione(&p);
         pannello.invoke_apri_ricerca("".into(), false);
+        p.cerca("forno");
+        let forno = pannello.get_risultati().iter().find(|r| r.id == "dispositivo:switch.forno").expect("l'interruttore");
+        assert_eq!((forno.valore.as_str(), forno.sotto.as_str()), ("Acceso", "Casa, Cucina"));
+        assert!(forno.narratore.ends_with("Casa, Cucina, Acceso"), "{}", forno.narratore);
+        p.cerca("termostato");
+        assert_eq!(riga_ui(&pannello, "Termostato sala").valore, "19,5°", "la temperatura del termostato");
         p.cerca("temp");
         let valore = |t: &str| riga_ui(&pannello, t).valore.to_string();
         assert!(pannello.get_risultati().iter().any(|r| r.valore == "21,5°"), "{:?}", pannello.get_risultati().iter().map(|r| r.valore.to_string()).collect::<Vec<_>>());
@@ -911,5 +950,29 @@ mod test {
         assert_eq!(hiris.narratore, "Chiedi a HIRIS: «luci», presto, Ctrl Invio");
         p.apri_risultato("hiris", true);
         assert_eq!(pannello.get_vista(), "hiris", "solo la pagina inerte");
+    }
+
+    /// Dati nuovi a velo aperto: i valori delle righe si riscrivono (la luce accesa ora dice
+    /// «Accesa»), ma il modello non si tocca se nulla è cambiato; a velo chiuso non si fa niente.
+    #[test]
+    fn dati_nuovi_riscrivono_i_valori_col_velo_aperto() {
+        let (_s, p, _pillola, _c, pannello) = ponte_con_casa();
+        pannello.invoke_apri_ricerca("luce".into(), false);
+        assert_eq!(riga_ui(&pannello, "Luce forno").valore, "Spenta");
+        let con_forno = |acceso: bool| {
+            let mut m = menu_di_casa();
+            m.rooms[0].entities[0] = con_nome(crate::ponte::test::luce("light.forno", acceso), "Luce forno");
+            CasaEvento::Dati(Arc::new(m))
+        };
+        p.ricevi(con_forno(true));
+        assert_eq!(riga_ui(&pannello, "Luce forno").valore, "Accesa", "il valore segue lo stato nuovo");
+        // Stessi dati: nessuna riga riscritta.
+        let prima = RIGHE_SCRITTE.with(|c| c.get());
+        p.ricevi(con_forno(true));
+        assert_eq!(RIGHE_SCRITTE.with(|c| c.get()), prima, "dati uguali: il modello resta com'è");
+        // Velo chiuso: nessun indice ricostruito.
+        pannello.invoke_chiudi_ricerca();
+        p.ricevi(con_forno(false));
+        assert!(p.ricerca.borrow().is_none() && pannello.get_risultati().row_count() == 0);
     }
 }

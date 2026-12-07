@@ -99,6 +99,10 @@ export global Tema {
     out property <color> bagliore-occhio: occhio;
     // Velo della ricerca sopra il corpo: il fondo al 94 %, la pagina sotto resta una sagoma
     // (decisione del giro grafico, Paolo, tavola 7B).
+    // Il posto che la riga della ricerca lascia a destra al tasto («Ctrl Invio», il più largo): il
+    // valore sta sempre prima di lui. Un test (`posto_del_tasto_basta_a_ctrl_invio`) verifica che
+    // il tasto ci stia con almeno 8 px di respiro.
+    out property <length> posto-tasto-ricerca: 88px;
     out property <float> velo-alfa: 0.94;
     out property <color> velo: nero.with-alpha(velo-alfa);
 

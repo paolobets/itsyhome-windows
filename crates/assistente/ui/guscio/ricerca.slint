@@ -34,7 +34,7 @@ export component RigaRisultato inherits Rectangle {
     property <length> larghezza-valore: risultato.valore == "" ? 0px : min(valore.preferred-width, 120px);
     // Il posto del tasto a destra (il più largo, «Ctrl Invio»): il valore sta sempre prima di lui,
     // scelta o no, così non si sposta quando la riga si sceglie.
-    property <length> posto-tasto: 88px;
+    property <length> posto-tasto: Tema.posto-tasto-ricerca;
     // Lo spazio dei testi: dopo l'icona (x 40) e prima del valore e del posto del tasto (8 dal bordo).
     property <length> spazio: max(0px, root.width - 40px - 8px
         - (risultato.valore != "" ? posto-tasto + larghezza-valore + 10px : con-tasto ? tasto.width + 10px : 0px));
@@ -226,7 +226,7 @@ export component VeloRicerca inherits Rectangle {
         vertical-alignment: center;
         overflow: elide;
         font-size: Tema.testo-titolo;
-        color: Tema.testo-2;
+        color: Tema.informazione;
         accessible-role: text;
         accessible-label: self.text;
     }

@@ -189,8 +189,7 @@ fn file_slint() -> Vec<PathBuf> {
 
 /// Un sorgente `.slint` senza i commenti di riga.
 fn senza_commenti(sorgente: &str) -> String {
-    sorgente.lines().map(senza_commento).collect::<Vec<_>>().join("
-")
+    sorgente.lines().map(senza_commento).collect::<Vec<_>>().join("\n")
 }
 
 /// Il codice di una riga senza il commento `//`, tagliato solo fuori dalle stringhe (un URL in un
@@ -11470,6 +11469,8 @@ mod accessibilita {
         let p = ricerca_con("zzqx", risultati_di(0));
         assert_eq!(con_id(&p, "VeloRicerca::etichetta"), 0, "«RISULTATI» nascosta senza risultati");
         let frase = elemento(&p, "Nessun risultato per «zzqx»");
+        let blocco = blocco_slint(include_str!("../ui/guscio/ricerca.slint"), "text: \"Nessun risultato per «\"");
+        assert!(blocco.contains("color: Tema.informazione;"), "la frase è un'informazione, nel suo colore neutro: {blocco}");
         assert!(frase.size().height >= 16.0);
         assert!(ElementHandle::find_by_accessible_label(&p, "Chiedi a HIRIS: «luci», Casa, Studio").next().is_some(), "HIRIS resta l'azione");
         // Con dei risultati, né la frase né l'etichetta mancano o avanzano.
@@ -11495,8 +11496,9 @@ mod accessibilita {
         let velo = elemento(&p, "Ricerca");
         let (vp, vs) = (velo.absolute_position(), velo.size());
         assert!(frase.absolute_position().y + frase.size().height <= vp.y + vs.height, "dentro il velo");
-        let sorgente = super::senza_commenti(include_str!("../ui/guscio/ricerca.slint"));
-        assert!(sorgente.contains("Tema.testo-corpo") && sorgente.contains("Cerca dispositivi, stanze, agenti e collegamenti"));
+        // Corpo e colore della riga vuota, letti nel suo blocco (non altrove nel file).
+        let blocco = blocco_slint(include_str!("../ui/guscio/ricerca.slint"), "\"Cerca dispositivi, stanze, agenti e collegamenti\"");
+        assert!(blocco.contains("font-size: Tema.testo-corpo;") && blocco.contains("color: Tema.testo-tenue;"), "{blocco}");
         let q = ricerca_con("ag", risultati_di(1));
         assert!(ElementHandle::find_by_accessible_label(&q, "Cerca dispositivi, stanze, agenti e collegamenti").next().is_none());
         assert!(ElementHandle::find_by_accessible_label(&q, "Nessun risultato per «ag»").next().is_none());
@@ -11524,18 +11526,65 @@ mod accessibilita {
         assert!(v.absolute_position().x + v.size().width <= r.absolute_position().x + r.size().width - 8.0);
     }
 
-    /// Finché HIRIS non c'è la sua riga lo dice («· presto», in tono tenue) e Ctrl+Invio non manda
-    /// nulla: il risultato è la sola pagina inerte, nessun comando, nessuna sessione.
+    /// Il blocco `.slint` (senza commenti) che contiene `ancora`: dalla riga di apertura
+    /// dell'elemento (quella che finisce con `{`, più in alto) alla sua chiusura.
+    fn blocco_slint(sorgente: &str, ancora: &str) -> String {
+        let s = super::senza_commenti(sorgente);
+        let i = s.find(ancora).unwrap_or_else(|| panic!("«{ancora}» non c'è nel sorgente"));
+        let da = s[..i].rfind("{\n").map_or(0, |k| s[..k].rfind('\n').map_or(0, |n| n + 1));
+        let a = s[i..].find("\n    }").map_or(s.len(), |f| i + f);
+        s[da..a].to_owned()
+    }
+
+    /// La riga di HIRIS lo dice («presto», dal modello) e sta in tono tenue (titolo e valore); «al
+    /// lavoro» ha il colore del suo stato, e solo lui.
     #[test]
-    fn hiris_presto_finche_non_c_e() {
+    fn hiris_presto_in_tono_tenue() {
         let mut hiris = risultato("hiris", "Chiedi a HIRIS: «luci»", 3);
         hiris.valore = "presto".into();
         let p = ricerca_con("luci", ModelRc::new(VecModel::from(vec![risultato("luce1", "Luce 1", 1), hiris])));
-        let valori = valori_mostrati(&p);
-        assert_eq!(valori.len(), 1, "«presto» sulla riga di HIRIS");
-        let sorgente = super::senza_commenti(include_str!("../ui/guscio/ricerca.slint"));
-        assert!(sorgente.contains("hiris ? Tema.testo-tenue"), "la riga di HIRIS è in tono tenue");
-        assert!(sorgente.contains("Tema.attivo"), "«al lavoro» è del suo colore di stato");
+        assert_eq!(valori_mostrati(&p).len(), 1, "«presto» sulla riga di HIRIS");
+        let sorgente = include_str!("../ui/guscio/ricerca.slint");
+        assert!(blocco_slint(sorgente, "text: risultato.titolo;").contains("color: root.hiris ? Tema.testo-tenue : Tema.testo;"));
+        let valore = blocco_slint(sorgente, "text: risultato.valore;");
+        assert!(valore.contains("risultato.tono == TonoModuloUi.attivo ? Tema.attivo : Tema.testo-tenue"), "{valore}");
+    }
+
+    /// D1: Ctrl+Invio sulla riga di HIRIS non manda né comandi né testo. Dal pannello esce solo
+    /// «apri questo id con Ctrl» (nessun testo, nessuna nuova ricerca); la pagina inerte la apre il
+    /// ponte (`ctrl_invio_apre_hiris`).
+    #[test]
+    fn ctrl_invio_su_hiris_non_manda_ne_comandi_ne_testo() {
+        use slint::platform::Key;
+        let (p, cerche, aperte, _) = pannello_ricerca();
+        p.set_risultati(risultati_di(2));
+        scrivi_con(&p, &[Key::Control], "k");
+        let prima = cerche.borrow().clone();
+        con_modificatori(&p, &[Key::Control], Key::Return);
+        assert_eq!(*aperte.borrow(), ["hiris+ctrl"], "un solo gesto, con l'id e basta");
+        assert_eq!(*cerche.borrow(), prima, "nessuna ricerca né testo in uscita");
+    }
+
+    /// Il posto del tasto a destra (`Tema.posto-tasto-ricerca`) basta al tasto più largo, «Ctrl
+    /// Invio», con almeno 8 px prima del valore.
+    #[test]
+    fn posto_del_tasto_basta_a_ctrl_invio() {
+        for scala in [1.0f32, 1.75] {
+            let (p, _, _, _) = pannello_ricerca();
+            p.window().dispatch_event(slint::platform::WindowEvent::ScaleFactorChanged { scale_factor: scala });
+            p.window().set_size(slint::PhysicalSize::new((820.0 * scala).round() as u32, (340.0 * scala).round() as u32));
+            let mut hiris = risultato("hiris", "Chiedi a HIRIS: «luci»", 3);
+            hiris.valore = "presto".into();
+            p.set_risultati(ModelRc::new(VecModel::from(vec![risultato("luce1", "Luce 1", 1), hiris])));
+            scrivi_con(&p, &[slint::platform::Key::Control], "k");
+            lascia_girare(&p);
+            let riga = elemento(&p, "Chiedi a HIRIS: «luci», Casa, Studio");
+            let tasto = ElementHandle::find_by_element_type_name(&p, "Tasto").find(|t| sta_dentro(t, &riga)).expect("il tasto «Ctrl Invio»");
+            let posto = p.global::<crate::Tema>().get_posto_tasto_ricerca();
+            assert!(tasto.size().width + 8.0 <= posto, "scala {scala}: il tasto ({}) più 8 px sta nel posto ({posto})", tasto.size().width);
+            let valore = ElementHandle::find_by_element_id(&p, "RigaRisultato::valore").find(|v| v.size().width > 0.0 && sta_dentro(v, &riga)).expect("«presto»");
+            assert!(valore.absolute_position().x + valore.size().width + 8.0 <= tasto.absolute_position().x, "scala {scala}: «presto» prima del tasto");
+        }
     }
 
     /// «RISULTATI» è un'`EtichettaMono` col tracking delle etichette di gruppo.

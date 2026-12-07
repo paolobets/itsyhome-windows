@@ -1353,6 +1353,8 @@ impl Ponte {
                 self.delicata_dopo_dati();
                 self.casa_cambiata();
                 self.aggiorna_pannello();
+                // Il velo della ricerca aperto: i valori delle righe seguono i dati nuovi.
+                self.ricerca_aggiorna();
             }
             CasaEvento::NotificaAggiunta { id, titolo, messaggio } => {
                 let silenziosa = self.appena_connesso.get();
