@@ -99,6 +99,8 @@ export component TestataPagina inherits Rectangle {
     in property <string> spesa-nota;
     // Il pulsante d'azione della pagina («Dettagli»); vuoto = nessuno.
     in property <string> azione-testo;
+    // Il nome per Narrator dell'azione, se diverso dal testo (vuoto = il testo).
+    in property <string> azione-nome;
     // L'azione principale della pagina (ridisegno F3: «Spegni tutte» di Casa): pulsante bianco con
     // l'icona `azione-icona` prima del testo. Le altre azioni sono neutre e senza icona. L'icona si
     // mostra solo se l'azione c'è ed è primaria, mai in base all'immagine (Agenti e le secondarie
@@ -202,6 +204,7 @@ export component TestataPagina inherits Rectangle {
 
         if root.azione-testo != "": Pulsante {
             testo: root.azione-testo;
+            nome-accessibile: root.azione-nome != "" ? root.azione-nome : root.azione-testo;
             tipo: root.azione-primaria ? TipoPulsante.azione : TipoPulsante.neutro;
             con-icona: root.azione-primaria;
             icona: root.azione-icona;

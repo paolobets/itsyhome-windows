@@ -7099,7 +7099,7 @@ mod accessibilita {
             let p = pannello_panoramica(ModelRc::new(VecModel::from(vec![
                 modulo("casa", "Casa", "4 luci", None),
                 modulo("pc", "PC", "Tutto regolare", None),
-                modulo("collegamenti", "Collegamenti", "6", None),
+                modulo("collegamenti", "Collegamenti", "6 link", None),
                 modulo("agenti", "Agenti", "1 ti aspetta", None),
             ])));
             let eventi: Registro = Default::default();
@@ -7187,7 +7187,7 @@ mod accessibilita {
         let p = pannello_panoramica(ModelRc::new(VecModel::from(vec![
             modulo("casa", "Casa", "4 luci", None),
             modulo("pc", "PC", "Tutto regolare", None),
-            modulo("collegamenti", "Collegamenti", "6", None),
+            modulo("collegamenti", "Collegamenti", "6 link", None),
             modulo("agenti", "Agenti", "1 ti aspetta", None),
         ])));
         let eventi: Registro = Default::default();
@@ -7376,6 +7376,7 @@ mod accessibilita {
             // Senza chiave, con Claude collegato, il collegamento breve al posto della nota grigia.
             azione_id: if con_chiave { crate::moduli::pagina_agenti::DETTAGLI } else { crate::moduli::pagina_agenti::CHIAVE }.into(),
             azione_testo: if con_chiave { "Dettagli" } else { "Spesa: aggiungi la chiave ›" }.into(),
+            azione_nome: if con_chiave { "" } else { "Spesa: aggiungi la chiave" }.into(),
             azione_primaria: false,
             azione_icona: Default::default(),
         }
@@ -7414,7 +7415,8 @@ mod accessibilita {
         // limiti, senza sovrapporsi, accanto a «Dettagli».
         p.set_elenco_sintesi(sintesi_agenti(false));
         assert!(!c_e(&p, "Dettagli"));
-        assert!(c_e(&p, "Spesa: aggiungi la chiave ›"));
+        assert!(c_e(&p, "Spesa: aggiungi la chiave"), "il nome per Narrator");
+        assert!(!c_e(&p, "Spesa: aggiungi la chiave ›"), "senza la freccia");
         assert!(!c_e(&p, "Spesa API del mese"), "nessuna nota grigia senza chiave");
         let nota_al_posto = |p: &Pannello, nota: &str| {
             let spesa = elemento(p, "Spesa API del mese");
@@ -7561,7 +7563,7 @@ mod accessibilita {
         // Collegato ma senza chiave: ↑ porta al collegamento breve, che apre le Impostazioni.
         p.set_elenco_sintesi(sintesi_agenti(false));
         tasto(&p, Key::UpArrow);
-        assert_eq!((p.get_elenco_lato(), etichetta_col_fuoco(&p).as_str()), (-1, "Spesa: aggiungi la chiave ›"));
+        assert_eq!((p.get_elenco_lato(), etichetta_col_fuoco(&p).as_str()), (-1, "Spesa: aggiungi la chiave"));
         tasto(&p, Key::Return);
         assert_eq!(eventi.borrow().last().map(String::as_str), Some("agenti agenti.chiave"));
         tasto(&p, Key::DownArrow);

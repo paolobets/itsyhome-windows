@@ -3267,11 +3267,11 @@ mod test {
         // compila finché non si confronta). L'icona dell'azione resta fuori: un'`Image` vuota non è
         // uguale nemmeno alla sua copia (provato: `assert_eq!` con l'icona clonata fallisce).
         let sintesi = pannello.get_elenco_sintesi();
-        let crate::SintesiUi { tono, titolo, sotto, l1, l2, spesa, spesa_nota, azione_id, azione_testo, azione_primaria, azione_icona: _ } = sintesi.clone();
+        let crate::SintesiUi { tono, titolo, sotto, l1, l2, spesa, spesa_nota, azione_id, azione_testo, azione_nome, azione_primaria, azione_icona: _ } = sintesi.clone();
         let vuota = crate::SintesiUi::default();
         assert_eq!(
-            (tono, titolo, sotto, l1, l2, spesa, spesa_nota, azione_id, azione_testo, azione_primaria),
-            (vuota.tono, vuota.titolo, vuota.sotto, vuota.l1, vuota.l2, vuota.spesa, vuota.spesa_nota, vuota.azione_id, vuota.azione_testo, vuota.azione_primaria),
+            (tono, titolo, sotto, l1, l2, spesa, spesa_nota, azione_id, azione_testo, azione_nome, azione_primaria),
+            (vuota.tono, vuota.titolo, vuota.sotto, vuota.l1, vuota.l2, vuota.spesa, vuota.spesa_nota, vuota.azione_id, vuota.azione_testo, vuota.azione_nome, vuota.azione_primaria),
             "né la sintesi: {sintesi:?}"
         );
         // Si apre: le righe ci sono, di colpo.

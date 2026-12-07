@@ -3,7 +3,9 @@
 //!
 //! Niente conto dei secondi: il testo ha tre gradini e cambia solo passando dall'uno all'altro, così
 //! a riposo non si ridisegna nulla al secondo. Il gradino lo rinnova la scrittura della pagina (un
-//! dato nuovo, o il cambio di minuto dell'orologio che c'è già): nessun timer nuovo.
+//! dato nuovo, o il cambio di minuto dell'orologio che c'è già): nessun timer nuovo. Per questo a
+//! riposo «aggiornato ora» può restare fino a circa 60 s: «poco fa» compare solo se il minuto scatta
+//! fra i 10 e i 59 s di età, e l'ora fissa al primo rinnovo oltre il minuto.
 
 use std::time::Duration;
 

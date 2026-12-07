@@ -22,6 +22,8 @@ pub const DETTAGLI: &str = "agenti.dettagli";
 pub const CHIAVE: &str = "agenti.chiave";
 /// Il testo di quel collegamento breve.
 const TESTO_CHIAVE: &str = "Spesa: aggiungi la chiave ›";
+/// Il suo nome per Narrator: la freccia resta solo nel testo visibile.
+const NOME_CHIAVE: &str = "Spesa: aggiungi la chiave";
 
 /// Il fornitore, come parola (mai come colore).
 const FORNITORE: &str = "Claude";
@@ -175,6 +177,7 @@ pub fn sintesi(
         spesa_nota: nota.into(),
         azione_id: azione_id.into(),
         azione_testo: azione_testo.into(),
+        azione_nome: if azione_id == CHIAVE { NOME_CHIAVE } else { "" }.into(),
         azione_primaria: false,
         azione_icona: crate::pannello::icona("nessuna"),
     }
@@ -473,6 +476,10 @@ mod test {
     /// A14: l'avviso della chiave da amministratore non sta nella testata al posto dei limiti.
     /// Senza Claude collegato non c'è; con Claude collegato diventa il collegamento breve
     /// «Spesa: aggiungi la chiave ›» (che apre Impostazioni › Agenti); con la chiave torna «Dettagli».
+    fn con_chiave_nome() -> String {
+        sintesi(true, &R1::default(), &[], [None, None], 80, ("1 $", ""), true).azione_nome.to_string()
+    }
+
     #[test]
     fn chiave_admin_fuori_dalla_testata() {
         let r1 = R1::default();
@@ -480,6 +487,8 @@ mod test {
         assert_eq!((da_collegare.spesa.as_str(), da_collegare.spesa_nota.as_str(), da_collegare.azione_id.as_str(), da_collegare.azione_testo.as_str()), ("", "", "", ""));
         let collegato = sintesi(true, &r1, &[], [None, None], 80, ("", SPESA_SENZA_CHIAVE), false);
         assert_eq!((collegato.spesa_nota.as_str(), collegato.azione_id.as_str(), collegato.azione_testo.as_str()), ("", CHIAVE, "Spesa: aggiungi la chiave ›"));
+        assert_eq!(collegato.azione_nome.as_str(), "Spesa: aggiungi la chiave", "Narrator senza la freccia");
+        assert_eq!(con_chiave_nome(), "");
         assert!(!collegato.azione_primaria, "un collegamento breve, non il bianco della vista");
         let con_chiave = sintesi(true, &r1, &[], [None, None], 80, ("412,80 $", "aggiornato alle 14:02"), true);
         assert_eq!(con_chiave.azione_id.as_str(), DETTAGLI);

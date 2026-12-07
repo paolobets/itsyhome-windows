@@ -125,6 +125,8 @@ export component Anello inherits Rectangle {
 // si vede solo da tastiera (`anello`, di norma quando ha il fuoco).
 export component Pulsante inherits FocusScope {
     in property <string> testo;
+    // Il nome per Narrator, se diverso dal testo visibile (senza simboli come «›»).
+    in property <string> nome-accessibile: testo;
     in property <TipoPulsante> tipo: TipoPulsante.neutro;
     // La versione grande (40 r12) per i pochi pulsanti che reggono una vista.
     in property <bool> grande;
@@ -201,7 +203,7 @@ export component Pulsante inherits FocusScope {
     focus-on-click: false;
     focus-on-tab-navigation: focalizzabile;
     accessible-role: button;
-    accessible-label: testo;
+    accessible-label: root.nome-accessibile;
     accessible-enabled: !inerte;
     accessible-action-default => {
         if (!root.inerte) {

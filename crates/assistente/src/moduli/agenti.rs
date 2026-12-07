@@ -48,12 +48,16 @@ fn limite_piu_alto(limiti: (Option<&Limite>, Option<&Limite>)) -> Option<(&'stat
 /// Il limite più alto col suo nome, per la carta: «Claude 5 ore: 5 %» (Giro grafico, Task 7, A10:
 /// «5 ore 5 %» era un numero accanto a un altro numero).
 /// Accanto al bottone la riga ha 113 px: se «Claude 7 giorni: 61 %» non ci sta, la finestra si
-/// abbrevia («Claude 7 gg: 61 %»), mai il nome tagliato con «…».
+/// abbrevia («Claude 7 gg: 61 %», «Claude 5 h: 100 %»), mai il valore tagliato con «…».
 fn limite_per_la_carta(limiti: (Option<&Limite>, Option<&Limite>), con_azione: bool) -> Option<String> {
     let (nome, p) = limite_piu_alto(limiti)?;
     let intero = format!("Claude {nome}: {p} %");
     let spazio = if con_azione { SPAZIO_CON_AZIONE } else { SPAZIO_PIENO } - MARGINE;
-    Some(if larghezza(&intero, Stile::Riga) <= spazio { intero } else { format!("Claude {}: {p} %", nome.replace("giorni", "gg")) })
+    if larghezza(&intero, Stile::Riga) <= spazio {
+        return Some(intero);
+    }
+    // Forma breve per tutte e due le finestre: «7 gg», «5 h».
+    Some(format!("Claude {}: {p} %", nome.replace("giorni", "gg").replace("ore", "h")))
 }
 
 /// Le risposte pronte di Agenti per la ricerca: «limiti»/«limite» → il limite più alto col nome
@@ -535,6 +539,24 @@ mod test {
             assert_eq!(controlla("agenti", &r), Ok(()), "{r:?}");
             assert!(!r.sec.ends_with('…'));
         }
+    }
+
+    /// I1: nessun valore da 0 a 100 % di nessuna delle due finestre finisce con «…», col bottone
+    /// (carta «al lavoro») e senza: il testo scelto sta nella larghezza.
+    #[test]
+    fn limite_della_carta_sta_sempre_nella_larghezza() {
+        for p in 0..=100 {
+            let l = limite(p as f32);
+            for (limiti, nome) in [((Some(&l), None), "5"), ((None, Some(&l)), "7")] {
+                for con_azione in [true, false] {
+                    let t = limite_per_la_carta(limiti, con_azione).expect("limite");
+                    let spazio = if con_azione { SPAZIO_CON_AZIONE } else { SPAZIO_PIENO } - MARGINE;
+                    assert!(larghezza(&t, Stile::Riga) <= spazio, "{nome}: «{t}» sfora");
+                    assert!(!t.ends_with('…') && t.ends_with(" %") && t.starts_with("Claude "), "{t}");
+                }
+            }
+        }
+        assert_eq!(limite_per_la_carta((Some(&limite(100.0)), None), true).as_deref(), Some("Claude 5 h: 100 %"));
     }
 
     /// A16: «Collega Claude» ha la spina, «Aggiungine uno» il «+»: due azioni, due icone, e nessuna
