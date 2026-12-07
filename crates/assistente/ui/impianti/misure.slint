@@ -71,7 +71,7 @@ export component CartaMisura inherits Rectangle {
 
     valore-testo := Text {
         x: root.margine;
-        y: 22px;
+        y: 24px;
         width: self.preferred-width;
         height: 32px;
         text: root.misura.valore;
@@ -87,7 +87,7 @@ export component CartaMisura inherits Rectangle {
 
     unita-testo := Text {
         x: valore-testo.x + valore-testo.width + 2px;
-        y: 32px;
+        y: 34px;
         width: root.misura.unita != "" ? self.preferred-width : 0px;
         height: 18px;
         text: root.misura.unita;
@@ -104,7 +104,7 @@ export component CartaMisura inherits Rectangle {
     // traccia vuota.
     Rectangle {
         x: root.margine;
-        y: 58px;
+        y: 60px;
         width: parent.width - 2 * root.margine;
         height: 4px;
         border-radius: 2px;
@@ -124,7 +124,7 @@ export component CartaMisura inherits Rectangle {
     // intero lo dice Narrator.
     posto-dettaglio := Rectangle {
         x: root.margine;
-        y: 66px;
+        y: 67px;
         width: max(0px, root.width - 2 * root.margine);
         height: 16px;
         clip: true;
