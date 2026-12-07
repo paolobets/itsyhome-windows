@@ -3,7 +3,7 @@
 // - `CartaVista`: solo l'aspetto, 182 × 108 r 20 (la tessera dell'Orologio, Task 9: 182 × 84,
 //   stesse parti, valore più piccolo). Etichetta (icona 15 + nome mono maiuscolo coi
 //   token di `Tema.etichetta-*`, gli stessi con cui Rust misura; col nome breve se c'è la
-//   capsula), capsula (occhietti + parola nel colore del tono), valore (Inter 700 18, o Mono 500 26
+//   capsula), capsula (la parola nel colore del tono), valore (Inter 700 18, o Mono 500 26
 //   se è un numero) e riga 12. Quando il bottone d'azione si vede, valore e riga si accorciano
 //   di 38 px (§13.6): l'ellissi non finisce mai sotto il bottone. La luce sale dal basso per i
 //   toni che ce l'hanno. Nessun testo è per Narrator: il nome intero lo porta il `Posto`.
@@ -19,35 +19,41 @@ import { Luce } from "luce.slint";
 import { Occhietti } from "occhietti.slint";
 import { TieniPremuto } from "tieni.slint";
 
-// La capsula del tono: occhietti e parola nel colore del tono, su un fondo dello stesso colore
-// trasparente. Decorativa: lo stato lo dice il nome per Narrator di chi la contiene.
+// La capsula del tono: occhietti (tranne sulla carta) e parola nel colore del tono, su un fondo
+// dello stesso colore trasparente. Decorativa: lo stato lo dice il nome per Narrator di chi la
+// contiene. Sulla carta (tavola 12A, giro grafico Task 5) niente occhietti e la parola è Inter 700
+// 12 (`testo-piccolo`): «AGENTI» e «Al lavoro» stanno nei 154 px; gli occhietti restano nella
+// pillola e nella Coda.
 export component Capsula inherits Rectangle {
     in property <TonoModuloUi> tono;
     in property <string> parola;
-    // Parola in maiuscolo mono (la voce: «TI ASPETTA · AGENTI») o Inter 700 11 (la carta).
+    // Parola in maiuscolo mono (la voce: «TI ASPETTA · AGENTI») o Inter 700 12 (la carta).
     in property <bool> mono;
+    // Gli occhietti prima della parola (la carta li toglie).
+    in property <bool> con-occhi: true;
 
     height: 20px;
-    // Margine 5, occhietti 15, spazio 4, parola, margine 8: con «Al lavoro» il nome «AGENTI»
-    // ci sta ancora accanto (spazio della carta 154, preflight C7).
-    width: parola-testo.preferred-width + 5px + 15px + 4px + 8px;
+    // Con gli occhietti: margine 5, occhietti 15, spazio 4, parola, margine 8. Senza: margine 8,
+    // parola, margine 8 (`moduli::misura`, «margini della capsula»): con «Al lavoro» il nome
+    // «AGENTI» ci sta ancora accanto (spazio della carta 154, preflight C7).
+    width: parola-testo.preferred-width + (root.con-occhi ? 5px + 15px + 4px : 8px) + 8px;
     border-radius: self.height / 2;
     background: Tema.colore-tono(root.tono).with-alpha(0.16);
     accessible-role: none;
 
-    Occhietti {
+    if root.con-occhi: Occhietti {
         x: 5px;
         y: (parent.height - self.height) / 2;
         tono: root.tono;
     }
 
     parola-testo := Text {
-        x: 24px;
+        x: root.con-occhi ? 24px : 8px;
         height: parent.height;
         text: root.mono ? root.parola.to-uppercase() : root.parola;
         font-family: root.mono ? Tema.carattere-mono : Tema.carattere;
         font-weight: root.mono ? 500 : 700;
-        font-size: Tema.etichetta-corpo;
+        font-size: root.mono ? Tema.etichetta-corpo : Tema.testo-piccolo;
         letter-spacing: root.mono ? Tema.etichetta-spaziatura : 0px;
         color: Tema.colore-tono(root.tono);
         vertical-alignment: center;
@@ -128,6 +134,7 @@ export component CartaVista inherits Rectangle {
         y: 11px;
         tono: root.modulo.tono;
         parola: root.modulo.parola;
+        con-occhi: false;
     }
 
     valore := Text {

@@ -10,7 +10,7 @@
 // riga scelta (Narrator ne legge ruolo e nome) e, chiuso il menu, torna su «⋯». Un clic fuori
 // chiude il menu e basta. Nessun timer: il passaggio del mouse apre «Schermo» e un altro passaggio
 // lo chiude.
-import { Tema } from "tema.slint";
+import { Tema, Movimento, Moto } from "tema.slint";
 import { Icone } from "icone.slint";
 import { Anello, Fuoco } from "componenti.slint";
 import { VoceMenuUi, SchermoMenuUi } from "voci.slint";
@@ -92,8 +92,10 @@ component RigaMenu inherits Rectangle {
             image-rendering: smooth;
         }
 
-        Text {
-            x: (root.e-schermo || root.con-spunta) ? 32px : 12px;
+        // Una sola colonna di testo per tutte le voci (giro grafico A20): la spunta ha il suo posto
+        // a sinistra, sempre riservato, e «Non disturbare» non rientra più da solo.
+        testo-riga := Text {
+            x: 32px;
             width: parent.width - self.x - (root.con-sotto ? 30px : 12px);
             height: parent.height;
             text: root.testo;
@@ -159,6 +161,19 @@ export component MenuScuro inherits Rectangle {
     // comincia così, -1 nessuna. Lo sa Rust (nessun ciclo in Slint).
     callback cerca-iniziale(string, bool, int) -> int;
 
+    // Il menu cresce da scala 0,6 a 1 in 220 ms dal suo angolo in alto a destra (sotto «⋯»); col
+    // movimento ridotto compare subito grande. Nasce piccolo a ogni apertura e un timer di 16 ms lo
+    // fa crescere (nessun'altra animazione: a menu chiuso non c'è nulla).
+    property <bool> cresciuto: false;
+    comparsa := Timer {
+        interval: 16ms;
+        running: false;
+        triggered => {
+            self.running = false;
+            root.cresciuto = true;
+        }
+    }
+
     property <length> larghezza-menu: 200px;
     property <length> larghezza-sotto: 248px;
     property <length> altezza-riga: 32px;
@@ -170,11 +185,14 @@ export component MenuScuro inherits Rectangle {
         sotto-aperto = false;
         fuoco-sotto = -1;
         fuoco = tastiera ? 0 : -1;
+        cresciuto = false;
         aperto = true;
+        comparsa.running = true;
     }
 
     public function chiudi() {
         root.rilascia-fuoco();
+        comparsa.running = false;
         sotto-aperto = false;
         aperto = false;
         fuoco = -1;
@@ -290,7 +308,7 @@ export component MenuScuro inherits Rectangle {
         }
     }
 
-    if root.aperto: Rectangle {
+    if root.aperto: foglio := Rectangle {
         x: root.destra - self.width;
         y: root.alto;
         width: root.larghezza-menu;
@@ -303,6 +321,10 @@ export component MenuScuro inherits Rectangle {
         drop-shadow-blur: 24px;
         drop-shadow-color: Tema.menu-ombra;
         drop-shadow-offset-y: 8px;
+
+        transform-origin: { x: self.width, y: 0px };
+        transform-scale: Movimento.ridotto || root.cresciuto ? 1 : 0.6;
+        animate transform-scale { duration: Moto.menu; easing: ease-out; }
 
         // Narrator: un gruppo col nome del pulsante che l'ha aperto.
         accessible-role: groupbox;

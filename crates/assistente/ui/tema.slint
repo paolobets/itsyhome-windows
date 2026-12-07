@@ -24,6 +24,8 @@ export global Moto {
     out property <duration> pagina: 280ms;
     out property <duration> apri: 420ms;
     out property <duration> chiudi: 340ms;
+    // Il menu «⋯» che cresce da scala 0,6 a 1.
+    out property <duration> menu: 220ms;
     // Curva «molla»: parte svelta, supera appena il traguardo e si assesta.
     out property <easing> molla: cubic-bezier(0.2, 0.9, 0.3, 1.06);
 }
@@ -206,6 +208,16 @@ export global Tema {
         if (t == TonoModuloUi.errore) { return errore; }
         if (t == TonoModuloUi.calmo) { return testo-2; }
         return testo-tenue;
+    }
+
+    // Il colore degli occhi della riga alta (giro grafico, Task 5; B3): quello della pillola per
+    // il tono più alto: al lavoro, ti aspetta, guarda presto e il fatto non visto (come la
+    // pillola, blu); a riposo (calmo, vuoto, fermo, errore) restano bianchi.
+    public pure function colore-occhi(t: TonoModuloUi) -> color {
+        if (t == TonoModuloUi.attivo) { return occhio-lavora; }
+        if (t == TonoModuloUi.aspetta) { return occhio-chiede; }
+        if (t == TonoModuloUi.guarda || t == TonoModuloUi.fatto) { return occhio-guarda; }
+        return occhio;
     }
 
     // La luce dal basso di un tono (spec §13.3): solo al lavoro, guarda e aspetta (`Tono::luce`);

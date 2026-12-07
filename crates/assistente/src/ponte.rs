@@ -463,20 +463,19 @@ fn tono_ui(t: Tono) -> TonoUi {
     }
 }
 
-/// La parte sinistra della riga alta del pannello (nella Panoramica): `(testo, nome per Narrator)`,
-/// data e temperatura («VEN 13 NOV · 9°», senza meteo solo la data); per Narrator anche la
-/// condizione. Una temperatura che manca non lascia «°»; una condizione sconosciuta non lascia il
-/// vuoto.
-pub fn riga_sinistra(data: &str, meteo: Option<&Meteo>) -> (String, String) {
+/// La parte sinistra della riga alta del pannello (in ogni vista): `(data, gradi, nome per
+/// Narrator)`: la data («VEN 13 NOV»), i gradi («9°», vuoti senza meteo: la nuvola la disegna
+/// l'interfaccia) e per Narrator anche la condizione. Una temperatura che manca non lascia «°»; una
+/// condizione sconosciuta non lascia il vuoto.
+pub fn riga_sinistra(data: &str, meteo: Option<&Meteo>) -> (String, String, String) {
     let temperatura = meteo.and_then(orologio::temperatura_breve);
     let condizione = meteo.map(|m| orologio::condizione_italiana(&m.condizione)).filter(|c| !c.is_empty());
     // Per chi ascolta: «9 gradi», senza il simbolo.
     let gradi = temperatura.as_deref().map(|t| format!("{} gradi", t.trim_end_matches('°')));
-    let testo = [Some(data), temperatura.as_deref()].into_iter().flatten().collect::<Vec<_>>().join(" · ");
     let esteso = orologio::data_per_esteso(data).unwrap_or_else(|| data.to_owned());
     let minuscola = condizione.map(str::to_lowercase);
     let nome = [Some(esteso.as_str()), gradi.as_deref(), minuscola.as_deref()].into_iter().flatten().collect::<Vec<_>>().join(", ");
-    (testo, nome)
+    (data.to_owned(), temperatura.unwrap_or_default(), nome)
 }
 
 /// «Riprova» ha senso mentre la casa non risponde (errore o tentativo in corso): non dopo un
@@ -899,6 +898,9 @@ pub struct Ponte {
     /// «Non disturbare» acceso (lo dicono i servizi di sistema: interruttore, schermo intero o
     /// Windows): passa all'arbitro della pillola.
     non_disturbare: Cell<bool>,
+    /// Lo ha acceso l'interruttore (menu «⋯» o vassoio): la capsula «Non disturbare ×» della riga
+    /// alta del pannello lo può spegnere. Se è acceso solo da Windows o dallo schermo intero no.
+    non_disturbare_manuale: Cell<bool>,
     /// Claude Code (M3, Task 4 e 7A): le sessioni, il tubo protetto (solo se collegato), la
     /// sveglia singola alla prossima scadenza di una sessione, il timer da un secondo del testo di
     /// attività (acceso solo mentre serve: `attivita_serve`).
@@ -1110,6 +1112,7 @@ pub fn collega(
         traccia_tocco: std::env::var_os("ITSYHOME_TRACCIA_TOCCO").is_some_and(|v| v == "1"),
         pillola_mostrata: Cell::new(true),
         non_disturbare: Cell::new(false),
+        non_disturbare_manuale: Cell::new(false),
         claude_sessioni: RefCell::new(Sessioni::new()),
         claude_ascolto: RefCell::new(None),
         claude_limiti: RefCell::new(None),
@@ -1471,6 +1474,30 @@ impl Ponte {
     pub fn non_disturbare(&self, attivo: bool) {
         if self.non_disturbare.replace(attivo) != attivo {
             self.aggiorna_umore();
+            if let Some(p) = self.pannello.borrow().upgrade() {
+                self.scrivi_non_disturbare(&p);
+            }
+        }
+    }
+
+    /// Lo stato dell'interruttore di «Non disturbare» (non delle fonti automatiche): decide se la
+    /// capsula della riga alta ha la croce. Lo dicono i servizi di sistema insieme a `non_disturbare`.
+    pub fn non_disturbare_manuale(&self, manuale: bool) {
+        if self.non_disturbare_manuale.replace(manuale) != manuale {
+            if let Some(p) = self.pannello.borrow().upgrade() {
+                self.scrivi_non_disturbare(&p);
+            }
+        }
+    }
+
+    /// La capsula «Non disturbare ×» della riga alta del pannello: solo le proprietà cambiate.
+    pub fn scrivi_non_disturbare(&self, p: &Pannello) {
+        let (acceso, manuale) = (self.non_disturbare.get(), self.non_disturbare_manuale.get());
+        if p.get_non_disturbare() != acceso {
+            p.set_non_disturbare(acceso);
+        }
+        if p.get_non_disturbare_spegnibile() != (acceso && manuale) {
+            p.set_non_disturbare_spegnibile(acceso && manuale);
         }
     }
 
@@ -2165,9 +2192,12 @@ impl Ponte {
         let data = orologio::data_breve(chrono::Local::now().naive_local());
         let menu = self.menu.borrow();
         let meteo = menu.as_deref().and_then(|m| m.meteo.as_ref());
-        let (testo, nome) = riga_sinistra(&data, meteo);
+        let (testo, gradi, nome) = riga_sinistra(&data, meteo);
         if p.get_riga_sinistra() != testo.as_str() {
             p.set_riga_sinistra(testo.into());
+        }
+        if p.get_riga_meteo() != gradi.as_str() {
+            p.set_riga_meteo(gradi.into());
         }
         if p.get_riga_sinistra_nome() != nome.as_str() {
             p.set_riga_sinistra_nome(nome.into());
@@ -2240,6 +2270,7 @@ impl Ponte {
             }
         });
         self.aggiorna_riga_sinistra(p);
+        self.scrivi_non_disturbare(p);
         p.on_azione(|voce, pulsante| {
             if let Some(ponte) = ponte() {
                 ponte.azione(&voce, &pulsante);
@@ -4360,24 +4391,24 @@ pub(crate) mod test {
     #[test]
     fn riga_alta_con_e_senza_meteo() {
         let m = nuvoloso(Some(9.0));
-        let (testo, nome) = riga_sinistra("VEN 13 NOV", Some(&m));
-        assert_eq!(testo, "VEN 13 NOV · 9°");
+        let (data, gradi, nome) = riga_sinistra("VEN 13 NOV", Some(&m));
+        assert_eq!((data.as_str(), gradi.as_str()), ("VEN 13 NOV", "9°"));
         assert_eq!(nome, "venerdì 13 novembre, 9 gradi, nuvoloso");
-        let (testo, nome) = riga_sinistra("VEN 13 NOV", None);
-        assert_eq!((testo.as_str(), nome.as_str()), ("VEN 13 NOV", "venerdì 13 novembre"));
+        let (data, gradi, nome) = riga_sinistra("VEN 13 NOV", None);
+        assert_eq!((data.as_str(), gradi.as_str(), nome.as_str()), ("VEN 13 NOV", "", "venerdì 13 novembre"));
     }
 
     #[test]
     fn meteo_senza_temperatura_niente_gradi() {
         let m = nuvoloso(None);
-        let (testo, nome) = riga_sinistra("VEN 13 NOV", Some(&m));
-        assert_eq!(testo, "VEN 13 NOV");
-        assert!(!testo.contains('°') && !nome.contains("gradi"), "{nome}");
+        let (data, gradi, nome) = riga_sinistra("VEN 13 NOV", Some(&m));
+        assert_eq!((data.as_str(), gradi.as_str()), ("VEN 13 NOV", ""));
+        assert!(!nome.contains("gradi"), "{nome}");
         // Una condizione sconosciuta non lascia il vuoto nel nome.
         let strano = Meteo { condizione: "boh".into(), ..m };
-        assert_eq!(riga_sinistra("VEN 13 NOV", Some(&strano)).1, "venerdì 13 novembre");
+        assert_eq!(riga_sinistra("VEN 13 NOV", Some(&strano)).2, "venerdì 13 novembre");
         let solo_gradi = Meteo { temperatura: Some(-3.0), ..strano };
-        assert_eq!(riga_sinistra("VEN 13 NOV", Some(&solo_gradi)).0, "VEN 13 NOV · -3°");
+        assert_eq!(riga_sinistra("VEN 13 NOV", Some(&solo_gradi)).1, "-3°");
     }
 
     // ─── M2, Task 4: Impostazioni › Isola ───

@@ -23,23 +23,27 @@ pub const ID_VOLUME: i32 = 310;
 pub const ID_MENU: i32 = 320;
 /// «N in attesa ›» della riga alta (Griglia) o «{n} avvisi ›» della fascia (Orologio).
 pub const ID_IN_ATTESA: i32 = 330;
+/// «Non disturbare ×» della riga alta (c'è solo se l'ha acceso l'interruttore: si spegne da qui).
+pub const ID_NON_DISTURBARE: i32 = 340;
 /// I posti delle carte: la carta k è `2k`, il suo bottone d'azione `2k + 1`.
 pub const POSTI: usize = 4;
 
 /// Ciò che la Panoramica mostra adesso, per l'ordine di Tab: la voce che ti aspetta (coi suoi
-/// pulsanti), il suo «+N», «N in attesa ›» della riga alta, quali carte hanno l'azione, quante
+/// pulsanti), il suo «+N», «Non disturbare ×» e «N in attesa ›» della riga alta, quali carte hanno l'azione, quante
 /// schede ha la barra e se c'è il volume.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Composizione {
     pub voce: bool,
     pub altre: bool,
     pub in_attesa: bool,
+    pub non_disturbare: bool,
     pub azioni: Vec<bool>,
     pub schede: usize,
     pub volume: bool,
 }
 
-/// L'ordine di Tab della Panoramica: voce («Nega» → «Consenti» → «+N»), «N in attesa ›» (spec
+/// L'ordine di Tab della Panoramica: voce («Nega» → «Consenti» → «+N»), «Non disturbare ×» (se c'è,
+/// prima di «N in attesa ›» come nella riga alta), «N in attesa ›» (spec
 /// §5.9, C11: la riga alta in cima, prima delle carte), carte (corpo → azione, solo se c'è),
 /// schede, ricerca, volume (se c'è), «⋯». Con al più `POSTI` moduli nessuna carta è coperta.
 pub fn ordine_tab(c: &Composizione) -> Vec<i32> {
@@ -49,6 +53,9 @@ pub fn ordine_tab(c: &Composizione) -> Vec<i32> {
         if c.altre {
             ordine.push(ID_ALTRE);
         }
+    }
+    if c.non_disturbare {
+        ordine.push(ID_NON_DISTURBARE);
     }
     if c.in_attesa {
         ordine.push(ID_IN_ATTESA);
@@ -315,8 +322,13 @@ mod test {
         assert_eq!(in_attesa[..2], [330, 0], "«N in attesa ›» prima delle carte");
         let tutto = ordine_tab(&Composizione { voce: true, altre: true, in_attesa: true, ..composizione() });
         assert_eq!(tutto[..5], [100, 101, 102, 330, 0]);
+        // «Non disturbare ×» sta prima di «N in attesa ›», come nella riga alta.
+        let silenzio = ordine_tab(&Composizione { non_disturbare: true, in_attesa: true, ..composizione() });
+        assert_eq!(silenzio[..3], [340, 330, 0]);
+        assert_eq!(ordine_tab(&Composizione { non_disturbare: true, ..composizione() })[..2], [340, 0]);
         // Le costanti sono quelle della spec.
         assert_eq!((ID_NEGA, ID_CONSENTI, ID_ALTRE, ID_SCHEDA, ID_RICERCA, ID_VOLUME, ID_MENU, ID_IN_ATTESA), (100, 101, 102, 200, 300, 310, 320, 330));
+        assert_eq!(ID_NON_DISTURBARE, 340);
     }
 
     #[test]

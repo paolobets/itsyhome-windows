@@ -13,7 +13,8 @@ pub enum Stile {
     /// (`panoramica::geometria_schede`) e della carta. In Slint gli stessi valori sono
     /// `Tema.etichetta-corpo` e `Tema.etichetta-spaziatura`, i token di `EtichettaMono`.
     Etichetta,
-    /// Inter 700, 11 px. Solo i test lo misurano (la capsula la dimensiona Slint).
+    /// Inter 700, 12 px (`Tema.testo-piccolo`): la parola della capsula sulla carta, senza
+    /// occhietti (tavola 12A). Solo i test lo misurano (la capsula la dimensiona Slint).
     #[cfg(test)]
     Capsula,
     /// Inter 700, 13 px: il nome della sessione nella pillola bloccante (`Tema.testo-corpo`).
@@ -29,6 +30,10 @@ pub enum Stile {
 pub const SPAZIO_PIENO: f32 = 154.0;
 /// Spazio per il testo di una carta col bottone d'azione: 154 − 32 − 6.
 pub const SPAZIO_CON_AZIONE: f32 = 116.0;
+/// I margini della capsula della carta, sinistro e destro (8 + 8, `Capsula` in `guscio/carta.slint`
+/// senza occhietti). Solo i test.
+#[cfg(test)]
+pub const MARGINI_CAPSULA: f32 = 16.0;
 /// Differenza ammessa fra questa misura e la resa di Slint, che applica anche la crenatura.
 pub const MARGINE: f32 = 3.0;
 /// Spazio per il `fatto` di `r1`, il titolo della testata di pagina (`Stile::Titolo`, come la
@@ -78,7 +83,7 @@ impl Stile {
             Stile::Riga => (0, 12.0, 0.0),
             Stile::Etichetta => (2, 11.0, 0.77),
             #[cfg(test)]
-            Stile::Capsula => (1, 11.0, 0.0),
+            Stile::Capsula => (1, 12.0, 0.0),
             Stile::NomeBloccante => (1, 13.0, 0.0),
             Stile::ComandoBloccante => (2, 12.0, 0.0),
             #[cfg(test)]
@@ -142,7 +147,7 @@ mod test {
             ("Tutto regolare.", Stile::Titolo, 125.0),
             ("4 luci accese", Stile::Titolo, 112.0),
             ("AGENTI", Stile::Etichetta, 44.0),
-            ("Al lavoro", Stile::Capsula, 48.0),
+            ("Al lavoro", Stile::Capsula, 53.0),
         ] {
             let l = larghezza(testo, stile);
             assert!((l - atteso).abs() <= 3.0, "«{testo}» {stile:?} = {l}, atteso {atteso}");

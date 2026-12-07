@@ -3424,6 +3424,7 @@ mod accessibilita {
             (b.get_nega(), b.get_consenti(), b.get_altre(), b.get_scheda(), b.get_ricerca(), b.get_volume(), b.get_menu(), b.get_in_attesa()),
             (r::ID_NEGA, r::ID_CONSENTI, r::ID_ALTRE, r::ID_SCHEDA, r::ID_RICERCA, r::ID_VOLUME, r::ID_MENU, r::ID_IN_ATTESA)
         );
+        assert_eq!(b.get_non_disturbare(), r::ID_NON_DISTURBARE);
     }
 
     /// Con quattro moduli: l'orologio grande in alto, le carte in una riga, e nessun elemento
@@ -5242,19 +5243,300 @@ mod accessibilita {
         avanza(300);
     }
 
-    /// M2 Task 3: la riga sinistra (data e meteo) c'è nella Panoramica; nelle app la parte
-    /// sinistra della riga alta resta vuota (niente «Indietro»).
+    /// Giro grafico, Task 5 (G A6, UX A8): la riga alta è ferma. La data in mono maiuscolo e il
+    /// meteo con la nuvola stanno nello stesso posto in ogni vista, non solo nella Panoramica;
+    /// nelle app resta vuota la sola parte che non c'è (niente «Indietro»).
     #[test]
-    fn riga_sinistra_solo_nella_panoramica() {
+    fn riga_alta_data_e_meteo_in_ogni_vista() {
         let (p, _) = pannello_casa();
-        p.set_riga_sinistra("VEN 13 NOV · 9°".into());
-        p.set_riga_sinistra_nome("venerdì 13 novembre, 9 gradi".into());
-        assert!(ElementHandle::find_by_accessible_label(&p, "venerdì 13 novembre, 9 gradi").next().is_none(), "vista casa: vuota");
-        assert!(ElementHandle::find_by_accessible_label(&p, "Indietro").next().is_none());
+        p.set_riga_sinistra("SAB 5 DIC".into());
+        p.set_riga_meteo("9°".into());
+        p.set_riga_sinistra_nome("sabato 5 dicembre, 9 gradi, nuvoloso".into());
+        let nome = "sabato 5 dicembre, 9 gradi, nuvoloso";
+        let posizioni = |p: &Pannello, vista: &str| {
+            let data = ElementHandle::find_by_accessible_label(p, nome)
+                .find(|e| e.accessible_role() == Some(AccessibleRole::Text))
+                .unwrap_or_else(|| panic!("{vista}: nessuna data nella riga alta"));
+            let nuvola = ElementHandle::find_by_element_id(p, "RigaAlta::nuvola").next().unwrap_or_else(|| panic!("{vista}: nessuna nuvola del meteo"));
+            let meteo = ElementHandle::find_by_element_id(p, "RigaAlta::meteo-el").next().unwrap_or_else(|| panic!("{vista}: nessun meteo"));
+            let (d, n, m) = (rettangolo(&data), rettangolo(&nuvola), rettangolo(&meteo));
+            assert!(d.1 >= 0.0 && d.3 <= 44.0 && n.1 >= 0.0 && n.3 <= 44.0, "{vista}: dentro la riga alta (44)");
+            assert!(d.2 <= n.0 && n.2 <= m.0 && m.2 > m.0, "{vista}: data, nuvola e gradi in fila: {d:?} {n:?} {m:?}");
+            (d, n, m)
+        };
         p.set_vista("panoramica".into());
-        assert!(titolo(&p, "venerdì 13 novembre, 9 gradi"), "Panoramica: visibile");
-        p.set_vista("casa".into());
-        assert!(ElementHandle::find_by_accessible_label(&p, "venerdì 13 novembre, 9 gradi").next().is_none(), "vista casa: vuota");
+        fine_scorrimento();
+        let panoramica = posizioni(&p, "panoramica");
+        for vista in ["agenti", "casa", "pc", "collegamenti", "hiris", "coda", "panoramica"] {
+            p.set_vista(vista.into());
+            fine_scorrimento();
+            assert_eq!(posizioni(&p, vista), panoramica, "{vista}: la riga alta non si muove");
+        }
+        assert!(ElementHandle::find_by_accessible_label(&p, "Indietro").next().is_none());
+        // Senza meteo la nuvola non c'è e la data resta dov'è.
+        p.set_riga_meteo("".into());
+        assert!(ElementHandle::find_by_element_id(&p, "RigaAlta::nuvola").next().is_none(), "senza gradi niente nuvola");
+        assert!(titolo(&p, nome));
+    }
+
+    /// Giro grafico, Task 5 (G A7, B3): gli occhi della riga alta prendono il colore del tono più
+    /// alto, come la pillola; a riposo restano bianchi. Il colore segue il tono (nessuna
+    /// animazione); si controlla anche nel disegno vero.
+    #[test]
+    fn occhi_riga_alta_col_tono() {
+        use crate::TonoModuloUi as T;
+        super::piattaforma_che_disegna();
+        let (p, _) = pannello_casa();
+        p.set_vista("panoramica".into());
+        avanza(500);
+        slint::platform::update_timers_and_animations();
+        avanza(300);
+        slint::platform::update_timers_and_animations();
+        let (lavora, chiede, guarda, bianco) = (rgb_del_token("occhio-lavora"), rgb_del_token("occhio-chiede"), rgb_del_token("occhio-guarda"), rgb_del_token("occhio"));
+        // Gli occhi al centro della riga alta: 24 × 10 attorno a (410, 22).
+        let occhi = (398.0, 14.0, 422.0, 30.0);
+        let colori = |p: &Pannello| {
+            let foto = p.window().take_snapshot().expect("il disegno del pannello");
+            let scala = foto.width() as f32 / p.window().size().to_logical(p.window().scale_factor()).width;
+            [lavora, chiede, guarda, bianco].map(|c| ha_il_colore(&foto, scala, occhi, c))
+        };
+        let da_colore = |c: (u8, u8, u8)| slint::Color::from_rgb_u8(c.0, c.1, c.2);
+        // 3 agenti al lavoro: il tono più alto è «al lavoro» (arancio).
+        p.set_tono_isola(T::Attivo);
+        assert_eq!(p.get_occhi_tono(), T::Attivo);
+        assert_eq!(p.get_occhi_colore(), da_colore(lavora), "al lavoro");
+        assert_eq!(colori(&p), [true, false, false, false], "disegnati arancio");
+        // Un'attesa: «ti aspetta» (ambra).
+        p.set_tono_isola(T::Aspetta);
+        assert_eq!(p.get_occhi_colore(), da_colore(chiede), "ti aspetta");
+        assert_eq!(colori(&p), [false, true, false, false], "disegnati ambra");
+        p.set_tono_isola(T::Guarda);
+        assert_eq!(p.get_occhi_colore(), da_colore(guarda), "guarda presto");
+        // A riposo: bianchi.
+        for riposo in [T::Calmo, T::Vuoto, T::Fermo] {
+            p.set_tono_isola(riposo);
+            assert_eq!(p.get_occhi_colore(), da_colore(bianco), "{riposo:?}: bianchi");
+        }
+        assert_eq!(colori(&p), [false, false, false, true], "disegnati bianchi");
+    }
+
+    /// Giro grafico, Task 5 (UX A3, tavola 11A): con «Non disturbare» acceso la riga alta mostra
+    /// la capsula «Non disturbare ×», in ogni vista; un clic, Narrator o Invio la spengono (la
+    /// scelta è quella del menu «⋯»: Rust la ritraduce). Se lo ha acceso Windows (o lo schermo
+    /// intero) non c'è la croce e non si preme.
+    #[test]
+    fn capsula_non_disturbare_nella_riga_alta() {
+        use slint::platform::Key;
+        let (p, scelte, _) = pannello_con_menu(false, &[]);
+        let nome = "Non disturbare attivo, spegni";
+        assert!(ElementHandle::find_by_accessible_label(&p, nome).next().is_none(), "spento: nessuna capsula");
+        p.set_non_disturbare(true);
+        p.set_non_disturbare_spegnibile(true);
+        for vista in ["panoramica", "agenti", "casa", "pc", "coda"] {
+            p.set_vista(vista.into());
+            fine_scorrimento();
+            let capsula = elemento(&p, nome);
+            assert_eq!(capsula.accessible_role(), Some(AccessibleRole::Button), "{vista}");
+            let r = rettangolo(&capsula);
+            assert!(r.1 >= 0.0 && r.3 <= 44.0, "{vista}: nella riga alta {r:?}");
+            assert_eq!(capsula.size().height, 28.0, "{vista}");
+        }
+        // Narrator.
+        elemento(&p, nome).invoke_accessible_default_action();
+        assert_eq!(*scelte.borrow(), ["non_disturbare"], "Narrator la spegne");
+        // Il clic nel mezzo, e dal bordo del bersaglio (alto 32, oltre i 28 che si vedono).
+        let (x, y) = centro(&elemento(&p, nome));
+        clic_deciso(&p, x, y);
+        assert_eq!(scelte.borrow().len(), 2, "il clic la spegne");
+        let r = rettangolo(&elemento(&p, nome));
+        clic_deciso(&p, x, r.3 + 1.5);
+        assert_eq!(scelte.borrow().len(), 3, "il bersaglio è alto 32");
+        // Invio: con Tab il fuoco ci arriva da ogni vista.
+        scelte.borrow_mut().clear();
+        for vista in ["panoramica", "agenti"] {
+            p.set_vista(vista.into());
+            fine_scorrimento();
+            let mut giri = 0;
+            while etichetta_col_fuoco(&p) != nome {
+                tasto(&p, Key::Tab);
+                giri += 1;
+                assert!(giri < 16, "{vista}: Tab non arriva alla capsula");
+            }
+            tasto(&p, Key::Return);
+            assert_eq!(scelte.borrow().len(), 1, "{vista}: Invio la spegne");
+            scelte.borrow_mut().clear();
+        }
+        // Con «N in attesa ›» accanto (Panoramica) la capsula si fa compatta: nessuno dei due arriva
+        // agli occhi (398 a 422).
+        p.set_vista("panoramica".into());
+        fine_scorrimento();
+        p.set_in_attesa(12);
+        let (capsula, attesa) = (rettangolo(&elemento(&p, nome)), rettangolo(&elemento(&p, "12 in attesa")));
+        assert!(capsula.2 <= attesa.0, "la capsula prima di «12 in attesa»: {capsula:?} {attesa:?}");
+        assert!(attesa.2 <= 398.0 - 4.0, "«12 in attesa» non tocca gli occhi: {attesa:?}");
+        p.set_in_attesa(0);
+        let larga = elemento(&p, nome).size().width;
+        assert!(larga > 100.0, "senza «in attesa» la capsula ha le parole: {larga}");
+        // Acceso da Windows: solo il segno, senza croce, senza pulsante.
+        p.set_non_disturbare_spegnibile(false);
+        assert!(ElementHandle::find_by_accessible_label(&p, nome).next().is_none(), "niente pulsante");
+        assert!(titolo(&p, "Non disturbare attivo"), "resta il segno");
+        // Spento: sparisce.
+        p.set_non_disturbare(false);
+        assert!(!titolo(&p, "Non disturbare attivo"));
+    }
+
+    /// Giro grafico, Task 5 (FE M7, Review Focus 2): il pannello si apre in 420 ms con la curva
+    /// «molla» (supera appena il traguardo) e il fuoco iniziale arriva su «Nega» solo a discesa
+    /// finita: `Fuochi.pronti` scatta a 420 + 20 ms, non più a 220.
+    #[test]
+    fn apertura_420_fuoco_su_nega() {
+        piattaforma_di_prova();
+        let p = pannello();
+        p.set_schede(schede());
+        p.set_moduli(ModelRc::from(quattro_moduli()));
+        crate::pannello::scrivi_ora(&p, "09:45");
+        p.window().dispatch_event(slint::platform::WindowEvent::WindowActiveChanged(true));
+        p.set_attese(ModelRc::new(VecModel::from(vec![permesso_corto()])));
+        slint::platform::update_timers_and_animations();
+        // Chiuso, poi riaperto da capo (il pannello di prova nasce già aperto, senza discesa).
+        p.set_aperto(false);
+        avanza(400);
+        slint::platform::update_timers_and_animations();
+        let corpo = || ElementHandle::find_by_element_id(&p, "Pannello::corpo").next().expect("il corpo").size().height;
+        // (L'animazione parte dal primo calcolo dopo il cambio: il disegno vero lo fa a ogni fotogramma.)
+        let _ = corpo();
+        p.global::<crate::Fuochi>().set_pronti(false);
+        p.set_aperto(true);
+        slint::platform::update_timers_and_animations();
+        let _ = corpo();
+        assert!(corpo() < 100.0, "parte dalla riga degli occhi: {}", corpo());
+        avanza(250);
+        slint::platform::update_timers_and_animations();
+        assert!(corpo() != 340.0, "a 250 ms la discesa (420 ms, con la molla) non è finita: {}", corpo());
+        assert!(!p.global::<crate::Fuochi>().get_pronti() && etichetta_col_fuoco(&p) != "Nega", "a 250 ms niente fuoco");
+        avanza(180);
+        slint::platform::update_timers_and_animations();
+        assert!(!p.global::<crate::Fuochi>().get_pronti(), "a 430 ms ancora il margine di 20 ms");
+        avanza(20);
+        slint::platform::update_timers_and_animations();
+        assert!(p.global::<crate::Fuochi>().get_pronti(), "a 450 ms i fuochi sono pronti");
+        assert_eq!(corpo(), 340.0, "a discesa finita il corpo è intero");
+        assert_eq!(etichetta_col_fuoco(&p), "Nega", "il fuoco iniziale su «Nega»");
+    }
+
+    /// Giro grafico, Task 5: col movimento ridotto l'apertura è istantanea (solo una dissolvenza da
+    /// 120 ms) e il fuoco arriva come prima, a 220 ms.
+    #[test]
+    fn apertura_ridotta_istantanea() {
+        piattaforma_di_prova();
+        let p = pannello();
+        p.set_schede(schede());
+        p.set_moduli(ModelRc::from(quattro_moduli()));
+        crate::pannello::scrivi_ora(&p, "09:45");
+        p.window().dispatch_event(slint::platform::WindowEvent::WindowActiveChanged(true));
+        p.set_attese(ModelRc::new(VecModel::from(vec![permesso_corto()])));
+        p.global::<crate::Movimento>().set_ridotto(true);
+        slint::platform::update_timers_and_animations();
+        p.set_aperto(false);
+        avanza(400);
+        slint::platform::update_timers_and_animations();
+        p.global::<crate::Fuochi>().set_pronti(false);
+        p.set_aperto(true);
+        slint::platform::update_timers_and_animations();
+        let corpo = ElementHandle::find_by_element_id(&p, "Pannello::corpo").next().expect("il corpo");
+        assert_eq!(corpo.size().height, 340.0, "nessuna discesa: il corpo è subito intero");
+        avanza(200);
+        slint::platform::update_timers_and_animations();
+        assert!(!p.global::<crate::Fuochi>().get_pronti(), "a 200 ms non ancora");
+        avanza(30);
+        slint::platform::update_timers_and_animations();
+        assert!(p.global::<crate::Fuochi>().get_pronti(), "a 230 ms sì, come prima");
+        assert_eq!(etichetta_col_fuoco(&p), "Nega");
+    }
+
+    /// Giro grafico, Task 5 (G A20, UX A24): tutte le voci del menu «⋯» hanno il testo sulla stessa
+    /// colonna; la spunta di «Non disturbare» ha il suo posto a sinistra e non fa rientrare la voce.
+    #[test]
+    fn menu_colonna_spunta_comune() {
+        for acceso in [false, true] {
+            let (p, _, _) = pannello_con_menu_nd(false, &due_schermi_di_prova(), acceso);
+            apri_menu(&p);
+            let x: Vec<f32> = ElementHandle::find_by_element_id(&p, "RigaMenu::testo-riga").map(|e| e.absolute_position().x).collect();
+            assert!(x.len() >= 5, "le voci del menu: {x:?}");
+            assert!(x.windows(2).all(|w| (w[0] - w[1]).abs() < 0.5), "il testo di tutte le voci sulla stessa x (spunta {acceso}): {x:?}");
+        }
+    }
+
+    /// Giro grafico, Task 5 (FE M7): il menu cresce da scala 0,6 a 1 in 220 ms, dal suo angolo in
+    /// alto a destra; col movimento ridotto compare già grande. Fermo, niente si muove.
+    #[test]
+    fn menu_cresce_da_0_6_in_220_ms() {
+        let x_di = |p: &Pannello| riga_menu(p, "Esci").expect("Esci").absolute_position().x;
+        let (p, _, _) = pannello_con_menu(false, &[]);
+        elemento(&p, "Altre opzioni").invoke_accessible_default_action();
+        let piccolo = x_di(&p);
+        // Il timer da 16 ms scatta, poi l'animazione parte dal primo calcolo (il disegno lo fa a
+        // ogni fotogramma).
+        for _ in 0..3 {
+            avanza(20);
+            slint::platform::update_timers_and_animations();
+        }
+        let _ = x_di(&p);
+        avanza(110);
+        slint::platform::update_timers_and_animations();
+        let a_meta = x_di(&p);
+        crescita_del_menu();
+        let grande = x_di(&p);
+        assert!(piccolo > a_meta + 1.0 && a_meta > grande + 1.0, "la riga scivola a sinistra mentre cresce: {piccolo} {a_meta} {grande}");
+        // Il menu è largo 200 e la riga parte a 6 dal bordo sinistro: a scala 0,6 dall'angolo in alto
+        // a destra la riga sta 0,4 × 194 px più a destra.
+        assert!((piccolo - grande - 0.4 * 194.0).abs() < 2.0, "a scala 0,6: {piccolo} contro {grande}");
+        avanza(500);
+        slint::platform::update_timers_and_animations();
+        assert_eq!(x_di(&p), grande, "fermo, fermo");
+        // Movimento ridotto: già grande, subito.
+        let (p, _, _) = pannello_con_menu(false, &[]);
+        p.global::<crate::Movimento>().set_ridotto(true);
+        elemento(&p, "Altre opzioni").invoke_accessible_default_action();
+        assert_eq!(x_di(&p), grande);
+    }
+
+    /// Giro grafico, Task 5 (FE A6, tavola 12A): sulla carta la parola della capsula è Inter 700 12
+    /// (non più 11) e senza occhietti: «AGENTI» e «Al lavoro» stanno insieme nei 154 px.
+    #[test]
+    fn capsula_sopra_il_minimo() {
+        use crate::moduli::misura::{larghezza, Stile, MARGINI_CAPSULA, SPAZIO_PIENO};
+        let al_lavoro = crate::ModuloUi {
+            tono: crate::TonoModuloUi::Attivo,
+            parola: "Al lavoro".into(),
+            nome_breve: "Agenti".into(),
+            ..modulo("agenti", "Agenti", "2 al lavoro", Some("Apri il terminale"))
+        };
+        let p = pannello_panoramica(ModelRc::new(VecModel::from(vec![al_lavoro])));
+        fine_arrivo();
+        let posto = &posti(&p)[0];
+        let capsula = ElementHandle::find_by_element_type_name(&p, "Capsula")
+            .find(|c| c.size().width > 0.0 && c.absolute_position().x >= posto.absolute_position().x)
+            .expect("la capsula della carta");
+        // 12 px e nessun occhietto: parola + 8 + 8 (a 11 px sarebbe larga 4 px di meno).
+        let attesa = larghezza("Al lavoro", Stile::Capsula) + MARGINI_CAPSULA;
+        assert!((capsula.size().width - attesa).abs() <= 1.5, "capsula larga {} invece di {attesa}", capsula.size().width);
+        assert!(
+            ElementHandle::find_by_element_type_name(&p, "Occhietti").all(|o| {
+                let (c, q) = (rettangolo(&capsula), rettangolo(&o));
+                !(q.0 >= c.0 && q.2 <= c.2 && q.1 >= c.1 && q.3 <= c.3)
+            }),
+            "niente occhietti nella capsula della carta"
+        );
+        // «AGENTI» sta intero accanto alla capsula, nei 154 px (spazio pieno della carta).
+        let nome = ElementHandle::find_by_element_id(&p, "CartaVista::nome").next().expect("il nome sulla carta");
+        let intero = larghezza("AGENTI", Stile::Etichetta);
+        assert!(nome.size().width >= intero - 1.0, "«AGENTI» non è accorciato: {} su {intero}", nome.size().width);
+        let r = (rettangolo(&nome), rettangolo(&capsula));
+        assert!(r.0 .0 + intero <= r.1 .0, "il nome finisce prima della capsula: {r:?}");
+        assert!(r.1 .2 <= posto.absolute_position().x + 182.0 - 14.0 + 0.5, "dentro il margine della carta");
+        assert!(SPAZIO_PIENO >= 22.0 + intero + 6.0 + capsula.size().width, "tutto nei 154 px");
     }
 
     /// M2 Task 3: il contenuto scorre dal lato della scheda scelta (280 ms) e la riga alta e il
@@ -9752,6 +10034,18 @@ mod accessibilita {
     /// «⋯» attivato come da Narrator o da tastiera (la prima voce parte evidenziata).
     fn apri_menu(p: &Pannello) {
         elemento(p, "Altre opzioni").invoke_accessible_default_action();
+        // Il menu cresce da scala 0,6 a 1 (16 ms di attesa, poi 220 ms): le prove sulla posizione
+        // delle righe guardano il menu già grande.
+        crescita_del_menu();
+    }
+
+    /// Lascia finire la crescita del menu (il timer da 16 ms, poi 220 ms di scala).
+    fn crescita_del_menu() {
+        slint::platform::update_timers_and_animations();
+        avanza(20);
+        slint::platform::update_timers_and_animations();
+        avanza(300);
+        slint::platform::update_timers_and_animations();
     }
 
     fn riga_menu(p: &Pannello, testo: &str) -> Option<ElementHandle> {

@@ -159,6 +159,7 @@ fn composizione(p: &Pannello) -> Composizione {
         voce: p.get_voce_mostrata(),
         altre: p.get_voce_altre(),
         in_attesa: p.get_in_attesa() > 0,
+        non_disturbare: p.get_non_disturbare() && p.get_non_disturbare_spegnibile(),
         azioni: p.get_moduli().iter().map(|m| m.con_azione).collect(),
         schede: p.get_schede().row_count(),
         volume: p.get_volume_disponibile(),

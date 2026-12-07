@@ -72,12 +72,95 @@ export component ContornoIsola inherits Rectangle {
     }
 }
 
-// La riga alta (44): a sinistra data e meteo (mono maiuscolo 12, `testo-2`, solo dove il pannello
-// li dà), a destra l'ora (mono 13, `testo`) e «⋯». Gli occhi, al centro, li mette il pannello.
+// La capsula «Non disturbare ×» della riga alta (giro grafico, Task 5, tavola 11A; UX A3): la luna,
+// le parole e la croce, alta 28 su fondo `g3`. Un clic o Invio lo spegne (`spegni`); il bersaglio è
+// alto 32 (il fondo ne vede 28). Se «Non disturbare» è acceso da Windows o dallo schermo intero
+// (non dall'interruttore) non c'è nulla da spegnere da qui: resta il segno, senza croce e senza
+// pulsante. Per Narrator: «Non disturbare attivo, spegni» (o solo «Non disturbare attivo»).
+export component CapsulaNonDisturbare inherits Rectangle {
+    in property <bool> spegnibile: true;
+    // Senza posto per le parole (con «N in attesa ›» accanto) restano la luna e la croce; il nome
+    // per Narrator è lo stesso.
+    in property <bool> compatta;
+    in property <bool> anello;
+    in property <bool> chiede-fuoco;
+    callback spegni();
+
+    // La larghezza con le parole, qualunque sia `compatta` (chi la contiene decide se serve).
+    out property <length> larghezza-intera: 8px + 14px + 6px + parole.preferred-width + (root.spegnibile ? 6px + 12px : 0px) + 8px;
+    height: 28px;
+    width: root.compatta ? 8px + 14px + (root.spegnibile ? 6px + 12px : 0px) + 8px : root.larghezza-intera;
+    border-radius: self.height / 2;
+    background: root.spegnibile && area.has-hover ? Tema.g4 : Tema.g3;
+    // Il ruolo non cambia a runtime: due nodi, uno solo c'è (come le righe del menu).
+    accessible-role: none;
+
+    Image {
+        x: 8px;
+        y: (parent.height - self.height) / 2;
+        width: 14px;
+        height: 14px;
+        source: Icone.luna;
+        colorize: Tema.testo-2;
+        image-rendering: smooth;
+        accessible-role: none;
+    }
+
+    parole := Text {
+        visible: !root.compatta;
+        x: 28px;
+        height: parent.height;
+        text: "Non disturbare";
+        vertical-alignment: center;
+        font-size: Tema.testo-piccolo;
+        color: Tema.testo;
+        accessible-role: none;
+    }
+
+    if root.spegnibile: Image {
+        x: parent.width - 8px - self.width;
+        y: (parent.height - self.height) / 2;
+        width: 12px;
+        height: 12px;
+        source: Icone.croce;
+        colorize: Tema.testo-2;
+        image-rendering: smooth;
+        accessible-role: none;
+    }
+
+    area := TouchArea {
+        y: -2px;
+        height: parent.height + 4px;
+        enabled: root.spegnibile;
+        mouse-cursor: pointer;
+        clicked => { root.spegni(); }
+    }
+
+    if root.spegnibile: Fuoco {
+        chiede: root.chiede-fuoco;
+        accessible-role: button;
+        accessible-label: "Non disturbare attivo, spegni";
+        accessible-action-default => { root.spegni(); }
+    }
+
+    if !root.spegnibile: Rectangle {
+        accessible-role: text;
+        accessible-label: "Non disturbare attivo";
+    }
+
+    if root.anello && root.spegnibile: Anello { raggio: parent.border-radius; }
+}
+
+// La riga alta (44): a sinistra, in ogni vista, la data (mono maiuscolo 12, `testo-2`) e il meteo
+// (la nuvola e i gradi), poi, se è acceso, «Non disturbare ×» e «N in attesa ›»; a destra l'ora
+// (mono 13, `testo`) e «⋯». Gli occhi, al centro, li mette il pannello. La riga è ferma: cambiando
+// vista non cambia nulla qui.
 export component RigaAlta inherits Rectangle {
+    // La data breve («SAB 5 DIC») e i gradi («9°», vuoti senza meteo). Il nome per Narrator
+    // («sabato 5 dicembre, 9 gradi, nuvoloso») è quello della data: dice tutto.
     in property <string> sinistra;
+    in property <string> meteo;
     in property <string> sinistra-nome;
-    in property <bool> sinistra-visibile;
     in property <string> ora;
     in property <bool> ora-visibile;
     // Posto degli occhi (per non scriverci sopra) e di «⋯».
@@ -87,6 +170,11 @@ export component RigaAlta inherits Rectangle {
     in property <bool> fuoco-menu-chiesto;
     in property <bool> anello-menu;
     in property <bool> menu-aperto;
+    // «Non disturbare ×» (0 = spento): `spegnibile` se lo ha acceso l'interruttore (la croce).
+    in property <bool> non-disturbare;
+    in property <bool> non-disturbare-spegnibile;
+    in property <bool> fuoco-non-disturbare;
+    in property <bool> anello-non-disturbare;
     // «N in attesa ›» dopo data e meteo (0 = non c'è): apre la Coda. Fuoco e anello li decide il
     // pannello.
     in property <int> in-attesa;
@@ -94,31 +182,31 @@ export component RigaAlta inherits Rectangle {
     in property <bool> anello-in-attesa;
     callback menu-premuto(bool);
     callback in-attesa-premuto();
+    callback non-disturbare-spento();
 
     // Riporta il fuoco vero su «⋯» (chiuso il menu da tastiera).
     public function fuoco-sul-menu() {
         fuoco-menu.focus();
     }
 
-    // Quanto occupa la data a sinistra (0 se non c'è).
-    property <length> fine-sinistra: root.sinistra-visibile && root.sinistra != ""
-        ? 38px + min(sinistra-el.width, sinistra-el.preferred-width) : 26px;
-
-    in-attesa-el := PulsanteTesto {
-        visible: root.in-attesa > 0;
-        x: fine-sinistra + 12px;
-        y: (root.height - self.height) / 2;
-        testo: root.in-attesa + " in attesa";
-        anello: root.anello-in-attesa;
-        chiede-fuoco: root.fuoco-in-attesa;
-        premuto => { root.in-attesa-premuto(); }
-    }
+    // Fin dove arriva la parte sinistra (data e meteo), senza coprire gli occhi.
+    property <length> limite: (root.width - root.ingombro-occhi) / 2 - 12px;
+    property <length> larghezza-data: root.sinistra == "" ? 0px : min(sinistra-el.preferred-width, max(0px, root.limite - 38px));
+    property <bool> con-meteo: root.meteo != "";
+    property <length> x-meteo: 38px + root.larghezza-data + (root.larghezza-data > 0px ? 10px : 0px);
+    // Quanto occupa la data col meteo a sinistra (26 se non c'è nulla).
+    property <length> fine-sinistra: root.con-meteo ? root.x-meteo + 14px + 4px + meteo-el.preferred-width
+        : root.larghezza-data > 0px ? 38px + root.larghezza-data : 26px;
+    // Con «N in attesa ›» accanto la capsula non ha sempre posto per le parole: prima degli occhi.
+    property <bool> capsula-compatta: root.non-disturbare && root.in-attesa > 0
+        && root.fine-sinistra + 12px + non-disturbare-el.larghezza-intera + 12px + in-attesa-el.width > root.limite;
+    property <length> fine-non-disturbare: root.non-disturbare ? root.fine-sinistra + 12px + non-disturbare-el.width : root.fine-sinistra;
 
     sinistra-el := Text {
-        visible: root.sinistra-visibile && root.sinistra != "";
+        visible: root.sinistra != "";
         x: 38px;
         y: 0;
-        width: max(0px, (root.width - root.ingombro-occhi) / 2 - 38px - 12px);
+        width: root.larghezza-data;
         height: root.height;
         text: root.sinistra.to-uppercase();
         overflow: elide;
@@ -129,6 +217,52 @@ export component RigaAlta inherits Rectangle {
         color: Tema.testo-2;
         accessible-role: text;
         accessible-label: root.sinistra-nome;
+    }
+
+    if root.con-meteo: nuvola := Image {
+        x: root.x-meteo;
+        y: (root.height - self.height) / 2;
+        width: 14px;
+        height: 14px;
+        source: Icone.nuvola;
+        colorize: Tema.testo-2;
+        image-rendering: smooth;
+        accessible-role: none;
+    }
+
+    meteo-el := Text {
+        visible: root.con-meteo;
+        x: root.x-meteo + 14px + 4px;
+        y: 0;
+        height: root.height;
+        text: root.meteo;
+        vertical-alignment: center;
+        font-family: Tema.carattere-mono;
+        font-size: Tema.testo-piccolo;
+        letter-spacing: Tema.riga-alta-spaziatura;
+        color: Tema.testo-2;
+        accessible-role: none;
+    }
+
+    non-disturbare-el := CapsulaNonDisturbare {
+        visible: root.non-disturbare;
+        x: root.fine-sinistra + 12px;
+        y: (root.height - self.height) / 2;
+        spegnibile: root.non-disturbare-spegnibile;
+        compatta: root.capsula-compatta;
+        anello: root.anello-non-disturbare;
+        chiede-fuoco: root.fuoco-non-disturbare;
+        spegni => { root.non-disturbare-spento(); }
+    }
+
+    in-attesa-el := PulsanteTesto {
+        visible: root.in-attesa > 0;
+        x: root.fine-non-disturbare + 12px;
+        y: (root.height - self.height) / 2;
+        testo: root.in-attesa + " in attesa";
+        anello: root.anello-in-attesa;
+        chiede-fuoco: root.fuoco-in-attesa;
+        premuto => { root.in-attesa-premuto(); }
     }
 
     // L'ora piccola: 10 px prima di «⋯».
@@ -206,7 +340,8 @@ export component SchedaBarra inherits Rectangle {
         text: root.scheda.nome;
         color: Tema.testo;
         opacity: root.attiva ? 1 : 0;
-        animate opacity { duration: 160ms; }
+        // Col movimento ridotto il nome compare senza dissolvenza (giro grafico, FE B6).
+        animate opacity { duration: Movimento.ridotto ? 0ms : 160ms; }
         vertical-alignment: center;
         overflow: clip;
         accessible-role: none;

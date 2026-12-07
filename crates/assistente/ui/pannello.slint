@@ -55,7 +55,7 @@
 // alla volta: il filtro iniziale, poi chiude il pannello.
 // Un unico FocusScope tiene il fuoco e l'anello (visibile solo da tastiera) segue la
 // zona scelta.
-import { Tema, Movimento } from "tema.slint";
+import { Tema, Movimento, Moto } from "tema.slint";
 import { Occhi } from "faccia.slint";
 import { Anello, Fuoco, Fuochi, Inerzia } from "componenti.slint";
 import { ContornoIsola, RigaAlta, Barra } from "guscio/cornice.slint";
@@ -75,7 +75,7 @@ export { SchedaBarraUi, PulsanteUi, VoceAttesaUi, RisultatoUi }
 
 // Zona del pannello col fuoco da tastiera (`dock`: le schede della barra). I filtri dei Comandi non
 // sono una zona: sono il lato 0 del contenuto (`comandi-lato`, pre-flight C4).
-enum Zona { attesa, contenuto, dock, ricerca, volume, menu }
+enum Zona { silenzio, attesa, contenuto, dock, ricerca, volume, menu }
 
 export component Pannello inherits Window {
     in property <UmoreUi> umore: UmoreUi.tranquillo;
@@ -86,7 +86,18 @@ export component Pannello inherits Window {
     // Parte sinistra della riga alta, solo nella Panoramica (nelle app resta vuota): data breve e
     // meteo, scritti da Rust solo quando cambiano; il nome è per Narrator.
     in property <string> riga-sinistra;
+    // I gradi del meteo («9°», vuoti senza meteo): si disegnano dopo la nuvola, a destra della data.
+    in property <string> riga-meteo;
     in property <string> riga-sinistra-nome;
+    // «Non disturbare» acceso (qualunque fonte) e se lo ha acceso l'interruttore (si spegne da qui):
+    // la capsula «Non disturbare ×» della riga alta, in ogni vista. Le scrive Rust solo se cambiano.
+    in property <bool> non-disturbare;
+    in property <bool> non-disturbare-spegnibile;
+    property <bool> capsula-nd: non-disturbare && non-disturbare-spegnibile;
+    // Gli occhi della riga alta dicono il tono più alto come la pillola (giro grafico, B3): il
+    // colore cambia solo quando cambia il tono, senza animazioni.
+    out property <TonoModuloUi> occhi-tono: root.tono-isola;
+    out property <color> occhi-colore: Tema.colore-occhi(root.occhi-tono);
     // La voce che ti aspetta si vede al posto dell'orologio: la prima voce in attesa, se è
     // bloccante, nella Panoramica. Le altre voci le conta il suo «+N».
     out property <bool> voce-mostrata: vista == "panoramica" && attese.length > 0 && attese[0].livello == LivelloUi.bloccante;
@@ -425,6 +436,13 @@ export component Pannello inherits Window {
             fuoco = voce-mostrata ? bersaglio-iniziale-voce() : (carte > 0 ? 0 : -1);
         }
     }
+    // «Non disturbare ×» sparisce col fuoco addosso (spento con Invio): il fuoco va al contenuto.
+    changed capsula-nd => {
+        if (!capsula-nd && zona == Zona.silenzio) {
+            zona = ha-zona(Zona.contenuto) ? Zona.contenuto : Zona.dock;
+            fuoco = vista == "panoramica" ? (voce-mostrata ? bersaglio-iniziale-voce() : (carte > 0 ? 0 : -1)) : fuoco;
+        }
+    }
 
     // ─── Scorrimento fra le viste (280 ms) ───
     // Cambiando vista il contenuto (non la riga alta né la barra) parte da 26 px verso il lato
@@ -436,8 +454,8 @@ export component Pannello inherits Window {
     property <float> opacita-contenuto: 1;
     property <bool> in-arrivo: true;
     property <int> posizione-prec: 0;
-    animate scarto-contenuto { duration: in-arrivo ? 280ms : 0ms; easing: ease-out; }
-    animate opacita-contenuto { duration: in-arrivo ? (Movimento.ridotto ? 120ms : 280ms) : 0ms; easing: ease-out; }
+    animate scarto-contenuto { duration: in-arrivo ? Moto.pagina : 0ms; easing: ease-out; }
+    animate opacita-contenuto { duration: in-arrivo ? (Movimento.ridotto ? Moto.breve : Moto.pagina) : 0ms; easing: ease-out; }
 
     // Posizione di una vista fra le schede (-1: nessuna scheda la mostra).
     pure function scheda-di(v: string) -> int {
@@ -835,6 +853,10 @@ export component Pannello inherits Window {
     }
 
     pure function ha-zona(z: Zona) -> bool {
+        if (z == Zona.silenzio) {
+            // «Non disturbare ×» della riga alta, se c'è la croce.
+            return capsula-nd;
+        }
         if (z == Zona.attesa) {
             // «N in attesa ›» della riga alta.
             return vista == "panoramica" && in-attesa > 0;
@@ -860,16 +882,18 @@ export component Pannello inherits Window {
         return true;
     }
 
-    // L'ordine di Tab fuori dalla Panoramica: contenuto, schede, ricerca, volume, «⋯» (e in giro;
-    // «N in attesa ›» c'è solo nella Panoramica).
+    // L'ordine di Tab fuori dalla Panoramica: contenuto, schede, ricerca, volume, «⋯», poi la riga
+    // alta da sinistra («Non disturbare ×» in ogni vista, «N in attesa ›» solo nella Panoramica)
+    // e di nuovo il contenuto.
     pure function zona-dopo(z: Zona, avanti: bool) -> Zona {
         if (avanti) {
-            return z == Zona.attesa ? Zona.contenuto
+            return z == Zona.silenzio ? Zona.attesa : z == Zona.attesa ? Zona.contenuto
                 : z == Zona.contenuto ? Zona.dock : z == Zona.dock ? Zona.ricerca
-                : z == Zona.ricerca ? Zona.volume : z == Zona.volume ? Zona.menu : Zona.attesa;
+                : z == Zona.ricerca ? Zona.volume : z == Zona.volume ? Zona.menu : Zona.silenzio;
         }
         return z == Zona.menu ? Zona.volume : z == Zona.volume ? Zona.ricerca : z == Zona.ricerca ? Zona.dock
-            : z == Zona.dock ? Zona.contenuto : z == Zona.contenuto ? Zona.attesa : Zona.menu;
+            : z == Zona.dock ? Zona.contenuto : z == Zona.contenuto ? Zona.attesa
+            : z == Zona.attesa ? Zona.silenzio : Zona.menu;
     }
 
     // Tab nella pagina PC: prima i bersagli delle righe (Maiusc+Tab dal primo all'azione della
@@ -1004,7 +1028,7 @@ export component Pannello inherits Window {
     function id-attuale() -> int {
         return zona == Zona.dock ? Bersagli.scheda + fuoco-dock : zona == Zona.ricerca ? Bersagli.ricerca
             : zona == Zona.volume ? Bersagli.volume : zona == Zona.menu ? Bersagli.menu
-            : zona == Zona.attesa ? Bersagli.in-attesa : fuoco;
+            : zona == Zona.attesa ? Bersagli.in-attesa : zona == Zona.silenzio ? Bersagli.non-disturbare : fuoco;
     }
 
     // Il bersaglio `id` c'è adesso nella Panoramica.
@@ -1037,6 +1061,8 @@ export component Pannello inherits Window {
             zona = Zona.menu;
         } else if (id == Bersagli.in-attesa) {
             zona = Zona.attesa;
+        } else if (id == Bersagli.non-disturbare) {
+            zona = Zona.silenzio;
         } else {
             zona = Zona.contenuto;
             fuoco = id;
@@ -1205,6 +1231,9 @@ export component Pannello inherits Window {
     // più tre zone di fila mancano).
     function passa-zona(avanti: bool) {
         zona = zona-dopo(zona, avanti);
+        if (!ha-zona(zona)) {
+            zona = zona-dopo(zona, avanti);
+        }
         if (!ha-zona(zona)) {
             zona = zona-dopo(zona, avanti);
         }
@@ -1721,7 +1750,9 @@ export component Pannello inherits Window {
             }
             return;
         }
-        if (zona == Zona.attesa) {
+        if (zona == Zona.silenzio) {
+            root.scelta-menu("non_disturbare");
+        } else if (zona == Zona.attesa) {
             apri-elenco(0);
         } else if (zona == Zona.dock) {
             apri(fuoco-dock, schede[fuoco-dock].id);
@@ -1891,14 +1922,16 @@ export component Pannello inherits Window {
             return reject;
         }
 
-        // Apertura: il pannello scende dalla riga degli occhi e compare (opacità + altezza, 200 ms).
-        // Con il movimento ridotto non scende: compare soltanto, in dissolvenza (120 ms).
+        // Apertura: il pannello scende dalla riga degli occhi e compare (opacità + altezza) in 420 ms
+        // con la curva «molla» (che supera appena il traguardo e si assesta); la chiusura dura 340 ms
+        // `ease-out`. Con il movimento ridotto non scende: compare soltanto, in dissolvenza (120 ms).
+        // Il fuoco iniziale aspetta la fine (`Fuochi.pronti`, vedi il `Timer` in fondo).
         corpo := Rectangle {
             y: 0;
             height: aperto ? root.height : altezza-riga;
             opacity: aperto ? 1 : 0;
-            animate height { duration: Movimento.ridotto ? 0ms : 200ms; easing: ease-out; }
-            animate opacity { duration: Movimento.ridotto ? 120ms : 200ms; easing: ease-out; }
+            animate height { duration: Movimento.ridotto ? 0ms : aperto ? Moto.apri : Moto.chiudi; easing: aperto ? Moto.molla : ease-out; }
+            animate opacity { duration: Movimento.ridotto ? 120ms : aperto ? Moto.apri : Moto.chiudi; easing: aperto ? Moto.molla : ease-out; }
             clip: true;
 
             // L'isola nera con le orecchie e la luce del tono più urgente (ferma: si accende e si
@@ -1917,9 +1950,18 @@ export component Pannello inherits Window {
                 y: 0;
                 width: root.larghezza-finestra;
                 height: altezza-riga;
+                // Data e meteo in ogni vista: la cornice è ferma, cambia solo il corpo.
                 sinistra: root.riga-sinistra;
+                meteo: root.riga-meteo;
                 sinistra-nome: root.riga-sinistra-nome;
-                sinistra-visibile: vista == "panoramica";
+                non-disturbare: root.non-disturbare;
+                non-disturbare-spegnibile: root.non-disturbare-spegnibile;
+                fuoco-non-disturbare: da-tastiera && zona == Zona.silenzio;
+                anello-non-disturbare: da-tastiera && zona == Zona.silenzio;
+                non-disturbare-spento => {
+                    da-tastiera = false;
+                    root.scelta-menu("non_disturbare");
+                }
                 // Nell'Orologio gli avvisi li dice la fascia (stesso bersaglio, stesso posto di Tab).
                 in-attesa: vista == "panoramica" && !root.orologio ? root.in-attesa : 0;
                 fuoco-in-attesa: da-tastiera && zona == Zona.attesa && vista == "panoramica" && !root.orologio && root.in-attesa > 0;
@@ -1953,6 +1995,10 @@ export component Pannello inherits Window {
                 y: self.scarto-y;
                 width: self.ingombro;
                 height: altezza-riga;
+                // Il colore del tono più alto (B3): arancio al lavoro, ambra se ti aspetta, blu
+                // se guarda; bianchi a riposo. Il bagliore ha lo stesso colore (come la pillola).
+                colore: root.occhi-colore;
+                bagliore: root.occhi-colore;
                 accessible-role: button;
                 accessible-label: "Chiudi il pannello";
                 accessible-action-default => { root.chiudi(); }
@@ -2534,7 +2580,8 @@ export component Pannello inherits Window {
         }
     }
 
-    // Il fuoco vero sugli elementi solo a pannello sceso (vedi `Fuochi`): l'apertura dura 200 ms.
+    // Il fuoco vero sugli elementi solo a pannello sceso (vedi `Fuochi`): l'apertura dura 420 ms
+    // (`Moto.apri`) più 20 ms di margine; col movimento ridotto (nessuna discesa) 220 ms come prima.
     // Se la voce ti aspetta già all'apertura, il fuoco parte dal suo bersaglio iniziale («Nega»).
     init => {
         Fuochi.pronti = false;
@@ -2543,14 +2590,15 @@ export component Pannello inherits Window {
         }
     }
     Timer {
-        interval: 220ms;
+        interval: Movimento.ridotto ? 220ms : Moto.apri + 20ms;
         running: aperto && !Fuochi.pronti;
         triggered => { Fuochi.pronti = true; }
     }
 
     // C'è un elemento per la zona e l'indice col fuoco da tastiera? Se no (clic col mouse, voce
     // sparita, pagina svuotata) il fuoco torna a `tasti`, che tiene comunque la tastiera.
-    property <bool> bersaglio: zona == Zona.attesa ? ha-zona(Zona.attesa)
+    property <bool> bersaglio: zona == Zona.silenzio ? ha-zona(Zona.silenzio)
+        : zona == Zona.attesa ? ha-zona(Zona.attesa)
         : zona == Zona.contenuto ? ha-zona(Zona.contenuto) && (vista == "panoramica" || vista == "agenti" || vista == "pc" || vista == "coda"
             || pagina-comandi)
         : zona == Zona.volume ? volume-disponibile

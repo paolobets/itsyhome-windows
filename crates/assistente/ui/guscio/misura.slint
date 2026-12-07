@@ -1,6 +1,6 @@
 // Misura di un testo con gli stessi caratteri, pesi, corpi e tracking di `moduli/misura.rs`:
 // serve solo al test che confronta la misura di Rust con la resa di Slint (che applica anche la
-// crenatura). Gli stili: 0 titolo, 1 titolo numerico, 2 riga, 3 etichetta, 4 capsula.
+// crenatura). Gli stili: 0 titolo, 1 titolo numerico, 2 riga, 3 etichetta, 4 capsula (Inter 700 12 come sulla carta).
 import { Tema } from "../tema.slint";
 import { EtichettaMono } from "../componenti.slint";
 
@@ -21,7 +21,7 @@ export component MisuraTesto inherits Window {
         font-weight: (root.stile == 0 || root.stile == 4) ? 700 : 500;
         // Gli stessi token con cui si disegna (`Tema`): misura e disegno non si separano.
         font-size: root.stile == 0 ? Tema.testo-valore
-            : (root.stile == 1 ? Tema.testo-valore-mono : (root.stile == 2 ? Tema.testo-piccolo : Tema.etichetta-corpo));
+            : (root.stile == 1 ? Tema.testo-valore-mono : ((root.stile == 2 || root.stile == 4) ? Tema.testo-piccolo : Tema.etichetta-corpo));
         letter-spacing: root.stile == 0 ? Tema.traccia-titolo : (root.stile == 1 ? Tema.traccia-valore-mono : 0px);
     }
 }

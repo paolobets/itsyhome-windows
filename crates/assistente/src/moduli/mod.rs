@@ -271,7 +271,8 @@ mod test {
         assert_eq!(Tono::da_livello(Livello::Informazione), Tono::Calmo);
     }
 
-    /// Spec §13.5: nome breve maiuscolo + 22 (icona e spazio) + capsula (parola + 30) + 6 sta nei
+    /// Spec §13.5 (tavola 12A): nome breve maiuscolo + 22 (icona e spazio) + capsula (parola + 16, senza
+    /// occhietti) + 6 sta nei
     /// 154 px della carta, per ogni modulo e ogni parola; «Al lavoro» è la più larga.
     #[test]
     fn capsula_e_nome_breve_stanno_nella_carta() {
@@ -285,7 +286,7 @@ mod test {
             for t in &con_parola {
                 let totale = larghezza(&m.nome_breve.to_uppercase(), Stile::Etichetta)
                     + 22.0
-                    + (larghezza(t.parola(), Stile::Capsula) + 30.0)
+                    + (larghezza(t.parola(), Stile::Capsula) + misura::MARGINI_CAPSULA)
                     + 6.0;
                 assert!(totale <= SPAZIO_PIENO, "{} con «{}»: {totale}", m.id, t.parola());
             }
