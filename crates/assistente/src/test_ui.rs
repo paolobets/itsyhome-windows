@@ -570,17 +570,20 @@ fn bordo_dei_campi_come_i_controlli() {
 /// Il valore di `text:` di ogni `Etichetta { … }` (mono maiuscolo) nel sorgente, fino al `;`.
 fn testi_delle_etichette(sorgente: &str) -> Vec<String> {
     let mut testi = Vec::new();
-    let mut resto = sorgente;
-    while let Some(i) = resto.find("Etichetta {") {
-        let dopo = &resto[i..];
-        if let Some(t) = dopo.find("text:") {
-            // Solo il `text:` di questa etichetta: prima della `}` che la chiude.
-            if dopo.find('}').is_none_or(|c| t < c) {
-                let valore = &dopo[t + 5..];
-                testi.push(valore[..valore.find(';').unwrap_or(valore.len())].trim().to_string());
+    // `Etichetta` (gestione) e `EtichettaGruppo` (Impostazioni, l'EtichettaMono dei gruppi).
+    for marcatore in ["Etichetta {", "EtichettaGruppo {"] {
+        let mut resto = sorgente;
+        while let Some(i) = resto.find(marcatore) {
+            let dopo = &resto[i..];
+            if let Some(t) = dopo.find("text:") {
+                // Solo il `text:` di questa etichetta: prima della `}` che la chiude.
+                if dopo.find('}').is_none_or(|c| t < c) {
+                    let valore = &dopo[t + 5..];
+                    testi.push(valore[..valore.find(';').unwrap_or(valore.len())].trim().to_string());
+                }
             }
+            resto = &dopo[1..];
         }
-        resto = &dopo[1..];
     }
     testi
 }
@@ -589,6 +592,8 @@ fn testi_delle_etichette(sorgente: &str) -> Vec<String> {
 fn riconosce_i_testi_delle_etichette() {
     let s = "a := Etichetta {\n  text: \"CPU\";\n}\nEtichetta { x: 1; }\nText { text: \"no\"; }\nEtichetta {\n text: a\n   ? b : c;\n}";
     assert_eq!(testi_delle_etichette(s), ["\"CPU\"", "a\n   ? b : c"]);
+    // Anche l'etichetta dei gruppi delle Impostazioni.
+    assert_eq!(testi_delle_etichette("EtichettaGruppo {\n text: \"SISTEMA\";\n}"), ["\"SISTEMA\""]);
 }
 
 #[test]
@@ -998,6 +1003,11 @@ fn una_sola_traccia_delle_etichette() {
     // EtichettaMono, la carta e il permesso scrivono il token unico.
     let mono = componente_slint("componenti.slint", "EtichettaMono");
     assert!(mono.contains("letter-spacing: Tema.traccia-etichetta;"), "EtichettaMono");
+    // La carta e il permesso: l'assenza dell'alias non basta, devono scrivere il token unico.
+    for file in ["guscio/carta.slint", "guscio/permesso.slint"] {
+        let testo = std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("ui").join(file)).expect("leggibile");
+        assert!(senza_commenti(&testo).contains("Tema.traccia-etichetta"), "{file} non scrive Tema.traccia-etichetta");
+    }
 }
 
 #[test]
@@ -12987,14 +12997,135 @@ mod accessibilita {
             assert_eq!(chiamate.borrow().len(), 4, "il clic sul margine del bersaglio commuta");
         }
 
-        /// Nei campi l'anello compare col fuoco da tastiera (Tab) o dato dal modulo che si apre, come
-        /// per ogni altro controllo; non col clic, che dà il fuoco ma non l'anello.
+        /// I1: il fuoco dato dal modulo che si apre porta l'anello solo se l'ultimo gesto era da
+        /// tastiera: aperto col mouse niente anello, aperto con Invio sì.
+        #[test]
+        fn modulo_aperto_col_mouse_senza_anello_da_tastiera_con() {
+            // Col mouse.
+            let f = finestra(0);
+            clic(&f, &elemento(&f, "Aggiungi una casa"));
+            slint::platform::update_timers_and_animations();
+            assert!(ElementHandle::find_by_accessible_label(&f, "NUOVA CASA").next().is_some(), "il modulo è aperto");
+            assert_eq!(etichetta_fuoco(&f), "Nome");
+            assert_eq!(anelli(&f), 0, "aperto col mouse: il cursore c'è, l'anello no");
+            // Con la tastiera: Tab fino al pulsante, Invio.
+            let f = finestra(0);
+            tasto_finestra(&f, Key::Tab);
+            tasto_finestra(&f, Key::Tab);
+            assert_eq!(etichetta_fuoco(&f), "Aggiungi una casa");
+            tasto_finestra(&f, Key::Return);
+            slint::platform::update_timers_and_animations();
+            assert!(ElementHandle::find_by_accessible_label(&f, "NUOVA CASA").next().is_some(), "il modulo è aperto");
+            assert_eq!(etichetta_fuoco(&f), "Nome");
+            assert_eq!(anelli(&f), 1, "aperto con Invio: l'anello");
+            // Dopo un clic qualunque su un pulsante e un nuovo giro: di nuovo col mouse niente.
+            clic(&f, &elemento(&f, "Annulla"));
+            slint::platform::update_timers_and_animations();
+            clic(&f, &elemento(&f, "Aggiungi una casa"));
+            slint::platform::update_timers_and_animations();
+            assert_eq!(anelli(&f), 0, "l'ultimo gesto è un clic");
+        }
+
+        /// Alt+Tab, Ctrl+Tab e Meta+Tab non sono il Tab del fuoco: il campo che prende il fuoco
+        /// subito dopo (qui con Maiusc, per tornare a un campo) non mostra l'anello.
+        #[test]
+        fn tab_con_alt_ctrl_meta_non_dice_tastiera() {
+            // `None` è il controllo: Tab da solo, l'anello c'è.
+            // Alt non c'è: il backend di prova non lo registra fra i modificatori (winit sì); il
+            // filtro su `alt` è lo stesso di quello su `control` e `meta`.
+            for modificatore in [None, Some(Key::Control), Some(Key::Meta)] {
+                let f = finestra(0);
+                clic(&f, &elemento(&f, "Aggiungi una casa"));
+                let nome = ElementHandle::find_by_accessible_label(&f, "Nome").find(|e| e.accessible_role() == Some(AccessibleRole::TextInput)).expect("campo");
+                clic(&f, &nome);
+                slint::platform::update_timers_and_animations();
+                assert_eq!((etichetta_fuoco(&f).as_str(), anelli(&f)), ("Nome", 0));
+                if let Some(m) = modificatore {
+                    f.window().dispatch_event(WindowEvent::KeyPressed { text: m.into() });
+                }
+                f.window().dispatch_event(WindowEvent::KeyPressed { text: Key::Tab.into() });
+                slint::platform::update_timers_and_animations();
+                // Slint non sposta il fuoco con Ctrl+Tab, e il rilascio di Alt+Tab va a un'altra
+                // finestra: il Tab non si rilascia. Il clic su un campo non deve mostrare l'anello.
+                match modificatore {
+                    None => {
+                        assert_eq!((etichetta_fuoco(&f).as_str(), anelli(&f)), ("Indirizzo", 1), "Tab da solo: l'anello");
+                        f.window().dispatch_event(WindowEvent::KeyReleased { text: Key::Tab.into() });
+                    }
+                    Some(m) => {
+                        assert_eq!(anelli(&f), 0, "{m:?}+Tab non accende l'anello");
+                    }
+                }
+                let token = ElementHandle::find_by_accessible_label(&f, "Token").find(|e| e.accessible_role() == Some(AccessibleRole::TextInput)).expect("campo");
+                clic(&f, &token);
+                slint::platform::update_timers_and_animations();
+                assert_eq!((etichetta_fuoco(&f).as_str(), anelli(&f)), ("Token", 0), "{modificatore:?}: il clic dopo non porta l'anello");
+            }
+        }
+
+        /// Col clic su una sezione la scelta passa alla finestra: la vecchia non resta con l'anello.
+        #[test]
+        fn clic_sulla_sezione_toglie_l_anello_alla_vecchia() {
+            let f = finestra(3);
+            tasto_finestra(&f, Key::Tab);
+            assert_eq!(etichetta_fuoco(&f), "Isola");
+            assert_eq!(anelli(&f), 1);
+            clic(&f, &elemento(&f, "Sistema"));
+            slint::platform::update_timers_and_animations();
+            assert_eq!(f.get_sezione(), 5);
+            assert!(!SEZIONI.contains(&etichetta_fuoco(&f).as_str()), "il fuoco non resta su una sezione: {}", etichetta_fuoco(&f));
+            assert_eq!(anelli(&f), 0, "nessun anello sulla vecchia sezione");
+            // Tab riprende dalla sezione scelta.
+            tasto_finestra(&f, Key::Tab);
+            assert_eq!(etichetta_fuoco(&f), "Sistema");
+        }
+
+        /// Un bianco per vista: in Casa solo con una casa da collegare, in Agenti solo l'azione di
+        /// Claude Code quando c'è (altrimenti «Salva» della chiave).
+        #[test]
+        fn un_bianco_per_vista() {
+            super::super::piattaforma_che_disegna();
+            let f = FinestraImpostazioni::new().expect("impostazioni");
+            f.show().expect("mostrate");
+            let bianco = rgb_del_token("azione-fondo");
+            // Si guarda il margine sinistro del pulsante (il testo dei grigi è bianco, ma sta più dentro).
+            let margine = |e: &ElementHandle| {
+                let (p, d) = (e.absolute_position(), e.size());
+                (p.x + 3.0, p.y + 6.0, p.x + 8.0, p.y + d.height - 6.0)
+            };
+            let ha_bianco = |f: &FinestraImpostazioni, nome: &str| {
+                let foto = f.window().take_snapshot().expect("disegno");
+                let scala = foto.width() as f32 / f.window().size().to_logical(f.window().scale_factor()).width;
+                ha_il_colore(&foto, scala, margine(&elemento(f, nome)), bianco)
+            };
+            // Casa: due da collegare, nessuna bianca; una sola, bianca.
+            f.set_ambienti(case(&[("Uno", TonoUi::Spento), ("Due", TonoUi::Spento)]));
+            let connetti: Vec<_> = ElementHandle::find_by_accessible_label(&f, "Connetti").collect();
+            assert_eq!(connetti.len(), 2);
+            let foto = f.window().take_snapshot().expect("disegno");
+            let scala = foto.width() as f32 / f.window().size().to_logical(f.window().scale_factor()).width;
+            for c in &connetti {
+                assert!(!ha_il_colore(&foto, scala, margine(c), bianco), "con due case nessun «Connetti» è bianco");
+            }
+            f.set_ambienti(case(&[("Uno", TonoUi::Spento)]));
+            assert!(ha_bianco(&f, "Connetti"), "con una casa sola «Connetti» è l'azione");
+            // Agenti: Claude da collegare → bianco il suo pulsante, «Salva» grigio.
+            f.set_sezione(4);
+            assert!(ha_bianco(&f, "Collega Claude Code"));
+            assert!(!ha_bianco(&f, "Salva"), "«Salva» è grigio quando Claude Code ha la sua azione");
+            // Collegato e aggiornato: nessuna azione di Claude Code → il bianco passa a «Salva».
+            f.set_claude_collegato(true);
+            assert!(ha_bianco(&f, "Salva"), "senza azione di Claude Code «Salva» è l'azione");
+        }
+
+        /// Nei campi l'anello compare col fuoco da tastiera (Tab) o dato dal modulo che si apre da
+        /// tastiera (o da Narrator), come per ogni altro controllo; non col clic.
         #[test]
         fn anello_del_campo_solo_da_tastiera() {
             let f = finestra(0);
             elemento(&f, "Aggiungi una casa").invoke_accessible_default_action();
             slint::platform::update_timers_and_animations();
-            assert_eq!(anelli(&f), 1, "il modulo si apre col fuoco nel primo campo: l'anello, come per ogni controllo");
+            assert_eq!(anelli(&f), 1, "aperto da Narrator (nessun clic): l'anello, come per ogni controllo");
             // Come fa il ciclo degli eventi: fra la pressione e il rilascio i `changed` girano.
             let tab = |f: &FinestraImpostazioni, maiusc: bool| {
                 if maiusc {

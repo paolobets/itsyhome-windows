@@ -78,11 +78,18 @@ export global RegolaPulsanti {
     }
 }
 
-// L'ultimo tasto premuto era Tab o Maiusc+Tab: la finestra lo scrive (a `true` alla pressione, a
-// `false` al rilascio), chi nasce col fuoco lo legge per sapere se mostrare l'anello. Un campo di
-// testo prende il fuoco anche col clic, e Slint non dice con che cosa: questo lo dice.
+// Che cosa ha fatto l'utente per ultimo, per l'anello del fuoco: un campo di testo prende il fuoco
+// anche col clic, e Slint non dice con che cosa.
+// - `tab`: l'ultimo tasto è Tab o Maiusc+Tab (senza Alt, Ctrl, Meta): la finestra lo scrive a
+//   `true` alla pressione e a `false` al rilascio. Se pressione e rilascio arrivano nello stesso
+//   giro di eventi (input sintetico) il campo, che legge `tab` nel suo `changed`, lo trova già
+//   falso e l'anello non compare: nel ciclo vero sono eventi separati e i `changed` girano in mezzo.
+// - `ultimo-tasto`: l'ultimo gesto è stato un tasto (o un'azione di Narrator) e non un clic su un
+//   pulsante; di serie vero. Il fuoco dato dal codice (`CampoTesto.prendi`) mostra l'anello solo
+//   se è vero: aprire un modulo col mouse non lo accende, aprirlo con Invio sì.
 export global Tastiera {
     in-out property <bool> tab;
+    in-out property <bool> ultimo-tasto: true;
 }
 
 // Anello del fuoco da tastiera, come quello di Windows: 2 px bianchi e, fuori, 1 px nero (si vede
@@ -308,6 +315,8 @@ export component Pulsante inherits FocusScope {
         }
         clicked => {
             if (!root.inerte && (!root.chiede-movimento || root.mosso)) {
+                // Un clic, non un tasto: il fuoco dato dal codice poco dopo non porta l'anello.
+                Tastiera.ultimo-tasto = false;
                 root.premuto();
             }
         }
@@ -726,7 +735,7 @@ export component CampoTesto inherits Rectangle {
     // Il fuoco è arrivato con Tab: deciso al momento in cui arriva, vale finché dura. Un
     // `changed` non scatta per il primo valore: il fuoco dato appena nato lo dice `fuoco-chiesto`.
     property <bool> fuoco-da-tastiera;
-    // `prendi` ha dato il fuoco al campo: vale finché lo ha.
+    // `prendi` ha dato il fuoco al campo dopo un gesto da tastiera: vale finché lo ha.
     property <bool> fuoco-chiesto;
     in-out property <string> testo <=> input.text;
     callback esci();
@@ -738,7 +747,7 @@ export component CampoTesto inherits Rectangle {
 
     public function prendi() {
         if (!input.has-focus) {
-            root.fuoco-chiesto = true;
+            root.fuoco-chiesto = Tastiera.ultimo-tasto;
         }
         input.focus();
     }
@@ -746,7 +755,7 @@ export component CampoTesto inherits Rectangle {
     // Il fuoco nel campo con il cursore in fondo al testo.
     public function prendi-in-fondo() {
         if (!input.has-focus) {
-            root.fuoco-chiesto = true;
+            root.fuoco-chiesto = Tastiera.ultimo-tasto;
         }
         input.focus();
         input.set-selection-offsets(10000, 10000);
@@ -1005,7 +1014,10 @@ export component PulsanteIcona inherits FocusScope {
         area := TouchArea {
             enabled: root.attivo;
             mouse-cursor: root.attivo ? pointer : default;
-            clicked => { root.premuto(false); }
+            clicked => {
+                Tastiera.ultimo-tasto = false;
+                root.premuto(false);
+            }
             scroll-event(evento) => {
                 return root.rotella(evento.delta-y) ? EventResult.accept : EventResult.reject;
             }

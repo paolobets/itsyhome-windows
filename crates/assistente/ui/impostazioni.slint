@@ -53,7 +53,7 @@ component Bottone inherits Pulsante {
 
 // Il titolo di un gruppo: `EtichettaMono` (11 px, maiuscolo mono) in `testo-tenue`. Resta un testo
 // per Narrator (il componente comune non lo è: nelle schede il nome lo dà chi le contiene).
-component Etichetta inherits EtichettaMono {
+component EtichettaGruppo inherits EtichettaMono {
     color: Tema.testo-tenue;
     vertical-alignment: center;
     accessible-role: text;
@@ -181,7 +181,10 @@ component Sezione inherits FocusScope {
     in property <int> quante;
     // Sale a ogni ↑ o ↓: la sezione scelta riceve il fuoco (la sua `attiva` è già vera).
     in property <int> richiesta;
+    // Invio o Spazio.
     callback scelta();
+    // Il clic: sceglie e lascia il fuoco alla finestra (la vecchia sezione non resta con l'anello).
+    callback cliccata();
     callback sposta(int);
 
     height: 32px;
@@ -226,7 +229,7 @@ component Sezione inherits FocusScope {
         totale: root.quante;
         // Il nome lo dà la sezione: qui niente secondo elemento accessibile.
         accessible-role: none;
-        scegli => { root.scelta(); }
+        scegli => { root.cliccata(); }
     }
 
     if root.has-focus: Anello { raggio: Tema.raggio-m; }
@@ -370,7 +373,7 @@ component SceltaIcona inherits FocusScope {
             height: 30px;
             spacing: 16px;
 
-            Etichetta {
+            EtichettaGruppo {
                 horizontal-stretch: 1;
                 // Mono sempre maiuscolo: anche il nome della stanza; Narrator lo legge com'è.
                 text: titolo.to-uppercase();
@@ -708,6 +711,11 @@ export component FinestraImpostazioni inherits Window {
     property <[string]> nomi-sezioni: ["Casa", "Dispositivi", "Collegamenti", "Isola", "Agenti", "Sistema", "Informazioni"];
     // Sale a ogni ↑ o ↓ nella colonna delle sezioni: la sezione scelta prende il fuoco.
     property <int> richiesta-sezione;
+    // Agenti, un bianco solo: l'azione di Claude Code (collegare, aggiornare, scrivere l'anteprima)
+    // quando c'è; allora «Salva» e «Dettagli delle API» della chiave sono grigi, altrimenti il
+    // bianco passa a loro.
+    property <bool> claude-ha-azione: claude-passo == 1
+        || (claude-passo == 0 && claude-disponibile && (!claude-collegato || claude-da-aggiornare));
     // L'elenco o il modulo (aggiungi/modifica).
     property <ModoAmbienti> modo: ModoAmbienti.elenco;
 
@@ -1007,15 +1015,20 @@ export component FinestraImpostazioni inherits Window {
         focus-on-click: false;
         // Tab e Maiusc+Tab non li prende nessun controllo e arrivano qui prima che il fuoco si
         // sposti: i campi leggono `Tastiera.tab` per mostrare l'anello solo se ci arrivano da lì.
+        // Ogni tasto, anche quelli che un pulsante prende (Invio, Spazio), passa di qui prima di
+        // arrivare al controllo: l'ultimo gesto è da tastiera. Alt+Tab, Ctrl+Tab e Meta+Tab non
+        // sono Tab del fuoco (e il rilascio andrebbe a un'altra finestra).
+        capture-key-pressed(evento) => {
+            Tastiera.ultimo-tasto = true;
+            Tastiera.tab = (evento.text == Key.Tab || evento.text == Key.Backtab)
+                && !evento.modifiers.alt && !evento.modifiers.control && !evento.modifiers.meta;
+            return reject;
+        }
         key-released(evento) => {
             Tastiera.tab = false;
             return reject;
         }
         key-pressed(evento) => {
-            if (evento.text == Key.Tab || evento.text == Key.Backtab) {
-                Tastiera.tab = true;
-                return reject;
-            }
             if (evento.text == Key.Escape) {
                 // Un livello alla volta: la conferma, il modulo (ambienti o collegamenti), la finestra.
                 if (sezione == 4 && claude-passo != 0) {
@@ -1068,6 +1081,10 @@ export component FinestraImpostazioni inherits Window {
                     quante: nomi-sezioni.length;
                     richiesta: richiesta-sezione;
                     scelta => { sezione = i; }
+                    cliccata => {
+                        sezione = i;
+                        radice.focus();
+                    }
                     sposta(verso) => { sposta-sezione(verso); }
                 }
             }
@@ -1092,7 +1109,7 @@ export component FinestraImpostazioni inherits Window {
                         height: 30px;
                         spacing: 12px;
 
-                        Etichetta {
+                        EtichettaGruppo {
                             text: "CASA (HOME ASSISTANT)";
                         }
 
@@ -1207,7 +1224,9 @@ export component FinestraImpostazioni inherits Window {
 
                                         if !conferma: Bottone {
                                             testo: amb.collegato ? "Disconnetti" : "Connetti";
-                                            tipo: amb.collegato ? TipoPulsante.neutro : TipoPulsante.azione;
+                                            // Un solo bianco per vista: «Connetti» lo è solo se c'è una casa
+                                            // sola; con più case nessuna è «la» consigliata.
+                                            tipo: !amb.collegato && ambienti.length == 1 ? TipoPulsante.azione : TipoPulsante.neutro;
                                             fuoco-preso => { elenco.porta-in-vista(riga-ambiente.y, riga-ambiente.height); }
                                             premuto => {
                                                 if (amb.collegato) {
@@ -1253,7 +1272,7 @@ export component FinestraImpostazioni inherits Window {
                     // Il modulo nasce col fuoco nel primo campo.
                     init => { nome.prendi(); }
 
-                    Etichetta {
+                    EtichettaGruppo {
                         height: 34px;
                         // Mono sempre maiuscolo, anche il nome; Narrator lo legge com'è.
                         text: modulo-titolo.to-uppercase();
@@ -1337,7 +1356,7 @@ export component FinestraImpostazioni inherits Window {
                         height: 52px;
                         alignment: start;
 
-                        Etichetta {
+                        EtichettaGruppo {
                             height: 26px;
                             text: "STANZE E DISPOSITIVI";
                         }
@@ -1601,7 +1620,7 @@ export component FinestraImpostazioni inherits Window {
                             height: 30px;
                             spacing: 12px;
 
-                            Etichetta {
+                            EtichettaGruppo {
                                 horizontal-stretch: 1;
                                 text: "COLLEGAMENTI";
                             }
@@ -1839,7 +1858,7 @@ export component FinestraImpostazioni inherits Window {
                         }
                     }
 
-                    Etichetta {
+                    EtichettaGruppo {
                         height: 34px;
                         // Mono sempre maiuscolo, anche il nome; Narrator lo legge com'è.
                         text: modulo-c-titolo.to-uppercase();
@@ -1964,7 +1983,7 @@ export component FinestraImpostazioni inherits Window {
 
                         // La modalità della Panoramica (ridisegno F1, Task 9; spec §5.5): vale dal
                         // prossimo pannello.
-                        Etichetta {
+                        EtichettaGruppo {
                             height: 30px;
                             text: "PANORAMICA";
                         }
@@ -1977,7 +1996,7 @@ export component FinestraImpostazioni inherits Window {
                             fuoco-preso => { isola.porta-in-vista(self.y, self.height); }
                         }
 
-                        Etichetta {
+                        EtichettaGruppo {
                             height: 30px;
                             text: "PILLOLA";
                         }
@@ -2031,7 +2050,7 @@ export component FinestraImpostazioni inherits Window {
                         }
 
                         // Un avviso non è un aspetto della pillola: ha la sua sezione.
-                        if avvisi-bt-disponibile: Etichetta {
+                        if avvisi-bt-disponibile: EtichettaGruppo {
                             height: 30px;
                             text: "AVVISI";
                         }
@@ -2052,7 +2071,7 @@ export component FinestraImpostazioni inherits Window {
                             }
                         }
 
-                        Etichetta {
+                        EtichettaGruppo {
                             height: 30px;
                             text: "METEO";
                         }
@@ -2077,7 +2096,7 @@ export component FinestraImpostazioni inherits Window {
                         alignment: start;
                         spacing: 8px;
 
-                        Etichetta {
+                        EtichettaGruppo {
                             height: 30px;
                             text: "CLAUDE CODE";
                         }
@@ -2125,7 +2144,7 @@ export component FinestraImpostazioni inherits Window {
                                             text: claude-motivo;
                                             wrap: word-wrap;
                                             font-size: Tema.testo-piccolo;
-                                            color: Tema.testo-2;
+                                            color: Tema.testo-tenue;
                                         }
 
                                         Text {
@@ -2355,7 +2374,7 @@ export component FinestraImpostazioni inherits Window {
 
                         // Chiave da amministratore: consumi e dati dell'organizzazione, solo letture.
                         // Un blocco a sé (RC-46): funziona anche senza collegare Claude Code.
-                        Etichetta {
+                        EtichettaGruppo {
                             height: 30px;
                             text: "CHIAVE DA AMMINISTRATORE";
                         }
@@ -2416,7 +2435,8 @@ export component FinestraImpostazioni inherits Window {
 
                                     if !api-presente: Bottone {
                                         testo: "Salva";
-                                        tipo: TipoPulsante.azione;
+                                        // Il bianco è del collegamento con Claude Code, se ha un'azione.
+                                        tipo: claude-ha-azione ? TipoPulsante.neutro : TipoPulsante.azione;
                                         premuto => { salva-chiave(); }
                                         fuoco-preso => { claude.porta-in-vista(card-api.y + riga-api.y, riga-api.height); }
                                     }
@@ -2448,7 +2468,7 @@ export component FinestraImpostazioni inherits Window {
                                     // Le schede delle API anche da qui, appena c'è la chiave (RC-46).
                                     if api-presente: Bottone {
                                         testo: "Dettagli delle API";
-                                        tipo: TipoPulsante.azione;
+                                        tipo: claude-ha-azione ? TipoPulsante.neutro : TipoPulsante.azione;
                                         premuto => { root.api-dettagli(); }
                                         fuoco-preso => { claude.porta-in-vista(card-api.y + riga-api.y, riga-api.height); }
                                     }
@@ -2541,7 +2561,7 @@ export component FinestraImpostazioni inherits Window {
                         }
 
                         // Avvisi: una sola volta per finestra di limite, per gradino di spesa e per mese.
-                        Etichetta {
+                        EtichettaGruppo {
                             height: 30px;
                             text: "AVVISI";
                         }
@@ -2617,7 +2637,7 @@ export component FinestraImpostazioni inherits Window {
                     alignment: start;
                     spacing: 12px;
 
-                    Etichetta {
+                    EtichettaGruppo {
                         height: 32px;
                         text: "SISTEMA";
                     }
@@ -2705,7 +2725,7 @@ export component FinestraImpostazioni inherits Window {
                         }
                     }
 
-                    Etichetta {
+                    EtichettaGruppo {
                         height: 30px;
                         text: "DETTAGLI TECNICI";
                     }
