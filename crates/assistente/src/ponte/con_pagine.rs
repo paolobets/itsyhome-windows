@@ -9,12 +9,14 @@
 //! campione del PC passa da `campione_pc`: la carta del PC e, se aperta, la pagina.
 
 use super::{aggiorna_modello, luci_accese_ora, ponte, scrivi_se_cambia, Ponte};
+use crate::moduli::aggiornato::sotto_aggiornamento;
 use crate::moduli::pagina_casa::{self, FILTRO_ALTRO};
 use crate::moduli::pagina_pc::{self, Quarto, RighePc};
 use crate::moduli::{casa, collegamenti, pagina_collegamenti, pc};
 use crate::pc_stats::StatPc;
 use crate::{CardUi, FiltroUi, Pannello, SintesiUi, StatoPaginaUi, TipoStatoPaginaUi};
 use casa_core::diagnosi::Contatore;
+use casa_core::eventi::StatoConnessione;
 use slint::{Model, ModelRc, SharedString};
 use std::time::{Duration, Instant};
 
@@ -29,6 +31,9 @@ pub(crate) struct CampionePc {
     stat: StatPc,
     cpu_pronta: bool,
     lente_lette: bool,
+    /// Quando è arrivato (per il sotto «aggiornato ora») e a che ora, «HH:MM».
+    arrivato: Instant,
+    alle: String,
 }
 
 /// Ciò che la pagina Casa scrive, calcolato coi dati di adesso (vedi `Ponte::pagina_casa`).
@@ -251,7 +256,17 @@ impl Ponte {
         PaginaCasa {
             indice: posto(&filtro),
             iniziale: posto(iniziale),
-            sintesi: pagina_casa::sintesi(&stato, &r1, &filtro, menu, accese, accese_casa, dati.as_deref()),
+            sintesi: {
+                let mut s = pagina_casa::sintesi(&stato, &r1, &filtro, menu, accese, accese_casa, dati.as_deref());
+                // A casa connessa e senza un altro sotto-testo («3 accese su 5» di una stanza): «aggiornato
+                // ora», rinnovato dal cambio di minuto, mai al secondo (Giro grafico, Task 7, A21).
+                if matches!(*stato, StatoConnessione::Connesso) && menu.is_some() && s.sotto.is_empty() {
+                    if let (Some(arrivato), Some(alle)) = (self.dati_istante.get(), dati.as_deref()) {
+                        s.sotto = sotto_aggiornamento(arrivato.elapsed(), alle).into();
+                    }
+                }
+                s
+            },
             stato: pagina_casa::stato(&stato, menu, fuori_da, self.riprova.get()),
             nota: pagina_casa::nota(&filtro, card.len()),
             filtro,
@@ -404,7 +419,7 @@ impl Ponte {
         }
         // La carta PC dallo stesso campione (prima che la CPU sia pronta: «—»).
         self.moduli_aggiorna_con("pc", pc::riassunto(cpu_pronta.then_some(&stat)));
-        *self.pc_campione.borrow_mut() = Some(CampionePc { stat, cpu_pronta, lente_lette });
+        *self.pc_campione.borrow_mut() = Some(CampionePc { stat, cpu_pronta, lente_lette, arrivato: Instant::now(), alle: super::adesso_hh_mm() });
         self.scrivi_pagina_pc();
     }
 
@@ -472,7 +487,13 @@ impl Ponte {
         let pronto = campione.as_ref().filter(|c| c.cpu_pronta).map(|c| &c.stat);
         // Titolo e tono della carta del PC: fuori soglia la testata ha gli occhietti (I2).
         let carta = pc::riassunto(pronto);
-        let sintesi = pagina_pc::sintesi(carta.tono, &carta.r1, self.volume_pc());
+        // Il sotto-testo «aggiornato ora»: solo con la misura pronta, e rinnovato dal cambio di
+        // minuto (`aggiorna_ora`), mai al secondo.
+        let aggiornato = campione
+            .as_ref()
+            .filter(|c| c.cpu_pronta)
+            .map_or_else(String::new, |c| sotto_aggiornamento(c.arrivato.elapsed(), &c.alle));
+        let sintesi = pagina_pc::sintesi(carta.tono, &carta.r1, &aggiornato);
         let (misure, righe, stato) = match campione.as_ref().filter(|_| scelta != Quarto::DaDecidere) {
             Some(c) => (
                 pagina_pc::misure(Some(&c.stat), c.cpu_pronta, c.lente_lette, scelta).to_vec(),
@@ -1328,4 +1349,55 @@ mod test {
         assert_eq!(s().tipo, TipoStatoPaginaUi::Pieno);
         assert!(!ponte.sveglia_riprova.running());
     }
+
+    /// A21: la sintesi di Casa e quella del PC hanno la riga tenue «aggiornato ora». Tre gradini, e
+    /// il testo si riscrive solo passando da uno all'altro: due scritture dello stesso gradino non
+    /// toccano nulla (niente ridisegno a riposo); fra 10 e 59 secondi «poco fa», poi l'ora del dato.
+    #[test]
+    fn sintesi_col_sotto_testo() {
+        use std::time::{Duration, Instant};
+        let vecchio = |s: u64| Instant::now().checked_sub(Duration::from_secs(s)).expect("istante");
+
+        // PC: il campione di adesso.
+        let (_s, ponte, p, _t) = pc_aperta();
+        ponte.campione_pc(campione(12.0, Some(37.0)), true, true);
+        assert_eq!((p.get_misure_sintesi().titolo.as_str(), p.get_misure_sintesi().sotto.as_str()), ("Tutto regolare", "aggiornato ora"));
+        azzera();
+        ponte.scrivi_pagina_pc();
+        ponte.scrivi_pagina_pc();
+        assert_eq!(scritte(), (0, 0), "lo stesso gradino non riscrive nulla");
+        // Il minuto dopo: «poco fa», poi l'ora del campione; ogni passo una scrittura sola.
+        let alle = ponte.pc_campione.borrow().as_ref().map(|c| c.alle.clone()).expect("campione");
+        ponte.pc_campione.borrow_mut().as_mut().expect("campione").arrivato = vecchio(30);
+        ponte.scrivi_pagina_pc();
+        assert_eq!(p.get_misure_sintesi().sotto, "aggiornato poco fa");
+        ponte.pc_campione.borrow_mut().as_mut().expect("campione").arrivato = vecchio(90);
+        ponte.scrivi_pagina_pc();
+        assert_eq!(p.get_misure_sintesi().sotto, format!("aggiornato alle {alle}"));
+        // Senza CPU pronta (il primo campione) la sintesi non dice «aggiornato».
+        ponte.campione_pc(campione(12.0, Some(37.0)), false, true);
+        assert_eq!(p.get_misure_sintesi().sotto, "");
+
+        // Casa: i dati arrivati adesso, a casa connessa, nella vista «Tutta la casa».
+        let (_s, ponte, p, _t) = casa_aperta(casa_di_prova(false, false));
+        ponte.ricevi(CasaEvento::Stato(StatoConnessione::Connesso));
+        ponte.ricevi(CasaEvento::Dati(Arc::new(casa_di_prova(false, false))));
+        assert_eq!(id_filtro(&p), FILTRO_TUTTA);
+        assert_eq!(p.get_comandi_sintesi().sotto, "aggiornato ora");
+        azzera();
+        ponte.scrivi_pagina_casa();
+        ponte.scrivi_pagina_casa();
+        assert_eq!(scritte(), (0, 0), "lo stesso gradino non riscrive nulla");
+        ponte.dati_istante.set(Some(vecchio(30)));
+        ponte.scrivi_pagina_casa();
+        assert_eq!(p.get_comandi_sintesi().sotto, "aggiornato poco fa");
+        ponte.dati_istante.set(Some(vecchio(120)));
+        ponte.scrivi_pagina_casa();
+        let alle = ponte.dati_delle.borrow().clone().expect("ora dei dati");
+        assert_eq!(p.get_comandi_sintesi().sotto, format!("aggiornato alle {alle}"));
+        // In una stanza il sotto-testo è già «2 accese su 3»: non lo sostituisce.
+        ponte.filtro_pagina("casa", "a0");
+        assert!(p.get_comandi_sintesi().sotto.contains("accese su"), "{}", p.get_comandi_sintesi().sotto);
+    }
+
 }

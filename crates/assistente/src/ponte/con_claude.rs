@@ -697,8 +697,8 @@ impl Ponte {
         self.porta_davanti_sessione(&id);
     }
 
-    /// Il clic vero: la catena salvata, poi il ripiego sull'ultimo terminale; la riga dice
-    /// «ultimo terminale usato» da quando si è ripiegato, e se non c'è nulla lo dice una voce.
+    /// Il clic vero: la catena salvata, poi il ripiego sull'ultimo terminale; lo stato
+    /// di ripiego si tiene (la riga non lo dice più), e se non c'è nulla lo dice una voce.
     #[cfg(any(windows, test))]
     fn porta_davanti_sessione(&self, id: &str) {
         let salvata = self.claude_catene.borrow().get(id).cloned().unwrap_or_default();
@@ -1252,18 +1252,6 @@ impl Ponte {
             (Vec::new(), Vec::new())
         };
         *self.claude_ordine.borrow_mut() = ordine;
-        // Per impronta: la catena c'è e raggiunge il terminale / è un Windows Terminal o un VS Code.
-        let (raggiungibili, a_finestre): (Vec<String>, Vec<String>) = {
-            let ripiego = self.claude_ripiego.borrow();
-            let catene = self.claude_catene.borrow();
-            let a_finestre = |c: &Vec<(u32, String)>| {
-                c.iter().any(|(_, n)| n.eq_ignore_ascii_case("WindowsTerminal.exe") || n.eq_ignore_ascii_case("Code.exe"))
-            };
-            (
-                catene.keys().filter(|id| !ripiego.contains(*id)).map(|id| claude::id_sessione(id)).collect(),
-                catene.iter().filter(|(_, c)| a_finestre(c)).map(|(id, _)| claude::id_sessione(id)).collect(),
-            )
-        };
         // Il permesso in attesa di ogni riga (la stessa regola che usa la pillola).
         let permessi = self.permessi_della_pagina();
         // La riga scelta non si perde (RC-53): resta sulla sua sessione, e se la sua riga è
@@ -1273,9 +1261,8 @@ impl Ponte {
         let voci: Vec<RigaModuloUi> = righe
             .iter()
             .map(|r| {
-                let (ripiego, a_finestra) = (!raggiungibili.contains(&r.id), a_finestre.contains(&r.id));
                 let permesso = permessi.get(&r.id).map(|(voce, posto, dati)| (voce.as_str(), *posto, dati));
-                pagina_agenti::riga(r, permesso, ripiego, a_finestra)
+                pagina_agenti::riga(r, permesso)
             })
             .collect();
         // Dalla pillola (ridisegno F2, Task 8): la prima scrittura dopo l'apertura sceglie la riga
@@ -1672,39 +1659,34 @@ mod test {
         assert!(portati_davanti().is_empty());
     }
 
-    /// Il filo intero: catena salvata -> raggiungibilità -> nota della riga della pagina. Se la
-    /// finestra della catena non c'è la riga lo dichiara («Apre l'ultimo terminale usato»); un clic
-    /// andato bene lo toglie, uno ripiegato lo rimette. La catena di prova finisce in Windows
-    /// Terminal: senza ripiego la nota dice che si porta davanti la finestra, non la scheda.
+    /// Il filo intero: catena salvata -> raggiungibilità -> stato di ripiego. La riga della pagina
+    /// non ha più nessuna nota sul terminale (Giro grafico, Task 7, A18): il ripiego si tiene
+    /// (un clic andato bene lo toglie, uno ripiegato lo rimette) ma la riga non lo dice.
     #[test]
-    fn la_riga_dichiara_il_ripiego_quando_puo_scattare() {
+    fn la_riga_non_dichiara_il_ripiego_ma_lo_stato_si_tiene() {
         let (_s, p, _pillola, _d) = ponte_di_prova();
         esito_prova(Esito::Sessione, true);
         let pannello = con_pannello(&p);
         p.casa().aggiorna_config(|c| c.claude.collegato = true);
-        let su_windows = |t: &str| if cfg!(windows) { t.to_owned() } else { String::new() };
-        let (ripiego, finestra) = (su_windows("Apre l'ultimo terminale usato"), su_windows("Apre la finestra del terminale, non la scheda"));
         p.vista_claude(true);
-        // Catena con finestra: nessun ripiego.
         con_catena(&p, "a", TipoEvento::UserPromptSubmit);
-        assert_eq!(pannello.get_elenco_righe().row_data(0).unwrap().nota.as_str(), finestra);
-        // Catena senza finestra (terminale chiuso, passaggio di consegne di Windows 11...).
+        assert!(!p.claude_ripiego.borrow().contains("a"));
         esito_prova(Esito::Ripiego, false);
         con_catena(&p, "b", TipoEvento::UserPromptSubmit);
-        let terminale = |id: &str| testo_terminale(&pannello, id);
-        assert_eq!(terminale("a"), finestra);
-        assert_eq!(terminale("b"), ripiego);
-        // Riaprendo la vista si rilegge: ora anche «a» non ha più la finestra.
+        assert!(p.claude_ripiego.borrow().contains("b"));
         p.vista_claude(false);
         p.vista_claude(true);
-        assert_eq!((terminale("a"), terminale("b")), (ripiego.clone(), ripiego.clone()));
-        // Un clic che ripiega lo dichiara da lì in poi; uno riuscito lo toglie.
+        assert!(p.claude_ripiego.borrow().contains("a") && p.claude_ripiego.borrow().contains("b"));
+        for id in ["a", "b"] {
+            assert_eq!(testo_terminale(&pannello, id), "", "nessuna nota sul terminale");
+            assert_eq!(riga_di(&pannello, id).azione_testo.as_str(), "Apri l'ultimo terminale");
+        }
         esito_prova(Esito::Sessione, true);
         p.claude_apri_terminale(&claude::id_sessione("a"));
-        assert_eq!(terminale("a"), finestra);
+        assert!(!p.claude_ripiego.borrow().contains("a"));
         esito_prova(Esito::Ripiego, true);
         p.claude_apri_terminale(&claude::id_sessione("a"));
-        assert_eq!(terminale("a"), ripiego);
+        assert!(p.claude_ripiego.borrow().contains("a"));
         esito_prova(Esito::Sessione, true);
     }
 
@@ -1929,23 +1911,6 @@ mod test {
         // Un clic andato bene non la mette.
         p.claude_apri_terminale(&claude::id_sessione("a"));
         assert!(p.attese.borrow().voce(ID_TERMINALE_MANCANTE).is_none());
-    }
-
-    /// La nota «finestra, non la scheda» solo per Windows Terminal e VS Code: una catena che finisce
-    /// in un altro terminale non la porta.
-    #[test]
-    fn l_avviso_della_finestra_solo_per_windows_terminal_e_vs_code() {
-        let (_s, p, _pillola, _d) = ponte_di_prova();
-        esito_prova(Esito::Sessione, true);
-        let pannello = con_pannello(&p);
-        p.casa().aggiorna_config(|c| c.claude.collegato = true);
-        p.vista_claude(true);
-        manda(&p, ev("a", TipoEvento::UserPromptSubmit));
-        p.claude_imposta_catena("a", vec![(5, "claude.exe".into()), (3, "wezterm-gui.exe".into())]);
-        con_catena(&p, "b", TipoEvento::UserPromptSubmit);
-        assert_eq!(testo_terminale(&pannello, "a"), "");
-        let attesa = if cfg!(windows) { "Apre la finestra del terminale, non la scheda" } else { "" };
-        assert_eq!(testo_terminale(&pannello, "b"), attesa);
     }
 
     #[test]
@@ -3657,7 +3622,12 @@ mod test {
             let s = pannello.get_elenco_sintesi();
             (s.spesa.to_string(), s.spesa_nota.to_string(), s.azione_id.to_string())
         };
-        assert_eq!(spesa(), (String::new(), "Aggiungi una chiave da amministratore nelle Impostazioni".into(), String::new()));
+        // Claude non collegato: nessun avviso nella testata.
+        assert_eq!(spesa(), (String::new(), String::new(), String::new()));
+        p.casa().aggiorna_config(|c| c.claude.collegato = true);
+        p.vista_claude(false);
+        p.vista_claude(true);
+        assert_eq!(spesa(), (String::new(), String::new(), pagina_agenti::CHIAVE.into()), "collegato senza chiave: il collegamento breve, non la nota grigia");
         // Con la chiave ma senza lettura: nessun dato, e «Dettagli».
         p.api_salva_ui("sk-ant-admin01-di-prova-1a2b");
         p.vista_claude(false);
@@ -3678,13 +3648,12 @@ mod test {
         p.api_arrivato(p.api_generazione.get(), "14:05".into(), Ok(r));
         assert_eq!(spesa().1, format!("aggiornato {}", claude::quando_alle(ieri, chrono::Utc::now(), &chrono::Local)));
         assert!(!spesa().1.starts_with("aggiornato alle "));
-        // La chiave tolta: torna la frase, «Dettagli» sparisce.
+        // La chiave tolta: «Dettagli» sparisce e torna il collegamento breve, senza nota grigia.
         p.api_togli_ui();
         p.vista_claude(false);
         p.vista_claude(true);
         let (valore, nota, azione) = spesa();
-        assert_eq!((valore.as_str(), azione.as_str()), ("", ""));
-        assert!(nota.starts_with("Aggiungi una chiave"));
+        assert_eq!((valore.as_str(), nota.as_str(), azione.as_str()), ("", "", pagina_agenti::CHIAVE));
     }
 
     // ─── Avvisi (Task 12) ────────────────────────────────────────────────────

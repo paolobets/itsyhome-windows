@@ -4,6 +4,7 @@
 //! non visto, lavora; a parità la più recente). La stessa sessione riceve l'azione «Apri il
 //! terminale» (`sessione_dell_azione`), così carta e azione non possono dire due cose diverse.
 
+use super::misura::{larghezza, Stile, MARGINE, SPAZIO_CON_AZIONE, SPAZIO_PIENO};
 use super::{riga, riga_con_nome, Azione, Riassunto, Tono, R1};
 use crate::attenzione::DatiPermesso;
 use crate::claude::{frase_errore_claude, id_sessione, nome_visto, strumento_italiano};
@@ -35,13 +36,24 @@ pub fn sessione_dell_azione<'a>(s: &'a Sessioni, permessi: &[PermessoInAttesa]) 
     s.elenco().into_iter().next().filter(|x| !(x.stato == Stato::Fatto && x.vista))
 }
 
-/// Il limite più alto col nome della finestra («7 giorni 61 %»); `None` se non ce ne sono.
-fn limite_piu_alto(limiti: (Option<&Limite>, Option<&Limite>)) -> Option<String> {
+/// Il limite più alto: (finestra, percentuale intera), «7 giorni», 61; `None` se non ce ne sono.
+fn limite_piu_alto(limiti: (Option<&Limite>, Option<&Limite>)) -> Option<(&'static str, u32)> {
     [("5 ore", limiti.0), ("7 giorni", limiti.1)]
         .into_iter()
         .filter_map(|(nome, l)| l.filter(|l| l.percentuale.is_finite()).map(|l| (nome, l.percentuale)))
         .reduce(|a, b| if b.1 > a.1 { b } else { a })
-        .map(|(nome, p)| format!("{nome} {} %", p.round().clamp(0.0, 100.0) as u32))
+        .map(|(nome, p)| (nome, p.round().clamp(0.0, 100.0) as u32))
+}
+
+/// Il limite più alto col suo nome, per la carta: «Claude 5 ore: 5 %» (Giro grafico, Task 7, A10:
+/// «5 ore 5 %» era un numero accanto a un altro numero).
+/// Accanto al bottone la riga ha 113 px: se «Claude 7 giorni: 61 %» non ci sta, la finestra si
+/// abbrevia («Claude 7 gg: 61 %»), mai il nome tagliato con «…».
+fn limite_per_la_carta(limiti: (Option<&Limite>, Option<&Limite>), con_azione: bool) -> Option<String> {
+    let (nome, p) = limite_piu_alto(limiti)?;
+    let intero = format!("Claude {nome}: {p} %");
+    let spazio = if con_azione { SPAZIO_CON_AZIONE } else { SPAZIO_PIENO } - MARGINE;
+    Some(if larghezza(&intero, Stile::Riga) <= spazio { intero } else { format!("Claude {}: {p} %", nome.replace("giorni", "gg")) })
 }
 
 /// Le risposte pronte di Agenti per la ricerca: «limiti»/«limite» → il limite più alto col nome
@@ -49,8 +61,8 @@ fn limite_piu_alto(limiti: (Option<&Limite>, Option<&Limite>)) -> Option<String>
 /// riga.
 pub fn risposte(limiti: (Option<&Limite>, Option<&Limite>), spesa: Option<&Importo>) -> Vec<Risposta> {
     let mut r = Vec::new();
-    if let Some(l) = limite_piu_alto(limiti) {
-        r.push(Risposta { modulo: "agenti", parole: &["limiti", "limite"], testo: format!("Claude {l}") });
+    if let Some((nome, p)) = limite_piu_alto(limiti) {
+        r.push(Risposta { modulo: "agenti", parole: &["limiti", "limite"], testo: format!("Claude {nome} {p} %") });
     }
     if let Some(s) = spesa {
         r.push(Risposta { modulo: "agenti", parole: &["spesa"], testo: format!("Spesa API del mese {}", s.in_dollari()) });
@@ -154,19 +166,19 @@ pub fn riassunto(
 /// La carta senza il titolo della testata (`riassunto` lo aggiunge).
 fn carta(collegato: bool, s: &Sessioni, limiti: (Option<&Limite>, Option<&Limite>), permessi: &[PermessoInAttesa]) -> Riassunto {
     if !collegato {
-        let collega = Azione { id: COLLEGA, testo: "Collega".into(), icona: "collegamenti", delicata: false };
+        let collega = Azione { id: COLLEGA, testo: "Collega".into(), icona: "spina", delicata: false };
         return fisso(Tono::Vuoto, "Da collegare".into(), "Collega Claude", Some(collega));
     }
     if !permessi.is_empty() {
         return col_permesso(s, permessi);
     }
-    let limite = limite_piu_alto(limiti);
+    let limite = |con_azione: bool| limite_per_la_carta(limiti, con_azione);
     let Some(una) = sessione_dell_azione(s, permessi) else {
         let n = s.elenco().len();
         return match n {
-            0 => fisso(Tono::Calmo, "A riposo".into(), limite.as_deref().unwrap_or("Pronto"), None),
-            1 => fisso(Tono::Calmo, "1 sessione".into(), limite.as_deref().unwrap_or("Nessun limite letto"), None),
-            n => fisso(Tono::Calmo, format!("{n} sessioni"), limite.as_deref().unwrap_or("Nessun limite letto"), None),
+            0 => fisso(Tono::Calmo, "A riposo".into(), limite(false).as_deref().unwrap_or("Pronto"), None),
+            1 => fisso(Tono::Calmo, "1 sessione".into(), limite(false).as_deref().unwrap_or("Nessun limite letto"), None),
+            n => fisso(Tono::Calmo, format!("{n} sessioni"), limite(false).as_deref().unwrap_or("Nessun limite letto"), None),
         };
     };
     let nome = nome_visto(&una.titolo, &una.cartella);
@@ -185,7 +197,7 @@ fn carta(collegato: bool, s: &Sessioni, limiti: (Option<&Limite>, Option<&Limite
         Stato::Fatto => con_nome(Tono::Fatto, "Ha finito", ("", &nome, ""), ""),
         Stato::Lavora => {
             let titolo = format!("{} al lavoro", s.lavorano());
-            match limite {
+            match limite(true) {
                 Some(l) => fisso(Tono::Attivo, titolo, &l, azione_terminale()),
                 None => {
                     let strumento = strumento_italiano(una.strumento.as_deref());
@@ -277,7 +289,7 @@ mod test {
         // Al lavoro: il limite più alto col nome; senza limiti nome e strumento.
         let lavora = sessioni(&[("a", TipoEvento::PreToolUse), ("b", TipoEvento::UserPromptSubmit)]);
         let r = riassunto(true, &lavora, limiti);
-        assert_eq!(vista(&r), (Tono::Attivo, "2 al lavoro", "7 giorni 61 %", Some("Apri il terminale")));
+        assert_eq!(vista(&r), (Tono::Attivo, "2 al lavoro", "Claude 7 gg: 61 %", Some("Apri il terminale")));
         assert_eq!(r.azione.as_ref().map(|a| a.id), Some(TERMINALE));
         assert_eq!(r.r1.fatto, "2 al lavoro");
         let r = riassunto(true, &sessioni(&[("a", TipoEvento::PreToolUse)]), nessuno);
@@ -285,7 +297,7 @@ mod test {
         assert_eq!(vista(&r), (Tono::Attivo, "1 al lavoro", "prog-a · Modifica", Some("Apri il terminale")));
         // A parità vince il limite delle 5 ore solo se è più alto.
         let alto = limite(80.0);
-        assert_eq!(riassunto(true, &lavora, (Some(&alto), Some(&sette))).sec, "5 ore 80 %");
+        assert_eq!(riassunto(true, &lavora, (Some(&alto), Some(&sette))).sec, "Claude 5 ore: 80 %");
 
         // L'errore: «{nome}: {frase}» per Narrator; accanto al bottone anche la frase più corta
         // non lascia al nome lo spazio minimo, la carta dice la frase.
@@ -307,13 +319,13 @@ mod test {
         // Ferme: i «fatto» già visti.
         let mut ferme = sessioni(&[("a", TipoEvento::Stop), ("b", TipoEvento::Stop)]);
         ferme.segna_viste();
-        assert_eq!(vista(&riassunto(true, &ferme, limiti)), (Tono::Calmo, "2 sessioni", "7 giorni 61 %", None));
+        assert_eq!(vista(&riassunto(true, &ferme, limiti)), (Tono::Calmo, "2 sessioni", "Claude 7 giorni: 61 %", None));
         assert_eq!(vista(&riassunto(true, &ferme, nessuno)), (Tono::Calmo, "2 sessioni", "Nessun limite letto", None));
         let mut una = sessioni(&[("a", TipoEvento::Stop)]);
         una.segna_viste();
         assert_eq!(vista(&riassunto(true, &una, nessuno)), (Tono::Calmo, "1 sessione", "Nessun limite letto", None));
 
-        assert_eq!(vista(&riassunto(true, &vuote, limiti)), (Tono::Calmo, "A riposo", "7 giorni 61 %", None));
+        assert_eq!(vista(&riassunto(true, &vuote, limiti)), (Tono::Calmo, "A riposo", "Claude 7 giorni: 61 %", None));
         assert_eq!(vista(&riassunto(true, &vuote, nessuno)), (Tono::Calmo, "A riposo", "Pronto", None));
         assert_eq!(riassunto(true, &vuote, nessuno).r1.fatto, "A riposo");
         assert_eq!(riassunto(true, &ferme, nessuno).r1.fatto, "2 sessioni");
@@ -503,4 +515,42 @@ mod test {
         assert_eq!(r.sec_intera, format!("{nome}: Problema di fatturazione"));
         assert_eq!(controlla("agenti", &r), Ok(()));
     }
+ 
+    /// A10: la riga della carta è il limite più alto col suo nome («Claude 5 ore: 5 %»), non «5 ore
+    /// 5 %»; accanto al bottone, se non ci sta intero, la finestra si abbrevia e il nome resta.
+    #[test]
+    fn carta_agenti_limite_col_nome() {
+        let (poco, tanto) = (limite(5.0), limite(3.0));
+        let lavora = sessioni(&[("a", TipoEvento::PreToolUse)]);
+        assert_eq!(riassunto(true, &lavora, (Some(&poco), Some(&tanto))).sec, "Claude 5 ore: 5 %");
+        // Senza bottone (nessuna sessione di cui parlare) c'è spazio per la finestra intera.
+        let riposo = Sessioni::new();
+        assert_eq!(riassunto(true, &riposo, (Some(&tanto), Some(&poco))).sec, "Claude 7 giorni: 5 %");
+        // Col bottone «Claude 7 giorni: 61 %» non ci sta: «7 gg», mai il nome tagliato.
+        let sette = limite(61.0);
+        let r = riassunto(true, &lavora, (None, Some(&sette)));
+        assert_eq!(r.sec, "Claude 7 gg: 61 %");
+        assert!(r.sec.starts_with("Claude "));
+        for r in [riassunto(true, &lavora, (Some(&poco), Some(&sette))), riassunto(true, &riposo, (Some(&limite(100.0)), None))] {
+            assert_eq!(controlla("agenti", &r), Ok(()), "{r:?}");
+            assert!(!r.sec.ends_with('…'));
+        }
+    }
+
+    /// A16: «Collega Claude» ha la spina, «Aggiungine uno» il «+»: due azioni, due icone, e nessuna
+    /// delle due è la catena dei Collegamenti.
+    #[test]
+    fn orologio_icone_d_azione_distinte() {
+        let collega = riassunto(false, &Sessioni::new(), (None, None)).azione.expect("Collega Claude");
+        let aggiungi = crate::moduli::collegamenti::riassunto(&[]).azione.expect("Aggiungine uno");
+        assert_eq!((collega.testo.as_str(), collega.icona), ("Collega", "spina"));
+        assert_eq!((aggiungi.testo.as_str(), aggiungi.icona), ("Aggiungi", "piu"));
+        assert_ne!(collega.icona, aggiungi.icona);
+        assert!(![collega.icona, aggiungi.icona].contains(&"collegamenti"));
+        // Le due icone esistono davvero (un nome sconosciuto darebbe un'immagine vuota).
+        for nome in [collega.icona, aggiungi.icona] {
+            assert!(crate::pannello::icona(nome).size().width > 0, "{nome}");
+        }
+    }
+
 }

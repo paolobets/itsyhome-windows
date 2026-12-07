@@ -392,6 +392,7 @@ impl Ponte {
             ("agenti", agenti::TERMINALE) => self.claude_apri_terminale(riga),
             ("agenti", agenti::COLLEGA) => self.azione_modulo(modulo, azione),
             ("agenti", pagina_agenti::DETTAGLI) => self.claude_apri_dettagli(),
+            ("agenti", pagina_agenti::CHIAVE) => apri_alla_sezione(SEZIONE_CLAUDE, || self.chiedi_impostazioni()),
             ("casa", casa::SPEGNI | casa::RIPROVA | casa::COLLEGA | casa::IMPOSTAZIONI) => self.azione_modulo_alle(modulo, azione, ora),
             ("casa", pagina_casa::SPEGNI_PREFERITI) => {
                 if self.azione_casa_armata(ora) {
@@ -405,13 +406,6 @@ impl Ponte {
             }
             ("collegamenti", pagina_collegamenti::MODIFICA | collegamenti::AGGIUNGI) => {
                 apri_alla_sezione(SEZIONE_COLLEGAMENTI, || self.chiedi_impostazioni());
-            }
-            // La pagina PC (Task 7): «Muto» / «Riattiva l'audio» della testata, come l'altoparlante
-            // (c'è solo con un'uscita audio, quindi solo su Windows).
-            #[cfg(windows)]
-            ("pc", crate::moduli::pagina_pc::MUTO) => {
-                let muto = self.volume.get().is_some_and(|s| s.muto);
-                self.muto_volume(!muto);
             }
             _ => eprintln!("azione di pagina sconosciuta: {modulo} {azione}"),
         }
@@ -466,9 +460,9 @@ mod test {
         let p = Pannello::new().expect("pannello");
         ponte.riempi(&p);
         ponte.pannello_aperto(&p);
-        assert_eq!(titolo(&p, 1), "Luci spente");
+        assert_eq!(titolo(&p, 1), "Tutto spento");
         ponte.ricevi(CasaEvento::Dati(Arc::new(menu(vec![], vec![vec![luce("light.a", true), luce("light.b", true)]]))));
-        assert_eq!(titolo(&p, 1), "2 luci");
+        assert_eq!(titolo(&p, 1), "2 luci accese");
         assert_eq!(titolo(&p, 2), "—", "il PC aspetta il primo campione");
 
         // Una voce bloccante della casa alza la carta (livelli collegati in `attese_cambiate`).
@@ -626,7 +620,7 @@ mod test {
         let p = Pannello::new().expect("pannello");
         ponte.riempi(&p);
         ponte.pannello_aperto(&p);
-        assert_eq!((titolo(&p, 3).as_str(), p.get_moduli().row_data(3).map(|m| m.tono)), ("Nessun link", Some(TonoModuloUi::Vuoto)));
+        assert_eq!((titolo(&p, 3).as_str(), p.get_moduli().row_data(3).map(|m| m.tono)), ("Nessuno", Some(TonoModuloUi::Vuoto)));
 
         let aperti = Rc::new(RefCell::new(Vec::<String>::new()));
         let a = aperti.clone();
@@ -643,8 +637,8 @@ mod test {
             }
         });
         ponte.moduli_aggiorna("collegamenti");
-        assert_eq!(titolo(&p, 3), "2 link");
-        assert_eq!(p.get_moduli().row_data(3).map(|m| m.narratore.to_string()).as_deref(), Some("Collegamenti, 2 link, Più usato: NAS, modulo 4 di 4, azione: Apri NAS"));
+        assert_eq!(titolo(&p, 3), "2");
+        assert_eq!(p.get_moduli().row_data(3).map(|m| m.narratore.to_string()).as_deref(), Some("Collegamenti, 2, Più usato: NAS, modulo 4 di 4, azione: Apri NAS"));
 
         // Tutti a zero: il primo. Il bottone apre quello e il pannello si chiude.
         ponte.azione_modulo("collegamenti", crate::moduli::collegamenti::APRI);
@@ -863,7 +857,7 @@ mod test {
         let p = Pannello::new().expect("pannello");
         ponte.riempi(&p);
         ponte.pannello_aperto(&p);
-        assert_eq!(titolo(&p, 1), "Luci spente");
+        assert_eq!(titolo(&p, 1), "Tutto spento");
         ponte.pannello_chiuso();
         let scritte = crate::ponte::RIGHE_SCRITTE.with(|c| c.get());
         for accese in [1, 3] {
@@ -871,16 +865,16 @@ mod test {
             ponte.ricevi(CasaEvento::Dati(Arc::new(menu(vec![], vec![luci]))));
         }
         assert!(ponte.moduli_vecchi.get(), "da rifare all'apertura");
-        assert_eq!(ponte.modello_moduli.row_data(1).map(|m| m.titolo.to_string()).as_deref(), Some("Luci spente"), "modello fermo");
+        assert_eq!(ponte.modello_moduli.row_data(1).map(|m| m.titolo.to_string()).as_deref(), Some("Tutto spento"), "modello fermo");
         // Il titolo uguale non basta (un modello riscritto con gli stessi valori passerebbe): le
         // scritture vere di `aggiorna_modello` in questo thread sono ferme.
         assert_eq!(crate::ponte::RIGHE_SCRITTE.with(|c| c.get()), scritte, "nessuna riga scritta a pannello chiuso");
-        assert_eq!(ponte.registro().nome_narrator(1), "Casa, Luci spente, Nessun sensore, modulo 2 di 4", "registro fermo");
+        assert_eq!(ponte.registro().nome_narrator(1), "Casa, Tutto spento, Nessun sensore, modulo 2 di 4", "registro fermo");
         ponte.ricevi(CasaEvento::Stato(StatoConnessione::Connesso));
         // Riapertura: i dati di adesso (l'ultimo), una volta sola.
         let p = Pannello::new().expect("pannello");
         ponte.riempi(&p);
-        assert_eq!(titolo(&p, 1), "3 luci");
+        assert_eq!(titolo(&p, 1), "3 luci accese");
         assert!(!ponte.moduli_vecchi.get(), "rifatti: niente più da rifare");
     }
 

@@ -17,28 +17,29 @@ pub fn piu_usato(c: &[Collegamento]) -> Option<&Collegamento> {
 }
 
 /// La carta dei Collegamenti. Nessun conteggio è mai «0»: senza collegamenti la carta è vuota e
-/// propone di aggiungerne uno. Testi corti come da scala (la carta ha 113 px con il bottone):
-/// «{n} link» e «Nessun link»; il nome intero resta per Narrator e per il bottone.
+/// propone di aggiungerne uno. Il bottone lascia al titolo 113 px: «4 collegamenti» (18 px) non ci
+/// sta, quindi il titolo è il numero (mono, grande) e la parola è quella della carta,
+/// «COLLEGAMENTI», la stessa della scheda («COLLEG.»), della pagina e di Narrator; mai «link»
+/// (Giro grafico, Task 7, A11). La riga è «Più usato: {nome}».
 pub fn riassunto(c: &[Collegamento]) -> Riassunto {
     let Some(primo) = piu_usato(c) else {
         return Riassunto {
             tono: Tono::Vuoto,
-            titolo: "Nessun link".into(),
+            titolo: "Nessuno".into(),
             titolo_numerico: false,
             sec: "Aggiungine uno".into(),
             sec_intera: "Aggiungine uno".into(),
-            azione: Some(Azione { id: AGGIUNGI, testo: "Aggiungi".into(), icona: "collegamenti", delicata: false }),
+            azione: Some(Azione { id: AGGIUNGI, testo: "Aggiungi".into(), icona: "piu", delicata: false }),
             r1: R1 { fatto: "Nessun collegamento".into(), valore: String::new() },
         };
     };
-    let titolo = format!("{} link", c.len());
     let intera = format!("Più usato: {}", primo.nome);
     // Se per il nome non resta spazio leggibile, la riga dice solo «Più usato».
     let sec = riga_con_nome("Più usato: ", &primo.nome, "", true).unwrap_or_else(|| "Più usato".into());
     Riassunto {
         tono: Tono::Calmo,
-        titolo,
-        titolo_numerico: false,
+        titolo: c.len().to_string(),
+        titolo_numerico: true,
         sec,
         sec_intera: intera,
         azione: Some(Azione { id: APRI, testo: format!("Apri {}", primo.nome), icona: "collegamenti", delicata: false }),
@@ -77,12 +78,12 @@ mod test {
     #[test]
     fn scala_per_numero() {
         let r = riassunto(&[col("nas", "NAS", 0, 0)]);
-        assert_eq!((r.tono, r.titolo.as_str(), r.sec.as_str()), (Tono::Calmo, "1 link", "Più usato: NAS"));
-        assert!(!r.titolo_numerico);
+        assert_eq!((r.tono, r.titolo.as_str(), r.sec.as_str()), (Tono::Calmo, "1", "Più usato: NAS"));
+        assert!(r.titolo_numerico);
         let a = r.azione.expect("azione");
         assert_eq!((a.id, a.testo.as_str()), (APRI, "Apri NAS"));
         let r = riassunto(&[col("a", "A", 1, 5), col("b", "Proxmox", 4, 9), col("c", "C", 2, 1)]);
-        assert_eq!((r.titolo.as_str(), r.sec.as_str()), ("3 link", "Più usato: Proxmox"));
+        assert_eq!((r.titolo.as_str(), r.sec.as_str()), ("3", "Più usato: Proxmox"));
         assert_eq!(r.sec_intera, "Più usato: Proxmox");
         assert_eq!(r.azione.map(|a| a.testo), Some("Apri Proxmox".to_owned()));
     }
@@ -150,9 +151,32 @@ mod test {
     fn nessun_collegamento() {
         let r = riassunto(&[]);
         assert_eq!(controlla("collegamenti", &r), Ok(()));
-        assert_eq!((r.tono, r.titolo.as_str(), r.sec.as_str()), (Tono::Vuoto, "Nessun link", "Aggiungine uno"));
+        assert_eq!((r.tono, r.titolo.as_str(), r.sec.as_str()), (Tono::Vuoto, "Nessuno", "Aggiungine uno"));
         assert!(!r.titolo.contains('0') && !r.sec.contains('0'), "{r:?}");
         let a = r.azione.expect("azione");
         assert_eq!((a.id, a.testo.as_str()), (AGGIUNGI, "Aggiungi"));
     }
+ 
+    /// A11 (scelta di Paolo, 10A): «collegamenti» ovunque; il nome breve della scheda è lo stesso
+    /// nome accorciato («COLLEG.»), mai un'altra parola; «link» non compare da nessuna parte.
+    #[test]
+    fn collegamenti_un_nome_solo() {
+        use crate::moduli::{MODULI, registro::Registro};
+        let id = MODULI.iter().find(|m| m.id == "collegamenti").expect("modulo");
+        assert_eq!((id.nome, id.nome_breve), ("Collegamenti", "Colleg."));
+        let radice = id.nome_breve.trim_end_matches('.').to_lowercase();
+        assert!(id.nome.to_lowercase().starts_with(&radice), "il nome breve è il nome accorciato");
+        // La pagina e la testata dicono la stessa parola.
+        for c in [vec![], vec![col("a", "NAS", 0, 0)], vec![col("a", "NAS", 0, 0), col("b", "Proxmox", 2, 1)]] {
+            let r = riassunto(&c);
+            let tutto = format!("{} {} {} {} {}", r.titolo, r.sec, r.sec_intera, r.r1.fatto, r.azione.as_ref().map_or("", |a| a.testo.as_str()));
+            assert!(!tutto.to_lowercase().contains("link"), "{tutto}");
+            assert!(r.r1.fatto.to_lowercase().contains("collegament"), "{}", r.r1.fatto);
+        }
+        // E la carta, nel registro, ha il nome intero per Narrator e quello breve per la scheda.
+        let mut reg = Registro::nuovo(&[]);
+        reg.aggiorna("collegamenti", riassunto(&[col("a", "NAS", 0, 0)])).unwrap();
+        assert!(reg.nome_narrator(3).starts_with("Collegamenti, "));
+    }
+
 }

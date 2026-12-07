@@ -42,6 +42,20 @@ pub fn frase_errore_breve(e: &str) -> &'static str {
     }
 }
 
+/// Il titolo della carta connessa: «4 luci accese», «1 luce accesa», «Tutto spento». Col bottone
+/// «Spegni tutte» il titolo ha 113 px: con tante luci accese «12 luci accese» non ci sta e resta
+/// «12 accese» (la carta dice già «CASA»), mai il vecchio «12 luci»; lo stesso per «1 luce accesa»,
+/// che col bottone sfora di 0,06 px.
+fn titolo_luci(accese: usize, con_azione: bool) -> String {
+    let (intero, corto) = match accese {
+        0 => return "Tutto spento".into(),
+        1 => ("1 luce accesa".to_owned(), "1 accesa".to_owned()),
+        n => (format!("{n} luci accese"), format!("{n} accese")),
+    };
+    let spazio = if con_azione { misura::SPAZIO_CON_AZIONE } else { misura::SPAZIO_PIENO } - misura::MARGINE;
+    if misura::larghezza(&intero, misura::Stile::Titolo) <= spazio { intero } else { corto }
+}
+
 /// La temperatura di dentro: il primo sensore di temperatura disponibile fra i preferiti, poi
 /// nelle stanze (lo stesso di `riga_stato`), con un decimale al più e la virgola («21,5°»).
 fn dentro(menu: &MenuData) -> Option<String> {
@@ -136,11 +150,9 @@ fn carta_di(stato: &StatoConnessione, menu: Option<&MenuData>, accese: usize, da
             let spegni = (accese > 0).then(|| azione(SPEGNI, "Spegni tutte", "spegni")).flatten();
             let (temperature, intere) = temperature(m, spegni.is_some())
                 .unwrap_or_else(|| ("Nessun sensore".into(), "Nessun sensore".into()));
-            let titolo = match accese {
-                0 => "Luci spente".to_owned(),
-                1 => "1 luce".to_owned(),
-                n => format!("{n} luci"),
-            };
+            // Le luci a parole, come la testata: «4 luci accese», mai «3 luci» (non si sa se accese
+            // o in tutto); a luci spente «Tutto spento» (Giro grafico, Task 7, A10).
+            let titolo = titolo_luci(accese, spegni.is_some());
             let mut r = fisso(Tono::Calmo, titolo, &temperature, spegni);
             r.sec_intera = intere;
             r
@@ -244,19 +256,19 @@ mod test {
         // stanno tutte e due, quella di dentro).
         let m = casa(4, Some("9.04"), Some(9.4));
         let r = riassunto(&S::Connesso, Some(&m), Some("10:42"));
-        assert_eq!(vista(&r), (Tono::Calmo, "4 luci", "9° dentro, 9° fuori", Some("Spegni tutte")));
+        assert_eq!(vista(&r), (Tono::Calmo, "4 luci accese", "9° dentro, 9° fuori", Some("Spegni tutte")));
         assert_eq!(r.azione.map(|a| a.id), Some(SPEGNI));
         let m = casa(4, Some("21.53"), Some(9.4));
         let r = riassunto(&S::Connesso, Some(&m), None);
         assert_eq!(r.sec, "21,5° dentro");
         assert_eq!(r.sec_intera, "21,5° dentro, 9° fuori", "Narrator le legge tutte e due");
         assert_eq!(riassunto(&S::Connesso, Some(&casa(0, Some("21.53"), Some(9.4))), None).sec, "21,5° dentro, 9° fuori");
-        assert_eq!(riassunto(&S::Connesso, Some(&casa(1, Some("21"), None)), None).titolo, "1 luce");
+        assert_eq!(riassunto(&S::Connesso, Some(&casa(1, Some("21"), None)), None).titolo, "1 accesa", "col bottone «1 luce accesa» è 0,06 px oltre lo spazio");
         assert_eq!(riassunto(&S::Connesso, Some(&casa(1, Some("21"), None)), None).sec, "21° dentro");
         assert_eq!(riassunto(&S::Connesso, Some(&casa(1, None, Some(-3.0))), None).sec, "-3° fuori");
-        assert_eq!(vista(&riassunto(&S::Connesso, Some(&casa(0, Some("19.0"), Some(9.0))), None)), (Tono::Calmo, "Luci spente", "19° dentro, 9° fuori", None));
-        assert_eq!(vista(&riassunto(&S::Connesso, Some(&casa(0, None, None)), None)), (Tono::Calmo, "Luci spente", "Nessun sensore", None));
-        assert_eq!(vista(&riassunto(&S::Connesso, Some(&casa(3, None, None)), None)), (Tono::Calmo, "3 luci", "Nessun sensore", Some("Spegni tutte")));
+        assert_eq!(vista(&riassunto(&S::Connesso, Some(&casa(0, Some("19.0"), Some(9.0))), None)), (Tono::Calmo, "Tutto spento", "19° dentro, 9° fuori", None));
+        assert_eq!(vista(&riassunto(&S::Connesso, Some(&casa(0, None, None)), None)), (Tono::Calmo, "Tutto spento", "Nessun sensore", None));
+        assert_eq!(vista(&riassunto(&S::Connesso, Some(&casa(3, None, None)), None)), (Tono::Calmo, "3 luci accese", "Nessun sensore", Some("Spegni tutte")));
     }
 
     /// C1: le luci accese le dice il chiamante (con lo stato ottimistico dei tocchi), non il menu:
@@ -267,11 +279,11 @@ mod test {
         use StatoConnessione as S;
         let m = casa(4, Some("21"), None);
         let r = super::riassunto(&S::Connesso, Some(&m), 2, None);
-        assert_eq!((r.titolo.as_str(), r.r1.fatto.as_str(), r.azione.as_ref().map(|a| a.id)), ("2 luci", "2 luci accese", Some(SPEGNI)));
+        assert_eq!((r.titolo.as_str(), r.r1.fatto.as_str(), r.azione.as_ref().map(|a| a.id)), ("2 luci accese", "2 luci accese", Some(SPEGNI)));
         let r = super::riassunto(&S::Connesso, Some(&m), 1, None);
-        assert_eq!((r.titolo.as_str(), r.r1.fatto.as_str()), ("1 luce", "1 luce accesa"));
+        assert_eq!((r.titolo.as_str(), r.r1.fatto.as_str()), ("1 accesa", "1 luce accesa"));
         let r = super::riassunto(&S::Connesso, Some(&m), 0, None);
-        assert_eq!((r.titolo.as_str(), r.r1.fatto.as_str(), r.azione.is_none()), ("Luci spente", "Luci spente", true));
+        assert_eq!((r.titolo.as_str(), r.r1.fatto.as_str(), r.azione.is_none()), ("Tutto spento", "Luci spente", true));
         // Con un tocco in corso il conteggio è quello ottimistico, non quello del menu.
         let mut o = Ottimismo::<bool>::default();
         for id in ["light.l0", "light.l1", "light.l2", "light.l3"] {
@@ -355,7 +367,7 @@ mod test {
         }
         assert_eq!(riassunto(&S::Connesso, menu[1].as_ref(), None).r1.fatto, "100 luci accese");
         let cento = riassunto(&S::Connesso, menu[1].as_ref(), None);
-        assert_eq!((cento.titolo.as_str(), cento.sec.as_str()), ("100 luci", "-12,6° dentro"), "accanto al bottone resta dentro");
+        assert_eq!((cento.titolo.as_str(), cento.sec.as_str()), ("100 accese", "-12,6° dentro"), "accanto al bottone resta dentro");
         let spente = riassunto(&S::Connesso, menu[2].as_ref(), None);
         assert_eq!(spente.sec, "-12,6° dentro, -12° fuori", "senza bottone ci stanno tutte e due");
     }
@@ -375,4 +387,25 @@ mod test {
         assert!(!r.titolo.contains('0') && !r.sec.contains('0'), "nessuna luce accesa: parole, non zero: {r:?}");
         assert!(!r.r1.fatto.contains('0') && !r.r1.valore.contains('0'), "nessuna luce accesa: «Luci spente»: {r:?}");
     }
+ 
+    /// A10: la carta dice «N luci accese» o «Tutto spento», mai «3 luci» (accese o in tutto?). Coi
+    /// numeri a due cifre, dove col bottone «Spegni tutte» il titolo intero non ci sta, «12 accese».
+    #[test]
+    fn carta_casa_luci_accese() {
+        use StatoConnessione as S;
+        let titolo = |n: usize| super::riassunto(&S::Connesso, Some(&casa(n, None, None)), n, None).titolo;
+        assert_eq!(titolo(0), "Tutto spento");
+        assert_eq!(titolo(1), "1 accesa", "col bottone «1 luce accesa» sfora di 0,06 px");
+        assert_eq!(super::riassunto(&S::Connesso, Some(&casa(1, None, None)), 1, None).r1.fatto, "1 luce accesa");
+        assert_eq!(titolo(4), "4 luci accese");
+        for n in 0..=100 {
+            let t = titolo(n);
+            assert!(!t.ends_with(" luci") && !t.ends_with(" luce"), "mai «{n} luci» senza «accese»: {t}");
+            assert_eq!(controlla("casa", &super::riassunto(&S::Connesso, Some(&casa(n, None, None)), n, None)), Ok(()), "{t}");
+        }
+        assert_eq!(titolo(12), "12 accese");
+        // La testata della pagina resta a parole intere.
+        assert_eq!(super::riassunto(&S::Connesso, Some(&casa(12, None, None)), 12, None).r1.fatto, "12 luci accese");
+    }
+
 }

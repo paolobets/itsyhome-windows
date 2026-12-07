@@ -9,8 +9,6 @@ use super::pc::SOGLIA_CARICO;
 use crate::pc_stats::{formatta_byte, StatPc, StatoBatteria, SOGLIA_BATTERIA_INFO, SOGLIA_BATTERIA_SCARICA};
 use crate::{MisuraUi, RigaMisuraUi, SintesiUi, StatoPaginaUi, TipoRigaMisuraUi, TipoStatoPaginaUi};
 
-/// «Muto» / «Riattiva l'audio»: l'azione della testata (l'audio del PC).
-pub const MUTO: &str = "pc.muto";
 /// Gli id delle righe della pagina (le azioni e il fuoco si dicono con questi).
 pub const WIFI: &str = "pc.wifi";
 pub const BLUETOOTH: &str = "pc.bluetooth";
@@ -220,7 +218,7 @@ fn quarto(stat: Option<&StatPc>, scelta: Quarto, lente_lette: bool) -> MisuraUi 
                 let scarica = b.scollegata() && b.percentuale <= SOGLIA_BATTERIA_INFO;
                 let (dettaglio, tono) = match b.stato {
                     StatoBatteria::InCarica => ("In carica", Tono::Fatto),
-                    StatoBatteria::Piena => ("Carica", Tono::Fatto),
+                    StatoBatteria::Piena => ("Carica completa", Tono::Fatto),
                     StatoBatteria::Scarica if scarica => ("A batteria", Tono::Guarda),
                     StatoBatteria::Scarica => ("A batteria", Tono::Calmo),
                     StatoBatteria::Sconosciuto => ("", Tono::Calmo),
@@ -361,27 +359,23 @@ pub fn righe(r: &RighePc) -> Vec<RigaMisuraUi> {
     }
     v.push(RigaMisuraUi {
         attiva: true,
-        ..riga(RIMANDI, TipoRigaMisuraUi::Rimandi, "Windows", "", "Windows, apre le impostazioni del Wi-Fi e del Bluetooth".into())
+        ..riga(RIMANDI, TipoRigaMisuraUi::Rimandi, "Impostazioni di Windows", "", "Impostazioni di Windows, apre quelle del Wi-Fi e del Bluetooth".into())
     });
     v
 }
 
 /// La sintesi in cima alla pagina: il titolo è `r1.fatto` della carta e il tono è quello della
 /// carta (`tono`, da `pc::riassunto`: con CPU, RAM o batteria fuori soglia «Guarda», e la testata
-/// mostra gli occhietti, revisione finale di F3, I2); l'azione è «Muto» (o «Riattiva l'audio» da
-/// muto) e c'è solo con un'uscita audio. Secondaria e senza icona: in F3 la sola azione primaria è
-/// «Spegni tutte» di Casa.
-pub fn sintesi(tono: Tono, r1: &R1, volume: Option<(f32, bool)>) -> SintesiUi {
-    let (azione_id, azione_testo) = match volume {
-        Some((_, true)) => (MUTO, "Riattiva l'audio"),
-        Some((_, false)) => (MUTO, "Muto"),
-        None => ("", ""),
-    };
+/// mostra gli occhietti, revisione finale di F3, I2); il sotto è «aggiornato ora» (`aggiornato`,
+/// da `moduli::aggiornato`; vuoto prima del primo campione). Nessuna azione: «Muto» sta solo nel
+/// pulsante del volume della barra e nella riga del volume (Giro grafico, Task 7, A25).
+pub fn sintesi(tono: Tono, r1: &R1, aggiornato: &str) -> SintesiUi {
     SintesiUi {
         tono: tono_ui(tono),
         titolo: r1.fatto.as_str().into(),
-        azione_id: azione_id.into(),
-        azione_testo: azione_testo.into(),
+        sotto: aggiornato.into(),
+        azione_id: "".into(),
+        azione_testo: "".into(),
         azione_primaria: false,
         // Mai l'`Image` vuota (non è uguale a se stessa: la sintesi sarebbe sempre «cambiata»).
         azione_icona: icona("nessuna"),
@@ -473,7 +467,7 @@ mod test {
         let m = misure(Some(&con_batteria(60.0, StatoBatteria::Scarica)), true, true);
         assert_eq!((m[3].dettaglio.as_str(), m[3].tono), ("A batteria", TonoModuloUi::Calmo));
         let m = misure(Some(&con_batteria(100.0, StatoBatteria::Piena)), true, true);
-        assert_eq!((m[3].dettaglio.as_str(), m[3].tono), ("Carica", TonoModuloUi::Fatto));
+        assert_eq!((m[3].dettaglio.as_str(), m[3].tono), ("Carica completa", TonoModuloUi::Fatto));
 
         // Con la batteria e senza GPU il dettaglio della CPU è vuoto.
         assert_eq!(misure(Some(&con_batteria(84.0, StatoBatteria::Scarica)), true, true)[0].dettaglio.as_str(), "");
@@ -585,7 +579,7 @@ mod test {
             let s = con_batteria(percentuale, stato);
             let carta = misure(Some(&s), true, true)[3].tono;
             let r = super::super::pc::riassunto(Some(&s));
-            (carta, sintesi(r.tono, &r.r1, None).tono)
+            (carta, sintesi(r.tono, &r.r1, "").tono)
         };
         assert_eq!(pagina(20.0, StatoBatteria::Scarica), (TonoModuloUi::Guarda, TonoModuloUi::Guarda), "20 % compreso");
         assert_eq!(pagina(5.0, StatoBatteria::Scarica), (TonoModuloUi::Guarda, TonoModuloUi::Guarda));
@@ -597,7 +591,7 @@ mod test {
         // La CPU oltre la soglia porta «Guarda» anche nella sintesi della pagina.
         let carica = StatPc { cpu_pct: Some(91.0), ..stat() };
         let r = super::super::pc::riassunto(Some(&carica));
-        assert_eq!(sintesi(r.tono, &r.r1, None).tono, TonoModuloUi::Guarda);
+        assert_eq!(sintesi(r.tono, &r.r1, "").tono, TonoModuloUi::Guarda);
     }
 
     /// CPU o RAM da 85 % in su sono «attivo»; sotto, calmo. La batteria in carica è «fatto».
@@ -649,7 +643,7 @@ mod test {
         assert_eq!(r[1].narratore.as_str(), "Bluetooth, acceso, Cuffie finte 70 %");
         assert_eq!((r[2].nome.as_str(), r[2].valore.as_str(), r[2].acceso, r[2].attiva), ("Volume", "40 %", true, true));
         assert_eq!(r[2].narratore.as_str(), "Volume 40 %");
-        assert_eq!((r[3].nome.as_str(), r[3].attiva), ("Windows", true));
+        assert_eq!((r[3].nome.as_str(), r[3].attiva), ("Impostazioni di Windows", true));
         assert!(r.iter().all(|k| k.errore.is_empty()));
 
         // Il Wi-Fi acceso senza nome né velocità, spento; il Bluetooth acceso senza cuffie, spento.
@@ -700,20 +694,18 @@ mod test {
         assert_eq!(e.iter().filter(|k| k.narratore.contains(rifiuto)).count(), 1);
     }
 
-    /// «Muto» con l'audio, «Riattiva l'audio» da muto, nessuna azione senza uscita audio; il
-    /// titolo è `r1.fatto`. Prima del campione la pagina è al primo avvio, «Lettura in corso».
+    /// Nessuna azione nella testata («Muto» è solo nella barra e nella riga del volume); il sotto è
+    /// quello passato; il titolo è `r1.fatto`. Prima del campione la pagina è al primo avvio, «Lettura in corso».
     #[test]
     fn sintesi_e_stato() {
         let r1 = R1 { fatto: "Tutto regolare".into(), valore: String::new() };
-        let s = sintesi(Tono::Calmo, &r1, Some((0.4, false)));
-        assert_eq!((s.titolo.as_str(), s.azione_id.as_str(), s.azione_testo.as_str(), s.azione_primaria), ("Tutto regolare", MUTO, "Muto", false));
+        let s = sintesi(Tono::Calmo, &r1, "aggiornato ora");
+        assert_eq!((s.titolo.as_str(), s.sotto.as_str(), s.azione_id.as_str(), s.azione_testo.as_str()), ("Tutto regolare", "aggiornato ora", "", ""), "nessun «Muto» nella testata");
         assert_eq!(s.tono, TonoModuloUi::Calmo);
-        let s = sintesi(Tono::Calmo, &r1, Some((0.4, true)));
-        assert_eq!((s.azione_id.as_str(), s.azione_testo.as_str()), (MUTO, "Riattiva l'audio"));
-        let s = sintesi(Tono::Calmo, &r1, None);
-        assert_eq!((s.titolo.as_str(), s.azione_id.as_str(), s.azione_testo.as_str()), ("Tutto regolare", "", ""));
+        let s = sintesi(Tono::Calmo, &r1, "");
+        assert_eq!((s.titolo.as_str(), s.sotto.as_str()), ("Tutto regolare", ""));
         let r1 = R1 { fatto: "CPU 91 %".into(), valore: String::new() };
-        let s = sintesi(Tono::Guarda, &r1, None);
+        let s = sintesi(Tono::Guarda, &r1, "");
         assert_eq!((s.titolo.as_str(), s.tono), ("CPU 91 %", TonoModuloUi::Guarda), "il tono della carta");
 
         let primo = stato(None, false);
@@ -871,7 +863,7 @@ mod test {
             }
         }
         let r1 = R1 { fatto: "Tutto regolare".into(), valore: String::new() };
-        for v in [Some((0.4, false)), Some((0.4, true)), None] {
+        for v in ["aggiornato ora", "aggiornato poco fa", "aggiornato alle 09:12"] {
             let s = sintesi(Tono::Calmo, &r1, v);
             testi.extend([s.titolo.to_string(), s.sotto.to_string(), s.azione_testo.to_string()]);
         }

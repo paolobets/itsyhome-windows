@@ -9,6 +9,7 @@
 //! cambia un loro dato (`ponte::con_moduli`).
 
 pub mod agenti;
+pub mod aggiornato;
 pub mod casa;
 pub mod collegamenti;
 pub mod misura;
@@ -112,7 +113,7 @@ pub const MODULI: [Identita; 4] = [
     Identita { id: "agenti", nome: "Agenti", nome_breve: "Agenti", icona: "agenti" },
     Identita { id: "casa", nome: "Casa", nome_breve: "Casa", icona: "casa" },
     Identita { id: "pc", nome: "PC", nome_breve: "PC", icona: "pc" },
-    Identita { id: "collegamenti", nome: "Collegamenti", nome_breve: "Link", icona: "collegamenti" },
+    Identita { id: "collegamenti", nome: "Collegamenti", nome_breve: "Colleg.", icona: "collegamenti" },
 ];
 
 /// L'azione di una carta (il bottone tondo): `id` lo ritraduce il modulo, `testo` è per Narrator

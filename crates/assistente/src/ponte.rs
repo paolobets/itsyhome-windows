@@ -804,6 +804,8 @@ pub struct Ponte {
     /// Ora (HH:MM) degli ultimi dati arrivati dalla casa: senza connessione la vista Casa dice di
     /// quando sono i valori che mostra.
     dati_delle: RefCell<Option<String>>,
+    /// Il momento di quegli stessi dati, per il sotto-testo «aggiornato ora» della pagina Casa.
+    dati_istante: Cell<Option<Instant>>,
     /// Ultima vista della pillola mostrata, per non riscriverla senza motivo.
     mostrato: RefCell<Option<VistaPillola>>,
     /// Gira solo mentre qualcosa scade da solo (contento, i 20 s di un'attenzione, la sfumatura di
@@ -1035,6 +1037,7 @@ pub fn collega(
         stato: RefCell::new(StatoConnessione::Disconnesso),
         menu: RefCell::new(None),
         dati_delle: RefCell::new(None),
+        dati_istante: Cell::new(None),
         errori: RefCell::new(HashMap::new()),
         pagina_aperta: Cell::new(None),
         comandi_filtri: Rc::new(VecModel::default()),
@@ -1221,7 +1224,7 @@ pub fn collega(
 }
 
 /// L'ora per i dettagli tecnici («14:02 · …»).
-fn adesso_hh_mm() -> String {
+pub(crate) fn adesso_hh_mm() -> String {
     chrono::Local::now().format("%H:%M").to_string()
 }
 
@@ -1344,6 +1347,7 @@ impl Ponte {
                 sorgenti_lati::casa(&menu);
                 *self.menu.borrow_mut() = Some(menu);
                 *self.dati_delle.borrow_mut() = Some(adesso_hh_mm());
+                self.dati_istante.set(Some(Instant::now()));
                 // Il garage, il cancello o la serratura che si stava tenendo premuti sono cambiati:
                 // la pressione non vale più (il verbo è un altro, o non c'è più).
                 self.delicata_dopo_dati();
@@ -3911,14 +3915,14 @@ pub(crate) mod test {
         p.ricevi(CasaEvento::Dati(Arc::new(menu(vec![], vec![vec![luce("light.a", true), luce("light.b", true), luce("light.c", false)]]))));
         let accese = |p: &Ponte| luci_accese_ora(p.menu.borrow().as_ref().unwrap(), &p.ottimismo.borrow()).len();
         assert_eq!(accese(&p), 2);
-        assert_eq!(carta_casa(&p), ("2 luci".into(), true));
+        assert_eq!(carta_casa(&p), ("2 luci accese".into(), true));
 
         p.spegni_tutte();
         // I dati veri dicono ancora due accese: la conferma di HA non è arrivata.
         let veri = luci_accese_ora(p.menu.borrow().as_ref().unwrap(), &Ottimismo::default()).len();
         assert_eq!(veri, 2, "il menu è quello di prima");
         assert_eq!(accese(&p), 0, "la vista ottimistica: nessuna luce accesa");
-        assert_eq!(carta_casa(&p), ("Luci spente".into(), false), "la carta non ha più «Spegni tutte»");
+        assert_eq!(carta_casa(&p), ("Tutto spento".into(), false), "la carta non ha più «Spegni tutte»");
         let r = casa::riassunto(&p.stato.borrow(), p.menu.borrow().as_deref(), accese(&p), None);
         assert!(r.azione.is_none() && r.r1.fatto == "Luci spente", "{r:?}");
 
@@ -3932,11 +3936,11 @@ pub(crate) mod test {
         // Una conferma negativa riporta la luce: la vista e la carta tornano a dirlo.
         p.ricevi(CasaEvento::Esito { entity_id: "light.b".into(), numero: nb, ok: false, errore: Some("guasto".into()) });
         assert_eq!(accese(&p), 1);
-        assert_eq!(carta_casa(&p), ("1 luce".into(), true), "la carta segue anche un comando fallito");
+        assert_eq!(carta_casa(&p), ("1 accesa".into(), true), "la carta segue anche un comando fallito");
         // Il comando non confermato in tempo riporta anche l'altra.
         p.ottimismo_scaduto(Instant::now() + Duration::from_secs(6));
         assert_eq!(accese(&p), 2);
-        assert_eq!(carta_casa(&p), ("2 luci".into(), true));
+        assert_eq!(carta_casa(&p), ("2 luci accese".into(), true));
     }
 
     /// Una luce che si accende con un tocco entra subito nella vista (stesso stato ottimistico), e

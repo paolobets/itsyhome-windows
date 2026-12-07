@@ -72,7 +72,7 @@ thread_local! {
 }
 
 /// Le icone che Rust passa all'interfaccia: un solo elenco, nome e SVG insieme.
-const ICONE_SVG: [(&str, &[u8]); 20] = [
+const ICONE_SVG: [(&str, &[u8]); 22] = [
     ("panoramica", include_bytes!("../assets/icone/panoramica.svg")),
     // Il modulo Agenti (ridisegno F1): il terminale di Lucide (ISC).
     ("agenti", include_bytes!("../assets/icone/lucide/terminal.svg")),
@@ -102,6 +102,10 @@ const ICONE_SVG: [(&str, &[u8]); 20] = [
     ("impostazioni", include_bytes!("../assets/icone/lucide/settings.svg")),
     // La riga «Chiedi a HIRIS» della ricerca (ridisegno F5, Task 3; Lucide «sparkles», ISC).
     ("hiris", include_bytes!("../assets/icone/lucide/sparkles.svg")),
+    // Le azioni d'invito della Panoramica (Giro grafico, Task 7, A16): la spina di «Collega» e il
+    // «+» di «Aggiungi» (Lucide «plug» e «plus», ISC), distinte dalla catena dei Collegamenti.
+    ("spina", include_bytes!("../assets/icone/lucide/plug.svg")),
+    ("piu", include_bytes!("../assets/icone/lucide/plus.svg")),
     // Un'icona che non disegna nulla, per i posti dove un'azione non ne ha una. Non si lascia
     // l'`Image` vuota: in Slint un'immagine vuota non è uguale a se stessa, e una riga che la
     // contiene risulterebbe sempre cambiata (e sempre riscritta).
@@ -226,6 +230,10 @@ fn aggiorna_ora(ponte: &Ponte, pannello: &Pannello) {
     // La data breve cambia a mezzanotte, e nel minuto nuovo se ne approfitta per rileggere tutto:
     // `riga_sinistra` si riscrive solo se il testo è diverso.
     ponte.aggiorna_riga_sinistra(pannello);
+    // Il sotto «aggiornato …» di Casa e del PC cambia gradino con il tempo: lo rinnova lo stesso
+    // cambio di minuto (nessun timer nuovo); le pagine si riscrivono solo se il testo è cambiato.
+    ponte.scrivi_pagina_casa();
+    ponte.scrivi_pagina_pc();
 }
 
 /// Il campione ha letto le fonti lente (dischi, reti e GPU): erano chieste tutte (solo a pagina PC
@@ -846,7 +854,7 @@ mod test {
         assert_eq!(ids, ["panoramica", "agenti", "casa", "pc", "collegamenti"]);
         // Sulla scheda il nome breve maiuscolo, per Narrator il nome intero.
         let nomi: Vec<String> = voci.iter().map(|v| v.nome.to_string()).collect();
-        assert_eq!(nomi, ["PANORAMICA", "AGENTI", "CASA", "PC", "LINK"]);
+        assert_eq!(nomi, ["PANORAMICA", "AGENTI", "CASA", "PC", "COLLEG."]);
         assert_eq!(voci[4].narratore, "Collegamenti, scheda 5 di 5");
         for app in voci.iter() {
             let dimensioni = app.icona.size();

@@ -16,6 +16,12 @@ use gestione_protocollo::testo_pulito;
 
 /// L'azione «Dettagli» della sintesi: la spesa API nel dettaglio (solo con la chiave).
 pub const DETTAGLI: &str = "agenti.dettagli";
+/// «Spesa: aggiungi la chiave ›»: il collegamento breve della sintesi, solo con Claude collegato e
+/// senza chiave da amministratore; apre le Impostazioni sulla sezione di Claude (Giro grafico, Task
+/// 7, A14: l'avviso non occupa più il posto dei limiti, e prima di collegare Claude non c'è).
+pub const CHIAVE: &str = "agenti.chiave";
+/// Il testo di quel collegamento breve.
+const TESTO_CHIAVE: &str = "Spesa: aggiungi la chiave ›";
 
 /// Il fornitore, come parola (mai come colore).
 const FORNITORE: &str = "Claude";
@@ -30,10 +36,10 @@ fn sessioni(n: usize) -> String {
 }
 
 /// Una riga della pagina: una sessione, col permesso in attesa se ne ha uno (`(id della voce,
-/// indice nel modello delle attese, dati)`). `ripiego`: il terminale della sessione non si
-/// raggiunge e il clic apre l'ultimo usato; `a_finestra`: il terminale è Windows Terminal o VS
-/// Code, di cui si porta davanti la finestra e non la scheda (le note solo su Windows).
-pub fn riga(r: &RigaSessione, permesso: Option<(&str, i32, &DatiPermesso)>, ripiego: bool, a_finestra: bool) -> RigaModuloUi {
+/// indice nel modello delle attese, dati)`). Il pulsante dice «Apri l'ultimo terminale» e basta:
+/// la nota che spiegava il ripiego sull'ultimo terminale usato non c'è più (Giro grafico, Task 7,
+/// A18; il pulsante non promette più la finestra di quella sessione).
+pub fn riga(r: &RigaSessione, permesso: Option<(&str, i32, &DatiPermesso)>) -> RigaModuloUi {
     let nome = nome_visto(&r.titolo, &r.cartella);
     let con_titolo = !testo_pulito(&r.titolo).is_empty();
     let sotto = if con_titolo && r.cartella != nome { r.cartella.as_str() } else { "" };
@@ -42,7 +48,7 @@ pub fn riga(r: &RigaSessione, permesso: Option<(&str, i32, &DatiPermesso)>, ripi
         None => CampoDettaglioUi::default(),
     };
     let vuoto = CampoDettaglioUi::default;
-    let terminale = (TERMINALE, "Apri il terminale");
+    let terminale = (TERMINALE, "Apri l'ultimo terminale");
     let (tono, cosa, valore, [d1, d2, d3], (azione_id, azione_testo)) = match permesso {
         // Il dettaglio della riga col permesso è il `Permesso` stesso (ridisegno F2, Task 7): nessun
         // campo e nessuna azione; → o Invio sulla riga portano il fuoco su «Nega».
@@ -52,7 +58,7 @@ pub fn riga(r: &RigaSessione, permesso: Option<(&str, i32, &DatiPermesso)>, ripi
                 Tono::Attivo,
                 r.strumento.clone(),
                 r.durata.as_str(),
-                [campo("Strumento", &r.strumento), campo("Da", &r.durata), contesto],
+                [campo("Strumento", &r.strumento), campo("In corso da", &r.durata), contesto],
                 terminale,
             ),
             Stato::TiAspetta => {
@@ -74,15 +80,6 @@ pub fn riga(r: &RigaSessione, permesso: Option<(&str, i32, &DatiPermesso)>, ripi
         .filter(|p| !p.is_empty())
         .collect::<Vec<_>>()
         .join(", ");
-    let nota = if permesso.is_some() || !cfg!(windows) {
-        ""
-    } else if ripiego {
-        "Apre l'ultimo terminale usato"
-    } else if a_finestra {
-        "Apre la finestra del terminale, non la scheda"
-    } else {
-        ""
-    };
     RigaModuloUi {
         id: r.id.as_str().into(),
         tono: tono_ui(tono),
@@ -96,7 +93,7 @@ pub fn riga(r: &RigaSessione, permesso: Option<(&str, i32, &DatiPermesso)>, ripi
         d1,
         d2,
         d3,
-        nota: nota.into(),
+        nota: "".into(),
         azione_id: azione_id.into(),
         azione_testo: azione_testo.into(),
         voce: permesso.map_or("", |(v, _, _)| v).into(),
@@ -132,7 +129,9 @@ fn limite(nome: &str, l: Option<(TestoLimite, bool)>, con_fornitore: bool, sogli
 /// La riga di sintesi: il titolo è `r1.fatto` (lo stesso della carta: `agenti::riassunto`), il tono
 /// e il sotto-testo vengono dalle righe (i permessi vincono, poi chi lavora), i limiti delle 5 ore
 /// e dei 7 giorni (`ricordato`: da prima del riavvio), la spesa già scritta da
-/// `claude::testo_spesa` e «Dettagli» solo con la chiave da amministratore.
+/// `claude::testo_spesa` e «Dettagli» solo con la chiave da amministratore. Senza chiave la spesa e la
+/// sua nota non ci sono: con Claude collegato la sintesi ha il collegamento «Spesa: aggiungi la
+/// chiave ›»; con Claude non collegato non c'è nulla.
 pub fn sintesi(
     collegato: bool,
     r1: &R1,
@@ -158,7 +157,13 @@ pub fn sintesi(
     };
     let [cinque, sette] = limiti;
     let primo_c_e = cinque.is_some();
-    let (azione_id, azione_testo) = if con_chiave { (DETTAGLI, "Dettagli") } else { ("", "") };
+    let (azione_id, azione_testo) = match (collegato, con_chiave) {
+        (_, true) => (DETTAGLI, "Dettagli"),
+        (true, false) => (CHIAVE, TESTO_CHIAVE),
+        (false, false) => ("", ""),
+    };
+    // La nota «aggiungi una chiave» non è più un testo grigio nella testata: è il collegamento.
+    let (spesa, nota) = if con_chiave { spesa } else { ("", "") };
     SintesiUi {
         tono: tono_ui(tono),
         titolo: r1.fatto.as_str().into(),
@@ -166,8 +171,8 @@ pub fn sintesi(
         l1: limite("5 ore", cinque, true, soglia),
         // Il fornitore sul primo limite che c'è.
         l2: limite("7 giorni", sette, !primo_c_e, soglia),
-        spesa: spesa.0.into(),
-        spesa_nota: spesa.1.into(),
+        spesa: spesa.into(),
+        spesa_nota: nota.into(),
         azione_id: azione_id.into(),
         azione_testo: azione_testo.into(),
         azione_primaria: false,
@@ -238,18 +243,18 @@ mod test {
     fn tono_per_stato() {
         let d = dati();
         let casi = [
-            (riga(&sessione(Stato::TiAspetta, false), Some(("claude.permesso.7", 0, &d)), false, false),
+            (riga(&sessione(Stato::TiAspetta, false), Some(("claude.permesso.7", 0, &d))),
                 (TonoModuloUi::Aspetta, "Aspetta", "Chiede: Comando", "", "", "")),
-            (riga(&sessione(Stato::Lavora, false), None, false, false),
-                (TonoModuloUi::Attivo, "Al lavoro", "Modifica", "3:12", TERMINALE, "Apri il terminale")),
-            (riga(&sessione(Stato::TiAspetta, false), None, false, false),
-                (TonoModuloUi::Guarda, "Guarda", "Tocca a te", "", TERMINALE, "Apri il terminale")),
-            (riga(&sessione(Stato::Errore, false), None, false, false),
-                (TonoModuloUi::Errore, "Errore", "Limite raggiunto", "", TERMINALE, "Apri il terminale")),
-            (riga(&sessione(Stato::Fatto, false), None, false, false),
-                (TonoModuloUi::Fatto, "Fatto", "Ha finito", "", TERMINALE, "Apri il terminale")),
-            (riga(&sessione(Stato::Fatto, true), None, false, false),
-                (TonoModuloUi::Calmo, "", "Fatto", "", TERMINALE, "Apri il terminale")),
+            (riga(&sessione(Stato::Lavora, false), None),
+                (TonoModuloUi::Attivo, "Al lavoro", "Modifica", "3:12", TERMINALE, "Apri l'ultimo terminale")),
+            (riga(&sessione(Stato::TiAspetta, false), None),
+                (TonoModuloUi::Guarda, "Guarda", "Tocca a te", "", TERMINALE, "Apri l'ultimo terminale")),
+            (riga(&sessione(Stato::Errore, false), None),
+                (TonoModuloUi::Errore, "Errore", "Limite raggiunto", "", TERMINALE, "Apri l'ultimo terminale")),
+            (riga(&sessione(Stato::Fatto, false), None),
+                (TonoModuloUi::Fatto, "Fatto", "Ha finito", "", TERMINALE, "Apri l'ultimo terminale")),
+            (riga(&sessione(Stato::Fatto, true), None),
+                (TonoModuloUi::Calmo, "", "Fatto", "", TERMINALE, "Apri l'ultimo terminale")),
         ];
         for (r, atteso) in &casi {
             let visto = (r.tono, r.parola.as_str(), r.cosa.as_str(), r.valore.as_str(), r.azione_id.as_str(), r.azione_testo.as_str());
@@ -261,7 +266,7 @@ mod test {
         let dettagli: Vec<_> = casi.iter().map(|(r, _)| [campo(&r.d1), campo(&r.d2), campo(&r.d3)]).collect();
         let contesto = ("Contesto", "42 %", false);
         assert_eq!(dettagli[0], [("", "", false); 3], "il dettaglio della riga col permesso è il permesso");
-        assert_eq!(dettagli[1], [("Strumento", "Modifica", false), ("Da", "3:12", false), contesto]);
+        assert_eq!(dettagli[1], [("Strumento", "Modifica", false), ("In corso da", "3:12", false), contesto]);
         assert_eq!(dettagli[2], [("Stato", "Rispondi nel terminale", false), ("", "", false), contesto]);
         assert_eq!(dettagli[3], [("Errore", "Limite raggiunto", false), ("", "", false), contesto]);
         assert_eq!(dettagli[4], [("Stato", "Ha finito", false), ("", "", false), contesto]);
@@ -273,21 +278,21 @@ mod test {
     #[test]
     fn contesto_caldo_o_assente() {
         let caldo = RigaSessione { contesto: Some(91), contesto_caldo: true, ..sessione(Stato::Fatto, true) };
-        assert_eq!(campo(&riga(&caldo, None, false, false).d3), ("Contesto", "91 %", true));
+        assert_eq!(campo(&riga(&caldo, None).d3), ("Contesto", "91 %", true));
         let senza = RigaSessione { contesto: None, ..sessione(Stato::Fatto, true) };
-        assert_eq!(campo(&riga(&senza, None, false, false).d3), ("", "", false));
+        assert_eq!(campo(&riga(&senza, None).d3), ("", "", false));
     }
 
     /// F1 Task 10: la riga in errore diceva «Errore» col colore del livello attenzione (blu). Ora
     /// il tono è quello dell'errore (rosa), come la carta.
     #[test]
     fn errore_e_rosa_non_blu() {
-        let r = riga(&sessione(Stato::Errore, false), None, false, false);
+        let r = riga(&sessione(Stato::Errore, false), None);
         assert_eq!((r.tono, r.parola.as_str()), (TonoModuloUi::Errore, "Errore"));
         // Confronto con le righe vere dei due toni blu, non con costanti: cade se la scala dà
         // all'errore lo stesso tono di «Tocca a te» o di «Ha finito».
-        let tocca = riga(&sessione(Stato::TiAspetta, false), None, false, false);
-        let finito = riga(&sessione(Stato::Fatto, false), None, false, false);
+        let tocca = riga(&sessione(Stato::TiAspetta, false), None);
+        let finito = riga(&sessione(Stato::Fatto, false), None);
         assert_ne!(r.tono, tocca.tono, "non il tono blu di «guarda presto»");
         assert_ne!(r.tono, finito.tono, "non il blu del fatto");
     }
@@ -295,32 +300,32 @@ mod test {
     #[test]
     fn riga_col_permesso() {
         let d = dati();
-        let r = riga(&sessione(Stato::TiAspetta, false), Some(("claude.permesso.7", 3, &d)), false, false);
+        let r = riga(&sessione(Stato::TiAspetta, false), Some(("claude.permesso.7", 3, &d)));
         assert_eq!((r.voce.as_str(), r.attesa), ("claude.permesso.7", 3));
         assert_eq!((r.tono, r.cosa.as_str()), (TonoModuloUi::Aspetta, "Chiede: Comando"));
         // Anche una sessione che lavora (il permesso arriva prima del suo stato) è un permesso.
-        let r = riga(&sessione(Stato::Lavora, false), Some(("claude.permesso.8", 0, &d)), false, false);
+        let r = riga(&sessione(Stato::Lavora, false), Some(("claude.permesso.8", 0, &d)));
         // Nessuna azione (Task 7): il dettaglio della riga è il permesso stesso.
         assert_eq!((r.tono, r.valore.as_str(), r.azione_id.as_str(), r.azione_testo.as_str()), (TonoModuloUi::Aspetta, "", "", ""));
         // Senza permesso: nessuna voce, indice -1.
-        let r = riga(&sessione(Stato::TiAspetta, false), None, false, false);
+        let r = riga(&sessione(Stato::TiAspetta, false), None);
         assert_eq!((r.voce.as_str(), r.attesa), ("", -1));
     }
 
     #[test]
     fn nome_e_il_titolo_della_scheda() {
         let con = RigaSessione { titolo: "Sistemare il restyle".into(), ..sessione(Stato::Fatto, true) };
-        let r = riga(&con, None, false, false);
+        let r = riga(&con, None);
         assert_eq!((r.nome.as_str(), r.sotto.as_str()), ("Sistemare il restyle", "my-shop"));
-        let r = riga(&sessione(Stato::Fatto, true), None, false, false);
+        let r = riga(&sessione(Stato::Fatto, true), None);
         assert_eq!((r.nome.as_str(), r.sotto.as_str()), ("my-shop", ""));
         // Un titolo di soli invisibili vale come assente.
         let invisibile = RigaSessione { titolo: "\u{200b}\u{202e}".into(), ..sessione(Stato::Fatto, true) };
-        let r = riga(&invisibile, None, false, false);
+        let r = riga(&invisibile, None);
         assert_eq!((r.nome.as_str(), r.sotto.as_str()), ("my-shop", ""));
         // Un titolo uguale alla cartella: la cartella non si ripete sotto.
         let uguale = RigaSessione { titolo: "my-shop".into(), ..sessione(Stato::Fatto, true) };
-        let r = riga(&uguale, None, false, false);
+        let r = riga(&uguale, None);
         assert_eq!((r.nome.as_str(), r.sotto.as_str()), ("my-shop", ""));
     }
 
@@ -330,13 +335,13 @@ mod test {
         let d = dati();
         let lavora = RigaSessione { titolo: "Sistemare il restyle".into(), ..sessione(Stato::Lavora, false) };
         let casi = [
-            (riga(&lavora, None, false, false), "Sistemare il restyle, Claude, al lavoro, Modifica"),
-            (riga(&sessione(Stato::TiAspetta, false), Some(("v", 0, &d)), false, false), "my-shop, Claude, ti aspetta, Chiede: Comando"),
-            (riga(&sessione(Stato::TiAspetta, false), None, false, false), "my-shop, Claude, guarda presto, Tocca a te"),
-            (riga(&sessione(Stato::Errore, false), None, false, false), "my-shop, Claude, errore, Limite raggiunto"),
-            (riga(&sessione(Stato::Fatto, false), None, false, false), "my-shop, Claude, fatto, Ha finito"),
+            (riga(&lavora, None), "Sistemare il restyle, Claude, al lavoro, Modifica"),
+            (riga(&sessione(Stato::TiAspetta, false), Some(("v", 0, &d))), "my-shop, Claude, ti aspetta, Chiede: Comando"),
+            (riga(&sessione(Stato::TiAspetta, false), None), "my-shop, Claude, guarda presto, Tocca a te"),
+            (riga(&sessione(Stato::Errore, false), None), "my-shop, Claude, errore, Limite raggiunto"),
+            (riga(&sessione(Stato::Fatto, false), None), "my-shop, Claude, fatto, Ha finito"),
             // Calmo non ha parola: nessun pezzo vuoto.
-            (riga(&sessione(Stato::Fatto, true), None, false, false), "my-shop, Claude, Fatto"),
+            (riga(&sessione(Stato::Fatto, true), None), "my-shop, Claude, Fatto"),
         ];
         for (r, atteso) in casi {
             assert_eq!(r.narratore.as_str(), atteso);
@@ -348,21 +353,27 @@ mod test {
     fn nomi_lunghi_interi_per_narrator() {
         let lungo: String = "Riscrivere il modulo dei pagamenti con la nuova API e i test di ".chars().cycle().take(80).collect();
         assert_eq!(lungo.chars().count(), 80);
-        let r = riga(&RigaSessione { titolo: lungo.clone(), ..sessione(Stato::Lavora, false) }, None, false, false);
+        let r = riga(&RigaSessione { titolo: lungo.clone(), ..sessione(Stato::Lavora, false) }, None);
         assert_eq!(r.nome.as_str(), lungo);
         assert!(r.narratore.starts_with(&format!("{lungo}, Claude, ")), "{}", r.narratore);
     }
 
-    /// La nota per Narrator dice cosa fa davvero il terminale, solo su Windows.
+    /// «Apri l'ultimo terminale» è il nome onesto del pulsante e sotto non c'è nessuna nota, qualunque
+    /// sia il terminale della sessione (A18); la durata dice da quando, «In corso da 0:20».
     #[test]
-    fn nota_del_terminale() {
-        let s = sessione(Stato::Fatto, false);
-        let nota = |ripiego, a_finestra| riga(&s, None, ripiego, a_finestra).nota.to_string();
-        assert_eq!(nota(false, false), "");
-        let su_windows = |t: &str| if cfg!(windows) { t.to_owned() } else { String::new() };
-        assert_eq!(nota(true, false), su_windows("Apre l'ultimo terminale usato"));
-        assert_eq!(nota(false, true), su_windows("Apre la finestra del terminale, non la scheda"));
-        assert_eq!(nota(true, true), su_windows("Apre l'ultimo terminale usato"), "il ripiego vince");
+    fn apri_l_ultimo_terminale() {
+        for stato in [Stato::Lavora, Stato::TiAspetta, Stato::Errore, Stato::Fatto] {
+            let r = riga(&sessione(stato, false), None);
+            assert_eq!((r.azione_id.as_str(), r.azione_testo.as_str(), r.nota.as_str()), (TERMINALE, "Apri l'ultimo terminale", ""), "{stato:?}");
+        }
+        assert_eq!(riga(&sessione(Stato::Fatto, true), None).azione_testo.as_str(), "Apri l'ultimo terminale");
+    }
+
+    #[test]
+    fn dettaglio_durata_chiara() {
+        let r = riga(&RigaSessione { durata: "0:20".into(), ..sessione(Stato::Lavora, false) }, None);
+        assert_eq!((r.d2.etichetta.as_str(), r.d2.valore.as_str()), ("In corso da", "0:20"));
+        assert!(!r.narratore.contains("0:20"), "la durata non va a Narrator: cambierebbe a ogni secondo");
     }
 
     /// Il titolo è `r1.fatto` passato (lo dà `agenti::riassunto`); tono e sotto vengono dalle righe.
@@ -379,9 +390,9 @@ mod test {
     #[test]
     fn sintesi_per_stato() {
         let d = dati();
-        let lavora = riga(&sessione(Stato::Lavora, false), None, false, false);
-        let fatto = riga(&sessione(Stato::Fatto, true), None, false, false);
-        let permesso = riga(&sessione(Stato::TiAspetta, false), Some(("v", 0, &d)), false, false);
+        let lavora = riga(&sessione(Stato::Lavora, false), None);
+        let fatto = riga(&sessione(Stato::Fatto, true), None);
+        let permesso = riga(&sessione(Stato::TiAspetta, false), Some(("v", 0, &d)));
         assert_eq!(sintesi_di(false, "Da collegare", &[]), atteso(TonoModuloUi::Vuoto, "Da collegare", ""));
         assert_eq!(sintesi_di(false, "Da collegare", std::slice::from_ref(&lavora)), atteso(TonoModuloUi::Vuoto, "Da collegare", ""));
         assert_eq!(sintesi_di(true, "A riposo", &[]), atteso(TonoModuloUi::Calmo, "A riposo", ""));
@@ -402,7 +413,7 @@ mod test {
     #[test]
     fn il_titolo_viene_da_r1() {
         let d = dati();
-        let permesso = riga(&sessione(Stato::TiAspetta, false), Some(("v", 0, &d)), false, false);
+        let permesso = riga(&sessione(Stato::TiAspetta, false), Some(("v", 0, &d)));
         let (_, titolo, _) = sintesi_di(true, "Titolo del registro", &[permesso]);
         assert_eq!(titolo, "Titolo del registro");
     }
@@ -459,11 +470,26 @@ mod test {
         assert_eq!(limiti([None, None], 80), [LimiteUi::default(), LimiteUi::default()]);
     }
 
+    /// A14: l'avviso della chiave da amministratore non sta nella testata al posto dei limiti.
+    /// Senza Claude collegato non c'è; con Claude collegato diventa il collegamento breve
+    /// «Spesa: aggiungi la chiave ›» (che apre Impostazioni › Agenti); con la chiave torna «Dettagli».
+    #[test]
+    fn chiave_admin_fuori_dalla_testata() {
+        let r1 = R1::default();
+        let da_collegare = sintesi(false, &r1, &[], [None, None], 80, ("", SPESA_SENZA_CHIAVE), false);
+        assert_eq!((da_collegare.spesa.as_str(), da_collegare.spesa_nota.as_str(), da_collegare.azione_id.as_str(), da_collegare.azione_testo.as_str()), ("", "", "", ""));
+        let collegato = sintesi(true, &r1, &[], [None, None], 80, ("", SPESA_SENZA_CHIAVE), false);
+        assert_eq!((collegato.spesa_nota.as_str(), collegato.azione_id.as_str(), collegato.azione_testo.as_str()), ("", CHIAVE, "Spesa: aggiungi la chiave ›"));
+        assert!(!collegato.azione_primaria, "un collegamento breve, non il bianco della vista");
+        let con_chiave = sintesi(true, &r1, &[], [None, None], 80, ("412,80 $", "aggiornato alle 14:02"), true);
+        assert_eq!(con_chiave.azione_id.as_str(), DETTAGLI);
+    }
+
     #[test]
     fn spesa_e_dettagli() {
         let senza = sintesi(true, &R1::default(), &[], [None, None], 80, ("", SPESA_SENZA_CHIAVE), false);
-        assert_eq!((senza.spesa.as_str(), senza.spesa_nota.as_str()), ("", SPESA_SENZA_CHIAVE));
-        assert_eq!((senza.azione_id.as_str(), senza.azione_testo.as_str()), ("", ""), "senza chiave nessun «Dettagli»");
+        assert_eq!((senza.spesa.as_str(), senza.spesa_nota.as_str()), ("", ""), "la nota grigia non c'è più nella testata");
+        assert_eq!((senza.azione_id.as_str(), senza.azione_testo.as_str()), (CHIAVE, "Spesa: aggiungi la chiave ›"), "senza chiave nessun «Dettagli»");
         let con = sintesi(true, &R1::default(), &[], [None, None], 80, ("412,80 $", "aggiornato alle 14:02"), true);
         assert_eq!((con.spesa.as_str(), con.spesa_nota.as_str()), ("412,80 $", "aggiornato alle 14:02"));
         assert_eq!((con.azione_id.as_str(), con.azione_testo.as_str()), (DETTAGLI, "Dettagli"));

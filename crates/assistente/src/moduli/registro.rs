@@ -346,10 +346,10 @@ mod test {
         r.aggiorna("agenti", agenti).unwrap();
         assert_eq!(r.nome_narrator(0), "Agenti, 2 sessioni, 7 giorni 61 %, ti aspetta, modulo 1 di 4");
         // Il testo intero per Narrator anche quando la riga è accorciata.
-        let mut lungo = calmo("3 link", "Il più usato: Posta…");
+        let mut lungo = calmo("3", "Il più usato: Posta…");
         lungo.sec_intera = "Il più usato: Posta dell'ufficio".into();
         r.aggiorna("collegamenti", lungo).unwrap();
-        assert_eq!(r.nome_narrator(3), "Collegamenti, 3 link, Il più usato: Posta dell'ufficio, modulo 4 di 4");
+        assert_eq!(r.nome_narrator(3), "Collegamenti, 3, Il più usato: Posta dell'ufficio, modulo 4 di 4");
         // Il «—» dell'assenza non si legge: solo il motivo.
         assert_eq!(r.nome_narrator(2), "PC, In attesa di dati, modulo 3 di 4");
         let mut collego = calmo("Mi collego", "—");
@@ -398,7 +398,7 @@ mod test {
         assert_eq!(c.narratore, "Casa, 4 luci accese, 21,5° dentro, guarda presto, modulo 1 di 4, azione: Spegni tutte");
         assert_eq!(c.narratore_azione, "Spegni tutte, Casa");
         assert!(c.icona.size().width > 0, "icona del modulo");
-        assert_eq!(ui[3].nome_breve, "Link");
+        assert_eq!(ui[3].nome_breve, "Colleg.");
         // Senza dati: «—» col motivo, nessuna azione né parola.
         let a = &ui[1];
         assert_eq!((a.tono, a.titolo.as_str(), a.con_azione, a.parola.as_str()), (TonoModuloUi::Vuoto, "—", false, ""));

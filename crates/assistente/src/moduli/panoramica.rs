@@ -250,7 +250,7 @@ pub fn narratore(nome: &str, tono: Tono, posizione: usize, quante: usize) -> Str
 mod test {
     use super::*;
 
-    const NOMI: [&str; 5] = ["PANORAMICA", "AGENTI", "CASA", "PC", "LINK"];
+    const NOMI: [&str; 5] = ["PANORAMICA", "AGENTI", "CASA", "PC", "COLLEG."];
 
     /// Le x crescono e le schede non si toccano (passo 2, divisore dopo la prima).
     fn senza_sovrapposizioni(g: &[(f32, f32)]) {

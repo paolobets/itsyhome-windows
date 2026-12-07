@@ -1,7 +1,7 @@
 // L'impianto Misure (ridisegno F3, Task 7; spec §5.6, bozza `tc-isola`, `tc-pc.png`, proposta C
 // delle misure più basse): sotto la testata della pagina (da y 48) quattro carte di misura da
-// 182 × 84 in fila (CPU, Memoria, Disco coi GB liberi e il quarto posto: batteria, GPU o vuoto) e,
-// da y 140, due file di righe alte 36 in due colonne da 372: Wi-Fi e Bluetooth con gli
+// 182 × 86 in fila (CPU, Memoria, Disco coi GB liberi e il quarto posto: batteria, GPU o vuoto) e,
+// da y 142, due file di righe alte 36 in due colonne da 372: Wi-Fi e Bluetooth con gli
 // interruttori, poi il volume e i rimandi alle pagine di Windows. Ogni riga ha il suo posto fermo
 // (`GeometriaMisure.posto`): senza volume il suo posto resta vuoto, fuori da Windows c'è solo la
 // riga della rete. Lo usa la pagina PC.
@@ -20,9 +20,9 @@ import { Anello, Fuoco, EtichettaMono, Interruttore } from "../componenti.slint"
 export global GeometriaMisure {
     out property <length> cima: 48px;
     out property <length> largo-misura: 182px;
-    out property <length> alto-misura: 84px;
+    out property <length> alto-misura: 86px;
     out property <length> spazio: 8px;
-    out property <length> cima-righe: 140px;
+    out property <length> cima-righe: 142px;
     out property <length> alto-riga: 36px;
     out property <length> largo-riga: 372px;
     // Il posto fermo di una riga (0 e 1 la prima fila, 2 e 3 la seconda; pari a sinistra): il
@@ -32,10 +32,11 @@ export global GeometriaMisure {
     }
 }
 
-// Una carta di misura, 182 × 84 r16 (proposta C): in alto l'etichetta mono con l'icona 15, poi il
-// valore mono 28 con l'unità 14 e, a destra, il dettaglio 12 (al più due righe, poi l'ellissi), in
-// fondo la barra 4 r2 sulla traccia. Per Narrator un gruppo col nome intero («Memoria, 48 %, 7,7
-// di 16 GB»): i testi dentro non si leggono una seconda volta.
+// Una carta di misura, 182 × 86 r16 (bozza `tc-pc`, Giro grafico Task 7, A12): in alto l'etichetta
+// mono con l'icona 15, poi il valore mono 28 con l'unità 14, la barra sottile 4 r2 sulla traccia e,
+// in fondo, il dettaglio su una riga (12, `testo-tenue`): sotto la barra, mai accanto al valore. Per
+// Narrator un gruppo col nome intero («Memoria, 48 %, 7,7 di 16 GB»): i testi dentro non si
+// leggono una seconda volta.
 export component CartaMisura inherits Rectangle {
     in property <MisuraUi> misura;
 
@@ -51,7 +52,7 @@ export component CartaMisura inherits Rectangle {
 
     Icona {
         x: root.margine;
-        y: 12px + 0.5px;
+        y: 10px + 0.5px;
         width: 15px;
         height: 15px;
         source: root.misura.icona;
@@ -59,7 +60,7 @@ export component CartaMisura inherits Rectangle {
 
     EtichettaMono {
         x: root.margine + 15px + 7px;
-        y: 12px;
+        y: 10px;
         width: max(0px, parent.width - self.x - root.margine);
         height: 16px;
         text: root.misura.etichetta.to-uppercase();
@@ -70,7 +71,7 @@ export component CartaMisura inherits Rectangle {
 
     valore-testo := Text {
         x: root.margine;
-        y: 32px;
+        y: 22px;
         width: self.preferred-width;
         height: 32px;
         text: root.misura.valore;
@@ -86,7 +87,7 @@ export component CartaMisura inherits Rectangle {
 
     unita-testo := Text {
         x: valore-testo.x + valore-testo.width + 2px;
-        y: 42px;
+        y: 32px;
         width: root.misura.unita != "" ? self.preferred-width : 0px;
         height: 18px;
         text: root.misura.unita;
@@ -98,19 +99,40 @@ export component CartaMisura inherits Rectangle {
         accessible-role: none;
     }
 
-    // Il dettaglio accanto al valore: due righe al più, ritagliate nel loro posto (mai oltre la
-    // carta); il testo intero lo dice Narrator.
+    // La barra: l'occupato (il carico, la carica); il colore dice il tono (al lavoro oltre la
+    // soglia, in carica, scarica a 20 % o meno), la parola la dice il dettaglio. Senza dato la
+    // traccia vuota.
+    Rectangle {
+        x: root.margine;
+        y: 58px;
+        width: parent.width - 2 * root.margine;
+        height: 4px;
+        border-radius: 2px;
+        background: Tema.traccia;
+
+        if root.misura.tono != TonoModuloUi.vuoto: Rectangle {
+            x: 0;
+            width: parent.width * min(max(root.misura.frazione, 0), 1);
+            border-radius: 2px;
+            background: root.misura.tono == TonoModuloUi.attivo ? Tema.attivo
+                : root.misura.tono == TonoModuloUi.fatto ? Tema.fatto
+                : root.misura.tono == TonoModuloUi.guarda ? Tema.guarda : Tema.testo;
+        }
+    }
+
+    // Il dettaglio sotto la barra, una riga ritagliata nel suo posto (mai oltre la carta); il testo
+    // intero lo dice Narrator.
     posto-dettaglio := Rectangle {
-        x: unita-testo.x + unita-testo.width + 8px;
-        y: 32px;
-        width: max(0px, root.width - self.x - root.margine);
-        height: 32px;
+        x: root.margine;
+        y: 66px;
+        width: max(0px, root.width - 2 * root.margine);
+        height: 16px;
         clip: true;
 
         // La misura del dettaglio (trasparente, mai letta): andando a capo in 2 px meno del posto,
         // quanto sarebbe alto. Serve al test che il dettaglio entri intero, con 2 px di margine
         // (`misure_testi_lunghi_nei_posti`, regola «dettaglio non tagliato» di M2): una parola
-        // troppo larga va a capo dove capita e la fa più alta del posto.
+        // troppo larga va a capo e la fa più alta del posto.
         misura-dettaglio := Text {
             width: max(0px, parent.width - 2px);
             height: self.preferred-height;
@@ -126,32 +148,10 @@ export component CartaMisura inherits Rectangle {
             height: parent.height;
             text: root.misura.dettaglio;
             vertical-alignment: center;
-            wrap: word-wrap;
             overflow: elide;
             font-size: Tema.testo-piccolo;
-            color: Tema.testo-2;
+            color: Tema.testo-tenue;
             accessible-role: none;
-        }
-    }
-
-    // La barra: l'occupato (il carico, la carica); il colore dice il tono (al lavoro oltre la
-    // soglia, in carica, scarica a 20 % o meno), la parola la dice il dettaglio. Senza dato la
-    // traccia vuota.
-    Rectangle {
-        x: root.margine;
-        y: 72px;
-        width: parent.width - 2 * root.margine;
-        height: 4px;
-        border-radius: 2px;
-        background: Tema.traccia;
-
-        if root.misura.tono != TonoModuloUi.vuoto: Rectangle {
-            x: 0;
-            width: parent.width * min(max(root.misura.frazione, 0), 1);
-            border-radius: 2px;
-            background: root.misura.tono == TonoModuloUi.attivo ? Tema.attivo
-                : root.misura.tono == TonoModuloUi.fatto ? Tema.fatto
-                : root.misura.tono == TonoModuloUi.guarda ? Tema.guarda : Tema.testo;
         }
     }
 }
@@ -205,6 +205,8 @@ component Traffico inherits Rectangle {
 // per Narrator, alto 24.
 component Rimando inherits Rectangle {
     in property <string> testo;
+    // Il nome per Narrator (più esteso di quel che si vede: «Reti Wi-Fi» per «Wi-Fi»).
+    in property <string> nome;
     in property <bool> anello;
     callback apri();
     width: scritta.preferred-width + 6px + 12px + 2px + 6px;
@@ -212,7 +214,7 @@ component Rimando inherits Rectangle {
     border-radius: Tema.raggio-s;
     background: tocco.has-hover ? Tema.scheda-sopra : transparent;
     accessible-role: button;
-    accessible-label: root.testo;
+    accessible-label: root.nome;
     accessible-description: "Apre le Impostazioni di Windows";
     accessible-action-default => { root.apri(); }
 
@@ -497,7 +499,8 @@ export component RigaMisura inherits Rectangle {
         VerticalLayout {
             alignment: center;
             Rimando {
-                testo: "Reti Wi-Fi";
+                testo: "Wi-Fi";
+                nome: "Reti Wi-Fi";
                 anello: root.fuoco == 0;
                 apri => { root.apri(0); }
             }
@@ -506,7 +509,8 @@ export component RigaMisura inherits Rectangle {
         VerticalLayout {
             alignment: center;
             Rimando {
-                testo: "Dispositivi Bluetooth";
+                testo: "Bluetooth";
+                nome: "Dispositivi Bluetooth";
                 anello: root.fuoco == 1;
                 apri => { root.apri(1); }
             }

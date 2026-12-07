@@ -1184,7 +1184,7 @@ mod accessibilita {
         // 5 nomi di scheda (invisibili o no sono nell'albero) e 4 nomi di carta.
         assert!(nomi >= 9, "scheda e carta usano EtichettaMono: {nomi}");
         // Ma nessuno è un secondo nome per Narrator: il nome lo dà la scheda o la carta.
-        for nome in ["PANORAMICA", "AGENTI", "CASA", "PC", "LINK", "COLLEGAMENTI"] {
+        for nome in ["PANORAMICA", "AGENTI", "CASA", "PC", "COLLEG.", "COLLEGAMENTI"] {
             assert!(ElementHandle::find_by_accessible_label(&p, nome).next().is_none(), "«{nome}» non è un nome per Narrator");
         }
     }
@@ -3381,7 +3381,7 @@ mod accessibilita {
             modulo("agenti", "Agenti", "2 al lavoro", Some("Apri il terminale")),
             modulo("casa", "Casa", "4 luci", Some("Spegni tutte")),
             modulo("pc", "PC", "Tutto regolare", None),
-            modulo("collegamenti", "Collegamenti", "6 link", Some("Apri NAS")),
+            modulo("collegamenti", "Collegamenti", "6", Some("Apri NAS")),
         ]))
     }
 
@@ -3501,7 +3501,7 @@ mod accessibilita {
         tasto(&p, Key::Tab);
         assert_eq!(etichetta_col_fuoco(&p), "PC, Tutto regolare");
         tasto(&p, Key::Tab);
-        assert_eq!(etichetta_col_fuoco(&p), "Collegamenti, 6 link", "la carta PC salta il secondo passo");
+        assert_eq!(etichetta_col_fuoco(&p), "Collegamenti, 6", "la carta PC salta il secondo passo");
         con_modificatori_pannello(&p, &[Key::Shift], Key::Tab);
         assert_eq!(etichetta_col_fuoco(&p), "PC, Tutto regolare");
         con_modificatori_pannello(&p, &[Key::Shift], Key::Tab);
@@ -7099,7 +7099,7 @@ mod accessibilita {
             let p = pannello_panoramica(ModelRc::new(VecModel::from(vec![
                 modulo("casa", "Casa", "4 luci", None),
                 modulo("pc", "PC", "Tutto regolare", None),
-                modulo("collegamenti", "Collegamenti", "6 link", None),
+                modulo("collegamenti", "Collegamenti", "6", None),
                 modulo("agenti", "Agenti", "1 ti aspetta", None),
             ])));
             let eventi: Registro = Default::default();
@@ -7187,7 +7187,7 @@ mod accessibilita {
         let p = pannello_panoramica(ModelRc::new(VecModel::from(vec![
             modulo("casa", "Casa", "4 luci", None),
             modulo("pc", "PC", "Tutto regolare", None),
-            modulo("collegamenti", "Collegamenti", "6 link", None),
+            modulo("collegamenti", "Collegamenti", "6", None),
             modulo("agenti", "Agenti", "1 ti aspetta", None),
         ])));
         let eventi: Registro = Default::default();
@@ -7320,16 +7320,14 @@ mod accessibilita {
         assert_eq!(nega.accessible_enabled(), Some(false), "«Nega» inerte subito");
     }
 
-    /// RC-57: «Apre l'ultimo terminale usato» lo dice il dettaglio della riga che ripiega; senza
-    /// ripiego non c'è.
+    /// RC-57, riscritto dal Giro grafico (Task 7, A18): il dettaglio non ha nessuna nota sotto il
+    /// pulsante «Apri l'ultimo terminale»: la riga che la portasse (non più prodotta da Rust) non la
+    /// mostra comunque, perché il testo è vuoto.
     #[test]
-    fn agenti_ultimo_terminale_usato_nel_dettaglio() {
-        let nota = "Apre l'ultimo terminale usato";
-        let ripiega = crate::RigaModuloUi { nota: nota.into(), ..riga_agenti("a", "uno", crate::TonoModuloUi::Fatto) };
-        let (p, _) = pannello_agenti(pagina_piena(), vec![ripiega, riga_agenti("b", "due", crate::TonoModuloUi::Fatto)]);
-        assert!(nel_dettaglio(&p, nota));
-        elemento(&p, "due, Claude").invoke_accessible_default_action();
-        assert!(!c_e(&p, nota), "la riga senza ripiego non lo dice");
+    fn agenti_ultimo_terminale_senza_nota() {
+        let (p, _) = pannello_agenti(pagina_piena(), vec![riga_agenti("a", "uno", crate::TonoModuloUi::Fatto)]);
+        assert!(!c_e(&p, "Apre l'ultimo terminale usato"));
+        assert!(!c_e(&p, "Apre la finestra del terminale, non la scheda"));
     }
 
     /// Due sessioni nella stessa cartella («bin») si distinguono dal titolo della scheda: il
@@ -7374,9 +7372,10 @@ mod accessibilita {
             l1: limite_agenti("Claude", "5 ore", 34, false, "si azzera alle 14:30"),
             l2: limite_agenti("", "7 giorni", 61, true, "si azzera mercoledì alle 14:30"),
             spesa: if con_chiave { "412,80 $" } else { "" }.into(),
-            spesa_nota: if con_chiave { "aggiornato alle 16:02" } else { crate::claude::SPESA_SENZA_CHIAVE }.into(),
-            azione_id: if con_chiave { crate::moduli::pagina_agenti::DETTAGLI } else { "" }.into(),
-            azione_testo: if con_chiave { "Dettagli" } else { "" }.into(),
+            spesa_nota: if con_chiave { "aggiornato alle 16:02" } else { "" }.into(),
+            // Senza chiave, con Claude collegato, il collegamento breve al posto della nota grigia.
+            azione_id: if con_chiave { crate::moduli::pagina_agenti::DETTAGLI } else { crate::moduli::pagina_agenti::CHIAVE }.into(),
+            azione_testo: if con_chiave { "Dettagli" } else { "Spesa: aggiungi la chiave ›" }.into(),
             azione_primaria: false,
             azione_icona: Default::default(),
         }
@@ -7409,11 +7408,14 @@ mod accessibilita {
             .find_all();
         assert!(limiti.is_empty(), "{:?}", limiti.iter().map(|e| e.accessible_label()).collect::<Vec<_>>());
         assert!(ElementHandle::find_by_element_type_name(&p, "LimiteBarra").next().is_none());
-        // Senza la chiave (fix 1, I1): niente «Dettagli», ma al posto dell'importo la nota, tenue,
-        // che Narrator legge come valore; tutta nella testata, a destra dei limiti, senza
-        // sovrapporsi. Con la chiave ma senza dati: «nessun dato», accanto a «Dettagli».
+        // Senza la chiave (A14 del Giro grafico): niente «Dettagli» e niente nota grigia al posto
+        // dell'importo, ma il collegamento breve «Spesa: aggiungi la chiave ›». Con la chiave ma senza
+        // dati: «nessun dato», tenue, che Narrator legge come valore, nella testata a destra dei
+        // limiti, senza sovrapporsi, accanto a «Dettagli».
         p.set_elenco_sintesi(sintesi_agenti(false));
         assert!(!c_e(&p, "Dettagli"));
+        assert!(c_e(&p, "Spesa: aggiungi la chiave ›"));
+        assert!(!c_e(&p, "Spesa API del mese"), "nessuna nota grigia senza chiave");
         let nota_al_posto = |p: &Pannello, nota: &str| {
             let spesa = elemento(p, "Spesa API del mese");
             assert_eq!(spesa.accessible_value().as_deref(), Some(nota));
@@ -7428,7 +7430,6 @@ mod accessibilita {
             let titolo = rettangolo(&elemento(p, "1 al lavoro"));
             assert!(titolo.2 <= rettangolo(&elemento(p, "Claude, limite 5 ore, 34 %, si azzera alle 14:30")).0 + 0.5);
         };
-        nota_al_posto(&p, crate::claude::SPESA_SENZA_CHIAVE);
         p.set_elenco_sintesi(crate::SintesiUi { spesa: "".into(), spesa_nota: "nessun dato".into(), ..sintesi_agenti(true) });
         nota_al_posto(&p, "nessun dato");
         assert!(c_e(&p, "Dettagli"));
@@ -7551,10 +7552,20 @@ mod accessibilita {
     fn dettagli_da_tastiera_e_da_narrator() {
         use slint::platform::Key;
         let (p, eventi) = pannello_agenti(pagina_piena(), tre_righe_agenti());
-        p.set_elenco_sintesi(sintesi_agenti(false));
+        // Claude non collegato: nessuna azione nella testata, ↑ resta sulla riga.
+        let senza_azione = || crate::SintesiUi { azione_id: "".into(), azione_testo: "".into(), ..sintesi_agenti(false) };
+        p.set_elenco_sintesi(senza_azione());
         tasto(&p, Key::UpArrow);
         tasto(&p, Key::Return);
-        assert_eq!(*eventi.borrow(), ["agenti agenti.terminale aaaa"], "senza la chiave ↑ resta sulla riga");
+        assert_eq!(*eventi.borrow(), ["agenti agenti.terminale aaaa"], "senza azione ↑ resta sulla riga");
+        // Collegato ma senza chiave: ↑ porta al collegamento breve, che apre le Impostazioni.
+        p.set_elenco_sintesi(sintesi_agenti(false));
+        tasto(&p, Key::UpArrow);
+        assert_eq!((p.get_elenco_lato(), etichetta_col_fuoco(&p).as_str()), (-1, "Spesa: aggiungi la chiave ›"));
+        tasto(&p, Key::Return);
+        assert_eq!(eventi.borrow().last().map(String::as_str), Some("agenti agenti.chiave"));
+        tasto(&p, Key::DownArrow);
+        eventi.borrow_mut().truncate(1);
         p.set_elenco_sintesi(sintesi_agenti(true));
         tasto(&p, Key::UpArrow);
         assert_eq!((p.get_elenco_lato(), etichetta_col_fuoco(&p).as_str()), (-1, "Dettagli"));
@@ -7567,7 +7578,7 @@ mod accessibilita {
         assert_eq!(eventi.borrow().last().map(String::as_str), Some("agenti agenti.dettagli"));
         // La chiave tolta col fuoco su «Dettagli»: il fuoco torna sulla riga, non si perde.
         tasto(&p, Key::UpArrow);
-        p.set_elenco_sintesi(sintesi_agenti(false));
+        p.set_elenco_sintesi(senza_azione());
         // I `changed` girano al giro seguente del ciclo d'eventi.
         slint::platform::update_timers_and_animations();
         assert_eq!(etichetta_col_fuoco(&p), "uno, Claude");
@@ -9607,7 +9618,7 @@ mod accessibilita {
         p.set_misure_righe(ModelRc::new(VecModel::from(pagina_pc::righe(righe))));
         p.set_misure_stato(pagina_pc::stato(Some(stat), true));
         let r1 = crate::moduli::R1 { fatto: "Tutto regolare".into(), valore: String::new() };
-        p.set_misure_sintesi(pagina_pc::sintesi(crate::moduli::Tono::Calmo, &r1, righe.volume));
+        p.set_misure_sintesi(pagina_pc::sintesi(crate::moduli::Tono::Calmo, &r1, "aggiornato ora"));
         p.set_volume_disponibile(righe.volume.is_some());
         if let Some((livello, muto)) = righe.volume {
             p.set_volume(livello);
@@ -9691,8 +9702,8 @@ mod accessibilita {
     }
 
     /// Da `vista_pc_entra_nel_pannello` e `vista_pc_un_solo_stile_e_ritmo_4_8` (decisioni di
-    /// Paolo): quattro carte 182 × 84 a y 48 del corpo, con 8 fra l'una e l'altra; due file di righe
-    /// alte 36 in due colonne da 372 da y 140 (Wi-Fi · Bluetooth, poi Volume · rimandi), tutto
+    /// Paolo): quattro carte 182 × 86 a y 48 del corpo, con 8 fra l'una e l'altra; due file di righe
+    /// alte 36 in due colonne da 372 da y 142 (Wi-Fi · Bluetooth, poi Volume · rimandi), tutto
     /// dentro il corpo 752 × 224. Senza volume il suo posto resta vuoto e i rimandi non si spostano.
     #[test]
     fn misure_geometria() {
@@ -9704,14 +9715,14 @@ mod accessibilita {
         assert_eq!(carte.len(), 4);
         for (i, c) in carte.iter().enumerate() {
             let (a, l) = (c.absolute_position(), c.size());
-            assert_eq!((a.x - o.x, a.y - o.y, l.width, l.height), (i as f32 * 190.0, 48.0, 182.0, 84.0), "carta {i}");
+            assert_eq!((a.x - o.x, a.y - o.y, l.width, l.height), (i as f32 * 190.0, 48.0, 182.0, 86.0), "carta {i}");
         }
         let posti = |p: &Pannello| -> Vec<(f32, f32, f32, f32)> {
             ElementHandle::find_by_element_type_name(p, "RigaMisura")
                 .map(|r| (r.absolute_position().x - o.x, r.absolute_position().y - o.y, r.size().width, r.size().height))
                 .collect()
         };
-        assert_eq!(posti(&p), [(0.0, 140.0, 372.0, 36.0), (380.0, 140.0, 372.0, 36.0), (0.0, 184.0, 372.0, 36.0), (380.0, 184.0, 372.0, 36.0)]);
+        assert_eq!(posti(&p), [(0.0, 142.0, 372.0, 36.0), (380.0, 142.0, 372.0, 36.0), (0.0, 186.0, 372.0, 36.0), (380.0, 186.0, 372.0, 36.0)]);
         // Nulla fuori dal corpo, nulla fuori dalla sua carta o dalla sua riga.
         let dentro = |contenitore: &ElementHandle, nome: &str| {
             let (cp, cs) = (contenitore.absolute_position(), contenitore.size());
@@ -9733,7 +9744,74 @@ mod accessibilita {
         }
         // Senza volume: Wi-Fi, Bluetooth e i rimandi ai loro posti, il terzo vuoto.
         scrivi_pc(&p, &stat_pieno(), &RighePc { volume: None, ..righe_piene() });
-        assert_eq!(posti(&p), [(0.0, 140.0, 372.0, 36.0), (380.0, 140.0, 372.0, 36.0), (380.0, 184.0, 372.0, 36.0)]);
+        assert_eq!(posti(&p), [(0.0, 142.0, 372.0, 36.0), (380.0, 142.0, 372.0, 36.0), (380.0, 186.0, 372.0, 36.0)]);
+    }
+
+    /// A12 (bozza `tc-pc`): l'anatomia della carta di misura. Il valore mono 28 con l'unità, la barra
+    /// sottile sotto, e il dettaglio (12, `testo-tenue`) su una riga sotto la barra, a sinistra come
+    /// il valore: mai accanto al valore.
+    #[test]
+    fn carta_misura_pc_anatomia() {
+        let (p, _) = pannello_pc(&stat_pieno(), &righe_piene());
+        for carta in ElementHandle::find_by_element_type_name(&p, "CartaMisura") {
+            let nome = carta.accessible_label().unwrap_or_default().to_string();
+            let (c, valore) = (carta.absolute_position(), carta.query_descendants().match_id("CartaMisura::valore-testo").find_first().expect("valore"));
+            let unita = carta.query_descendants().match_id("CartaMisura::unita-testo").find_first().expect("unità");
+            let posto = carta.query_descendants().match_id("CartaMisura::posto-dettaglio").find_first().expect("dettaglio");
+            let barra = carta
+                .query_descendants()
+                .find_all()
+                .into_iter()
+                .find(|e| e.size().height == 4.0 && e.size().width == carta.size().width - 28.0 && e.type_name().as_deref() == Some("Rectangle"))
+                .unwrap_or_else(|| panic!("«{nome}»: la barra sottile"));
+            let (v, u, b, d) = (valore.absolute_position(), unita.absolute_position(), barra.absolute_position(), posto.absolute_position());
+            assert!(u.x >= v.x + valore.size().width, "«{nome}»: l'unità segue il valore, sulla stessa riga");
+            assert!(b.y >= v.y + valore.size().height - 0.5, "«{nome}»: la barra sotto il valore");
+            assert!(d.y >= b.y + 4.0, "«{nome}»: il dettaglio sotto la barra, non accanto al valore: {d:?} {b:?}");
+            assert_eq!(d.x, v.x, "«{nome}»: il dettaglio comincia dove comincia il valore");
+            assert!(d.y + posto.size().height <= c.y + carta.size().height, "«{nome}»: il dettaglio sta nella carta");
+            assert!(posto.size().width >= carta.size().width - 28.5, "«{nome}»: il dettaglio ha tutta la larghezza della carta");
+        }
+        // Il corpo e il colore sono dei token: valore Tema.testo-misura (28), dettaglio testo-tenue 12.
+        let sorgente = include_str!("../ui/impianti/misure.slint");
+        let blocco = |inizio: &str| -> &str {
+            let a = sorgente.find(inizio).unwrap_or_else(|| panic!("manca {inizio}"));
+            &sorgente[a..a + sorgente[a..].find("
+    }").expect("fine del blocco")]
+        };
+        let valore = blocco("valore-testo := Text");
+        assert!(valore.contains("font-size: Tema.testo-misura") && valore.contains("Tema.carattere-mono"), "valore mono 28");
+        let dettaglio = blocco("dettaglio-testo := Text");
+        assert!(dettaglio.contains("font-size: Tema.testo-piccolo") && dettaglio.contains("color: Tema.testo-tenue"), "dettaglio 12 tenue");
+        assert!(!dettaglio.contains("wrap: word-wrap"), "una riga sola");
+    }
+
+    /// A25: parole chiare nella pagina PC. La batteria piena dice «Carica completa» (non «Carica»,
+    /// che poteva voler dire «in carica»), la riga dei rimandi «Impostazioni di Windows», e «Muto»
+    /// non è più nella testata: resta il pulsante del volume (la barra) e quello della riga.
+    #[test]
+    fn pc_parole_chiare() {
+        let piena = StatPc { batteria: Some(LetturaBatteria { percentuale: 100.0, stato: StatoBatteria::Piena }), ..stat_pieno() };
+        let (p, _) = pannello_pc(&piena, &righe_piene());
+        elemento(&p, "Batteria, 100 %, Carica completa");
+        scrivi_pc(&p, &stat_pieno(), &righe_piene());
+        elemento(&p, "Batteria, 84 %, In carica");
+        let righe = p.get_misure_righe();
+        assert_eq!(righe.row_data(3).map(|r| r.nome.to_string()).as_deref(), Some("Impostazioni di Windows"));
+        assert!(ElementHandle::find_by_accessible_label(&p, "Muto").next().is_none(), "«Muto» non è nella testata");
+        elemento(&p, "Disattiva l'audio");
+        assert_eq!(p.get_misure_sintesi().azione_testo.as_str(), "");
+        // I due rimandi stanno nella riga con tutto il nome e i loro pulsanti.
+        let riga = ElementHandle::find_by_element_type_name(&p, "RigaMisura").last().expect("riga dei rimandi");
+        let (r, rl) = (riga.absolute_position().x, riga.size().width);
+        for nome in ["Reti Wi-Fi", "Dispositivi Bluetooth"] {
+            let e = elemento(&p, nome);
+            assert!(e.absolute_position().x >= r && e.absolute_position().x + e.size().width <= r + rl + 6.5, "«{nome}» esce dalla riga");
+        }
+        let testo = riga.query_descendants().match_type_name("Text").find_all();
+        let nome = testo.first().expect("nome della riga");
+        let primo = elemento(&p, "Reti Wi-Fi");
+        assert!(nome.absolute_position().x + nome.size().width <= primo.absolute_position().x, "il nome «Impostazioni di Windows» intero, prima dei pulsanti");
     }
 
     /// Da `riquadri_wifi_e_bluetooth` e `connessioni_da_tastiera`: Wi-Fi e Bluetooth sono
@@ -9779,7 +9857,7 @@ mod accessibilita {
         tasto(&p, Key::Return);
         assert_eq!(etichetta_col_fuoco(&p), "Bluetooth, spento", "il fuoco salta la radio che manca");
         con_modificatori_pannello(&p, &[Key::Shift], Key::Tab);
-        assert_eq!(etichetta_col_fuoco(&p), "Muto", "Maiusc+Tab dalla prima riga: l'azione della testata, non il Wi-Fi");
+        assert_eq!(etichetta_col_fuoco(&p), "Altre opzioni", "Maiusc+Tab dalla prima riga: la testata non ha più «Muto» (A25), si esce dal contenuto");
     }
 
     /// Da `cursore_da_tastiera` e `altoparlante_assente_senza_volume` (D3 di Paolo): sul cursore
@@ -9862,19 +9940,17 @@ mod accessibilita {
         assert_eq!(eventi_pc(&eventi), ["pagina 0", "pagina 1"]);
         bt.invoke_accessible_default_action();
         assert_eq!(eventi_pc(&eventi).last().map(String::as_str), Some("pagina 1"));
-        // ↑ dai rimandi (seconda fila, a destra): il Bluetooth sopra; ↑ ancora: la testata.
+        // ↑ dai rimandi (seconda fila, a destra): il Bluetooth sopra. La testata non ha più «Muto»
+        // (A25): nessuna azione di pagina, da nessuna parte.
         tasto(&p, Key::UpArrow);
         assert_eq!(etichetta_col_fuoco(&p), "Bluetooth, spento");
-        tasto(&p, Key::UpArrow);
-        assert_eq!(etichetta_col_fuoco(&p), "Muto");
-        tasto(&p, Key::Return);
-        assert_eq!(eventi_pc(&eventi).last().map(String::as_str), Some("azione pc pc.muto"));
+        assert!(ElementHandle::find_by_accessible_label(&p, "Muto").next().is_none(), "«Muto» non è nella testata");
         // Tab dai rimandi: il dock (le frecce lì non comandano nulla della pagina).
         p.set_misure_fuoco(7);
         tasto(&p, Key::Tab);
         tasto(&p, Key::RightArrow);
         assert_eq!(p.get_vista(), "pc");
-        assert_eq!(eventi_pc(&eventi).last().map(String::as_str), Some("azione pc pc.muto"));
+        assert!(eventi_pc(&eventi).iter().all(|e| !e.starts_with("azione")), "nessuna azione di pagina: {:?}", eventi_pc(&eventi));
         tasto(&p, Key::Escape);
         assert_eq!(eventi_pc(&eventi).last().map(String::as_str), Some("chiudi"));
     }
@@ -11329,7 +11405,7 @@ mod accessibilita {
             modulo("agenti", "Agenti", "2 al lavoro", Some("Apri il terminale")),
             modulo_delicato(),
             modulo("pc", "PC", "Tutto regolare", None),
-            modulo("collegamenti", "Collegamenti", "6 link", Some("Apri NAS")),
+            modulo("collegamenti", "Collegamenti", "6", Some("Apri NAS")),
         ])));
         p.set_aperto(true);
         let eventi: Eventi = Default::default();
