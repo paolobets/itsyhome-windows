@@ -1469,8 +1469,7 @@ export component FinestraImpostazioni inherits Window {
 
                                         VerticalLayout {
                                             horizontal-stretch: 1;
-                                            padding-top: 3px;
-                                            alignment: start;
+                                            alignment: center;
 
                                             Text {
                                                 height: 17px;
@@ -1481,7 +1480,9 @@ export component FinestraImpostazioni inherits Window {
                                                 color: riga.nascosto ? Tema.testo-tenue : Tema.testo;
                                             }
 
-                                            Text {
+                                            // Senza seconda riga (i preferiti ne hanno già il numero nel
+                                            // titolo) il nome sta al centro della riga.
+                                            if riga.sotto != "": Text {
                                                 height: 14px;
                                                 text: riga.sotto;
                                                 overflow: elide;
