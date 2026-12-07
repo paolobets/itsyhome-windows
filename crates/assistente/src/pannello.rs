@@ -34,9 +34,10 @@ const PERIODO_CAMPIONI: Duration = Duration::from_secs(2);
 /// letture, e il «—» della prima apertura deve durare meno dell'apertura stessa.
 const SECONDO_CAMPIONE: Duration = Duration::from_millis(300);
 
-/// Fine dell'apertura (finestra creata + animazione di 200 ms in pannello.slint, con margine):
-/// da qui una perdita del fuoco chiude il pannello.
-const ARMA_DOPO: Duration = Duration::from_millis(300);
+/// Fine dell'apertura (finestra creata + discesa di `Moto.apri`, 420 ms, in pannello.slint, con
+/// margine): da qui una perdita del fuoco chiude il pannello. Un test lo lega a `Moto.apri`.
+/// Col movimento ridotto (nessuna discesa) il valore è più largo del necessario, ma innocuo.
+pub(crate) const ARMA_DOPO: Duration = Duration::from_millis(520);
 
 pub struct Apertura {
     io: Weak<Apertura>,

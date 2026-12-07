@@ -5425,6 +5425,18 @@ mod accessibilita {
         assert_eq!(etichetta_col_fuoco(&p), "Nega", "il fuoco iniziale su «Nega»");
     }
 
+    /// Review Task 5, I1: la chiusura sulla perdita del fuoco si arma dopo la discesa, non a metà:
+    /// `ARMA_DOPO` sta fra `Moto.apri` più il margine del fuoco e `Moto.apri` + 200 ms.
+    #[test]
+    fn chiusura_armata_dopo_la_discesa() {
+        piattaforma_di_prova();
+        let p = pannello();
+        let apri = p.global::<crate::Moto>().get_apri() as u64;
+        let arma = crate::pannello::ARMA_DOPO.as_millis() as u64;
+        assert_eq!(apri, 420, "la discesa");
+        assert!(arma >= apri + 20 && arma <= apri + 200, "ARMA_DOPO {arma} ms contro l'apertura di {apri} ms");
+    }
+
     /// Giro grafico, Task 5: col movimento ridotto l'apertura è istantanea (solo una dissolvenza da
     /// 120 ms) e il fuoco arriva come prima, a 220 ms.
     #[test]

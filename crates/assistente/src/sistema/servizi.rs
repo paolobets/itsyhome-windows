@@ -266,8 +266,8 @@ fn non_disturbare_di_windows(letto: Option<bool>) {
         let mut nd = s.non_disturbare.get();
         nd.da_lettura_windows(letto);
         s.non_disturbare.set(nd);
-        s.ponte.non_disturbare(nd.attivo());
         s.ponte.non_disturbare_manuale(nd.manuale());
+        s.ponte.non_disturbare(nd.attivo());
     });
 }
 
@@ -283,8 +283,8 @@ fn commuta_non_disturbare() {
     if let Some(m) = s.menu.borrow().as_ref() {
         m.non_disturbare(nd.manuale());
     }
-    s.ponte.non_disturbare(nd.attivo());
     s.ponte.non_disturbare_manuale(nd.manuale());
+    s.ponte.non_disturbare(nd.attivo());
 }
 
 /// «Schermo» del menu: pillola e pannello (se aperto) vanno sul monitor `i` dell'elenco mostrato nel
@@ -494,8 +494,8 @@ impl Servizi {
         let mut nd = self.non_disturbare.get();
         nd.da_schermo_intero(schermo_intero);
         self.non_disturbare.set(nd);
-        self.ponte.non_disturbare(nd.attivo());
         self.ponte.non_disturbare_manuale(nd.manuale());
+        self.ponte.non_disturbare(nd.attivo());
         let nuova = pillola_visibile(schermo_intero, aperto, self.ritirata.borrow().attiva(), bloccante);
         let prima = self.mostrata.replace(nuova);
         #[cfg(windows)]

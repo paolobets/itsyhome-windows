@@ -1931,7 +1931,7 @@ export component Pannello inherits Window {
             height: aperto ? root.height : altezza-riga;
             opacity: aperto ? 1 : 0;
             animate height { duration: Movimento.ridotto ? 0ms : aperto ? Moto.apri : Moto.chiudi; easing: aperto ? Moto.molla : ease-out; }
-            animate opacity { duration: Movimento.ridotto ? 120ms : aperto ? Moto.apri : Moto.chiudi; easing: aperto ? Moto.molla : ease-out; }
+            animate opacity { duration: Movimento.ridotto ? 120ms : aperto ? Moto.apri : Moto.chiudi; easing: ease-out; }
             clip: true;
 
             // L'isola nera con le orecchie e la luce del tono più urgente (ferma: si accende e si
