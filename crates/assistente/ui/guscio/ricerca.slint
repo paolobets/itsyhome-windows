@@ -30,12 +30,14 @@ export component RigaRisultato inherits Rectangle {
     // «Invio» solo da scelte.
     property <bool> hiris: risultato.genere == 3;
     property <bool> con-tasto: hiris || scelta;
-    property <length> larghezza-tasto: con-tasto ? tasto.width : 0px;
     // Il valore a destra, prima del tasto (che c'è solo scelta o su HIRIS): al più 120 px.
     property <length> larghezza-valore: risultato.valore == "" ? 0px : min(valore.preferred-width, 120px);
-    // Lo spazio dei testi: dopo l'icona (x 40) e prima del valore e del tasto (8 dal bordo e 10 di respiro).
-    property <length> spazio: max(0px, root.width - 40px - 8px - (con-tasto ? larghezza-tasto + 10px : 0px)
-        - (risultato.valore == "" ? 0px : larghezza-valore + 10px));
+    // Il posto del tasto a destra (il più largo, «Ctrl Invio»): il valore sta sempre prima di lui,
+    // scelta o no, così non si sposta quando la riga si sceglie.
+    property <length> posto-tasto: 88px;
+    // Lo spazio dei testi: dopo l'icona (x 40) e prima del valore e del posto del tasto (8 dal bordo).
+    property <length> spazio: max(0px, root.width - 40px - 8px
+        - (risultato.valore != "" ? posto-tasto + larghezza-valore + 10px : con-tasto ? tasto.width + 10px : 0px));
     property <length> larghezza-titolo: min(titolo.preferred-width,
         risultato.sotto == "" ? spazio : max(spazio * 0.6, spazio - min(sotto.preferred-width, 160px) - 10px));
 
@@ -104,7 +106,7 @@ export component RigaRisultato inherits Rectangle {
     // Il valore: neutro (`testo-tenue`); «al lavoro» col colore del suo stato. Solo lettura.
     valore := Text {
         visible: risultato.valore != "";
-        x: parent.width - 8px - (con-tasto ? larghezza-tasto + 10px : 0px) - self.width;
+        x: parent.width - 8px - posto-tasto - self.width;
         width: root.larghezza-valore;
         height: parent.height;
         text: risultato.valore;
