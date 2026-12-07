@@ -8524,10 +8524,14 @@ mod accessibilita {
         let sinistra = (p.get_larghezza_finestra() - 540.0) / 2.0;
         let x = |nome: &str| ElementHandle::find_by_accessible_label(&p, nome).next().unwrap_or_else(|| panic!("«{nome}»")).absolute_position().x - sinistra;
         assert_eq!((x("Nega"), x("Consenti")), (364.0, 454.0));
-        // Il comando lungo (34 caratteri) con questo nome non ci sta a 88 + 8: «Apri».
+        // Il minimo di Slint è quello di Rust.
+        assert_eq!(p.get_minimo_nome_bloccante(), crate::pillola::MINIMO_NOME_BLOCCANTE);
+        // Il comando lungo (34 caratteri, ~245 px) non ci sta nei 302 px con il nome a 88 + 8:
+        // «Apri» (decisione di Paolo, 05/12: vale il comando, il nome ha il suo minimo).
         permesso_nella_pillola(&p, "claude.permesso.1", "progetto-alfa", "npm test -- checkout --watch=false", 0);
-        let comando = larghezza("npm test -- checkout --watch=false", Stile::ComandoBloccante);
-        assert_eq!(p.get_testo_tagliato(), comando > p.get_spazio_allerta_testo() - 8.0 - 88.0, "comando {comando}");
+        assert!(larghezza("npm test -- checkout --watch=false", Stile::ComandoBloccante) > 206.0);
+        assert!(p.get_testo_tagliato() && p.get_resto_tagliato());
+        assert_eq!(p.get_pulsanti().row_data(1).expect("secondo").testo, "Apri");
         // 80 caratteri: sempre «Apri».
         permesso_nella_pillola(&p, "claude.permesso.1", "blog", &"x".repeat(80), 0);
         assert!(p.get_testo_tagliato());
@@ -8555,7 +8559,7 @@ mod accessibilita {
         // Il segno: occhi socchiusi (metà altezza) e senza bagliore, fermi, solo a riposo.
         assert!(include_str!("../ui/pillola.slint").contains("socchiusi: non-disturbare && !allargata && !media;"));
         let faccia = include_str!("../ui/faccia.slint");
-        assert!(faccia.contains("socchiuso ? altezza-occhio / 2") && faccia.contains("forma == FormaOcchio.aperto && !socchiuso ? 5px : 0px"));
+        assert!(faccia.contains("socchiuso ? 4px : altezza-occhio") && faccia.contains("border-top-left-radius: socchiuso ? 0px") && faccia.contains("forma == FormaOcchio.aperto && !socchiuso ? 5px : 0px"));
         assert!(faccia.contains("running: attivo && !dorme && !contento && !socchiusi;"), "niente battito");
         assert!(elemento(&p, "ItsyHome").accessible_role().is_some());
         p.set_non_disturbare(true);
@@ -8732,9 +8736,9 @@ mod accessibilita {
 
     /// Ridisegno F4, Task 5 (Review Focus 5): nel permesso un nome di sessione di 80 caratteri e un
     /// comando di 200 non spostano «+2», «Nega» e il secondo pulsante (rettangoli identici a quelli
-    /// coi testi corti, a scala 1 e 1,75); si accorcia prima il nome, poi il comando; testo tagliato
-    /// = il secondo pulsante è «Apri» (dalla pillola non si consente). 10 px fra i pulsanti e
-    /// nessuna sovrapposizione.
+    /// coi testi corti, a scala 1 e 1,75); si accorcia prima il nome (fino a 88 px), poi il comando;
+    /// «Apri» solo se è il comando a essere tagliato (dalla pillola non si consente un testo che
+    /// non si legge). 10 px fra i pulsanti e nessuna sovrapposizione.
     #[test]
     fn bloccante_testi_lunghi_pulsanti_fermi() {
         use slint::platform::WindowEvent;
@@ -8775,11 +8779,11 @@ mod accessibilita {
 
             // Nome corto, comando lungo (il caso più comune): il nome resta intero, il comando si
             // accorcia; il comando non si legge tutto, quindi «Apri» (regola M3, giro 1, I1). Il
-            // nome più corto dei 48 px che gli restano sempre: «blog».
+            // nome è più corto del suo minimo: «blog».
             permesso_nella_pillola(&p, "claude.permesso.1", "blog", &comando_lungo, 2);
             fine_arrivo();
             assert!(!p.get_nome_tagliato() && p.get_resto_tagliato(), "scala {scala}: si accorcia il comando");
-            assert!(p.get_testo_tagliato(), "scala {scala}: comando tagliato = testo tagliato");
+            assert!(p.get_testo_tagliato(), "scala {scala}: comando tagliato");
             assert_eq!(
                 (secondo(&p).id.as_str(), secondo(&p).testo.as_str(), secondo(&p).delicato),
                 (crate::attenzione::PULSANTE_APRI, "Apri", false),
@@ -8793,7 +8797,11 @@ mod accessibilita {
             fine_arrivo();
             assert!(p.get_nome_tagliato() && !p.get_resto_tagliato(), "scala {scala}: prima il nome");
             assert!(!p.get_testo_tagliato(), "scala {scala}: il nome non decide");
-            assert_eq!(secondo(&p).testo, "Consenti");
+            assert_eq!(
+                (secondo(&p).id.as_str(), secondo(&p).testo.as_str(), secondo(&p).delicato),
+                ("consenti", "Consenti", true),
+                "scala {scala}: col comando intero resta «Consenti» (delicato, neutro)"
+            );
             assert_eq!(rettangoli(&p), corti, "scala {scala}: nulla si sposta col nome lungo");
 
             // Tutti e due lunghi: il nome resta a 88 px, il comando prende il resto; fermi.

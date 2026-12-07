@@ -37,18 +37,22 @@ export component Occhio inherits Rectangle {
     in property <color> bagliore: Tema.bagliore-occhio;
     // Il colore della luce (la tinta dell'attenzione di Claude Code la cambia, M3).
     in property <color> colore: Tema.occhio;
-    // «Non disturbare» (giro grafico, Task 4, tavola 11A): aperto a metà e senza bagliore, fermo.
+    // «Non disturbare» (giro grafico, Task 4, tavola 11A): la palpebra piatta sopra e il tondo
+    // sotto (6 × 4, raggio solo in basso), un filo meno bianco e senza bagliore, fermo.
     in property <bool> socchiuso: false;
 
     width: forma == FormaOcchio.arco ? Faccia.larghezza-arco : larghezza-occhio;
-    height: forma == FormaOcchio.arco ? Faccia.altezza-arco : forma == FormaOcchio.trattino ? 2px : (chiuso ? 1px : socchiuso ? altezza-occhio / 2 : altezza-occhio);
+    height: forma == FormaOcchio.arco ? Faccia.altezza-arco : forma == FormaOcchio.trattino ? 2px : (chiuso ? 1px : socchiuso ? 4px : altezza-occhio);
     animate height { duration: 60ms; }
 
     luce := Rectangle {
         visible: forma != FormaOcchio.arco;
-        border-radius: Faccia.raggio-occhio;
+        border-top-left-radius: socchiuso ? 0px : Faccia.raggio-occhio;
+        border-top-right-radius: socchiuso ? 0px : Faccia.raggio-occhio;
+        border-bottom-left-radius: Faccia.raggio-occhio;
+        border-bottom-right-radius: Faccia.raggio-occhio;
         // Trasparenza nel colore, non `opacity` (che disegnerebbe un livello a parte).
-        background: forma == FormaOcchio.trattino ? colore.with-alpha(0.6) : colore;
+        background: forma == FormaOcchio.trattino ? colore.with-alpha(0.6) : socchiuso ? colore.with-alpha(0.9) : colore;
         drop-shadow-blur: forma == FormaOcchio.aperto && !socchiuso ? 5px : 0px;
         drop-shadow-color: bagliore;
     }

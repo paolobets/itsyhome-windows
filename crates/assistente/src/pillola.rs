@@ -262,7 +262,7 @@ pub fn icona_fonte(f: Fonte) -> Image {
 }
 
 /// Il minimo garantito al nome della sessione nel bloccante, in px (come `minimo-nome-bloccante`
-/// in `pillola.slint`; li confronta un test). Il nome si accorcia per primo, ma non sotto questo:
+/// in `pillola.slint`; li confronta `geometria_bloccante_ferma_e_nome_col_minimo`). Il nome si accorcia per primo, ma non sotto questo:
 /// da lì si accorcia il comando.
 pub const MINIMO_NOME_BLOCCANTE: f32 = 88.0;
 /// Lo spazio fra il nome e il comando nel bloccante (`fra-nome-e-resto-allerta`).
@@ -271,15 +271,18 @@ pub const SPAZIO_NOME_COMANDO: f32 = 8.0;
 /// Divide lo spazio di testo `largo` (px, fra gli occhi e i pulsanti o la capsula «+N») fra il
 /// nome della sessione e il comando del bloccante (decisione di Paolo, 05/12): il nome cede per
 /// primo ma ne restano `MINIMO_NOME_BLOCCANTE` (ellissi solo oltre), poi cede il comando.
-/// Restituisce il nome e il comando come si vedono (accorciati con «…» se non ci stanno) e
-/// `taglia_comando`: vero se il comando non ci sta intero, l'unica ragione per cui «Consenti»
-/// diventa «Apri». La misura è quella dei caratteri incorporati, senza crenatura: ai due estremi
-/// si tiene `MARGINE` di sicurezza, così «Consenti» resta solo col comando certamente intero.
+/// Restituisce nome e comando come si vedrebbero (accorciati con «…»; in produzione li disegna
+/// Slint, qui servono ai test e all'interfaccia pattuita) e `taglia_comando`: vero se il comando
+/// non ci sta intero, l'unica ragione per cui «Consenti» diventa «Apri». La misura è quella dei
+/// caratteri incorporati, senza crenatura: `MARGINE` la rende prudente (in dubbio, «Apri»). La
+/// garanzia vera per «Consenti» è la misura di Slint sullo stesso elemento che disegna il
+/// comando (`testo-tagliato`); `imposta` le mette in OR, quindi Rust può solo aggiungere «Apri».
 pub fn dividi_testo_bloccante(nome: &str, comando: &str, largo: f32) -> (String, String, bool) {
     use crate::moduli::misura::{accorcia, larghezza, Stile, MARGINE};
     let fra = if comando.is_empty() { 0.0 } else { SPAZIO_NOME_COMANDO };
     let (l_nome, l_comando) = (larghezza(nome, Stile::NomeBloccante), larghezza(comando, Stile::ComandoBloccante));
-    // Al comando si lascia anche il margine di misura, così se «ci sta» ci sta davvero.
+    // Al comando si tiene anche il margine di misura: nome lungo e comando che ci sta davvero
+    // non danno «Apri» per un soffio di arrotondamento.
     let al_nome = l_nome.min((largo - fra - l_comando - MARGINE).max(MINIMO_NOME_BLOCCANTE.min(largo)));
     let al_comando = (largo - al_nome - fra).max(0.0);
     let taglia_comando = l_comando + MARGINE > al_comando + 0.01;
