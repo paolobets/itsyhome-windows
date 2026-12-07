@@ -1163,6 +1163,8 @@ impl Ponte {
                     modulo: "agenti",
                     titolo: claude::nome_visto(&s.titolo, &s.cartella),
                     sotto: "Agenti".into(),
+                    valore: if s.stato == claude_hook::sessioni::Stato::Lavora { "al lavoro".into() } else { String::new() },
+                    lavora: s.stato == claude_hook::sessioni::Stato::Lavora,
                     parole: Vec::new(),
                     destinazione: Destinazione::Sessione(impronta),
                 }

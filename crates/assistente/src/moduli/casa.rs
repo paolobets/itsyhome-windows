@@ -69,7 +69,7 @@ fn dentro(menu: &MenuData) -> Option<String> {
 }
 
 /// Una temperatura per la carta e per le card: un decimale al più e la virgola («21,5°», «9°»).
-pub(super) fn gradi(valore: f64) -> String {
+pub fn gradi(valore: f64) -> String {
     let decimi = (valore * 10.0).round() / 10.0;
     let testo = if decimi.fract() == 0.0 { format!("{}", decimi as i64) } else { format!("{decimi:.1}") };
     format!("{}°", testo.replace('.', ","))

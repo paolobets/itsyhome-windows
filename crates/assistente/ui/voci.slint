@@ -108,6 +108,10 @@ export struct RisultatoUi {
     icona: image,
     titolo: string,
     sotto: string,
+    // Il valore a destra (Task 8, giro grafico): «Accesa», «21,5°», «al lavoro», «presto». Solo
+    // lettura. `tono`: `attivo` per «al lavoro» (il suo colore di stato), sennò `vuoto` (tenue).
+    valore: string,
+    tono: TonoModuloUi,
     narratore: string,
 }
 

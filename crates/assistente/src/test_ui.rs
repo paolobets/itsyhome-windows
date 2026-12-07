@@ -187,6 +187,12 @@ fn file_slint() -> Vec<PathBuf> {
     file
 }
 
+/// Un sorgente `.slint` senza i commenti di riga.
+fn senza_commenti(sorgente: &str) -> String {
+    sorgente.lines().map(senza_commento).collect::<Vec<_>>().join("
+")
+}
+
 /// Il codice di una riga senza il commento `//`, tagliato solo fuori dalle stringhe (un URL in un
 /// `text:` non è un commento).
 fn senza_commento(riga: &str) -> &str {
@@ -10783,6 +10789,8 @@ mod accessibilita {
             icona: Default::default(),
             titolo: titolo.into(),
             sotto: "Casa, Studio".into(),
+            valore: Default::default(),
+            tono: Default::default(),
             narratore: format!("{titolo}, Casa, Studio").into(),
         }
     }
@@ -11383,12 +11391,162 @@ mod accessibilita {
         assert!(ElementHandle::find_by_accessible_label(&p, "Luce 1, Casa, Studio").next().is_none());
     }
 
+    /// Decisione del giro grafico (Paolo, tavola 7B): il velo non è più all'82 % ma al 94 % del
+    /// colore di fondo, la pagina sotto resta una sagoma. L'alfa sta nel token `velo-alfa`
+    /// (non scritto a mano) e il colore è quello del fondo (`nero`).
     #[test]
-    fn velo_fondo_all_82() {
-        // Il token del velo (nero all'82 %): lo usa il velo della ricerca.
+    fn velo_al_94() {
         let (p, _, _, _) = pannello_ricerca();
-        let alfa = f32::from(p.global::<crate::Tema>().get_velo().alpha()) / 255.0;
-        assert!((alfa - 0.82).abs() <= 0.01, "alfa del velo: {alfa}");
+        let tema = p.global::<crate::Tema>();
+        let velo = tema.get_velo();
+        let alfa = f32::from(velo.alpha()) / 255.0;
+        assert!((alfa - 0.94).abs() <= 0.01, "alfa del velo: {alfa}");
+        assert!((tema.get_velo_alfa() - 0.94).abs() < 1e-6, "il token velo-alfa dice 0,94");
+        let fondo = tema.get_nero();
+        assert_eq!((velo.red(), velo.green(), velo.blue()), (fondo.red(), fondo.green(), fondo.blue()), "il colore è quello del fondo");
+        // L'82 % non c'è più, né nel tema né nel velo.
+        assert!(!super::tema_slint().contains("0.82"), "nessun 82 % rimasto nel tema");
+    }
+
+    // ─── Giro grafico, Task 8: la ricerca ───
+
+    /// Il pannello con la ricerca aperta e il testo scritto (senza passare dal ponte: i risultati
+    /// li dà il test).
+    fn ricerca_con(testo: &str, risultati: ModelRc<crate::RisultatoUi>) -> Pannello {
+        use slint::platform::Key;
+        let (p, _, _, _) = pannello_ricerca();
+        p.set_risultati(risultati);
+        scrivi_con(&p, &[Key::Control], "k");
+        p.set_testo_ricerca(testo.into());
+        lascia_girare(&p);
+        p
+    }
+
+    /// I valori che si vedono: quelli con una larghezza (una riga senza valore ne ha uno di 0 px).
+    fn valori_mostrati(p: &Pannello) -> Vec<ElementHandle> {
+        ElementHandle::find_by_element_id(p, "RigaRisultato::valore").filter(|e| e.size().width > 0.0).collect()
+    }
+
+    fn con_id(p: &Pannello, id: &str) -> usize {
+        ElementHandle::find_by_element_id(p, id).count()
+    }
+
+    /// La riga «Chiedi a HIRIS» scelta ha la resa delle altre righe scelte: fondo `g2` più filo,
+    /// nessuna luce dietro. Letto dal disegno vero: in fondo alla riga, dove la luce sarebbe più
+    /// forte, il pixel è `g2` e non più chiaro.
+    #[test]
+    fn hiris_senza_bagliore() {
+        super::piattaforma_che_disegna();
+        let p = ricerca_con("luci", risultati_di(2));
+        for _ in 0..2 {
+            tasto(&p, slint::platform::Key::DownArrow);
+        }
+        lascia_girare(&p);
+        assert_eq!(p.get_risultato_scelto(), 2, "la scelta è su HIRIS");
+        let sorgente = super::senza_commenti(include_str!("../ui/guscio/ricerca.slint"));
+        assert!(!sorgente.contains("Luce {") && !sorgente.contains("luce-hiris"), "nessuna luce nella riga di HIRIS");
+        let foto = p.window().take_snapshot().expect("il disegno del pannello");
+        let scala = foto.width() as f32 / p.window().size().to_logical(p.window().scale_factor()).width;
+        let riga = elemento(&p, "Chiedi a HIRIS: «luci», Casa, Studio");
+        let (x0, _, x1, y1) = rettangolo(&riga);
+        let px = foto.as_slice()[(((y1 - 3.0) * scala) as usize) * foto.width() as usize + (((x0 + x1) / 2.0 * scala) as usize)];
+        let g2 = super::colore_del_token(&super::tema_slint(), "g2");
+        let atteso = (
+            u8::from_str_radix(&g2[1..3], 16).unwrap(),
+            u8::from_str_radix(&g2[3..5], 16).unwrap(),
+            u8::from_str_radix(&g2[5..7], 16).unwrap(),
+        );
+        assert!(
+            px.r.abs_diff(atteso.0) <= 3 && px.g.abs_diff(atteso.1) <= 3 && px.b.abs_diff(atteso.2) <= 3,
+            "in fondo alla riga HIRIS scelta {:?}, atteso g2 {atteso:?}",
+            (px.r, px.g, px.b)
+        );
+    }
+
+    /// Senza risultati la ricerca dice la frase e offre HIRIS come azione: l'etichetta «RISULTATI»
+    /// sparisce, «Nessun risultato per «zzqx»» compare (Narrator la legge), la riga HIRIS c'è.
+    #[test]
+    fn nessun_risultato_dice_la_frase() {
+        let p = ricerca_con("zzqx", risultati_di(0));
+        assert_eq!(con_id(&p, "VeloRicerca::etichetta"), 0, "«RISULTATI» nascosta senza risultati");
+        let frase = elemento(&p, "Nessun risultato per «zzqx»");
+        assert!(frase.size().height >= 16.0);
+        assert!(ElementHandle::find_by_accessible_label(&p, "Chiedi a HIRIS: «luci», Casa, Studio").next().is_some(), "HIRIS resta l'azione");
+        // Con dei risultati, né la frase né l'etichetta mancano o avanzano.
+        let q = ricerca_con("luci", risultati_di(2));
+        assert_eq!(con_id(&q, "VeloRicerca::etichetta"), 1);
+        assert!(ElementHandle::find_by_accessible_label(&q, "Nessun risultato per «luci»").next().is_none());
+        // Il testo cambia: la frase lo segue (il nome per Narrator con lui).
+        let r = ricerca_con("zzqx", risultati_di(0));
+        r.set_testo_ricerca("kkjw".into());
+        lascia_girare(&r);
+        assert!(ElementHandle::find_by_accessible_label(&r, "Nessun risultato per «kkjw»").next().is_some());
+        assert!(ElementHandle::find_by_accessible_label(&r, "Nessun risultato per «zzqx»").next().is_none());
+    }
+
+    /// La ricerca vuota dice cosa si può cercare: una riga neutra (`testo-tenue`, 13 px), in fondo
+    /// al velo dove con un testo c'è «Chiedi a HIRIS»; con un testo scritto non c'è.
+    #[test]
+    fn ricerca_vuota_dice_cosa_si_cerca() {
+        let moduli = ModelRc::new(VecModel::from(vec![risultato("agenti", "Agenti", 0), risultato("casa", "Casa", 0)]));
+        let p = ricerca_con("", moduli);
+        let frase = elemento(&p, "Cerca dispositivi, stanze, agenti e collegamenti");
+        assert!(frase.size().height >= 16.0);
+        let velo = elemento(&p, "Ricerca");
+        let (vp, vs) = (velo.absolute_position(), velo.size());
+        assert!(frase.absolute_position().y + frase.size().height <= vp.y + vs.height, "dentro il velo");
+        let sorgente = super::senza_commenti(include_str!("../ui/guscio/ricerca.slint"));
+        assert!(sorgente.contains("Tema.testo-corpo") && sorgente.contains("Cerca dispositivi, stanze, agenti e collegamenti"));
+        let q = ricerca_con("ag", risultati_di(1));
+        assert!(ElementHandle::find_by_accessible_label(&q, "Cerca dispositivi, stanze, agenti e collegamenti").next().is_none());
+        assert!(ElementHandle::find_by_accessible_label(&q, "Nessun risultato per «ag»").next().is_none());
+    }
+
+    /// Il valore a destra: la riga che ne ha uno lo mostra (e lo lascia fuori dal tasto «Invio»),
+    /// quella che non ne ha no. È solo lettura: il valore non è un bersaglio.
+    #[test]
+    fn risultati_col_valore() {
+        let mut luce = risultato("luce1", "Luce 1", 1);
+        luce.valore = "Accesa".into();
+        let altro = risultato("luce2", "Luce 2", 1);
+        let p = ricerca_con("luci", ModelRc::new(VecModel::from(vec![luce, altro, risultato("hiris", "Chiedi a HIRIS: «luci»", 3)])));
+        let riga = |nome: &str| elemento(&p, nome);
+        let valori = valori_mostrati(&p);
+        assert_eq!(valori.len(), 1, "solo la riga con un valore ne mostra uno");
+        let v = &valori[0];
+        let r = riga("Luce 1, Casa, Studio");
+        assert!(sta_dentro(v, &r), "il valore è nella sua riga");
+        assert!(v.absolute_position().x > r.absolute_position().x + r.size().width / 2.0, "a destra");
+        let sotto = ElementHandle::find_by_element_id(&p, "RigaRisultato::sotto").find(|t| sta_dentro(t, &r)).unwrap();
+        assert!(sotto.absolute_position().x + sotto.size().width <= v.absolute_position().x, "il contesto non tocca il valore");
+        // Scelta o no, il valore resta dov'è e fuori dal tasto «Invio».
+        assert_eq!(p.get_risultato_scelto(), 0);
+        assert!(v.absolute_position().x + v.size().width <= r.absolute_position().x + r.size().width - 8.0);
+    }
+
+    /// Finché HIRIS non c'è la sua riga lo dice («· presto», in tono tenue) e Ctrl+Invio non manda
+    /// nulla: il risultato è la sola pagina inerte, nessun comando, nessuna sessione.
+    #[test]
+    fn hiris_presto_finche_non_c_e() {
+        let mut hiris = risultato("hiris", "Chiedi a HIRIS: «luci»", 3);
+        hiris.valore = "presto".into();
+        let p = ricerca_con("luci", ModelRc::new(VecModel::from(vec![risultato("luce1", "Luce 1", 1), hiris])));
+        let valori = valori_mostrati(&p);
+        assert_eq!(valori.len(), 1, "«presto» sulla riga di HIRIS");
+        let sorgente = super::senza_commenti(include_str!("../ui/guscio/ricerca.slint"));
+        assert!(sorgente.contains("hiris ? Tema.testo-tenue"), "la riga di HIRIS è in tono tenue");
+        assert!(sorgente.contains("Tema.attivo"), "«al lavoro» è del suo colore di stato");
+    }
+
+    /// «RISULTATI» è un'`EtichettaMono` col tracking delle etichette di gruppo.
+    #[test]
+    fn etichetta_risultati_e_etichettamono() {
+        let sorgente = super::senza_commenti(include_str!("../ui/guscio/ricerca.slint"));
+        let i = sorgente.find("etichetta := EtichettaMono").expect("«RISULTATI» è un'EtichettaMono");
+        let blocco = &sorgente[i..sorgente[i..].find("\n    }").map_or(sorgente.len(), |f| i + f)];
+        assert!(blocco.contains("\"RISULTATI\"") && blocco.contains("letter-spacing: Tema.traccia-etichetta"), "{blocco}");
+        let p = ricerca_con("luci", risultati_di(1));
+        assert_eq!(con_id(&p, "VeloRicerca::etichetta"), 1);
     }
 
     // ─── «Tieni premuto» dell'azione delicata (ridisegno F5, Task 6) ───

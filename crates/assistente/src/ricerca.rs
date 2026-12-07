@@ -6,6 +6,9 @@
 /// Al più tanti risultati (moduli, oggetti e risposte insieme); la riga HIRIS non conta (D2).
 pub const MASSIMO_RISULTATI: usize = 8;
 
+/// Il valore della riga «Chiedi a HIRIS» finché HIRIS non è disponibile.
+pub const VALORE_HIRIS: &str = "presto";
+
 /// Dove porta una riga. Dalla ricerca nessun comando diretto (D1): solo il collegamento si lancia.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Destinazione {
@@ -39,6 +42,11 @@ pub struct Voce {
     pub titolo: String,
     /// La stanza o il nome del modulo: parte del testo che si cerca.
     pub sotto: String,
+    /// Il valore a destra della riga («Accesa», «21,5°», «al lavoro», «presto»): solo lettura, non
+    /// si cerca.
+    pub valore: String,
+    /// Il valore dice «al lavoro»: nel suo colore di stato; sennò è neutro.
+    pub lavora: bool,
     /// Parole in più con cui si trova la voce (sinonimi), oltre a titolo e `sotto`.
     pub parole: Vec<String>,
     pub destinazione: Destinazione,
@@ -107,6 +115,8 @@ impl Indice {
                 modulo: r.modulo,
                 titolo: r.testo,
                 sotto: crate::moduli::MODULI.iter().find(|m| m.id == r.modulo).map_or_else(String::new, |m| m.nome.to_owned()),
+                valore: String::new(),
+                lavora: false,
                 parole: r.parole.iter().map(|p| (*p).to_owned()).collect(),
                 destinazione: Destinazione::Modulo(r.modulo),
             });
@@ -148,6 +158,9 @@ impl Indice {
             modulo: "hiris",
             titolo: format!("Chiedi a HIRIS: «{visibile}»"),
             sotto: String::new(),
+            // Finché HIRIS non c'è: la riga lo dice (tavola 7B, «Chiedi a HIRIS · presto»).
+            valore: VALORE_HIRIS.into(),
+            lavora: false,
             parole: vec![],
             destinazione: Destinazione::Hiris,
         });
@@ -177,6 +190,8 @@ mod test {
             modulo,
             titolo: titolo.into(),
             sotto: sotto.into(),
+            valore: String::new(),
+            lavora: false,
             parole: vec![],
             destinazione: Destinazione::Modulo(modulo),
         }
@@ -274,6 +289,7 @@ mod test {
         assert_eq!(hiris.genere, Genere::Hiris);
         assert_eq!(hiris.titolo, "Chiedi a HIRIS: «luce»");
         assert_eq!(hiris.destinazione, Destinazione::Hiris);
+        assert_eq!(hiris.valore, "presto", "finché HIRIS non c'è la riga lo dice");
         assert_eq!(r[0].titolo, "Luce 1", "l'ordine è quello d'inserimento");
         // Senza risultati la riga HIRIS c'è lo stesso, da sola.
         assert_eq!(generi(&indice.cerca("qqq")), [Genere::Hiris]);

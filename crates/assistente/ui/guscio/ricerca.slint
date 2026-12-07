@@ -1,7 +1,10 @@
-// Il velo della ricerca (ridisegno F5, Task 2; spec §5.7, bozza `tc-cerca.png`): copre il corpo
-// del pannello (752 × 232, fra la riga alta e la barra bassa, che restano visibili) col fondo
-// all'82 % (`Tema.velo`). In alto il campo (40, raggio 12, bordo ≥ 3:1, testo 15, lente 18, «Esc»
-// a destra), sotto l'intestazione «RISULTATI» (24, mono 11 maiuscolo) e le righe da 36.
+// Il velo della ricerca (ridisegno F5, Task 2; spec §5.7, bozza `tc-cerca.png`; giro grafico,
+// Task 8, tavola 7B): copre il corpo del pannello (752 × 232, fra la riga alta e la barra bassa,
+// che restano visibili) col fondo al 94 % (`Tema.velo`: la pagina sotto resta una sagoma). In alto
+// il campo (40, raggio 12, bordo ≥ 3:1, testo 15, lente 18, «Esc» a destra), sotto l'intestazione
+// «RISULTATI» (24, `EtichettaMono`) e le righe da 36, ognuna col suo valore a destra (solo
+// lettura). Senza risultati la frase «Nessun risultato per …»; a campo vuoto una riga dice cosa
+// si può cercare.
 //
 // Il fuoco vero sta sempre nel campo (Narrator lo legge): le righe non sono bersagli, le scorre la
 // tastiera del pannello (`risultato-scelto`) e Narrator le legge come voci di un elenco con la
@@ -10,9 +13,8 @@
 // ce ne sono altre (nessuna riga finisce mai sotto la barra).
 // Nessun timer, nessuna animazione: il velo compare e sparisce.
 import { Tema } from "../tema.slint";
-import { RisultatoUi } from "../voci.slint";
-import { Luce } from "luce.slint";
-import { CampoTesto, SfondoRiga, Tasto } from "../componenti.slint";
+import { RisultatoUi, TonoModuloUi } from "../voci.slint";
+import { CampoTesto, EtichettaMono, SfondoRiga, Tasto } from "../componenti.slint";
 
 export component RigaRisultato inherits Rectangle {
     in property <RisultatoUi> risultato;
@@ -29,8 +31,11 @@ export component RigaRisultato inherits Rectangle {
     property <bool> hiris: risultato.genere == 3;
     property <bool> con-tasto: hiris || scelta;
     property <length> larghezza-tasto: con-tasto ? tasto.width : 0px;
-    // Lo spazio dei testi: dopo l'icona (x 40) e prima del tasto (8 dal bordo e 10 di respiro).
-    property <length> spazio: max(0px, root.width - 40px - 8px - (con-tasto ? larghezza-tasto + 10px : 0px));
+    // Il valore a destra, prima del tasto (che c'è solo scelta o su HIRIS): al più 120 px.
+    property <length> larghezza-valore: risultato.valore == "" ? 0px : min(valore.preferred-width, 120px);
+    // Lo spazio dei testi: dopo l'icona (x 40) e prima del valore e del tasto (8 dal bordo e 10 di respiro).
+    property <length> spazio: max(0px, root.width - 40px - 8px - (con-tasto ? larghezza-tasto + 10px : 0px)
+        - (risultato.valore == "" ? 0px : larghezza-valore + 10px));
     property <length> larghezza-titolo: min(titolo.preferred-width,
         risultato.sotto == "" ? spazio : max(spazio * 0.6, spazio - min(sotto.preferred-width, 160px) - 10px));
 
@@ -47,22 +52,6 @@ export component RigaRisultato inherits Rectangle {
     SfondoRiga {
         sopra: area.has-hover;
         scelta: root.scelta;
-    }
-
-    // La luce bianca tenue di «Chiedi a HIRIS»: ferma, ritagliata sul raggio della riga.
-    if root.hiris: Rectangle {
-        clip: true;
-        border-radius: root.border-radius;
-        Luce {
-            width: parent.width;
-            height: parent.height;
-            tinta: Tema.luce-hiris;
-            rx-pct: 0.5;
-            ry-pct: 1.0;
-            cy-pct: 1.05;
-            k1: 0.6;
-            k2: 0.22;
-        }
     }
 
     area := TouchArea {
@@ -95,7 +84,8 @@ export component RigaRisultato inherits Rectangle {
         overflow: elide;
         font-weight: 500;
         font-size: Tema.testo-medio;
-        color: Tema.testo;
+        // «Chiedi a HIRIS» è tenue finché HIRIS non c'è.
+        color: root.hiris ? Tema.testo-tenue : Tema.testo;
         accessible-role: none;
     }
 
@@ -108,6 +98,21 @@ export component RigaRisultato inherits Rectangle {
         overflow: elide;
         font-size: Tema.testo-corpo;
         color: Tema.testo-tenue;
+        accessible-role: none;
+    }
+
+    // Il valore: neutro (`testo-tenue`); «al lavoro» col colore del suo stato. Solo lettura.
+    valore := Text {
+        visible: risultato.valore != "";
+        x: parent.width - 8px - (con-tasto ? larghezza-tasto + 10px : 0px) - self.width;
+        width: root.larghezza-valore;
+        height: parent.height;
+        text: risultato.valore;
+        horizontal-alignment: right;
+        vertical-alignment: center;
+        overflow: elide;
+        font-size: Tema.testo-corpo;
+        color: risultato.tono == TonoModuloUi.attivo ? Tema.attivo : Tema.testo-tenue;
         accessible-role: none;
     }
 
@@ -143,7 +148,9 @@ export component VeloRicerca inherits Rectangle {
     // sposta solo quando la scelta ne esce. La scelta su HIRIS lascia la finestra dov'è.
     property <bool> con-hiris: risultati.length > 0 && risultati[risultati.length - 1].genere == 3;
     property <int> nrisultati: min(8, con-hiris ? risultati.length - 1 : risultati.length);
-    property <length> y-hiris: root.height - 36px;
+    // Senza risultati HIRIS sta sotto la frase (nessun vuoto in mezzo); con dei risultati, in fondo.
+    property <bool> senza-risultati: nrisultati == 0 && testo != "";
+    property <length> y-hiris: senza-risultati ? 112px : root.height - 36px;
     property <int> righe-visibili: floor((y-hiris - 76px) / 36px);
     property <int> scelto-in-elenco: con-hiris && scelto >= nrisultati ? primo : min(scelto, max(0, nrisultati - 1));
     property <int> primo;
@@ -196,17 +203,45 @@ export component VeloRicerca inherits Rectangle {
         }
     }
 
-    if root.risultati.length > 0: Text {
+    if root.nrisultati > 0: etichetta := EtichettaMono {
         x: 12px;
         y: 52px;
         height: 24px;
         text: "RISULTATI";
         vertical-alignment: center;
-        font-family: Tema.carattere-mono;
-        font-size: Tema.etichetta-corpo;
         letter-spacing: Tema.traccia-etichetta;
         color: Tema.testo-tenue;
         accessible-role: none;
+    }
+
+    // Senza risultati: la frase (letta da Narrator); HIRIS resta l'azione, subito sotto.
+    if root.senza-risultati: Text {
+        x: 12px;
+        y: 60px;
+        width: parent.width - 24px;
+        height: 40px;
+        text: "Nessun risultato per «" + root.testo + "»";
+        vertical-alignment: center;
+        overflow: elide;
+        font-size: Tema.testo-titolo;
+        color: Tema.testo-2;
+        accessible-role: text;
+        accessible-label: self.text;
+    }
+
+    // A campo vuoto: cosa si può cercare, in fondo dove col testo c'è «Chiedi a HIRIS».
+    if root.testo == "" && !root.con-hiris: Text {
+        x: 12px;
+        y: root.y-hiris;
+        width: parent.width - 24px;
+        height: 36px;
+        text: "Cerca dispositivi, stanze, agenti e collegamenti";
+        vertical-alignment: center;
+        overflow: elide;
+        font-size: Tema.testo-corpo;
+        color: Tema.testo-tenue;
+        accessible-role: text;
+        accessible-label: self.text;
     }
 
     // I risultati: pool fisso di 8, quelli che stanno nella finestra.

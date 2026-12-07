@@ -16,7 +16,7 @@ use crate::moduli::pagina_casa::{FILTRO_ALTRO, FILTRO_PREFERITI, FILTRO_TUTTA};
 use crate::moduli::casa;
 use crate::pannello::icona;
 use crate::ricerca::{scelta_dopo, Destinazione, Genere, Indice, Risposta, Voce};
-use crate::{Pannello, RisultatoUi};
+use crate::{Pannello, RisultatoUi, TonoModuloUi};
 use casa_core::types::AppEntity;
 use slint::{Model, ModelRc};
 use std::collections::HashSet;
@@ -42,19 +42,42 @@ fn risultato_ui(v: &Voce) -> RisultatoUi {
         _ if luce => "luce",
         _ => v.modulo,
     };
+    // Il contesto mostrato di un dispositivo dice anche dove sta («Casa, Cucina»): il nome del modulo
+    // non entra nel testo che si cerca (altrimenti «casa» le troverebbe tutte).
+    let sotto = if v.genere == Genere::Oggetto && v.modulo == "casa" && !v.sotto.is_empty() { format!("Casa, {}", v.sotto) } else { v.sotto.clone() };
+    // Narrator legge titolo, contesto e valore, in quest'ordine (poi, per HIRIS, il suo tasto).
+    let con_valore = |base: String| if v.valore.is_empty() { base } else { format!("{base}, {}", v.valore) };
     let narratore = match v.genere {
         Genere::Modulo => format!("{}, pagina", v.titolo),
-        Genere::Hiris => format!("{}, Ctrl Invio", v.titolo),
-        _ if v.sotto.is_empty() => v.titolo.clone(),
-        _ => format!("{}, {}", v.titolo, v.sotto),
+        Genere::Hiris => format!("{}, Ctrl Invio", con_valore(v.titolo.clone())),
+        _ if sotto.is_empty() => con_valore(v.titolo.clone()),
+        _ => con_valore(format!("{}, {sotto}", v.titolo)),
     };
     RisultatoUi {
         id: v.id.as_str().into(),
         genere: genere_ui(v.genere),
         icona: icona(nome_icona),
         titolo: v.titolo.as_str().into(),
-        sotto: v.sotto.as_str().into(),
+        sotto: sotto.as_str().into(),
+        valore: v.valore.as_str().into(),
+        tono: if v.lavora { TonoModuloUi::Attivo } else { TonoModuloUi::Vuoto },
         narratore: narratore.into(),
+    }
+}
+
+/// Lo stato di un dispositivo a destra della sua riga: «Accesa»/«Spenta» per una luce,
+/// «Acceso»/«Spento» per un interruttore, la temperatura di un sensore o di un termostato
+/// («21,5°»). Gli altri (e ciò che non risponde) non hanno valore: la riga è solo lettura.
+fn valore_dispositivo(e: &AppEntity) -> String {
+    use crate::moduli::casa::gradi;
+    match e {
+        AppEntity::Light(l) if l.base.is_available => if l.is_on { "Accesa" } else { "Spenta" }.into(),
+        AppEntity::Switch(s) if s.base.is_available => if s.is_on { "Acceso" } else { "Spento" }.into(),
+        AppEntity::Climate(c) if c.base.is_available => c.current_temp.map_or_else(String::new, |t| gradi(f64::from(t))),
+        AppEntity::Sensor(s) if s.base.is_available && s.unit.as_deref().is_some_and(|u| u.starts_with('°')) => {
+            s.value.replace(',', ".").parse::<f64>().ok().filter(|v| v.is_finite()).map_or_else(String::new, gradi)
+        }
+        _ => String::new(),
     }
 }
 
@@ -94,6 +117,8 @@ impl Ponte {
                 modulo: m.id,
                 titolo: m.nome.into(),
                 sotto: String::new(),
+                valore: String::new(),
+                lavora: false,
                 parole: Vec::new(),
                 destinazione: Destinazione::Modulo(m.id),
             })
@@ -108,6 +133,8 @@ impl Ponte {
                     modulo: "collegamenti",
                     titolo: l.nome.clone(),
                     sotto: "Collegamenti".into(),
+                    valore: String::new(),
+                    lavora: false,
                     parole: Vec::new(),
                     destinazione: Destinazione::Collegamento(l.id.clone()),
                 })
@@ -126,7 +153,7 @@ impl Ponte {
         let Some(m) = menu.as_deref() else { return Vec::new() };
         let mut visti: HashSet<String> = HashSet::new();
         let mut voci = Vec::new();
-        let mut aggiungi = |entity_id: &str, nome: &str, scena: bool, filtro: &str, dove: &str| {
+        let mut aggiungi = |entity_id: &str, nome: &str, valore: String, scena: bool, filtro: &str, dove: &str| {
             if !visti.insert(entity_id.to_owned()) {
                 return;
             }
@@ -136,6 +163,8 @@ impl Ponte {
                 modulo: "casa",
                 titolo: nome.to_owned(),
                 sotto: dove.to_owned(),
+                valore,
+                lavora: false,
                 parole: Vec::new(),
                 // Una scena non sta in una stanza: la sua fila c'è in ogni filtro tranne «Luci accese».
                 destinazione: Destinazione::Dispositivo {
@@ -148,15 +177,15 @@ impl Ponte {
             let filtro = if r.area_id.is_empty() { FILTRO_ALTRO } else { r.area_id.as_str() };
             for e in &r.entities {
                 let b = base(e);
-                aggiungi(&b.entity_id, &b.name, matches!(e, AppEntity::Scene(_)), filtro, &r.name);
+                aggiungi(&b.entity_id, &b.name, valore_dispositivo(e), matches!(e, AppEntity::Scene(_)), filtro, &r.name);
             }
         }
         for e in &m.favorites {
             let b = base(e);
-            aggiungi(&b.entity_id, &b.name, matches!(e, AppEntity::Scene(_)), FILTRO_PREFERITI, "Preferiti");
+            aggiungi(&b.entity_id, &b.name, valore_dispositivo(e), matches!(e, AppEntity::Scene(_)), FILTRO_PREFERITI, "Preferiti");
         }
         for s in &m.scenes {
-            aggiungi(&s.base.entity_id, &s.base.name, true, FILTRO_TUTTA, "Scene");
+            aggiungi(&s.base.entity_id, &s.base.name, String::new(), true, FILTRO_TUTTA, "Scene");
         }
         voci
     }
@@ -818,5 +847,69 @@ mod test {
         assert_eq!(filtro_e_card(&pannello).1, "light.cucina");
         assert!(!pannello.get_ricerca_aperta());
         assert!(p.ricerca.borrow().is_none());
+    }
+
+    // ─── Giro grafico, Task 8: il valore a destra e la riga di HIRIS ───
+
+    /// La riga del velo col titolo dato, com'è scritta nel pannello.
+    fn riga_ui(pannello: &Pannello, titolo: &str) -> RisultatoUi {
+        pannello
+            .get_risultati()
+            .iter()
+            .find(|r| r.titolo == titolo)
+            .unwrap_or_else(|| panic!("nessuna riga «{titolo}»"))
+    }
+
+    /// Un dispositivo dice il suo stato a destra («Accesa», «Spenta»), il contesto è «Casa, Cucina»
+    /// (ma la ricerca continua a trovare «casa» solo nel modulo) e Narrator legge anche il valore.
+    #[test]
+    fn risultati_col_valore() {
+        let (_s, p, _pillola, _c, pannello) = ponte_con_casa();
+        pannello.invoke_apri_ricerca("luce".into(), false);
+        let accesa = riga_ui(&pannello, "Luce scrivania");
+        assert_eq!((accesa.valore.as_str(), accesa.sotto.as_str()), ("Accesa", "Casa, Studio"));
+        assert_eq!(accesa.narratore, "Luce scrivania, Casa, Studio, Accesa");
+        assert_eq!(accesa.tono, crate::TonoModuloUi::Vuoto, "l'informazione è neutra");
+        let spenta = riga_ui(&pannello, "Luce forno");
+        assert_eq!((spenta.valore.as_str(), spenta.sotto.as_str()), ("Spenta", "Casa, Cucina"));
+        assert_eq!(spenta.narratore, "Luce forno, Casa, Cucina, Spenta");
+        // «casa» non trova le luci per il nome del modulo che ora sta nel contesto mostrato.
+        p.cerca("casa");
+        assert_eq!(ids(&p).iter().filter(|i| i.starts_with("dispositivo:")).count(), 0, "{:?}", ids(&p));
+    }
+
+    /// Le temperature («21,5°») e l'interruttore («Acceso»); una sessione al lavoro lo dice nel suo
+    /// colore di stato, una scena e un collegamento non hanno valore.
+    #[test]
+    fn valori_di_sensori_sessioni_e_senza() {
+        let (_s, p, _pillola, _c, pannello) = ponte_con_casa();
+        let mut m = menu_di_casa();
+        m.rooms[0].entities.push(crate::ponte::test::sensore("sensor.temp_cucina", "21.5", Some("°C")));
+        m.rooms[0].entities.push(crate::ponte::test::interruttore("switch.forno", true));
+        p.ricevi(CasaEvento::Dati(Arc::new(m)));
+        con_sessioni(&p, &["a"]);
+        pannello.invoke_apri_ricerca("".into(), false);
+        p.cerca("temp");
+        let valore = |t: &str| riga_ui(&pannello, t).valore.to_string();
+        assert!(pannello.get_risultati().iter().any(|r| r.valore == "21,5°"), "{:?}", pannello.get_risultati().iter().map(|r| r.valore.to_string()).collect::<Vec<_>>());
+        p.cerca("progetto");
+        let sessione = pannello.get_risultati().iter().find(|r| r.id.starts_with("sessione:")).expect("la sessione");
+        assert_eq!((sessione.valore.as_str(), sessione.tono), ("al lavoro", crate::TonoModuloUi::Attivo));
+        p.cerca("cinema");
+        assert_eq!(valore("Cinema"), "", "una scena non ha valore");
+    }
+
+    /// Finché HIRIS non c'è la sua riga dice «presto», in tono tenue (`Vuoto`); Ctrl+Invio apre solo
+    /// la pagina inerte (nessun comando, nessun testo mandato): la guardia di 600 ms resta.
+    #[test]
+    fn hiris_presto_finche_non_c_e() {
+        let (_s, p, _pillola, _c, pannello) = ponte_con_casa();
+        pannello.invoke_apri_ricerca("luci".into(), false);
+        let hiris = riga_ui(&pannello, "Chiedi a HIRIS: «luci»");
+        assert_eq!(hiris.valore, "presto");
+        assert_eq!(hiris.tono, crate::TonoModuloUi::Vuoto);
+        assert_eq!(hiris.narratore, "Chiedi a HIRIS: «luci», presto, Ctrl Invio");
+        p.apri_risultato("hiris", true);
+        assert_eq!(pannello.get_vista(), "hiris", "solo la pagina inerte");
     }
 }
