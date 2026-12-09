@@ -16,9 +16,22 @@ use crate::{FiltroUi, Pannello, RigaCodaUi, VoceAttesaUi};
 use slint::{ComponentHandle, Model, VecModel};
 use std::collections::HashSet;
 
-/// L'altezza di un'intestazione di livello e il passo di una riga (riga da 40 più 4).
-const ALTO_INTESTAZIONE: f32 = 24.0;
-const PASSO_RIGA: f32 = 44.0;
+/// L'altezza di una riga della Coda, in punti (Giro grafico, Task 11a, 2B): l'intestazione «FATTO»
+/// 24, una voce o un gruppo 32, un permesso (che tiene la sua forma, titolo e comando) 40. Sono gli
+/// stessi numeri di `alto-riga` in `ui/impianti/elenco.slint`: un test li confronta.
+pub(crate) const ALTO_INTESTAZIONE: f32 = 24.0;
+pub(crate) const ALTO_RIGA: f32 = 32.0;
+pub(crate) const ALTO_RIGA_PERMESSO: f32 = 40.0;
+
+/// L'altezza della riga di una voce: i permessi (quelli col pulsante delicato «Consenti», come li
+/// riconosce `Permessi.chiede` in Slint) sono più alti.
+pub(crate) fn alto_voce(v: &Voce) -> f32 {
+    if v.pulsanti.iter().any(|p| p.delicato) {
+        ALTO_RIGA_PERMESSO
+    } else {
+        ALTO_RIGA
+    }
+}
 
 /// Il codice dell'icona di «Tutte» nella colonna dei filtri: nessuna (`FiltroComandi`).
 const ICONA_NESSUNA: i32 = -6;
@@ -70,11 +83,12 @@ pub(super) fn righe_coda_ui(
     let mut ui = Vec::with_capacity(righe.len());
     for r in righe {
         let riga = match r {
-            RigaCoda::Intestazione(livello) => RigaCodaUi {
+            // «FATTO» sopra le voci «Claude ha finito» (blu, «^ ^»): l'unica intestazione.
+            RigaCoda::IntestazioneFatto => RigaCodaUi {
                 genere: 0,
-                voce: VoceAttesaUi { livello: pillola::livello_ui(*livello), ..Default::default() },
-                titolo: livello.parola().to_uppercase().into(),
-                narratore: livello.parola().into(),
+                voce: VoceAttesaUi { livello: pillola::livello_ui(Livello::Attenzione), ..Default::default() },
+                titolo: "FATTO".into(),
+                narratore: "Fatto".into(),
                 y,
                 ..Default::default()
             },
@@ -91,7 +105,7 @@ pub(super) fn righe_coda_ui(
                         voce.titolo = coda::titolo_permesso(d).into();
                     }
                 } else if let Some(motivo) = coda::motivo(v) {
-                    // Il motivo prende il posto del livello: lo dice già l'intestazione o il filtro.
+                    // Il motivo prende il posto del livello: lo dice già il segno della riga o il filtro.
                     voce.sotto = format!("{motivo} · {}", registro.nome(v.fonte.modulo())).into();
                 }
                 RigaCodaUi {
@@ -136,7 +150,11 @@ pub(super) fn righe_coda_ui(
                 }
             }
         };
-        y += if matches!(r, RigaCoda::Intestazione(_)) { ALTO_INTESTAZIONE } else { PASSO_RIGA };
+        y += match r {
+            RigaCoda::IntestazioneFatto => ALTO_INTESTAZIONE,
+            RigaCoda::Voce { id } => attese.voce(id).map_or(ALTO_RIGA, alto_voce),
+            RigaCoda::Gruppo { .. } => ALTO_RIGA,
+        };
         ui.push(riga);
     }
     ui
@@ -331,6 +349,8 @@ mod test {
             fonte: Fonte::Claude,
             destinazione: "agenti",
             permesso: Some(DatiPermesso::default()),
+            // I pulsanti di un permesso vero: «Nega» e il delicato «Consenti» (la sua riga è più alta).
+            pulsanti: vec![attenzione::Pulsante::new("nega", "Nega"), attenzione::Pulsante::delicato("consenti", "Consenti")],
             // Un permesso con la chiave di gruppo: non si raggruppa comunque.
             raggruppa_come: Some(attenzione::RAGGRUPPA_NOTIFICA.into()),
             ..voce(id, Livello::Bloccante, creata)
@@ -354,7 +374,7 @@ mod test {
     }
 
     #[test]
-    fn righe_con_intestazioni_posizioni_e_gruppo() {
+    fn righe_posizioni_e_gruppo() {
         let t = Instant::now();
         let mut a = Attese::default();
         a.metti(permesso("p", t));
@@ -367,25 +387,38 @@ mod test {
         let r = coda::righe(&a, FiltroCoda::Tutte, &chiusi);
         let ui = righe_coda_ui(&a, &r, &registro, &nessuna);
         let forma: Vec<_> = ui.iter().map(|r| (r.genere, r.y)).collect();
-        // Intestazione (24), permesso (44), intestazione (24), gruppo (44).
-        assert_eq!(forma, [(0, 0.0), (1, 24.0), (0, 68.0), (2, 92.0)]);
-        assert_eq!(ui[0].titolo, "ASPETTA TE");
-        assert_eq!(ui[1].destinazione, "", "un permesso non ha «vai»");
-        assert_eq!(ui[3].titolo, "Notifiche di Casa: 3 avvisi");
-        assert_eq!(ui[3].narratore, "Notifiche di Casa, 3 avvisi, raggruppate, premi Invio per aprirle");
-        assert_eq!(ui[3].voce.id, "casa.notifica|2", "la chiave di apertura");
-        // Aperto: le sue tre voci sotto, rientrate, con «vai» a Casa.
+        // Nessuna intestazione di livello (2B): il permesso (40, tiene la sua forma) e il gruppo (32).
+        assert_eq!(forma, [(1, 0.0), (2, 40.0)]);
+        assert_eq!(ui[0].destinazione, "", "un permesso non ha «vai»");
+        assert_eq!(ui[1].titolo, "Notifiche di Casa: 3 avvisi");
+        assert_eq!(ui[1].narratore, "Notifiche di Casa, 3 avvisi, raggruppate, premi Invio per aprirle");
+        assert_eq!(ui[1].voce.id, "casa.notifica|2", "la chiave di apertura");
+        // Aperto: le sue tre voci sotto, rientrate, con «vai» a Casa, alte 32.
         let aperti: HashSet<String> = ["casa.notifica|2".to_owned()].into();
         let r = coda::righe(&a, FiltroCoda::Tutte, &aperti);
         let ui = righe_coda_ui(&a, &r, &registro, &nessuna);
-        assert_eq!(ui.len(), 7);
-        assert!(ui[3].aperto && ui[3].narratore.ends_with("aperte, premi Invio per chiuderle"));
-        assert!(ui[4..].iter().all(|r| r.genere == 1 && r.aperto && r.destinazione == "casa"));
-        assert!(!ui[1].aperto, "il permesso non rientra");
+        assert_eq!(ui.len(), 5);
+        assert!(ui[1].aperto && ui[1].narratore.ends_with("aperte, premi Invio per chiuderle"));
+        assert!(ui[2..].iter().all(|r| r.genere == 1 && r.aperto && r.destinazione == "casa"));
+        assert_eq!(ui.iter().map(|r| r.y).collect::<Vec<_>>(), [0.0, 40.0, 72.0, 104.0, 136.0]);
+        assert!(!ui[0].aperto, "il permesso non rientra");
     }
 
-    /// Le righe di un livello solo non hanno intestazioni: una per voce, ognuna 44 sotto l'altra. È
-    /// ciò che riproduce `test_ui::righe_coda_da_voci` per i test dei permessi (UI senza ponte).
+    /// Le altezze che Rust usa per la posizione `y` sono quelle di `alto-riga` in `elenco.slint`
+    /// (24, 40, 32): se cambiano da una parte sola le righe si sovrapporrebbero o si staccherebbero.
+    #[test]
+    fn altezze_di_rust_e_di_slint_uguali() {
+        let slint = std::fs::read_to_string(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("ui/impianti/elenco.slint")).expect("elenco.slint");
+        let compatto: String = slint.split_whitespace().collect::<Vec<_>>().join(" ");
+        let atteso = format!(
+            "return r.genere == 0 ? {}px : r.genere == 1 && Permessi.chiede(r.voce) ? {}px : {}px;",
+            ALTO_INTESTAZIONE, ALTO_RIGA_PERMESSO, ALTO_RIGA
+        );
+        assert!(compatto.contains(&atteso), "alto-riga di Slint non è più quello di Rust: {atteso}");
+    }
+
+    /// Le righe di un livello solo: una per voce, ognuna 32 sotto l'altra. È ciò che riproduce
+    /// `test_ui::righe_coda_da_voci` per i test dei permessi (UI senza ponte).
     #[test]
     fn un_livello_solo_non_ha_intestazioni() {
         let t = Instant::now();
@@ -395,13 +428,13 @@ mod test {
         }
         let r = coda::righe(&a, FiltroCoda::Livello(Livello::Bloccante), &HashSet::new());
         let ui = righe_coda_ui(&a, &r, &Registro::nuovo(&[]), &HashSet::new());
-        assert_eq!(ui.iter().map(|r| (r.genere, r.y)).collect::<Vec<_>>(), [(1, 0.0), (1, 44.0), (1, 88.0)]);
+        assert_eq!(ui.iter().map(|r| (r.genere, r.y)).collect::<Vec<_>>(), [(1, 0.0), (1, 32.0), (1, 64.0)]);
     }
 
     /// I test dei permessi della Coda non hanno un ponte: le loro righe le fa `test_ui::righe_coda_da_voci`
     /// (una riga per voce). Qui si controlla che sia ESATTAMENTE ciò che farebbe il ponte per quelle
     /// voci quando non ci sono gruppi: genere 1, una riga per voce, stesso ordine, stesse posizioni
-    /// (con un livello solo, senza intestazioni), anche per un permesso. Se il ponte cambia, l'helper
+    /// (40 un permesso, 32 le altre), anche per un permesso. Se il ponte cambia, l'helper
     /// non può restare indietro senza che questo fallisca.
     #[test]
     fn l_helper_dei_test_come_il_ponte() {
@@ -415,17 +448,18 @@ mod test {
         let r = coda::righe(&a, FiltroCoda::Livello(Livello::Bloccante), &HashSet::new());
         let dal_ponte = righe_coda_ui(&a, &r, &registro, &non);
         assert_eq!(dal_ponte.len(), 3);
-        let dall_helper: Vec<RigaCodaUi> =
-            dal_ponte.iter().enumerate().map(|(i, r)| crate::test_ui::riga_coda_da_voce(i, r.voce.clone())).collect();
+        let voci: Vec<_> = dal_ponte.iter().map(|r| r.voce.clone()).collect();
+        let dall_helper = crate::test_ui::righe_coda_da_voci_con_y(&voci);
         assert_eq!(dall_helper, dal_ponte, "l'helper dei test e il ponte devono dare le stesse righe");
-        // Con «Tutte» il ponte aggiunge l'intestazione e basta: tolta, le voci e l'ordine sono gli stessi.
+        // Per recenza: «c», «b», il permesso per ultimo; il permesso è alto 40 (lo prova
+        // `righe_posizioni_e_gruppo`), qui sotto di lui non c'è nulla.
+        assert_eq!(dal_ponte.iter().map(|r| r.voce.id.to_string()).collect::<Vec<_>>(), ["c", "b", "claude.permesso.1"]);
+        assert_eq!(dal_ponte.iter().map(|r| r.y).collect::<Vec<_>>(), [0.0, 32.0, 64.0]);
+        // Con «Tutte» il ponte non aggiunge nulla (nessuna intestazione di livello, solo bloccanti).
         let r = coda::righe(&a, FiltroCoda::Tutte, &HashSet::new());
         let tutte: Vec<RigaCodaUi> = righe_coda_ui(&a, &r, &registro, &non);
-        assert_eq!(tutte[0].genere, 0);
-        assert_eq!(
-            tutte[1..].iter().map(|r| &r.voce.id).collect::<Vec<_>>(),
-            dal_ponte.iter().map(|r| &r.voce.id).collect::<Vec<_>>()
-        );
+        let forma = |v: &[RigaCodaUi]| v.iter().map(|r| (r.genere, r.voce.id.to_string(), r.y)).collect::<Vec<_>>();
+        assert_eq!(forma(&tutte), forma(&dal_ponte));
         // La sola cosa che l'helper non sa è «vai» (i test dei permessi non ne hanno): una voce di Casa
         // ne ha uno, il resto della riga è uguale.
         let mut con_casa = Attese::default();
@@ -434,7 +468,7 @@ mod test {
         let ui = righe_coda_ui(&con_casa, &r, &registro, &non);
         assert_eq!(ui[0].destinazione, "casa");
         let senza = RigaCodaUi { destinazione: Default::default(), ..ui[0].clone() };
-        assert_eq!(senza, crate::test_ui::riga_coda_da_voce(0, ui[0].voce.clone()));
+        assert_eq!(senza, crate::test_ui::righe_coda_da_voci_con_y(&[ui[0].voce.clone()])[0]);
     }
 
     /// La Coda come la scrive il ponte per queste voci, sul filtro «Tutte».
@@ -470,13 +504,14 @@ mod test {
         let t = Instant::now();
         let v = permesso_vero(1, "npm test -- checkout", t);
         assert_eq!(v.titolo, "Claude chiede: Comando npm test -- checkout", "il titolo della voce non cambia");
+        // (Dal Task 11a la Coda non ha più l'intestazione di livello: il permesso è la prima riga.)
         let ui = righe_di(vec![v]);
-        assert_eq!(ui[1].voce.titolo, "my-shop vuole eseguire un comando");
-        assert_eq!(ui[1].voce.permesso.comando, "npm test -- checkout", "il comando sta sotto, nei dati divisi");
-        assert_eq!(ui[1].voce.sotto, "Aspetta te · Agenti", "il nome per Narrator ha ancora livello e modulo");
+        assert_eq!(ui[0].voce.titolo, "my-shop vuole eseguire un comando");
+        assert_eq!(ui[0].voce.permesso.comando, "npm test -- checkout", "il comando sta sotto, nei dati divisi");
+        assert_eq!(ui[0].voce.sotto, "Aspetta te · Agenti", "il nome per Narrator ha ancora livello e modulo");
         // Un permesso senza la sessione (la voce di prova) tiene il titolo della voce.
         let ui = righe_di(vec![Voce { titolo: "Avviso di prova".into(), ..permesso("claude.permesso.2", t) }]);
-        assert_eq!(ui[1].voce.titolo, "Avviso di prova");
+        assert_eq!(ui[0].voce.titolo, "Avviso di prova");
     }
 
     /// Giro grafico, A2: solo la voce più urgente che chiede qualcosa è `primaria`; con un permesso
@@ -558,13 +593,13 @@ mod test {
             y,
             ..Default::default()
         };
-        let modello = VecModel::from(vec![riga("a", 0.0), riga("b", 44.0), riga("c", 88.0)]);
+        let modello = VecModel::from(vec![riga("a", 0.0), riga("b", 32.0), riga("c", 64.0)]);
         // Sparisce la prima: «b» e «c» salgono (cambia solo la posizione).
-        aggiorna_righe(&modello, vec![riga("b", 0.0), riga("c", 44.0)]);
+        aggiorna_righe(&modello, vec![riga("b", 0.0), riga("c", 32.0)]);
         let ids: Vec<_> = modello.iter().map(|r| (r.voce.id.to_string(), r.y)).collect();
-        assert_eq!(ids, [("b".into(), 0.0), ("c".into(), 44.0)]);
+        assert_eq!(ids, [("b".into(), 0.0), ("c".into(), 32.0)]);
         // Una nuova in coda e una cambiata nel mezzo.
-        aggiorna_righe(&modello, vec![riga("b", 0.0), riga("x", 44.0), riga("d", 88.0)]);
+        aggiorna_righe(&modello, vec![riga("b", 0.0), riga("x", 32.0), riga("d", 64.0)]);
         let ids: Vec<_> = modello.iter().map(|r| r.voce.id.to_string()).collect();
         assert_eq!(ids, ["b", "x", "d"]);
         aggiorna_righe(&modello, Vec::new());
@@ -581,18 +616,18 @@ mod test {
         ponte.metti_voce(voce("a", Livello::Bloccante, t), false);
         assert_eq!(ponte.modello_coda.row_count(), 0, "Coda chiusa: niente righe");
         ponte.vista_coda(true);
-        // Intestazione + voce; filtri e totale scritti.
-        assert_eq!(ponte.modello_coda.row_count(), 2);
+        // Una voce; filtri e totale scritti (nessuna intestazione di livello).
+        assert_eq!(ponte.modello_coda.row_count(), 1);
         assert_eq!((p.get_totale_coda(), ponte.filtri_coda.row_count()), (1, 4));
         ponte.metti_voce(voce("b", Livello::Attenzione, t), false);
-        assert_eq!((ponte.modello_coda.row_count(), p.get_totale_coda()), (4, 2));
-        // Un filtro di livello: senza intestazioni.
+        assert_eq!((ponte.modello_coda.row_count(), p.get_totale_coda()), (2, 2));
+        // Un filtro di livello: solo le voci di quel livello.
         p.invoke_scegli_filtro_coda(2);
         assert_eq!(ponte.modello_coda.row_count(), 1);
         ponte.vista_coda(false);
         assert_eq!((ponte.modello_coda.row_count(), ponte.filtri_coda.row_count(), p.get_totale_coda()), (0, 0, -1));
         ponte.vista_coda(true);
-        assert_eq!(ponte.modello_coda.row_count(), 4, "il filtro riparte da «Tutte»");
+        assert_eq!(ponte.modello_coda.row_count(), 2, "il filtro riparte da «Tutte»");
     }
 
     #[test]
@@ -608,14 +643,14 @@ mod test {
         // La più vecchia è la terza fra le voci ordinate: dentro il gruppo chiuso.
         let riga = ponte.coda_riga_di_voce(2, Some(&p));
         let id: Vec<_> = ponte.modello_coda.iter().map(|r| (r.genere, r.voce.id.to_string())).collect();
-        assert_eq!(id.len(), 5, "intestazione, gruppo aperto e le sue tre voci: {id:?}");
-        assert_eq!(riga, 4, "la voce sta all'ultimo posto, il gruppo si è aperto");
+        assert_eq!(id.len(), 4, "gruppo aperto e le sue tre voci: {id:?}");
+        assert_eq!(riga, 3, "la voce sta all'ultimo posto, il gruppo si è aperto");
         // Con un filtro di livello scelto, da fuori si riparte da «Tutte».
         ponte.vista_coda(true);
         p.set_filtro_coda(1);
         p.invoke_scegli_filtro_coda(1);
         assert_eq!(ponte.modello_coda.row_count(), 0, "nessuna voce «aspetta te»");
-        assert_eq!(ponte.coda_riga_di_voce(0, Some(&p)), 2, "da «Tutte»: la più recente, sotto il gruppo");
+        assert_eq!(ponte.coda_riga_di_voce(0, Some(&p)), 1, "da «Tutte»: la più recente, sotto il gruppo");
         assert_eq!(p.get_filtro_coda(), 0);
         assert_eq!(ponte.coda_riga_di_voce(99, Some(&p)), -1, "una voce che non c'è");
     }

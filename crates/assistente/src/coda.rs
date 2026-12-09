@@ -2,8 +2,9 @@
 //! che l'elenco mostra, i numeri dei filtri e il titolo di un gruppo. Nessun tempo, nessuna
 //! interfaccia: le disegna `ui/impianti/elenco.slint`, le scrive `Ponte::coda_scrivi` (Task 5).
 //!
-//! - **Intestazioni di livello** solo col filtro «Tutte»; un filtro di livello mostra solo le voci
-//!   di quel livello, senza intestazioni.
+//! - **Nessuna intestazione di livello** (Giro grafico, Task 11a, 2B: il livello lo dice il segno
+//!   della riga); l'unica è «FATTO» sopra le voci «Claude ha finito», in fondo al loro livello. Un
+//!   filtro di livello mostra solo le voci di quel livello.
 //! - **Gruppi** (D3): più di 2 voci dello stesso livello con la stessa `raggruppa_come` diventano
 //!   una riga, al posto della più recente; chi la apre (`aperti`) vede le sue voci subito sotto.
 //!   **Un permesso non si raggruppa mai**, qualunque sia la sua `raggruppa_come`: lo controlla
@@ -76,15 +77,23 @@ pub enum FiltroCoda {
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum RigaCoda {
-    /// Solo col filtro «Tutte».
-    Intestazione(Livello),
+    /// «FATTO» sopra le voci «Claude ha finito» (Giro grafico, Task 11a, 2B): l'unica intestazione,
+    /// il livello delle altre voci lo dice il segno della riga.
+    IntestazioneFatto,
     Voce { id: String },
     Gruppo { chiave: String, livello: Livello, modulo: &'static str, quante: usize, aperto: bool },
 }
 
-/// Le righe della Coda, nell'ordine di `Attese::ordinate`.
+/// «Claude ha finito»: la voce è un fatto (nella Coda sta in fondo al suo livello, sotto «FATTO»).
+fn e_fatto(v: &Voce) -> bool {
+    crate::claude::voce_e_fatto(&v.id)
+}
+
+/// Le righe della Coda, nell'ordine di `Attese::ordinate` (livello, poi la più recente), con in
+/// fondo a ogni livello le voci «Claude ha finito», precedute da «FATTO». Nessuna intestazione di
+/// livello: lo dice il segno della riga.
 pub fn righe(attese: &Attese, filtro: FiltroCoda, aperti: &HashSet<String>) -> Vec<RigaCoda> {
-    let voci: Vec<&Voce> = attese
+    let mut voci: Vec<&Voce> = attese
         .ordinate()
         .into_iter()
         .filter(|v| match filtro {
@@ -92,14 +101,18 @@ pub fn righe(attese: &Attese, filtro: FiltroCoda, aperti: &HashSet<String>) -> V
             FiltroCoda::Livello(l) => v.livello == l,
         })
         .collect();
-    let mut righe = Vec::with_capacity(voci.len() + 3);
-    let mut livello_corrente: Option<Livello> = None;
+    // Stabile: dentro livello e fatto resta l'ordine per recenza.
+    voci.sort_by_key(|v| (livello_indice(v.livello), e_fatto(v)));
+    let mut righe = Vec::with_capacity(voci.len() + 1);
+    let mut nei_fatti = false;
     // Gruppi già emessi: il loro posto è quello della prima voce (la più recente) che si incontra.
     let mut emessi: HashSet<(&str, usize)> = HashSet::new();
     for v in &voci {
-        if filtro == FiltroCoda::Tutte && livello_corrente != Some(v.livello) {
-            righe.push(RigaCoda::Intestazione(v.livello));
-            livello_corrente = Some(v.livello);
+        if e_fatto(v) != nei_fatti {
+            nei_fatti = e_fatto(v);
+            if nei_fatti {
+                righe.push(RigaCoda::IntestazioneFatto);
+            }
         }
         let Some(chiave) = chiave_di_gruppo(v) else {
             righe.push(RigaCoda::Voce { id: v.id.clone() });
@@ -208,8 +221,9 @@ mod test {
         HashSet::new()
     }
 
+    /// Giro grafico, Task 11a (2B): nessuna intestazione di livello, il livello lo dice il segno.
     #[test]
-    fn tutte_con_intestazioni_per_livello() {
+    fn tutte_senza_intestazioni_di_livello() {
         let t = Instant::now();
         let a = attese(vec![
             voce("info", Livello::Informazione, t),
@@ -217,19 +231,34 @@ mod test {
             voce("blocca", Livello::Bloccante, t),
             voce("att2", Livello::Attenzione, t + S(2)),
         ]);
+        assert_eq!(righe(&a, FiltroCoda::Tutte, &nessuno()), vec![id("blocca"), id("att2"), id("att1"), id("info")]);
+        assert!(righe(&Attese::default(), FiltroCoda::Tutte, &nessuno()).is_empty(), "nessuna voce, nessuna riga");
+    }
+
+    /// Giro grafico, Task 11a (2B): le voci «Claude ha finito» stanno in fondo al loro livello,
+    /// sotto l'unica intestazione, «FATTO»; con più fatti, una sola intestazione; senza fatti nessuna.
+    #[test]
+    fn fatto_in_fondo_al_livello_sotto_la_sua_intestazione() {
+        let t = Instant::now();
+        let [_, _, fatto_a] = crate::claude::id_voci("sessione-a");
+        let [_, _, fatto_b] = crate::claude::id_voci("sessione-b");
+        let a = attese(vec![
+            voce(&fatto_a, Livello::Attenzione, t + S(5)),
+            voce("att", Livello::Attenzione, t),
+            voce(&fatto_b, Livello::Attenzione, t + S(3)),
+            voce("info", Livello::Informazione, t + S(9)),
+        ]);
         assert_eq!(
             righe(&a, FiltroCoda::Tutte, &nessuno()),
-            vec![
-                RigaCoda::Intestazione(Livello::Bloccante),
-                id("blocca"),
-                RigaCoda::Intestazione(Livello::Attenzione),
-                id("att2"),
-                id("att1"),
-                RigaCoda::Intestazione(Livello::Informazione),
-                id("info"),
-            ]
+            vec![id("att"), RigaCoda::IntestazioneFatto, id(&fatto_a), id(&fatto_b), id("info")],
+            "il fatto in fondo al livello (anche se più recente), una sola intestazione"
         );
-        assert!(righe(&Attese::default(), FiltroCoda::Tutte, &nessuno()).is_empty(), "nessuna voce, nessuna intestazione");
+        // Col filtro del livello la stessa cosa, e un filtro senza fatti non ha intestazione.
+        assert_eq!(
+            righe(&a, FiltroCoda::Livello(Livello::Attenzione), &nessuno()),
+            vec![id("att"), RigaCoda::IntestazioneFatto, id(&fatto_a), id(&fatto_b)]
+        );
+        assert_eq!(righe(&a, FiltroCoda::Livello(Livello::Informazione), &nessuno()), vec![id("info")]);
     }
 
     #[test]
@@ -257,7 +286,6 @@ mod test {
         assert_eq!(
             righe(&a, FiltroCoda::Tutte, &nessuno()),
             vec![
-                RigaCoda::Intestazione(Livello::Informazione),
                 RigaCoda::Gruppo {
                     chiave: "casa.notifica".into(),
                     livello: Livello::Informazione,
@@ -308,7 +336,6 @@ mod test {
         assert_eq!(
             righe(&a, FiltroCoda::Tutte, &aperti),
             vec![
-                RigaCoda::Intestazione(Livello::Informazione),
                 RigaCoda::Gruppo {
                     chiave: "casa.notifica".into(),
                     livello: Livello::Informazione,
@@ -406,9 +433,7 @@ mod test {
         assert_eq!(
             righe(&a, FiltroCoda::Tutte, &aperti),
             vec![
-                RigaCoda::Intestazione(Livello::Attenzione),
                 gruppo(Livello::Attenzione, false),
-                RigaCoda::Intestazione(Livello::Informazione),
                 gruppo(Livello::Informazione, true),
                 id("i3"),
                 id("i2"),

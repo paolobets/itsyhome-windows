@@ -134,10 +134,24 @@ pub(crate) fn pannello_comandi(
 
 /// La riga della Coda per la voce `v` al posto `i` quando non ci sono intestazioni né gruppi: ciò
 /// che farebbe il ponte con un solo livello (`ponte::con_coda::un_livello_solo_non_ha_intestazioni`
-/// e `l_helper_dei_test_come_il_ponte` lo controllano): genere 1, passo 44, nessun rientro, nessun
-/// «vai» (i test dei permessi non ne hanno uno).
+/// e `l_helper_dei_test_come_il_ponte` lo controllano): genere 1, passo 32 (la riga `i` a `32 i`;
+/// `righe_coda_da_voci_con_y` tiene conto dei permessi da 40), nessun rientro, nessun «vai» (i test
+/// dei permessi non ne hanno uno).
 pub(crate) fn riga_coda_da_voce(i: usize, v: crate::VoceAttesaUi) -> crate::RigaCodaUi {
-    crate::RigaCodaUi { genere: 1, voce: v, y: i as f32 * 44.0, ..Default::default() }
+    crate::RigaCodaUi { genere: 1, voce: v, y: i as f32 * 32.0, ..Default::default() }
+}
+
+/// Le righe di una Coda senza intestazioni né gruppi, con la posizione di ognuna come la scrive il
+/// ponte: un permesso (che tiene la sua forma) 40, ogni altra voce 32 (Giro grafico, Task 11a, 2B).
+pub(crate) fn righe_coda_da_voci_con_y(voci: &[crate::VoceAttesaUi]) -> Vec<crate::RigaCodaUi> {
+    let mut y = 0.0;
+    voci.iter()
+        .map(|v| {
+            let riga = crate::RigaCodaUi { genere: 1, voce: v.clone(), y, ..Default::default() };
+            y += if slint::Model::iter(&v.pulsanti).any(|p| p.delicato) { 40.0 } else { 32.0 };
+            riga
+        })
+        .collect()
 }
 
 /// Le righe della Coda sempre in pari con le voci: un modello che ne rispecchia un altro, una riga
@@ -152,7 +166,8 @@ impl slint::Model for RigheDaVoci {
     }
 
     fn row_data(&self, riga: usize) -> Option<Self::Data> {
-        self.0.row_data(riga).map(|v| riga_coda_da_voce(riga, v))
+        let voci: Vec<crate::VoceAttesaUi> = (0..=riga).filter_map(|i| self.0.row_data(i)).collect();
+        (voci.len() == riga + 1).then(|| righe_coda_da_voci_con_y(&voci).remove(riga))
     }
 
     fn model_tracker(&self) -> &dyn slint::ModelTracker {
@@ -2691,7 +2706,8 @@ mod accessibilita {
     }
 
     /// Giro grafico, A1: «Quando vuoi» è neutro (`testo-tenue`), non il blu di «Guarda presto»:
-    /// il livello nel token, l'intestazione, il trattino della riga e quello del filtro nel disegno.
+    /// il livello nel token, il trattino della riga e quello del filtro nel disegno (Task 11a, 2B:
+    /// l'intestazione del livello non c'è più, il livello lo dice il segno).
     #[test]
     fn quando_vuoi_e_neutro() {
         let tema = super::tema_slint();
@@ -2701,27 +2717,19 @@ mod accessibilita {
             "il livello informazione è neutro"
         );
         assert_ne!(super::colore_del_token(&tema, "informazione"), super::colore_del_token(&tema, "petalo-3"));
-        let righe = vec![
-            riga_intestazione(LivelloUi::Informazione, "Quando vuoi"),
-            riga_voce("i1", "Lavatrice finita", LivelloUi::Informazione, "Casa", "casa", &[("archivia", "Archivia")]),
-        ];
+        let righe = vec![riga_voce("i1", "Lavatrice finita", LivelloUi::Informazione, "Casa", "casa", &[("archivia", "Archivia")])];
         let (p, foto, scala) = coda_fotografata(righe, filtri_coda_di_prova(1, 0, 0, 1));
         let (tenue, blu) = (rgb_del_token("testo-tenue"), rgb_del_token("petalo-3"));
-        let intestazione = rettangolo(&elemento(&p, "Quando vuoi"));
         let riga = rettangolo(&elemento(&p, "Lavatrice finita, Guarda presto · Casa"));
         let filtro = rettangolo(&elemento(&p, "Quando vuoi, 1 voce"));
-        // Il trattino 11 × 2 del livello: in cima all'intestazione, nella riga, nel filtro.
-        let trattino_intestazione = (intestazione.0 + 10.0, intestazione.1 + 8.0, intestazione.0 + 26.0, intestazione.1 + 16.0);
-        let trattino_riga = (riga.0 + 10.0, riga.1 + 14.0, riga.0 + 26.0, riga.1 + 26.0);
-        for (nome, r) in [("intestazione", trattino_intestazione), ("riga", trattino_riga)] {
-            assert!(ha_il_colore(&foto, scala, r, tenue), "il trattino {nome} è tenue");
-            assert!(!ha_il_colore(&foto, scala, r, blu), "il trattino {nome} non è blu");
-        }
-        // Il testo dell'intestazione e tutto il filtro: nessun pixel blu.
-        for (nome, r) in [("intestazione", intestazione), ("filtro", filtro), ("riga", riga)] {
+        // Il trattino 11 × 2 del livello, al centro della riga da 32.
+        let trattino_riga = (riga.0 + 10.0, riga.1 + 10.0, riga.0 + 26.0, riga.1 + 22.0);
+        assert!(ha_il_colore(&foto, scala, trattino_riga, tenue), "il trattino della riga è tenue");
+        assert!(!ha_il_colore(&foto, scala, trattino_riga, blu), "il trattino della riga non è blu");
+        // Tutto il filtro e tutta la riga: nessun pixel blu.
+        for (nome, r) in [("filtro", filtro), ("riga", riga)] {
             assert!(!ha_il_colore(&foto, scala, r, blu), "{nome}: blu di «guarda presto»");
         }
-        assert!(ha_il_colore(&foto, scala, intestazione, tenue), "il nome del livello è tenue");
     }
 
     /// Il colore di sfondo di un pulsante (a sinistra del testo, dentro l'angolo arrotondato).
@@ -2730,10 +2738,12 @@ mod accessibilita {
         pixel(foto, scala, x0 + 5.0, (y0 + y1) / 2.0)
     }
 
-    /// Giro grafico, A2: «un bianco per vista». Con una voce che aspetta, solo la sua azione è
-    /// bianca; «Archivia» e «Apri il terminale» delle voci informative e fatte sono grigi (`g3`).
+    /// Giro grafico, A2, rivisto dal Task 11a (2B): la Coda non ha un'azione consigliata (il bianco
+    /// della vista), quindi nessun pulsante è bianco: «Apri il terminale» (il rimedio, con la parola)
+    /// è grigio (`g3`) anche sulla voce che aspetta, e «Archivia» è un'icona grigia uguale in ogni
+    /// riga, senza fondo.
     #[test]
-    fn un_bianco_per_vista_nella_coda() {
+    fn la_coda_non_ha_pulsanti_bianchi() {
         let aspetta = crate::RigaCodaUi {
             primaria: true,
             ..riga_voce("a", "Claude ti aspetta · my-shop", LivelloUi::Attenzione, "Agenti", "agenti", &[("terminale", "Apri il terminale")])
@@ -2750,19 +2760,15 @@ mod accessibilita {
         ];
         let (p, foto, scala) = coda_fotografata(righe, vec![]);
         let (bianco, grigio) = (rgb_del_token("primario"), rgb_del_token("g3"));
-        let bottoni: Vec<(String, ElementHandle)> = ["Apri il terminale", "Archivia"]
-            .iter()
-            .flat_map(|n| ElementHandle::find_by_accessible_label(&p, n).map(move |e| ((*n).to_owned(), e)))
-            .collect();
-        assert_eq!(bottoni.len(), 5, "un «Apri il terminale» + due «Archivia» + i due della voce fatta");
-        let bianchi: Vec<_> = bottoni.iter().filter(|(_, e)| fondo_del_pulsante(&foto, scala, e) == bianco).collect();
-        assert_eq!(bianchi.len(), 1, "un solo bianco: {:?}", bianchi.iter().map(|(n, e)| (n, rettangolo(e))).collect::<Vec<_>>());
-        let (_, il_bianco) = bianchi[0];
-        let aspetta = rettangolo(&elemento(&p, "Claude ti aspetta · my-shop, Guarda presto · Agenti"));
-        let bb = rettangolo(il_bianco);
-        assert!(bb.1 >= aspetta.1 && bb.3 <= aspetta.3, "il bianco è nella riga della voce che aspetta");
-        for (n, e) in bottoni.iter().filter(|(_, e)| fondo_del_pulsante(&foto, scala, e) != bianco) {
-            assert_eq!(fondo_del_pulsante(&foto, scala, e), grigio, "«{n}» è grigio");
+        let parole: Vec<ElementHandle> = ElementHandle::find_by_accessible_label(&p, "Apri il terminale").collect();
+        assert_eq!(parole.len(), 2, "i due rimedi con la parola");
+        for e in &parole {
+            assert_eq!(fondo_del_pulsante(&foto, scala, e), grigio, "il rimedio è grigio");
+        }
+        let archivia: Vec<ElementHandle> = ElementHandle::find_by_element_type_name(&p, "PulsanteArchivia").collect();
+        assert_eq!(archivia.len(), 3, "un'icona «Archivia» per ogni riga archiviabile");
+        for e in &archivia {
+            assert_ne!(fondo_del_pulsante(&foto, scala, e), bianco, "l'icona non è bianca");
         }
     }
 
@@ -2782,11 +2788,14 @@ mod accessibilita {
         ];
         let (p, foto, scala) = coda_fotografata(righe, vec![]);
         let (bianco, grigio) = (rgb_del_token("primario"), rgb_del_token("g3"));
-        for nome in ["Nega", "Apri", "Archivia", "Apri il terminale"] {
+        for nome in ["Nega", "Apri", "Apri il terminale"] {
             let e = elemento(&p, nome);
             assert_ne!(fondo_del_pulsante(&foto, scala, &e), bianco, "«{nome}» è bianco con un permesso nella Coda");
             assert_eq!(fondo_del_pulsante(&foto, scala, &e), grigio, "«{nome}» è grigio");
         }
+        // «Archivia» è un'icona (Task 11a, 2B), con il nome della voce: senza fondo, mai bianca.
+        let archivia = elemento(&p, "Archivia Lavatrice finita");
+        assert_ne!(fondo_del_pulsante(&foto, scala, &archivia), bianco, "«Archivia» non è bianco con un permesso nella Coda");
     }
 
     /// Giro grafico, A3: la voce «Claude ha finito» ha il segno «^ ^» nel colore del fatto non
@@ -3013,12 +3022,13 @@ mod accessibilita {
         }
     }
 
-    fn riga_intestazione(livello: LivelloUi, parola: &str) -> crate::RigaCodaUi {
+    /// L'intestazione «FATTO» come la scrive Rust (`con_coda::righe_coda_ui`): l'unica che c'è.
+    fn riga_intestazione_fatto() -> crate::RigaCodaUi {
         crate::RigaCodaUi {
             genere: 0,
-            voce: VoceAttesaUi { livello, ..Default::default() },
-            titolo: parola.to_uppercase().into(),
-            narratore: parola.into(),
+            voce: VoceAttesaUi { livello: LivelloUi::Attenzione, ..Default::default() },
+            titolo: "FATTO".into(),
+            narratore: "Fatto".into(),
             ..Default::default()
         }
     }
@@ -3036,12 +3046,17 @@ mod accessibilita {
         }
     }
 
-    /// Le righe con la loro posizione (24 le intestazioni, 44 le altre), come le scrive Rust.
+    /// Le righe con la loro posizione (24 l'intestazione «FATTO», 40 un permesso, 32 le altre), come
+    /// le scrive Rust (`con_coda::righe_coda_ui`).
     fn posizionate(mut righe: Vec<crate::RigaCodaUi>) -> Vec<crate::RigaCodaUi> {
         let mut y = 0.0;
         for r in &mut righe {
             r.y = y;
-            y += if r.genere == 0 { 24.0 } else { 44.0 };
+            y += match r.genere {
+                0 => 24.0,
+                1 if r.voce.pulsanti.iter().any(|p| p.delicato) => 40.0,
+                _ => 32.0,
+            };
         }
         righe
     }
@@ -3098,13 +3113,11 @@ mod accessibilita {
         (p, eventi, modello)
     }
 
-    /// Cinque voci su tre livelli: una che ti aspetta, due da guardare, una batteria con «vai» al
-    /// PC e una tendina; come nella bozza `tc-coda.png`.
+    /// Tre voci su due livelli: una che ti aspetta, una batteria con «vai» al PC e una voce di Casa;
+    /// il livello lo dice il segno della riga (nessuna intestazione, Task 11a, 2B).
     fn coda_di_cinque() -> Vec<crate::RigaCodaUi> {
         vec![
-            riga_intestazione(LivelloUi::Bloccante, "Aspetta te"),
             riga_voce("a", "Primo", LivelloUi::Bloccante, "Agenti", "agenti", &[("nega", "Nega")]),
-            riga_intestazione(LivelloUi::Attenzione, "Guarda presto"),
             riga_voce("batteria", "Batteria al 9 %", LivelloUi::Attenzione, "PC", "pc", &[("ok", "Ho capito")]),
             riga_voce("c", "Terzo", LivelloUi::Attenzione, "Casa", "casa", &[]),
         ]
@@ -3148,25 +3161,156 @@ mod accessibilita {
         assert_eq!(*eventi.borrow(), ["filtro 2"]);
     }
 
-    /// F5, Task 5: le righe sono alte 40 sul passo di 44 (riga + 4), le intestazioni di livello 24;
-    /// i segni dei livelli e le icone dei moduli stanno dove li voleva la bozza.
+    /// Otto voci da guardare presto, tutte uguali (una riga sola ciascuna).
+    fn otto_voci() -> Vec<crate::RigaCodaUi> {
+        (0..8).map(|i| riga_voce(&format!("v{i}"), &format!("Voce {i}"), LivelloUi::Attenzione, "Casa", "casa", &[])).collect()
+    }
+
+    /// Giro grafico, Task 11a (2B): le righe della Coda sono alte 32 senza spazio fra l'una e
+    /// l'altra, e nel corpo del pannello (224, sotto la testata) se ne vedono sei intere.
     #[test]
-    fn coda_righe_44_e_intestazioni_24() {
-        let (p, _, _) = pannello_coda_completa(coda_di_cinque(), filtri_coda_di_prova(3, 1, 2, 0));
-        let intest = ["Aspetta te", "Guarda presto"].map(|n| {
-            ElementHandle::find_by_accessible_label(&p, n).find(|e| e.accessible_role() == Some(AccessibleRole::Text)).expect("l'intestazione")
-        });
-        let righe = ["Primo, Guarda presto · Agenti", "Batteria al 9 %, Guarda presto · PC", "Terzo, Guarda presto · Casa"].map(|n| elemento(&p, n));
-        assert_eq!(righe.iter().map(|r| r.size().height).collect::<Vec<_>>(), [40.0; 3], "le righe 40");
-        assert_eq!(intest.iter().map(|r| r.size().height).collect::<Vec<_>>(), [24.0; 2], "le intestazioni 24");
+    fn coda_righe_32_sei_voci() {
+        let (p, _, _) = pannello_coda_completa(otto_voci(), filtri_coda_di_prova(8, 0, 8, 0));
+        // Le righe fuori dalla lista non sono visibili (né per Narrator): se ne vedono sei, la settima no.
+        let righe: Vec<ElementHandle> = (0..6).map(|i| elemento(&p, &format!("Voce {i}, Guarda presto · Casa"))).collect();
+        assert!(ElementHandle::find_by_accessible_label(&p, "Voce 6, Guarda presto · Casa").next().is_none(), "la settima è fuori");
+        assert_eq!(righe.iter().map(|r| r.size().height).collect::<Vec<_>>(), [32.0; 6], "le righe 32");
         let y = |e: &ElementHandle| e.absolute_position().y;
-        // Intestazione, riga (24 sotto), intestazione (44 sotto la riga), riga, riga (passo 44).
-        assert_eq!(y(&righe[0]) - y(&intest[0]), 24.0);
-        assert_eq!(y(&intest[1]) - y(&righe[0]), 44.0);
-        assert_eq!(y(&righe[1]) - y(&intest[1]), 24.0);
-        assert_eq!(y(&righe[2]) - y(&righe[1]), 44.0, "passo 44");
-        // Le intestazioni sono testo (non bersagli): le righe sì.
+        for k in 1..6 {
+            assert_eq!(y(&righe[k]) - y(&righe[k - 1]), 32.0, "passo 32 (riga {k})");
+        }
         assert_eq!(righe[0].accessible_role(), Some(AccessibleRole::ListItem));
+        // La lista finisce dove finisce il corpo: cinque righe intere e la sesta quasi tutta (28 su 32).
+        let lista = rettangolo(&elemento(&p, "In attesa"));
+        let intere = righe.iter().filter(|r| rettangolo(r).3 <= lista.3 + 0.5).count();
+        assert_eq!(intere, 5, "cinque intere: lista {lista:?}");
+        assert!(rettangolo(&righe[5]).1 + 28.0 <= lista.3 + 0.5, "la sesta si vede per 28 px su 32");
+        // Sotto la testata, che sta nei 32 sopra la lista.
+        let testata = elemento(&p, "8 in attesa");
+        assert!(testata.absolute_position().y + testata.size().height <= lista.1 + 0.5, "la testata non copre la prima riga");
+        // I filtri a sinistra ci stanno tutti nello stesso corpo (4 da 32 più il filo).
+        let ultimo = rettangolo(&elemento(&p, "Quando vuoi, 0 voci"));
+        assert!(ultimo.3 <= lista.3, "i filtri nel corpo: {ultimo:?} contro {lista:?}");
+    }
+
+    /// Giro grafico, Task 11a (2B): il livello lo dice il solo segno. Una riga per voce, il segno a
+    /// sinistra, il titolo che decide e il modulo tenue subito dopo; nessuna parola del livello in
+    /// colonna e nessuna intestazione di livello; per Narrator la riga dice titolo, livello e modulo.
+    #[test]
+    fn coda_livello_col_segno() {
+        let righe = vec![
+            riga_voce("a", "Garage aperto da 40 min", LivelloUi::Bloccante, "Casa", "casa", &[]),
+            riga_voce("b", "Batteria al 9 %", LivelloUi::Attenzione, "PC", "pc", &[]),
+            riga_voce("c", "Lavatrice finita", LivelloUi::Informazione, "Casa", "casa", &[]),
+        ];
+        let (p, foto, scala) = coda_fotografata(righe, filtri_coda_di_prova(3, 1, 1, 1));
+        let lista = rettangolo(&elemento(&p, "In attesa"));
+        let segni: Vec<_> = ElementHandle::find_by_element_type_name(&p, "SegnoLivello")
+            .filter(|s| s.absolute_position().x > lista.0)
+            .collect();
+        assert_eq!(segni.len(), 3, "un segno per riga, nessuno per le intestazioni (non ce ne sono)");
+        let moduli: Vec<_> = ElementHandle::find_by_element_id(&p, "RigaElenco::modulo-el").collect();
+        assert_eq!(moduli.len(), 3, "il modulo tenue in ogni riga");
+        let tenue = rgb_del_token("testo-tenue");
+        for (titolo, livello, modulo) in [
+            ("Garage aperto da 40 min", "Guarda presto", "Casa"),
+            ("Batteria al 9 %", "Guarda presto", "PC"),
+            ("Lavatrice finita", "Guarda presto", "Casa"),
+        ] {
+            let riga = elemento(&p, &format!("{titolo}, {livello} · {modulo}"));
+            let r = rettangolo(&riga);
+            // Il segno è dentro la riga, a sinistra; il modulo sta nella stessa riga, dopo il titolo.
+            let segno = segni.iter().map(rettangolo).find(|s| s.1 >= r.1 && s.3 <= r.3).expect("il segno della riga");
+            assert!(segno.0 < r.0 + 30.0, "il segno è a sinistra: {segno:?}");
+            let m = moduli.iter().map(rettangolo).find(|m| m.1 >= r.1 && m.3 <= r.3).expect("il modulo della riga");
+            assert!(m.0 > r.0 + 60.0, "il modulo dopo il titolo: {m:?}");
+            // Tenue: nessun pixel più chiaro del grigio tenue dentro il suo riquadro.
+            let piu_chiaro = (m.0 as usize..m.2 as usize)
+                .flat_map(|x| (m.1 as usize..m.3 as usize).map(move |y| (x, y)))
+                .map(|(x, y)| {
+                    let c = pixel(&foto, scala, x as f32, y as f32);
+                    c.0.max(c.1).max(c.2)
+                })
+                .max()
+                .unwrap_or(0);
+            assert!(piu_chiaro > 60 && piu_chiaro <= tenue.0.max(tenue.1).max(tenue.2) + 4, "«{modulo}» è tenue: {piu_chiaro}");
+        }
+        // Nessuna parola di livello a parte i filtri (schede) e nessuna intestazione.
+        for parola in ["Aspetta te", "Guarda presto", "Quando vuoi"] {
+            let testi = ElementHandle::find_by_accessible_label(&p, parola).filter(|e| e.accessible_role() == Some(AccessibleRole::Text)).count();
+            assert_eq!(testi, 0, "nessuna colonna né intestazione con «{parola}»");
+        }
+    }
+
+    /// Giro grafico, Task 11a (2B): l'unica intestazione è «FATTO», con gli occhietti «^ ^» e il suo
+    /// colore, alta 24, subito sopra le voci fatte; le righe sotto vanno a 32.
+    #[test]
+    fn coda_intestazione_fatto() {
+        let fatta = |id: &str, titolo: &str| crate::RigaCodaUi {
+            fatto: true,
+            ..riga_voce(id, titolo, LivelloUi::Attenzione, "Agenti", "agenti", &[("terminale", "Apri il terminale")])
+        };
+        let righe = vec![
+            riga_voce("a", "Garage aperto da 40 min", LivelloUi::Attenzione, "Casa", "casa", &[]),
+            riga_intestazione_fatto(),
+            fatta("f1", "Aggiornare i test ha finito"),
+            fatta("f2", "Sistemare il restyle ha finito"),
+            riga_voce("i", "Lavatrice finita", LivelloUi::Informazione, "Casa", "casa", &[]),
+        ];
+        let (p, foto, scala) = coda_fotografata(righe, filtri_coda_di_prova(4, 0, 3, 1));
+        let intestazione = ElementHandle::find_by_accessible_label(&p, "Fatto")
+            .find(|e| e.accessible_role() == Some(AccessibleRole::Text))
+            .expect("l'intestazione «FATTO»");
+        let h = rettangolo(&intestazione);
+        assert_eq!(intestazione.size().height, 24.0);
+        let primo_fatto = rettangolo(&elemento(&p, "Aggiornare i test ha finito, Guarda presto · Agenti"));
+        let secondo_fatto = rettangolo(&elemento(&p, "Sistemare il restyle ha finito, Guarda presto · Agenti"));
+        let prima = rettangolo(&elemento(&p, "Garage aperto da 40 min, Guarda presto · Casa"));
+        assert_eq!(h.1, prima.3, "l'intestazione subito sotto le voci da guardare");
+        assert_eq!(primo_fatto.1, h.3, "e subito sopra la prima voce fatta");
+        assert_eq!(secondo_fatto.1 - primo_fatto.1, 32.0, "una sola intestazione, poi passo 32");
+        // Gli occhietti «^ ^» (il segno con il fatto) nell'intestazione, e il suo nome nel blu del fatto.
+        let blu = rgb_del_token("petalo-3");
+        assert!(ha_il_colore(&foto, scala, (h.0 + 8.0, h.1 + 4.0, h.0 + 28.0, h.3), blu), "gli occhietti ^ ^ nel colore del fatto");
+        assert!(ha_il_colore(&foto, scala, (h.0 + 34.0, h.1, h.0 + 80.0, h.3), blu), "«FATTO» nel colore del fatto");
+        // Senza voci fatte nessuna intestazione: nessun testo «Fatto» nella Coda.
+        let (p, _, _) = pannello_coda_completa(coda_di_cinque(), filtri_coda_di_prova(3, 1, 2, 0));
+        assert!(ElementHandle::find_by_accessible_label(&p, "Fatto").next().is_none());
+    }
+
+    /// Giro grafico, Task 11a (2B): archiviare è un'icona grigia uguale in ogni riga (nome per
+    /// Narrator «Archivia {titolo}»), a destra, 32 × 32; il pulsante con la parola è il rimedio, grigio,
+    /// e sta prima. Il gesto di prima (`azione`) arriva a Rust con lo stesso id.
+    #[test]
+    fn coda_archivia_icona_uguale() {
+        let righe = vec![
+            riga_voce("i1", "Lavatrice finita", LivelloUi::Informazione, "Casa", "", &[("archivia", "Archivia")]),
+            riga_voce("i2", "Cuffie al 9 %", LivelloUi::Informazione, "PC", "", &[("ho-capito", "Archivia")]),
+            riga_voce("t", "Scorciatoia già usata", LivelloUi::Attenzione, "PC", "", &[("cambia", "Cambia scorciatoia"), ("ho-capito", "Archivia")]),
+        ];
+        let (p, eventi, _) = pannello_coda_completa(righe, vec![]);
+        let nomi = ["Archivia Lavatrice finita", "Archivia Cuffie al 9 %", "Archivia Scorciatoia già usata"];
+        let icone: Vec<ElementHandle> = nomi.iter().map(|n| elemento(&p, n)).collect();
+        for (e, n) in icone.iter().zip(nomi) {
+            assert_eq!(e.accessible_role(), Some(AccessibleRole::Button), "{n}");
+            assert_eq!((e.size().width, e.size().height), (32.0, 32.0), "{n}: 32 × 32");
+        }
+        assert!(ElementHandle::find_by_accessible_label(&p, "Archivia").next().is_none(), "nessun pulsante con la parola «Archivia»");
+        // A destra nella riga (senza «vai», che sta dopo), alla stessa distanza dal bordo: uguale.
+        let bordo_destro = |e: &ElementHandle, riga: &str| rettangolo(&elemento(&p, riga)).2 - rettangolo(e).2;
+        let distanze = [
+            bordo_destro(&icone[0], "Lavatrice finita, Guarda presto · Casa"),
+            bordo_destro(&icone[1], "Cuffie al 9 %, Guarda presto · PC"),
+        ];
+        assert_eq!(distanze[0], distanze[1], "la stessa posizione in ogni riga");
+        assert!(distanze[0] <= 8.0, "in fondo alla riga: {distanze:?}");
+        // Il rimedio con la parola sta prima, e l'icona dopo.
+        let rimedio = rettangolo(&elemento(&p, "Cambia scorciatoia"));
+        assert!(rimedio.2 <= rettangolo(&icone[2]).0, "il rimedio a sinistra dell'icona");
+        // Il clic arriva a Rust con l'id di prima.
+        icone[0].invoke_accessible_default_action();
+        icone[1].invoke_accessible_default_action();
+        assert_eq!(*eventi.borrow(), ["azione i1 archivia", "azione i2 ho-capito"]);
     }
 
     /// F5, Task 5: «vai» è il pulsante secondario con la freccia, in fondo alla riga, e porta alla
@@ -3209,14 +3353,12 @@ mod accessibilita {
         use slint::platform::Key;
         let chiusa = || {
             vec![
-                riga_intestazione(LivelloUi::Informazione, "Quando vuoi"),
                 riga_gruppo("casa.notifica|2", false),
                 riga_voce("z", "Ultima", LivelloUi::Informazione, "Casa", "casa", &[]),
             ]
         };
         let (p, eventi, modello) = pannello_coda_completa(chiusa(), filtri_coda_di_prova(4, 0, 0, 4));
-        // Il fuoco parte sul gruppo (la prima riga che non è un'intestazione); ↑ non si muove, ma
-        // accende il fuoco da tastiera.
+        // Il fuoco parte sul gruppo (la prima riga); ↑ non si muove, ma accende il fuoco da tastiera.
         tasto(&p, Key::UpArrow);
         assert_eq!(etichetta_col_fuoco(&p), "Notifiche di Casa, 3 avvisi, raggruppate, premi Invio per aprirle", "il fuoco parte sul gruppo");
         let gruppo = elemento(&p, "Notifiche di Casa, 3 avvisi, raggruppate, premi Invio per aprirle");
@@ -3227,33 +3369,32 @@ mod accessibilita {
         // Rust riscrive: il gruppo aperto e le sue tre voci sotto, rientrate (sul posto: il gruppo
         // non si ricrea, il fuoco resta).
         let mut aperta = posizionate(vec![
-            riga_intestazione(LivelloUi::Informazione, "Quando vuoi"),
             riga_gruppo("casa.notifica|2", true),
             riga_voce("n1", "Uno", LivelloUi::Informazione, "Casa", "casa", &[]),
             riga_voce("n2", "Due", LivelloUi::Informazione, "Casa", "casa", &[]),
             riga_voce("n3", "Tre", LivelloUi::Informazione, "Casa", "casa", &[]),
             riga_voce("z", "Ultima", LivelloUi::Informazione, "Casa", "casa", &[]),
         ]);
-        for r in &mut aperta[2..5] {
+        for r in &mut aperta[1..4] {
             r.aperto = true;
         }
-        modello.set_row_data(1, aperta[1].clone());
-        for (k, r) in aperta[2..5].iter().enumerate() {
-            modello.insert(2 + k, r.clone());
+        modello.set_row_data(0, aperta[0].clone());
+        for (k, r) in aperta[1..4].iter().enumerate() {
+            modello.insert(1 + k, r.clone());
         }
-        modello.set_row_data(5, aperta[5].clone());
+        modello.set_row_data(4, aperta[4].clone());
         slint::platform::update_timers_and_animations();
         lascia_girare(&p);
         assert_eq!(etichetta_col_fuoco(&p), "Notifiche di Casa, 3 avvisi, aperte, premi Invio per chiuderle", "il fuoco resta sul gruppo");
         assert_eq!(elemento(&p, "Notifiche di Casa, 3 avvisi, aperte, premi Invio per chiuderle").accessible_expanded(), Some(true));
         let uno = elemento(&p, "Uno, Guarda presto · Casa");
         let due = elemento(&p, "Due, Guarda presto · Casa");
-        assert_eq!(due.absolute_position().y - uno.absolute_position().y, 44.0);
+        assert_eq!(due.absolute_position().y - uno.absolute_position().y, 32.0);
         // Il segno di livello di una voce del gruppo sta 14 più a destra di quello del gruppo.
         let segno_di = |riga: &ElementHandle| {
             ElementHandle::find_by_element_type_name(&p, "SegnoLivello")
                 .map(|s| s.absolute_position())
-                .find(|s| s.x >= riga.absolute_position().x && s.y >= riga.absolute_position().y && s.y < riga.absolute_position().y + 40.0)
+                .find(|s| s.x >= riga.absolute_position().x && s.y >= riga.absolute_position().y && s.y < riga.absolute_position().y + 32.0)
                 .expect("il segno della riga")
                 .x
         };
@@ -3262,9 +3403,9 @@ mod accessibilita {
         tasto(&p, Key::Return);
         assert_eq!(eventi.borrow().len(), 2);
         for _ in 0..3 {
-            modello.remove(2);
+            modello.remove(1);
         }
-        modello.set_row_data(1, riga_gruppo("casa.notifica|2", false));
+        modello.set_row_data(0, riga_gruppo("casa.notifica|2", false));
         slint::platform::update_timers_and_animations();
         lascia_girare(&p);
         assert_eq!(etichetta_col_fuoco(&p), "Notifiche di Casa, 3 avvisi, raggruppate, premi Invio per aprirle");
@@ -4124,7 +4265,7 @@ mod accessibilita {
             let c = rgb_del_token(n);
             slint::Color::from_rgb_u8(c.0, c.1, c.2)
         };
-        let casi: [([usize; 4], &str, &str, &str); 3] = [
+        let casi = [
             ([5, 1, 0, 4], "1 ti aspetta", "In attesa: 1 ti aspetta, 4 quando vuoi", "caldo-1"),
             ([2, 0, 2, 0], "2 da guardare", "In attesa: 2 da guardare", "petalo-3"),
             ([5, 0, 0, 5], "5 avvisi", "In attesa: 5 quando vuoi", "testo-tenue"),
@@ -4151,7 +4292,7 @@ mod accessibilita {
         super::piattaforma_che_disegna();
         let (p, _) = panoramica_con_voci(ModelRc::new(VecModel::from(Vec::<VoceAttesaUi>::new())));
         fine_arrivo();
-        let casi: [([usize; 4], &str, (u8, u8, u8)); 3] = [
+        let casi = [
             ([2, 1, 1, 0], "In attesa: 1 ti aspetta, 1 da guardare", rgb_del_token("caldo-1")),
             ([2, 0, 2, 0], "In attesa: 2 da guardare", rgb_del_token("petalo-3")),
             ([3, 0, 0, 3], "In attesa: 3 quando vuoi", rgb_del_token("testo-tenue")),

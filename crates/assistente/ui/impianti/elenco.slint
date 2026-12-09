@@ -1,9 +1,12 @@
 // L'impianto Elenco (spec §5.7, ridisegno F1 Task 7 e F5 Task 5): a sinistra, se ci sono, i filtri
 // (colonna da 172, lo stesso componente dei filtri di Casa: «Tutte» e i tre livelli col numero);
-// a destra, da x 188, le righe della Coda. Righe alte 40 sul passo di 44 (riga + 4), intestazioni di
-// livello alte 24 nel filtro «Tutte», righe di gruppo («Notifiche di Casa: 3 avvisi») che si aprono
-// sul posto. Ogni voce: segno del livello, icona del modulo, titolo che decide, «livello · modulo»,
-// fino a 2 pulsanti e «vai» alla sua destinazione. Testata col totale scritto; scorrimento con la
+// a destra, da x 188, le righe della Coda. Giro grafico, Task 11a, 2B: righe alte 32 senza spazio
+// fra l'una e l'altra (nel corpo se ne vedono cinque intere e la sesta quasi tutta), una riga sola per voce (segno del livello,
+// icona del modulo, titolo che decide, modulo tenue), il livello detto dal solo segno; l'unica
+// intestazione è «FATTO» (24) sopra le voci «Claude ha finito»; un permesso tiene la sua forma da
+// 40; righe di gruppo («Notifiche di Casa: 3 avvisi») che si aprono sul posto. Fino a 2 pulsanti
+// (il rimedio con la parola, grigio; «Archivia» è un'icona grigia uguale in ogni riga) e «vai» alla
+// sua destinazione. Testata col totale scritto; scorrimento con la
 // riga col fuoco portata in vista e, se ce n'è ancora sotto, la sfumatura della bozza (36). La
 // pagina Agenti sta sull'impianto Elenco + dettaglio (`elenco_dettaglio.slint`, ridisegno F2).
 //
@@ -23,6 +26,7 @@ import { Tema } from "../tema.slint";
 import { Icone } from "../icone.slint";
 import { VoceAttesaUi, LivelloUi, RigaCodaUi, FiltroUi } from "../voci.slint";
 import { Anello, Fuoco, Pulsante, RegolaPulsanti, EtichettaMono, Filtro, SfondoRiga } from "../componenti.slint";
+import { TonoModuloUi } from "../voci.slint";
 import { SegnoLivello } from "../guscio/segno_livello.slint";
 import { Permessi } from "../guscio/permesso.slint";
 import { TestataPagina } from "../guscio/pagina.slint";
@@ -71,8 +75,50 @@ component PulsanteVai inherits Rectangle {
     }
 }
 
-// L'intestazione di un livello, 24 alta, nel filtro «Tutte»: segno e nome in mono maiuscolo nel
-// colore del livello (`titolo` è già maiuscolo, lo scrive Rust). Per Narrator un testo.
+// «Archivia» (Giro grafico, Task 11a, 2B): un'icona grigia, uguale in ogni riga che si può
+// archiviare, 32 × 32 come gli altri pulsanti; per Narrator «Archivia {titolo}». Il pulsante con la
+// parola è il rimedio, questo è il gesto di sempre.
+component PulsanteArchivia inherits Rectangle {
+    in property <string> nome;
+    in property <bool> anello;
+    callback premuto();
+
+    width: 32px;
+    height: 32px;
+    border-radius: Tema.raggio-pulsante;
+    background: area.has-hover ? Tema.g3 : transparent;
+    accessible-role: button;
+    accessible-label: root.nome;
+    accessible-action-default => { root.premuto(); }
+
+    Fuoco { chiede: root.anello; }
+
+    Image {
+        x: (parent.width - self.width) / 2;
+        y: (parent.height - self.height) / 2;
+        width: 18px;
+        height: 18px;
+        source: Icone.archivia;
+        colorize: Tema.icona;
+        image-rendering: smooth;
+        accessible-role: none;
+    }
+
+    area := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.premuto(); }
+    }
+
+    if root.anello: Anello {
+        raggio: parent.border-radius;
+        dentro: true;
+    }
+}
+
+// L'intestazione «FATTO», 24 alta, sopra le voci «Claude ha finito»: gli occhietti «^ ^» e il nome in
+// mono maiuscolo nel colore del fatto (`titolo` è già maiuscolo, lo scrive Rust). È l'unica
+// intestazione: il livello delle altre voci lo dice il segno della riga (Task 11a, 2B). Per
+// Narrator un testo.
 component IntestazioneCoda inherits Rectangle {
     in property <RigaCodaUi> riga;
 
@@ -83,6 +129,7 @@ component IntestazioneCoda inherits Rectangle {
     SegnoLivello {
         x: 10px;
         y: 10px;
+        fatto: true;
         livello: root.riga.voce.livello;
     }
 
@@ -90,7 +137,7 @@ component IntestazioneCoda inherits Rectangle {
         x: 34px;
         y: parent.height - 4px - self.preferred-height;
         text: root.riga.titolo;
-        color: Tema.colore-livello(root.riga.voce.livello);
+        color: Tema.colore-tono(TonoModuloUi.fatto);
     }
 }
 
@@ -113,22 +160,33 @@ export component RigaElenco inherits Rectangle {
     in property <string> destinazione;
     // Sta sotto un gruppo aperto: rientra.
     in property <bool> rientrata;
-    // L'azione consigliata della vista (`coda::voce_primaria`): il suo primo pulsante è l'unico
-    // bianco; gli altri sono grigi. Mai un permesso: «Nega» e «Consenti» restano neutri.
+    // Nella Coda nessun pulsante è bianco (Task 11a, 2B): il pulsante con la parola è il rimedio,
+    // grigio, e l'archivio è un'icona; il bianco della vista lo prenderebbe solo un'azione
+    // consigliata, che qui non c'è. (`primaria` resta per chi la scrive, la riga non la usa.)
     in property <bool> primaria;
     // «Claude ha finito»: il segno è «^ ^» nel colore del fatto.
     in property <bool> fatto;
     property <bool> con-guardia: root.inerte && Permessi.chiede(root.voce);
-    // Un permesso coi dati divisi: sotto il titolo il comando, in mono (A22).
-    property <bool> con-comando: Permessi.chiede(root.voce) && root.voce.permesso.comando != "";
+    // Un permesso tiene la forma di prima: 40 alta, il titolo sopra e sotto il comando in mono (A22)
+    // o «ti aspetta · modulo»; ogni altra voce è una riga sola da 32: titolo, modulo tenue, segno.
+    property <bool> permesso: Permessi.chiede(root.voce);
+    property <bool> con-comando: root.permesso && root.voce.permesso.comando != "";
     property <length> rientro: root.rientrata ? 14px : 0px;
+    // Lo spazio dei testi di una riga sola: da x 60 a 12 dai pulsanti; il modulo ne prende al più due
+    // quinti e il titolo il resto (l'ellissi la fa lui).
+    property <length> spazio-testi: max(0px, pulsanti.x - 60px - root.rientro - 12px);
+    property <length> largo-modulo: min(modulo-el.preferred-width, root.spazio-testi * 0.4);
+    // «Archivia»: il gesto di togliere una voce (i due id di Rust: `PULSANTE_HO_CAPITO`, `PULSANTE_ARCHIVIA`).
+    pure function archivia(id: string) -> bool {
+        return id == "ho-capito" || id == "archivia";
+    }
     // Clic sulla riga o su «Apri».
     callback scelta();
     callback azione(string);
     // «vai».
     callback vai();
 
-    height: 40px;
+    height: root.permesso ? 40px : 32px;
     border-radius: Tema.raggio-riga;
     accessible-role: list-item;
     accessible-label: voce.titolo + ", " + voce.sotto;
@@ -169,7 +227,8 @@ export component RigaElenco inherits Rectangle {
         accessible-role: none;
     }
 
-    Text {
+    // Un permesso: la forma di prima, titolo e sotto (il comando in mono).
+    if root.permesso: Text {
         x: 60px + root.rientro;
         y: 4px;
         width: pulsanti.x - self.x - 12px;
@@ -181,7 +240,7 @@ export component RigaElenco inherits Rectangle {
         accessible-role: none;
     }
 
-    Text {
+    if root.permesso: Text {
         x: 60px + root.rientro;
         y: 22px;
         width: pulsanti.x - self.x - 12px;
@@ -193,16 +252,52 @@ export component RigaElenco inherits Rectangle {
         accessible-role: none;
     }
 
+    // Ogni altra voce: una riga sola. Il titolo che decide, il modulo tenue subito dopo; il livello
+    // lo dice solo il segno (Task 11a, 2B). Per Narrator ci pensa la riga («titolo, livello · modulo»).
+    titolo-el := Text {
+        visible: !root.permesso;
+        x: 60px + root.rientro;
+        y: 0;
+        width: min(self.preferred-width, max(0px, root.spazio-testi - root.largo-modulo - 8px));
+        height: parent.height;
+        text: voce.titolo;
+        overflow: elide;
+        vertical-alignment: center;
+        font-weight: 700;
+        font-size: Tema.testo-medio;
+        color: Tema.testo;
+        accessible-role: none;
+    }
+
+    modulo-el := Text {
+        visible: !root.permesso;
+        x: 60px + root.rientro + min(titolo-el.preferred-width, max(0px, root.spazio-testi - root.largo-modulo - 8px)) + 8px;
+        y: 0;
+        width: root.largo-modulo;
+        height: parent.height;
+        text: root.voce.modulo;
+        overflow: elide;
+        vertical-alignment: center;
+        font-size: Tema.testo-piccolo;
+        color: Tema.testo-tenue;
+        accessible-role: none;
+    }
+
     pulsanti := HorizontalLayout {
         width: self.preferred-width;
         x: parent.width - self.width - 4px;
-        y: 4px;
+        y: (root.height - self.height) / 2;
         height: 32px;
         spacing: 8px;
 
-        if voce.pulsanti.length > 0: Pulsante {
+        if voce.pulsanti.length > 0 && root.archivia(root.voce.pulsanti[0].id): PulsanteArchivia {
+            nome: "Archivia " + root.voce.titolo;
+            anello: root.fuoco-pulsante == 0;
+            premuto => { root.azione(root.voce.pulsanti[0].id); }
+        }
+        if voce.pulsanti.length > 0 && !root.archivia(root.voce.pulsanti[0].id): Pulsante {
             testo: root.voce.pulsanti[0].delicato ? "Apri" : root.voce.pulsanti[0].testo;
-            tipo: RegolaPulsanti.tipo(root.primaria, root.voce.pulsanti[0].delicato);
+            tipo: RegolaPulsanti.tipo(false, root.voce.pulsanti[0].delicato);
             largo-min: 72px;
             anello: root.fuoco-pulsante == 0;
             chiede-fuoco: root.fuoco-pulsante == 0;
@@ -218,7 +313,12 @@ export component RigaElenco inherits Rectangle {
                 }
             }
         }
-        if voce.pulsanti.length > 1: Pulsante {
+        if voce.pulsanti.length > 1 && root.archivia(root.voce.pulsanti[1].id): PulsanteArchivia {
+            nome: "Archivia " + root.voce.titolo;
+            anello: root.fuoco-pulsante == 1;
+            premuto => { root.azione(root.voce.pulsanti[1].id); }
+        }
+        if voce.pulsanti.length > 1 && !root.archivia(root.voce.pulsanti[1].id): Pulsante {
             testo: root.voce.pulsanti[1].delicato ? "Apri" : root.voce.pulsanti[1].testo;
             tipo: RegolaPulsanti.tipo(false, root.voce.pulsanti[1].delicato);
             largo-min: 72px;
@@ -253,7 +353,7 @@ component RigaGruppo inherits Rectangle {
     in property <bool> fuoco-riga;
     callback scelta();
 
-    height: 40px;
+    height: 32px;
     border-radius: Tema.raggio-riga;
     accessible-role: list-item;
     accessible-label: root.riga.narratore;
@@ -353,7 +453,12 @@ export component ImpiantoElenco inherits Rectangle {
     // «Torna alla Panoramica» dello stato vuoto.
     callback torna();
 
-    property <length> cima: GeometriaComandi.cima;
+    // Le righe sono alte 32 (Task 11a, 2B): sotto una testata da 28 la lista parte a 36 e nei 224 del
+    // corpo ne restano 188: cinque intere e la sesta quasi tutta (28 su 32). Più su non si può: il
+    // «Nega» della prima riga deve stare a 8 px da «+N» della Panoramica e le righe a 2 px dai
+    // pulsanti del permesso aperto (regole M3, provate da test). Un permesso tiene i suoi 40,
+    // un'intestazione «FATTO» 24.
+    property <length> cima: 36px;
     property <bool> con-filtri: root.filtri.length > 0;
     property <length> x-lista: root.con-filtri ? GeometriaComandi.x-griglia : 0px;
     property <int> n-voci: root.totale >= 0 ? root.totale : root.righe.length;
@@ -363,8 +468,13 @@ export component ImpiantoElenco inherits Rectangle {
     property <length> alto-filtri: root.filtri.length * root.passo-filtro + (root.indice-filo >= 0 ? 9px : 0px);
     // Quanto sta sotto l'ultima riga (la lista, a riposo, ci sta tutta).
     property <length> alto-righe: root.righe.length > 0
-        ? root.righe[root.righe.length - 1].y + (root.righe[root.righe.length - 1].genere == 0 ? 24px : 40px) : 0px;
+        ? root.righe[root.righe.length - 1].y + root.alto-riga(root.righe[root.righe.length - 1]) : 0px;
     property <bool> altro-sotto: root.alto-righe + lista.content-y > lista.height + 0.5px;
+
+    // L'altezza di una riga (la posizione `y` la scrive Rust con gli stessi numeri: un test li confronta).
+    pure function alto-riga(r: RigaCodaUi) -> length {
+        return r.genere == 0 ? 24px : r.genere == 1 && Permessi.chiede(r.voce) ? 40px : 32px;
+    }
 
     pure function y-filtro(i: int) -> length {
         return i * root.passo-filtro + (root.indice-filo >= 0 && i >= root.indice-filo ? 9px : 0px);
@@ -381,8 +491,8 @@ export component ImpiantoElenco inherits Rectangle {
         let cima-riga = root.righe[root.fuoco-riga].y;
         if (cima-riga + lista.content-y < 0) {
             lista.content-y = -cima-riga;
-        } else if (cima-riga + 40px + lista.content-y > lista.height) {
-            lista.content-y = lista.height - cima-riga - 40px;
+        } else if (cima-riga + root.alto-riga(root.righe[root.fuoco-riga]) + lista.content-y > lista.height) {
+            lista.content-y = lista.height - cima-riga - root.alto-riga(root.righe[root.fuoco-riga]);
         }
     }
 
@@ -401,6 +511,7 @@ export component ImpiantoElenco inherits Rectangle {
         x: 0;
         y: 0;
         width: parent.width;
+        alta: 28px;
         titolo: root.n-voci + " in attesa";
         sotto: "da " + moduli + (moduli == 1 ? " modulo" : " moduli");
     }
@@ -459,7 +570,7 @@ export component ImpiantoElenco inherits Rectangle {
             x: 0;
             y: r.y;
             width: lista.width;
-            height: r.genere == 0 ? 24px : 40px;
+            height: root.alto-riga(r);
 
             if r.genere == 0: IntestazioneCoda {
                 width: parent.width;
