@@ -805,8 +805,6 @@ const ECCEZIONI_MISURE: &[(&str, &str, usize, &str)] = &[
     ("assistente/ui/pillola.slint", "Tema.caldo-2", 1, "occhi: il bagliore dell'allerta ha la tinta degli occhi"),
     // Barre e tracce sottili: il raggio è metà dello spessore (2 su 4, 1,5 su 3).
     ("assistente/ui/impianti/misure.slint", "border-radius: 2px", 4, "tracce da 4 px delle misure e del volume: raggio metà spessore"),
-    // Dispositivi accesi: il colore è la loro tinta, non uno stato.
-    ("assistente/ui/impianti/comandi.slint", "Tema.luce-accesa", 1, "luce accesa: il riquadro dell'icona si fa giallo"),
 ];
 
 /// Il primo letterale `px` diverso da zero in un valore, se c'è. `0px` è «niente», non una
@@ -4774,32 +4772,78 @@ mod accessibilita {
         super::pannello_comandi("casa", filtri_di_prova(), card_di_prova(), scene_di_prova())
     }
 
-    /// Prova dal vivo di F3 (Paolo): una luce accesa si colora di giallo (`Tema.luce-accesa` nel
-    /// riquadro dell'icona), nel disegno vero; una presa accesa e una luce spenta no.
-    #[test]
-    fn comandi_luce_accesa_gialla() {
+    /// Le card accese di prova: una luce regolabile al 59 %, una presa, uno scaldasalviette (una
+    /// presa col nome suo), e una luce spenta; con la foto e la scala.
+    fn casa_accesa_fotografata() -> (Pannello, slint::SharedPixelBuffer<slint::Rgba8Pixel>, f32) {
         use super::card_casa;
         use crate::TipoCardUi::Interruttore;
         super::piattaforma_che_disegna();
         let accesa = |c: crate::CardUi, narratore: &str| crate::CardUi { acceso: true, stato: "Accesa".into(), narratore: narratore.into(), ..c };
         let card = vec![
-            accesa(card_casa("light.divano", "Divano", Interruttore), "Divano, Accesa"),
+            crate::CardUi { luminosita: 59, valore: "59 %".into(), ..accesa(card_casa("light.abatjour", "Abat-jour", Interruttore), "Abat-jour, Accesa, 59 %") },
             accesa(card_casa("switch.tv", "Presa TV", Interruttore), "Presa TV, Acceso"),
+            accesa(card_casa("switch.scaldasalviette", "Scaldasalviette", Interruttore), "Scaldasalviette, Acceso"),
             card_casa("light.tavolo", "Tavolo", Interruttore),
         ];
         let (p, _) = super::pannello_comandi("casa", filtri_di_prova(), card, vec![]);
         fine_arrivo();
         let foto = p.window().take_snapshot().expect("il disegno del pannello");
         let scala = foto.width() as f32 / p.window().size().to_logical(p.window().scale_factor()).width;
-        let giallo = rgb_del_token("luce-accesa");
-        let riquadro = |nome: &str| {
-            let (x0, y0, _, y1) = rettangolo(&elemento(&p, nome));
+        (p, foto, scala)
+    }
+
+    /// Giro grafico, Task 11a (5A, tavola 5): ogni dispositivo acceso ha lo stesso segno, il
+    /// riquadro bianco con l'icona nera, e la card ha il fondo `g2`, senza gradiente: luce, presa e
+    /// scaldasalviette uguali; la luce spenta resta sul fondo `g1`. Niente giallo, niente verde acqua.
+    #[test]
+    fn acceso_bianco_per_tutti() {
+        let (p, foto, scala) = casa_accesa_fotografata();
+        let (bianco, g1, g2) = (rgb_del_token("primario"), rgb_del_token("g1"), rgb_del_token("g2"));
+        let tinte = [(0xfc, 0xd3, 0x4d), (0x5e, 0xea, 0xd4)];
+        for nome in ["Abat-jour, Accesa, 59 %", "Presa TV, Acceso", "Scaldasalviette, Acceso"] {
+            let (x0, y0, x1, y1) = rettangolo(&elemento(&p, nome));
+            // Il riquadro dell'icona: 32 × 32 a 12 dal bordo, bianco al centro.
             let centro = (y0 + y1) / 2.0;
-            (x0 + 16.0, centro - 12.0, x0 + 40.0, centro + 12.0)
+            assert_eq!(pixel(&foto, scala, x0 + 14.0, centro), bianco, "{nome}: riquadro bianco");
+            // Il fondo: lo stesso g2 in due punti lontani della card (nessun gradiente).
+            let (in_alto, in_basso) = (pixel(&foto, scala, x1 - 8.0, y0 + 6.0), pixel(&foto, scala, x1 - 8.0, y1 - 6.0));
+            assert_eq!((in_alto, in_basso), (g2, g2), "{nome}: fondo g2 uniforme");
+            for t in tinte {
+                assert!(!ha_il_colore(&foto, scala, (x0, y0, x1, y1), t), "{nome}: né giallo né verde acqua");
+            }
+        }
+        let (x0, y0, x1, y1) = rettangolo(&elemento(&p, "Tavolo, Spenta"));
+        assert_eq!(pixel(&foto, scala, x1 - 8.0, (y0 + y1) / 2.0), g1, "la luce spenta resta sul fondo g1");
+        assert_ne!(pixel(&foto, scala, x0 + 14.0, (y0 + y1) / 2.0), bianco, "e il suo riquadro non è bianco");
+    }
+
+    /// Giro grafico, Task 11a (5A): la luminosità di una luce regolabile è una barretta di 2 px
+    /// sotto il testo, lunga quanto la percentuale della colonna del testo; la presa e la luce
+    /// senza luminosità non l'hanno.
+    #[test]
+    fn luminosita_come_filo() {
+        let (p, foto, scala) = casa_accesa_fotografata();
+        let chiaro = |c: (u8, u8, u8)| c.0 > 200 && c.1 > 200 && c.2 > 200;
+        // Le righe della card in cui un punto della colonna del testo è chiaro, sotto il testo.
+        let barra = |nome: &str| {
+            let (x0, y0, x1, y1) = rettangolo(&elemento(&p, nome));
+            let colonna = (x0 + 56.0, x1 - 12.0);
+            let mut righe = Vec::new();
+            let mut y = y0 + 50.0;
+            while y < y1 {
+                let chiari = ((colonna.0 as usize)..(colonna.1 as usize)).filter(|&x| chiaro(pixel(&foto, scala, x as f32, y))).count();
+                if chiari > 0 {
+                    righe.push((y, chiari as f32 / (colonna.1 - colonna.0)));
+                }
+                y += 1.0;
+            }
+            righe
         };
-        assert!(ha_il_colore(&foto, scala, riquadro("Divano, Accesa"), giallo), "la luce accesa è gialla");
-        assert!(!ha_il_colore(&foto, scala, riquadro("Presa TV, Acceso"), giallo), "la presa accesa resta bianca");
-        assert!(!ha_il_colore(&foto, scala, riquadro("Tavolo, Spenta"), giallo), "la luce spenta non è gialla");
+        let righe = barra("Abat-jour, Accesa, 59 %");
+        assert_eq!(righe.len(), 2, "la barretta è alta 2 px: {righe:?}");
+        assert!(righe.iter().all(|(_, f)| (f - 0.59).abs() < 0.04), "lunga il 59 % della colonna: {righe:?}");
+        assert!(barra("Presa TV, Acceso").is_empty(), "la presa non ha luminosità");
+        assert!(barra("Tavolo, Spenta").is_empty(), "la luce spenta neppure");
     }
 
     /// I filtri (le schede dell'elenco «Filtri») per nome, senza le schede della barra.

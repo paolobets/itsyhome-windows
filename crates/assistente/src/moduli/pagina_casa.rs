@@ -289,6 +289,7 @@ pub fn card(p: &Preferito, connesso: bool) -> CardUi {
         // L'esito di una pressione lunga lo mette il ponte, per 3 s (`con_esito`).
         esito: Default::default(),
         esito_errore: false,
+        luminosita: p.luminosita.filter(|_| acceso && p.entity_id.starts_with("light.") && !errore).map_or(0, i32::from),
     }
 }
 

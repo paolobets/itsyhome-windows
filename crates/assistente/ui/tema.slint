@@ -149,14 +149,11 @@ export global Tema {
     // Testo selezionato in un campo.
     out property <color> selezione: guarda.with-alpha(0.45);
 
-    // Stato dei dispositivi: il colore compare solo quando sono accesi.
+    // Tinte dei dispositivi di prima (giallo e verde acqua): non si usano più, un dispositivo
+    // acceso è bianco per tutti (Giro grafico, Task 11a, 5A). Restano come riferimento per i test
+    // («le stelle dei preferiti non sono gialle»).
     out property <color> luce-accesa: #fcd34d;
     out property <color> presa-accesa: #5eead4;
-    // Card di una luce o di una presa accesa: bordo e fondo nella loro tinta.
-    out property <color> luce-bordo: rgba(253, 230, 138, 0.35);
-    out property <brush> luce-card: @linear-gradient(160deg, rgba(253, 230, 138, 0.28) 0%, rgba(251, 191, 36, 0.10) 100%);
-    out property <color> presa-bordo: rgba(94, 234, 212, 0.32);
-    out property <brush> presa-card: @linear-gradient(160deg, rgba(94, 234, 212, 0.24) 0%, rgba(45, 212, 191, 0.08) 100%);
     // Puntini dei layout: quello spento.
     out property <color> puntino: bordo-ctl;
     // Anello del fuoco da tastiera: 2 px bianchi più 1 px nero fuori (come quello di Windows),

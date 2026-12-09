@@ -79,9 +79,9 @@ export component CardComando inherits Rectangle {
         running: root.promemoria-visibile;
         triggered => { root.promemoria-visibile = false; }
     }
-    // Una luce accesa si colora di giallo (chiesto da Paolo nella prova dal vivo di F3): bordo,
-    // fondo e riquadro dell'icona nella tinta della luce. Le prese accese restano col primario.
-    property <bool> luce-accesa: root.card.acceso && root.card.genere == GenereUi.luce;
+    // Giro grafico, Task 11a (5A): ogni dispositivo acceso dice «acceso» allo stesso modo, il
+    // riquadro bianco con l'icona nera, e la card ha il fondo `g2`; niente giallo né gradiente. La
+    // luminosità di una luce regolabile è una barretta di 2 px sotto il testo (`barra-luce`).
 
     // Sola lettura, e un dispositivo non disponibile (A29: non si deve confondere con uno spento, né
     // dire «interruttore» a Narrator): nessun riempimento, solo il filo, ruolo di testo.
@@ -89,9 +89,9 @@ export component CardComando inherits Rectangle {
 
     border-radius: Tema.raggio-xl;
     border-width: Tema.filo-1;
-    border-color: root.luce-accesa ? Tema.luce-bordo : Tema.filo;
-    // Sola lettura: nessun riempimento, solo il filo.
-    background: root.passiva ? transparent : root.luce-accesa ? Tema.luce-card : root.sopra ? Tema.g2 : Tema.g1;
+    border-color: Tema.filo;
+    // Sola lettura: nessun riempimento, solo il filo. Acceso: il fondo `g2`.
+    background: root.passiva ? transparent : root.card.acceso || root.sopra ? Tema.g2 : Tema.g1;
 
     if root.card.tipo == TipoCardUi.interruttore && !root.card.non-disponibile: Rectangle {
         accessible-role: switch;
@@ -172,7 +172,7 @@ export component CardComando inherits Rectangle {
         border-radius: Tema.raggio-m;
         border-width: root.passiva ? Tema.filo-1 : 0px;
         border-color: Tema.filo;
-        background: root.luce-accesa ? Tema.luce-accesa : root.card.acceso ? Tema.primario : root.passiva ? transparent : Tema.g3;
+        background: root.card.acceso ? Tema.primario : root.passiva ? transparent : Tema.g3;
 
         Icona {
             x: 8px;
@@ -258,6 +258,22 @@ export component CardComando inherits Rectangle {
         font-size: Tema.testo-piccolo;
         color: root.delicata ? Tema.testo.with-alpha(root.velatura) : Tema.testo-2.with-alpha(root.velatura);
         accessible-role: none;
+    }
+
+    // La luminosità di una luce regolabile accesa: un filo da 2 px sotto il testo, pieno in
+    // proporzione (bianco su `g4`); decorativo, la percentuale la dice già il valore.
+    if root.card.luminosita > 0: Rectangle {
+        x: root.x-testo;
+        y: root.height - 10px;
+        width: root.largo-testo;
+        height: 2px;
+        background: Tema.g4;
+        accessible-role: none;
+
+        Rectangle {
+            width: parent.width * min(root.card.luminosita, 100) / 100;
+            background: Tema.primario;
+        }
     }
 
     area := TouchArea {
