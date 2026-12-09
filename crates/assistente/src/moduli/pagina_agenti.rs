@@ -7,7 +7,7 @@
 
 use super::agenti::{COLLEGA, TERMINALE};
 use super::registro::tono_ui;
-use super::{Tono, R1};
+use super::{fuori_servizio, Tono, R1};
 use crate::attenzione::DatiPermesso;
 use crate::claude::{nome_visto, RigaSessione, TestoLimite};
 use crate::{CampoDettaglioUi, LimiteUi, RigaModuloUi, SintesiUi, StatoPaginaUi, TipoStatoPaginaUi};
@@ -185,7 +185,25 @@ pub fn sintesi(
 
 /// Lo stato della pagina: scollegato (frase e «Collega»), nessuna sessione (frase senza azione:
 /// non ce n'è una vera, pre-flight C19), altrimenti l'elenco.
+#[cfg(test)]
 pub fn stato(collegato: bool, righe: usize) -> StatoPaginaUi {
+    stato_con_aggiornamento(collegato, righe, false)
+}
+
+/// Come `stato`, col collegamento di Claude Code da aggiornare (`da_aggiornare`: la voce c'è): senza
+/// sessioni da mostrare la pagina è fuori servizio come ogni altra (`fuori_servizio`: la frase, il
+/// motivo, l'azione); con delle sessioni resta l'elenco, perché le si vede lo stesso.
+pub fn stato_con_aggiornamento(collegato: bool, righe: usize, da_aggiornare: bool) -> StatoPaginaUi {
+    if collegato && righe == 0 && da_aggiornare {
+        return fuori_servizio::pagina(fuori_servizio::Quadro {
+            cosa: "Claude Code da aggiornare",
+            eta: None,
+            sotto: crate::claude::MOTIVO_AGGIORNA.into(),
+            azione: (COLLEGA, "Impostazioni di Claude"),
+            occupata: false,
+            impostazioni: None,
+        });
+    }
     let vuoto = |frase: &str, sotto: &str, (azione_id, azione_testo): (&str, &str)| StatoPaginaUi {
         tipo: TipoStatoPaginaUi::Vuoto,
         frase: frase.into(),

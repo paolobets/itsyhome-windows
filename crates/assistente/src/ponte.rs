@@ -862,6 +862,8 @@ pub struct Ponte {
     /// chiude comunque dopo `RIPROVA_PER` se nessuno stato arriva.
     riprova: Cell<crate::moduli::pagina_casa::Riprova>,
     riprova_visto: Cell<bool>,
+    /// L'ora («09:23») dell'ultimo «Riprova» senza risposta, per «Ancora nessuna risposta · 09:23».
+    riprova_alle: RefCell<String>,
     sveglia_riprova: slint::Timer,
     /// La voce della batteria (due livelli) e l'«Archivia» che la zittisce fino alla ricarica.
     batteria: RefCell<SorveglianzaBatteria>,
@@ -1096,6 +1098,7 @@ pub fn collega(
         sveglia_esito_casa: slint::Timer::default(),
         riprova: Cell::new(crate::moduli::pagina_casa::Riprova::Nessuna),
         riprova_visto: Cell::new(false),
+        riprova_alle: RefCell::new(String::new()),
         sveglia_riprova: slint::Timer::default(),
         batteria: RefCell::new(SorveglianzaBatteria::default()),
         sveglia_casa: slint::Timer::default(),
@@ -1629,6 +1632,9 @@ impl Ponte {
         use crate::moduli::pagina_casa::Riprova;
         self.sveglia_riprova.stop();
         self.riprova_visto.set(false);
+        if !riuscito {
+            *self.riprova_alle.borrow_mut() = crate::orologio::adesso().0;
+        }
         if self.riprova.replace(if riuscito { Riprova::Nessuna } else { Riprova::Fallita }) == Riprova::InCorso {
             self.casa_cambiata();
         }
@@ -1636,6 +1642,20 @@ impl Ponte {
 
     fn connesso(&self) -> bool {
         *self.stato.borrow() == StatoConnessione::Connesso
+    }
+
+    /// Da quanto la casa non è connessa (la pagina fuori servizio e la carta lo dicono a minuti, con
+    /// la stessa durata: `moduli::fuori_servizio::da_quanto`).
+    pub(crate) fn casa_fuori_da(&self) -> Option<std::time::Duration> {
+        self.sorveglianza.borrow().non_connessa_da().map(|da| Instant::now().saturating_duration_since(da))
+    }
+
+    /// L'indirizzo dell'ambiente attivo («192.168.1.95:8123»), per il motivo «nessuna risposta da …».
+    pub(crate) fn indirizzo_casa(&self) -> Option<String> {
+        let config = self.casa.config();
+        let attivo = config.active_env_id.as_deref()?;
+        let url = &config.environments.iter().find(|e| e.id == attivo)?.ha_url;
+        Some(crate::collegamenti::indirizzo_corto(url)).filter(|i| !i.is_empty())
     }
 
     /// La riga alta del pannello aperto (data e meteo) e i dettagli della finestra delle

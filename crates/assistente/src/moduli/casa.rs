@@ -1,11 +1,12 @@
 //! Il riassunto di Casa (Home Assistant): la scala per stato della carta.
 
-use super::{azione_sul_testo, misura, riga, Azione, Riassunto, Tono, R1};
+use super::{azione_sul_testo, fuori_servizio, misura, riga, Azione, Riassunto, Tono, R1};
 use crate::orologio::temperatura_breve;
 use crate::ponte::{errore_del_portachiavi, frase_errore, riprovabile};
 use casa_core::eventi::StatoConnessione;
 use crate::ricerca::Risposta;
 use casa_core::types::{AppEntity, MenuData};
+use std::time::Duration;
 
 /// «Spegni tutte»: le luci accese, come nella vista Casa filtrata.
 pub const SPEGNI: &str = "casa.spegni";
@@ -126,19 +127,32 @@ pub fn risposte(stato: &StatoConnessione, menu: Option<&MenuData>, accese: usize
 /// adesso (`accese`: con lo stato ottimistico, così «Spegni tutte» sparisce al tocco e non alla
 /// conferma di Home Assistant) e l'ora in cui i dati sono arrivati (`dati_delle`, «hh:mm»).
 pub fn riassunto(stato: &StatoConnessione, menu: Option<&MenuData>, accese: usize, dati_delle: Option<&str>) -> Riassunto {
-    let mut r = carta_di(stato, menu, accese, dati_delle);
+    riassunto_con_eta(stato, menu, accese, dati_delle, None)
+}
+
+/// Come `riassunto`, con da quanto la casa non risponde (`fuori_da`): la carta fuori servizio dice
+/// «Non raggiungibile» e sotto «da 6 min», la stessa età della pagina (`moduli::fuori_servizio`,
+/// Giro grafico, Task 11a, voce 4).
+pub fn riassunto_con_eta(
+    stato: &StatoConnessione,
+    menu: Option<&MenuData>,
+    accese: usize,
+    dati_delle: Option<&str>,
+    fuori_da: Option<Duration>,
+) -> Riassunto {
+    let mut r = carta_di(stato, menu, accese, dati_delle, fuori_da);
     r.r1 = R1 { fatto: fatto_della_testata(stato, menu, accese), valore: String::new() };
     r
 }
 
 /// La carta senza il titolo della testata (`riassunto` lo aggiunge).
-fn carta_di(stato: &StatoConnessione, menu: Option<&MenuData>, accese: usize, dati_delle: Option<&str>) -> Riassunto {
+fn carta_di(stato: &StatoConnessione, menu: Option<&MenuData>, accese: usize, dati_delle: Option<&str>, fuori_da: Option<Duration>) -> Riassunto {
     // In connessione coi dati di prima (casa-core lo dice a ogni tentativo di riconnessione: dopo
     // 1, 2, 4, 8, 16 s e poi ogni 30) la carta resta quella della casa che non risponde, con
     // «Riprova»: altrimenti il pulsante comparirebbe e sparirebbe sotto il puntatore a ogni
     // tentativo (giro di correzione 1 del Task 4b). Come il titolo della testata (`r1`).
     if *stato == StatoConnessione::InConnessione && menu.is_some() {
-        return carta_di(&StatoConnessione::Errore(String::new()), menu, accese, dati_delle);
+        return carta_di(&StatoConnessione::Errore(String::new()), menu, accese, dati_delle, fuori_da);
     }
     let collega = || azione(COLLEGA, "Collega", "collegamenti");
     match (stato, menu) {
@@ -165,6 +179,16 @@ fn carta_di(stato: &StatoConnessione, menu: Option<&MenuData>, accese: usize, da
         }
         (StatoConnessione::Errore(_) | StatoConnessione::Disconnesso | StatoConnessione::TokenNonValido | StatoConnessione::TokenMancante, _) => {
             let azione = if riprovabile(stato) { azione(RIPROVA, "Riprova", "collegamenti") } else { collega() };
+            // La casa che non risponde: «Non raggiungibile» e sotto da quanto, la stessa età della
+            // pagina fuori servizio (la durata e le parole sono di `fuori_servizio`).
+            if let StatoConnessione::Errore(e) = stato {
+                if !errore_del_portachiavi(e) {
+                    let eta = fuori_da.and_then(fuori_servizio::da_quanto);
+                    let sec = riga(eta.as_deref().unwrap_or("da poco"), azione_sul_testo(Tono::Fermo, azione.is_some()));
+                    let intera = fuori_servizio::frase_con_eta(frase_errore(e), eta.as_deref());
+                    return carta(Tono::Fermo, frase_errore_breve(e).into(), sec, intera, azione);
+                }
+            }
             let (breve, intera): (String, String) = match stato {
                 StatoConnessione::Errore(e) => (frase_errore_breve(e).into(), frase_errore(e).into()),
                 StatoConnessione::TokenNonValido => ("Token non valido".into(), "Token non valido".into()),
@@ -249,7 +273,7 @@ mod test {
 
         // Non connessa: la frase dell'errore (corta nella carta, intera per Narrator) o l'età dei dati.
         let r = riassunto(&S::Errore("timeout".into()), None, Some("10:42"));
-        assert_eq!(vista(&r), (Tono::Fermo, "Scollegata", "Non raggiungibile", Some("Riprova")));
+        assert_eq!(vista(&r), (Tono::Fermo, "Non raggiungibile", "da poco", Some("Riprova")));
         assert_eq!((r.sec_intera.as_str(), r.azione.map(|a| a.id)), ("Casa non raggiungibile", Some(RIPROVA)));
         let r = riassunto(&S::Errore("portachiavi: illeggibile".into()), None, None);
         assert_eq!((r.sec.as_str(), r.sec_intera.as_str()), ("Token illeggibile", "Token salvato non leggibile"));
@@ -300,6 +324,47 @@ mod test {
         assert_eq!(super::riassunto(&S::Connesso, Some(&m), luci_accese_ora(&m, &o).len(), None).azione, None);
     }
 
+    /// Giro grafico, Task 11a (voce 4): la carta fuori servizio dice «Non raggiungibile» e sotto la
+    /// stessa età della pagina («da 6 min»), calcolata dalla stessa durata con la stessa funzione;
+    /// per Narrator la frase della pagina. Il token illeggibile resta com'era (nessuna età).
+    #[test]
+    fn carta_fuori_servizio_con_la_stessa_eta_della_pagina() {
+        use crate::moduli::pagina_casa::{self, Riprova};
+        use StatoConnessione as S;
+        let errore = S::Errore("timeout".into());
+        for minuti in [1u64, 6, 59, 61, 125] {
+            let durata = Duration::from_secs(minuti * 60 + 20);
+            let fuori = Some(durata);
+            let carta = riassunto_con_eta(&errore, None, 0, None, fuori);
+            let pagina = pagina_casa::stato(&errore, None, fuori, Riprova::Nessuna);
+            let eta = fuori_servizio::da_quanto(durata).expect("almeno un minuto");
+            assert_eq!((carta.tono, carta.titolo.as_str(), carta.sec.as_str()), (Tono::Fermo, "Non raggiungibile", eta.as_str()));
+            assert_eq!(carta.sec_intera, pagina.frase.as_str(), "{minuti} min: Narrator dice la frase della pagina");
+            assert_eq!(controlla("casa", &carta), Ok(()), "{carta:?}");
+        }
+        // Sotto il minuto, o senza sorveglianza: «da poco», e la pagina non dice l'età.
+        let carta = riassunto_con_eta(&errore, None, 0, None, Some(Duration::from_secs(30)));
+        assert_eq!((carta.sec.as_str(), carta.sec_intera.as_str()), ("da poco", "Casa non raggiungibile"));
+        assert_eq!(riassunto_con_eta(&errore, None, 0, None, None).sec, "da poco");
+        // Con i dati di prima in connessione la carta resta la stessa (nessun pulsante che va e viene).
+        let m = casa(2, None, None);
+        let fuori = Some(Duration::from_secs(6 * 60));
+        assert_eq!(riassunto_con_eta(&S::InConnessione, Some(&m), 2, None, fuori).titolo, "Non raggiungibile");
+        // Il token illeggibile non ha un'età: com'era.
+        let r = riassunto_con_eta(&S::Errore("portachiavi: illeggibile".into()), None, 0, None, fuori);
+        assert_eq!((r.titolo.as_str(), r.sec.as_str()), ("Scollegata", "Token illeggibile"));
+        // «Riprova» c'è (si vede al passaggio), e a riposo il testo ha tutto lo spazio.
+        let r = riassunto_con_eta(&errore, None, 0, None, fuori);
+        assert_eq!(r.azione.map(|a| a.id), Some(RIPROVA));
+        // «Non raggiungibile» sta nei 154 px della carta anche nella misura di Slint (non nei
+        // 113 col bottone: al passaggio Slint lo accorcia).
+        crate::test_ui::piattaforma_di_prova();
+        let misura = crate::MisuraTesto::new().expect("misura creata col backend di prova");
+        misura.set_stile(0);
+        misura.set_testo("Non raggiungibile".into());
+        assert!(misura.get_larghezza() <= misura::SPAZIO_PIENO, "Slint: {}", misura.get_larghezza());
+    }
+
     /// `frase_errore_breve` sceglie sulla stessa chiave di `frase_errore`: l'errore del portachiavi
     /// dà «Token illeggibile», ogni altro «Non raggiungibile», e la frase intera resta quella di
     /// `frase_errore` (la carta e Narrator non si scostano).
@@ -342,7 +407,7 @@ mod test {
         for m in [casa(2, Some("21"), Some(9.0)), casa(0, None, None)] {
             let r = riassunto(&S::InConnessione, Some(&m), Some("10:42"));
             assert_eq!(r, riassunto(&S::Errore("timeout".into()), Some(&m), Some("10:42")));
-            assert_eq!(vista(&r), (Tono::Fermo, "Scollegata", "Non raggiungibile", Some("Riprova")));
+            assert_eq!(vista(&r), (Tono::Fermo, "Non raggiungibile", "da poco", Some("Riprova")));
             assert_eq!(r.azione.map(|a| a.id), Some(RIPROVA));
         }
         assert_eq!(vista(&riassunto(&S::InConnessione, None, None)), (Tono::Calmo, "Mi collego", "—", None));

@@ -9,7 +9,7 @@
 
 use super::casa::{gradi, COLLEGA, IMPOSTAZIONI, RIPROVA, SPEGNI};
 use super::registro::tono_ui;
-use super::{Tono, R1};
+use super::{fuori_servizio, Tono, R1};
 use crate::delicata::TIENI_PER;
 use crate::ottimismo::Ottimismo;
 use crate::pannello::icona;
@@ -467,17 +467,7 @@ pub enum Riprova {
     Fallita,
 }
 
-/// Da quanto la casa non risponde, a parole: «da 6 min», «da 1 h 5 min». Sotto il minuto niente: un
-/// «da 0 min» direbbe il falso o niente.
-pub fn da_quanto(da: Duration) -> Option<String> {
-    let minuti = da.as_secs() / 60;
-    match minuti {
-        0 => None,
-        1..=59 => Some(format!("da {minuti} min")),
-        _ if minuti.is_multiple_of(60) => Some(format!("da {} h", minuti / 60)),
-        _ => Some(format!("da {} h {} min", minuti / 60, minuti % 60)),
-    }
-}
+pub use super::fuori_servizio::da_quanto;
 
 /// Lo stato della pagina (spec §5.6): non configurata → un invito con «Collega»; in connessione (o
 /// connessa) senza dati → primo avvio; scollegata senza dati → fuori servizio con la frase
@@ -485,8 +475,23 @@ pub fn da_quanto(da: Duration) -> Option<String> {
 /// (che dice «Provo…» e poi l'esito) con «Impostazioni della casa», o «Collega» se non si può
 /// riprovare; con dati, connessa, scollegata o in connessione (a ogni tentativo di riconnessione) →
 /// la pagina piena; connessa senza dispositivi → vuoto, senza azione. `fuori_da`: da quanto la
-/// casa non è connessa.
+/// casa non è connessa. Senza motivo né ora dell'esito (le dà `stato_completo`).
+#[cfg(test)]
 pub fn stato(stato: &StatoConnessione, menu: Option<&MenuData>, fuori_da: Option<Duration>, riprova: Riprova) -> StatoPaginaUi {
+    stato_completo(stato, menu, fuori_da, riprova, None, "")
+}
+
+/// Come `stato`, con le due parti che il fuori servizio uguale ovunque porta (`fuori_servizio`):
+/// `indirizzo`, quello che non risponde («192.168.1.95:8123»), per il motivo «nessuna risposta da …»,
+/// e `esito_alle`, l'ora dell'ultimo «Riprova» senza risposta («09:23»).
+pub fn stato_completo(
+    stato: &StatoConnessione,
+    menu: Option<&MenuData>,
+    fuori_da: Option<Duration>,
+    riprova: Riprova,
+    indirizzo: Option<&str>,
+    esito_alle: &str,
+) -> StatoPaginaUi {
     let frase = |tipo, frase: &str, sotto: &str, (azione_id, azione_testo): (&str, &str)| StatoPaginaUi {
         tipo,
         frase: frase.into(),
@@ -528,18 +533,31 @@ pub fn stato(stato: &StatoConnessione, menu: Option<&MenuData>, fuori_da: Option
             };
             // L'età solo dove la frase dice «non raggiungibile» (un token rifiutato non ha una durata).
             let eta = fuori_da.and_then(da_quanto).filter(|_| intera == "Casa non raggiungibile");
-            let intera = eta.map_or_else(|| intera.to_owned(), |e| format!("{intera} {e}"));
             if !riprovabile(scollegata) {
-                return frase(TipoStatoPaginaUi::FuoriServizio, &intera, "", (COLLEGA, "Collega"));
+                return fuori_servizio::pagina(fuori_servizio::Quadro {
+                    cosa: intera,
+                    eta,
+                    sotto: String::new(),
+                    azione: (COLLEGA, "Collega"),
+                    occupata: false,
+                    impostazioni: None,
+                });
             }
             let in_corso = riprova == Riprova::InCorso;
-            StatoPaginaUi {
-                sotto: if riprova == Riprova::Fallita { "Non risponde ancora" } else { "" }.into(),
-                azione2_id: IMPOSTAZIONI.into(),
-                azione2_testo: "Impostazioni della casa".into(),
-                azione_occupata: in_corso,
-                ..frase(TipoStatoPaginaUi::FuoriServizio, &intera, "", (RIPROVA, if in_corso { "Provo…" } else { "Riprova" }))
-            }
+            // La riga sotto: l'esito dell'ultimo tentativo, altrimenti il motivo (se si sa chi non risponde).
+            let sotto = if riprova == Riprova::Fallita {
+                fuori_servizio::ancora_nessuna_risposta(esito_alle)
+            } else {
+                indirizzo.map(fuori_servizio::nessuna_risposta_da).unwrap_or_default()
+            };
+            fuori_servizio::pagina(fuori_servizio::Quadro {
+                cosa: intera,
+                eta,
+                sotto,
+                azione: (RIPROVA, if in_corso { "Provo…" } else { "Riprova" }),
+                occupata: in_corso,
+                impostazioni: Some((IMPOSTAZIONI, "Impostazioni di Casa")),
+            })
         }
     }
 }
@@ -1313,14 +1331,14 @@ mod test {
         assert_eq!(p.sotto.as_str(), "", "«nessun dato» non si ripete: lo dice già la testata o niente");
         assert!(!p.frase.to_lowercase().contains("nessun dato") && !p.sotto.to_lowercase().contains("nessun dato"));
         assert_eq!((p.azione_id.as_str(), p.azione_testo.as_str(), p.azione_occupata), (RIPROVA, "Riprova", false));
-        assert_eq!((p.azione2_id.as_str(), p.azione2_testo.as_str()), (IMPOSTAZIONI, "Impostazioni della casa"));
+        assert_eq!((p.azione2_id.as_str(), p.azione2_testo.as_str()), (IMPOSTAZIONI, "Impostazioni di Casa"));
         // Il tentativo in corso: «Provo…», il pulsante c'è ma non si preme.
         let provo = super::stato(&errore, None, minuti(6), Riprova::InCorso);
         assert_eq!((provo.azione_testo.as_str(), provo.azione_occupata, provo.azione_id.as_str()), ("Provo…", true, RIPROVA));
         assert_eq!(provo.azione2_id.as_str(), IMPOSTAZIONI, "le Impostazioni si aprono anche mentre si prova");
         // Poi l'esito.
         let ancora = super::stato(&errore, None, minuti(6), Riprova::Fallita);
-        assert_eq!((ancora.sotto.as_str(), ancora.azione_testo.as_str(), ancora.azione_occupata), ("Non risponde ancora", "Riprova", false));
+        assert_eq!((ancora.sotto.as_str(), ancora.azione_testo.as_str(), ancora.azione_occupata), ("Ancora nessuna risposta", "Riprova", false));
         // L'età: sotto il minuto niente, poi minuti e ore.
         assert_eq!(super::stato(&errore, None, Some(Duration::from_secs(40)), Riprova::Nessuna).frase.as_str(), "Casa non raggiungibile");
         assert_eq!(super::stato(&errore, None, None, Riprova::Nessuna).frase.as_str(), "Casa non raggiungibile");
@@ -1334,6 +1352,39 @@ mod test {
         // Con gli ultimi dati la pagina c'è: l'età non cambia nulla.
         let m = casa(true);
         assert_eq!(super::stato(&errore, Some(&m), minuti(6), Riprova::Nessuna).tipo, TipoStatoPaginaUi::Pieno);
+    }
+
+    /// Giro grafico, Task 11a (voce 4): «Riprova» è bianco (l'unica azione consigliata) e dice
+    /// «Provo…» (inerte) mentre si prova; poi l'esito con l'ora, «Ancora nessuna risposta · 09:23», e
+    /// «Riprova» torna premibile; le «Impostazioni di Casa» (grigie) stanno sempre. Il motivo, se si
+    /// sa chi non risponde, sta nella riga sotto la frase finché non c'è un esito.
+    #[test]
+    fn riprova_dice_provo_poi_esito() {
+        use StatoConnessione as S;
+        let errore = S::Errore("timeout".into());
+        let da_6 = Some(Duration::from_secs(6 * 60));
+        let indirizzo = Some("127.0.0.1:18181");
+        let s = |r, alle| super::stato_completo(&errore, None, da_6, r, indirizzo, alle);
+        // A riposo: la frase con l'età, il motivo, «Riprova».
+        let riposo = s(Riprova::Nessuna, "");
+        assert_eq!(riposo.frase.as_str(), "Casa non raggiungibile da 6 min");
+        assert_eq!(riposo.sotto.as_str(), "nessuna risposta da 127.0.0.1:18181");
+        assert_eq!((riposo.azione_testo.as_str(), riposo.azione_occupata), ("Riprova", false));
+        // Il tentativo: «Provo…», il pulsante c'è ma non si preme; il motivo resta.
+        let provo = s(Riprova::InCorso, "");
+        assert_eq!((provo.azione_testo.as_str(), provo.azione_occupata, provo.azione_id.as_str()), ("Provo…", true, RIPROVA));
+        assert_eq!(provo.sotto.as_str(), "nessuna risposta da 127.0.0.1:18181");
+        // L'esito, con l'ora; «Riprova» torna.
+        let esito = s(Riprova::Fallita, "09:23");
+        assert_eq!(esito.sotto.as_str(), "Ancora nessuna risposta · 09:23");
+        assert_eq!((esito.azione_testo.as_str(), esito.azione_occupata), ("Riprova", false));
+        // Le Impostazioni di Casa ci sono in tutti e tre i momenti, e sono l'azione grigia (la seconda).
+        for p in [&riposo, &provo, &esito] {
+            assert_eq!((p.azione2_id.as_str(), p.azione2_testo.as_str()), (IMPOSTAZIONI, "Impostazioni di Casa"));
+            assert_eq!(p.tipo, TipoStatoPaginaUi::FuoriServizio);
+        }
+        // Senza indirizzo noto nessun motivo.
+        assert_eq!(super::stato_completo(&errore, None, da_6, Riprova::Nessuna, None, "").sotto.as_str(), "");
     }
 
     /// Senza dato nessuno «0 %»: una luce accesa senza luminosità nota, o con una che arrotonda a

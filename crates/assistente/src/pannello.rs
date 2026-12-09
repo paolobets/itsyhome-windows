@@ -252,6 +252,11 @@ fn aggiorna_ora(ponte: &Ponte, pannello: &Pannello) {
     // cambio di minuto (nessun timer nuovo); le pagine si riscrivono solo se il testo è cambiato.
     ponte.scrivi_pagina_casa();
     ponte.scrivi_pagina_pc();
+    // L'età «da 6 min» della casa fuori servizio (pagina e carta) cambia a minuti: lo stesso cambio
+    // di minuto; il registro riscrive la carta solo se il testo è cambiato.
+    if ponte.casa_fuori_da().is_some() {
+        ponte.moduli_aggiorna("casa");
+    }
 }
 
 /// Il campione ha letto le fonti lente (dischi, reti e GPU): erano chieste tutte (solo a pagina PC

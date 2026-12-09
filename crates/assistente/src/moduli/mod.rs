@@ -12,6 +12,7 @@ pub mod agenti;
 pub mod aggiornato;
 pub mod casa;
 pub mod collegamenti;
+pub mod fuori_servizio;
 pub mod misura;
 pub mod pagina_agenti;
 pub mod pagina_casa;
@@ -189,10 +190,11 @@ impl fmt::Display for FuoriMisura {
 }
 
 /// Il bottone d'azione toglie spazio al testo della carta solo se si vede: una carta da configurare
-/// (tono vuoto, Giro grafico Task 11a, 6A) lo mostra solo al passaggio o col fuoco, e allora Slint
-/// accorcia da sé con l'ellissi; a riposo il testo ha tutto lo spazio.
+/// (tono vuoto, Giro grafico Task 11a, 6A) o ferma (fuori servizio, «Non raggiungibile da 6 min»)
+/// lo mostra solo al passaggio o col fuoco, e allora Slint accorcia da sé con l'ellissi; a riposo il
+/// testo ha tutto lo spazio.
 pub fn azione_sul_testo(tono: Tono, c_e_azione: bool) -> bool {
-    c_e_azione && tono != Tono::Vuoto
+    c_e_azione && !matches!(tono, Tono::Vuoto | Tono::Fermo)
 }
 
 /// Lo spazio di un testo della carta: quello della carta (meno il bottone, se c'è l'azione) meno
@@ -237,6 +239,9 @@ pub fn controlla(id: &'static str, r: &Riassunto) -> Result<(), FuoriMisura> {
             // Il nome del collegamento più usato ha tutto lo spazio a riposo (come nella bozza
             // approvata, «Home Assistant»); col bottone in vista Slint lo accorcia con «…».
             "titolo" if id == "collegamenti" => SPAZIO_PIENO - MARGINE,
+            // «Non raggiungibile» (18 px, 151,5) è la frase della carta fuori servizio (Task 11a,
+            // voce 4): sta nei 154 della carta, senza il margine di 3 (lo prova un test con Slint).
+            "titolo" if r.tono == Tono::Fermo => SPAZIO_PIENO,
             _ => massimo,
         };
         if l > tetto {
@@ -557,6 +562,48 @@ mod test {
         assert_eq!(col.titolo, "Nessuno");
         // Le carte vive no: il bottone, quando si vede, toglie spazio.
         assert!(azione_sul_testo(Tono::Calmo, true) && azione_sul_testo(Tono::Attivo, true) && !azione_sul_testo(Tono::Calmo, false));
+    }
+
+    /// Giro grafico, Task 11a (voce 4): i tre moduli (Casa scollegata, Claude Code da aggiornare,
+    /// HIRIS non disponibile) usano lo stesso stato «fuori servizio» e lo stesso componente: lo
+    /// stesso `tipo`, costruito da `fuori_servizio::pagina`, con la frase, la riga del motivo e
+    /// l'azione consigliata; l'età che dice la carta della Panoramica è quella della pagina.
+    #[test]
+    fn fuori_servizio_uguale_ovunque() {
+        use crate::{StatoPaginaUi, TipoStatoPaginaUi as T};
+        use casa_core::eventi::StatoConnessione as S;
+        use std::time::Duration;
+        // Casa: la pagina, con l'età, il motivo e «Riprova» bianco (l'unica azione consigliata).
+        let fuori = Some(Duration::from_secs(6 * 60 + 12));
+        let errore = S::Errore("timeout".into());
+        let casa_p = pagina_casa::stato_completo(&errore, None, fuori, pagina_casa::Riprova::Nessuna, Some("127.0.0.1:18181"), "");
+        assert_eq!(casa_p.tipo, T::FuoriServizio);
+        assert_eq!(casa_p.frase.as_str(), "Casa non raggiungibile da 6 min");
+        assert_eq!(casa_p.sotto.as_str(), "nessuna risposta da 127.0.0.1:18181");
+        assert_eq!((casa_p.azione_testo.as_str(), casa_p.azione2_testo.as_str()), ("Riprova", "Impostazioni di Casa"));
+        // La carta dice la stessa età: «Non raggiungibile» e «da 6 min», e Narrator la frase della pagina.
+        let carta = casa::riassunto_con_eta(&errore, None, 0, None, fuori);
+        assert_eq!((carta.titolo.as_str(), carta.sec.as_str()), ("Non raggiungibile", "da 6 min"));
+        assert_eq!(carta.sec_intera, casa_p.frase.as_str());
+        assert!(casa_p.frase.ends_with(&carta.sec), "la stessa età nella pagina e nella carta");
+        // Claude Code da aggiornare: lo stesso tipo, il motivo nella riga, la sua azione.
+        let claude = pagina_agenti::stato_con_aggiornamento(true, 0, true);
+        assert_eq!(claude.tipo, T::FuoriServizio);
+        assert_eq!(claude.frase.as_str(), "Claude Code da aggiornare");
+        assert_eq!(claude.sotto.as_str(), crate::claude::MOTIVO_AGGIORNA);
+        assert_eq!((claude.azione_id.as_str(), claude.azione_testo.as_str()), (agenti::COLLEGA, "Impostazioni di Claude"));
+        // Con delle sessioni la pagina resta piena, anche col collegamento da aggiornare (le si vedono).
+        assert_eq!(pagina_agenti::stato_con_aggiornamento(true, 2, true), StatoPaginaUi { tipo: T::Pieno, ..Default::default() });
+        // Scollegato Claude Code non è «da aggiornare»: l'invito di prima.
+        assert_eq!(pagina_agenti::stato_con_aggiornamento(false, 0, true).tipo, T::Vuoto);
+        // HIRIS non disponibile: lo stesso componente e lo stesso tipo (la pagina è Slint, si legge il sorgente).
+        let hiris = std::fs::read_to_string(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("ui/impianti/conversazione.slint"))
+            .expect("conversazione.slint");
+        assert!(hiris.contains("StatoPagina {") && hiris.contains("TipoStatoPaginaUi.fuori-servizio"), "HIRIS usa lo stato fuori servizio");
+        // Il componente è uno solo: i moduli non ne hanno uno loro (nessun «Riprova» disegnato a mano).
+        let ui = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("ui");
+        let pannello = std::fs::read_to_string(ui.join("pannello.slint")).expect("pannello.slint");
+        assert!(!pannello.contains("\"Riprova\""), "«Riprova» lo scrive Rust, il componente comune lo disegna");
     }
 
     #[test]

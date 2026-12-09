@@ -121,7 +121,8 @@ impl Ponte {
                 // Le luci accese come si vedono adesso (con l'ottimismo dei tocchi): la stessa
                 // vista della pagina e di «Spegni tutte».
                 let accese = menu.as_deref().map_or(0, |m| luci_accese_ora(m, &self.ottimismo.borrow()).len());
-                Some(casa::riassunto(&stato, menu.as_deref(), accese, dati.as_deref()))
+                // Fuori servizio la carta dice da quanto, come la pagina (a minuti).
+                Some(casa::riassunto_con_eta(&stato, menu.as_deref(), accese, dati.as_deref(), self.casa_fuori_da()))
             }
             "collegamenti" => Some(self.casa.con_config(|c| collegamenti::riassunto(&c.collegamenti))),
             _ => None,
@@ -837,7 +838,7 @@ mod test {
             let c = p.get_moduli().iter().find(|m| m.id == "casa").expect("la carta Casa");
             (c.titolo.to_string(), c.con_azione, c.azione_id.to_string())
         };
-        let attesa = ("Scollegata".to_owned(), true, casa::RIPROVA.to_owned());
+        let attesa = ("Non raggiungibile".to_owned(), true, casa::RIPROVA.to_owned());
         for stato in [
             StatoConnessione::Errore("timeout".into()),
             StatoConnessione::InConnessione,

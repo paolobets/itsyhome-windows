@@ -95,7 +95,7 @@ impl Ponte {
         }
         *self.filtro_casa.borrow_mut() = None;
         self.filtro_mostrato.borrow_mut().clear();
-        // «Non risponde ancora» di un tentativo di prima non resta per la prossima apertura.
+        // «Ancora nessuna risposta» di un tentativo di prima non resta per la prossima apertura.
         if self.riprova.get() == pagina_casa::Riprova::Fallita {
             self.riprova.set(pagina_casa::Riprova::Nessuna);
         }
@@ -252,7 +252,7 @@ impl Ponte {
         let posto = |id: &str| filtri.iter().position(|f| f.id.as_str() == id).unwrap_or(0) as i32;
         // Da quanto la casa non risponde (la pagina fuori servizio lo dice a minuti); a ogni tentativo
         // di riconnessione la pagina si riscrive, quindi il numero si rinfresca da sé, senza timer.
-        let fuori_da = self.sorveglianza.borrow().non_connessa_da().map(|da| Instant::now().saturating_duration_since(da));
+        let fuori_da = self.casa_fuori_da();
         PaginaCasa {
             indice: posto(&filtro),
             iniziale: posto(iniziale),
@@ -267,7 +267,14 @@ impl Ponte {
                 }
                 s
             },
-            stato: pagina_casa::stato(&stato, menu, fuori_da, self.riprova.get()),
+            stato: pagina_casa::stato_completo(
+                &stato,
+                menu,
+                fuori_da,
+                self.riprova.get(),
+                self.indirizzo_casa().as_deref(),
+                &self.riprova_alle.borrow(),
+            ),
             nota: pagina_casa::nota(&filtro, card.len()),
             filtro,
             filtri,
@@ -1308,7 +1315,7 @@ mod test {
         assert!(!ponte.sveglia_esito_casa.running());
     }
 
-    /// A16: «Riprova» dice «Provo…» finché il tentativo è in corso, poi «Non risponde ancora»; con la
+    /// A16: «Riprova» dice «Provo…» finché il tentativo è in corso, poi «Ancora nessuna risposta · ora»; con la
     /// connessione la pagina si riempie. Il timer di sicurezza chiude un tentativo senza risposta.
     #[test]
     fn riprova_dice_provo_e_poi_l_esito() {
@@ -1318,7 +1325,7 @@ mod test {
         ponte.ricevi(CasaEvento::Stato(StatoConnessione::Errore("timeout".into())));
         let s =|| p.get_comandi_stato();
         assert_eq!((s().tipo, s().frase.as_str(), s().azione_testo.as_str()), (TipoStatoPaginaUi::FuoriServizio, "Casa non raggiungibile", "Riprova"));
-        assert_eq!((s().azione2_id.as_str(), s().azione2_testo.as_str()), (crate::moduli::casa::IMPOSTAZIONI, "Impostazioni della casa"));
+        assert_eq!((s().azione2_id.as_str(), s().azione2_testo.as_str()), (crate::moduli::casa::IMPOSTAZIONI, "Impostazioni di Casa"));
         assert_eq!(p.get_comandi_sintesi().sotto.as_str(), "", "nessun «nessun dato» in testata");
 
         ponte.azione_pagina("casa", RIPROVA, "");
@@ -1326,7 +1333,9 @@ mod test {
         ponte.ricevi(CasaEvento::Stato(StatoConnessione::InConnessione));
         assert_eq!((s().azione_testo.as_str(), s().azione_occupata), ("Provo…", true), "in connessione: ancora «Provo…»");
         ponte.ricevi(CasaEvento::Stato(StatoConnessione::Errore("timeout".into())));
-        assert_eq!((s().azione_testo.as_str(), s().azione_occupata, s().sotto.as_str()), ("Riprova", false, "Non risponde ancora"));
+        let esito = s().sotto.to_string();
+        assert!(esito.starts_with("Ancora nessuna risposta · "), "l'esito con l'ora: {esito}");
+        assert_eq!((s().azione_testo.as_str(), s().azione_occupata), ("Riprova", false));
         assert!(!ponte.sveglia_riprova.running(), "tentativo chiuso: nessun timer acceso");
 
         // Un errore vecchio, arrivato prima del «in connessione» del tentativo, non chiude «Provo…».
@@ -1336,10 +1345,11 @@ mod test {
         // Nessuna risposta: dopo 10 s il tentativo si chiude da sé.
         i_slint_backend_testing::mock_elapsed_time(std::time::Duration::from_secs(10));
         slint::platform::update_timers_and_animations();
-        assert_eq!((s().azione_testo.as_str(), s().sotto.as_str()), ("Riprova", "Non risponde ancora"));
+        assert_eq!(s().azione_testo.as_str(), "Riprova");
+        assert!(s().sotto.starts_with("Ancora nessuna risposta"), "{}", s().sotto);
         assert!(!ponte.sveglia_riprova.running());
 
-        // Riaprendo la pagina «Non risponde ancora» di prima non resta; con la connessione la pagina si riempie.
+        // Riaprendo la pagina l'esito di prima non resta; con la connessione la pagina si riempie.
         ponte.vista_pagina("panoramica");
         ponte.vista_pagina("casa");
         assert_eq!(s().sotto.as_str(), "");
