@@ -5,7 +5,7 @@
 //! Il tono di una riga è quello vero della sessione: chi si è fermato per un errore è **Errore**
 //! (rosa), non più blu come la parola «Errore» della vista di F1 sul livello «attenzione».
 
-use super::agenti::{COLLEGA, TERMINALE};
+use super::agenti::{COLLEGA, RIPROVA, TERMINALE};
 use super::registro::tono_ui;
 use super::{fuori_servizio, Tono, R1};
 use crate::attenzione::DatiPermesso;
@@ -185,23 +185,34 @@ pub fn sintesi(
 
 /// Lo stato della pagina: scollegato (frase e «Collega»), nessuna sessione (frase senza azione:
 /// non ce n'è una vera, pre-flight C19), altrimenti l'elenco.
-#[cfg(test)]
-pub fn stato(collegato: bool, righe: usize) -> StatoPaginaUi {
-    stato_con_aggiornamento(collegato, righe, false)
+/// Il collegamento di Claude Code da aggiornare, visto dalla pagina: da quanto la voce c'è, com'è
+/// andato l'ultimo «Riprova» e a che ora.
+#[derive(Debug, Clone, Default)]
+pub struct DaAggiornare {
+    pub da: Option<std::time::Duration>,
+    pub riprova: super::pagina_casa::Riprova,
+    pub esito_alle: String,
 }
 
-/// Come `stato`, col collegamento di Claude Code da aggiornare (`da_aggiornare`: la voce c'è): senza
-/// sessioni da mostrare la pagina è fuori servizio come ogni altra (`fuori_servizio`: la frase, il
-/// motivo, l'azione); con delle sessioni resta l'elenco, perché le si vede lo stesso.
-pub fn stato_con_aggiornamento(collegato: bool, righe: usize, da_aggiornare: bool) -> StatoPaginaUi {
-    if collegato && righe == 0 && da_aggiornare {
+/// Come `stato` del solito, col collegamento di Claude Code da aggiornare: senza sessioni da
+/// mostrare la pagina è fuori servizio come ogni altra (`fuori_servizio`: la frase con l'età, il
+/// motivo o l'esito, «Riprova» che ricontrolla il collegamento, «Impostazioni di Claude» grigio);
+/// con delle sessioni resta l'elenco, perché le si vede lo stesso.
+pub fn stato_con_aggiornamento(collegato: bool, righe: usize, da_aggiornare: Option<&DaAggiornare>) -> StatoPaginaUi {
+    if let Some(a) = da_aggiornare.filter(|_| collegato && righe == 0) {
+        use super::pagina_casa::Riprova;
+        let sotto = if a.riprova == Riprova::Fallita {
+            format!("Ancora da aggiornare · {}", a.esito_alle).trim_end_matches(" · ").to_owned()
+        } else {
+            crate::claude::MOTIVO_AGGIORNA.to_owned()
+        };
         return fuori_servizio::pagina(fuori_servizio::Quadro {
             cosa: "Claude Code da aggiornare",
-            eta: None,
-            sotto: crate::claude::MOTIVO_AGGIORNA.into(),
-            azione: (COLLEGA, "Impostazioni di Claude"),
-            occupata: false,
-            impostazioni: None,
+            eta: a.da.and_then(fuori_servizio::da_quanto),
+            sotto,
+            azione: (RIPROVA, if a.riprova == Riprova::InCorso { "Provo…" } else { "Riprova" }),
+            occupata: a.riprova == Riprova::InCorso,
+            impostazioni: Some((COLLEGA, "Impostazioni di Claude")),
         });
     }
     let vuoto = |frase: &str, sotto: &str, (azione_id, azione_testo): (&str, &str)| StatoPaginaUi {
@@ -524,12 +535,12 @@ mod test {
 
     #[test]
     fn stato_della_pagina() {
-        let s = stato(false, 3);
+        let s = stato_con_aggiornamento(false, 3, None);
         assert_eq!(
             (s.tipo, s.frase.as_str(), s.sotto.as_str(), s.azione_id.as_str(), s.azione_testo.as_str()),
             (TipoStatoPaginaUi::Vuoto, "Collega Claude Code", "Qui vedrai sessioni, limiti e spesa.", COLLEGA, "Collega")
         );
-        let s = stato(true, 0);
+        let s = stato_con_aggiornamento(true, 0, None);
         assert_eq!(
             (s.tipo, s.frase.as_str(), s.sotto.as_str(), s.azione_id.as_str(), s.azione_testo.as_str()),
             (
@@ -540,6 +551,6 @@ mod test {
                 ""
             )
         );
-        assert_eq!(stato(true, 2), StatoPaginaUi { tipo: TipoStatoPaginaUi::Pieno, ..Default::default() });
+        assert_eq!(stato_con_aggiornamento(true, 2, None), StatoPaginaUi { tipo: TipoStatoPaginaUi::Pieno, ..Default::default() });
     }
 }

@@ -475,14 +475,7 @@ pub use super::fuori_servizio::da_quanto;
 /// (che dice «Provo…» e poi l'esito) con «Impostazioni della casa», o «Collega» se non si può
 /// riprovare; con dati, connessa, scollegata o in connessione (a ogni tentativo di riconnessione) →
 /// la pagina piena; connessa senza dispositivi → vuoto, senza azione. `fuori_da`: da quanto la
-/// casa non è connessa. Senza motivo né ora dell'esito (le dà `stato_completo`).
-#[cfg(test)]
-pub fn stato(stato: &StatoConnessione, menu: Option<&MenuData>, fuori_da: Option<Duration>, riprova: Riprova) -> StatoPaginaUi {
-    stato_completo(stato, menu, fuori_da, riprova, None, "")
-}
-
-/// Come `stato`, con le due parti che il fuori servizio uguale ovunque porta (`fuori_servizio`):
-/// `indirizzo`, quello che non risponde («192.168.1.95:8123»), per il motivo «nessuna risposta da …»,
+/// casa non è connessa. Il fuori servizio è quello uguale ovunque (`fuori_servizio`): `indirizzo`, quello che non risponde («192.168.1.95:8123»), per il motivo «nessuna risposta da …»,
 /// e `esito_alle`, l'ora dell'ultimo «Riprova» senza risposta («09:23»).
 pub fn stato_completo(
     stato: &StatoConnessione,
@@ -575,6 +568,11 @@ pub fn nota(filtro: &str, card: usize) -> &'static str {
 #[cfg(test)]
 mod test {
     use super::*;
+
+    /// `stato_completo` senza motivo né ora dell'esito.
+    fn stato_a(s: &StatoConnessione, menu: Option<&MenuData>, fuori_da: Option<Duration>, riprova: Riprova) -> StatoPaginaUi {
+        stato_completo(s, menu, fuori_da, riprova, None, "")
+    }
     use crate::moduli::controlla;
     use crate::ponte::test::{
         cover, garage, interruttore, luce, luce_con_luminosita, luce_non_disponibile, menu, non_disponibile, scena, sensore, serratura,
@@ -591,9 +589,9 @@ mod test {
         super::sintesi(stato, r1, filtro, menu, accese, accese, dati)
     }
 
-    /// `super::stato` senza età né tentativi (`fuori_servizio_con_eta` li prova con `super::stato`).
+    /// `stato_completo` senza età né tentativi (`fuori_servizio_con_eta` li prova con `stato_a`).
     fn stato(stato: &StatoConnessione, menu: Option<&MenuData>) -> StatoPaginaUi {
-        super::stato(stato, menu, None, Riprova::Nessuna)
+        stato_a(stato, menu, None, Riprova::Nessuna)
     }
 
     fn nessun_tocco() -> Ottimismo<bool> {
@@ -1325,7 +1323,7 @@ mod test {
         use StatoConnessione as S;
         let errore = S::Errore("timeout".into());
         let minuti = |n: u64| Some(Duration::from_secs(n * 60));
-        let p = super::stato(&errore, None, minuti(6), Riprova::Nessuna);
+        let p = stato_a(&errore, None, minuti(6), Riprova::Nessuna);
         assert_eq!(p.tipo, TipoStatoPaginaUi::FuoriServizio);
         assert_eq!(p.frase.as_str(), "Casa non raggiungibile da 6 min");
         assert_eq!(p.sotto.as_str(), "", "«nessun dato» non si ripete: lo dice già la testata o niente");
@@ -1333,25 +1331,25 @@ mod test {
         assert_eq!((p.azione_id.as_str(), p.azione_testo.as_str(), p.azione_occupata), (RIPROVA, "Riprova", false));
         assert_eq!((p.azione2_id.as_str(), p.azione2_testo.as_str()), (IMPOSTAZIONI, "Impostazioni di Casa"));
         // Il tentativo in corso: «Provo…», il pulsante c'è ma non si preme.
-        let provo = super::stato(&errore, None, minuti(6), Riprova::InCorso);
+        let provo = stato_a(&errore, None, minuti(6), Riprova::InCorso);
         assert_eq!((provo.azione_testo.as_str(), provo.azione_occupata, provo.azione_id.as_str()), ("Provo…", true, RIPROVA));
         assert_eq!(provo.azione2_id.as_str(), IMPOSTAZIONI, "le Impostazioni si aprono anche mentre si prova");
         // Poi l'esito.
-        let ancora = super::stato(&errore, None, minuti(6), Riprova::Fallita);
+        let ancora = stato_a(&errore, None, minuti(6), Riprova::Fallita);
         assert_eq!((ancora.sotto.as_str(), ancora.azione_testo.as_str(), ancora.azione_occupata), ("Ancora nessuna risposta", "Riprova", false));
         // L'età: sotto il minuto niente, poi minuti e ore.
-        assert_eq!(super::stato(&errore, None, Some(Duration::from_secs(40)), Riprova::Nessuna).frase.as_str(), "Casa non raggiungibile");
-        assert_eq!(super::stato(&errore, None, None, Riprova::Nessuna).frase.as_str(), "Casa non raggiungibile");
+        assert_eq!(stato_a(&errore, None, Some(Duration::from_secs(40)), Riprova::Nessuna).frase.as_str(), "Casa non raggiungibile");
+        assert_eq!(stato_a(&errore, None, None, Riprova::Nessuna).frase.as_str(), "Casa non raggiungibile");
         assert_eq!(da_quanto(Duration::from_secs(59 * 60 + 59)).as_deref(), Some("da 59 min"));
         assert_eq!(da_quanto(Duration::from_secs(3600)).as_deref(), Some("da 1 h"));
         assert_eq!(da_quanto(Duration::from_secs(3600 + 5 * 60)).as_deref(), Some("da 1 h 5 min"));
         assert_eq!(da_quanto(Duration::from_secs(10)), None);
         // Un token rifiutato non ha una durata e si sistema nelle Impostazioni: solo «Collega».
-        let token = super::stato(&S::TokenNonValido, None, minuti(6), Riprova::Nessuna);
+        let token = stato_a(&S::TokenNonValido, None, minuti(6), Riprova::Nessuna);
         assert_eq!((token.frase.as_str(), token.azione_id.as_str(), token.azione2_id.as_str()), ("Token non valido", COLLEGA, ""));
         // Con gli ultimi dati la pagina c'è: l'età non cambia nulla.
         let m = casa(true);
-        assert_eq!(super::stato(&errore, Some(&m), minuti(6), Riprova::Nessuna).tipo, TipoStatoPaginaUi::Pieno);
+        assert_eq!(stato_a(&errore, Some(&m), minuti(6), Riprova::Nessuna).tipo, TipoStatoPaginaUi::Pieno);
     }
 
     /// Giro grafico, Task 11a (voce 4): «Riprova» è bianco (l'unica azione consigliata) e dice

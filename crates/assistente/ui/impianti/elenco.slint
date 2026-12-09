@@ -32,51 +32,8 @@ import { Permessi } from "../guscio/permesso.slint";
 import { TestataPagina } from "../guscio/pagina.slint";
 import { GeometriaComandi } from "comandi.slint";
 
-// «vai»: 32 × 32 neutro con la freccia (un `Path`, mai un glifo) verso la destinazione della voce.
-// Per Narrator un pulsante con nome «Vai a Casa».
-component PulsanteVai inherits Rectangle {
-    in property <string> nome;
-    in property <bool> anello;
-    callback premuto();
-
-    width: 32px;
-    height: 32px;
-    border-radius: Tema.raggio-pulsante;
-    background: area.has-hover ? Tema.neutro-sopra : Tema.neutro-fondo;
-    accessible-role: button;
-    accessible-label: root.nome;
-    accessible-action-default => { root.premuto(); }
-
-    Fuoco { chiede: root.anello; }
-
-    Path {
-        x: (parent.width - self.width) / 2;
-        y: (parent.height - self.height) / 2;
-        width: 7px;
-        height: 12px;
-        viewbox-width: 7;
-        viewbox-height: 12;
-        commands: "M 1 1 L 6 6 L 1 11";
-        stroke: Tema.testo;
-        stroke-width: 1.8px;
-        stroke-line-cap: round;
-        stroke-line-join: round;
-        accessible-role: none;
-    }
-
-    area := TouchArea {
-        mouse-cursor: pointer;
-        clicked => { root.premuto(); }
-    }
-
-    if root.anello: Anello {
-        raggio: parent.border-radius;
-        dentro: true;
-    }
-}
-
-// «Archivia» (Giro grafico, Task 11a, 2B): un'icona grigia, uguale in ogni riga che si può
-// archiviare, 32 × 32 come gli altri pulsanti; per Narrator «Archivia {titolo}». Il pulsante con la
+// «Archivia» (Giro grafico, Task 11a, 2B): un'icona grigia su fondo neutro (`g3`, come ogni pulsante
+// grigio), uguale in ogni riga che si può archiviare, 32 × 32; per Narrator «Archivia {titolo}». Il pulsante con la
 // parola è il rimedio, questo è il gesto di sempre.
 component PulsanteArchivia inherits Rectangle {
     in property <string> nome;
@@ -86,7 +43,7 @@ component PulsanteArchivia inherits Rectangle {
     width: 32px;
     height: 32px;
     border-radius: Tema.raggio-pulsante;
-    background: area.has-hover ? Tema.g3 : transparent;
+    background: area.has-hover ? Tema.neutro-sopra : Tema.neutro-fondo;
     accessible-role: button;
     accessible-label: root.nome;
     accessible-action-default => { root.premuto(); }
@@ -156,14 +113,13 @@ export component RigaElenco inherits Rectangle {
     // non delicato («Nega») passa da lei e si vede inerte; «Apri» (porta solo al permesso) e i
     // pulsanti delle altre voci (`azione`, senza guardia) no.
     in property <bool> inerte;
-    // La vista a cui «vai» porta; vuota: la riga non ha «vai».
+    // La vista a cui la riga porta (clic o Invio, nessun pulsante «vai»); vuota: la riga non porta altrove.
     in property <string> destinazione;
     // Sta sotto un gruppo aperto: rientra.
     in property <bool> rientrata;
     // Nella Coda nessun pulsante è bianco (Task 11a, 2B): il pulsante con la parola è il rimedio,
     // grigio, e l'archivio è un'icona; il bianco della vista lo prenderebbe solo un'azione
-    // consigliata, che qui non c'è. (`primaria` resta per chi la scrive, la riga non la usa.)
-    in property <bool> primaria;
+    // consigliata, che qui non c'è.
     // «Claude ha finito»: il segno è «^ ^» nel colore del fatto.
     in property <bool> fatto;
     property <bool> con-guardia: root.inerte && Permessi.chiede(root.voce);
@@ -183,14 +139,13 @@ export component RigaElenco inherits Rectangle {
     // Clic sulla riga o su «Apri».
     callback scelta();
     callback azione(string);
-    // «vai».
-    callback vai();
 
     height: root.permesso ? 40px : 32px;
     border-radius: Tema.raggio-riga;
     accessible-role: list-item;
     accessible-label: voce.titolo + ", " + voce.sotto;
-    accessible-description: voce.dettaglio;
+    // Dove porta la riga (clic o Invio, il «vai» non c'è più) lo dice la descrizione.
+    accessible-description: (root.destinazione != "" ? "Invio apre " + root.voce.modulo + ". " : "") + voce.dettaglio;
     accessible-item-index: indice;
     accessible-item-count: totale;
     accessible-action-default => { root.scelta(); }
@@ -335,11 +290,6 @@ export component RigaElenco inherits Rectangle {
                 }
             }
         }
-        if root.destinazione != "": PulsanteVai {
-            nome: "Vai a " + root.voce.modulo;
-            anello: root.fuoco-pulsante == root.voce.pulsanti.length;
-            premuto => { root.vai(); }
-        }
     }
 }
 
@@ -448,8 +398,6 @@ export component ImpiantoElenco inherits Rectangle {
     callback riga-scelta(int);
     // Un filtro scelto col clic.
     callback scegli-filtro(int);
-    // «vai» di una voce (la sua riga).
-    callback vai(int);
     // «Torna alla Panoramica» dello stato vuoto.
     callback torna();
 
@@ -583,14 +531,12 @@ export component ImpiantoElenco inherits Rectangle {
                 totale: root.righe.length;
                 destinazione: r.destinazione;
                 rientrata: r.aperto;
-                primaria: r.primaria;
                 fatto: r.fatto;
                 fuoco-riga: root.con-fuoco && !root.aperta && root.lato == 1 && i == root.fuoco-riga && root.fuoco-pulsante < 0;
                 fuoco-pulsante: root.con-fuoco && !root.aperta && root.lato == 1 && i == root.fuoco-riga ? root.fuoco-pulsante : -1;
                 inerte: root.inerte;
                 scelta => { root.riga-scelta(i); }
                 azione(id) => { root.azione(r.voce.id, id, Permessi.chiede(r.voce)); }
-                vai => { root.vai(i); }
             }
             if r.genere == 2: RigaGruppo {
                 width: parent.width;

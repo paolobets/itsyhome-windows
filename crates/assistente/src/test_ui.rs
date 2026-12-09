@@ -148,7 +148,7 @@ pub(crate) fn righe_coda_da_voci_con_y(voci: &[crate::VoceAttesaUi]) -> Vec<crat
     voci.iter()
         .map(|v| {
             let riga = crate::RigaCodaUi { genere: 1, voce: v.clone(), y, ..Default::default() };
-            y += if slint::Model::iter(&v.pulsanti).any(|p| p.delicato) { 40.0 } else { 32.0 };
+            y += if slint::Model::iter(&v.pulsanti).take(2).any(|p| p.delicato) { 40.0 } else { 32.0 };
             riga
         })
         .collect()
@@ -388,6 +388,12 @@ fn contrasto(a: &str, b: &str) -> f64 {
 }
 
 /// Il sorgente di `tema.slint`.
+/// Il colore di un token di `Tema` come (r, g, b), per i test degli altri moduli.
+pub(crate) fn colore_del_token_rgb(nome: &str) -> (u8, u8, u8) {
+    let c = colore_del_token(&tema_slint(), nome);
+    (u8::from_str_radix(&c[1..3], 16).unwrap(), u8::from_str_radix(&c[3..5], 16).unwrap(), u8::from_str_radix(&c[5..7], 16).unwrap())
+}
+
 fn tema_slint() -> String {
     std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("ui/tema.slint")).expect("tema.slint leggibile")
 }
@@ -2740,14 +2746,11 @@ mod accessibilita {
 
     /// Giro grafico, A2, rivisto dal Task 11a (2B): la Coda non ha un'azione consigliata (il bianco
     /// della vista), quindi nessun pulsante è bianco: «Apri il terminale» (il rimedio, con la parola)
-    /// è grigio (`g3`) anche sulla voce che aspetta, e «Archivia» è un'icona grigia uguale in ogni
-    /// riga, senza fondo.
+    /// è grigio (`g3`) anche sulla voce che aspetta, e «Archivia» è un'icona grigia (`g3`) uguale in ogni
+    /// riga.
     #[test]
     fn la_coda_non_ha_pulsanti_bianchi() {
-        let aspetta = crate::RigaCodaUi {
-            primaria: true,
-            ..riga_voce("a", "Claude ti aspetta · my-shop", LivelloUi::Attenzione, "Agenti", "agenti", &[("terminale", "Apri il terminale")])
-        };
+        let aspetta = riga_voce("a", "Claude ti aspetta · my-shop", LivelloUi::Attenzione, "Agenti", "agenti", &[("terminale", "Apri il terminale")]);
         let fatto = crate::RigaCodaUi {
             fatto: true,
             ..riga_voce("f", "Claude ha finito · blog", LivelloUi::Informazione, "Agenti", "agenti", &[("terminale", "Apri il terminale"), ("ho-capito", "Archivia")])
@@ -2759,7 +2762,7 @@ mod accessibilita {
             riga_voce("i2", "Cuffie al 9 %", LivelloUi::Informazione, "PC", "pc", &[("ho-capito", "Archivia")]),
         ];
         let (p, foto, scala) = coda_fotografata(righe, vec![]);
-        let (bianco, grigio) = (rgb_del_token("primario"), rgb_del_token("g3"));
+        let grigio = rgb_del_token("g3");
         let parole: Vec<ElementHandle> = ElementHandle::find_by_accessible_label(&p, "Apri il terminale").collect();
         assert_eq!(parole.len(), 2, "i due rimedi con la parola");
         for e in &parole {
@@ -2768,7 +2771,7 @@ mod accessibilita {
         let archivia: Vec<ElementHandle> = ElementHandle::find_by_element_type_name(&p, "PulsanteArchivia").collect();
         assert_eq!(archivia.len(), 3, "un'icona «Archivia» per ogni riga archiviabile");
         for e in &archivia {
-            assert_ne!(fondo_del_pulsante(&foto, scala, e), bianco, "l'icona non è bianca");
+            assert_eq!(fondo_del_pulsante(&foto, scala, e), grigio, "l'icona è grigia g3, non bianca");
         }
     }
 
@@ -2793,9 +2796,10 @@ mod accessibilita {
             assert_ne!(fondo_del_pulsante(&foto, scala, &e), bianco, "«{nome}» è bianco con un permesso nella Coda");
             assert_eq!(fondo_del_pulsante(&foto, scala, &e), grigio, "«{nome}» è grigio");
         }
-        // «Archivia» è un'icona (Task 11a, 2B), con il nome della voce: senza fondo, mai bianca.
+        // «Archivia» è un'icona (Task 11a, 2B) col nome della voce: grigia `g3` come gli altri, mai bianca.
         let archivia = elemento(&p, "Archivia Lavatrice finita");
-        assert_ne!(fondo_del_pulsante(&foto, scala, &archivia), bianco, "«Archivia» non è bianco con un permesso nella Coda");
+        assert_ne!(fondo_del_pulsante(&foto, scala, &archivia), bianco, "«Archivia» è bianco con un permesso nella Coda");
+        assert_eq!(fondo_del_pulsante(&foto, scala, &archivia), grigio, "«Archivia» è grigio");
     }
 
     /// Giro grafico, A3: la voce «Claude ha finito» ha il segno «^ ^» nel colore del fatto non
@@ -2848,7 +2852,8 @@ mod accessibilita {
         let sotto = larghezza(&format!("{} · Agenti", crate::claude::MOTIVO_AGGIORNA), Stile::Riga);
         assert!(sotto + MARGINE <= spazio, "il motivo ({sotto:.1}) non sta in {spazio:.1}: ellissi");
         // E quello di prima non ci stava: la prova che la misura può dire di no.
-        let prima = larghezza("Il collegamento con Claude Code va aggiornato", Stile::TitoloRiga);
+        // (Senza il «vai» lo spazio è cresciuto di 40: la prova negativa usa un titolo più lungo.)
+        let prima = larghezza("Il collegamento con Claude Code di questo programma va aggiornato adesso", Stile::TitoloRiga);
         assert!(prima > spazio, "il titolo di prima ({prima:.1}) stava in {spazio:.1}; ora {titolo:.1}, motivo {sotto:.1}");
     }
 
@@ -3054,7 +3059,7 @@ mod accessibilita {
             r.y = y;
             y += match r.genere {
                 0 => 24.0,
-                1 if r.voce.pulsanti.iter().any(|p| p.delicato) => 40.0,
+                1 if slint::Model::iter(&r.voce.pulsanti).take(2).any(|p| p.delicato) => 40.0,
                 _ => 32.0,
             };
         }
@@ -3198,10 +3203,15 @@ mod accessibilita {
     /// colonna e nessuna intestazione di livello; per Narrator la riga dice titolo, livello e modulo.
     #[test]
     fn coda_livello_col_segno() {
+        // Il nome per Narrator dice il livello giusto di ogni riga (non lo stesso per tutte).
+        let con_sotto = |mut r: crate::RigaCodaUi, sotto: &str| {
+            r.voce.sotto = sotto.into();
+            r
+        };
         let righe = vec![
-            riga_voce("a", "Garage aperto da 40 min", LivelloUi::Bloccante, "Casa", "casa", &[]),
-            riga_voce("b", "Batteria al 9 %", LivelloUi::Attenzione, "PC", "pc", &[]),
-            riga_voce("c", "Lavatrice finita", LivelloUi::Informazione, "Casa", "casa", &[]),
+            con_sotto(riga_voce("a", "Garage aperto da 40 min", LivelloUi::Bloccante, "Casa", "casa", &[]), "Aspetta te · Casa"),
+            con_sotto(riga_voce("b", "Batteria al 9 %", LivelloUi::Attenzione, "PC", "pc", &[]), "Guarda presto · PC"),
+            con_sotto(riga_voce("c", "Lavatrice finita", LivelloUi::Informazione, "Casa", "casa", &[]), "Quando vuoi · Casa"),
         ];
         let (p, foto, scala) = coda_fotografata(righe, filtri_coda_di_prova(3, 1, 1, 1));
         let lista = rettangolo(&elemento(&p, "In attesa"));
@@ -3213,9 +3223,9 @@ mod accessibilita {
         assert_eq!(moduli.len(), 3, "il modulo tenue in ogni riga");
         let tenue = rgb_del_token("testo-tenue");
         for (titolo, livello, modulo) in [
-            ("Garage aperto da 40 min", "Guarda presto", "Casa"),
+            ("Garage aperto da 40 min", "Aspetta te", "Casa"),
             ("Batteria al 9 %", "Guarda presto", "PC"),
-            ("Lavatrice finita", "Guarda presto", "Casa"),
+            ("Lavatrice finita", "Quando vuoi", "Casa"),
         ] {
             let riga = elemento(&p, &format!("{titolo}, {livello} · {modulo}"));
             let r = rettangolo(&riga);
@@ -3313,37 +3323,58 @@ mod accessibilita {
         assert_eq!(*eventi.borrow(), ["azione i1 archivia", "azione i2 ho-capito"]);
     }
 
-    /// F5, Task 5: «vai» è il pulsante secondario con la freccia, in fondo alla riga, e porta alla
-    /// destinazione della voce (una voce della batteria, il PC): col clic, con Narrator e da
-    /// tastiera (→ fino a lui, Invio); sulla riga senza destinazione non c'è.
+    /// Giro di correzione 1 (minore 7): l'icona «Archivia» si raggiunge da tastiera (→ dalla riga, dopo
+    /// il rimedio), prende il fuoco col nome «Archivia {titolo}» e Invio manda il gesto di prima.
     #[test]
-    fn vai_porta_alla_destinazione() {
+    fn coda_archivia_da_tastiera() {
+        use slint::platform::Key;
+        let righe = vec![riga_voce("t", "Scorciatoia già usata", LivelloUi::Attenzione, "PC", "", &[("cambia", "Cambia scorciatoia"), ("ho-capito", "Archivia")])];
+        let (p, eventi, _) = pannello_coda_completa(righe, vec![]);
+        tasto(&p, Key::RightArrow);
+        assert_eq!(etichetta_col_fuoco(&p), "Cambia scorciatoia");
+        tasto(&p, Key::RightArrow);
+        assert_eq!(etichetta_col_fuoco(&p), "Archivia Scorciatoia già usata");
+        tasto(&p, Key::Return);
+        assert_eq!(*eventi.borrow(), ["azione t ho-capito"]);
+        tasto(&p, Key::LeftArrow);
+        assert_eq!(etichetta_col_fuoco(&p), "Cambia scorciatoia");
+    }
+
+    /// Giro di correzione 1 (11a): non c'è più il pulsante «vai» (bozza B): la riga stessa porta alla
+    /// destinazione della voce, col clic, con Narrator e con Invio; Narrator sa dove (descrizione
+    /// «Invio apre PC»); → entra nei pulsanti e Invio lì li preme come prima; sulla riga senza
+    /// destinazione Invio non porta altrove.
+    #[test]
+    fn la_riga_porta_alla_destinazione() {
         use slint::platform::Key;
         let (p, eventi, _) = pannello_coda_completa(coda_di_cinque(), filtri_coda_di_prova(3, 1, 2, 0));
-        // «Terzo» (Casa) ha la sua destinazione, «Primo» (Agenti) la sua: tre «vai» in tutto.
-        assert_eq!(ElementHandle::find_by_accessible_label(&p, "Vai a PC").count(), 1);
-        assert_eq!(ElementHandle::find_by_accessible_label(&p, "Vai a Casa").count(), 1);
-        let vai = elemento(&p, "Vai a PC");
-        assert_eq!(vai.accessible_role(), Some(AccessibleRole::Button));
-        assert_eq!(vai.size().width, 32.0);
-        assert_eq!(vai.size().height, 32.0);
+        assert!(ElementHandle::find_by_accessible_label(&p, "Vai a PC").next().is_none(), "il pulsante «vai» non c'è più");
+        let riga = elemento(&p, "Batteria al 9 %, Guarda presto · PC");
+        let senza = elemento(&p, "Terzo, Guarda presto · Casa");
+        assert!(riga.accessible_description().is_some_and(|d| d.starts_with("Invio apre PC.")), "{:?}", riga.accessible_description());
+        assert!(senza.accessible_description().is_some_and(|d| d.starts_with("Invio apre Casa.")));
         // Narrator.
-        vai.invoke_accessible_default_action();
+        riga.invoke_accessible_default_action();
         slint::platform::update_timers_and_animations();
-        assert_eq!(p.get_vista().as_str(), "pc", "«vai» porta al PC");
+        assert_eq!(p.get_vista().as_str(), "pc", "la riga porta al PC");
         assert!(eventi.borrow().contains(&"apri-app pc".to_string()), "e lo dice a Rust: {:?}", eventi.borrow());
-        // Da tastiera: sulla riga della batteria (↓ ↓), → «Ho capito», → «vai», Invio.
+        // Da tastiera: ↓ sulla riga della batteria, Invio porta al PC.
         let (p, eventi, _) = pannello_coda_completa(coda_di_cinque(), filtri_coda_di_prova(3, 1, 2, 0));
         tasto(&p, Key::DownArrow);
         assert_eq!(etichetta_col_fuoco(&p), "Batteria al 9 %, Guarda presto · PC");
-        tasto(&p, Key::RightArrow);
-        assert_eq!(etichetta_col_fuoco(&p), "Ho capito");
-        tasto(&p, Key::RightArrow);
-        assert_eq!(etichetta_col_fuoco(&p), "Vai a PC");
         tasto(&p, Key::Return);
         slint::platform::update_timers_and_animations();
-        assert_eq!(p.get_vista().as_str(), "pc");
-        assert!(eventi.borrow().iter().all(|e| !e.starts_with("azione")), "«vai» non preme «Ho capito»: {:?}", eventi.borrow());
+        assert_eq!(p.get_vista().as_str(), "pc", "Invio sulla riga porta alla destinazione");
+        assert!(eventi.borrow().iter().all(|e| !e.starts_with("azione")), "Invio sulla riga non preme «Ho capito»: {:?}", eventi.borrow());
+        // → entra nei pulsanti, Invio lì preme «Ho capito» (e non porta altrove).
+        let (p, eventi, _) = pannello_coda_completa(coda_di_cinque(), filtri_coda_di_prova(3, 1, 2, 0));
+        tasto(&p, Key::DownArrow);
+        tasto(&p, Key::RightArrow);
+        assert_eq!(etichetta_col_fuoco(&p), "Ho capito");
+        tasto(&p, Key::Return);
+        slint::platform::update_timers_and_animations();
+        assert_eq!(p.get_vista().as_str(), "coda");
+        assert_eq!(*eventi.borrow(), ["azione batteria ok"]);
     }
 
     /// F5, Task 5 (D3): Invio sul gruppo dice `apri-gruppo(chiave)` e il fuoco resta sul gruppo, che
@@ -3460,13 +3491,13 @@ mod accessibilita {
         let maiusc_tab = |p: &Pannello| tasto(p, Key::Backtab);
         maiusc_tab(&p);
         assert_eq!(etichetta_col_fuoco(&p), "Tutte, 3 voci", "Maiusc+Tab dalla riga ai filtri");
-        // Avanti: la riga, i suoi pulsanti, «vai», la barra.
-        for atteso in ["Primo, Guarda presto · Agenti", "Nega", "Vai a Agenti"] {
+        // Avanti: la riga, i suoi pulsanti, la barra (nessun «vai»: la riga stessa porta alla destinazione).
+        for atteso in ["Primo, Guarda presto · Agenti", "Nega"] {
             tasto(&p, Key::Tab);
             assert_eq!(etichetta_col_fuoco(&p), atteso);
         }
         tasto(&p, Key::Tab);
-        assert!(etichetta_col_fuoco(&p).starts_with("Panoramica"), "dopo «vai» la barra: «{}»", etichetta_col_fuoco(&p));
+        assert!(etichetta_col_fuoco(&p).starts_with("Panoramica"), "dopo i pulsanti la barra: «{}»", etichetta_col_fuoco(&p));
         // E indietro dalla barra: si rientra nella Coda dalle righe (non dai filtri).
         maiusc_tab(&p);
         assert_eq!(etichetta_col_fuoco(&p), "Primo, Guarda presto · Agenti");
@@ -3630,7 +3661,7 @@ mod accessibilita {
         super::piattaforma_che_disegna();
         let mut moduli = vec![
             modulo("agenti", "Agenti", "Non collegato", Some("Collega")),
-            modulo("casa", "Casa", "3 luci accese", Some("Spegni tutte")),
+            modulo("casa", "Casa", "Non collegato", Some("Spegni tutte")),
             modulo("pc", "PC", "Tutto regolare", None),
             modulo("collegamenti", "Collegamenti", "Nessuno", Some("Aggiungi")),
         ];
@@ -3665,6 +3696,21 @@ mod accessibilita {
         for k in [1, 2] {
             assert!(chiarezza(k, valore) >= 240, "carta {k}: il valore delle carte vive è bianco ({})", chiarezza(k, valore));
         }
+        // Il peso: lo stesso testo («Non collegato») a 500 nella carta da configurare e a 700 nella
+        // carta viva ha meno inchiostro (pixel oltre metà della propria luminosità massima).
+        let inchiostro = |k: usize| -> usize {
+            let r = rettangolo(&posti(&p)[k]);
+            let punti: Vec<u8> = ((r.1 + valore.0) as usize..(r.1 + valore.1) as usize)
+                .flat_map(|y| ((r.0 + 14.0) as usize..(r.0 + 124.0) as usize).map(move |x| (x, y)))
+                .map(|(x, y)| {
+                    let c = pixel(&foto, scala, x as f32, y as f32);
+                    c.0.max(c.1).max(c.2)
+                })
+                .collect();
+            let massimo = punti.iter().copied().max().unwrap_or(0);
+            punti.iter().filter(|&&v| v > massimo / 2).count()
+        };
+        assert!(inchiostro(0) < inchiostro(1), "il valore da configurare è più leggero (500 contro 700): {} contro {}", inchiostro(0), inchiostro(1));
         // L'azione non si vede a riposo (trasparente), nemmeno sulle carte da configurare.
         for k in [0, 3] {
             let r = rettangolo(&posti(&p)[k]);
@@ -4224,14 +4270,14 @@ mod accessibilita {
 
     /// Tre voci di attenzione (nessuna ti aspetta): «3 da guardare ›» nella riga alta (Narrator
     /// «In attesa: 3 da guardare», senza la freccia), raggiungibile con Tab subito dopo la riga alta
-    /// (C11), clic → Coda. Con la voce che ti aspetta non c'è (le altre le conta il suo «+N»).
+    /// (C11), clic → Coda. Con la voce che ti aspetta c'è lo stesso, e dice «1 ti aspetta».
     #[test]
     fn in_attesa_nella_riga_alta() {
         use slint::platform::Key;
         let voci: Vec<VoceAttesaUi> =
             (0..3).map(|i| voce_coda(&format!("a{i}"), &format!("Avviso {i}"), LivelloUi::Attenzione, "Guarda presto · Casa", false)).collect();
         let (p, _) = panoramica_con_voci(ModelRc::new(VecModel::from(voci)));
-        crate::pannello::scrivi_in_attesa(&p, [3, 0, 3, 0], false);
+        crate::pannello::scrivi_in_attesa(&p, [3, 0, 3, 0]);
         let riga = elemento(&p, "In attesa: 3 da guardare");
         assert_eq!(riga.accessible_role(), Some(AccessibleRole::Button));
         assert!(riga.absolute_position().y < 44.0, "nella riga alta");
@@ -4247,10 +4293,16 @@ mod accessibilita {
         let (x, y) = centro(&elemento(&p, "In attesa: 3 da guardare"));
         clic_in(&p, x, y);
         assert_eq!(p.get_vista(), "coda", "il clic apre la Coda");
-        // Con una voce che ti aspetta: niente contatore.
+        // Con una voce che ti aspetta al posto dell'orologio il contatore c'è lo stesso e dice il
+        // livello più alto, contando anche lei (giro di correzione 1, I2).
         p.set_vista("panoramica".into());
-        crate::pannello::scrivi_in_attesa(&p, [3, 0, 3, 0], true);
-        assert!(ElementHandle::find_by_accessible_label(&p, "In attesa: 3 da guardare").next().is_none());
+        let mut con_permesso: Vec<VoceAttesaUi> = vec![permesso_corto()];
+        con_permesso.extend((0..3).map(|i| voce_coda(&format!("a{i}"), &format!("Avviso {i}"), LivelloUi::Attenzione, "Guarda presto · Casa", false)));
+        p.set_attese(ModelRc::new(VecModel::from(con_permesso)));
+        crate::pannello::scrivi_in_attesa(&p, [4, 1, 3, 0]);
+        slint::platform::update_timers_and_animations();
+        assert!(ElementHandle::find_by_accessible_label(&p, "In attesa: 1 ti aspetta, 3 da guardare").next().is_some());
+        assert_eq!(p.get_attesa_testo().as_str(), "1 ti aspetta");
     }
 
     /// Giro grafico, Task 11a (3A): il contatore della riga alta dice il livello più alto, la parola
@@ -4271,8 +4323,7 @@ mod accessibilita {
             ([5, 0, 0, 5], "5 avvisi", "In attesa: 5 quando vuoi", "testo-tenue"),
         ];
         for (conteggi, testo, nome, token) in casi {
-            // Il permesso (primo caso) starebbe al posto dell'orologio: qui si prova il contatore da solo.
-            crate::pannello::scrivi_in_attesa(&p, conteggi, false);
+            crate::pannello::scrivi_in_attesa(&p, conteggi);
             assert_eq!((p.get_attesa_testo().as_str(), p.get_attesa_nome().as_str()), (testo, nome));
             assert_eq!(p.get_attesa_colore(), colore(token), "{testo}: colore del livello");
             let riga = elemento(&p, nome);
@@ -4282,7 +4333,7 @@ mod accessibilita {
         assert_ne!(colore("testo-tenue"), colore("petalo-3"));
         // La Coda dice la stessa parola nella sua testata.
         let (c, _, _) = pannello_coda_completa(coda_di_cinque(), filtri_coda_di_prova(3, 1, 2, 0));
-        assert!(ElementHandle::find_by_accessible_label(&c, "3 in attesa").next().is_some() || titolo(&c, "3 in attesa"));
+        assert!(titolo(&c, "3 in attesa"), "la testata della Coda dice «in attesa»");
     }
 
     /// Giro grafico, Task 11a (3A): il contatore si vede col colore del livello nel disegno vero:
@@ -4298,7 +4349,7 @@ mod accessibilita {
             ([3, 0, 0, 3], "In attesa: 3 quando vuoi", rgb_del_token("testo-tenue")),
         ];
         for (conteggi, nome, colore) in casi {
-            crate::pannello::scrivi_in_attesa(&p, conteggi, false);
+            crate::pannello::scrivi_in_attesa(&p, conteggi);
             fine_arrivo();
             let foto = p.window().take_snapshot().expect("il disegno del pannello");
             let scala = foto.width() as f32 / p.window().size().to_logical(p.window().scale_factor()).width;
@@ -4458,7 +4509,7 @@ mod accessibilita {
         let voci: Vec<VoceAttesaUi> =
             (0..2).map(|i| voce_coda(&format!("a{i}"), &format!("Avviso {i}"), LivelloUi::Attenzione, "Guarda presto · Casa", false)).collect();
         p.set_attese(ModelRc::new(VecModel::from(voci)));
-        crate::pannello::scrivi_in_attesa(&p, [2, 0, 2, 0], false);
+        crate::pannello::scrivi_in_attesa(&p, [2, 0, 2, 0]);
         crate::pannello::scrivi_fascia(&p, 0);
         slint::platform::update_timers_and_animations();
         let avvisi = elemento(&p, "In attesa: 2 da guardare");
@@ -4484,7 +4535,7 @@ mod accessibilita {
         lascia_girare(&p);
         tasto(&p, Key::Tab);
         assert_eq!(etichetta_col_fuoco(&p), "In attesa: 2 da guardare");
-        crate::pannello::scrivi_in_attesa(&p, [0; 4], false);
+        crate::pannello::scrivi_in_attesa(&p, [0; 4]);
         crate::pannello::scrivi_fascia(&p, 0);
         slint::platform::update_timers_and_animations();
         assert!(ElementHandle::find_by_accessible_label(&p, "In attesa: 2 da guardare").next().is_none());
@@ -5729,11 +5780,11 @@ mod accessibilita {
         // la capsula si fa compatta: nessuno dei due arriva agli occhi (398 a 422).
         p.set_vista("panoramica".into());
         fine_scorrimento();
-        crate::pannello::scrivi_in_attesa(&p, [12, 12, 0, 0], false);
+        crate::pannello::scrivi_in_attesa(&p, [12, 12, 0, 0]);
         let (capsula, attesa) = (rettangolo(&elemento(&p, nome)), rettangolo(&elemento(&p, "In attesa: 12 ti aspettano")));
         assert!(capsula.2 <= attesa.0, "la capsula prima del contatore: {capsula:?} {attesa:?}");
         assert!(attesa.2 <= 398.0 - 4.0, "il contatore non tocca gli occhi: {attesa:?}");
-        crate::pannello::scrivi_in_attesa(&p, [0; 4], false);
+        crate::pannello::scrivi_in_attesa(&p, [0; 4]);
         let larga = elemento(&p, nome).size().width;
         assert!(larga > 100.0, "senza «in attesa» la capsula ha le parole: {larga}");
         // Acceso da Windows: solo il segno, senza croce, senza pulsante.
@@ -6591,8 +6642,8 @@ mod accessibilita {
     /// (pre-flight C19: non c'è un'azione vera).
     #[test]
     fn agenti_stati_vuoti() {
-        use crate::moduli::pagina_agenti::stato;
         use slint::platform::Key;
+        let stato = |collegato, righe| crate::moduli::pagina_agenti::stato_con_aggiornamento(collegato, righe, None);
         let (p, eventi) = pannello_agenti(stato(false, 0), vec![]);
         assert!(c_e(&p, "Collega Claude Code") && c_e(&p, "Qui vedrai sessioni, limiti e spesa."));
         assert!(!c_e(&p, "Nessuna sessione aperta"));
@@ -6611,6 +6662,58 @@ mod accessibilita {
         tasto(&p, Key::Return);
         assert_eq!(eventi.borrow().len(), 2);
         assert!(ElementHandle::find_by_element_type_name(&p, "ImpiantoElencoDettaglio").next().is_none(), "nessun elenco vuoto");
+    }
+
+    /// Giro di correzione 1 (I4): lo stato fuori servizio di Casa, di Agenti («Claude Code da
+    /// aggiornare») e di HIRIS è disegnato dallo stesso componente `StatoPagina`; in Agenti le due
+    /// azioni ci sono (bianca «Riprova», grigia «Impostazioni di Claude»), si raggiungono con → e
+    /// con Invio, e il clic va a Rust con gli id giusti; «Provo…» non si preme.
+    #[test]
+    fn fuori_servizio_stesso_componente_e_azioni_in_agenti() {
+        use crate::moduli::pagina_agenti::{stato_con_aggiornamento, DaAggiornare};
+        use crate::moduli::pagina_casa::Riprova;
+        use slint::platform::Key;
+        let aggiorna = |riprova| DaAggiornare { da: Some(std::time::Duration::from_secs(180)), riprova, esito_alle: "09:23".into() };
+        let (p, eventi) = pannello_agenti(stato_con_aggiornamento(true, 0, Some(&aggiorna(Riprova::Nessuna))), vec![]);
+        assert_eq!(ElementHandle::find_by_element_type_name(&p, "StatoPagina").count(), 1, "Agenti: il componente comune");
+        assert!(c_e(&p, "Claude Code da aggiornare da 3 min") && c_e(&p, "Riprova") && c_e(&p, "Impostazioni di Claude"));
+        // Clic sul primo e sul secondo: gli id di Rust.
+        elemento(&p, "Riprova").invoke_accessible_default_action();
+        elemento(&p, "Impostazioni di Claude").invoke_accessible_default_action();
+        assert_eq!(*eventi.borrow(), ["agenti agenti.riprova", "agenti agenti.collega"]);
+        eventi.borrow_mut().clear();
+        // Da tastiera: Invio sul primo, → poi Invio sul secondo, ← torna al primo.
+        tasto(&p, Key::Return);
+        tasto(&p, Key::RightArrow);
+        assert_eq!(etichetta_col_fuoco(&p), "Impostazioni di Claude");
+        tasto(&p, Key::Return);
+        tasto(&p, Key::LeftArrow);
+        assert_eq!(etichetta_col_fuoco(&p), "Riprova");
+        assert_eq!(*eventi.borrow(), ["agenti agenti.riprova", "agenti agenti.collega"]);
+        // «Provo…»: il pulsante c'è ma Invio non ne fa partire un altro.
+        eventi.borrow_mut().clear();
+        p.set_elenco_stato(stato_con_aggiornamento(true, 0, Some(&aggiorna(Riprova::InCorso))));
+        fine_arrivo();
+        assert!(c_e(&p, "Provo…"));
+        tasto(&p, Key::LeftArrow);
+        tasto(&p, Key::Return);
+        assert!(eventi.borrow().is_empty(), "«Provo…» non si preme: {:?}", eventi.borrow());
+        // Casa e HIRIS: lo stesso componente.
+        let (c, _) = super::pannello_comandi("casa", vec![], vec![], vec![]);
+        c.set_comandi_stato(crate::moduli::pagina_casa::stato_completo(
+            &casa_core::eventi::StatoConnessione::Errore("timeout".into()),
+            None,
+            Some(std::time::Duration::from_secs(360)),
+            Riprova::Nessuna,
+            None,
+            "",
+        ));
+        fine_arrivo();
+        assert_eq!(ElementHandle::find_by_element_type_name(&c, "StatoPagina").count(), 1, "Casa: il componente comune");
+        let (h, _) = super::pannello_comandi("casa", vec![], vec![], vec![]);
+        h.set_vista("hiris".into());
+        fine_arrivo();
+        assert_eq!(ElementHandle::find_by_element_type_name(&h, "StatoPagina").count(), 1, "HIRIS: il componente comune");
     }
 
     /// Il fuoco è un indice che Rust tiene sulla sessione giusta (l'ordine è fermo): le frecce lo
@@ -7952,7 +8055,7 @@ mod accessibilita {
     #[test]
     fn dettagli_anche_da_scollegato() {
         use slint::platform::Key;
-        let (p, eventi) = pannello_agenti(crate::moduli::pagina_agenti::stato(false, 0), vec![]);
+        let (p, eventi) = pannello_agenti(crate::moduli::pagina_agenti::stato_con_aggiornamento(false, 0, None), vec![]);
         p.set_elenco_sintesi(sintesi_agenti(true));
         tasto(&p, Key::Return);
         assert_eq!(*eventi.borrow(), ["agenti agenti.collega"]);
@@ -13182,7 +13285,7 @@ mod accessibilita {
             assert!(!ce(&f, "Mostra icona nella barra"), "il vecchio non c'è più");
         }
 
-        /// Le stelle dei preferiti sono bianche e piene, non gialle (`luce-accesa` è di un
+        /// Le stelle dei preferiti sono bianche e piene, non gialle (il giallo `#fcd34d` di un
         /// dispositivo acceso, non di un preferito).
         #[test]
         fn stelle_bianche() {
@@ -13206,7 +13309,7 @@ mod accessibilita {
             ])));
             let foto = f.window().take_snapshot().expect("il disegno delle impostazioni");
             let scala = foto.width() as f32 / f.window().size().to_logical(f.window().scale_factor()).width;
-            let (bianco, giallo) = ((255, 255, 255), rgb_del_token("luce-accesa"));
+            let (bianco, giallo) = ((255, 255, 255), (0xfc, 0xd3, 0x4d));
             // La stella del dispositivo (il pulsante) e quella della testata (a destra del comprimi).
             let (p, d) = (elemento(&f, "Togli «Luce A» dai preferiti").absolute_position(), elemento(&f, "Togli «Luce A» dai preferiti").size());
             let stella = (p.x, p.y, p.x + d.width, p.y + d.height);

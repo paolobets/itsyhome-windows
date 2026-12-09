@@ -11,6 +11,7 @@ use super::{aggiorna_modello, azione_delicata, luci_accese_ora, Ponte};
 use crate::claude;
 use crate::delicata::Esito;
 use crate::finestra_impostazioni::{apri_alla_sezione, SEZIONE_CASA, SEZIONE_CLAUDE, SEZIONE_COLLEGAMENTI};
+use crate::moduli::panoramica::ModoPanoramica;
 use crate::moduli::registro::tono_ui;
 use crate::moduli::{agenti, casa, collegamenti, pagina_agenti, pagina_casa, pagina_collegamenti, pc, Riassunto};
 use crate::orologio::adesso_unix;
@@ -165,6 +166,12 @@ impl Ponte {
     /// Il riassunto passa al registro; vero se è cambiato. Uno fuori misura resta sullo stderr (il
     /// registro tiene quello di prima).
     fn moduli_accetta(&self, id: &'static str, r: Riassunto) -> bool {
+        // Nella tessera dell'Orologio il bottone si vede sempre: i testi si misurano col bottone.
+        let r = if self.casa.con_config(|c| ModoPanoramica::da_config(&c.panoramica)) == ModoPanoramica::Orologio {
+            crate::moduli::per_tessera(r)
+        } else {
+            r
+        };
         // La guardia di I1 (revisione finale di F3): un'azione nuova sulla carta di Casa nasce dove
         // c'era l'altra («Riprova» → «Spegni tutte» alla connessione, nella stessa casella).
         let azione = (id == "casa").then(|| r.azione.as_ref().map_or("", |a| a.id));
@@ -392,6 +399,7 @@ impl Ponte {
         match (modulo, azione) {
             ("agenti", agenti::TERMINALE) => self.claude_apri_terminale(riga),
             ("agenti", agenti::COLLEGA) => self.azione_modulo(modulo, azione),
+            ("agenti", agenti::RIPROVA) => self.riprova_aggiornamento(),
             ("agenti", pagina_agenti::DETTAGLI) => self.claude_apri_dettagli(),
             ("agenti", pagina_agenti::CHIAVE) => apri_alla_sezione(SEZIONE_CLAUDE, || self.chiedi_impostazioni()),
             ("casa", casa::SPEGNI | casa::RIPROVA | casa::COLLEGA | casa::IMPOSTAZIONI) => self.azione_modulo_alle(modulo, azione, ora),

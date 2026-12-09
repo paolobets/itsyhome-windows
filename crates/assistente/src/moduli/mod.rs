@@ -225,6 +225,29 @@ pub fn riga_con_nome(prima: &str, nome: &str, dopo: &str, con_azione: bool) -> O
     (spazio >= MINIMO_NOME).then(|| format!("{prima}{}{dopo}", accorcia(nome, Stile::Riga, spazio)))
 }
 
+/// Il riassunto per la tessera dell'Orologio (giro di correzione 1, I3): lì il bottone d'azione si
+/// vede sempre, quindi titolo e riga si misurano **col bottone** (113 px) e, se non ci stanno, si
+/// accorciano qui, in Rust, con frasi brevi o con l'ellissi misurata: Slint non taglia nulla in
+/// silenzio. Per Narrator resta la riga intera (`sec_intera`) e il nome del bottone.
+pub fn per_tessera(mut r: Riassunto) -> Riassunto {
+    if r.azione.is_none() {
+        return r;
+    }
+    let spazio = massimo(true);
+    match r.sec.as_str() {
+        "Collega Claude Code ›" | "Collega la casa ›" => r.sec = "Collega ›".into(),
+        "Aggiungi un collegamento ›" => r.sec = "Aggiungi ›".into(),
+        _ => {}
+    }
+    if r.titolo == "Non raggiungibile" {
+        r.titolo = "Offline".into();
+    }
+    let stile_titolo = if r.titolo_numerico { Stile::TitoloNumerico } else { Stile::Titolo };
+    r.titolo = accorcia(&r.titolo, stile_titolo, spazio);
+    r.sec = accorcia(&r.sec, Stile::Riga, spazio);
+    r
+}
+
 /// Titolo e riga stanno nello spazio della carta (meno quello del bottone, se c'è l'azione),
 /// col margine fra questa misura e la resa di Slint.
 pub fn controlla(id: &'static str, r: &Riassunto) -> Result<(), FuoriMisura> {
@@ -235,13 +258,15 @@ pub fn controlla(id: &'static str, r: &Riassunto) -> Result<(), FuoriMisura> {
         // L'invito di una carta da configurare («Aggiungi un collegamento ›», 158 px) può essere più
         // largo dei 154 della carta: Slint lo accorcia con «…», come nella bozza approvata (6A).
         let tetto = match campo {
-            "sec" if r.tono == Tono::Vuoto => massimo * 1.25,
+            // Solo l'invito (carta da configurare col suo bottone, riga che finisce con « ›»):
+            // `primo_avvio` e ogni altra riga restano alla regola normale (giro di correzione 1, I3).
+            "sec" if r.tono == Tono::Vuoto && r.azione.is_some() && r.sec.ends_with(" ›") => massimo * 1.25,
             // Il nome del collegamento più usato ha tutto lo spazio a riposo (come nella bozza
             // approvata, «Home Assistant»); col bottone in vista Slint lo accorcia con «…».
             "titolo" if id == "collegamenti" => SPAZIO_PIENO - MARGINE,
             // «Non raggiungibile» (18 px, 151,5) è la frase della carta fuori servizio (Task 11a,
             // voce 4): sta nei 154 della carta, senza il margine di 3 (lo prova un test con Slint).
-            "titolo" if r.tono == Tono::Fermo => SPAZIO_PIENO,
+            "titolo" if r.tono == Tono::Fermo && r.azione.is_some() => SPAZIO_PIENO,
             _ => massimo,
         };
         if l > tetto {
@@ -564,46 +589,107 @@ mod test {
         assert!(azione_sul_testo(Tono::Calmo, true) && azione_sul_testo(Tono::Attivo, true) && !azione_sul_testo(Tono::Calmo, false));
     }
 
-    /// Giro grafico, Task 11a (voce 4): i tre moduli (Casa scollegata, Claude Code da aggiornare,
-    /// HIRIS non disponibile) usano lo stesso stato «fuori servizio» e lo stesso componente: lo
-    /// stesso `tipo`, costruito da `fuori_servizio::pagina`, con la frase, la riga del motivo e
-    /// l'azione consigliata; l'età che dice la carta della Panoramica è quella della pagina.
+    /// Giro grafico, Task 11a (voce 4), rivisto nel giro di correzione 1 (I4): Casa scollegata,
+    /// Claude Code da aggiornare e HIRIS non disponibile hanno lo stesso stato «fuori servizio»:
+    /// lo stesso `tipo`, costruito da `fuori_servizio::pagina`; Casa e Agenti hanno la frase con
+    /// l'età, la riga del motivo o dell'esito, «Riprova» (che dice «Provo…») e le «Impostazioni di …»
+    /// grigie; l'età che dice la carta della Panoramica è quella della pagina.
     #[test]
     fn fuori_servizio_uguale_ovunque() {
         use crate::{StatoPaginaUi, TipoStatoPaginaUi as T};
         use casa_core::eventi::StatoConnessione as S;
+        use pagina_casa::Riprova;
         use std::time::Duration;
-        // Casa: la pagina, con l'età, il motivo e «Riprova» bianco (l'unica azione consigliata).
-        let fuori = Some(Duration::from_secs(6 * 60 + 12));
+        let min = |n: u64| Some(Duration::from_secs(n * 60 + 12));
+        // Casa.
         let errore = S::Errore("timeout".into());
-        let casa_p = pagina_casa::stato_completo(&errore, None, fuori, pagina_casa::Riprova::Nessuna, Some("127.0.0.1:18181"), "");
+        let casa_p = pagina_casa::stato_completo(&errore, None, min(6), Riprova::Nessuna, Some("127.0.0.1:18181"), "");
         assert_eq!(casa_p.tipo, T::FuoriServizio);
         assert_eq!(casa_p.frase.as_str(), "Casa non raggiungibile da 6 min");
         assert_eq!(casa_p.sotto.as_str(), "nessuna risposta da 127.0.0.1:18181");
         assert_eq!((casa_p.azione_testo.as_str(), casa_p.azione2_testo.as_str()), ("Riprova", "Impostazioni di Casa"));
-        // La carta dice la stessa età: «Non raggiungibile» e «da 6 min», e Narrator la frase della pagina.
-        let carta = casa::riassunto_con_eta(&errore, None, 0, None, fuori);
+        let carta = casa::riassunto_con_eta(&errore, None, 0, None, min(6));
         assert_eq!((carta.titolo.as_str(), carta.sec.as_str()), ("Non raggiungibile", "da 6 min"));
         assert_eq!(carta.sec_intera, casa_p.frase.as_str());
-        assert!(casa_p.frase.ends_with(&carta.sec), "la stessa età nella pagina e nella carta");
-        // Claude Code da aggiornare: lo stesso tipo, il motivo nella riga, la sua azione.
-        let claude = pagina_agenti::stato_con_aggiornamento(true, 0, true);
+        // Claude Code da aggiornare: lo stesso tipo e le stesse parti: età, motivo, «Riprova», «Impostazioni di Claude».
+        let aggiorna = |riprova, alle: &str| pagina_agenti::DaAggiornare { da: min(3), riprova, esito_alle: alle.into() };
+        let claude = pagina_agenti::stato_con_aggiornamento(true, 0, Some(&aggiorna(Riprova::Nessuna, "")));
         assert_eq!(claude.tipo, T::FuoriServizio);
-        assert_eq!(claude.frase.as_str(), "Claude Code da aggiornare");
+        assert_eq!(claude.frase.as_str(), "Claude Code da aggiornare da 3 min");
         assert_eq!(claude.sotto.as_str(), crate::claude::MOTIVO_AGGIORNA);
-        assert_eq!((claude.azione_id.as_str(), claude.azione_testo.as_str()), (agenti::COLLEGA, "Impostazioni di Claude"));
-        // Con delle sessioni la pagina resta piena, anche col collegamento da aggiornare (le si vedono).
-        assert_eq!(pagina_agenti::stato_con_aggiornamento(true, 2, true), StatoPaginaUi { tipo: T::Pieno, ..Default::default() });
-        // Scollegato Claude Code non è «da aggiornare»: l'invito di prima.
-        assert_eq!(pagina_agenti::stato_con_aggiornamento(false, 0, true).tipo, T::Vuoto);
-        // HIRIS non disponibile: lo stesso componente e lo stesso tipo (la pagina è Slint, si legge il sorgente).
-        let hiris = std::fs::read_to_string(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("ui/impianti/conversazione.slint"))
-            .expect("conversazione.slint");
-        assert!(hiris.contains("StatoPagina {") && hiris.contains("TipoStatoPaginaUi.fuori-servizio"), "HIRIS usa lo stato fuori servizio");
-        // Il componente è uno solo: i moduli non ne hanno uno loro (nessun «Riprova» disegnato a mano).
-        let ui = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("ui");
-        let pannello = std::fs::read_to_string(ui.join("pannello.slint")).expect("pannello.slint");
-        assert!(!pannello.contains("\"Riprova\""), "«Riprova» lo scrive Rust, il componente comune lo disegna");
+        assert_eq!((claude.azione_id.as_str(), claude.azione_testo.as_str()), (agenti::RIPROVA, "Riprova"));
+        assert_eq!((claude.azione2_id.as_str(), claude.azione2_testo.as_str()), (agenti::COLLEGA, "Impostazioni di Claude"));
+        let provo = pagina_agenti::stato_con_aggiornamento(true, 0, Some(&aggiorna(Riprova::InCorso, "")));
+        assert_eq!((provo.azione_testo.as_str(), provo.azione_occupata), ("Provo…", true));
+        let esito = pagina_agenti::stato_con_aggiornamento(true, 0, Some(&aggiorna(Riprova::Fallita, "09:23")));
+        assert_eq!(esito.sotto.as_str(), "Ancora da aggiornare · 09:23");
+        // Con delle sessioni la pagina resta l'elenco (le si vede lo stesso); scollegato: l'invito di prima.
+        assert_eq!(pagina_agenti::stato_con_aggiornamento(true, 2, Some(&aggiorna(Riprova::Nessuna, ""))), StatoPaginaUi { tipo: T::Pieno, ..Default::default() });
+        assert_eq!(pagina_agenti::stato_con_aggiornamento(false, 0, Some(&aggiorna(Riprova::Nessuna, ""))).tipo, T::Vuoto);
+        // HIRIS non disponibile: lo stato letto dal componente vero, lo stesso tipo.
+        crate::test_ui::piattaforma_di_prova();
+        let p = crate::Pannello::new().expect("pannello");
+        let hiris = slint::ComponentHandle::global::<crate::StatoHiris>(&p).get_stato();
+        assert_eq!(hiris.tipo, T::FuoriServizio);
+        assert_eq!(hiris.frase.as_str(), "HIRIS non è ancora disponibile");
+    }
+
+    /// Giro di correzione 1 (I3): il 125 % vale solo per l'invito col suo bottone (tono vuoto, azione,
+    /// riga che finisce con « ›»). Un `primo_avvio` lungo (senza azione) e una riga vuota senza « ›»
+    /// restano alla regola normale e vengono scartati.
+    #[test]
+    fn la_tolleranza_e_solo_dell_invito() {
+        // Un motivo più largo dello spazio ma dentro il 125 %: deve essere scartato lo stesso.
+        let mut motivo = String::from("Aspetto la prima lettura");
+        while larghezza(&motivo, Stile::Riga) <= SPAZIO_PIENO - MARGINE + 4.0 {
+            motivo.push_str(" dei");
+        }
+        let motivo = motivo.as_str();
+        assert!(larghezza(motivo, Stile::Riga) < (SPAZIO_PIENO - MARGINE) * 1.25);
+        let r = Riassunto::primo_avvio(motivo);
+        assert!(matches!(controlla("pc", &r), Err(FuoriMisura { campo: "sec", .. })), "primo_avvio lungo: scartato");
+        // Un vuoto con azione ma senza « ›» (non è un invito) segue la regola normale.
+        let senza_freccia = Riassunto { sec: motivo.into(), azione: Some(Azione { id: "x", testo: "X".into(), icona: "piu", delicata: false }), ..r.clone() };
+        assert!(controlla("pc", &senza_freccia).is_err());
+        // L'invito vero passa (158 px su 154).
+        let invito = collegamenti::riassunto(&[]);
+        assert_eq!(controlla("collegamenti", &invito), Ok(()));
+    }
+
+    /// Giro di correzione 1 (I3): nella tessera dell'Orologio il bottone si vede sempre, quindi i
+    /// testi si misurano col bottone: dopo `per_tessera` titolo e riga stanno in 113 px, accorciati
+    /// in Rust (frasi brevi o ellissi misurata) e la riga intera resta per Narrator. Vale per i
+    /// riassunti peggiori delle tre carte con azione.
+    #[test]
+    fn nella_tessera_i_testi_si_misurano_col_bottone() {
+        use casa_core::config::Collegamento;
+        use casa_core::eventi::StatoConnessione as S;
+        let col = Collegamento { id: "a".into(), nome: "Posta elettronica dell'ufficio".into(), lanci: 3, ..Default::default() };
+        let fuori = Some(std::time::Duration::from_secs(6 * 60));
+        let casi = [
+            agenti::riassunto(false, &claude_hook::sessioni::Sessioni::new(), (None, None), &[]),
+            casa::riassunto(&S::NonConfigurato, None, 0, None),
+            casa::riassunto_con_eta(&S::Errore("timeout".into()), None, 0, None, fuori),
+            collegamenti::riassunto(&[]),
+            collegamenti::riassunto(&[col]),
+            agenti::riassunto(true, &sessioni_di_prova(std::time::Duration::ZERO), (None, None), &[]),
+        ];
+        let spazio = massimo(true);
+        for r in casi {
+            let t = per_tessera(r.clone());
+            let stile = if t.titolo_numerico { Stile::TitoloNumerico } else { Stile::Titolo };
+            assert!(larghezza(&t.titolo, stile) <= spazio, "titolo «{}» oltre i {spazio} px col bottone", t.titolo);
+            assert!(larghezza(&t.sec, Stile::Riga) <= spazio, "riga «{}» oltre i {spazio} px col bottone", t.sec);
+            assert_eq!(t.sec_intera, r.sec_intera, "Narrator ha la riga intera");
+            assert_eq!(t.azione, r.azione);
+        }
+        // Le frasi brevi: lo stato resta leggibile, non un «Non raggiu…».
+        let t = per_tessera(casa::riassunto_con_eta(&S::Errore("timeout".into()), None, 0, None, fuori));
+        assert_eq!((t.titolo.as_str(), t.sec.as_str()), ("Offline", "da 6 min"));
+        assert_eq!(per_tessera(collegamenti::riassunto(&[])).sec, "Aggiungi ›");
+        // Senza azione (PC) nulla cambia.
+        let pc = Riassunto::primo_avvio("In attesa di dati");
+        assert_eq!(per_tessera(pc.clone()), pc);
     }
 
     #[test]

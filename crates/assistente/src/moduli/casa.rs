@@ -336,7 +336,7 @@ mod test {
             let durata = Duration::from_secs(minuti * 60 + 20);
             let fuori = Some(durata);
             let carta = riassunto_con_eta(&errore, None, 0, None, fuori);
-            let pagina = pagina_casa::stato(&errore, None, fuori, Riprova::Nessuna);
+            let pagina = pagina_casa::stato_completo(&errore, None, fuori, Riprova::Nessuna, None, "");
             let eta = fuori_servizio::da_quanto(durata).expect("almeno un minuto");
             assert_eq!((carta.tono, carta.titolo.as_str(), carta.sec.as_str()), (Tono::Fermo, "Non raggiungibile", eta.as_str()));
             assert_eq!(carta.sec_intera, pagina.frase.as_str(), "{minuti} min: Narrator dice la frase della pagina");

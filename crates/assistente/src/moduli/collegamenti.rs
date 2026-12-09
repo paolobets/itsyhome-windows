@@ -35,12 +35,15 @@ pub fn riassunto(c: &[Collegamento]) -> Riassunto {
         };
     };
     let riga = if c.len() == 1 { "unico collegamento".to_owned() } else { format!("il più usato di {}", c.len()) };
+    let titolo = accorcia(&primo.nome, Stile::Titolo, SPAZIO_PIENO - MARGINE);
+    // Se il nome è stato accorciato Narrator lo legge intero (nella riga), non l'ellissi.
+    let intera = if titolo == primo.nome { riga.clone() } else { format!("{}, {riga}", primo.nome) };
     Riassunto {
         tono: Tono::Calmo,
-        titolo: accorcia(&primo.nome, Stile::Titolo, SPAZIO_PIENO - MARGINE),
+        titolo,
         titolo_numerico: false,
-        sec: riga.clone(),
-        sec_intera: riga,
+        sec: riga,
+        sec_intera: intera,
         azione: Some(Azione { id: APRI, testo: format!("Apri {}", primo.nome), icona: "collegamenti", delicata: false }),
         r1: R1 { fatto: if c.len() == 1 { "1 collegamento".into() } else { format!("{} collegamenti", c.len()) }, valore: String::new() },
     }
@@ -140,6 +143,7 @@ mod test {
         assert!(r.titolo.ends_with('…') && r.titolo.starts_with('W'), "ellissi nel valore: {}", r.titolo);
         assert!(larghezza(&r.titolo, Stile::Titolo) <= SPAZIO_PIENO - MARGINE, "{}", r.titolo);
         assert_eq!(r.sec, "il più usato di 2");
+        assert_eq!(r.sec_intera, format!("{nome}, il più usato di 2"), "Narrator legge il nome intero");
         assert_eq!(r.azione.map(|a| a.testo), Some(format!("Apri {nome}")), "intero nel bottone, per Narrator");
         // Il registro accetta il riassunto.
         let mut reg = crate::moduli::registro::Registro::nuovo(&[]);

@@ -864,6 +864,9 @@ pub struct Ponte {
     riprova_visto: Cell<bool>,
     /// L'ora («09:23») dell'ultimo «Riprova» senza risposta, per «Ancora nessuna risposta · 09:23».
     riprova_alle: RefCell<String>,
+    /// Il «Riprova» di Claude Code da aggiornare (pagina Agenti fuori servizio) e la sua ora.
+    riprova_claude: Cell<crate::moduli::pagina_casa::Riprova>,
+    riprova_claude_alle: RefCell<String>,
     sveglia_riprova: slint::Timer,
     /// La voce della batteria (due livelli) e l'«Archivia» che la zittisce fino alla ricarica.
     batteria: RefCell<SorveglianzaBatteria>,
@@ -1099,6 +1102,8 @@ pub fn collega(
         riprova: Cell::new(crate::moduli::pagina_casa::Riprova::Nessuna),
         riprova_visto: Cell::new(false),
         riprova_alle: RefCell::new(String::new()),
+        riprova_claude: Cell::new(crate::moduli::pagina_casa::Riprova::Nessuna),
+        riprova_claude_alle: RefCell::new(String::new()),
         sveglia_riprova: slint::Timer::default(),
         batteria: RefCell::new(SorveglianzaBatteria::default()),
         sveglia_casa: slint::Timer::default(),
@@ -1579,6 +1584,10 @@ impl Ponte {
         self.casa.aggiorna_config(|c| c.panoramica = scelta.into());
         if let Some(p) = self.pannello.borrow().upgrade() {
             self.scrivi_panoramica(&p);
+        }
+        // I testi delle carte si misurano diversamente nella tessera (col bottone sempre in vista).
+        for id in ["agenti", "casa", "collegamenti"] {
+            self.moduli_aggiorna(id);
         }
     }
 
@@ -2718,11 +2727,10 @@ impl Ponte {
     /// attesa ›» della riga alta (nessuna se la prima, bloccante, ti aspetta al posto
     /// dell'orologio): scritti solo se cambiano.
     fn scrivi_moduli_in_attesa(&self, p: &Pannello) {
-        let (mut moduli, conteggi, voce_mostrata) = {
+        let (mut moduli, conteggi) = {
             let a = self.attese.borrow();
-            let v = a.ordinate();
-            let moduli: Vec<&'static str> = v.iter().map(|v| v.fonte.modulo()).collect();
-            (moduli, crate::coda::conteggi(&a), v.first().is_some_and(|x| x.livello == Livello::Bloccante))
+            let moduli: Vec<&'static str> = a.ordinate().iter().map(|v| v.fonte.modulo()).collect();
+            (moduli, crate::coda::conteggi(&a))
         };
         moduli.sort_unstable();
         moduli.dedup();
@@ -2730,7 +2738,7 @@ impl Ponte {
         if p.get_moduli_in_attesa() != n {
             p.set_moduli_in_attesa(n);
         }
-        crate::pannello::scrivi_in_attesa(p, conteggi, voce_mostrata);
+        crate::pannello::scrivi_in_attesa(p, conteggi);
         self.scrivi_fascia(p);
     }
 

@@ -26,7 +26,8 @@ pub(crate) const ALTO_RIGA_PERMESSO: f32 = 40.0;
 /// L'altezza della riga di una voce: i permessi (quelli col pulsante delicato «Consenti», come li
 /// riconosce `Permessi.chiede` in Slint) sono più alti.
 pub(crate) fn alto_voce(v: &Voce) -> f32 {
-    if v.pulsanti.iter().any(|p| p.delicato) {
+    // Come `Permessi.chiede` in Slint: solo uno dei primi due pulsanti.
+    if v.pulsanti.iter().take(2).any(|p| p.delicato) {
         ALTO_RIGA_PERMESSO
     } else {
         ALTO_RIGA
@@ -76,8 +77,6 @@ pub(super) fn righe_coda_ui(
     non_archiviate: &HashSet<String>,
 ) -> Vec<RigaCodaUi> {
     let mut y = 0.0;
-    // Il bianco della vista: un'azione sola, o nessuna se aspetta un permesso (A2).
-    let primaria = coda::voce_primaria(attese, righe);
     // I gruppi aperti già incontrati: le loro voci (dopo la riga del gruppo) rientrano.
     let mut aperti: Vec<(&str, Livello)> = Vec::new();
     let mut ui = Vec::with_capacity(righe.len());
@@ -104,16 +103,15 @@ pub(super) fn righe_coda_ui(
                     if !d.sessione.is_empty() {
                         voce.titolo = coda::titolo_permesso(d).into();
                     }
-                } else if let Some(motivo) = coda::motivo(v) {
-                    // Il motivo prende il posto del livello: lo dice già il segno della riga o il filtro.
-                    voce.sotto = format!("{motivo} · {}", registro.nome(v.fonte.modulo())).into();
                 }
+                // Il nome per Narrator della riga resta «livello · modulo» (`voce.sotto`): il segno non
+                // si legge e il motivo, che la riga non mostra più, non va detto (sta nella
+                // descrizione, `dettaglio`). Giro di correzione 1 del Task 11a (I1).
                 RigaCodaUi {
                     genere: 1,
                     voce,
                     aperto: rientrata,
                     destinazione: destinazione_vai(v).into(),
-                    primaria: primaria == Some(v.id.as_str()),
                     fatto: crate::claude::voce_e_fatto(&v.id),
                     y,
                     ..Default::default()
@@ -406,6 +404,27 @@ mod test {
 
     /// Le altezze che Rust usa per la posizione `y` sono quelle di `alto-riga` in `elenco.slint`
     /// (24, 40, 32): se cambiano da una parte sola le righe si sovrapporrebbero o si staccherebbero.
+    /// Giro di correzione 1 (I2, bozza 3A): con un permesso (la voce al posto dell'orologio) e altre
+    /// voci il contatore della riga alta dice «1 ti aspetta» in ambra, per il percorso vero
+    /// (`metti_voce` → `scrivi_moduli_in_attesa`), e Narrator legge tutti i livelli.
+    #[test]
+    fn il_contatore_conta_anche_la_voce_bloccante_mostrata() {
+        let (_s, ponte, _pillola, _c) = ponte_di_prova();
+        let p = Pannello::new().expect("pannello");
+        ponte.riempi(&p);
+        ponte.pannello_aperto(&p);
+        let t = Instant::now();
+        ponte.metti_voce(permesso("claude.permesso.1", t), false);
+        assert_eq!((p.get_attesa_testo().as_str(), p.get_attesa_livello()), ("1 ti aspetta", crate::LivelloUi::Bloccante));
+        ponte.metti_voce(notifica("n1", Livello::Informazione, t), false);
+        ponte.metti_voce(notifica("n2", Livello::Informazione, t + Duration::from_secs(1)), false);
+        assert_eq!(p.get_attesa_testo().as_str(), "1 ti aspetta", "il livello più alto, anche con altre voci");
+        assert_eq!(p.get_attesa_nome().as_str(), "In attesa: 1 ti aspetta, 2 quando vuoi");
+        assert_eq!(p.get_in_attesa(), 3);
+        let ambra = crate::test_ui::colore_del_token_rgb("caldo-1");
+        assert_eq!(p.get_attesa_colore(), slint::Color::from_rgb_u8(ambra.0, ambra.1, ambra.2));
+    }
+
     #[test]
     fn altezze_di_rust_e_di_slint_uguali() {
         let slint = std::fs::read_to_string(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("ui/impianti/elenco.slint")).expect("elenco.slint");
@@ -514,10 +533,10 @@ mod test {
         assert_eq!(ui[0].voce.titolo, "Avviso di prova");
     }
 
-    /// Giro grafico, A2: solo la voce più urgente che chiede qualcosa è `primaria`; con un permesso
-    /// nella Coda nessuna riga lo è, e i pulsanti del permesso restano quelli di prima.
+    /// Giro grafico, A2: i pulsanti del permesso nella Coda restano quelli di prima (Nega non
+    /// delicato, Consenti delicato). Dal Task 11a la Coda non ha più un «primario» bianco.
     #[test]
-    fn un_bianco_per_vista_nella_coda() {
+    fn i_pulsanti_del_permesso_restano_quelli_di_prima() {
         use attenzione::Pulsante;
         let t = Instant::now();
         let con = |id: &str, livello, s: u64, pulsanti: Vec<Pulsante>| Voce {
@@ -534,13 +553,9 @@ mod test {
             con("claude.0123456789abcdef.fatto", Livello::Informazione, 3, vec![apri(), toglie()]),
             con("claude.aspetta", Livello::Attenzione, 0, vec![apri()]),
         ];
-        let primarie = |ui: &[RigaCodaUi]| ui.iter().filter(|r| r.primaria).map(|r| r.voce.id.to_string()).collect::<Vec<_>>();
-        assert_eq!(primarie(&righe_di(voci.clone())), ["claude.aspetta"]);
-        // Il permesso della Coda: nessuna primaria, e i suoi pulsanti sono quelli del permesso.
         let mut con_permesso = voci;
         con_permesso.push(permesso_vero(1, "ls", t));
         let ui = righe_di(con_permesso);
-        assert!(primarie(&ui).is_empty(), "con un permesso nessun altro bianco: {:?}", primarie(&ui));
         let p = ui.iter().find(|r| r.voce.id == "claude.permesso.1").expect("il permesso");
         let pulsanti: Vec<_> = p.voce.pulsanti.iter().map(|b| (b.testo.to_string(), b.delicato)).collect();
         assert_eq!(pulsanti, [("Nega".to_owned(), false), ("Consenti".to_owned(), true)], "Nega e Consenti come prima");
@@ -574,6 +589,8 @@ mod test {
         assert!(voce_e_fatto(&fatto.id) && !voce_e_fatto(&aspetta.id));
         assert!(!voce_e_fatto("claude.permesso.1") && !voce_e_fatto("casa.notifica.x.fatto"));
         let (id_fatto, id_aspetta) = (fatto.id.clone(), aspetta.id.clone());
+        let livello_fatto = fatto.livello.parola();
+        assert!(coda::motivo(&fatto).is_some(), "la voce di prova ha un motivo («Ha finito di rispondere»)");
         let ui = righe_di(vec![fatto, aspetta]);
         let riga = |id: &str| ui.iter().find(|r| r.voce.id == id).expect("la riga");
         let (f, a) = (riga(&id_fatto), riga(&id_aspetta));
@@ -581,8 +598,10 @@ mod test {
         let agenti = crate::pannello::icona("agenti");
         assert_eq!(f.voce.icona, agenti, "l'icona di Agenti, `>_`");
         assert_eq!(a.voce.icona, agenti, "la stessa per tutte le voci di Claude");
-        // Il motivo sta nella seconda riga, al posto del livello.
-        assert_eq!(f.voce.sotto, "Ha finito di rispondere · Agenti");
+        // I1: con un motivo il nome per Narrator dice comunque il livello («livello · modulo»), non il
+        // motivo (la riga non lo mostra più); il motivo resta nel dettaglio, la descrizione.
+        assert_eq!(f.voce.sotto, format!("{livello_fatto} · Agenti"));
+        assert!(f.voce.dettaglio.starts_with("Ha finito di rispondere"), "il motivo nella descrizione: {}", f.voce.dettaglio);
     }
 
     #[test]

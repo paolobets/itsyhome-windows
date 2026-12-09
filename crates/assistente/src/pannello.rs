@@ -7,7 +7,7 @@
 //! la sua finestra né i suoi buffer né animazioni in sospeso, e la pillola torna al suo peso.
 //! I dati della casa e l'umore arrivano dal `Ponte`, che il pannello riprende a ogni apertura.
 
-use crate::moduli::panoramica::{contatore, fascia, in_attesa_non_mostrate, ordine_tab, prossimo, Composizione};
+use crate::moduli::panoramica::{contatore, fascia, ordine_tab, prossimo, Composizione};
 use crate::moduli::registro::Registro;
 use crate::moduli::{panoramica, Tono};
 use crate::pc_stats::{Campionatore, Fonti, TintaBatteria};
@@ -198,11 +198,12 @@ pub(crate) fn indice_riga_voce(righe: &impl Model<Data = crate::RigaCodaUi>, id:
 }
 
 /// Il contatore della riga alta («1 ti aspetta ›», «2 da guardare ›», «5 avvisi ›»; Giro grafico,
-/// Task 11a, 3A): `conteggi` sono quelli di `coda::conteggi` (totale e tre livelli). Le voci che la
-/// Panoramica non mostra già (con la voce che ti aspetta al posto dell'orologio nessuna: le altre le
-/// conta il suo «+N»). Ogni proprietà solo se cambia.
-pub(crate) fn scrivi_in_attesa(p: &Pannello, conteggi: [usize; 4], voce_mostrata: bool) {
-    let n = in_attesa_non_mostrate(conteggi[0], voce_mostrata) as i32;
+/// Task 11a, 3A): `conteggi` sono quelli di `coda::conteggi` (totale e tre livelli). Dice il livello
+/// più alto fra **tutte** le voci, anche quando la prima, bloccante, sta al posto dell'orologio:
+/// «1 ti aspetta ›» accanto al suo «+N in attesa ›» (giro di correzione 1, I2; bozza 3A). Ogni
+/// proprietà solo se cambia.
+pub(crate) fn scrivi_in_attesa(p: &Pannello, conteggi: [usize; 4]) {
+    let n = conteggi[0] as i32;
     if p.get_in_attesa() != n {
         p.set_in_attesa(n);
     }

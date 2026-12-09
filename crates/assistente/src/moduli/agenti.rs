@@ -15,6 +15,8 @@ use claude_hook::Limite;
 
 /// L'azione «Apri il terminale» della sessione di cui parla la carta.
 pub const TERMINALE: &str = "agenti.terminale";
+/// «Riprova» della pagina fuori servizio «Claude Code da aggiornare»: ricontrolla il collegamento.
+pub const RIPROVA: &str = "agenti.riprova";
 /// L'azione «Collega»: le Impostazioni sulla sezione Claude.
 pub const COLLEGA: &str = "agenti.collega";
 

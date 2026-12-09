@@ -314,6 +314,20 @@ impl Ponte {
         }
     }
 
+    /// «Riprova» della pagina Agenti «Claude Code da aggiornare»: ricontrolla il collegamento (la
+    /// lettura è immediata, non c'è un «Provo…» da aspettare). Se non va più aggiornato la voce
+    /// sparisce e la pagina torna quella di sempre; se sì dice «Ancora da aggiornare · 09:23».
+    pub fn riprova_aggiornamento(&self) {
+        use crate::moduli::pagina_casa::Riprova;
+        self.controlla_all_avvio(&Contesto::reale());
+        let ancora = self.attese.borrow().contiene(ID_AGGIORNA);
+        self.riprova_claude.set(if ancora { Riprova::Fallita } else { Riprova::Nessuna });
+        if ancora {
+            *self.riprova_claude_alle.borrow_mut() = crate::orologio::adesso().0;
+        }
+        self.aggiorna_vista_claude();
+    }
+
     /// Dà alla finestra delle Impostazioni lo stato di Claude Code e le sue azioni.
     pub(crate) fn collega_claude(&self, f: &FinestraImpostazioni) {
         let cx = Contesto::reale();

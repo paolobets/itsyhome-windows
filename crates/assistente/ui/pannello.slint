@@ -709,6 +709,10 @@ export component Pannello inherits Window {
     property <bool> elenco-pieno: elenco-stato.tipo == TipoStatoPaginaUi.pieno && elenco-righe.length > 0;
     property <bool> elenco-testata: elenco-sintesi.azione-testo != "";
     property <bool> elenco-stato-azione: !elenco-pieno && elenco-stato.azione-testo != "";
+    // Fuori servizio anche in Agenti («Claude Code da aggiornare»): la seconda azione grigia
+    // («Impostazioni di Claude») e quale delle due ha il fuoco (`fuoco-stato`, ← →).
+    property <bool> elenco-stato-azione2: elenco-stato-azione && elenco-stato.azione2-testo != "";
+    property <int> elenco-stato-fuoco: elenco-stato-azione2 ? max(0, min(1, fuoco-stato)) : 0;
     property <int> elenco-riga: max(0, min(elenco-fuoco, elenco-righe.length - 1));
     property <int> elenco-lato-valido: elenco-lato < 0 && elenco-testata ? -1
         : elenco-pieno ? (elenco-lato > 0 && (agenti-con-permesso || elenco-righe[elenco-riga].azione-testo != "") ? 1 : 0)
@@ -799,9 +803,10 @@ export component Pannello inherits Window {
     property <int> fuoco-filtro-coda: 0;
     property <int> coda-lato-valido: filtri-coda.length > 0 && (coda-lato == 0 || righe-coda.length == 0) ? 0 : 1;
     property <VoceAttesaUi> coda-voce: righe-coda[coda-riga].voce;
-    // Quanti bersagli ha la riga col fuoco oltre a lei: i suoi pulsanti e «vai».
+    // Quanti bersagli ha la riga col fuoco oltre a lei: i suoi pulsanti (la riga stessa porta alla
+    // destinazione, clic o Invio).
     property <int> coda-fermate: righe-coda[coda-riga].genere == 1
-        ? righe-coda[coda-riga].voce.pulsanti.length + (righe-coda[coda-riga].destinazione != "" ? 1 : 0) : 0;
+        ? righe-coda[coda-riga].voce.pulsanti.length : 0;
     pure function riga-coda-valida(i: int) -> int {
         let k = max(0, min(i, righe-coda.length - 1));
         return righe-coda.length > 0 && righe-coda[k].genere == 0 ? min(k + 1, righe-coda.length - 1) : k;
@@ -1638,6 +1643,17 @@ export component Pannello inherits Window {
             entra-agenti-permesso();
             return;
         }
+        // Fuori servizio con due pulsanti: ← → fra l'uno e l'altro.
+        if (!elenco-pieno && elenco-lato-valido >= 0) {
+            if (k == Key.RightArrow && elenco-stato-azione2 && elenco-stato-fuoco == 0) {
+                fuoco-stato = 1;
+                return;
+            }
+            if (k == Key.LeftArrow && elenco-stato-fuoco == 1) {
+                fuoco-stato = 0;
+                return;
+            }
+        }
         if (k == Key.UpArrow) {
             if (elenco-lato-valido >= 0 && elenco-pieno && elenco-riga > 0) {
                 elenco-fuoco = elenco-riga - 1;
@@ -1671,7 +1687,9 @@ export component Pannello inherits Window {
                 root.azione-pagina("agenti", elenco-sintesi.azione-id, "");
             }
         } else if (!elenco-pieno) {
-            if (elenco-stato-azione) {
+            if (elenco-stato-azione && elenco-stato-fuoco == 1) {
+                root.azione-pagina("agenti", elenco-stato.azione2-id, "");
+            } else if (elenco-stato-azione && !elenco-stato.azione-occupata) {
                 root.azione-pagina("agenti", elenco-stato.azione-id, "");
             }
         } else if (elenco-lato-valido == 1 && agenti-con-permesso) {
@@ -1794,10 +1812,10 @@ export component Pannello inherits Window {
                 root.apri-gruppo(coda-voce.id);
             } else if (coda-pulsante < 0 && Permessi.chiede(coda-voce)) {
                 apri-permesso();
+            } else if (coda-pulsante < 0 && righe-coda[coda-riga].destinazione != "") {
+                vai-alla-destinazione(coda-riga);
             } else if (coda-pulsante < 0) {
                 entra-pulsanti();
-            } else if (coda-pulsante == coda-voce.pulsanti.length) {
-                vai-alla-destinazione(coda-riga);
             } else if (!coda-voce.pulsanti[coda-pulsante].delicato) {
                 premi-riga(coda-voce.id, coda-voce.pulsanti[coda-pulsante].id, Permessi.chiede(coda-voce));
             } else {
@@ -2279,9 +2297,14 @@ export component Pannello inherits Window {
                         height: parent.height - self.y;
                         stato: root.elenco-stato;
                         con-fuoco: da-tastiera && zona == Zona.contenuto && vista == "agenti" && root.elenco-lato-valido >= 0;
+                        fuoco-azione: root.elenco-stato-fuoco;
                         azione => {
                             da-tastiera = false;
                             root.azione-pagina("agenti", root.elenco-stato.azione-id, "");
+                        }
+                        azione2 => {
+                            da-tastiera = false;
+                            root.azione-pagina("agenti", root.elenco-stato.azione2-id, "");
                         }
                     }
                 }
@@ -2319,10 +2342,6 @@ export component Pannello inherits Window {
                         zona = Zona.contenuto;
                         scegli-livello-coda(i, false);
                     }
-                    vai(i) => {
-                        da-tastiera = false;
-                        vai-alla-destinazione(i);
-                    }
                     aperta: root.coda-aperta-valida;
                     // Come nelle altre viste, il fuoco chiede anche la vista (lasciandola non si
                     // accende su un elemento che sta sparendo).
@@ -2339,6 +2358,11 @@ export component Pannello inherits Window {
                         da-tastiera = false;
                         zona = Zona.contenuto;
                         scegli-riga-coda(i);
+                        // Il clic su una voce con una destinazione ci porta (non c'è più il pulsante
+                        // «vai», Task 11a, 2B); un permesso si apre, un gruppo si apre.
+                        if (righe-coda[i].genere == 1 && !Permessi.chiede(righe-coda[i].voce) && righe-coda[i].destinazione != "") {
+                            vai-alla-destinazione(i);
+                        }
                     }
                     torna => {
                         da-tastiera = false;

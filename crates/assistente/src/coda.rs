@@ -21,26 +21,9 @@ pub const SOGLIA_GRUPPO: usize = 2;
 /// (`PULSANTE_HO_CAPITO`, `PULSANTE_ARCHIVIA`): cambia solo la parola che si legge.
 pub const VERBO_TOGLI: &str = "Archivia";
 
-/// Quanti caratteri al più ha il motivo nella seconda riga di una voce: più lungo non ci sta.
+/// Quanti caratteri al più ha il motivo di una voce: più lungo non ci sta.
+#[cfg(test)]
 const MASSIMO_MOTIVO: usize = 40;
-
-/// L'id della voce a cui va il bianco della Coda (giro grafico, A2; «un bianco per vista»): solo
-/// l'azione consigliata, cioè il primo pulsante della voce più urgente, FRA LE RIGHE CHE SI VEDONO
-/// (`righe`, col filtro attivo), che non è un'informazione e ne ha uno. Niente bianco se c'è un
-/// permesso, in qualunque punto della Coda: «Nega» e «Consenti» restano neutri e nessun altro
-/// pulsante deve chiamare più di loro (decisione del coordinatore, ruling 2).
-pub fn voce_primaria<'a>(attese: &'a Attese, righe: &[RigaCoda]) -> Option<&'a str> {
-    if attese.ordinate().iter().any(|v| v.permesso.is_some() || v.pulsanti.iter().any(|p| p.delicato)) {
-        return None;
-    }
-    righe.iter().find_map(|r| match r {
-        RigaCoda::Voce { id } => attese
-            .voce(id)
-            .filter(|v| v.livello != Livello::Informazione && !v.pulsanti.is_empty())
-            .map(|v| v.id.as_str()),
-        _ => None,
-    })
-}
 
 /// Il titolo con cui la Coda mostra un permesso (giro grafico, A22): chi chiede e che cosa, come
 /// nelle bozze («my-shop vuole eseguire un comando»); il comando sta sotto, in mono. Lo strumento
@@ -59,8 +42,9 @@ pub fn titolo_permesso(d: &attenzione::DatiPermesso) -> String {
     format!("{} vuole {cosa}", d.sessione)
 }
 
-/// Il motivo di una voce di Claude, per la seconda riga della Coda (giro grafico, A13): la prima
-/// frase del dettaglio, se è breve. Un permesso non ne ha (sotto ha il comando).
+/// Il motivo di una voce di Claude (giro grafico, A13): la prima frase del dettaglio, se è breve.
+/// Un permesso non ne ha. La riga della Coda non lo mostra più (Task 11a, 2B): resta per i test.
+#[cfg(test)]
 pub fn motivo(v: &Voce) -> Option<String> {
     if v.permesso.is_some() || v.fonte != attenzione::Fonte::Claude {
         return None;
@@ -492,67 +476,6 @@ mod test {
             assert_eq!(toglie.len(), 1, "{}: un pulsante per togliere", v.id);
             assert_eq!(toglie[0].testo, VERBO_TOGLI, "{}", v.id);
         }
-    }
-
-    /// Giro grafico, A2: il bianco della Coda va solo all'azione della voce più urgente che chiede
-    /// qualcosa; «Archivia» e «Apri il terminale» delle voci informative e fatte sono grigi. Con un
-    /// permesso nella Coda nessun altro è bianco: «Nega» e «Consenti» restano neutri e non devono
-    /// avere un concorrente (ruling 2 del coordinatore).
-    #[test]
-    fn un_bianco_per_vista_nella_coda() {
-        use crate::attenzione::Pulsante;
-        let t = Instant::now();
-        let con = |id: &str, livello, s: u64, pulsanti: Vec<Pulsante>| Voce {
-            fonte: Fonte::Claude,
-            destinazione: "agenti",
-            pulsanti,
-            ..voce(id, livello, t + S(s))
-        };
-        let apri = || Pulsante::new("terminale", "Apri il terminale");
-        let toglie = || Pulsante::new(attenzione::PULSANTE_HO_CAPITO, VERBO_TOGLI);
-        let mut v = vec![
-            con("i1", Livello::Informazione, 1, vec![toglie()]),
-            con("i2", Livello::Informazione, 2, vec![apri()]),
-            con("fatto", Livello::Informazione, 3, vec![apri(), toglie()]),
-        ];
-        let primaria = |v: Vec<Voce>, filtro| {
-            let a = attese(v);
-            let r = righe(&a, filtro, &nessuno());
-            voce_primaria(&a, &r).map(str::to_owned)
-        };
-        let tutte = FiltroCoda::Tutte;
-        let s = |x: &str| Some(x.to_owned());
-        // Solo informazione (e «fatto»): nessun bianco, qualunque azione abbiano.
-        assert_eq!(primaria(v.clone(), tutte), None);
-        // Una che aspetta (attenzione, «Apri il terminale»): è lei, e solo lei.
-        v.push(con("aspetta", Livello::Attenzione, 0, vec![apri()]));
-        assert_eq!(primaria(v.clone(), tutte), s("aspetta"));
-        // Una più urgente ma senza pulsanti non porta via il bianco a chi ne ha uno.
-        v.push(con("errore", Livello::Attenzione, 9, vec![]));
-        assert_eq!(primaria(v.clone(), tutte), s("aspetta"));
-        // Il bianco si sceglie fra le righe che si vedono: col filtro «Quando vuoi» non c'è;
-        // un'altra voce che chiede, nascosta da «Guarda presto», non lo prende alla visibile.
-        assert_eq!(primaria(v.clone(), FiltroCoda::Livello(Livello::Informazione)), None);
-        let mut altra = v.clone();
-        altra.push(con("altra", Livello::Bloccante, 5, vec![apri()]));
-        assert_eq!(primaria(altra.clone(), tutte), s("altra"), "la più urgente");
-        assert_eq!(primaria(altra, FiltroCoda::Livello(Livello::Attenzione)), s("aspetta"), "la più urgente che si vede");        // Con un permesso nella Coda nessun altro è primario, qualunque sia il suo livello.
-        v.push(Voce {
-            permesso: Some(DatiPermesso::default()),
-            pulsanti: vec![Pulsante::new("nega", "Nega"), Pulsante::delicato("consenti", "Consenti")],
-            ..voce("claude.permesso.1", Livello::Bloccante, t)
-        });
-        assert_eq!(primaria(v.clone(), tutte), None, "col permesso nessun altro bianco");
-        // Il veto vale anche se il filtro nasconde il permesso.
-        assert_eq!(primaria(v.clone(), FiltroCoda::Livello(Livello::Attenzione)), None);
-        // Anche un permesso senza i dati divisi (un pulsante delicato basta a riconoscerlo).
-        let mut v2 = v.clone();
-        v2.pop();
-        v2.push(Voce {
-            pulsanti: vec![Pulsante::new("nega", "Nega"), Pulsante::delicato("consenti", "Consenti")],
-            ..voce("p", Livello::Bloccante, t)
-        });
-        assert_eq!(primaria(v2, tutte), None);
     }
 
     /// Giro grafico, A22: «<sessione> vuole eseguire un comando», per ogni strumento la sua frase.

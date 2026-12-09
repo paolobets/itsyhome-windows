@@ -1299,8 +1299,12 @@ impl Ponte {
         // calcolato dagli stessi permessi della pagina.
         let r1 = self.riassunto_agenti(&Self::permessi_dal_piu_vecchio(&permessi), ora).r1;
         let sintesi = pagina_agenti::sintesi(collegato, &r1, &voci, self.limiti_della_pagina(ora), soglia, (&spesa, &nota), con_chiave);
-        let da_aggiornare = self.attese.borrow().contiene(crate::claude::ID_AGGIORNA);
-        let stato = pagina_agenti::stato_con_aggiornamento(collegato, voci.len(), da_aggiornare);
+        let da_aggiornare = self.attese.borrow().voce(crate::claude::ID_AGGIORNA).map(|v| pagina_agenti::DaAggiornare {
+            da: Some(v.creata.elapsed()),
+            riprova: self.riprova_claude.get(),
+            esito_alle: self.riprova_claude_alle.borrow().clone(),
+        });
+        let stato = pagina_agenti::stato_con_aggiornamento(collegato, voci.len(), da_aggiornare.as_ref());
         let n = super::aggiorna_modello(&self.elenco_righe, voci);
         self.casa.diagnosi().conta_n(Contatore::ui_righe, n);
         scrivi_se_cambia(p.get_elenco_fuoco(), nuovo_fuoco as i32, |v| p.set_elenco_fuoco(v));

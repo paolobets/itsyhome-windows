@@ -5,8 +5,20 @@
 //
 // La tastiera la governa il pannello (`tasti`): qui arriva solo se il pulsante ha il fuoco da
 // tastiera (`con-fuoco`); il clic lo preme da sé.
-import { TipoStatoPaginaUi } from "../voci.slint";
+import { TipoStatoPaginaUi, StatoPaginaUi } from "../voci.slint";
 import { TestataPagina, StatoPagina } from "../guscio/pagina.slint";
+
+// Lo stato della pagina di HIRIS: fuori servizio come quello di Casa e di Agenti (stesso componente
+// `StatoPagina`, stesso tipo); in un global perché i test lo leggano.
+export global StatoHiris {
+    out property <StatoPaginaUi> stato: {
+        tipo: TipoStatoPaginaUi.fuori-servizio,
+        frase: "HIRIS non è ancora disponibile",
+        sotto: "",
+        azione-id: "panoramica",
+        azione-testo: "Torna alla Panoramica",
+    };
+}
 
 export component ImpiantoConversazione inherits Rectangle {
     in property <bool> con-fuoco;
@@ -24,13 +36,7 @@ export component ImpiantoConversazione inherits Rectangle {
         y: 48px;
         width: parent.width;
         height: parent.height - self.y;
-        stato: {
-            tipo: TipoStatoPaginaUi.fuori-servizio,
-            frase: "HIRIS non è ancora disponibile",
-            sotto: "",
-            azione-id: "panoramica",
-            azione-testo: "Torna alla Panoramica",
-        };
+        stato: StatoHiris.stato;
         con-fuoco: root.con-fuoco;
         azione => { root.torna(); }
     }

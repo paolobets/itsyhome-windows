@@ -92,16 +92,6 @@ pub fn prossimo(ordine: &[i32], attuale: i32, avanti: bool) -> i32 {
     }
 }
 
-/// Quante voci in attesa dice «N in attesa ›» della riga alta: tutte, se nessuna voce ti aspetta
-/// al posto dell'orologio; con la voce mostrata nessuna (le altre le conta il suo «+N»).
-pub fn in_attesa_non_mostrate(voci: usize, voce_mostrata: bool) -> usize {
-    if voce_mostrata {
-        0
-    } else {
-        voci
-    }
-}
-
 /// Il contatore delle voci in attesa della riga alta e della fascia dell'Orologio (Giro grafico,
 /// Task 11a, 3A): dice il livello più alto che c'è, nella sua parola e nel suo colore («1 ti
 /// aspetta ›», «2 da guardare ›», «5 avvisi ›»); la freccia è un'icona. `nome` è il testo per
@@ -440,11 +430,4 @@ mod test {
         assert_eq!(ModoPanoramica::da_indice(7), ModoPanoramica::Griglia, "un indice sconosciuto: Griglia");
     }
 
-    #[test]
-    fn in_attesa_non_mostrate_dalla_riga_alta() {
-        assert_eq!(in_attesa_non_mostrate(3, false), 3);
-        assert_eq!(in_attesa_non_mostrate(0, false), 0);
-        assert_eq!(in_attesa_non_mostrate(3, true), 0, "con la voce le altre le conta «+N»");
-        assert_eq!(in_attesa_non_mostrate(1, true), 0);
-    }
 }

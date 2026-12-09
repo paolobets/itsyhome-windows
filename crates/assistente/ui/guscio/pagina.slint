@@ -11,7 +11,8 @@
 // `StatoPagina`: una pagina senza elenco (scollegata, vuota): una frase, un sotto e al più un
 // pulsante, centrati nel corpo sotto la testata.
 import { Tema } from "../tema.slint";
-import { TonoModuloUi, LimiteUi, StatoPaginaUi } from "../voci.slint";
+import { TonoModuloUi, LimiteUi, StatoPaginaUi, TipoStatoPaginaUi } from "../voci.slint";
+import { Icone } from "../icone.slint";
 import { Pulsante, TipoPulsante } from "../componenti.slint";
 import { Occhietti } from "occhietti.slint";
 
@@ -242,10 +243,12 @@ export component StatoPagina inherits Rectangle {
             color: Tema.testo;
         }
 
+        // Il motivo (fuori servizio) è un dato tecnico: in mono, come nella bozza.
         if root.stato.sotto != "": Text {
             text: root.stato.sotto;
             horizontal-alignment: center;
             wrap: word-wrap;
+            font-family: root.stato.tipo == TipoStatoPaginaUi.fuori-servizio ? Tema.carattere-mono : Tema.carattere;
             font-size: Tema.testo-piccolo;
             color: Tema.testo-tenue;
         }
@@ -260,6 +263,9 @@ export component StatoPagina inherits Rectangle {
             Pulsante {
                 testo: root.stato.azione-testo;
                 tipo: TipoPulsante.azione;
+                // Fuori servizio le due azioni hanno l'icona della bozza: ricarica e ingranaggio.
+                con-icona: root.stato.tipo == TipoStatoPaginaUi.fuori-servizio && (root.stato.azione-testo == "Riprova" || root.stato.azione-testo == "Provo…");
+                icona: Icone.ricarica;
                 inerte: root.stato.azione-occupata;
                 anello: root.con-fuoco && root.fuoco-azione == 0;
                 chiede-fuoco: root.con-fuoco && root.fuoco-azione == 0;
@@ -269,6 +275,8 @@ export component StatoPagina inherits Rectangle {
 
             if root.stato.azione2-testo != "": Pulsante {
                 testo: root.stato.azione2-testo;
+                con-icona: true;
+                icona: Icone.ingranaggio;
                 anello: root.con-fuoco && root.fuoco-azione == 1;
                 chiede-fuoco: root.con-fuoco && root.fuoco-azione == 1;
                 tasti-propri: false;
