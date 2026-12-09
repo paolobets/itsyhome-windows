@@ -17,7 +17,7 @@
 // gruppo. Le righe prima del primo gruppo sono il riepilogo, in evidenza. Le colonne numeriche
 // (RC-43) si allineano a destra, intestazione compresa.
 import { Tema } from "../../assistente/ui/tema.slint";
-import { Anello, Etichetta, Pulsante, TipoPulsante } from "../../assistente/ui/componenti.slint";
+import { Anello, Cursore, EtichettaMono, Pulsante, TipoPulsante } from "../../assistente/ui/componenti.slint";
 
 // Una riga della tabella: le celle da mostrare e, per Narrator, il testo che le legge tutte.
 // `gruppo`: l'intestazione che sta sopra questa riga ("" = nessuna); `prima`: quante intestazioni
@@ -59,7 +59,7 @@ component Linguetta inherits FocusScope {
         }
     }
 
-    height: 28px;
+    height: 32px;
     width: etichetta.preferred-width + 24px;
     // Con Tab si raggiunge solo la scheda scelta; le altre si raggiungono con le frecce.
     focus-on-tab-navigation: scelta;
@@ -95,8 +95,10 @@ component Linguetta inherits FocusScope {
     }
 
     Rectangle {
-        border-radius: Tema.raggio-s;
-        background: scelta ? Tema.scheda-attiva : area.has-hover ? Tema.scheda-sopra : transparent;
+        // Come un filtro delle colonne di isola: 32, `raggio-m`, la scelta `g3` e 700, le altre
+        // `testo-2` e 500.
+        border-radius: Tema.raggio-m;
+        background: scelta ? Tema.g3 : area.has-hover ? Tema.g2 : transparent;
 
         etichetta := Text {
             text: root.testo;
@@ -104,7 +106,7 @@ component Linguetta inherits FocusScope {
             vertical-alignment: center;
             font-size: Tema.testo-corpo;
             font-weight: scelta ? 700 : 500;
-            color: scelta ? Tema.testo : Tema.testo-tenue;
+            color: scelta ? Tema.testo : Tema.testo-2;
             accessible-role: none;
         }
     }
@@ -114,7 +116,7 @@ component Linguetta inherits FocusScope {
         clicked => { root.scelta-da-clic(); }
     }
 
-    if root.has-focus: Anello { raggio: Tema.raggio-s; stretto: true; }
+    if root.has-focus: Anello { raggio: Tema.raggio-m; stretto: true; }
 }
 
 // Una riga della tabella: un elemento `list-item` col fuoco che legge tutte le sue celle.
@@ -198,7 +200,7 @@ component RigaTabella inherits FocusScope {
         return reject;
     }
 
-    if riga.gruppo != "": Etichetta {
+    if riga.gruppo != "": EtichettaMono {
         x: 12px;
         y: 0;
         width: root.width - 24px;
@@ -206,6 +208,7 @@ component RigaTabella inherits FocusScope {
         vertical-alignment: bottom;
         // Mono sempre maiuscolo (Narrator legge il gruppo dal testo della riga).
         text: riga.gruppo.to-uppercase();
+        color: Tema.testo-tenue;
         overflow: elide;
         accessible-role: none;
     }
@@ -214,7 +217,7 @@ component RigaTabella inherits FocusScope {
         y: testa;
         height: alto-riga;
         border-radius: Tema.raggio-s;
-        background: root.has-focus ? Tema.scheda-attiva : riga.striscia ? Tema.card-fondo : transparent;
+        background: root.has-focus ? Tema.g3 : riga.striscia ? Tema.card-fondo : transparent;
     }
 
     for cella[ci] in riga.celle: Text {
@@ -254,11 +257,12 @@ export component Schede inherits Rectangle {
 
     property <int> scelta: min(max(0, corrente), max(0, schede.length - 1));
     property <SchedaUi> attiva: schede[scelta];
-    property <length> alto-riga: 28px;
+    property <length> alto-riga: 32px;
     // L'intestazione di un gruppo (RC-54): un po' d'aria sopra e l'etichetta.
     property <length> alto-gruppo: 32px;
-    property <length> alto-pie: 30px;
-    property <length> alto-testa: 32px;
+    property <length> alto-pie: 32px;
+    // La riga delle schede: le linguette da 32 con 2 px d'aria sopra e sotto.
+    property <length> alto-testa: 36px;
     property <int> colonne: max(1, attiva.colonne.length);
     // La prima colonna (il nome) pesa un po' di più.
     property <length> unita: (self.width - 24px) / (colonne + 0.6);
@@ -392,13 +396,15 @@ export component Schede inherits Rectangle {
     }
 
     // Intestazione della tabella.
-    for c[ci] in attiva.colonne: Etichetta {
+    for c[ci] in attiva.colonne: EtichettaMono {
         x: 12px + (ci == 0 ? 0px : (ci + 0.6) * unita);
         y: alto-testa + 30px;
         width: (ci == 0 ? 1.6 : 1.0) * unita - 8px;
         height: 20px;
+        vertical-alignment: center;
         // Mono sempre maiuscolo (Narrator legge le colonne dal testo della riga).
         text: c.to-uppercase();
+        color: Tema.testo-tenue;
         horizontal-alignment: attiva.numeriche[ci] ? TextHorizontalAlignment.right : TextHorizontalAlignment.left;
         overflow: elide;
         accessible-role: none;
@@ -449,6 +455,16 @@ export component Schede inherits Rectangle {
                 in-vista => { root.mostra(ri); }
                 lasciata => { root.fuoco-in-tabella = false; }
             }
+        }
+
+        // La nostra barra di scorrimento (non quella della pagina web): si vede solo se le righe
+        // non stanno tutte.
+        Cursore {
+            x: parent.width - self.width - 4px;
+            y-pista: 0;
+            alto-pista: flick.height;
+            content-y: flick.content-y;
+            alto-contenuto: flick.content-height;
         }
 
         if attiva.righe.length == 0: Text {

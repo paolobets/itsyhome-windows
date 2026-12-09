@@ -800,7 +800,6 @@ const ECCEZIONI_MISURE: &[(&str, &str, usize, &str)] = &[
     ("assistente/ui/guscio/segno_livello.slint", "border-radius: 1px", 1, "segno del livello «informazione»: trattino 11 × 2"),
     ("assistente/ui/pillola.slint", "border-radius: 3px", 1, "barra del volume della pillola: 40 × 6, raggio metà altezza"),
     ("assistente/ui/pillola.slint", "Tema.caldo-2", 1, "occhi: il bagliore dell'allerta ha la tinta degli occhi"),
-    ("gestione/ui/cornice.slint", "Tema.petalo-1", 1, "marchio di Gestione: pallino con i tre petali"),
     // Barre e tracce sottili: il raggio è metà dello spessore (2 su 4, 1,5 su 3).
     ("assistente/ui/impianti/misure.slint", "border-radius: 2px", 4, "tracce da 4 px delle misure e del volume: raggio metà spessore"),
     // Dispositivi accesi: il colore è la loro tinta, non uno stato.

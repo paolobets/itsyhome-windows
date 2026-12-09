@@ -1,6 +1,6 @@
 // Cornice fidata della finestra di gestione (spec §3bis): la disegna l'assistente, non il
 // contenuto. Sotto la barra del titolo di Windows (R1-19, decisioni §14: Snap, ridimensiona, riduci
-// e chiudi sono quelli di sistema) il filo coi colori dei petali, come il pannello, poi la testata
+// e chiudi sono quelli di sistema) il filo da 1 px, poi la testata (gli occhi piccoli e fermi)
 // fidata e sotto l'area del contenuto ostile, coperta dal riquadro web (wry, figlio di questa
 // finestra) o, se il motore web manca, dal testo semplice del piano B.
 //
@@ -19,7 +19,8 @@
 // I token del tema sono quelli dell'assistente (un solo file: stessi colori e caratteri).
 import { Tema } from "../../assistente/ui/tema.slint";
 export { Tema }
-import { Etichetta } from "../../assistente/ui/componenti.slint";
+import { Cursore, EtichettaMono } from "../../assistente/ui/componenti.slint";
+import { Faccia, Occhi } from "../../assistente/ui/faccia.slint";
 import { Schede, SchedaUi, RigaUi } from "schede.slint";
 export { SchedaUi, RigaUi }
 
@@ -55,8 +56,10 @@ export component Cornice inherits Window {
     out property <length> alto-testata: 40px;
     out property <length> rientro: 8px;
     out property <length> sotto-linea: 7px;
-    // Il filo dei petali, come il bordo del pannello: 1,5 px arrotondato al pixel fisico.
-    property <length> filo: Tema.sul-pixel(1.5px);
+    // Il filo sotto la barra di Windows: 1 px arrotondato al pixel fisico, come ogni filo.
+    property <length> filo: Tema.filo-1;
+    // Gli occhi del marchio: quelli della faccia, più piccoli (0,8) e fermi.
+    property <float> scala-occhi: 0.8;
     property <length> contenuto-x: rientro;
     property <length> contenuto-y: alto-testata + sotto-linea;
     property <length> contenuto-l: root.width - 2 * contenuto-x;
@@ -121,22 +124,29 @@ export component Cornice inherits Window {
             background: Tema.filo;
         }
 
-        // Segno dell'assistente: un puntino coi colori dei petali.
-        Rectangle {
+        // Segno dell'assistente: i suoi occhi, piccoli e fermi (niente battito, niente bagliore).
+        occhi := Occhi {
+            attivo: false;
             x: 16px;
             y: filo + (alto-testata - filo - self.height) / 2;
-            width: 10px;
-            height: 10px;
-            border-radius: self.height / 2;
-            background: @linear-gradient(135deg, Tema.petalo-1 0%, Tema.petalo-3 50%, Tema.petalo-5 100%);
+            width: self.ingombro;
+            height: Faccia.altezza-occhio * scala-occhi;
+            larghezza-occhio: Faccia.larghezza-occhio * scala-occhi;
+            altezza-occhio: Faccia.altezza-occhio * scala-occhi;
+            spazio: Faccia.spazio-occhi * scala-occhi;
+            bagliore: transparent;
         }
 
         // Etichetta fidata (fissa, dell'assistente) e poi il titolo non fidato, in un altro stile.
-        etichetta := Etichetta {
-            x: 36px;
+        etichetta := EtichettaMono {
+            x: occhi.x + occhi.width + 12px;
             y: filo;
             height: alto-testata - filo;
+            vertical-alignment: center;
             text: con-schede ? "DETTAGLIO" : "CONTENUTO ESTERNO";
+            color: Tema.testo-tenue;
+            // Un testo visibile come gli altri: Narrator lo legge (il componente comune lo tace).
+            accessible-role: text;
         }
 
         titolo-testo := Text {
@@ -199,21 +209,35 @@ export component Cornice inherits Window {
         }
 
         // Piano B: testo semplice, solo se il motore web manca (stesso posto del riquadro web).
-        if piano-b: Flickable {
+        if piano-b: Rectangle {
             x: contenuto-x;
             y: contenuto-y;
             width: contenuto-l;
             height: contenuto-a;
-            content-height: max(self.height, corpo.preferred-height + 40px);
 
-            corpo := Text {
-                x: 24px;
-                y: 20px;
-                width: parent.width - 48px;
-                text: testo-semplice;
-                wrap: word-wrap;
-                font-size: Tema.testo-medio;
-                color: Tema.testo;
+            piano-flick := Flickable {
+                width: parent.width;
+                height: parent.height;
+                content-height: max(self.height, corpo.preferred-height + 40px);
+
+                corpo := Text {
+                    x: 24px;
+                    y: 20px;
+                    width: parent.width - 48px;
+                    text: testo-semplice;
+                    wrap: word-wrap;
+                    font-size: Tema.testo-medio;
+                    color: Tema.testo;
+                }
+            }
+
+            // La nostra barra di scorrimento (accanto al testo, non dentro).
+            Cursore {
+                x: parent.width - self.width - 4px;
+                y-pista: 0;
+                alto-pista: piano-flick.height;
+                content-y: piano-flick.content-y;
+                alto-contenuto: piano-flick.content-height;
             }
         }
     }

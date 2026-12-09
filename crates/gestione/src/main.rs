@@ -1211,4 +1211,175 @@ mod test {
         assert!(!premuto(COREWEBVIEW2_KEY_EVENT_KIND_KEY_UP));
         assert!(!premuto(COREWEBVIEW2_KEY_EVENT_KIND_SYSTEM_KEY_UP));
     }
+
+    // ── Giro grafico, Task 10: Gestione allineata a isola ───────────────────────────────────────
+
+    /// Il sorgente di un file di `ui/` senza i commenti `//` (fuori dalle stringhe).
+    fn sorgente(file: &str) -> String {
+        let testo = std::fs::read_to_string(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("ui").join(file)).expect("file .slint leggibile");
+        testo
+            .lines()
+            .map(|riga| {
+                let mut in_stringa = false;
+                let mut prima = ' ';
+                for (i, c) in riga.char_indices() {
+                    if c == '"' && prima != '\\' {
+                        in_stringa = !in_stringa;
+                    } else if !in_stringa && c == '/' && prima == '/' {
+                        return riga[..i - 1].to_owned();
+                    }
+                    prima = c;
+                }
+                riga.to_owned()
+            })
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
+
+    /// Il testo di un componente di `schede.slint`, fino al componente che segue.
+    fn componente(file: &str, nome: &str) -> String {
+        let testo = sorgente(file);
+        let inizio = testo.find(&format!("component {nome} ")).unwrap_or_else(|| panic!("componente {nome}"));
+        let resto = &testo[inizio + 1..];
+        let fine = ["\ncomponent ", "\nexport component "].iter().filter_map(|m| resto.find(m)).min().unwrap_or(resto.len());
+        resto[..fine].to_owned()
+    }
+
+    /// Le linguette sono alte 32 con il `raggio-m` e i colori del filtro: la scelta `g3` e 700, le
+    /// altre `testo-2` e 500 (non `testo-tenue`); la riga delle schede le contiene.
+    #[test]
+    fn linguette_32() {
+        use i_slint_backend_testing::ElementHandle;
+        let (c, _modello) = cornice_con(vec![scheda_di_prova("Spesa", 3), scheda_di_prova("Token", 2)]);
+        let lista = ElementHandle::find_by_accessible_label(&c, "Schede del dettaglio delle API").next().expect("tab-list");
+        let linguette: Vec<_> = ElementHandle::find_by_element_type_name(&c, "Linguetta").collect();
+        assert_eq!(linguette.len(), 2);
+        for l in &linguette {
+            assert_eq!(l.size().height, 32.0, "ogni linguetta è alta 32");
+            assert!(l.absolute_position().y + l.size().height <= lista.absolute_position().y + lista.size().height + 0.5, "la riga delle schede la contiene");
+        }
+        assert!(lista.size().height >= 32.0, "la testata è alta almeno 32");
+        let l = componente("schede.slint", "Linguetta");
+        assert!(l.contains("height: 32px;"));
+        assert!(l.contains("border-radius: Tema.raggio-m;"), "raggio del filtro");
+        assert!(l.contains("raggio: Tema.raggio-m;"), "anello col raggio della linguetta");
+        assert!(l.contains("scelta ? Tema.g3 : area.has-hover ? Tema.g2 : transparent"), "fondo del filtro");
+        assert!(l.contains("font-weight: scelta ? 700 : 500;"));
+        assert!(l.contains("color: scelta ? Tema.testo : Tema.testo-2;"));
+        assert!(!l.contains("testo-tenue"), "le linguette non scelte non sono `testo-tenue`");
+    }
+
+    /// Le righe sono alte 32 (con l'intestazione del gruppo, 32 più); la riga portata in vista con
+    /// Fine e con Inizio sta tutta dentro la tabella.
+    #[test]
+    fn righe_32() {
+        use i_slint_backend_testing::{AccessibleRole, ElementHandle};
+        use slint::platform::Key;
+        let mut chiavi = scheda_di_prova("Chiavi", 40);
+        chiavi.gruppi = vec![gestione_protocollo::GruppoDati { riga: 2, titolo: "Per modello".into() }];
+        let (c, _modello) = cornice_con(vec![chiavi]);
+        let riga = |testo: &str| {
+            ElementHandle::find_by_element_type_name(&c, "RigaTabella")
+                .find(|r| r.accessible_label().unwrap().ends_with(&format!("Nome: {testo}, Stato: Attiva")))
+                .unwrap_or_else(|| panic!("riga {testo}"))
+        };
+        assert_eq!(riga("Chiavi 0").size().height, 32.0, "riga alta 32");
+        assert_eq!(riga("Chiavi 2").size().height, 64.0, "riga con intestazione: 32 più 32");
+        let s = sorgente("schede.slint");
+        assert!(s.contains("property <length> alto-riga: 32px;"));
+        assert!(s.contains("property <length> alto-testa: 36px;"));
+        let tabella = || {
+            ElementHandle::find_by_accessible_label(&c, "Chiavi").find(|e| e.accessible_role() == Some(AccessibleRole::List)).expect("tabella")
+        };
+        let in_vista = |testo: &str| {
+            let (r, t) = (riga(testo), tabella());
+            let (py, pt) = (r.absolute_position().y, t.absolute_position().y);
+            assert!(py >= pt - 0.5 && py + r.size().height <= pt + t.size().height + 0.5, "{testo} non è tutta in vista: {py} +{} su {pt} +{}", r.size().height, t.size().height);
+        };
+        tasto(&c, Key::DownArrow);
+        tasto(&c, Key::End);
+        assert_eq!(etichetta_col_fuoco(&c), "Per modello · Nome: Chiavi 39, Stato: Attiva");
+        in_vista("Chiavi 39");
+        tasto(&c, Key::PageUp);
+        tasto(&c, Key::Home);
+        assert_eq!(etichetta_col_fuoco(&c), "Nome: Chiavi 0, Stato: Attiva");
+        in_vista("Chiavi 0");
+        // Una riga col gruppo sopra si porta in vista con la sua intestazione.
+        tasto(&c, Key::DownArrow);
+        tasto(&c, Key::DownArrow);
+        assert_eq!(etichetta_col_fuoco(&c), "Per modello · Nome: Chiavi 2, Stato: Attiva");
+        in_vista("Chiavi 2");
+    }
+
+    /// Nella testata gli occhi piccoli e fermi (scala 0,8, `attivo: false`) al posto del pallino
+    /// coi petali: nessun gradiente, nessun colore di petalo, nessun timer che parta.
+    #[test]
+    fn marchio_senza_petali() {
+        use i_slint_backend_testing::ElementHandle;
+        let s = sorgente("cornice.slint");
+        assert!(!s.contains("@linear-gradient"), "nessun gradiente di petali");
+        assert!(!s.contains("petalo-"), "nessun colore di petalo");
+        assert!(s.contains("Occhi {"), "gli occhi dell'assistente");
+        assert!(s.contains("attivo: false;"), "fermi: niente battito");
+        assert!(s.contains("property <float> scala-occhi: 0.8;"));
+        let (c, _modello) = cornice_con(vec![scheda_di_prova("Spesa", 1)]);
+        let occhi = ElementHandle::find_by_element_type_name(&c, "Occhi").next().expect("occhi nella testata");
+        // 6 e 12 px della faccia per 0,8: due occhi da 4,8 più 9,6 di spazio = 19,2 × 8.
+        assert!((occhi.size().width - 19.2).abs() < 0.05, "larghezza {}", occhi.size().width);
+        assert!((occhi.size().height - 8.0).abs() < 0.05, "altezza {}", occhi.size().height);
+        assert!(occhi.absolute_position().y >= 0.0 && occhi.absolute_position().y + occhi.size().height <= 40.0, "dentro la testata");
+    }
+
+    /// I pulsanti del pie sono quelli nuovi (32, raggio 9, 700): nessuna misura propria, e il pie è
+    /// alto abbastanza da non schiacciarli.
+    #[test]
+    fn pulsanti_nuovi_in_gestione() {
+        use i_slint_backend_testing::ElementHandle;
+        let (c, _modello) = cornice_con(vec![scheda_di_prova("Spesa", 3)]);
+        let pulsanti: Vec<_> = ElementHandle::find_by_element_type_name(&c, "Pulsante").collect();
+        assert_eq!(pulsanti.len(), 2, "«Apri la Console» e «Aggiorna»");
+        for p in &pulsanti {
+            assert_eq!(p.size().height, 32.0, "pulsante alto 32");
+        }
+        let s = sorgente("schede.slint");
+        assert!(s.contains("import { Anello, Cursore, EtichettaMono, Pulsante, TipoPulsante } from \"../../assistente/ui/componenti.slint\";"));
+        for vietata in ["altezza:", "raggio-pulsante", "grande:", "corpo-testo:"] {
+            assert!(!s.contains(vietata), "il pulsante non ha misure proprie: {vietata}");
+        }
+        assert!(s.contains("property <length> alto-pie: 32px;"));
+    }
+
+    /// Un solo colore per ruolo: i nomi mono (colonne, gruppi, «DETTAGLIO») sono `EtichettaMono`
+    /// in `testo-tenue`, come i gruppi delle Impostazioni, e la scheda non ne ha un altro (prima le
+    /// colonne erano `testo-2` sotto una nota `testo-tenue`). Gli scarti sono stati.
+    #[test]
+    fn un_colore_per_ruolo_nella_scheda() {
+        for file in ["schede.slint", "cornice.slint"] {
+            let s = sorgente(file);
+            assert!(!s.contains("Etichetta {"), "{file}: i nomi mono sono `EtichettaMono`");
+            assert!(s.matches("EtichettaMono {").count() >= 1, "{file}");
+        }
+        let schede = sorgente("schede.slint");
+        assert_eq!(schede.matches("EtichettaMono {").count(), 2, "colonne e gruppi");
+        // Ogni uso di EtichettaMono dichiara il suo colore.
+        for uso in schede.split("EtichettaMono {").skip(1).chain(sorgente("cornice.slint").split("EtichettaMono {").skip(1)) {
+            let corpo = uso.lines().take_while(|l| l.trim() != "}").collect::<Vec<_>>().join("\n");
+            assert!(corpo.contains("color: Tema.testo-tenue;"), "etichetta mono non `testo-tenue`: {corpo}");
+        }
+    }
+
+    /// La barra di scorrimento nostra è `Cursore` (`cursore-scorrimento`), sulla tabella e sul
+    /// piano B; i fili da 1 px della cornice sono `Tema.filo-1`.
+    #[test]
+    fn cursore_e_fili_nella_cornice() {
+        use i_slint_backend_testing::ElementHandle;
+        let schede = sorgente("schede.slint");
+        assert_eq!(schede.matches("Cursore {").count(), 1);
+        assert!(schede.contains("content-y: flick.content-y;") && schede.contains("alto-contenuto: flick.content-height;"));
+        let cornice = sorgente("cornice.slint");
+        assert_eq!(cornice.matches("Cursore {").count(), 1, "anche il piano B");
+        assert!(!cornice.contains("sul-pixel"), "i fili da 1 px sono `Tema.filo-1`");
+        let (c, _modello) = cornice_con(vec![scheda_di_prova("Chiavi", 40)]);
+        assert_eq!(ElementHandle::find_by_element_type_name(&c, "Cursore").count(), 1);
+    }
 }
