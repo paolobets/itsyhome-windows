@@ -1,6 +1,6 @@
 //! Il riassunto di Casa (Home Assistant): la scala per stato della carta.
 
-use super::{misura, riga, Azione, Riassunto, Tono, R1};
+use super::{azione_sul_testo, misura, riga, Azione, Riassunto, Tono, R1};
 use crate::orologio::temperatura_breve;
 use crate::ponte::{errore_del_portachiavi, frase_errore, riprovabile};
 use casa_core::eventi::StatoConnessione;
@@ -27,7 +27,7 @@ fn carta(tono: Tono, titolo: String, sec: String, sec_intera: String, azione: Op
 
 /// Riassunto con la riga già pronta (uguale per la carta e per Narrator).
 fn fisso(tono: Tono, titolo: impl Into<String>, testo: &str, azione: Option<Azione>) -> Riassunto {
-    let sec = riga(testo, azione.is_some());
+    let sec = riga(testo, azione_sul_testo(tono, azione.is_some()));
     carta(tono, titolo.into(), sec, testo.into(), azione)
 }
 
@@ -42,13 +42,14 @@ pub fn frase_errore_breve(e: &str) -> &'static str {
     }
 }
 
-/// Il titolo della carta connessa: «4 luci accese», «1 luce accesa», «Tutto spento». Col bottone
+/// Il titolo della carta connessa: «4 luci accese», «1 luce accesa», «Luci spente» (la stessa
+/// frase della testata della pagina, Giro grafico, Task 11a, 1B). Col bottone
 /// «Spegni tutte» il titolo ha 113 px: con tante luci accese «12 luci accese» non ci sta e resta
 /// «12 accese» (la carta dice già «CASA»), mai il vecchio «12 luci»; lo stesso per «1 luce accesa»,
 /// che col bottone sfora di 0,06 px.
 fn titolo_luci(accese: usize, con_azione: bool) -> String {
     let (intero, corto) = match accese {
-        0 => return "Tutto spento".into(),
+        0 => return "Luci spente".into(),
         1 => ("1 luce accesa".to_owned(), "1 accesa".to_owned()),
         n => (format!("{n} luci accese"), format!("{n} accese")),
     };
@@ -141,7 +142,12 @@ fn carta_di(stato: &StatoConnessione, menu: Option<&MenuData>, accese: usize, da
     }
     let collega = || azione(COLLEGA, "Collega", "collegamenti");
     match (stato, menu) {
-        (StatoConnessione::NonConfigurato, _) => fisso(Tono::Vuoto, "Da collegare", "Collega la casa", collega()),
+        // Carta da configurare (Task 11a, 6A): valore tenue, invito nella riga con la freccia.
+        (StatoConnessione::NonConfigurato, _) => {
+            let mut r = fisso(Tono::Vuoto, "Non collegata", "Collega la casa ›", collega());
+            r.sec_intera = "Collega la casa".into();
+            r
+        }
         (StatoConnessione::InConnessione, _) | (StatoConnessione::Connesso, None) => {
             fisso(Tono::Calmo, "Mi collego", "—", None)
         }
@@ -151,7 +157,7 @@ fn carta_di(stato: &StatoConnessione, menu: Option<&MenuData>, accese: usize, da
             let (temperature, intere) = temperature(m, spegni.is_some())
                 .unwrap_or_else(|| ("Nessun sensore".into(), "Nessun sensore".into()));
             // Le luci a parole, come la testata: «4 luci accese», mai «3 luci» (non si sa se accese
-            // o in tutto); a luci spente «Tutto spento» (Giro grafico, Task 7, A10).
+            // o in tutto); a luci spente «Luci spente» (Giro grafico, Task 7, A10; Task 11a, 1B).
             let titolo = titolo_luci(accese, spegni.is_some());
             let mut r = fisso(Tono::Calmo, titolo, &temperature, spegni);
             r.sec_intera = intere;
@@ -236,7 +242,8 @@ mod test {
     fn scala_per_stato() {
         use StatoConnessione as S;
         let r = riassunto(&S::NonConfigurato, None, None);
-        assert_eq!(vista(&r), (Tono::Vuoto, "Da collegare", "Collega la casa", Some("Collega")));
+        assert_eq!(vista(&r), (Tono::Vuoto, "Non collegata", "Collega la casa ›", Some("Collega")));
+        assert_eq!(r.sec_intera, "Collega la casa", "Narrator senza la freccia");
         assert_eq!(r.azione.map(|a| a.id), Some(COLLEGA));
         assert_eq!(vista(&riassunto(&S::InConnessione, None, None)), (Tono::Calmo, "Mi collego", "—", None));
 
@@ -266,8 +273,8 @@ mod test {
         assert_eq!(riassunto(&S::Connesso, Some(&casa(1, Some("21"), None)), None).titolo, "1 accesa", "col bottone «1 luce accesa» è 0,06 px oltre lo spazio");
         assert_eq!(riassunto(&S::Connesso, Some(&casa(1, Some("21"), None)), None).sec, "21° dentro");
         assert_eq!(riassunto(&S::Connesso, Some(&casa(1, None, Some(-3.0))), None).sec, "-3° fuori");
-        assert_eq!(vista(&riassunto(&S::Connesso, Some(&casa(0, Some("19.0"), Some(9.0))), None)), (Tono::Calmo, "Tutto spento", "19° dentro, 9° fuori", None));
-        assert_eq!(vista(&riassunto(&S::Connesso, Some(&casa(0, None, None)), None)), (Tono::Calmo, "Tutto spento", "Nessun sensore", None));
+        assert_eq!(vista(&riassunto(&S::Connesso, Some(&casa(0, Some("19.0"), Some(9.0))), None)), (Tono::Calmo, "Luci spente", "19° dentro, 9° fuori", None));
+        assert_eq!(vista(&riassunto(&S::Connesso, Some(&casa(0, None, None)), None)), (Tono::Calmo, "Luci spente", "Nessun sensore", None));
         assert_eq!(vista(&riassunto(&S::Connesso, Some(&casa(3, None, None)), None)), (Tono::Calmo, "3 luci accese", "Nessun sensore", Some("Spegni tutte")));
     }
 
@@ -283,7 +290,7 @@ mod test {
         let r = super::riassunto(&S::Connesso, Some(&m), 1, None);
         assert_eq!((r.titolo.as_str(), r.r1.fatto.as_str()), ("1 accesa", "1 luce accesa"));
         let r = super::riassunto(&S::Connesso, Some(&m), 0, None);
-        assert_eq!((r.titolo.as_str(), r.r1.fatto.as_str(), r.azione.is_none()), ("Tutto spento", "Luci spente", true));
+        assert_eq!((r.titolo.as_str(), r.r1.fatto.as_str(), r.azione.is_none()), ("Luci spente", "Luci spente", true));
         // Con un tocco in corso il conteggio è quello ottimistico, non quello del menu.
         let mut o = Ottimismo::<bool>::default();
         for id in ["light.l0", "light.l1", "light.l2", "light.l3"] {
@@ -388,13 +395,13 @@ mod test {
         assert!(!r.r1.fatto.contains('0') && !r.r1.valore.contains('0'), "nessuna luce accesa: «Luci spente»: {r:?}");
     }
  
-    /// A10: la carta dice «N luci accese» o «Tutto spento», mai «3 luci» (accese o in tutto?). Coi
+    /// A10: la carta dice «N luci accese» o «Luci spente», mai «3 luci» (accese o in tutto?). Coi
     /// numeri a due cifre, dove col bottone «Spegni tutte» il titolo intero non ci sta, «12 accese».
     #[test]
     fn carta_casa_luci_accese() {
         use StatoConnessione as S;
         let titolo = |n: usize| super::riassunto(&S::Connesso, Some(&casa(n, None, None)), n, None).titolo;
-        assert_eq!(titolo(0), "Tutto spento");
+        assert_eq!(titolo(0), "Luci spente");
         assert_eq!(titolo(1), "1 accesa", "col bottone «1 luce accesa» sfora di 0,06 px");
         assert_eq!(super::riassunto(&S::Connesso, Some(&casa(1, None, None)), 1, None).r1.fatto, "1 luce accesa");
         assert_eq!(titolo(4), "4 luci accese");

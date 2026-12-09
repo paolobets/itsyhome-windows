@@ -80,6 +80,10 @@ export component CartaVista inherits Rectangle {
     property <length> pieno: root.width - 2 * margine;
     property <length> spazio: azione-visibile ? pieno - 38px : pieno;
     property <bool> con-capsula: modulo.parola != "";
+    // Una carta da configurare (tono vuoto: «Non collegato», «Nessuno», Giro grafico Task 11a, 6A):
+    // valore e riga in grigio tenue, peso 500; l'invito sta nella riga e il bottone si vede solo
+    // al passaggio o col fuoco. Il valore pieno (bianco, 700) è delle carte vive.
+    property <bool> da-configurare: modulo.tono == TonoModuloUi.vuoto;
     property <bool> tessera: root.altezza < 100px;
     // Dal fondo: margine, riga (16), spazio, valore.
     property <length> fondo: tessera ? 10px : 12px;
@@ -145,12 +149,12 @@ export component CartaVista inherits Rectangle {
         text: root.modulo.titolo;
         opacity: root.copre ? 0 : 1;
         font-family: root.modulo.numerico ? Tema.carattere-mono : Tema.carattere;
-        font-weight: root.modulo.numerico ? 500 : 700;
+        font-weight: root.modulo.numerico || root.da-configurare ? 500 : 700;
         font-size: tessera ? (root.modulo.numerico ? Tema.testo-tessera : Tema.testo-tessera-piccolo)
             : (root.modulo.numerico ? Tema.testo-valore-mono : Tema.testo-valore);
         letter-spacing: tessera ? (root.modulo.numerico ? Tema.traccia-tessera-mono : Tema.traccia-tessera)
             : (root.modulo.numerico ? Tema.traccia-valore-mono : Tema.traccia-titolo);
-        color: Tema.testo;
+        color: root.da-configurare ? Tema.testo-tenue : Tema.testo;
         vertical-alignment: center;
         overflow: elide;
         accessible-role: none;
@@ -164,7 +168,7 @@ export component CartaVista inherits Rectangle {
         text: root.modulo.sec;
         opacity: root.copre ? 0 : 1;
         font-size: Tema.testo-piccolo;
-        color: Tema.testo-2;
+        color: root.da-configurare ? Tema.testo-tenue : Tema.testo-2;
         vertical-alignment: center;
         overflow: elide;
         accessible-role: none;

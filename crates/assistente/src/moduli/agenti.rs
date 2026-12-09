@@ -5,7 +5,7 @@
 //! terminale» (`sessione_dell_azione`), così carta e azione non possono dire due cose diverse.
 
 use super::misura::{larghezza, Stile, MARGINE, SPAZIO_CON_AZIONE, SPAZIO_PIENO};
-use super::{riga, riga_con_nome, Azione, Riassunto, Tono, R1};
+use super::{azione_sul_testo, riga, riga_con_nome, Azione, Riassunto, Tono, R1};
 use crate::attenzione::DatiPermesso;
 use crate::claude::{frase_errore_claude, id_sessione, nome_visto, strumento_italiano};
 use claude_hook::sessioni::{Sessione, Sessioni, Stato};
@@ -80,7 +80,7 @@ fn fisso(tono: Tono, titolo: String, testo: &str, azione: Option<Azione>) -> Ria
         tono,
         titolo,
         titolo_numerico: false,
-        sec: riga(testo, azione.is_some()),
+        sec: riga(testo, azione_sul_testo(tono, azione.is_some())),
         sec_intera: testo.into(),
         azione,
         r1: R1::default(),
@@ -171,7 +171,11 @@ pub fn riassunto(
 fn carta(collegato: bool, s: &Sessioni, limiti: (Option<&Limite>, Option<&Limite>), permessi: &[PermessoInAttesa]) -> Riassunto {
     if !collegato {
         let collega = Azione { id: COLLEGA, testo: "Collega".into(), icona: "spina", delicata: false };
-        return fisso(Tono::Vuoto, "Da collegare".into(), "Collega Claude", Some(collega));
+        // Carta da configurare (Giro grafico, Task 11a, 6A): il valore tenue, l'invito nella riga;
+        // il bottone si vede solo al passaggio o col fuoco. Per Narrator l'invito senza la freccia.
+        let mut r = fisso(Tono::Vuoto, "Non collegato".into(), "Collega Claude Code ›", Some(collega));
+        r.sec_intera = "Collega Claude Code".into();
+        return r;
     }
     if !permessi.is_empty() {
         return col_permesso(s, permessi);
@@ -199,15 +203,14 @@ fn carta(collegato: bool, s: &Sessioni, limiti: (Option<&Limite>, Option<&Limite
             r
         }
         Stato::Fatto => con_nome(Tono::Fatto, "Ha finito", ("", &nome, ""), ""),
+        // Giro grafico, Task 11a, 1B: la carta dice a parole cosa sta succedendo, «3 al lavoro» e
+        // sotto «{sessione} · {strumento}» (la sessione più urgente, come l'azione); nessun
+        // cronometro, nessun conto dei secondi: il testo cambia solo con le sessioni. I limiti
+        // (5 ore, 7 giorni) restano nella carta a riposo e nella pagina.
         Stato::Lavora => {
             let titolo = format!("{} al lavoro", s.lavorano());
-            match limite(true) {
-                Some(l) => fisso(Tono::Attivo, titolo, &l, azione_terminale()),
-                None => {
-                    let strumento = strumento_italiano(una.strumento.as_deref());
-                    con_nome(Tono::Attivo, &titolo, ("", &nome, &format!(" · {strumento}")), &strumento)
-                }
-            }
+            let strumento = strumento_italiano(una.strumento.as_deref());
+            con_nome(Tono::Attivo, &titolo, ("", &nome, &format!(" · {strumento}")), &strumento)
         }
     }
 }
@@ -286,22 +289,22 @@ mod test {
 
         let vuote = Sessioni::new();
         let r = riassunto(false, &vuote, limiti);
-        assert_eq!(vista(&r), (Tono::Vuoto, "Da collegare", "Collega Claude", Some("Collega")));
+        assert_eq!(vista(&r), (Tono::Vuoto, "Non collegato", "Collega Claude Code ›", Some("Collega")));
+        assert_eq!(r.sec_intera, "Collega Claude Code", "Narrator senza la freccia");
         assert_eq!(r.azione.as_ref().map(|a| a.id), Some(COLLEGA));
         assert_eq!(r.r1.fatto, "Da collegare");
 
-        // Al lavoro: il limite più alto col nome; senza limiti nome e strumento.
+        // Al lavoro (1B): «N al lavoro» e sotto la sessione più recente col suo strumento, con i
+        // limiti o senza: i limiti non entrano nella carta di chi lavora.
         let lavora = sessioni(&[("a", TipoEvento::PreToolUse), ("b", TipoEvento::UserPromptSubmit)]);
         let r = riassunto(true, &lavora, limiti);
-        assert_eq!(vista(&r), (Tono::Attivo, "2 al lavoro", "Claude 7 gg: 61 %", Some("Apri il terminale")));
+        assert_eq!(vista(&r), (Tono::Attivo, "2 al lavoro", "prog-b · Pensa", Some("Apri il terminale")));
         assert_eq!(r.azione.as_ref().map(|a| a.id), Some(TERMINALE));
         assert_eq!(r.r1.fatto, "2 al lavoro");
         let r = riassunto(true, &sessioni(&[("a", TipoEvento::PreToolUse)]), nessuno);
         assert_eq!(r.r1.fatto, "1 al lavoro");
         assert_eq!(vista(&r), (Tono::Attivo, "1 al lavoro", "prog-a · Modifica", Some("Apri il terminale")));
-        // A parità vince il limite delle 5 ore solo se è più alto.
-        let alto = limite(80.0);
-        assert_eq!(riassunto(true, &lavora, (Some(&alto), Some(&sette))).sec, "Claude 5 ore: 80 %");
+        assert_eq!(riassunto(true, &sessioni(&[("a", TipoEvento::PreToolUse)]), limiti).sec, "prog-a · Modifica");
 
         // L'errore: «{nome}: {frase}» per Narrator; accanto al bottone anche la frase più corta
         // non lascia al nome lo spazio minimo, la carta dice la frase.
@@ -381,7 +384,7 @@ mod test {
         assert_eq!(vista(&r), (Tono::Guarda, "Tocca a te", "prog-a", Some("Apri il terminale")));
         // Scollegata i permessi non contano (la pagina non li porta): resta «Da collegare».
         let r = super::riassunto(false, &s, limiti, &[(mia.as_str(), &d)]);
-        assert_eq!((r.tono, r.titolo.as_str(), r.r1.fatto.as_str()), (Tono::Vuoto, "Da collegare", "Da collegare"));
+        assert_eq!((r.tono, r.titolo.as_str(), r.r1.fatto.as_str()), (Tono::Vuoto, "Non collegato", "Da collegare"));
 
         // Titolo e riga stanno nella carta, anche con un nome lunghissimo e lo strumento più lungo.
         let mut lunga = sessioni(&[("a", TipoEvento::PermissionRequest)]);
@@ -520,21 +523,19 @@ mod test {
         assert_eq!(controlla("agenti", &r), Ok(()));
     }
  
-    /// A10: la riga della carta è il limite più alto col suo nome («Claude 5 ore: 5 %»), non «5 ore
-    /// 5 %»; accanto al bottone, se non ci sta intero, la finestra si abbrevia e il nome resta.
+    /// A10: la riga della carta a riposo è il limite più alto col suo nome («Claude 5 ore: 5 %»),
+    /// non «5 ore 5 %»; accanto al bottone, se non ci sta intero, la finestra si abbrevia e il nome
+    /// resta. Chi lavora (Task 11a, 1B) dice la sessione, non il limite.
     #[test]
     fn carta_agenti_limite_col_nome() {
         let (poco, tanto) = (limite(5.0), limite(3.0));
         let lavora = sessioni(&[("a", TipoEvento::PreToolUse)]);
-        assert_eq!(riassunto(true, &lavora, (Some(&poco), Some(&tanto))).sec, "Claude 5 ore: 5 %");
+        assert_eq!(riassunto(true, &lavora, (Some(&poco), Some(&tanto))).sec, "prog-a · Modifica", "chi lavora dice la sessione");
         // Senza bottone (nessuna sessione di cui parlare) c'è spazio per la finestra intera.
         let riposo = Sessioni::new();
         assert_eq!(riassunto(true, &riposo, (Some(&tanto), Some(&poco))).sec, "Claude 7 giorni: 5 %");
-        // Col bottone «Claude 7 giorni: 61 %» non ci sta: «7 gg», mai il nome tagliato.
+        assert_eq!(riassunto(true, &riposo, (Some(&poco), Some(&tanto))).sec, "Claude 5 ore: 5 %");
         let sette = limite(61.0);
-        let r = riassunto(true, &lavora, (None, Some(&sette)));
-        assert_eq!(r.sec, "Claude 7 gg: 61 %");
-        assert!(r.sec.starts_with("Claude "));
         for r in [riassunto(true, &lavora, (Some(&poco), Some(&sette))), riassunto(true, &riposo, (Some(&limite(100.0)), None))] {
             assert_eq!(controlla("agenti", &r), Ok(()), "{r:?}");
             assert!(!r.sec.ends_with('…'));

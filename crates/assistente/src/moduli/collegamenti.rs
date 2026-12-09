@@ -1,6 +1,7 @@
 //! Il riassunto dei Collegamenti: quanti sono e quello che l'utente apre di più.
 
-use super::{riga_con_nome, Azione, Riassunto, Tono, R1};
+use super::misura::{accorcia, Stile, MARGINE, SPAZIO_PIENO};
+use super::{Azione, Riassunto, Tono, R1};
 use casa_core::config::Collegamento;
 
 /// «Apri {nome}»: il collegamento più usato, come un clic sulla sua card.
@@ -16,32 +17,30 @@ pub fn piu_usato(c: &[Collegamento]) -> Option<&Collegamento> {
     c.iter().reduce(|migliore, x| if (x.lanci, x.ultimo_lancio) > (migliore.lanci, migliore.ultimo_lancio) { x } else { migliore })
 }
 
-/// La carta dei Collegamenti. Nessun conteggio è mai «0»: senza collegamenti la carta è vuota e
-/// propone di aggiungerne uno. Il bottone lascia al titolo 113 px: «4 collegamenti» (18 px) non ci
-/// sta, quindi il titolo è il numero (mono, grande) e la parola è quella della carta,
-/// «COLLEGAMENTI», la stessa della scheda («COLLEG.»), della pagina e di Narrator; mai «link»
-/// (Giro grafico, Task 7, A11). La riga è «Più usato: {nome}».
+/// La carta dei Collegamenti (Giro grafico, Task 11a, 1B): il valore è il nome del collegamento più
+/// usato, quello che apre il pulsante, e la riga dice «il più usato di N» (con uno solo, «unico
+/// collegamento»). Il nome ha tutto lo spazio a riposo (il bottone si vede solo al passaggio) e se
+/// non ci sta si taglia con l'ellissi misurata, non il resto; per Narrator resta intero nell'azione («Apri {nome}»). Nessun conteggio è mai «0»:
+/// senza collegamenti la carta è da configurare («Nessuno», tenue) e invita ad aggiungerne uno.
 pub fn riassunto(c: &[Collegamento]) -> Riassunto {
     let Some(primo) = piu_usato(c) else {
         return Riassunto {
             tono: Tono::Vuoto,
             titolo: "Nessuno".into(),
             titolo_numerico: false,
-            sec: "Aggiungine uno".into(),
-            sec_intera: "Aggiungine uno".into(),
+            sec: "Aggiungi un collegamento ›".into(),
+            sec_intera: "Aggiungi un collegamento".into(),
             azione: Some(Azione { id: AGGIUNGI, testo: "Aggiungi".into(), icona: "piu", delicata: false }),
             r1: R1 { fatto: "Nessun collegamento".into(), valore: String::new() },
         };
     };
-    let intera = format!("Più usato: {}", primo.nome);
-    // Se per il nome non resta spazio leggibile, la riga dice solo «Più usato».
-    let sec = riga_con_nome("Più usato: ", &primo.nome, "", true).unwrap_or_else(|| "Più usato".into());
+    let riga = if c.len() == 1 { "unico collegamento".to_owned() } else { format!("il più usato di {}", c.len()) };
     Riassunto {
         tono: Tono::Calmo,
-        titolo: c.len().to_string(),
-        titolo_numerico: true,
-        sec,
-        sec_intera: intera,
+        titolo: accorcia(&primo.nome, Stile::Titolo, SPAZIO_PIENO - MARGINE),
+        titolo_numerico: false,
+        sec: riga.clone(),
+        sec_intera: riga,
         azione: Some(Azione { id: APRI, testo: format!("Apri {}", primo.nome), icona: "collegamenti", delicata: false }),
         r1: R1 { fatto: if c.len() == 1 { "1 collegamento".into() } else { format!("{} collegamenti", c.len()) }, valore: String::new() },
     }
@@ -51,7 +50,7 @@ pub fn riassunto(c: &[Collegamento]) -> Riassunto {
 mod test {
     use super::*;
     use crate::moduli::controlla;
-    use crate::moduli::misura::{larghezza, Stile, MARGINE, SPAZIO_R1};
+    use crate::moduli::misura::{larghezza, Stile, MARGINE, SPAZIO_PIENO, SPAZIO_R1};
 
     fn col(id: &str, nome: &str, lanci: u32, ultimo: i64) -> Collegamento {
         Collegamento { id: id.into(), nome: nome.into(), url: format!("https://{id}.esempio.lan"), lanci, ultimo_lancio: ultimo }
@@ -75,16 +74,17 @@ mod test {
         assert_eq!(id_piu_usato(&[]), None);
     }
 
+    /// Task 11a, 1B: il valore è il nome del più usato, la riga «il più usato di N».
     #[test]
-    fn scala_per_numero() {
+    fn scala_per_nome() {
         let r = riassunto(&[col("nas", "NAS", 0, 0)]);
-        assert_eq!((r.tono, r.titolo.as_str(), r.sec.as_str()), (Tono::Calmo, "1", "Più usato: NAS"));
-        assert!(r.titolo_numerico);
+        assert_eq!((r.tono, r.titolo.as_str(), r.sec.as_str()), (Tono::Calmo, "NAS", "unico collegamento"));
+        assert!(!r.titolo_numerico);
         let a = r.azione.expect("azione");
         assert_eq!((a.id, a.testo.as_str()), (APRI, "Apri NAS"));
         let r = riassunto(&[col("a", "A", 1, 5), col("b", "Proxmox", 4, 9), col("c", "C", 2, 1)]);
-        assert_eq!((r.titolo.as_str(), r.sec.as_str()), ("3", "Più usato: Proxmox"));
-        assert_eq!(r.sec_intera, "Più usato: Proxmox");
+        assert_eq!((r.titolo.as_str(), r.sec.as_str()), ("Proxmox", "il più usato di 3"));
+        assert_eq!(r.sec_intera, "il più usato di 3");
         assert_eq!(r.azione.map(|a| a.testo), Some("Apri Proxmox".to_owned()));
     }
 
@@ -130,17 +130,17 @@ mod test {
         assert_eq!(r.r1.fatto, "Nessun collegamento");
     }
 
-    /// Un nome di 40 «W»: nella carta ellissi, intero per Narrator e nel bottone; il registro non
-    /// scarta il riassunto.
+    /// Un nome di 40 «W»: nel valore della carta ellissi (misurata, il numero non c'è più), intero
+    /// nel bottone; il registro non scarta il riassunto.
     #[test]
     fn piu_usato_con_nome_lunghissimo() {
         let nome = "W".repeat(40);
         let r = riassunto(&[col("a", &nome, 4, 1), col("b", "Altro", 1, 1)]);
         assert_eq!(controlla("collegamenti", &r), Ok(()), "{r:?}");
-        assert!(r.sec.ends_with('…'), "ellissi nella carta: {}", r.sec);
-        assert!(r.sec.starts_with("Più usato: "), "{}", r.sec);
-        assert_eq!(r.sec_intera, format!("Più usato: {nome}"), "intero per Narrator");
-        assert_eq!(r.azione.map(|a| a.testo), Some(format!("Apri {nome}")), "intero anche nel bottone");
+        assert!(r.titolo.ends_with('…') && r.titolo.starts_with('W'), "ellissi nel valore: {}", r.titolo);
+        assert!(larghezza(&r.titolo, Stile::Titolo) <= SPAZIO_PIENO - MARGINE, "{}", r.titolo);
+        assert_eq!(r.sec, "il più usato di 2");
+        assert_eq!(r.azione.map(|a| a.testo), Some(format!("Apri {nome}")), "intero nel bottone, per Narrator");
         // Il registro accetta il riassunto.
         let mut reg = crate::moduli::registro::Registro::nuovo(&[]);
         assert_eq!(reg.aggiorna("collegamenti", riassunto(&[col("a", &nome, 4, 1)])), Ok(true));
@@ -151,7 +151,8 @@ mod test {
     fn nessun_collegamento() {
         let r = riassunto(&[]);
         assert_eq!(controlla("collegamenti", &r), Ok(()));
-        assert_eq!((r.tono, r.titolo.as_str(), r.sec.as_str()), (Tono::Vuoto, "Nessuno", "Aggiungine uno"));
+        assert_eq!((r.tono, r.titolo.as_str(), r.sec.as_str()), (Tono::Vuoto, "Nessuno", "Aggiungi un collegamento ›"));
+        assert_eq!(r.sec_intera, "Aggiungi un collegamento", "Narrator senza la freccia");
         assert!(!r.titolo.contains('0') && !r.sec.contains('0'), "{r:?}");
         let a = r.azione.expect("azione");
         assert_eq!((a.id, a.testo.as_str()), (AGGIUNGI, "Aggiungi"));

@@ -3924,7 +3924,7 @@ pub(crate) mod test {
         let veri = luci_accese_ora(p.menu.borrow().as_ref().unwrap(), &Ottimismo::default()).len();
         assert_eq!(veri, 2, "il menu è quello di prima");
         assert_eq!(accese(&p), 0, "la vista ottimistica: nessuna luce accesa");
-        assert_eq!(carta_casa(&p), ("Tutto spento".into(), false), "la carta non ha più «Spegni tutte»");
+        assert_eq!(carta_casa(&p), ("Luci spente".into(), false), "la carta non ha più «Spegni tutte»");
         let r = casa::riassunto(&p.stato.borrow(), p.menu.borrow().as_deref(), accese(&p), None);
         assert!(r.azione.is_none() && r.r1.fatto == "Luci spente", "{r:?}");
 

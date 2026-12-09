@@ -437,8 +437,8 @@ mod test {
         ponte.moduli_nel_pannello(&p);
         let ids: Vec<String> = p.get_moduli().iter().map(|m| m.id.to_string()).collect();
         assert_eq!(ids, ["agenti", "casa", "pc", "collegamenti"]);
-        // Claude non collegato: «Da collegare» (vuoto), primo a parità di priorità con la casa calma.
-        assert_eq!(p.get_moduli().row_data(0).map(|m| m.titolo.to_string()).as_deref(), Some("Da collegare"));
+        // Claude non collegato: «Non collegato» (vuoto), primo a parità di priorità con la casa calma.
+        assert_eq!(p.get_moduli().row_data(0).map(|m| m.titolo.to_string()).as_deref(), Some("Non collegato"));
         assert_eq!(p.get_tono_isola(), TonoModuloUi::Vuoto);
 
         *ponte.pannello.borrow_mut() = p.as_weak();
@@ -460,7 +460,7 @@ mod test {
         let p = Pannello::new().expect("pannello");
         ponte.riempi(&p);
         ponte.pannello_aperto(&p);
-        assert_eq!(titolo(&p, 1), "Tutto spento");
+        assert_eq!(titolo(&p, 1), "Luci spente");
         ponte.ricevi(CasaEvento::Dati(Arc::new(menu(vec![], vec![vec![luce("light.a", true), luce("light.b", true)]]))));
         assert_eq!(titolo(&p, 1), "2 luci accese");
         assert_eq!(titolo(&p, 2), "—", "il PC aspetta il primo campione");
@@ -637,8 +637,8 @@ mod test {
             }
         });
         ponte.moduli_aggiorna("collegamenti");
-        assert_eq!(titolo(&p, 3), "2");
-        assert_eq!(p.get_moduli().row_data(3).map(|m| m.narratore.to_string()).as_deref(), Some("Collegamenti, 2, Più usato: NAS, modulo 4 di 4, azione: Apri NAS"));
+        assert_eq!(titolo(&p, 3), "NAS");
+        assert_eq!(p.get_moduli().row_data(3).map(|m| m.narratore.to_string()).as_deref(), Some("Collegamenti, NAS, il più usato di 2, modulo 4 di 4, azione: Apri NAS"));
 
         // Tutti a zero: il primo. Il bottone apre quello e il pannello si chiude.
         ponte.azione_modulo("collegamenti", crate::moduli::collegamenti::APRI);
@@ -648,7 +648,7 @@ mod test {
         // Proxmox con più lanci di NAS (1): diventa il più usato e la carta lo dice.
         ponte.casa().aggiorna_config(|c| c.collegamenti[1].lanci = 5);
         ponte.moduli_aggiorna("collegamenti");
-        assert!(p.get_moduli().row_data(3).is_some_and(|m| m.narratore.contains("Più usato: Proxmox")));
+        assert!(p.get_moduli().row_data(3).is_some_and(|m| m.narratore.starts_with("Collegamenti, Proxmox, il più usato di 2")));
         // Il browser non parte: il pannello resta aperto e il conteggio non sale. (Un tocco
         // appena fatto blocca i doppi clic fino alla chiusura: qui il pannello è «chiuso».)
         ponte.pannello_chiuso();
@@ -857,7 +857,7 @@ mod test {
         let p = Pannello::new().expect("pannello");
         ponte.riempi(&p);
         ponte.pannello_aperto(&p);
-        assert_eq!(titolo(&p, 1), "Tutto spento");
+        assert_eq!(titolo(&p, 1), "Luci spente");
         ponte.pannello_chiuso();
         let scritte = crate::ponte::RIGHE_SCRITTE.with(|c| c.get());
         for accese in [1, 3] {
@@ -865,11 +865,11 @@ mod test {
             ponte.ricevi(CasaEvento::Dati(Arc::new(menu(vec![], vec![luci]))));
         }
         assert!(ponte.moduli_vecchi.get(), "da rifare all'apertura");
-        assert_eq!(ponte.modello_moduli.row_data(1).map(|m| m.titolo.to_string()).as_deref(), Some("Tutto spento"), "modello fermo");
+        assert_eq!(ponte.modello_moduli.row_data(1).map(|m| m.titolo.to_string()).as_deref(), Some("Luci spente"), "modello fermo");
         // Il titolo uguale non basta (un modello riscritto con gli stessi valori passerebbe): le
         // scritture vere di `aggiorna_modello` in questo thread sono ferme.
         assert_eq!(crate::ponte::RIGHE_SCRITTE.with(|c| c.get()), scritte, "nessuna riga scritta a pannello chiuso");
-        assert_eq!(ponte.registro().nome_narrator(1), "Casa, Tutto spento, Nessun sensore, modulo 2 di 4", "registro fermo");
+        assert_eq!(ponte.registro().nome_narrator(1), "Casa, Luci spente, Nessun sensore, modulo 2 di 4", "registro fermo");
         ponte.ricevi(CasaEvento::Stato(StatoConnessione::Connesso));
         // Riapertura: i dati di adesso (l'ultimo), una volta sola.
         let p = Pannello::new().expect("pannello");

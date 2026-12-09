@@ -188,6 +188,13 @@ impl fmt::Display for FuoriMisura {
     }
 }
 
+/// Il bottone d'azione toglie spazio al testo della carta solo se si vede: una carta da configurare
+/// (tono vuoto, Giro grafico Task 11a, 6A) lo mostra solo al passaggio o col fuoco, e allora Slint
+/// accorcia da sé con l'ellissi; a riposo il testo ha tutto lo spazio.
+pub fn azione_sul_testo(tono: Tono, c_e_azione: bool) -> bool {
+    c_e_azione && tono != Tono::Vuoto
+}
+
 /// Lo spazio di un testo della carta: quello della carta (meno il bottone, se c'è l'azione) meno
 /// il margine fra questa misura e la resa di Slint.
 fn massimo(con_azione: bool) -> f32 {
@@ -219,12 +226,21 @@ pub fn riga_con_nome(prima: &str, nome: &str, dopo: &str, con_azione: bool) -> O
 /// Titolo e riga stanno nello spazio della carta (meno quello del bottone, se c'è l'azione),
 /// col margine fra questa misura e la resa di Slint.
 pub fn controlla(id: &'static str, r: &Riassunto) -> Result<(), FuoriMisura> {
-    let massimo = massimo(r.azione.is_some());
+    let massimo = massimo(azione_sul_testo(r.tono, r.azione.is_some()));
     let stile_titolo = if r.titolo_numerico { Stile::TitoloNumerico } else { Stile::Titolo };
     for (campo, testo, stile) in [("titolo", &r.titolo, stile_titolo), ("sec", &r.sec, Stile::Riga)] {
         let l = larghezza(testo, stile);
-        if l > massimo {
-            return Err(FuoriMisura { modulo: id, campo, larghezza: l, massimo });
+        // L'invito di una carta da configurare («Aggiungi un collegamento ›», 158 px) può essere più
+        // largo dei 154 della carta: Slint lo accorcia con «…», come nella bozza approvata (6A).
+        let tetto = match campo {
+            "sec" if r.tono == Tono::Vuoto => massimo * 1.25,
+            // Il nome del collegamento più usato ha tutto lo spazio a riposo (come nella bozza
+            // approvata, «Home Assistant»); col bottone in vista Slint lo accorcia con «…».
+            "titolo" if id == "collegamenti" => SPAZIO_PIENO - MARGINE,
+            _ => massimo,
+        };
+        if l > tetto {
+            return Err(FuoriMisura { modulo: id, campo, larghezza: l, massimo: tetto });
         }
     }
     // Il titolo della testata: caratteri e pixel (nello stile del titolo), poi il valore (caratteri).
@@ -424,6 +440,123 @@ mod test {
         let (rust, slint) = (larghezza(piu_largo, Stile::Titolo), misura.get_larghezza());
         assert!(slint <= SPAZIO_R1 + MARGINE, "«{piu_largo}»: Slint {slint}, spazio {SPAZIO_R1}");
         assert!((rust - slint).abs() <= MARGINE, "«{piu_largo}»: Rust {rust}, Slint {slint}");
+    }
+
+    /// Tre sessioni di Claude Code che lavorano (la più recente è `c`).
+    fn sessioni_di_prova(fra: std::time::Duration) -> claude_hook::sessioni::Sessioni {
+        use claude_hook::evento::{EventoHook, TipoEvento};
+        use std::time::Instant;
+        let mut s = claude_hook::sessioni::Sessioni::new();
+        let inizio = Instant::now();
+        for (i, (id, tipo)) in [("a", TipoEvento::PreToolUse), ("b", TipoEvento::PreToolUse), ("c", TipoEvento::PreToolUse)].into_iter().enumerate() {
+            let e = EventoHook {
+                sessione: id.into(),
+                tipo,
+                cartella: format!("prog-{id}"),
+                strumento: (tipo == TipoEvento::PreToolUse).then(|| "Edit".into()),
+                notifica: None,
+                errore: None,
+                riassunto: None,
+            };
+            s.ricevi(&e, inizio + fra + std::time::Duration::from_millis(i as u64));
+        }
+        s
+    }
+
+    /// Giro grafico, Task 11a (1B): le carte dicono la cosa che conta, a parole. Agenti: «3 al
+    /// lavoro» e sotto la sessione più recente col suo strumento; Collegamenti: il nome del più
+    /// usato e «il più usato di N», con «Nessuno» + invito se non ce n'è; Casa: la frase intera
+    /// «3 luci accese» (o «Luci spente») e la temperatura sotto, se c'è. I testi sono composti in
+    /// Rust, con esempi, e stanno nei limiti in pixel della carta.
+    #[test]
+    fn carte_dicono_la_cosa_che_conta() {
+        use crate::ponte::test::{luce, menu, sensore};
+        use casa_core::config::Collegamento;
+        use casa_core::eventi::StatoConnessione as S;
+        // Agenti.
+        let s = sessioni_di_prova(std::time::Duration::ZERO);
+        let r = agenti::riassunto(true, &s, (None, None), &[]);
+        assert_eq!((r.titolo.as_str(), r.sec.as_str()), ("3 al lavoro", "prog-c · Modifica"));
+        assert_eq!(controlla("agenti", &r), Ok(()));
+        // Anche con i limiti letti: la carta di chi lavora dice la sessione, non il limite.
+        let limite = claude_hook::Limite { percentuale: 61.0, azzera_alle: i64::MAX };
+        assert_eq!(agenti::riassunto(true, &s, (Some(&limite), None), &[]).sec, "prog-c · Modifica");
+        // Collegamenti: il più usato per nome, la riga col numero.
+        let col = |id: &str, nome: &str, lanci: u32| Collegamento { id: id.into(), nome: nome.into(), lanci, ..Default::default() };
+        let quattro = [col("a", "Proxmox", 2), col("b", "Home Assistant", 9), col("c", "NAS", 1), col("d", "Router", 0)];
+        let r = collegamenti::riassunto(&quattro);
+        assert_eq!((r.titolo.as_str(), r.sec.as_str(), r.titolo_numerico), ("Home Assistant", "il più usato di 4", false));
+        assert_eq!(controlla("collegamenti", &r), Ok(()));
+        let r = collegamenti::riassunto(&[]);
+        assert_eq!((r.titolo.as_str(), r.sec.as_str()), ("Nessuno", "Aggiungi un collegamento ›"));
+        assert_eq!(controlla("collegamenti", &r), Ok(()));
+        // Il nome che non sta nella carta si taglia con l'ellissi misurata, non il resto.
+        let r = collegamenti::riassunto(&[col("a", "Posta elettronica dell'ufficio amministrativo", 3)]);
+        assert!(r.titolo.ends_with('…') && r.titolo.starts_with("Posta"), "{}", r.titolo);
+        assert_eq!(controlla("collegamenti", &r), Ok(()));
+        // Casa: la frase intera, o «Luci spente»; la temperatura sotto se c'è.
+        let con_luci = |n: usize| {
+            let mut stanza: Vec<_> = (0..n).map(|i| luce(&format!("light.l{i}"), true)).collect();
+            stanza.push(sensore("sensor.t", "21.5", Some("°C")));
+            menu(vec![], vec![stanza])
+        };
+        let m = con_luci(3);
+        let r = casa::riassunto(&S::Connesso, Some(&m), 3, None);
+        assert_eq!((r.titolo.as_str(), r.sec.as_str()), ("3 luci accese", "21,5° dentro"));
+        assert_eq!(controlla("casa", &r), Ok(()));
+        let r = casa::riassunto(&S::Connesso, Some(&m), 0, None);
+        assert_eq!((r.titolo.as_str(), r.sec.as_str()), ("Luci spente", "21,5° dentro"));
+        let senza = menu(vec![], vec![vec![luce("light.l0", true)]]);
+        assert_eq!(casa::riassunto(&S::Connesso, Some(&senza), 1, None).sec, "Nessun sensore", "senza temperatura la riga lo dice");
+    }
+
+    /// Giro grafico, Task 11a (1B): niente cronometro e nessun ridisegno al secondo. I testi delle
+    /// carte non dipendono dall'ora (le stesse sessioni, a un'ora di distanza, dicono lo stesso) e
+    /// non contengono conti dei secondi; nessun `Timer` nei file della Panoramica e della carta.
+    #[test]
+    fn carte_senza_ridisegno_al_secondo() {
+        let subito = agenti::riassunto(true, &sessioni_di_prova(std::time::Duration::ZERO), (None, None), &[]);
+        let dopo = agenti::riassunto(true, &sessioni_di_prova(std::time::Duration::from_secs(3600)), (None, None), &[]);
+        assert_eq!(subito, dopo, "il testo non dipende da quanto dura il lavoro");
+        for t in [&subito.titolo, &subito.sec, &subito.sec_intera] {
+            let c: Vec<char> = t.chars().collect();
+            let cronometro = c.windows(3).any(|w| w[0].is_ascii_digit() && w[1] == ':' && w[2].is_ascii_digit());
+            assert!(!cronometro && !t.contains(" s ") && !t.contains("sec") && !t.contains("min"), "«{t}» sembra un cronometro");
+        }
+        let radice = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("ui/guscio");
+        for file in ["carta.slint", "panoramica.slint"] {
+            let testo = std::fs::read_to_string(radice.join(file)).expect("file della Panoramica");
+            let codice: String = testo.lines().map(|l| l.split("//").next().unwrap_or("")).collect::<Vec<_>>().join("\n");
+            assert!(!codice.contains("Timer"), "{file}: nessun timer nuovo nelle carte");
+        }
+    }
+
+    /// Giro grafico, Task 11a (6A): le carte da configurare (tono vuoto) hanno l'invito nella riga
+    /// con la freccia (per Narrator senza) e hanno tutto lo spazio a riposo: il bottone si vede
+    /// solo al passaggio o col fuoco, quindi il testo non si misura accanto a lui.
+    #[test]
+    fn carte_da_configurare_invito_in_riga() {
+        use casa_core::eventi::StatoConnessione as S;
+        let agenti = agenti::riassunto(false, &claude_hook::sessioni::Sessioni::new(), (None, None), &[]);
+        let casa = casa::riassunto(&S::NonConfigurato, None, 0, None);
+        let col = collegamenti::riassunto(&[]);
+        for (r, id, invito) in [
+            (&agenti, "agenti", "Collega Claude Code"),
+            (&casa, "casa", "Collega la casa"),
+            (&col, "collegamenti", "Aggiungi un collegamento"),
+        ] {
+            assert_eq!(r.tono, Tono::Vuoto, "{id}");
+            assert_eq!(r.sec, format!("{invito} ›"), "{id}: l'invito con la freccia");
+            assert_eq!(r.sec_intera, invito, "{id}: Narrator senza la freccia");
+            assert!(r.azione.is_some(), "{id}: l'azione c'è, si vede al passaggio");
+            assert_eq!(controlla(match id { "agenti" => "agenti", "casa" => "casa", _ => "collegamenti" }, r), Ok(()), "{id}");
+            // Lo spazio pieno, non quello accanto al bottone: l'invito più lungo sta a riposo.
+            assert!(!azione_sul_testo(r.tono, true), "{id}");
+        }
+        assert_eq!(agenti.titolo, "Non collegato");
+        assert_eq!(col.titolo, "Nessuno");
+        // Le carte vive no: il bottone, quando si vede, toglie spazio.
+        assert!(azione_sul_testo(Tono::Calmo, true) && azione_sul_testo(Tono::Attivo, true) && !azione_sul_testo(Tono::Calmo, false));
     }
 
     #[test]

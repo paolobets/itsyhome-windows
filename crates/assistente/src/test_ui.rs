@@ -3480,6 +3480,58 @@ mod accessibilita {
             .unwrap_or_else(|| panic!("nessun {id} nella carta {k}"))
     }
 
+    /// Giro grafico, Task 11a (6A): una carta da configurare (tono vuoto: «Non collegato»,
+    /// «Nessuno») ha il valore e la riga in grigio tenue (`testo-tenue`), non nel bianco delle
+    /// carte vive («Tutto regolare»); l'azione non si vede a riposo, solo al passaggio o col fuoco.
+    #[test]
+    fn carte_da_configurare_tenui() {
+        use crate::TonoModuloUi as T;
+        super::piattaforma_che_disegna();
+        let mut moduli = vec![
+            modulo("agenti", "Agenti", "Non collegato", Some("Collega")),
+            modulo("casa", "Casa", "3 luci accese", Some("Spegni tutte")),
+            modulo("pc", "PC", "Tutto regolare", None),
+            modulo("collegamenti", "Collegamenti", "Nessuno", Some("Aggiungi")),
+        ];
+        for (m, tono) in moduli.iter_mut().zip([T::Vuoto, T::Calmo, T::Calmo, T::Vuoto]) {
+            m.tono = tono;
+            m.sec = "Collega Claude Code ›".into();
+        }
+        let p = pannello_panoramica(ModelRc::new(VecModel::from(moduli)));
+        fine_arrivo();
+        let foto = p.window().take_snapshot().expect("il disegno del pannello");
+        let scala = foto.width() as f32 / p.window().size().to_logical(p.window().scale_factor()).width;
+        let tenue = rgb_del_token("testo-tenue");
+        // Il più chiaro dei punti di una regione, in una carta: il valore (24 sopra la riga) o la riga.
+        let chiarezza = |k: usize, (da, a): (f32, f32)| -> u8 {
+            let r = rettangolo(&posti(&p)[k]);
+            let (x0, x1) = ((r.0 + 14.0) as usize, (r.0 + 14.0 + 110.0) as usize);
+            ((r.1 + da) as usize..(r.1 + a) as usize)
+                .flat_map(|y| (x0..x1).map(move |x| (x, y)))
+                .map(|(x, y)| {
+                    let c = pixel(&foto, scala, x as f32, y as f32);
+                    c.0.max(c.1).max(c.2)
+                })
+                .max()
+                .unwrap_or(0)
+        };
+        let (valore, riga) = ((52.0, 76.0), (80.0, 96.0));
+        let tenue_max = tenue.0.max(tenue.1).max(tenue.2);
+        for k in [0, 3] {
+            assert!(chiarezza(k, valore) <= tenue_max + 4, "carta {k}: il valore è tenue ({} contro {tenue_max})", chiarezza(k, valore));
+            assert!(chiarezza(k, riga) <= tenue_max + 4, "carta {k}: la riga è tenue");
+        }
+        for k in [1, 2] {
+            assert!(chiarezza(k, valore) >= 240, "carta {k}: il valore delle carte vive è bianco ({})", chiarezza(k, valore));
+        }
+        // L'azione non si vede a riposo (trasparente), nemmeno sulle carte da configurare.
+        for k in [0, 3] {
+            let r = rettangolo(&posti(&p)[k]);
+            let (x, y) = (r.2 - 14.0 - 16.0, r.3 - 14.0 - 16.0);
+            assert_ne!(pixel(&foto, scala, x, y), (255, 255, 255), "carta {k}: niente bottone bianco a riposo");
+        }
+    }
+
     #[test]
     fn bersagli_uguali_in_rust_e_slint() {
         use crate::moduli::panoramica as r;
@@ -5532,15 +5584,15 @@ mod accessibilita {
             assert_eq!(scelte.borrow().len(), 1, "{vista}: Invio la spegne");
             scelte.borrow_mut().clear();
         }
-        // Con «N in attesa ›» accanto (Panoramica) la capsula si fa compatta: nessuno dei due arriva
-        // agli occhi (398 a 422).
+        // Con il contatore accanto (Panoramica; il più largo: «12 ti aspettano ›» con il suo segno)
+        // la capsula si fa compatta: nessuno dei due arriva agli occhi (398 a 422).
         p.set_vista("panoramica".into());
         fine_scorrimento();
-        p.set_in_attesa(12);
-        let (capsula, attesa) = (rettangolo(&elemento(&p, nome)), rettangolo(&elemento(&p, "12 in attesa")));
-        assert!(capsula.2 <= attesa.0, "la capsula prima di «12 in attesa»: {capsula:?} {attesa:?}");
-        assert!(attesa.2 <= 398.0 - 4.0, "«12 in attesa» non tocca gli occhi: {attesa:?}");
-        p.set_in_attesa(0);
+        crate::pannello::scrivi_in_attesa(&p, [12, 12, 0, 0], false);
+        let (capsula, attesa) = (rettangolo(&elemento(&p, nome)), rettangolo(&elemento(&p, "In attesa: 12 ti aspettano")));
+        assert!(capsula.2 <= attesa.0, "la capsula prima del contatore: {capsula:?} {attesa:?}");
+        assert!(attesa.2 <= 398.0 - 4.0, "il contatore non tocca gli occhi: {attesa:?}");
+        crate::pannello::scrivi_in_attesa(&p, [0; 4], false);
         let larga = elemento(&p, nome).size().width;
         assert!(larga > 100.0, "senza «in attesa» la capsula ha le parole: {larga}");
         // Acceso da Windows: solo il segno, senza croce, senza pulsante.
