@@ -403,25 +403,13 @@ export global NomeRete {
 // maiuscolo chi la usa (un `Text` non si può trasformare da dentro). Senza ruolo accessibile: il nome
 // lo dà chi la contiene. Ogni uso scrive comunque `accessible-role: none` (provato con
 // `scheda_attiva_ha_il_nome_e_lo_stato`: né il valore scritto qui né quello dell'uso bastano da
-// soli, e Narrator leggerebbe un secondo nome, «AGENTI», accanto a quello della scheda). Diversa da `Etichetta` qui sotto (12 px, la gestione). I gruppi delle Impostazioni sono questa, in `testo-tenue`.
+// soli, e Narrator leggerebbe un secondo nome, «AGENTI», accanto a quello della scheda). I gruppi delle Impostazioni, le colonne e i gruppi della gestione sono questa, in `testo-tenue`.
 export component EtichettaMono inherits Text {
     font-family: Tema.carattere-mono;
     font-weight: 500;
     font-size: Tema.etichetta-corpo;
     letter-spacing: Tema.traccia-etichetta;
     accessible-role: none;
-}
-
-// Etichetta di sezione in maiuscoletto mono (12 px, spaziata): la finestra di gestione. Per il
-// nome di una scheda, di una carta o di un gruppo delle Impostazioni c'è `EtichettaMono` (11 px,
-// token `Tema.etichetta-*`).
-export component Etichetta inherits Text {
-    font-family: Tema.carattere-mono;
-    font-size: Tema.testo-piccolo;
-    // Tracking .07em (spec §5.2): 12 px → 0,84.
-    letter-spacing: Tema.riga-alta-spaziatura;
-    color: Tema.testo-2;
-    vertical-alignment: center;
 }
 
 // Un selettore (M2, Task 4): un pulsante col valore scelto e «›» che apre l'elenco delle voci in

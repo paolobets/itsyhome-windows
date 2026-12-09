@@ -261,6 +261,8 @@ export component Schede inherits Rectangle {
     // L'intestazione di un gruppo (RC-54): un po' d'aria sopra e l'etichetta.
     property <length> alto-gruppo: 32px;
     property <length> alto-pie: 32px;
+    // La fascia a destra della tabella, dove sta il cursore di scorrimento (3 px, 4 px dal bordo).
+    property <length> fascia-cursore: 12px;
     // La riga delle schede: le linguette da 32 con 2 px d'aria sopra e sotto.
     property <length> alto-testa: 36px;
     property <int> colonne: max(1, attiva.colonne.length);
@@ -427,10 +429,11 @@ export component Schede inherits Rectangle {
         accessible-role: list;
         accessible-label: attiva.nome;
 
+        // A destra una fascia libera per il cursore: righe, strisce e anello finiscono prima.
         flick := Flickable {
             x: 0;
             y: 0;
-            width: parent.width;
+            width: parent.width - fascia-cursore;
             height: parent.height;
             content-width: self.width;
             content-height: max(self.height, n-righe * alto-riga + n-gruppi * alto-gruppo);

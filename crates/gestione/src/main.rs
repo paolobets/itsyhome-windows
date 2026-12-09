@@ -1245,12 +1245,37 @@ mod test {
         resto[..fine].to_owned()
     }
 
-    /// Le linguette sono alte 32 con il `raggio-m` e i colori del filtro: la scelta `g3` e 700, le
-    /// altre `testo-2` e 500 (non `testo-tenue`); la riga delle schede le contiene.
+    /// Il blocco `{ … }` che comincia alla riga che contiene `apertura`: fino alla prima riga che
+    /// è solo `}` con la stessa rientranza della riga di apertura.
+    fn blocco(testo: &str, apertura: &str) -> String {
+        let righe: Vec<&str> = testo.lines().collect();
+        let i = righe.iter().position(|r| r.contains(apertura)).unwrap_or_else(|| panic!("blocco «{apertura}» non trovato"));
+        let rientro = righe[i].len() - righe[i].trim_start().len();
+        let fine = righe[i + 1..]
+            .iter()
+            .position(|r| r.trim() == "}" && r.len() - r.trim_start().len() == rientro)
+            .unwrap_or_else(|| panic!("blocco «{apertura}» non chiuso"));
+        righe[i..=i + 1 + fine].join("\n")
+    }
+
+    /// Le linguette sono alte 32 (a runtime) con il `raggio-m` e i colori del filtro: la scelta `g3`
+    /// e 700, le altre `testo-2` e 500 (non `testo-tenue`). Colore, peso e raggio non si leggono dal
+    /// backend di prova (`ElementHandle` non dà le proprietà): stanno ancorati al blocco della
+    /// `Linguetta`. Col fuoco da tastiera l'anello sta dentro la linguetta scelta.
     #[test]
     fn linguette_32() {
         use i_slint_backend_testing::ElementHandle;
         let (c, _modello) = cornice_con(vec![scheda_di_prova("Spesa", 3), scheda_di_prova("Token", 2)]);
+        tasto(&c, slint::platform::Key::Tab);
+        assert_eq!(etichetta_col_fuoco(&c), "Spesa", "Tab porta il fuoco sulla linguetta scelta");
+        let anelli: Vec<_> = ElementHandle::find_by_element_type_name(&c, "Anello").collect();
+        assert_eq!(anelli.len(), 1, "un solo anello, quello della linguetta");
+        let scelta = ElementHandle::find_by_element_type_name(&c, "Linguetta").next().expect("linguetta");
+        let (pa, pl) = (anelli[0].absolute_position(), scelta.absolute_position());
+        assert!(
+            pa.x >= pl.x - 0.5 && pa.y >= pl.y - 0.5 && pa.x + anelli[0].size().width <= pl.x + scelta.size().width + 0.5 && pa.y + anelli[0].size().height <= pl.y + scelta.size().height + 0.5,
+            "l'anello sta nella linguetta"
+        );
         let lista = ElementHandle::find_by_accessible_label(&c, "Schede del dettaglio delle API").next().expect("tab-list");
         let linguette: Vec<_> = ElementHandle::find_by_element_type_name(&c, "Linguetta").collect();
         assert_eq!(linguette.len(), 2);
@@ -1260,7 +1285,6 @@ mod test {
         }
         assert!(lista.size().height >= 32.0, "la testata è alta almeno 32");
         let l = componente("schede.slint", "Linguetta");
-        assert!(l.contains("height: 32px;"));
         assert!(l.contains("border-radius: Tema.raggio-m;"), "raggio del filtro");
         assert!(l.contains("raggio: Tema.raggio-m;"), "anello col raggio della linguetta");
         assert!(l.contains("scelta ? Tema.g3 : area.has-hover ? Tema.g2 : transparent"), "fondo del filtro");
@@ -1285,9 +1309,6 @@ mod test {
         };
         assert_eq!(riga("Chiavi 0").size().height, 32.0, "riga alta 32");
         assert_eq!(riga("Chiavi 2").size().height, 64.0, "riga con intestazione: 32 più 32");
-        let s = sorgente("schede.slint");
-        assert!(s.contains("property <length> alto-riga: 32px;"));
-        assert!(s.contains("property <length> alto-testa: 36px;"));
         let tabella = || {
             ElementHandle::find_by_accessible_label(&c, "Chiavi").find(|e| e.accessible_role() == Some(AccessibleRole::List)).expect("tabella")
         };
@@ -1319,9 +1340,9 @@ mod test {
         let s = sorgente("cornice.slint");
         assert!(!s.contains("@linear-gradient"), "nessun gradiente di petali");
         assert!(!s.contains("petalo-"), "nessun colore di petalo");
-        assert!(s.contains("Occhi {"), "gli occhi dell'assistente");
-        assert!(s.contains("attivo: false;"), "fermi: niente battito");
-        assert!(s.contains("property <float> scala-occhi: 0.8;"));
+        // Fermi: `attivo` non si legge a runtime, si controlla dentro il blocco degli occhi.
+        let occhi_sorgente = blocco(&s, "occhi := Occhi {");
+        assert!(occhi_sorgente.contains("attivo: false;"), "fermi: niente battito\n{occhi_sorgente}");
         let (c, _modello) = cornice_con(vec![scheda_di_prova("Spesa", 1)]);
         let occhi = ElementHandle::find_by_element_type_name(&c, "Occhi").next().expect("occhi nella testata");
         // 6 e 12 px della faccia per 0,8: due occhi da 4,8 più 9,6 di spazio = 19,2 × 8.
@@ -1330,10 +1351,11 @@ mod test {
         assert!(occhi.absolute_position().y >= 0.0 && occhi.absolute_position().y + occhi.size().height <= 40.0, "dentro la testata");
     }
 
-    /// I pulsanti del pie sono quelli nuovi (32, raggio 9, 700): nessuna misura propria, e il pie è
-    /// alto abbastanza da non schiacciarli.
+    /// I pulsanti del pie sono i `Pulsante` comuni: a runtime alti 32 (il pie non li schiaccia) e
+    /// senza misure proprie. Raggio 9 e peso 700 non si leggono a runtime: li dà il componente e li
+    /// prova `pulsante_default_32_r9_700` nell'assistente.
     #[test]
-    fn pulsanti_nuovi_in_gestione() {
+    fn pulsanti_comuni_alti_32_in_gestione() {
         use i_slint_backend_testing::ElementHandle;
         let (c, _modello) = cornice_con(vec![scheda_di_prova("Spesa", 3)]);
         let pulsanti: Vec<_> = ElementHandle::find_by_element_type_name(&c, "Pulsante").collect();
@@ -1342,11 +1364,10 @@ mod test {
             assert_eq!(p.size().height, 32.0, "pulsante alto 32");
         }
         let s = sorgente("schede.slint");
-        assert!(s.contains("import { Anello, Cursore, EtichettaMono, Pulsante, TipoPulsante } from \"../../assistente/ui/componenti.slint\";"));
+        assert_eq!(s.matches("Pulsante {").count(), 2);
         for vietata in ["altezza:", "raggio-pulsante", "grande:", "corpo-testo:"] {
             assert!(!s.contains(vietata), "il pulsante non ha misure proprie: {vietata}");
         }
-        assert!(s.contains("property <length> alto-pie: 32px;"));
     }
 
     /// Un solo colore per ruolo: i nomi mono (colonne, gruppi, «DETTAGLIO») sono `EtichettaMono`
@@ -1356,7 +1377,6 @@ mod test {
     fn un_colore_per_ruolo_nella_scheda() {
         for file in ["schede.slint", "cornice.slint"] {
             let s = sorgente(file);
-            assert!(!s.contains("Etichetta {"), "{file}: i nomi mono sono `EtichettaMono`");
             assert!(s.matches("EtichettaMono {").count() >= 1, "{file}");
         }
         let schede = sorgente("schede.slint");
@@ -1368,18 +1388,32 @@ mod test {
         }
     }
 
-    /// La barra di scorrimento nostra è `Cursore` (`cursore-scorrimento`), sulla tabella e sul
-    /// piano B; i fili da 1 px della cornice sono `Tema.filo-1`.
+    /// La barra di scorrimento nostra è `Cursore` (`cursore-scorrimento`): sta nella tabella, scende
+    /// quando si scorre, e vive in una fascia a destra che le righe (strisce e anello) non toccano.
+    /// I fili da 1 px della cornice sono `Tema.filo-1` (la larghezza del bordo non si legge a runtime).
     #[test]
-    fn cursore_e_fili_nella_cornice() {
+    fn cursore_nella_sua_fascia() {
         use i_slint_backend_testing::ElementHandle;
-        let schede = sorgente("schede.slint");
-        assert_eq!(schede.matches("Cursore {").count(), 1);
-        assert!(schede.contains("content-y: flick.content-y;") && schede.contains("alto-contenuto: flick.content-height;"));
-        let cornice = sorgente("cornice.slint");
-        assert_eq!(cornice.matches("Cursore {").count(), 1, "anche il piano B");
-        assert!(!cornice.contains("sul-pixel"), "i fili da 1 px sono `Tema.filo-1`");
+        use slint::platform::Key;
+        assert!(!sorgente("cornice.slint").contains("sul-pixel"), "i fili da 1 px sono `Tema.filo-1`");
         let (c, _modello) = cornice_con(vec![scheda_di_prova("Chiavi", 40)]);
-        assert_eq!(ElementHandle::find_by_element_type_name(&c, "Cursore").count(), 1);
+        let cursore = || {
+            let mut v: Vec<_> = ElementHandle::find_by_element_type_name(&c, "Cursore").collect();
+            assert_eq!(v.len(), 1, "un solo cursore (il piano B non c'è)");
+            v.remove(0)
+        };
+        let righe = || ElementHandle::find_by_element_type_name(&c, "RigaTabella").collect::<Vec<_>>();
+        assert!(!righe().is_empty());
+        let in_cima = cursore().absolute_position().y;
+        for r in righe() {
+            assert!(r.absolute_position().x + r.size().width <= cursore().absolute_position().x - 4.0 + 0.5, "la riga finisce prima della fascia del cursore");
+        }
+        // Col fuoco sull'ultima riga la tabella è scesa e la barra con lei; l'anello è dentro la riga.
+        tasto(&c, Key::DownArrow);
+        tasto(&c, Key::End);
+        assert!(cursore().absolute_position().y > in_cima + 50.0, "il cursore scende con la tabella");
+        let anello = ElementHandle::find_by_element_type_name(&c, "Anello").next().expect("anello della riga");
+        let k = cursore();
+        assert!(anello.absolute_position().x + anello.size().width <= k.absolute_position().x - 4.0 + 0.5, "l'anello non tocca il cursore");
     }
 }

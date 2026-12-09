@@ -567,11 +567,10 @@ fn bordo_dei_campi_come_i_controlli() {
     assert!(campo.contains("Tema.errore : Tema.bordo-ctl"), "il bordo della casella non è bordo-ctl");
 }
 
-/// Il valore di `text:` di ogni `Etichetta { … }` (mono maiuscolo) nel sorgente, fino al `;`.
-fn testi_delle_etichette(sorgente: &str) -> Vec<String> {
+/// Il valore di `text:` di ogni `EtichettaMono { … }` (mono maiuscolo) nel sorgente, fino al `;`.
+fn testi_delle_etichette(sorgente: &str, marcatori: &[&str]) -> Vec<String> {
     let mut testi = Vec::new();
-    // `Etichetta` (gestione) e `EtichettaGruppo` (Impostazioni, l'EtichettaMono dei gruppi).
-    for marcatore in ["Etichetta {", "EtichettaGruppo {"] {
+    for marcatore in marcatori.iter().copied() {
         let mut resto = sorgente;
         while let Some(i) = resto.find(marcatore) {
             let dopo = &resto[i..];
@@ -590,10 +589,10 @@ fn testi_delle_etichette(sorgente: &str) -> Vec<String> {
 
 #[test]
 fn riconosce_i_testi_delle_etichette() {
-    let s = "a := Etichetta {\n  text: \"CPU\";\n}\nEtichetta { x: 1; }\nText { text: \"no\"; }\nEtichetta {\n text: a\n   ? b : c;\n}";
-    assert_eq!(testi_delle_etichette(s), ["\"CPU\"", "a\n   ? b : c"]);
+    let s = "a := EtichettaMono {\n  text: \"CPU\";\n}\nEtichettaMono { x: 1; }\nText { text: \"no\"; }\nEtichettaMono {\n text: a\n   ? b : c;\n}";
+    assert_eq!(testi_delle_etichette(s, &["EtichettaMono {"]), ["\"CPU\"", "a\n   ? b : c"]);
     // Anche l'etichetta dei gruppi delle Impostazioni.
-    assert_eq!(testi_delle_etichette("EtichettaGruppo {\n text: \"SISTEMA\";\n}"), ["\"SISTEMA\""]);
+    assert_eq!(testi_delle_etichette("EtichettaGruppo {\n text: \"SISTEMA\";\n}", &["EtichettaGruppo {"]), ["\"SISTEMA\""]);
 }
 
 #[test]
@@ -604,7 +603,11 @@ fn etichette_mono_in_maiuscolo() {
     let mut sbagliate = Vec::new();
     for file in file_slint() {
         let sorgente = std::fs::read_to_string(&file).expect("leggibile");
-        for testo in testi_delle_etichette(&sorgente) {
+        // `EtichettaGruppo` (Impostazioni, i gruppi) ovunque; `EtichettaMono` (colonne e gruppi) solo
+        // nella gestione: altrove il suo testo arriva già trasformato (misura, carte).
+        let gestione = file.to_string_lossy().replace('\\', "/").contains("gestione/ui");
+        let marcatori: &[&str] = if gestione { &["EtichettaMono {", "EtichettaGruppo {"] } else { &["EtichettaGruppo {"] };
+        for testo in testi_delle_etichette(&sorgente, marcatori) {
             let maiuscolo = |t: &str| {
                 let t = t.trim();
                 t.starts_with('"') && t.ends_with('"') && t.matches('"').count() == 2 && t == t.to_uppercase()
