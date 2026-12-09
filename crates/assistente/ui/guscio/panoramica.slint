@@ -11,7 +11,7 @@
 import { Tema, Movimento } from "../tema.slint";
 import { PulsanteTesto } from "../componenti.slint";
 import { Icone } from "../icone.slint";
-import { ModuloUi, VoceAttesaUi } from "../voci.slint";
+import { ModuloUi, VoceAttesaUi, LivelloUi } from "../voci.slint";
 import { Posto } from "carta.slint";
 import { VoceInAttesa } from "voce.slint";
 
@@ -79,6 +79,8 @@ export component Fascia inherits Rectangle {
     in property <string> testo;
     in property <string> nome;
     in property <string> avvisi;
+    in property <string> avvisi-nome;
+    in property <LivelloUi> avvisi-livello;
     in property <bool> zitta;
     // Fuoco e anello sugli avvisi li decide il pannello.
     in property <bool> fuoco-avvisi;
@@ -121,6 +123,8 @@ export component Fascia inherits Rectangle {
         x: punto.x + punto.preferred-width + 2px;
         y: (root.height - self.height) / 2;
         testo: root.avvisi;
+        nome: root.avvisi-nome;
+        livello: root.avvisi-livello;
         chiede-fuoco: con-avvisi && root.fuoco-avvisi;
         anello: con-avvisi && root.anello-avvisi;
         premuto => { root.avvisi-premuto(); }
@@ -155,6 +159,8 @@ export component Panoramica inherits Rectangle {
     in property <string> fascia-testo;
     in property <string> fascia-nome;
     in property <string> fascia-avvisi;
+    in property <string> avvisi-nome;
+    in property <LivelloUi> avvisi-livello;
     in property <bool> fuoco-avvisi;
     in property <bool> anello-avvisi;
     // Le misure della voce, per il pannello (che decide Invio e Ctrl+Invio).
@@ -220,6 +226,8 @@ export component Panoramica inherits Rectangle {
         testo: root.fascia-testo;
         nome: root.fascia-nome;
         avvisi: root.fascia-avvisi;
+        avvisi-nome: root.avvisi-nome;
+        avvisi-livello: root.avvisi-livello;
         zitta: root.voce-mostrata;
         fuoco-avvisi: root.orologio && root.fuoco-avvisi;
         anello-avvisi: root.anello-avvisi;

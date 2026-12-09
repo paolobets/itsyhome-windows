@@ -2698,11 +2698,11 @@ impl Ponte {
     /// attesa ›» della riga alta (nessuna se la prima, bloccante, ti aspetta al posto
     /// dell'orologio): scritti solo se cambiano.
     fn scrivi_moduli_in_attesa(&self, p: &Pannello) {
-        let (mut moduli, voci, voce_mostrata) = {
+        let (mut moduli, conteggi, voce_mostrata) = {
             let a = self.attese.borrow();
             let v = a.ordinate();
             let moduli: Vec<&'static str> = v.iter().map(|v| v.fonte.modulo()).collect();
-            (moduli, v.len(), v.first().is_some_and(|x| x.livello == Livello::Bloccante))
+            (moduli, crate::coda::conteggi(&a), v.first().is_some_and(|x| x.livello == Livello::Bloccante))
         };
         moduli.sort_unstable();
         moduli.dedup();
@@ -2710,7 +2710,7 @@ impl Ponte {
         if p.get_moduli_in_attesa() != n {
             p.set_moduli_in_attesa(n);
         }
-        crate::pannello::scrivi_in_attesa(p, voci, voce_mostrata);
+        crate::pannello::scrivi_in_attesa(p, conteggi, voce_mostrata);
         self.scrivi_fascia(p);
     }
 

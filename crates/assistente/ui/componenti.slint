@@ -1044,23 +1044,37 @@ export component PulsanteTesto inherits Rectangle {
     in property <string> nome: testo;
     in property <bool> anello;
     in property <bool> chiede-fuoco;
+    // Il livello del contatore delle voci in attesa (Giro grafico, Task 11a, 3A): la parola e la
+    // freccia prendono il colore del livello («ti aspetta» ambra, «da guardare» blu; le sole
+    // informazioni restano neutre) e, per i due livelli che chiamano, il segno davanti.
+    in property <LivelloUi> livello: LivelloUi.nessuno;
     callback premuto();
 
+    property <color> colore: root.livello == LivelloUi.nessuno ? Tema.testo-2 : Tema.colore-livello(root.livello);
+    property <bool> con-segno: root.livello == LivelloUi.bloccante || root.livello == LivelloUi.attenzione;
+    property <length> sporgenza: root.con-segno ? 19px : 0px;
+
     height: 32px;
-    width: etichetta.preferred-width + 8px + 4px + 14px + 12px;
+    width: etichetta.preferred-width + 8px + 4px + 14px + 12px + root.sporgenza;
     border-radius: self.height / 2;
     background: area.has-hover ? Tema.g3 : transparent;
     accessible-role: button;
     accessible-label: root.nome;
     accessible-action-default => { root.premuto(); }
 
-    etichetta := Text {
+    if root.con-segno: SegnoLivello {
         x: 8px;
+        y: (parent.height - self.height) / 2;
+        livello: root.livello;
+    }
+
+    etichetta := Text {
+        x: 8px + root.sporgenza;
         height: parent.height;
         text: root.testo;
         vertical-alignment: center;
         font-size: Tema.testo-corpo;
-        color: Tema.testo-2;
+        color: root.colore;
         accessible-role: none;
     }
 
@@ -1070,7 +1084,7 @@ export component PulsanteTesto inherits Rectangle {
         width: 14px;
         height: 14px;
         source: Icone.destra;
-        colorize: Tema.testo-2;
+        colorize: root.colore;
         accessible-role: none;
     }
 

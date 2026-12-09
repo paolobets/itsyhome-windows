@@ -10,6 +10,7 @@
 
 use super::misura::{larghezza, Stile};
 use super::Tono;
+use crate::attenzione::Livello;
 
 /// La voce che ti aspetta: «Nega» (il primo pulsante non delicato), l'altro pulsante («Consenti»
 /// o «Apri») e «+N in attesa ›».
@@ -101,6 +102,42 @@ pub fn in_attesa_non_mostrate(voci: usize, voce_mostrata: bool) -> usize {
     }
 }
 
+/// Il contatore delle voci in attesa della riga alta e della fascia dell'Orologio (Giro grafico,
+/// Task 11a, 3A): dice il livello più alto che c'è, nella sua parola e nel suo colore («1 ti
+/// aspetta ›», «2 da guardare ›», «5 avvisi ›»); la freccia è un'icona. `nome` è il testo per
+/// Narrator, con tutti i livelli: «In attesa: 1 ti aspetta, 4 quando vuoi».
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Contatore {
+    pub testo: String,
+    pub nome: String,
+    pub livello: Livello,
+}
+
+/// Il contatore per i conteggi di `coda::conteggi` (totale, ti aspetta, da guardare, quando vuoi);
+/// `None` senza voci.
+pub fn contatore(conteggi: [usize; 4]) -> Option<Contatore> {
+    let [_, aspettano, da_guardare, informazioni] = conteggi;
+    let (testo, livello) = if aspettano > 0 {
+        (if aspettano == 1 { "1 ti aspetta".to_owned() } else { format!("{aspettano} ti aspettano") }, Livello::Bloccante)
+    } else if da_guardare > 0 {
+        (format!("{da_guardare} da guardare"), Livello::Attenzione)
+    } else if informazioni > 0 {
+        (if informazioni == 1 { "1 avviso".to_owned() } else { format!("{informazioni} avvisi") }, Livello::Informazione)
+    } else {
+        return None;
+    };
+    let parti: Vec<String> = [
+        (aspettano, if aspettano == 1 { "ti aspetta" } else { "ti aspettano" }),
+        (da_guardare, "da guardare"),
+        (informazioni, "quando vuoi"),
+    ]
+    .into_iter()
+    .filter(|(n, _)| *n > 0)
+    .map(|(n, parola)| format!("{n} {parola}"))
+    .collect();
+    Some(Contatore { testo, nome: format!("In attesa: {}", parti.join(", ")), livello })
+}
+
 /// Le due modalità della Panoramica (spec §5.5), scelte in Impostazioni › Isola › Panoramica e
 /// salvate in `Config.panoramica`. Predefinita Griglia (decisione di Paolo, 20/11).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -170,10 +207,10 @@ impl Fascia {
 }
 
 /// La fascia per regola, non per frasi (07 §3.1.2): `avvisi` sono le voci in attesa che la
-/// Panoramica non mostra già (`in_attesa_non_mostrate`), `in_attesa_di_dati` i moduli che non
+/// Panoramica non mostra già (il contatore di `contatore`), `in_attesa_di_dati` i moduli che non
 /// hanno ancora dato il primo riassunto (al primo avvio). Con la voce che ti aspetta la fascia
 /// tace: la scelta la fa il pannello, che la nasconde.
-pub fn fascia(avvisi: usize, in_attesa_di_dati: usize) -> Fascia {
+pub fn fascia(avvisi: Option<&Contatore>, in_attesa_di_dati: usize) -> Fascia {
     let (testo, nome) = match in_attesa_di_dati {
         0 => ("Niente ti aspetta".to_owned(), "Niente ti aspetta".to_owned()),
         n => {
@@ -181,11 +218,7 @@ pub fn fascia(avvisi: usize, in_attesa_di_dati: usize) -> Fascia {
             (format!("Avvio in corso · {moduli} in attesa di dati"), format!("Avvio in corso, {moduli} in attesa di dati"))
         }
     };
-    let avvisi = match avvisi {
-        0 => String::new(),
-        1 => "1 avviso".to_owned(),
-        n => format!("{n} avvisi"),
-    };
+    let avvisi = avvisi.map_or_else(String::new, |c| c.testo.clone());
     Fascia { testo, avvisi, nome }
 }
 
@@ -351,17 +384,44 @@ mod test {
     /// che non hanno ancora dato dati. Il nome per Narrator senza «·» né freccia.
     #[test]
     fn fascia_per_regola() {
-        let f = fascia(0, 0);
+        let c = |a, g, i| contatore([a + g + i, a, g, i]);
+        let f = fascia(None, 0);
         assert_eq!((f.testo.as_str(), f.avvisi.as_str(), f.nome.as_str()), ("Niente ti aspetta", "", "Niente ti aspetta"));
-        let f = fascia(2, 0);
+        let f = fascia(c(0, 0, 2).as_ref(), 0);
         assert_eq!((f.testo.as_str(), f.avvisi.as_str()), ("Niente ti aspetta", "2 avvisi"));
         assert_eq!(f.come_si_legge(), "Niente ti aspetta · 2 avvisi ›");
-        assert_eq!(fascia(1, 0).avvisi, "1 avviso");
-        let f = fascia(0, 3);
+        assert_eq!(fascia(c(0, 0, 1).as_ref(), 0).avvisi, "1 avviso");
+        // Il contatore della fascia è quello della riga alta: dice il livello più alto.
+        assert_eq!(fascia(c(0, 2, 3).as_ref(), 0).avvisi, "2 da guardare");
+        let f = fascia(None, 3);
         assert_eq!(f.come_si_legge(), "Avvio in corso · 3 moduli in attesa di dati");
         assert_eq!(f.nome, "Avvio in corso, 3 moduli in attesa di dati");
-        assert_eq!(fascia(0, 1).testo, "Avvio in corso · 1 modulo in attesa di dati");
-        assert_eq!(fascia(2, 1).come_si_legge(), "Avvio in corso · 1 modulo in attesa di dati · 2 avvisi ›");
+        assert_eq!(fascia(None, 1).testo, "Avvio in corso · 1 modulo in attesa di dati");
+        assert_eq!(fascia(c(0, 0, 2).as_ref(), 1).come_si_legge(), "Avvio in corso · 1 modulo in attesa di dati · 2 avvisi ›");
+    }
+
+    /// Giro grafico, Task 11a (3A): il contatore dice il livello più alto, con la sua parola e il
+    /// suo livello (il colore lo dà `Tema.colore-livello`, provato in `contatore_dice_il_livello`
+    /// del pannello); Narrator dice tutti i livelli. Tre casi: un permesso con altre voci, due da
+    /// guardare, solo informazioni.
+    #[test]
+    fn contatore_testo_livello_e_nome() {
+        // Un permesso e quattro «quando vuoi».
+        let c = contatore([5, 1, 0, 4]).expect("ci sono voci");
+        assert_eq!((c.testo.as_str(), c.livello), ("1 ti aspetta", Livello::Bloccante));
+        assert_eq!(c.nome, "In attesa: 1 ti aspetta, 4 quando vuoi");
+        // Due da guardare presto.
+        let c = contatore([2, 0, 2, 0]).expect("ci sono voci");
+        assert_eq!((c.testo.as_str(), c.livello, c.nome.as_str()), ("2 da guardare", Livello::Attenzione, "In attesa: 2 da guardare"));
+        // Solo informazioni.
+        let c = contatore([5, 0, 0, 5]).expect("ci sono voci");
+        assert_eq!((c.testo.as_str(), c.livello, c.nome.as_str()), ("5 avvisi", Livello::Informazione, "In attesa: 5 quando vuoi"));
+        assert_eq!(contatore([1, 0, 0, 1]).map(|c| c.testo), Some("1 avviso".to_owned()));
+        // Più permessi: il plurale; tutti e tre i livelli nel nome.
+        let c = contatore([6, 2, 1, 3]).expect("ci sono voci");
+        assert_eq!(c.testo, "2 ti aspettano");
+        assert_eq!(c.nome, "In attesa: 2 ti aspettano, 1 da guardare, 3 quando vuoi");
+        assert_eq!(contatore([0, 0, 0, 0]), None, "senza voci niente contatore");
     }
 
     /// La scelta salvata: vuota, «griglia» e ogni valore sconosciuto (anche il «quadranti» di

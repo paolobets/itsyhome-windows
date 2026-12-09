@@ -105,6 +105,14 @@ export component Pannello inherits Window {
     // «N in attesa ›» della riga alta (`moduli::panoramica::in_attesa_non_mostrate`, scritto da
     // Rust solo quando cambia): le voci in attesa che la Panoramica non mostra già.
     in property <int> in-attesa;
+    // Il contatore della riga alta e della fascia (`moduli::panoramica::contatore`, Giro grafico,
+    // Task 11a, 3A): il livello più alto che c'è, con la sua parola («1 ti aspetta», «2 da
+    // guardare», «5 avvisi»), il livello per il colore e il nome per Narrator («In attesa: 1 ti
+    // aspetta, 4 quando vuoi»). Scritti da Rust solo quando cambiano.
+    in property <string> attesa-testo;
+    in property <string> attesa-nome;
+    in property <LivelloUi> attesa-livello: LivelloUi.nessuno;
+    out property <color> attesa-colore: Tema.colore-livello(root.attesa-livello);
     // La modalità della Panoramica (Impostazioni › Isola › Panoramica): 0 Griglia, 1 Orologio.
     // La scrive Rust all'apertura (`ModoPanoramica::indice`). Nell'Orologio «N in attesa ›» non
     // sta nella riga alta ma nella fascia («{n} avvisi ›», stesso bersaglio e posto di Tab).
@@ -1964,6 +1972,9 @@ export component Pannello inherits Window {
                 }
                 // Nell'Orologio gli avvisi li dice la fascia (stesso bersaglio, stesso posto di Tab).
                 in-attesa: vista == "panoramica" && !root.orologio ? root.in-attesa : 0;
+                attesa-testo: root.attesa-testo;
+                attesa-nome: root.attesa-nome;
+                attesa-livello: root.attesa-livello;
                 fuoco-in-attesa: da-tastiera && zona == Zona.attesa && vista == "panoramica" && !root.orologio && root.in-attesa > 0;
                 anello-in-attesa: da-tastiera && zona == Zona.attesa;
                 in-attesa-premuto => {
@@ -2035,6 +2046,8 @@ export component Pannello inherits Window {
                     fascia-testo: root.fascia-testo;
                     fascia-nome: root.fascia-nome;
                     fascia-avvisi: vista == "panoramica" && root.in-attesa > 0 ? root.fascia-avvisi : "";
+                    avvisi-nome: root.attesa-nome;
+                    avvisi-livello: root.attesa-livello;
                     fuoco-avvisi: da-tastiera && zona == Zona.attesa && vista == "panoramica" && root.in-attesa > 0;
                     anello-avvisi: da-tastiera && zona == Zona.attesa;
                     avvisi-premuto => {

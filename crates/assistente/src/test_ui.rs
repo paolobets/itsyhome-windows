@@ -4029,35 +4029,88 @@ mod accessibilita {
         assert_eq!(etichetta_col_fuoco(&p), "Agenti, Ti aspetta");
     }
 
-    /// Tre voci di attenzione (nessuna ti aspetta): «3 in attesa ›» nella riga alta (Narrator
-    /// senza la freccia), raggiungibile con Tab subito dopo la riga alta (C11), clic → Coda.
-    /// Con la voce che ti aspetta non c'è (le altre le conta il suo «+N»).
+    /// Tre voci di attenzione (nessuna ti aspetta): «3 da guardare ›» nella riga alta (Narrator
+    /// «In attesa: 3 da guardare», senza la freccia), raggiungibile con Tab subito dopo la riga alta
+    /// (C11), clic → Coda. Con la voce che ti aspetta non c'è (le altre le conta il suo «+N»).
     #[test]
     fn in_attesa_nella_riga_alta() {
         use slint::platform::Key;
         let voci: Vec<VoceAttesaUi> =
             (0..3).map(|i| voce_coda(&format!("a{i}"), &format!("Avviso {i}"), LivelloUi::Attenzione, "Guarda presto · Casa", false)).collect();
         let (p, _) = panoramica_con_voci(ModelRc::new(VecModel::from(voci)));
-        crate::pannello::scrivi_in_attesa(&p, 3, false);
-        let riga = elemento(&p, "3 in attesa");
+        crate::pannello::scrivi_in_attesa(&p, [3, 0, 3, 0], false);
+        let riga = elemento(&p, "In attesa: 3 da guardare");
         assert_eq!(riga.accessible_role(), Some(AccessibleRole::Button));
         assert!(riga.absolute_position().y < 44.0, "nella riga alta");
         assert!(elemento(&p, "09:45").size().height > 0.0, "senza voce bloccante l'orologio resta");
         tasto(&p, Key::Tab);
-        assert_eq!(etichetta_col_fuoco(&p), "3 in attesa", "prima delle carte");
+        assert_eq!(etichetta_col_fuoco(&p), "In attesa: 3 da guardare", "prima delle carte");
         tasto(&p, Key::Tab);
         assert_eq!(etichetta_col_fuoco(&p), "Agenti, 2 al lavoro");
         con_modificatori_pannello(&p, &[Key::Shift], Key::Tab);
         tasto(&p, Key::Return);
         assert_eq!(p.get_vista(), "coda", "Invio apre la Coda");
         p.set_vista("panoramica".into());
-        let (x, y) = centro(&elemento(&p, "3 in attesa"));
+        let (x, y) = centro(&elemento(&p, "In attesa: 3 da guardare"));
         clic_in(&p, x, y);
         assert_eq!(p.get_vista(), "coda", "il clic apre la Coda");
-        // Con una voce che ti aspetta: niente «N in attesa ›».
+        // Con una voce che ti aspetta: niente contatore.
         p.set_vista("panoramica".into());
-        crate::pannello::scrivi_in_attesa(&p, 3, true);
-        assert!(ElementHandle::find_by_accessible_label(&p, "3 in attesa").next().is_none());
+        crate::pannello::scrivi_in_attesa(&p, [3, 0, 3, 0], true);
+        assert!(ElementHandle::find_by_accessible_label(&p, "In attesa: 3 da guardare").next().is_none());
+    }
+
+    /// Giro grafico, Task 11a (3A): il contatore della riga alta dice il livello più alto, la parola
+    /// nel colore del livello («1 ti aspetta» ambra `caldo-1`, «2 da guardare» blu `petalo-3`,
+    /// «5 avvisi» neutro `testo-tenue`), e Narrator legge tutti i livelli. Tre casi: un permesso
+    /// con altre voci, due da guardare presto, solo informazioni; la parola «in attesa» è quella
+    /// del nome per Narrator e della testata della Coda.
+    #[test]
+    fn contatore_dice_il_livello() {
+        let (p, _) = panoramica_con_voci(ModelRc::new(VecModel::from(Vec::<VoceAttesaUi>::new())));
+        let colore = |n: &str| {
+            let c = rgb_del_token(n);
+            slint::Color::from_rgb_u8(c.0, c.1, c.2)
+        };
+        let casi: [([usize; 4], &str, &str, &str); 3] = [
+            ([5, 1, 0, 4], "1 ti aspetta", "In attesa: 1 ti aspetta, 4 quando vuoi", "caldo-1"),
+            ([2, 0, 2, 0], "2 da guardare", "In attesa: 2 da guardare", "petalo-3"),
+            ([5, 0, 0, 5], "5 avvisi", "In attesa: 5 quando vuoi", "testo-tenue"),
+        ];
+        for (conteggi, testo, nome, token) in casi {
+            // Il permesso (primo caso) starebbe al posto dell'orologio: qui si prova il contatore da solo.
+            crate::pannello::scrivi_in_attesa(&p, conteggi, false);
+            assert_eq!((p.get_attesa_testo().as_str(), p.get_attesa_nome().as_str()), (testo, nome));
+            assert_eq!(p.get_attesa_colore(), colore(token), "{testo}: colore del livello");
+            let riga = elemento(&p, nome);
+            assert_eq!(riga.accessible_role(), Some(AccessibleRole::Button), "{testo}: un bottone col nome per Narrator");
+        }
+        // «Solo informazioni» è neutro: non il blu di «guarda presto» e non l'ambra di «ti aspetta».
+        assert_ne!(colore("testo-tenue"), colore("petalo-3"));
+        // La Coda dice la stessa parola nella sua testata.
+        let (c, _, _) = pannello_coda_completa(coda_di_cinque(), filtri_coda_di_prova(3, 1, 2, 0));
+        assert!(ElementHandle::find_by_accessible_label(&c, "3 in attesa").next().is_some() || titolo(&c, "3 in attesa"));
+    }
+
+    /// Giro grafico, Task 11a (3A): il contatore si vede col colore del livello nel disegno vero:
+    /// la parola ambra per «ti aspetta», blu per «da guardare», grigia per le sole informazioni.
+    #[test]
+    fn contatore_disegnato_nel_colore_del_livello() {
+        super::piattaforma_che_disegna();
+        let (p, _) = panoramica_con_voci(ModelRc::new(VecModel::from(Vec::<VoceAttesaUi>::new())));
+        fine_arrivo();
+        let casi: [([usize; 4], &str, (u8, u8, u8)); 3] = [
+            ([2, 1, 1, 0], "In attesa: 1 ti aspetta, 1 da guardare", rgb_del_token("caldo-1")),
+            ([2, 0, 2, 0], "In attesa: 2 da guardare", rgb_del_token("petalo-3")),
+            ([3, 0, 0, 3], "In attesa: 3 quando vuoi", rgb_del_token("testo-tenue")),
+        ];
+        for (conteggi, nome, colore) in casi {
+            crate::pannello::scrivi_in_attesa(&p, conteggi, false);
+            fine_arrivo();
+            let foto = p.window().take_snapshot().expect("il disegno del pannello");
+            let scala = foto.width() as f32 / p.window().size().to_logical(p.window().scale_factor()).width;
+            assert!(ha_il_colore(&foto, scala, rettangolo(&elemento(&p, nome)), colore), "{nome}: la parola ha il colore del livello");
+        }
     }
 
     /// L'ora grande sta in celle ferme: con «11:11» e con «00:00» ogni cella è alla stessa x.
@@ -4202,8 +4255,9 @@ mod accessibilita {
         assert!(ElementHandle::find_by_accessible_label(&p, "09:45").all(|e| e.absolute_position().y < 44.0), "col movimento ridotto subito");
     }
 
-    /// Orologio: «2 avvisi ›» nella fascia (non nella riga alta) è un bersaglio: Tab ci arriva
-    /// prima delle tessere (C11), Narrator lo legge senza freccia, Invio e clic aprono la Coda.
+    /// Orologio: il contatore («2 da guardare ›») nella fascia (non nella riga alta) è un bersaglio:
+    /// Tab ci arriva prima delle tessere (C11), Narrator lo legge senza freccia, Invio e clic
+    /// aprono la Coda.
     #[test]
     fn orologio_avvisi_nella_fascia() {
         use slint::platform::Key;
@@ -4211,17 +4265,17 @@ mod accessibilita {
         let voci: Vec<VoceAttesaUi> =
             (0..2).map(|i| voce_coda(&format!("a{i}"), &format!("Avviso {i}"), LivelloUi::Attenzione, "Guarda presto · Casa", false)).collect();
         p.set_attese(ModelRc::new(VecModel::from(voci)));
-        crate::pannello::scrivi_in_attesa(&p, 2, false);
+        crate::pannello::scrivi_in_attesa(&p, [2, 0, 2, 0], false);
         crate::pannello::scrivi_fascia(&p, 0);
         slint::platform::update_timers_and_animations();
-        let avvisi = elemento(&p, "2 avvisi");
+        let avvisi = elemento(&p, "In attesa: 2 da guardare");
         assert_eq!(avvisi.accessible_role(), Some(AccessibleRole::Button));
         let fascia = fascia_el(&p);
         assert!(avvisi.absolute_position().y >= fascia.absolute_position().y, "nella fascia");
-        assert!(ElementHandle::find_by_accessible_label(&p, "2 in attesa").next().is_none(), "nell'Orologio non nella riga alta");
+        assert!(ElementHandle::find_by_accessible_label(&p, "In attesa: 2 da guardare").count() == 1, "nell'Orologio solo nella fascia, non anche nella riga alta");
         assert_eq!(elemento(&p, "Niente ti aspetta").accessible_role(), Some(AccessibleRole::Text));
         tasto(&p, Key::Tab);
-        assert_eq!(etichetta_col_fuoco(&p), "2 avvisi", "prima delle tessere");
+        assert_eq!(etichetta_col_fuoco(&p), "In attesa: 2 da guardare", "prima delle tessere");
         tasto(&p, Key::Tab);
         assert_eq!(etichetta_col_fuoco(&p), "Agenti, 2 al lavoro");
         con_modificatori_pannello(&p, &[Key::Shift], Key::Tab);
@@ -4229,18 +4283,18 @@ mod accessibilita {
         assert_eq!(p.get_vista(), "coda", "Invio apre la Coda");
         p.set_vista("panoramica".into());
         lascia_girare(&p);
-        let (x, y) = centro(&elemento(&p, "2 avvisi"));
+        let (x, y) = centro(&elemento(&p, "In attesa: 2 da guardare"));
         clic_in(&p, x, y);
         assert_eq!(p.get_vista(), "coda", "il clic apre la Coda");
         // Gli avvisi risolti col fuoco addosso: il fuoco va alle tessere.
         p.set_vista("panoramica".into());
         lascia_girare(&p);
         tasto(&p, Key::Tab);
-        assert_eq!(etichetta_col_fuoco(&p), "2 avvisi");
-        crate::pannello::scrivi_in_attesa(&p, 0, false);
+        assert_eq!(etichetta_col_fuoco(&p), "In attesa: 2 da guardare");
+        crate::pannello::scrivi_in_attesa(&p, [0; 4], false);
         crate::pannello::scrivi_fascia(&p, 0);
         slint::platform::update_timers_and_animations();
-        assert!(ElementHandle::find_by_accessible_label(&p, "2 avvisi").next().is_none());
+        assert!(ElementHandle::find_by_accessible_label(&p, "In attesa: 2 da guardare").next().is_none());
         tasto(&p, Key::Tab);
         assert_eq!(etichetta_col_fuoco(&p), "Apri il terminale, Agenti", "il fuoco non si perde");
     }

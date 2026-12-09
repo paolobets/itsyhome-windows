@@ -7,7 +7,7 @@
 //! la sua finestra né i suoi buffer né animazioni in sospeso, e la pillola torna al suo peso.
 //! I dati della casa e l'umore arrivano dal `Ponte`, che il pannello riprende a ogni apertura.
 
-use crate::moduli::panoramica::{fascia, in_attesa_non_mostrate, ordine_tab, prossimo, Composizione};
+use crate::moduli::panoramica::{contatore, fascia, in_attesa_non_mostrate, ordine_tab, prossimo, Composizione};
 use crate::moduli::registro::Registro;
 use crate::moduli::{panoramica, Tono};
 use crate::pc_stats::{Campionatore, Fonti, TintaBatteria};
@@ -15,9 +15,10 @@ use crate::ponte::{DallaPillola, Ponte};
 use crate::sistema::menu::{self, Voce};
 use crate::sistema::servizi;
 use crate::{
-    finestra_impostazioni, finestre, orologio, Movimento, Pannello, Pillola, SchedaBarraUi, SchermoMenuUi, TintaBatteriaUi,
+    finestra_impostazioni, finestre, orologio, LivelloUi, Movimento, Pannello, Pillola, SchedaBarraUi, SchermoMenuUi, TintaBatteriaUi,
     VoceMenuUi,
 };
+use crate::pillola;
 use slint::winit_030::{winit, EventResult, WinitWindowAccessor};
 use slint::{ComponentHandle, Image, Model, ModelRc, VecModel};
 use std::cell::{Cell, RefCell};
@@ -196,12 +197,25 @@ pub(crate) fn indice_riga_voce(righe: &impl Model<Data = crate::RigaCodaUi>, id:
     righe.iter().position(|r| r.genere == 1 && r.voce.id == id).map_or(-1, |i| i as i32)
 }
 
-/// «N in attesa ›» della riga alta: quante voci in attesa la Panoramica non mostra già (con la
-/// voce che ti aspetta, nessuna: le altre le conta il suo «+N»). Solo se cambia.
-pub(crate) fn scrivi_in_attesa(p: &Pannello, voci: usize, voce_mostrata: bool) {
-    let n = in_attesa_non_mostrate(voci, voce_mostrata) as i32;
+/// Il contatore della riga alta («1 ti aspetta ›», «2 da guardare ›», «5 avvisi ›»; Giro grafico,
+/// Task 11a, 3A): `conteggi` sono quelli di `coda::conteggi` (totale e tre livelli). Le voci che la
+/// Panoramica non mostra già (con la voce che ti aspetta al posto dell'orologio nessuna: le altre le
+/// conta il suo «+N»). Ogni proprietà solo se cambia.
+pub(crate) fn scrivi_in_attesa(p: &Pannello, conteggi: [usize; 4], voce_mostrata: bool) {
+    let n = in_attesa_non_mostrate(conteggi[0], voce_mostrata) as i32;
     if p.get_in_attesa() != n {
         p.set_in_attesa(n);
+    }
+    let contatore = if n > 0 { contatore(conteggi) } else { None };
+    let (testo, nome, livello) = contatore.map_or((String::new(), String::new(), LivelloUi::Nessuno), |c| (c.testo, c.nome, pillola::livello_ui(c.livello)));
+    if p.get_attesa_testo() != testo.as_str() {
+        p.set_attesa_testo(testo.into());
+    }
+    if p.get_attesa_nome() != nome.as_str() {
+        p.set_attesa_nome(nome.into());
+    }
+    if p.get_attesa_livello() != livello {
+        p.set_attesa_livello(livello);
     }
 }
 
@@ -209,7 +223,11 @@ pub(crate) fn scrivi_in_attesa(p: &Pannello, voci: usize, voce_mostrata: bool) {
 /// «N in attesa ›», `in-attesa`), `in_attesa_di_dati` i moduli senza il primo riassunto. Ogni
 /// proprietà solo se cambia.
 pub(crate) fn scrivi_fascia(p: &Pannello, in_attesa_di_dati: usize) {
-    let f = fascia(p.get_in_attesa().max(0) as usize, in_attesa_di_dati);
+    // Il bersaglio degli avvisi dice quello che dice la riga alta (il contatore del livello più alto).
+    let mut f = fascia(None, in_attesa_di_dati);
+    if p.get_in_attesa() > 0 {
+        f.avvisi = p.get_attesa_testo().to_string();
+    }
     if p.get_fascia_testo() != f.testo.as_str() {
         p.set_fascia_testo(f.testo.into());
     }

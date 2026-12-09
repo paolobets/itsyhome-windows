@@ -6,7 +6,7 @@
 import { Tema, Movimento } from "../tema.slint";
 import { Anello, EtichettaMono, Fuoco, PulsanteIcona, PulsanteTesto, Tasto } from "../componenti.slint";
 import { Icone } from "../icone.slint";
-import { SchedaBarraUi, TonoModuloUi } from "../voci.slint";
+import { SchedaBarraUi, TonoModuloUi, LivelloUi } from "../voci.slint";
 import { Luce } from "luce.slint";
 import { Occhietti } from "occhietti.slint";
 
@@ -178,6 +178,11 @@ export component RigaAlta inherits Rectangle {
     // «N in attesa ›» dopo data e meteo (0 = non c'è): apre la Coda. Fuoco e anello li decide il
     // pannello.
     in property <int> in-attesa;
+    // Il testo del contatore («1 ti aspetta», «2 da guardare», «5 avvisi»), il suo livello (colore
+    // e segno) e il nome per Narrator: scritti da Rust (`moduli::panoramica::contatore`).
+    in property <string> attesa-testo;
+    in property <string> attesa-nome;
+    in property <LivelloUi> attesa-livello;
     in property <bool> fuoco-in-attesa;
     in property <bool> anello-in-attesa;
     callback menu-premuto(bool);
@@ -259,7 +264,9 @@ export component RigaAlta inherits Rectangle {
         visible: root.in-attesa > 0;
         x: root.fine-non-disturbare + 12px;
         y: (root.height - self.height) / 2;
-        testo: root.in-attesa + " in attesa";
+        testo: root.attesa-testo;
+        nome: root.attesa-nome;
+        livello: root.attesa-livello;
         anello: root.anello-in-attesa;
         chiede-fuoco: root.fuoco-in-attesa;
         premuto => { root.in-attesa-premuto(); }
