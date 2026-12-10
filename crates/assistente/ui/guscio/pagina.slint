@@ -264,7 +264,7 @@ export component StatoPagina inherits Rectangle {
                 testo: root.stato.azione-testo;
                 tipo: TipoPulsante.azione;
                 // Fuori servizio le due azioni hanno l'icona della bozza: ricarica e ingranaggio.
-                con-icona: root.stato.tipo == TipoStatoPaginaUi.fuori-servizio && (root.stato.azione-testo == "Riprova" || root.stato.azione-testo == "Provo…");
+                con-icona: root.stato.azione-ricarica;
                 icona: Icone.ricarica;
                 inerte: root.stato.azione-occupata;
                 anello: root.con-fuoco && root.fuoco-azione == 0;

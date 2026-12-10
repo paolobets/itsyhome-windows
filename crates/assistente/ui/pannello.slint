@@ -18,10 +18,10 @@
 // pannello — `menu.slint`, RC-58: con il menu aperto i tasti sono suoi e Esc chiude solo lui);
 // Invio o Spazio sul volume: muto sì/no; frecce dentro la zona
 // (nella Coda, ridisegno F5 Task 5, il contenuto ha due lati: i livelli a sinistra e le righe; Tab va
-// dai livelli alla riga col fuoco, ai suoi pulsanti e a «vai», poi alle schede; ↑/↓ fra le righe
-// saltano le intestazioni, → ai pulsanti e a «vai» (si entra su «Nega» se c'è, altrimenti sul
+// dai livelli alla riga col fuoco, ai suoi pulsanti, poi alle schede; ↑/↓ fra le righe
+// saltano le intestazioni, → ai pulsanti (si entra su «Nega» se c'è, altrimenti sul
 // primo), ← indietro fino alla riga e poi ai livelli; Invio sul livello lo sceglie, sul gruppo lo
-// apre o lo chiude (il fuoco resta lì), su «vai» porta alla pagina, sul pulsante lo preme (mai su
+// apre o lo chiude (il fuoco resta lì), sulla riga con una destinazione porta alla pagina, sul pulsante lo preme (mai su
 // un consenso); un permesso si apre (Invio, «Apri», clic) col testo
 // intero: ↑/↓ lo scorrono, «Consenti» c'è solo dopo il fondo del testo e solo con Ctrl+Invio
 // esatto, Esc o Backspace lo richiudono; nella
@@ -102,8 +102,8 @@ export component Pannello inherits Window {
     // bloccante, nella Panoramica. Le altre voci le conta il suo «+N».
     out property <bool> voce-mostrata: vista == "panoramica" && attese.length > 0 && attese[0].livello == LivelloUi.bloccante;
     out property <bool> voce-altre: voce-mostrata && attese.length > 1;
-    // «N in attesa ›» della riga alta (`moduli::panoramica::in_attesa_non_mostrate`, scritto da
-    // Rust solo quando cambia): le voci in attesa che la Panoramica non mostra già.
+    // Quante voci sono in attesa, tutte (`pannello::scrivi_in_attesa`, scritto da Rust solo quando
+    // cambia): il contatore della riga alta (Griglia) o della fascia (Orologio, senza la voce).
     in property <int> in-attesa;
     // Il contatore della riga alta e della fascia (`moduli::panoramica::contatore`, Giro grafico,
     // Task 11a, 3A): il livello più alto che c'è, con la sua parola («1 ti aspetta», «2 da
@@ -791,7 +791,7 @@ export component Pannello inherits Window {
     // sparisce, il fuoco torna sulla riga e mai sul consenso di un'altra richiesta.
     // Dal ridisegno F5 (Task 5) gli indici sono righe di `righe-coda` (intestazioni e gruppi
     // compresi): `coda-riga` non cade mai su un'intestazione (passa alla riga sotto di lei). Il
-    // pulsante col fuoco numero «quanti sono i pulsanti» è «vai» (se la riga ne ha uno).
+    // pulsante col fuoco (nessun «vai»: la riga stessa porta alla destinazione).
     property <int> fuoco-coda-riga: 0;
     property <int> fuoco-coda-pulsante: -1;
     property <string> coda-voce-pulsanti;
@@ -984,8 +984,19 @@ export component Pannello inherits Window {
                 return;
             }
         }
-        // Coda: Tab passa dai filtri alla riga col fuoco, poi ai suoi pulsanti e a «vai», poi lascia
-        // il contenuto (Maiusc+Tab al contrario: da «vai» ai pulsanti, alla riga, ai filtri).
+        // Agenti fuori servizio con due pulsanti: Tab passa dal primo al secondo, come in Casa.
+        if (zona == Zona.contenuto && vista == "agenti" && !elenco-pieno && elenco-lato-valido >= 0) {
+            if (avanti && elenco-stato-azione2 && elenco-stato-fuoco == 0) {
+                fuoco-stato = 1;
+                return;
+            }
+            if (!avanti && elenco-stato-fuoco == 1) {
+                fuoco-stato = 0;
+                return;
+            }
+        }
+        // Coda: Tab passa dai filtri alla riga col fuoco, poi ai suoi pulsanti, poi lascia il
+        // contenuto (Maiusc+Tab al contrario: dai pulsanti alla riga, ai filtri).
         if (zona == Zona.contenuto && vista == "coda" && !coda-aperta-valida) {
             if (avanti && coda-lato-valido == 0 && righe-coda.length > 0) {
                 coda-lato = 1;
@@ -1022,6 +1033,9 @@ export component Pannello inherits Window {
             // Si entra dai filtri (se ci sono) andando avanti, dalle righe tornando indietro.
             coda-lato = avanti && filtri-coda.length > 0 ? 0 : 1;
             fuoco-filtro-coda = filtro-coda;
+        }
+        if (zona == Zona.contenuto && vista == "agenti" && !elenco-pieno) {
+            fuoco-stato = !avanti && elenco-stato-azione2 ? 1 : 0;
         }
         if (zona == Zona.contenuto && vista == "pc") {
             let n = avanti ? misure-dopo(-1) : misure-prima(8);
@@ -1343,12 +1357,11 @@ export component Pannello inherits Window {
         if (coda-fermate > 0) {
             coda-voce-pulsanti = coda-voce.id;
             fuoco-coda-riga = coda-riga;
-            // Senza pulsanti (una voce informativa con solo «vai») il primo bersaglio è «vai».
             fuoco-coda-pulsante = coda-voce.pulsanti.length > 0 ? max(0, primo-non-delicato(coda-riga)) : 0;
         }
     }
 
-    // ←/→ fra i pulsanti della riga e «vai»; ← dal primo torna alla riga.
+    // ←/→ fra i pulsanti della riga; ← dal primo torna alla riga.
     function pulsante-coda(passo: int) {
         let n = coda-pulsante + passo;
         if (n >= 0 && n < coda-fermate) {
@@ -1392,7 +1405,7 @@ export component Pannello inherits Window {
         }
     }
 
-    // «vai» della riga `i` della Coda: la pagina della sua destinazione, come una carta della
+    // La destinazione della riga `i` della Coda (clic o Invio sulla riga): la pagina della sua destinazione, come una carta della
     // Panoramica (la vista, la barra e Rust che la scrive).
     function vai-alla-destinazione(i: int) {
         let d = righe-coda[i].destinazione;
@@ -1799,8 +1812,8 @@ export component Pannello inherits Window {
             // pulsante lo preme, mai se è un consenso.
             // Una riga di permesso (o il suo «Apri») apre il testo intero.
             // Nel permesso aperto Invio lo governa il componente (preme solo un non delicato).
-            // Sul filtro lo sceglie; su un gruppo lo apre o lo chiude (il fuoco resta lì); su «vai»
-            // porta alla destinazione.
+            // Sul filtro lo sceglie; su un gruppo lo apre o lo chiude (il fuoco resta lì); su una
+            // riga con una destinazione porta alla pagina.
             if (righe-coda.length == 0 && filtri-coda.length == 0) {
                 fuoco-dock = 0;
                 vai("panoramica");
@@ -2324,7 +2337,7 @@ export component Pannello inherits Window {
 
                 // La Coda (ridisegno F5, Task 5): sull'impianto Elenco, a sinistra i livelli (stesso
                 // componente dei filtri di Casa), a destra le righe (intestazioni, voci coi loro
-                // pulsanti e «vai», gruppi). Il permesso aperto resta qui sotto, fisso.
+                // pulsanti, gruppi). Il permesso aperto resta qui sotto, fisso.
                 if vista == "coda": ImpiantoElenco {
                     width: parent.width;
                     height: parent.height;

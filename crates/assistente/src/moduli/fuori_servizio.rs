@@ -58,6 +58,8 @@ pub struct Quadro<'a> {
     /// non si preme.
     pub azione: (&'a str, &'a str),
     pub occupata: bool,
+    /// L'azione è un «Riprova» (la pagina le dà l'icona della ricarica).
+    pub riprova: bool,
     /// «Impostazioni di …», grigia, se la sezione c'è.
     pub impostazioni: Option<(&'a str, &'a str)>,
 }
@@ -74,6 +76,7 @@ pub fn pagina(q: Quadro) -> StatoPaginaUi {
         azione2_id: azione2_id.into(),
         azione2_testo: azione2_testo.into(),
         azione_occupata: q.occupata,
+        azione_ricarica: q.riprova,
     }
 }
 
@@ -107,11 +110,13 @@ mod test {
             sotto: nessuna_risposta_da("127.0.0.1:18181"),
             azione: ("casa.riprova", "Riprova"),
             occupata: false,
+            riprova: true,
             impostazioni: Some(("casa.impostazioni", "Impostazioni di Casa")),
         });
         assert_eq!(p.tipo, TipoStatoPaginaUi::FuoriServizio);
         assert_eq!((p.frase.as_str(), p.sotto.as_str()), ("Casa non raggiungibile da 6 min", "nessuna risposta da 127.0.0.1:18181"));
         assert_eq!((p.azione_id.as_str(), p.azione_testo.as_str(), p.azione_occupata), ("casa.riprova", "Riprova", false));
+        assert!(p.azione_ricarica, "l'icona la decide il campo, non il testo");
         assert_eq!((p.azione2_id.as_str(), p.azione2_testo.as_str()), ("casa.impostazioni", "Impostazioni di Casa"));
     }
 }

@@ -4305,6 +4305,71 @@ mod accessibilita {
         assert_eq!(p.get_attesa_testo().as_str(), "1 ti aspetta");
     }
 
+    /// Giro di correzione 2 (N1): nell'Orologio con la voce che ti aspetta al posto dell'orologio la
+    /// fascia tace e il contatore non si vede: Tab non si ferma su un bersaglio invisibile (e Invio
+    /// non apre la Coda da un posto senza nulla). Si percorre tutto il giro di Tab, avanti e indietro.
+    #[test]
+    fn orologio_con_un_permesso_tab_non_si_ferma_sul_vuoto() {
+        use slint::platform::Key;
+        let mut voci = vec![permesso_corto()];
+        voci.extend((0..3).map(|i| voce_coda(&format!("a{i}"), &format!("Avviso {i}"), LivelloUi::Attenzione, "Guarda presto · Casa", false)));
+        let p = pannello_orologio();
+        p.set_attese(ModelRc::new(VecModel::from(voci)));
+        crate::pannello::scrivi_in_attesa(&p, [4, 1, 3, 0]);
+        crate::pannello::scrivi_fascia(&p, 0);
+        slint::platform::update_timers_and_animations();
+        avanza(400);
+        assert!(p.get_voce_mostrata() && p.get_in_attesa() == 4);
+        // L'ordine di Tab che Rust calcola non ha il bersaglio del contatore (che non c'è)...
+        let ordine = crate::moduli::panoramica::ordine_tab(&crate::pannello::composizione(&p));
+        assert!(!ordine.contains(&crate::moduli::panoramica::ID_IN_ATTESA), "bersaglio invisibile nell'ordine di Tab: {ordine:?}");
+        // ...mentre nella Griglia, con la stessa voce, c'è (il contatore è nella riga alta).
+        p.set_panoramica(0);
+        let ordine = crate::moduli::panoramica::ordine_tab(&crate::pannello::composizione(&p));
+        assert!(ordine.contains(&crate::moduli::panoramica::ID_IN_ATTESA), "nella Griglia il contatore è un bersaglio: {ordine:?}");
+        p.set_panoramica(1);
+        // Nessun contatore visibile (né nella riga alta né nella fascia).
+        assert!(ElementHandle::find_by_accessible_label(&p, "In attesa: 1 ti aspetta, 3 da guardare").next().is_none());
+        let mut visti = Vec::new();
+        for _ in 0..16 {
+            tasto(&p, Key::Tab);
+            let nome = etichetta_col_fuoco(&p);
+            assert!(!nome.is_empty() && !nome.starts_with("In attesa"), "Tab si è fermato su un posto senza elemento: «{nome}»");
+            assert_eq!(p.get_vista().as_str(), "panoramica");
+            visti.push(nome);
+        }
+        // Indietro lo stesso.
+        for _ in 0..16 {
+            con_modificatori_pannello(&p, &[Key::Shift], Key::Tab);
+            let nome = etichetta_col_fuoco(&p);
+            assert!(!nome.is_empty() && !nome.starts_with("In attesa"), "Maiusc+Tab: «{nome}»");
+        }
+        assert!(visti.iter().any(|n| n == "Nega") || visti.iter().any(|n| n.starts_with("Agenti")), "il giro tocca la voce e le tessere: {visti:?}");
+    }
+
+    /// Giro di correzione 2 (N3): nel fuori servizio di Agenti Tab raggiunge anche il secondo
+    /// pulsante («Impostazioni di Claude»), come in Casa; Maiusc+Tab torna al primo.
+    #[test]
+    fn agenti_fuori_servizio_tab_raggiunge_il_secondo_pulsante() {
+        use crate::moduli::pagina_agenti::{stato_con_aggiornamento, DaAggiornare};
+        use crate::moduli::pagina_casa::Riprova;
+        use slint::platform::Key;
+        let a = DaAggiornare { da: Some(std::time::Duration::from_secs(180)), riprova: Riprova::Nessuna, esito_alle: String::new() };
+        let (p, eventi) = pannello_agenti(stato_con_aggiornamento(true, 0, Some(&a)), vec![]);
+        // Dal dock Tab entra nel contenuto, dal primo bottone.
+        let mut nomi = Vec::new();
+        for _ in 0..6 {
+            tasto(&p, Key::Tab);
+            nomi.push(etichetta_col_fuoco(&p));
+        }
+        let i1 = nomi.iter().position(|n| n == "Riprova").expect("Tab arriva a «Riprova»");
+        assert_eq!(nomi.get(i1 + 1).map(String::as_str), Some("Impostazioni di Claude"), "poi il secondo: {nomi:?}");
+        tasto(&p, Key::Return);
+        assert_eq!(*eventi.borrow(), ["agenti agenti.collega"]);
+        con_modificatori_pannello(&p, &[Key::Shift], Key::Tab);
+        assert_eq!(etichetta_col_fuoco(&p), "Riprova");
+    }
+
     /// Giro grafico, Task 11a (3A): il contatore della riga alta dice il livello più alto, la parola
     /// nel colore del livello («1 ti aspetta» ambra `caldo-1`, «2 da guardare» blu `petalo-3`,
     /// «5 avvisi» neutro `testo-tenue`), e Narrator legge tutti i livelli. Tre casi: un permesso

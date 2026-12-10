@@ -1134,6 +1134,15 @@ impl Ponte {
         self.aggiorna_vista_claude_a(adesso_unix());
     }
 
+    /// Il cambio di minuto già esistente (`aggiorna_ora`): l'età «da N min» di «Claude Code da
+    /// aggiornare» si rinfresca come quella della Casa; la pagina si riscrive solo se il testo
+    /// cambia, e solo se è aperta con la voce. Nessun timer nuovo.
+    pub(crate) fn aggiorna_eta_claude(&self) {
+        if self.vista_claude.get() && self.attese.borrow().contiene(crate::claude::ID_AGGIORNA) {
+            self.aggiorna_vista_claude();
+        }
+    }
+
     /// Dalla ricerca (ridisegno F5, Task 3): la pagina Agenti con la riga della sessione `impronta`
     /// (`claude::id_sessione`) scelta, **senza** entrare nel suo permesso, se ne ha uno: lì valgono le
     /// regole di sempre (il «Consenti» che compare riarma la guardia). A pagina aperta si scrive
@@ -1299,6 +1308,11 @@ impl Ponte {
         // calcolato dagli stessi permessi della pagina.
         let r1 = self.riassunto_agenti(&Self::permessi_dal_piu_vecchio(&permessi), ora).r1;
         let sintesi = pagina_agenti::sintesi(collegato, &r1, &voci, self.limiti_della_pagina(ora), soglia, (&spesa, &nota), con_chiave);
+        // Senza la voce non c'è più nulla da riprovare: un «Ancora da aggiornare · 09:23» vecchio non
+        // deve tornare se la voce ricompare.
+        if !self.attese.borrow().contiene(crate::claude::ID_AGGIORNA) {
+            self.riprova_claude.set(crate::moduli::pagina_casa::Riprova::Nessuna);
+        }
         let da_aggiornare = self.attese.borrow().voce(crate::claude::ID_AGGIORNA).map(|v| pagina_agenti::DaAggiornare {
             da: Some(v.creata.elapsed()),
             riprova: self.riprova_claude.get(),
@@ -3521,6 +3535,44 @@ mod test {
         // Un limite già azzerato non si salva.
         p.claude_barra_a(barra("a", Some((99.0, ora + 100)), None), ora + 1000);
         assert_eq!(salvato().0, Some(visto(51.0, fine5, ora + 70)));
+    }
+
+    /// Giro di correzione 2 (N2): «Claude Code da aggiornare da N min» segue il cambio di minuto già
+    /// esistente (`aggiorna_ora`): la pagina si riscrive con l'età nuova, senza un timer nuovo; senza
+    /// la voce lo «Ancora da aggiornare» di prima non resta.
+    #[test]
+    fn l_eta_di_da_aggiornare_segue_il_cambio_di_minuto() {
+        use crate::attenzione::{Fonte, Livello, Voce};
+        use crate::moduli::pagina_casa::Riprova;
+        let (_s, p, _pillola, _d) = ponte_di_prova();
+        let pannello = con_pannello(&p);
+        p.casa().aggiorna_config(|c| c.claude.collegato = true);
+        let voce = |eta: u64| Voce {
+            id: crate::claude::ID_AGGIORNA.into(),
+            livello: Livello::Informazione,
+            fonte: Fonte::Claude,
+            titolo: crate::claude::TITOLO_AGGIORNA.into(),
+            dettaglio: String::new(),
+            pulsanti: vec![],
+            creata: Instant::now().checked_sub(Duration::from_secs(eta)).expect("istante"),
+            permesso: None,
+            destinazione: "agenti",
+            raggruppa_come: None,
+        };
+        p.attese.borrow_mut().metti(voce(20));
+        p.vista_claude(true);
+        p.aggiorna_vista_claude();
+        assert_eq!(pannello.get_elenco_stato().frase.as_str(), "Claude Code da aggiornare", "sotto il minuto niente età");
+        // Passa il tempo (la voce è più vecchia) e scatta il cambio di minuto: l'età si riscrive.
+        p.attese.borrow_mut().togli(crate::claude::ID_AGGIORNA);
+        p.attese.borrow_mut().metti(voce(130));
+        crate::pannello::aggiorna_ora(&p, &pannello);
+        assert_eq!(pannello.get_elenco_stato().frase.as_str(), "Claude Code da aggiornare da 2 min");
+        // Senza la voce lo stato di «Riprova» si azzera.
+        p.riprova_claude.set(Riprova::Fallita);
+        p.attese.borrow_mut().togli(crate::claude::ID_AGGIORNA);
+        p.aggiorna_vista_claude();
+        assert_eq!(p.riprova_claude.get(), Riprova::Nessuna);
     }
 
     #[test]

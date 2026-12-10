@@ -833,6 +833,35 @@ mod test {
         assert_eq!(righe(), prima, "con un'azione e le altre senza: nessuna riga riscritta");
     }
 
+    /// Giro di correzione 2 (N5): in modalità Orologio il riassunto passa da `per_tessera` prima di
+    /// arrivare al registro (testi misurati col bottone, sempre in vista); in Griglia no; e il cambio
+    /// di modalità riscrive le carte. La riga intera per Narrator resta.
+    #[test]
+    fn la_modalita_orologio_misura_i_testi_col_bottone() {
+        let (_spegni, ponte, _pillola, _cartella) = ponte_di_prova();
+        let p = Pannello::new().expect("pannello");
+        ponte.riempi(&p);
+        ponte.pannello_aperto(&p);
+        let carta = || {
+            let c = p.get_moduli().iter().find(|m| m.id == "casa").expect("la carta Casa");
+            (c.titolo.to_string(), c.sec.to_string(), c.narratore.to_string())
+        };
+        ponte.ricevi(CasaEvento::Stato(StatoConnessione::Errore("timeout".into())));
+        let (titolo, sec, _) = carta();
+        assert_eq!(titolo, "Non raggiungibile", "in Griglia la frase intera");
+        assert_eq!(sec, "da poco");
+        // Passando all'Orologio le carte si riscrivono con i testi della tessera.
+        ponte.casa().aggiorna_config(|c| c.panoramica = "griglia".into());
+        ponte.scegli_panoramica(1);
+        let (titolo, sec, narratore) = carta();
+        assert_eq!(titolo, "Fermo", "nella tessera il bottone è sempre in vista: parola breve");
+        assert_eq!(sec, "da poco");
+        assert!(narratore.contains("Casa non raggiungibile"), "Narrator ha la riga intera: {narratore}");
+        // E di nuovo la Griglia.
+        ponte.scegli_panoramica(0);
+        assert_eq!(carta().0, "Non raggiungibile");
+    }
+
     /// Giro di correzione 1 del Task 4b: a pannello aperto, passando da scollegata a in connessione
     /// (casa-core riprova a ogni tentativo) coi dati di prima, la carta di Casa tiene «Scollegata»
     /// e «Riprova»: il pulsante non compare e sparisce sotto il puntatore.

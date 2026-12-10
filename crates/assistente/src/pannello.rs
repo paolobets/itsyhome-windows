@@ -160,11 +160,13 @@ pub(crate) fn scrivi_ora(pannello: &Pannello, ora: &str) {
 }
 
 /// Ciò che la Panoramica mostra adesso, per l'ordine di Tab (`ordine_tab`).
-fn composizione(p: &Pannello) -> Composizione {
+pub(crate) fn composizione(p: &Pannello) -> Composizione {
     Composizione {
         voce: p.get_voce_mostrata(),
         altre: p.get_voce_altre(),
-        in_attesa: p.get_in_attesa() > 0,
+        // Il contatore si vede nella riga alta (Griglia) o nella fascia (Orologio); nell'Orologio con
+        // la voce al posto dell'orologio la fascia tace: nessun bersaglio, Tab non ci si ferma.
+        in_attesa: p.get_in_attesa() > 0 && !(p.get_panoramica() == 1 && p.get_voce_mostrata()),
         non_disturbare: p.get_non_disturbare() && p.get_non_disturbare_spegnibile(),
         azioni: p.get_moduli().iter().map(|m| m.con_azione).collect(),
         schede: p.get_schede().row_count(),
@@ -240,7 +242,7 @@ pub(crate) fn scrivi_fascia(p: &Pannello, in_attesa_di_dati: usize) {
     }
 }
 
-fn aggiorna_ora(ponte: &Ponte, pannello: &Pannello) {
+pub(crate) fn aggiorna_ora(ponte: &Ponte, pannello: &Pannello) {
     let (ora, data) = orologio::adesso();
     scrivi_ora(pannello, &ora);
     if pannello.get_data() != data.as_str() {
@@ -258,6 +260,8 @@ fn aggiorna_ora(ponte: &Ponte, pannello: &Pannello) {
     if ponte.casa_fuori_da().is_some() {
         ponte.moduli_aggiorna("casa");
     }
+    // Lo stesso per l'età di «Claude Code da aggiornare» nella pagina Agenti.
+    ponte.aggiorna_eta_claude();
 }
 
 /// Il campione ha letto le fonti lente (dischi, reti e GPU): erano chieste tutte (solo a pagina PC

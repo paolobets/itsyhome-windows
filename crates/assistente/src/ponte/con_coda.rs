@@ -402,8 +402,6 @@ mod test {
         assert!(!ui[0].aperto, "il permesso non rientra");
     }
 
-    /// Le altezze che Rust usa per la posizione `y` sono quelle di `alto-riga` in `elenco.slint`
-    /// (24, 40, 32): se cambiano da una parte sola le righe si sovrapporrebbero o si staccherebbero.
     /// Giro di correzione 1 (I2, bozza 3A): con un permesso (la voce al posto dell'orologio) e altre
     /// voci il contatore della riga alta dice «1 ti aspetta» in ambra, per il percorso vero
     /// (`metti_voce` → `scrivi_moduli_in_attesa`), e Narrator legge tutti i livelli.
@@ -425,6 +423,8 @@ mod test {
         assert_eq!(p.get_attesa_colore(), slint::Color::from_rgb_u8(ambra.0, ambra.1, ambra.2));
     }
 
+    /// Le altezze che Rust usa per la posizione `y` sono quelle di `alto-riga` in `elenco.slint`
+    /// (24, 40, 32): se cambiano da una parte sola le righe si sovrapporrebbero o si staccherebbero.
     #[test]
     fn altezze_di_rust_e_di_slint_uguali() {
         let slint = std::fs::read_to_string(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("ui/impianti/elenco.slint")).expect("elenco.slint");

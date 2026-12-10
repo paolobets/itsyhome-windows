@@ -212,6 +212,7 @@ pub fn stato_con_aggiornamento(collegato: bool, righe: usize, da_aggiornare: Opt
             sotto,
             azione: (RIPROVA, if a.riprova == Riprova::InCorso { "Provo…" } else { "Riprova" }),
             occupata: a.riprova == Riprova::InCorso,
+            riprova: true,
             impostazioni: Some((COLLEGA, "Impostazioni di Claude")),
         });
     }

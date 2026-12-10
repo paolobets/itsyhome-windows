@@ -533,6 +533,7 @@ pub fn stato_completo(
                     sotto: String::new(),
                     azione: (COLLEGA, "Collega"),
                     occupata: false,
+                    riprova: false,
                     impostazioni: None,
                 });
             }
@@ -549,6 +550,7 @@ pub fn stato_completo(
                 sotto,
                 azione: (RIPROVA, if in_corso { "Provo…" } else { "Riprova" }),
                 occupata: in_corso,
+                riprova: true,
                 impostazioni: Some((IMPOSTAZIONI, "Impostazioni di Casa")),
             })
         }

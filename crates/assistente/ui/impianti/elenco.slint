@@ -5,8 +5,8 @@
 // icona del modulo, titolo che decide, modulo tenue), il livello detto dal solo segno; l'unica
 // intestazione è «FATTO» (24) sopra le voci «Claude ha finito»; un permesso tiene la sua forma da
 // 40; righe di gruppo («Notifiche di Casa: 3 avvisi») che si aprono sul posto. Fino a 2 pulsanti
-// (il rimedio con la parola, grigio; «Archivia» è un'icona grigia uguale in ogni riga) e «vai» alla
-// sua destinazione. Testata col totale scritto; scorrimento con la
+// (il rimedio con la parola, grigio; «Archivia» è un'icona grigia uguale in ogni riga); la riga
+// stessa porta alla sua destinazione (clic o Invio). Testata col totale scritto; scorrimento con la
 // riga col fuoco portata in vista e, se ce n'è ancora sotto, la sfumatura della bozza (36). La
 // pagina Agenti sta sull'impianto Elenco + dettaglio (`elenco_dettaglio.slint`, ridisegno F2).
 //
@@ -15,10 +15,10 @@
 // intero, e «Consenti» compare solo dopo che il fondo del testo si è visto (regola M3: mai un
 // consenso a un comando che non si è potuto leggere; spec M3 r. 97, dec. 11). Il `Permesso` lo
 // tiene il pannello, fisso (pre-flight C1): qui, a permesso aperto (`aperta`), resta solo il posto
-// (niente filtri, niente righe). Un permesso non si raggruppa mai e non ha «vai».
+// (niente filtri, niente righe). Un permesso non si raggruppa mai e non porta altrove.
 //
 // La tastiera la governa il pannello (`tasti`): qui arrivano solo gli indici della riga e del
-// pulsante col fuoco, già validi (il pulsante numero «quanti sono i pulsanti» è «vai»), e il fuoco
+// pulsante col fuoco, già validi, e il fuoco
 // vero si sposta da sé (`Fuoco`, `Pulsante.chiede-fuoco`) perché Narrator legga ruolo e nome.
 // Nessun pulsante si preme dalla sua tastiera. «Nega» e «Consenti» sono entrambi neutri (regola
 // M3, `RegolaPulsanti`): il colore inviterebbe a concedere.
@@ -106,7 +106,6 @@ export component RigaElenco inherits Rectangle {
     in property <int> indice;
     in property <int> totale;
     // Il fuoco da tastiera è sulla riga (vero) o su un suo pulsante (indice, -1 nessuno); l'indice
-    // «quanti sono i pulsanti» è «vai».
     in property <bool> fuoco-riga;
     in property <int> fuoco-pulsante: -1;
     // La guardia di Rust in corso (l'`Inerzia` del pannello): in una riga col permesso il pulsante
@@ -144,7 +143,7 @@ export component RigaElenco inherits Rectangle {
     border-radius: Tema.raggio-riga;
     accessible-role: list-item;
     accessible-label: voce.titolo + ", " + voce.sotto;
-    // Dove porta la riga (clic o Invio, il «vai» non c'è più) lo dice la descrizione.
+    // Dove porta la riga (clic o Invio) lo dice la descrizione.
     accessible-description: (root.destinazione != "" ? "Invio apre " + root.voce.modulo + ". " : "") + voce.dettaglio;
     accessible-item-index: indice;
     accessible-item-count: totale;

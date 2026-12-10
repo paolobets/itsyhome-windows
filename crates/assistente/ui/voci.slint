@@ -153,9 +153,7 @@ export struct VoceAttesaUi {
 // `apri-gruppo` rimanda a Rust, `voce.livello` e `voce.icona` quelli del gruppo). `destinazione`:
 // la vista a cui «vai» porta, vuota se la voce non ne ha una (o è un permesso: si apre col suo
 // «Apri»). `narratore`: il nome intero per Narrator di un gruppo o di un'intestazione. `y`: dove
-// sta la riga nell'elenco (le intestazioni sono più basse delle righe; lo somma Rust). `primaria`:
-// il primo pulsante della voce è l'azione consigliata della vista, l'unico bianco (giro grafico,
-// A2; `coda::voce_primaria`); `fatto`: «Claude ha finito», col segno «^ ^» (A3).
+// sta la riga nell'elenco (le intestazioni sono più basse delle righe; lo somma Rust). `fatto`: «Claude ha finito», col segno «^ ^» (A3).
 export struct RigaCodaUi {
     genere: int,
     voce: VoceAttesaUi,
@@ -387,6 +385,8 @@ export struct StatoPaginaUi {
     azione2-id: string,
     azione2-testo: string,
     azione-occupata: bool,
+    // L'azione consigliata è un «Riprova» (ha l'icona della ricarica): lo dice Rust, non il testo.
+    azione-ricarica: bool,
 }
 
 // ─── La pagina PC sull'impianto Misure (ridisegno F3) ───────────────────────────────────────────

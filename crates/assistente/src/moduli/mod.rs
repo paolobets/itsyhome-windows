@@ -240,7 +240,7 @@ pub fn per_tessera(mut r: Riassunto) -> Riassunto {
         _ => {}
     }
     if r.titolo == "Non raggiungibile" {
-        r.titolo = "Offline".into();
+        r.titolo = Tono::Fermo.parola().into();
     }
     let stile_titolo = if r.titolo_numerico { Stile::TitoloNumerico } else { Stile::Titolo };
     r.titolo = accorcia(&r.titolo, stile_titolo, spazio);
@@ -685,7 +685,7 @@ mod test {
         }
         // Le frasi brevi: lo stato resta leggibile, non un «Non raggiu…».
         let t = per_tessera(casa::riassunto_con_eta(&S::Errore("timeout".into()), None, 0, None, fuori));
-        assert_eq!((t.titolo.as_str(), t.sec.as_str()), ("Offline", "da 6 min"));
+        assert_eq!((t.titolo.as_str(), t.sec.as_str()), ("Fermo", "da 6 min"));
         assert_eq!(per_tessera(collegamenti::riassunto(&[])).sec, "Aggiungi ›");
         // Senza azione (PC) nulla cambia.
         let pc = Riassunto::primo_avvio("In attesa di dati");

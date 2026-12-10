@@ -2723,9 +2723,8 @@ impl Ponte {
         self.aggiorna_umore();
     }
 
-    /// Da quanti moduli vengono le voci in attesa (la testata della Coda) e quante ne dice «N in
-    /// attesa ›» della riga alta (nessuna se la prima, bloccante, ti aspetta al posto
-    /// dell'orologio): scritti solo se cambiano.
+    /// Da quanti moduli vengono le voci in attesa (la testata della Coda) e il contatore della
+    /// riga alta (tutte le voci, anche la bloccante mostrata): scritti solo se cambiano.
     fn scrivi_moduli_in_attesa(&self, p: &Pannello) {
         let (mut moduli, conteggi) = {
             let a = self.attese.borrow();
