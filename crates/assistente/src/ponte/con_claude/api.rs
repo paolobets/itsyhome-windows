@@ -308,6 +308,12 @@ impl Ponte {
     }
 
     pub(crate) fn api_salva_ui(&self, campo: &str) {
+        // Contratto: si salva solo una chiave provata con successo (Task 11b). La finestra, se c'è,
+        // lo sa (`api-prova-riuscita`); una seconda strada verso il salvataggio non la scavalca.
+        let provata = self.finestra.borrow().upgrade().is_none_or(|f| f.get_api_prova_riuscita());
+        if !provata {
+            return self.api_esito("Prova la chiave prima di salvarla.", true);
+        }
         let chiave = match ChiaveAdmin::nuova(campo) {
             Ok(c) => c,
             Err(e) => return self.api_esito(e, true),
@@ -620,6 +626,11 @@ mod test {
         let (_s, p, _pillola, _d) = ponte_di_prova();
         let f = crate::FinestraImpostazioni::new().unwrap();
         *p.finestra.borrow_mut() = slint::ComponentHandle::as_weak(&f);
+        // Senza prova riuscita il salvataggio è rifiutato (Task 11b, M7).
+        p.api_salva_ui("sk-ant-admin01-di-prova-1a2b");
+        assert!(f.get_api_esito().starts_with("Prova la chiave"), "{}", f.get_api_esito());
+        assert!(!f.get_api_presente());
+        f.set_api_prova_riuscita(true);
         p.api_salva_ui("sk-ant-admin01-di-prova-1a2b");
         assert!(f.get_api_esito().starts_with("Chiave salvata"), "{}", f.get_api_esito());
         p.api_arrivato(p.api_generazione.get(), "10:05".into(), Ok(Riepilogo::default()));

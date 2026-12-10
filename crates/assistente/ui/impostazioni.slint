@@ -483,6 +483,7 @@ component ConfermaInLinea inherits FocusScope {
         height: root.stretta ? 44px : root.height - 24px;
         text: root.domanda + " " + root.conseguenza;
         wrap: word-wrap;
+        overflow: elide;
         vertical-alignment: root.stretta ? top : center;
         font-size: Tema.testo-corpo;
         color: Tema.testo;
@@ -499,6 +500,9 @@ component ConfermaInLinea inherits FocusScope {
         annulla := Pulsante {
             testo: "Annulla";
             largo-min: 72px;
+            // Nata sotto un puntatore fermo (il cestino, «Rimuovi…»): il clic vale solo dopo un
+            // movimento, così un doppio clic non conferma né annulla da sé.
+            chiede-movimento: true;
             premuto => { root.annulla(); }
         }
 
@@ -507,6 +511,7 @@ component ConfermaInLinea inherits FocusScope {
             tipo: TipoPulsante.pericolo;
             largo-min: 72px;
             nome-accessibile: "Rimuovi «" + root.nome + "»";
+            chiede-movimento: true;
             premuto => { root.conferma(); }
         }
     }
@@ -619,7 +624,9 @@ component PaginaInformazioni inherits Rectangle {
 
         // Il riquadro degli errori: alto quanto il testo, ma non oltre 140 (poi scorre).
         if root.dettagli-tecnici != "": riquadro-dettagli := Rectangle {
-            height: min(140px, dettagli.preferred-height + 20px);
+            // Alto quanto il testo, al più 140 e, a finestra bassa, quanto lascia il resto della
+            // pagina (il badge in fondo non si taglia): `root.height` meno ciò che sta sopra e sotto.
+            height: min(dettagli.preferred-height + 20px, min(140px, max(48px, root.height - 300px)));
             border-radius: Tema.raggio-m;
             background: Tema.card-fondo;
             border-width: Tema.filo-1;
@@ -901,8 +908,8 @@ export component FinestraImpostazioni inherits Window {
     property <string> fuoco-rimuovi;
     // Sotto questa larghezza la conferma in linea manda i pulsanti sotto il testo; le altezze sono
     // quelle delle due forme.
-    property <length> soglia-conferma: 440px;
-    property <length> alto-conferma-larga: 64px;
+    property <length> soglia-conferma: 380px;
+    property <length> alto-conferma-larga: 72px;
     property <length> alto-conferma-stretta: 104px;
     property <string> errore-elenco;
 
@@ -911,7 +918,7 @@ export component FinestraImpostazioni inherits Window {
     property <length> margine: 28px;
     property <length> largo-sezioni: 180px;
     property <length> alto-testata: 18px;
-    property <length> alto-riga: 100px;
+    property <length> alto-riga: 102px;
     property <length> alto-dispositivo: 38px;
     property <length> alto-collegamento: 46px;
     // La scelta dell'icona aperta per una stanza ("" = chiusa): area, nome, icona attuale, icona
@@ -1164,6 +1171,8 @@ export component FinestraImpostazioni inherits Window {
     // Lasciando la sezione la conferma non resta in sospeso.
     changed sezione => {
         conferma-c-id = "";
+        conferma-id = "";
+        fuoco-rimuovi = "";
         api-conferma-togli = false;
         fuoco-togli = false;
         fuoco-chiave = false;
@@ -1191,12 +1200,12 @@ export component FinestraImpostazioni inherits Window {
         root.cambia-icona-barra(icona-barra);
     }
 
-    // La richiesta di un campo («Impostazioni di …») vale il tempo che la finestra crea i suoi
-    // controlli e uno di loro prende il fuoco; poi si dimentica, così un controllo che nasce più
+    // La richiesta di un campo («Impostazioni di …») la azzera chi prende il fuoco (dove può);
+    // questo timer è la rete (5 s, abbastanza anche per una prima apertura lenta): poi si dimentica, così un controllo che nasce più
     // tardi (cambiando sezione, riaprendo un modulo) non ruba il fuoco. Il timer corre solo mentre
     // c'è una richiesta.
     dimentica-richiesta := Timer {
-        interval: 400ms;
+        interval: 5s;
         running: campo-chiesto != "";
         triggered => { campo-chiesto = ""; }
     }
@@ -1325,6 +1334,7 @@ export component FinestraImpostazioni inherits Window {
                         if ambienti.length > 0: Bottone {
                             testo: "Aggiungi una casa";
                             chiede-fuoco: campo-chiesto == "aggiungi-casa";
+                            fuoco-preso => { campo-chiesto = ""; }
                             premuto => { apri-modulo(-1); }
                         }
                     }
@@ -1366,6 +1376,7 @@ export component FinestraImpostazioni inherits Window {
                                 testo: "Aggiungi una casa";
                                 tipo: TipoPulsante.azione;
                                 chiede-fuoco: campo-chiesto == "aggiungi-casa";
+                                fuoco-preso => { campo-chiesto = ""; }
                                 premuto => { apri-modulo(-1); }
                             }
                         }
@@ -1429,7 +1440,7 @@ export component FinestraImpostazioni inherits Window {
                                     }
 
                                     HorizontalLayout {
-                                        height: 30px;
+                                        height: 32px;
                                         spacing: 8px;
 
                                         Bottone {
@@ -1846,6 +1857,7 @@ export component FinestraImpostazioni inherits Window {
                                     if (fuoco-azione-collegamento == "aggiungi") {
                                         fuoco-azione-collegamento = "";
                                     }
+                                    campo-chiesto = "";
                                 }
                                 premuto => { apri-modulo-collegamento(-1); }
                             }
@@ -1886,6 +1898,7 @@ export component FinestraImpostazioni inherits Window {
                                             if (fuoco-azione-collegamento == "aggiungi") {
                                                 fuoco-azione-collegamento = "";
                                             }
+                                            campo-chiesto = "";
                                         }
                                         premuto => { apri-modulo-collegamento(-1); }
                                     }
@@ -2022,7 +2035,7 @@ export component FinestraImpostazioni inherits Window {
 
                                                     BottoneIcona {
                                                         icona: Icone.cestino;
-                                                        nome: "Elimina " + tra-virgolette;
+                                                        nome: "Rimuovi " + tra-virgolette + "…";
                                                         attivo: conferma-c-id == "";
                                                         richiesta: root.richiesta-fuoco;
                                                         mio: c.id == root.fuoco-collegamento && root.fuoco-azione-collegamento == "elimina";
@@ -2390,7 +2403,10 @@ export component FinestraImpostazioni inherits Window {
                                             chiede-collega: campo-chiesto == "collega-claude";
                                             scollega-premuto => { chiedi-scollega(); }
                                             collega-premuto => { prepara-claude(); }
-                                            fuoco-preso => { claude.porta-in-vista(card-stato.y, card-stato.height); }
+                                            fuoco-preso => {
+                                                claude.porta-in-vista(card-stato.y, card-stato.height);
+                                                campo-chiesto = "";
+                                            }
                                         }
                                     }
                                 }
@@ -2403,7 +2419,10 @@ export component FinestraImpostazioni inherits Window {
                                     chiede-collega: campo-chiesto == "collega-claude";
                                     scollega-premuto => { chiedi-scollega(); }
                                     collega-premuto => { prepara-claude(); }
-                                    fuoco-preso => { claude.porta-in-vista(card-stato.y, card-stato.height); }
+                                    fuoco-preso => {
+                                        claude.porta-in-vista(card-stato.y, card-stato.height);
+                                        campo-chiesto = "";
+                                    }
                                 }
                             }
                         }

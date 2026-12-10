@@ -102,3 +102,5 @@ i-slint-core = { version = "=1.18.1", default-features = false }
 
 [build-dependencies]
 slint-build = "=1.18.1"
+# La data della costruzione in ora locale (build.rs).
+chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }

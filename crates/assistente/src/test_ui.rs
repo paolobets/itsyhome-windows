@@ -8831,7 +8831,7 @@ mod accessibilita {
         let conferma = |f: &FinestraImpostazioni| {
             ElementHandle::find_by_accessible_label(f, domanda).find(|e| e.accessible_role() == Some(AccessibleRole::Text))
         };
-        elemento(&f, "Elimina «NAS»").invoke_accessible_default_action();
+        elemento(&f, "Rimuovi «NAS»…").invoke_accessible_default_action();
         let gruppo = ElementHandle::find_by_accessible_label(&f, "Conferma della rimozione di «NAS»").next().expect("il gruppo della conferma");
         assert_eq!(gruppo.accessible_role(), Some(AccessibleRole::Groupbox));
         assert!(conferma(&f).is_some(), "la domanda c'è, nel testo");
@@ -8839,7 +8839,7 @@ mod accessibilita {
         tasto_finestra(&f, Key::Return);
         assert!(conferma(&f).is_none(), "Invio su «Annulla» chiude la conferma");
         // Tab resta nella conferma; Esc annulla senza chiudere la finestra.
-        elemento(&f, "Elimina «NAS»").invoke_accessible_default_action();
+        elemento(&f, "Rimuovi «NAS»…").invoke_accessible_default_action();
         tasto_finestra(&f, Key::Tab);
         assert!(col_fuoco(&f).ends_with("::rimuovi"), "fuoco su «{}»", col_fuoco(&f));
         tasto_finestra(&f, Key::Tab);
@@ -8848,7 +8848,7 @@ mod accessibilita {
         assert!(conferma(&f).is_none());
         assert!(eventi.borrow().is_empty(), "{:?}", eventi.borrow());
         // «Rimuovi» elimina.
-        elemento(&f, "Elimina «NAS»").invoke_accessible_default_action();
+        elemento(&f, "Rimuovi «NAS»…").invoke_accessible_default_action();
         assert!(conferma(&f).is_some());
         elemento(&f, "Rimuovi «NAS»").invoke_accessible_default_action();
         assert!(conferma(&f).is_none());
@@ -8918,13 +8918,13 @@ mod accessibilita {
         use slint::platform::Key;
         let (f, eventi) = scheda_collegamenti();
         let domanda = "Rimuovere «NAS»? Sparisce dal pannello e dalle Impostazioni.";
-        elemento(&f, "Elimina «NAS»").invoke_accessible_default_action();
-        assert_eq!(elemento(&f, "Elimina «Router»").accessible_enabled(), Some(false));
-        elemento(&f, "Elimina «Router»").invoke_accessible_default_action();
+        elemento(&f, "Rimuovi «NAS»…").invoke_accessible_default_action();
+        assert_eq!(elemento(&f, "Rimuovi «Router»…").accessible_enabled(), Some(false));
+        elemento(&f, "Rimuovi «Router»…").invoke_accessible_default_action();
         assert!(ElementHandle::find_by_accessible_label(&f, domanda).next().is_some(), "la conferma non cambia");
         tasto_finestra(&f, Key::Escape);
         assert!(ElementHandle::find_by_accessible_label(&f, domanda).next().is_none(), "Esc annulla");
-        assert_eq!(elemento(&f, "Elimina «Router»").accessible_enabled(), Some(true));
+        assert_eq!(elemento(&f, "Rimuovi «Router»…").accessible_enabled(), Some(true));
         assert!(eventi.borrow().is_empty(), "{:?}", eventi.borrow());
     }
 
@@ -13214,6 +13214,9 @@ mod accessibilita {
         fn clic(f: &FinestraImpostazioni, e: &ElementHandle) {
             let (pos, lato) = (e.absolute_position(), e.size());
             let centro = slint::LogicalPosition::new(pos.x + lato.width / 2.0, pos.y + lato.height / 2.0);
+            // Un puntatore che arriva (due movimenti, come un mouse vero): i pulsanti che chiedono
+            // il movimento (le conferme) valgono solo dopo.
+            f.window().dispatch_event(WindowEvent::PointerMoved { position: slint::LogicalPosition::new(centro.x - 3.0, centro.y) });
             f.window().dispatch_event(WindowEvent::PointerMoved { position: centro });
             f.window().dispatch_event(WindowEvent::PointerPressed { position: centro, button: PointerEventButton::Left });
             f.window().dispatch_event(WindowEvent::PointerReleased { position: centro, button: PointerEventButton::Left });
@@ -13431,7 +13434,7 @@ mod accessibilita {
                 assert!(d.width >= 32.0 && d.height >= 32.0, "«{nome}» è {}×{}", d.width, d.height);
             }
             let (c, _) = scheda_collegamenti();
-            for nome in ["Sposta su «NAS»", "Modifica «NAS»", "Elimina «NAS»"] {
+            for nome in ["Sposta su «NAS»", "Modifica «NAS»", "Rimuovi «NAS»…"] {
                 let d = elemento(&c, nome).size();
                 assert!(d.width >= 32.0 && d.height >= 32.0, "«{nome}» è {}×{}", d.width, d.height);
             }
@@ -13707,6 +13710,9 @@ mod accessibilita {
         fn clic(f: &FinestraImpostazioni, e: &ElementHandle) {
             let (pos, lato) = (e.absolute_position(), e.size());
             let centro = slint::LogicalPosition::new(pos.x + lato.width / 2.0, pos.y + lato.height / 2.0);
+            // Un puntatore che arriva (due movimenti, come un mouse vero): i pulsanti che chiedono
+            // il movimento (le conferme) valgono solo dopo.
+            f.window().dispatch_event(WindowEvent::PointerMoved { position: slint::LogicalPosition::new(centro.x - 3.0, centro.y) });
             f.window().dispatch_event(WindowEvent::PointerMoved { position: centro });
             f.window().dispatch_event(WindowEvent::PointerPressed { position: centro, button: PointerEventButton::Left });
             f.window().dispatch_event(WindowEvent::PointerReleased { position: centro, button: PointerEventButton::Left });
@@ -13847,13 +13853,100 @@ mod accessibilita {
             assert!(testo(&f, domanda).is_none(), "la domanda si chiude");
             // Stessa forma per i collegamenti: domanda in linea, mai rimossi senza conferma.
             let (c, eventi) = scheda_collegamenti();
-            pulsante(&c, "Elimina «NAS»").invoke_accessible_default_action();
+            pulsante(&c, "Rimuovi «NAS»…").invoke_accessible_default_action();
             let q = testo(&c, "Rimuovere «NAS»? Sparisce dal pannello e dalle Impostazioni.").expect("la domanda dei collegamenti");
             assert!(q.size().height > 0.0);
             assert!(eventi.borrow().is_empty(), "nulla rimosso senza conferma: {:?}", eventi.borrow());
             assert_eq!(etichetta_fuoco(&c), "Annulla");
             pulsante(&c, "Rimuovi «NAS»").invoke_accessible_default_action();
             assert_eq!(*eventi.borrow(), ["elimina nas"]);
+        }
+
+        /// Il secondo clic di un doppio clic sul cestino cade dove nasce «Rimuovi»: non deve
+        /// rimuovere né annullare (la conferma in linea chiede un movimento del puntatore).
+        #[test]
+        fn doppio_clic_sul_cestino_non_rimuove() {
+            let (f, eventi) = scheda_collegamenti();
+            let cestino = pulsante(&f, "Rimuovi «NAS»…");
+            let (p, d) = (cestino.absolute_position(), cestino.size());
+            let punto = slint::LogicalPosition::new(p.x + d.width / 2.0, p.y + d.height / 2.0);
+            let b = PointerEventButton::Left;
+            f.window().dispatch_event(WindowEvent::PointerMoved { position: punto });
+            for _ in 0..2 {
+                f.window().dispatch_event(WindowEvent::PointerPressed { position: punto, button: b });
+                f.window().dispatch_event(WindowEvent::PointerReleased { position: punto, button: b });
+            }
+            assert!(eventi.borrow().is_empty(), "il doppio clic non rimuove: {:?}", eventi.borrow());
+            // Lo stesso per le case: «Rimuovi…» e il secondo clic dove nasce «Rimuovi».
+            let f = finestra(0);
+            let rimosse = Rc::new(Cell::new(0));
+            let r = rimosse.clone();
+            f.on_rimuovi_ambiente(move |_| {
+                r.set(r.get() + 1);
+                "".into()
+            });
+            f.set_ambienti(case(&["Casa finta"]));
+            clic(&f, &pulsante(&f, "Rimuovi «Casa finta»"));
+            let conferma = pulsante(&f, "Rimuovi «Casa finta»");
+            let (p, d) = (conferma.absolute_position(), conferma.size());
+            let punto = slint::LogicalPosition::new(p.x + d.width / 2.0, p.y + d.height / 2.0);
+            // Puntatore fermo sul punto, due pressioni senza muoversi.
+            for _ in 0..2 {
+                f.window().dispatch_event(WindowEvent::PointerPressed { position: punto, button: b });
+                f.window().dispatch_event(WindowEvent::PointerReleased { position: punto, button: b });
+            }
+            assert_eq!(rimosse.get(), 0, "senza un movimento la conferma non vale");
+        }
+
+        /// La conferma della casa alla misura di serie (720 × 520) è nella forma larga: i pulsanti
+        /// stanno accanto al testo; un nome lunghissimo si elide e non scende sotto i pulsanti; i
+        /// pulsanti della riga sono bersagli da 32.
+        #[test]
+        fn conferma_larga_alla_misura_di_serie_e_nome_lungo() {
+            piattaforma_di_prova();
+            let f = FinestraImpostazioni::new().expect("impostazioni");
+            f.show().expect("mostrata");
+            f.window().dispatch_event(WindowEvent::WindowActiveChanged(true));
+            f.set_ambienti(case(&["Casa finta"]));
+            pulsante(&f, "Rimuovi «Casa finta»").invoke_accessible_default_action();
+            let q = testo(&f, "Rimuovere «Casa finta»? Si cancella anche il token.").expect("la domanda");
+            let annulla = pulsante(&f, "Annulla");
+            assert!(annulla.absolute_position().x >= q.absolute_position().x + q.size().width - 1.0, "a 720 la forma è larga: pulsanti accanto al testo");
+            let lungo = "Casa al mare con un nome davvero troppo lungo per stare in una riga sola della conferma";
+            f.set_ambienti(case(&[lungo]));
+            pulsante(&f, &format!("Rimuovi «{lungo}»")).invoke_accessible_default_action();
+            let q = testo(&f, &format!("Rimuovere «{lungo}»? Si cancella anche il token.")).expect("la domanda lunga");
+            let annulla = pulsante(&f, "Annulla");
+            let gruppo = ElementHandle::find_by_accessible_label(&f, &format!("Conferma della rimozione di «{lungo}»")).next().expect("il gruppo");
+            let fondo = gruppo.absolute_position().y + gruppo.size().height;
+            assert!(q.absolute_position().y + q.size().height <= fondo, "il testo sta nella conferma");
+            assert!(annulla.absolute_position().y + annulla.size().height <= fondo + 0.5);
+            f.set_ambienti(case(&["Casa finta"]));
+            for n in ["Disconnetti", "Modifica", "Rimuovi «Casa finta»"] {
+                assert!(pulsante(&f, n).size().height >= 32.0, "{n} è alto {}", pulsante(&f, n).size().height);
+            }
+        }
+
+        /// «Informazioni» alla misura minima (600 × 420) con il riquadro degli errori: il badge sta
+        /// intero dentro la finestra e il riquadro non gli scende sopra.
+        #[test]
+        fn informazioni_alla_misura_minima_col_riquadro() {
+            piattaforma_di_prova();
+            let f = FinestraImpostazioni::new().expect("impostazioni");
+            f.set_sezione(6);
+            f.set_versione_slint("1.18.1".into());
+            f.show().expect("mostrata");
+            f.window().set_size(slint::LogicalSize::new(600.0, 420.0));
+            f.window().dispatch_event(WindowEvent::WindowActiveChanged(true));
+            f.set_dettagli_tecnici("Connessione: a\nImport: b\nConfigurazione: c\nCollegamento: d\nAltro: e\nAltro: f".into());
+            f.set_errori_registrati(6);
+            let riquadro = ElementHandle::find_by_element_id(&f, "PaginaInformazioni::riquadro-dettagli").next().expect("il riquadro");
+            assert!(riquadro.size().height >= 48.0, "il riquadro si vede");
+            let badge = ElementHandle::find_by_element_type_name(&f, "AboutSlint").next().expect("il badge");
+            let fine = badge.absolute_position().y + badge.size().height;
+            assert!(fine <= 420.0 - 24.0 + 0.5, "il badge sta dentro: finisce a {fine}");
+            let fatto = testo(&f, "Fatto con Slint 1.18.1 · slint.dev").expect("la riga");
+            assert!(riquadro.absolute_position().y + riquadro.size().height <= fatto.absolute_position().y, "il riquadro non scende sul badge");
         }
 
         /// La chiave da amministratore: «Prova» viene prima di «Salva», e «Salva» si accende solo
@@ -13930,7 +14023,7 @@ mod accessibilita {
                 slint::platform::update_timers_and_animations();
                 assert_eq!(etichetta_fuoco(&f), atteso, "{punto:?}: il fuoco");
                 // La richiesta vale poco: passato il tempo si dimentica (nessun timer resta acceso).
-                i_slint_backend_testing::mock_elapsed_time(std::time::Duration::from_millis(500));
+                i_slint_backend_testing::mock_elapsed_time(std::time::Duration::from_millis(6000));
                 assert_eq!(f.get_campo_chiesto().as_str(), "", "{punto:?}: la richiesta si dimentica");
             }
             // Ogni punto parla della sezione che la sua carta o la sua pagina chiede.
