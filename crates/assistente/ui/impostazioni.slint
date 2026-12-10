@@ -2513,7 +2513,7 @@ export component FinestraImpostazioni inherits Window {
                                 // quella della card più la sua nella card (RC-31: prima si passava la
                                 // posizione nella card, e la riga restava mezza sotto il bordo).
                                 pulsanti-anteprima := HorizontalLayout {
-                                    height: 30px;
+                                    height: 32px;
                                     spacing: 10px;
                                     alignment: end;
                                     // Appena la riga trova il suo posto (la card nasce col fuoco su «Annulla»
@@ -2576,8 +2576,8 @@ export component FinestraImpostazioni inherits Window {
                                     color: Tema.testo-tenue;
                                 }
 
-                                HorizontalLayout {
-                                    height: 30px;
+                                riga-scollega := HorizontalLayout {
+                                    height: 32px;
                                     spacing: 10px;
                                     alignment: end;
 
@@ -2688,7 +2688,7 @@ export component FinestraImpostazioni inherits Window {
 
                                 // Con la conferma di «Togli» aperta i pulsanti lasciano il posto a lei.
                                 if !api-conferma-togli: riga-api := HorizontalLayout {
-                                    height: 30px;
+                                    height: 32px;
                                     spacing: 10px;
                                     alignment: start;
 
@@ -2764,8 +2764,8 @@ export component FinestraImpostazioni inherits Window {
                                             color: Tema.testo-tenue;
                                         }
 
-                                        HorizontalLayout {
-                                            height: 30px;
+                                        riga-togli := HorizontalLayout {
+                                            height: 32px;
                                             spacing: 10px;
                                             alignment: end;
 

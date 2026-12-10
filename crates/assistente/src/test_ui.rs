@@ -4387,7 +4387,7 @@ mod accessibilita {
     /// «In attesa: 3 da guardare», senza la freccia), raggiungibile con Tab subito dopo la riga alta
     /// (C11), clic → Coda. Con la voce che ti aspetta c'è lo stesso, e dice «1 ti aspetta».
     #[test]
-    fn in_attesa_nella_riga_alta() {
+    fn contatore_nella_riga_alta_c_e_e_conta_anche_il_permesso() {
         use slint::platform::Key;
         let voci: Vec<VoceAttesaUi> =
             (0..3).map(|i| voce_coda(&format!("a{i}"), &format!("Avviso {i}"), LivelloUi::Attenzione, "Guarda presto · Casa", false)).collect();
@@ -14142,6 +14142,36 @@ mod accessibilita {
             assert!(fine <= 420.0 - 24.0 + 0.5, "il badge sta dentro: finisce a {fine}");
             let fatto = testo(&f, "Fatto con Slint 1.18.1 · slint.dev").expect("la riga");
             assert!(riquadro.absolute_position().y + riquadro.size().height <= fatto.absolute_position().y, "il riquadro non scende sul badge");
+        }
+
+        /// Giro grafico, revisione finale M1: in Impostazioni › Agenti le righe che contengono pulsanti
+        /// da 32 sono alte almeno 32 (prima 30: il bersaglio scendeva o sbordava di 2 px). Le righe
+        /// dell'anteprima, di «Scollega», di «Prova»/«Salva» e della conferma di «Togli».
+        #[test]
+        fn righe_dei_pulsanti_di_agenti_alte_almeno_32() {
+            let alta = |f: &FinestraImpostazioni, id: &str| {
+                let riga = ElementHandle::find_by_element_id(f, &format!("FinestraImpostazioni::{id}")).next().unwrap_or_else(|| panic!("la riga «{id}»"));
+                assert!(riga.size().height >= 32.0, "la riga «{id}» è alta {}", riga.size().height);
+                riga
+            };
+            // Prova e Salva: la riga dei pulsanti della chiave.
+            let f = finestra(4);
+            alta(&f, "riga-api");
+            for n in ["Prova", "Salva"] {
+                assert!(pulsante(&f, n).size().height >= 32.0, "{n}");
+            }
+            // La conferma di «Togli»: dentro la card con la chiave presente.
+            f.set_api_presente(true);
+            pulsante(&f, "Togli").invoke_accessible_default_action();
+            alta(&f, "riga-togli");
+            assert!(pulsante(&f, "Annulla").size().height >= 32.0);
+            // L'anteprima del collegamento e la conferma di «Scollega».
+            let f = finestra(4);
+            f.set_claude_passo(1);
+            alta(&f, "pulsanti-anteprima");
+            let f = finestra(4);
+            f.set_claude_passo(2);
+            alta(&f, "riga-scollega");
         }
 
         /// La chiave da amministratore: «Prova» viene prima di «Salva», e «Salva» si accende solo
