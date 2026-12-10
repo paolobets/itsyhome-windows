@@ -7210,6 +7210,50 @@ mod accessibilita {
         }
     }
 
+    /// Quanti `Anello` visibili sono disegnati attorno al pulsante `nome` (il centro dell'anello
+    /// sta nel pulsante: l'anello gli gira intorno, 2 px fuori).
+    fn anelli_su(p: &Pannello, nome: &str) -> usize {
+        // «Consenti» compare solo col testo intero letto: se non c'è, non ha anello.
+        let Some(pulsante) = ElementHandle::find_by_accessible_label(p, nome).next() else { return 0 };
+        let (x0, y0, x1, y1) = rettangolo(&pulsante);
+        ElementHandle::find_by_element_type_name(p, "Anello")
+            .filter(|a| a.size().width > 0.0 && a.size().height > 0.0)
+            .filter(|a| {
+                let (cx, cy) = centro(a);
+                cx >= x0 - 4.0 && cx <= x1 + 4.0 && cy >= y0 - 4.0 && cy <= y1 + 4.0
+            })
+            .count()
+    }
+
+    /// Giro grafico, 11c fix round 3: quando il permesso si apre da tastiera (la Coda con ↓ →, Agenti
+    /// con →) l'anello è disegnato su «Nega» e non su «Consenti». Il fuoco vero su «Nega» lo
+    /// provano già `coda_entra_su_nega` e `agenti_entra_su_nega`: qui la resa. (Aperto col clic o
+    /// con Narrator l'anello non c'è, per scelta: `da-tastiera` è falso.)
+    #[test]
+    fn anello_su_nega_con_il_permesso_da_tastiera() {
+        use slint::platform::Key;
+        // Coda.
+        let voce = voce_coda("p", "Permesso", LivelloUi::Bloccante, "Ti aspetta · Agenti", true);
+        let (p, _) = pannello_in_coda(ModelRc::new(VecModel::from(vec![voce])));
+        tasto(&p, Key::DownArrow);
+        tasto(&p, Key::RightArrow);
+        lascia_girare(&p);
+        assert_eq!(etichetta_col_fuoco(&p), "Nega", "Coda: il fuoco vero");
+        assert_eq!(anelli_su(&p, "Nega"), 1, "Coda: l'anello su «Nega»");
+        assert_eq!(anelli_su(&p, "Consenti"), 0, "Coda: nessun anello su «Consenti»");
+        // Agenti.
+        let voce = permesso_con_dati(VOCE_P, "npm test");
+        let (p, _, _) = agenti_col_permesso(
+            vec![riga_col_permesso("pppp", "my-shop", VOCE_P, 0), riga_agenti("aaaa", "uno", crate::TonoModuloUi::Attivo)],
+            vec![voce],
+        );
+        tasto(&p, Key::RightArrow);
+        lascia_girare(&p);
+        assert_eq!(etichetta_col_fuoco(&p), "Nega", "Agenti: il fuoco vero");
+        assert_eq!(anelli_su(&p, "Nega"), 1, "Agenti: l'anello su «Nega»");
+        assert_eq!(anelli_su(&p, "Consenti"), 0, "Agenti: nessun anello su «Consenti»");
+    }
+
     /// La pagina col permesso corto e il fuoco vero su «Consenti» (→ «Nega», → «Consenti»).
     fn agenti_sul_consenso() -> (Pannello, Registro, Riarmi) {
         use slint::platform::Key;
