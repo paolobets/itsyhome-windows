@@ -13822,7 +13822,7 @@ mod accessibilita {
             let domanda = "Rimuovere «Casa finta»? Si cancella anche il token.";
             // A riposo: nessuna domanda; «Rimuovi…» è l'ultimo pulsante a destra, staccato.
             assert!(testo(&f, domanda).is_none(), "la domanda non c'è finché non la si chiede");
-            let rimuovi = pulsante(&f, "Rimuovi «Casa finta»");
+            let rimuovi = pulsante(&f, "Rimuovi «Casa finta»…");
             let modifica = pulsante(&f, "Modifica");
             let fine = |e: &ElementHandle| e.absolute_position().x + e.size().width;
             assert!(rimuovi.absolute_position().x > fine(&modifica) + 24.0, "staccato dagli altri pulsanti");
@@ -13842,11 +13842,11 @@ mod accessibilita {
             tasto_finestra(&f, Key::Return);
             assert!(testo(&f, domanda).is_none() && rimosse.borrow().is_empty(), "«Annulla» chiude e non rimuove");
             // Esc chiude la domanda, non la finestra.
-            pulsante(&f, "Rimuovi «Casa finta»").invoke_accessible_default_action();
+            pulsante(&f, "Rimuovi «Casa finta»…").invoke_accessible_default_action();
             tasto_finestra(&f, Key::Escape);
             assert!(testo(&f, domanda).is_none() && !chiusa.get() && rimosse.borrow().is_empty(), "Esc: un livello");
             // Il clic che conferma rimuove, una volta.
-            pulsante(&f, "Rimuovi «Casa finta»").invoke_accessible_default_action();
+            pulsante(&f, "Rimuovi «Casa finta»…").invoke_accessible_default_action();
             let conferma = pulsante(&f, "Rimuovi «Casa finta»");
             clic(&f, &conferma);
             assert_eq!(*rimosse.borrow(), ["Casa finta"], "rimossa una volta, quella giusta");
@@ -13860,6 +13860,22 @@ mod accessibilita {
             assert_eq!(etichetta_fuoco(&c), "Annulla");
             pulsante(&c, "Rimuovi «NAS»").invoke_accessible_default_action();
             assert_eq!(*eventi.borrow(), ["elimina nas"]);
+        }
+
+        /// Se nessun controllo prende il fuoco chiesto (campo che non c'è), la richiesta si
+        /// dimentica da sola dopo 5 s: la rete del timer.
+        #[test]
+        fn richiesta_senza_controllo_si_dimentica_dopo_5_secondi() {
+            piattaforma_di_prova();
+            let f = FinestraImpostazioni::new().expect("impostazioni");
+            f.set_campo_chiesto("campo-che-non-esiste".into());
+            f.show().expect("mostrata");
+            f.window().dispatch_event(WindowEvent::WindowActiveChanged(true));
+            slint::platform::update_timers_and_animations();
+            i_slint_backend_testing::mock_elapsed_time(std::time::Duration::from_millis(4000));
+            assert_eq!(f.get_campo_chiesto().as_str(), "campo-che-non-esiste", "a 4 s vale ancora");
+            i_slint_backend_testing::mock_elapsed_time(std::time::Duration::from_millis(2000));
+            assert_eq!(f.get_campo_chiesto().as_str(), "", "a 6 s si è dimenticata");
         }
 
         /// Il secondo clic di un doppio clic sul cestino cade dove nasce «Rimuovi»: non deve
@@ -13886,7 +13902,7 @@ mod accessibilita {
                 "".into()
             });
             f.set_ambienti(case(&["Casa finta"]));
-            clic(&f, &pulsante(&f, "Rimuovi «Casa finta»"));
+            clic(&f, &pulsante(&f, "Rimuovi «Casa finta»…"));
             let conferma = pulsante(&f, "Rimuovi «Casa finta»");
             let (p, d) = (conferma.absolute_position(), conferma.size());
             let punto = slint::LogicalPosition::new(p.x + d.width / 2.0, p.y + d.height / 2.0);
@@ -13908,21 +13924,23 @@ mod accessibilita {
             f.show().expect("mostrata");
             f.window().dispatch_event(WindowEvent::WindowActiveChanged(true));
             f.set_ambienti(case(&["Casa finta"]));
-            pulsante(&f, "Rimuovi «Casa finta»").invoke_accessible_default_action();
+            pulsante(&f, "Rimuovi «Casa finta»…").invoke_accessible_default_action();
             let q = testo(&f, "Rimuovere «Casa finta»? Si cancella anche il token.").expect("la domanda");
             let annulla = pulsante(&f, "Annulla");
             assert!(annulla.absolute_position().x >= q.absolute_position().x + q.size().width - 1.0, "a 720 la forma è larga: pulsanti accanto al testo");
             let lungo = "Casa al mare con un nome davvero troppo lungo per stare in una riga sola della conferma";
             f.set_ambienti(case(&[lungo]));
-            pulsante(&f, &format!("Rimuovi «{lungo}»")).invoke_accessible_default_action();
+            pulsante(&f, &format!("Rimuovi «{lungo}»…")).invoke_accessible_default_action();
             let q = testo(&f, &format!("Rimuovere «{lungo}»? Si cancella anche il token.")).expect("la domanda lunga");
             let annulla = pulsante(&f, "Annulla");
             let gruppo = ElementHandle::find_by_accessible_label(&f, &format!("Conferma della rimozione di «{lungo}»")).next().expect("il gruppo");
             let fondo = gruppo.absolute_position().y + gruppo.size().height;
             assert!(q.absolute_position().y + q.size().height <= fondo, "il testo sta nella conferma");
+            // Il testo (elisso) non arriva sotto i pulsanti: finisce prima di «Annulla».
+            assert!(q.absolute_position().x + q.size().width <= annulla.absolute_position().x, "il testo finisce prima dei pulsanti: {} contro {}", q.absolute_position().x + q.size().width, annulla.absolute_position().x);
             assert!(annulla.absolute_position().y + annulla.size().height <= fondo + 0.5);
             f.set_ambienti(case(&["Casa finta"]));
-            for n in ["Disconnetti", "Modifica", "Rimuovi «Casa finta»"] {
+            for n in ["Disconnetti", "Modifica", "Rimuovi «Casa finta»…"] {
                 assert!(pulsante(&f, n).size().height >= 32.0, "{n} è alto {}", pulsante(&f, n).size().height);
             }
         }
