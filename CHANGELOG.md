@@ -9,6 +9,15 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 > **Nota sul trasporto di M3.** Le sezioni «Task 1», «Task 2», «Task 4», «Task 6» e «Task 7» qui sotto raccontano il primo giro, con hook HTTP su `127.0.0.1`, porta, codice segreto, variabile `ISOLA_HOOK_TOKEN`, `assistente --barra-stato` e «Rigenera il codice». **Nulla di tutto ciò è mai stato rilasciato**: i Task 7A/7B (18/11) lo hanno sostituito con l'aiutante `isola-hook.exe` e un tubo con nome riservato all'utente (spec M3 §10). Le sezioni restano come storia.
 
+### Changed (Giro grafico, dicembre 2026: isola allineata alle bozze)
+- **Un solo linguaggio in tutta l'app**: un bianco per vista (solo l'azione consigliata, il resto grigio pieno), il colore dice solo lo stato (un dispositivo acceso è bianco per tutti, gli errori sono rosa), misure, caratteri e raggi sempre gli stessi in ogni pagina e nella finestra di Gestione.
+- **Pannello**: pagine Casa, Agenti, PC, Coda e Collegamenti riviste (stati vuoti e «Casa non raggiungibile» col personaggio, sintesi del filtro scelto con «Spegni» che dice quante luci spegne, «aggiornato ora» in testata, nomi più chiari, «Apri l'ultimo terminale»); la ricerca copre il corpo quasi per intero (velo al 94 %); il menu «⋯» e i menu a comparsa hanno tutti lo stesso fondo e lo stesso raggio.
+- **Movimento**: apertura e chiusura dell'isola, ingresso delle pagine, capsula delle schede e menu con tempi e curva uguali ovunque; con «Mostra animazioni» di Windows spento restano solo cambi istantanei. A riposo nessun timer e nessuna animazione.
+- **Pillola**: livelli dell'attenzione con segno e parola, bloccante sempre 540 × 40.
+- **Impostazioni**: sezioni con testata e una riga che spiega a cosa servono, impostazioni in ordine di frequenza, conferma di rimozione in linea dentro la card (niente più finestre sovrapposte), «Informazioni» con chi sono.
+- Permessi di Claude invariati: fuoco su «Nega», Ctrl+Invio esatto per consentire, «Consenti» neutro dopo 600 ms e senza «Sempre».
+- Dietro le quinte: i grigi hanno un nome solo, tolto il codice che non serviva più (stato «ripiego» del terminale, nota delle righe di Agenti).
+
 ### Added (Ridisegno F5, Task 1: la ricerca come funzione pura)
 - **`ricerca.rs`**: `Indice::new(voci, risposte)` e `cerca(testo)` come funzione pura, senza ponte. Testo vuoto: i soli moduli; altrimenti moduli, oggetti, risposte (al più 8, ogni parola scritta è l'inizio di una parola di titolo, stanza o parole della voce; maiuscole e accenti non contano, `normalizza` senza dipendenze), poi sempre «Chiedi a HIRIS: «…»» (non conta negli 8). `scelta_dopo` tiene la scelta sulla stessa voce per id o, se sparisce, sul risultato più vicino. Le risposte dei moduli, dai dati che i moduli già hanno: `pc::risposte` (batteria, disco, memoria, CPU), `casa::risposte` (luci accese), `agenti::risposte` (limiti, spesa). Il disco della pagina PC e la sua risposta usano lo stesso calcolo (`liberi_e_totale`). Nessun comportamento visibile finché il Task 3 non li usa.
 

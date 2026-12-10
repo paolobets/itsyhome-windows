@@ -268,3 +268,14 @@ In coda dopo il giro di allineamento grafico (insieme a Focus o subito dopo): **
 - **Proposta di partenza (accettata da Paolo)**: pillola media ~290 con copertina piccola, titolo e **linea di avanzamento aggiornata ogni pochi secondi**; **icona «in riproduzione» ferma, niente onda dal suono vero** (leggerezza); gesti di lato sulla pillola = brano successivo/precedente; pagina «Musica» con copertina, titolo, artista, comandi e app di provenienza; Narrator «In riproduzione: titolo, artista».
 - **Fuori**: testi delle canzoni, Spotify Web API, isola tinta col colore della copertina.
 - **Da decidere nello studio**: opzione per nascondere il titolo nella pillola (riservatezza); Linux via MPRIS, macOS dopo o ridotto (nessuna API pubblica); misura RAM con brano in riproduzione e a riposo.
+
+## Dopo il giro grafico (dicembre 2026)
+
+Il giro di allineamento grafico di tutta isola è chiuso (Task 1-11c). Voci della revisione non fatte, col perché:
+- **FE B4, Collegamenti copia della Casa**: è un rifacimento della pagina, non una correzione visiva; va in una fetta sua.
+- **FE B8, testata di pagina in Impostazioni**: UI/UX non la chiede (la barra della finestra e la testata di sezione dicono già dove si è).
+- **Barra di scorrimento del contenuto web di Gestione**: il riquadro web è del motore (wry), non di Slint; si può stilare solo la barra del piano B (fatto: `Tema.fascia-cursore`).
+- **Pulsanti della pillola 30 / r 8**: la pillola resta ferma in questo giro (540 × 40 del bloccante, misure e tempi dei test M3); si rivedono quando si tocca la pillola.
+- **Banner Agenti «Claude Code da aggiornare» con sessioni presenti**: oggi lo stato appare solo senza sessioni; con sessioni serve un posto nella testata che oggi non c'è.
+- **Conferma in linea per «Scollega» / «Togli la chiave» in Agenti**: oggi la conferma sta nella card, con una forma diversa dalla conferma in linea delle Impostazioni; da unificare con un componente solo.
+- **Pillola bloccante più larga**, se si vuole «Consenti» con comandi lunghi: oggi 540 × 40 fissa (regole M3, «Consenti» solo col testo intero); decisione di Paolo.

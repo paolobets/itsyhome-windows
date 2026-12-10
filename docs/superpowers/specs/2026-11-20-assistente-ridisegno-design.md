@@ -151,6 +151,19 @@ pagina: il corpo entra di 26 px dal lato della scheda in 280 ms. Capsula delle s
 ease-out. Menu: da scala 0,6 in 220 ms `cubic-bezier(.2,.9,.3,1)`. Pressione 0,96 in 100 ms. Luce: dissolvenza 1,2 s
 solo al cambio di tono.
 
+**Giro grafico (dicembre 2026): valori che sostituiscono quelli sopra.**
+- **Velo della ricerca al 94 %** (`Tema.velo-alfa`, non più 82 %): la pagina sotto resta una sagoma, non un testo da
+  leggere in trasparenza.
+- **Tempi del Moto** tutti in `tema.slint` (`Moto`): apertura 420 ms, chiusura 340 ms, ingresso del corpo di 26 px in
+  280 ms, capsula 200 ms, menu 220 ms; sempre dietro «Mostra animazioni» di Windows (`Movimento.ridotto`). A riposo
+  nessun timer e nessuna animazione.
+- **Un bianco per vista**: il bianco con testo nero è solo l'azione consigliata della vista; ogni altra azione è `g3`
+  (grigio pieno, `g4` sotto il mouse). Nei permessi «Consenti» resta neutro.
+- **Colore = stato**: i toni (al lavoro, ti aspetta, guarda, fatto, errore) dicono solo lo stato, mai il tipo di
+  dispositivo o il modulo (un dispositivo acceso è bianco per tutti). L'errore è sempre il rosa `errore`.
+- **Un nome per grigio**: `g1`…`g4` e `filo`; gli alias di ruolo (scheda, card, riquadro, neutro, vetro) non esistono
+  più. Le sovrapposizioni (menu «⋯», «Schermo», `Scelta`, scelta dell'icona, conferme) hanno `menu-fondo` e `raggio-menu`.
+
 **Escluso** (dalla bozza o da TwoCode, per i vincoli): il **«respiro» della luce**. **La luce è ferma e cambia solo
 al cambio di stato**, in nessun posto respira (decisione di Paolo, 20/11, che conferma la proposta); occhi che **seguono il
 mouse** (servirebbe leggere la posizione globale del puntatore: un timer nuovo); sfocature; ombra esterna dell'isola
