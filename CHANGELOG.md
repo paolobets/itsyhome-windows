@@ -12,10 +12,10 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 ### Changed (Giro grafico, dicembre 2026: isola allineata alle bozze)
 - **Un solo linguaggio in tutta l'app**: un bianco per vista (solo l'azione consigliata, il resto grigio pieno), il colore dice solo lo stato (un dispositivo acceso è bianco per tutti, gli errori sono rosa), misure, caratteri e raggi sempre gli stessi in ogni pagina e nella finestra di Gestione.
 - **Pannello**: pagine Casa, Agenti, PC, Coda e Collegamenti riviste (stati vuoti e «Casa non raggiungibile» col personaggio, sintesi del filtro scelto con «Spegni» che dice quante luci spegne, «aggiornato ora» in testata, nomi più chiari, «Apri l'ultimo terminale»); la ricerca copre il corpo quasi per intero (velo al 94 %); il menu «⋯» e i menu a comparsa hanno tutti lo stesso fondo e lo stesso raggio.
-- **Movimento**: apertura e chiusura dell'isola, ingresso delle pagine, capsula delle schede e menu con tempi e curva uguali ovunque; con «Mostra animazioni» di Windows spento restano solo cambi istantanei. A riposo nessun timer e nessuna animazione.
+- **Movimento**: apertura dell'isola, ingresso delle pagine, capsula delle schede e menu con tempi e curva uguali ovunque (la chiusura di 340 ms oggi non si vede: il pannello si nasconde subito, rimandato); con «Mostra animazioni» di Windows spento restano solo cambi istantanei. A riposo nessun timer e nessuna animazione.
 - **Pillola**: livelli dell'attenzione con segno e parola, bloccante sempre 540 × 40.
 - **Impostazioni**: sezioni con testata e una riga che spiega a cosa servono, impostazioni in ordine di frequenza, conferma di rimozione in linea dentro la card (niente più finestre sovrapposte), «Informazioni» con chi sono.
-- Permessi di Claude invariati: fuoco su «Nega», Ctrl+Invio esatto per consentire, «Consenti» neutro dopo 600 ms e senza «Sempre».
+- Regole dei permessi di Claude invariate: fuoco su «Nega», Ctrl+Invio esatto per consentire, «Consenti» neutro dopo 600 ms e senza «Sempre». Cambia solo la pillola: il nome della sessione ora può accorciarsi con «…» mentre resta «Consenti»; «Apri» compare solo se è il comando a non starci intero (decisione di Paolo, 05/12).
 - Dietro le quinte: i grigi hanno un nome solo, tolto il codice che non serviva più (stato «ripiego» del terminale, nota delle righe di Agenti).
 
 ### Added (Ridisegno F5, Task 1: la ricerca come funzione pura)

@@ -155,10 +155,15 @@ solo al cambio di tono.
 - **Velo della ricerca al 94 %** (`Tema.velo-alfa`, non più 82 %): la pagina sotto resta una sagoma, non un testo da
   leggere in trasparenza.
 - **Tempi del Moto**: i valori sono quelli di `Moto` in `tema.slint` (apertura 420 ms, chiusura 340 ms, pagina 280 ms,
-  capsula 200 ms, menu 220 ms), con l'ingresso del corpo di 26 px. Restano letterali con gli stessi valori: i 200 ms
-  della capsula in `guscio/cornice.slint`, i 220 ms in `pillola.slint` (vicina alle regole M3, non si tocca) e i 26 px
-  in `pannello.slint` (nessun token in `Moto`); sempre dietro «Mostra animazioni» di Windows (`Movimento.ridotto`). A riposo
-  nessun timer e nessuna animazione.
+  capsula 200 ms, menu 220 ms), con l'ingresso del corpo di 26 px. Restano letterali (alcuni con gli stessi valori di
+  `Moto`, altri senza token): 200 ms della capsula in `guscio/cornice.slint` (320, 334, 513, 524, 533); 160 ms in
+  `guscio/cornice.slint` (351) e `guscio/panoramica.slint` (192); 120 ms in `guscio/carta.slint` (254) e `pannello.slint`
+  (1973, uguale a `Moto.breve`); 240 ms in `pannello.slint` (2035); 280 ms in `guscio/panoramica.slint` (207, uguale a
+  `Moto.pagina`); 220 ms in `pillola.slint` (412, 514: vicina alle regole M3, non si tocca); i 26 px in `pannello.slint`
+  (505, nessun token in `Moto`). Tutti dietro «Mostra animazioni» di Windows (`Movimento.ridotto`) tranne i due di
+  `panoramica.slint`, che seguono `anima`. A riposo nessun timer e nessuna animazione.
+- **Altezze di riga per contesto** (non più «un'unica regola»): 32 nella Coda, 36 nelle righe della ricerca (vincolo F5),
+  40 nelle righe di Agenti; i pulsanti e le icone da 32 stanno dentro la riga (≥ 32 in ogni contesto).
 - **Un bianco per vista**: il bianco con testo nero è solo l'azione consigliata della vista; ogni altra azione è `g3`
   (grigio pieno, `g4` sotto il mouse). Nei permessi «Consenti» resta neutro.
 - **Colore = stato**: i toni (al lavoro, ti aspetta, guarda, fatto, errore) dicono solo lo stato, mai il tipo di

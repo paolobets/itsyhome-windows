@@ -276,6 +276,8 @@ Il giro di allineamento grafico di tutta isola è chiuso (Task 1-11c). Voci dell
 - **FE B8, testata di pagina in Impostazioni**: UI/UX non la chiede (la barra della finestra e la testata di sezione dicono già dove si è).
 - **Barra di scorrimento del contenuto web di Gestione**: il riquadro web è del motore (wry), non di Slint; si può stilare solo la barra del piano B (fatto: `Tema.fascia-cursore`).
 - **Pulsanti della pillola 30 / r 8**: la pillola resta ferma in questo giro (540 × 40 del bloccante, misure e tempi dei test M3); si rivedono quando si tocca la pillola.
+- **Peso 700 dei pulsanti della pillola**: `Pulsante` usa `Tema.peso-pulsante` e la pillola non lo sovrascrive, quindi il grassetto arriva anche ai suoi pulsanti. Nel bloccante la larghezza è fissa (`geometria_bloccante_ferma` regge); nell'attenzione allargata la larghezza va da 64 a 120 e cresce col grassetto. Resa cambiata senza che il piano lo dicesse: da rivedere quando si tocca la pillola.
+- **Chiusura del pannello di 340 ms invisibile** (preesistente): `chiudi` nasconde subito, quindi l'animazione `Moto.chiudi` non produce effetto; apertura e chiusura non hanno tempi uguali a vista.
 - **Banner Agenti «Claude Code da aggiornare» con sessioni presenti**: oggi lo stato appare solo senza sessioni; con sessioni serve un posto nella testata che oggi non c'è.
 - **Conferma in linea per «Scollega» / «Togli la chiave» in Agenti**: oggi la conferma sta nella card, con una forma diversa dalla conferma in linea delle Impostazioni; da unificare con un componente solo.
 - **Pillola bloccante più larga**, se si vuole «Consenti» con comandi lunghi: oggi 540 × 40 fissa (regole M3, «Consenti» solo col testo intero); decisione di Paolo.
