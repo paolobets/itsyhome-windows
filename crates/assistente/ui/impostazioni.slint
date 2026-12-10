@@ -69,9 +69,9 @@ component CardRiga inherits Rectangle {
 
     height: max(64px, corpo.preferred-height);
     border-radius: Tema.raggio-xl;
-    background: Tema.card-fondo;
+    background: Tema.g1;
     border-width: Tema.filo-1;
-    border-color: Tema.vetro-bordo;
+    border-color: Tema.filo;
 
     corpo := HorizontalLayout {
         padding-left: 16px;
@@ -357,10 +357,10 @@ component SceltaIcona inherits FocusScope {
 
     // Sopra le righe g1: il fondo dei menu, un gradino sopra, con l'ombra.
     Rectangle {
-        border-radius: Tema.raggio-xl;
+        border-radius: Tema.raggio-menu;
         background: Tema.menu-fondo;
         border-width: Tema.filo-1;
-        border-color: Tema.vetro-bordo;
+        border-color: Tema.filo;
         drop-shadow-blur: 24px;
         drop-shadow-color: Tema.menu-ombra;
         drop-shadow-offset-y: 8px;
@@ -470,7 +470,7 @@ component ConfermaInLinea inherits FocusScope {
 
     // Un gradino sopra la card; il filo rosa dice che si toglie qualcosa.
     Rectangle {
-        border-radius: Tema.raggio-l;
+        border-radius: Tema.raggio-menu;
         background: Tema.menu-fondo;
         border-width: Tema.filo-1;
         border-color: Tema.pericolo-filo;
@@ -628,9 +628,9 @@ component PaginaInformazioni inherits Rectangle {
             // pagina (il badge in fondo non si taglia): `root.height` meno ciò che sta sopra e sotto.
             height: min(dettagli.preferred-height + 20px, min(140px, max(48px, root.height - 300px)));
             border-radius: Tema.raggio-m;
-            background: Tema.card-fondo;
+            background: Tema.g1;
             border-width: Tema.filo-1;
-            border-color: Tema.vetro-bordo;
+            border-color: Tema.filo;
 
             Scorrevole {
                 x: 10px;
@@ -688,9 +688,9 @@ component RigaScelta inherits Rectangle {
 
     height: corpo.preferred-height;
     border-radius: Tema.raggio-xl;
-    background: Tema.card-fondo;
+    background: Tema.g1;
     border-width: Tema.filo-1;
-    border-color: Tema.vetro-bordo;
+    border-color: Tema.filo;
 
     corpo := VerticalLayout {
         padding-left: 16px;
@@ -1291,7 +1291,7 @@ export component FinestraImpostazioni inherits Window {
                         Rectangle {
                             y: 6px;
                             height: Tema.filo-1;
-                            background: Tema.vetro-bordo;
+                            background: Tema.filo;
                         }
                     }
 
@@ -1314,7 +1314,7 @@ export component FinestraImpostazioni inherits Window {
 
             Rectangle {
                 width: Tema.filo-1;
-                background: Tema.vetro-bordo;
+                background: Tema.filo;
             }
 
             // Il contenuto: c'è solo la sezione scelta, e la riempie.
@@ -1396,9 +1396,9 @@ export component FinestraImpostazioni inherits Window {
                                 property <bool> stretta: self.width - 32px < soglia-conferma;
                                 height: alto-riga + (conferma ? 4px + (stretta ? alto-conferma-stretta : alto-conferma-larga) : 0px);
                                 border-radius: Tema.raggio-xl;
-                                background: Tema.card-fondo;
+                                background: Tema.g1;
                                 border-width: Tema.filo-1;
-                                border-color: Tema.vetro-bordo;
+                                border-color: Tema.filo;
 
                                 // Riga 1: nome e stato; riga 2: indirizzo; riga 3: i pulsanti, con
                                 // «Rimuovi…» staccato all'estremità destra; sotto, se si chiede di
@@ -1639,7 +1639,7 @@ export component FinestraImpostazioni inherits Window {
                                     property <string> tra-virgolette: "«" + riga.nome + "»";
                                     height: alto-dispositivo;
                                     border-radius: Tema.raggio-m;
-                                    background: testata ? Tema.card-fondo : transparent;
+                                    background: testata ? Tema.g1 : transparent;
 
                                     // Una testata: comprimi, icona (32 ciascuno), nome. Un
                                     // dispositivo: rientrato, icona del genere e nome. Poi i comandi.
@@ -1919,7 +1919,7 @@ export component FinestraImpostazioni inherits Window {
                                         property <bool> stretta: self.width < soglia-conferma;
                                         height: conferma ? (stretta ? alto-conferma-stretta : alto-conferma-larga) : alto-collegamento;
                                         border-radius: Tema.raggio-m;
-                                        background: Tema.card-fondo;
+                                        background: Tema.g1;
 
                                         // La conferma di eliminazione prende il posto della riga: in linea,
                                         // con la stessa forma di quella delle case.
@@ -2346,9 +2346,9 @@ export component FinestraImpostazioni inherits Window {
                             property <bool> comandi-sotto: self.width < (scollega && collega ? 600px : 400px);
                             height: max(64px, corpo-stato.preferred-height);
                             border-radius: Tema.raggio-xl;
-                            background: Tema.card-fondo;
+                            background: Tema.g1;
                             border-width: Tema.filo-1;
-                            border-color: Tema.vetro-bordo;
+                            border-color: Tema.filo;
 
                             corpo-stato := VerticalLayout {
                                 padding-left: 16px;
@@ -2431,9 +2431,9 @@ export component FinestraImpostazioni inherits Window {
                         if claude-passo == 1: card-anteprima := Rectangle {
                             height: corpo-anteprima.preferred-height;
                             border-radius: Tema.raggio-xl;
-                            background: Tema.card-fondo;
+                            background: Tema.g1;
                             border-width: Tema.filo-1;
-                            border-color: Tema.vetro-bordo;
+                            border-color: Tema.filo;
                             // Il fuoco parte da «Annulla»: Invio per sbaglio non scrive.
                             init => { annulla-claude.focus(); }
                             accessible-role: groupbox;
@@ -2465,9 +2465,9 @@ export component FinestraImpostazioni inherits Window {
                                 riquadro-json := Rectangle {
                                     height: 120px;
                                     border-radius: Tema.raggio-m;
-                                    background: Tema.riquadro-fondo;
+                                    background: Tema.g1;
                                     border-width: Tema.filo-1;
-                                    border-color: Tema.vetro-bordo;
+                                    border-color: Tema.filo;
                                     clip: true;
 
                                     Flickable {
@@ -2630,9 +2630,9 @@ export component FinestraImpostazioni inherits Window {
                         card-api := Rectangle {
                             height: colonna-api.preferred-height;
                             border-radius: Tema.raggio-xl;
-                            background: Tema.card-fondo;
+                            background: Tema.g1;
                             border-width: Tema.filo-1;
-                            border-color: Tema.vetro-bordo;
+                            border-color: Tema.filo;
 
                             colonna-api := VerticalLayout {
                                 padding-left: 16px;
@@ -2737,7 +2737,7 @@ export component FinestraImpostazioni inherits Window {
                                 // da amministratore la Console la mostra una volta sola.
                                 if api-conferma-togli: conferma-api := Rectangle {
                                     height: corpo-togli.preferred-height;
-                                    border-radius: Tema.raggio-l;
+                                    border-radius: Tema.raggio-menu;
                                     // Dentro la card g1: un gradino sopra, come le altre conferme.
                                     background: Tema.menu-fondo;
                                     border-width: Tema.filo-1;
@@ -2836,9 +2836,9 @@ export component FinestraImpostazioni inherits Window {
                         card-avvisi := Rectangle {
                             height: colonna-avvisi.preferred-height;
                             border-radius: Tema.raggio-xl;
-                            background: Tema.card-fondo;
+                            background: Tema.g1;
                             border-width: Tema.filo-1;
-                            border-color: Tema.vetro-bordo;
+                            border-color: Tema.filo;
 
                             colonna-avvisi := VerticalLayout {
                                 padding-left: 16px;

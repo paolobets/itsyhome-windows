@@ -43,7 +43,7 @@ component RigaMenu inherits Rectangle {
         y: 4px;
         width: parent.width - 16px;
         height: Tema.filo-1;
-        background: Tema.vetro-bordo;
+        background: Tema.filo;
     }
 
     riga := Rectangle {
@@ -315,9 +315,9 @@ export component MenuScuro inherits Rectangle {
         // Le righe più il filo di «Esci» (9 px, sempre l'ultima voce) e il margine sopra e sotto.
         height: root.voci.length * root.altezza-riga + 9px + 2 * root.margine;
         background: Tema.menu-fondo;
-        border-radius: Tema.raggio-l;
+        border-radius: Tema.raggio-menu;
         border-width: Tema.filo-1;
-        border-color: Tema.vetro-bordo;
+        border-color: Tema.filo;
         drop-shadow-blur: 24px;
         drop-shadow-color: Tema.menu-ombra;
         drop-shadow-offset-y: 8px;
@@ -372,9 +372,9 @@ export component MenuScuro inherits Rectangle {
         accessible-role: groupbox;
         accessible-label: "Menu Schermo";
         background: Tema.menu-fondo;
-        border-radius: Tema.raggio-l;
+        border-radius: Tema.raggio-menu;
         border-width: Tema.filo-1;
-        border-color: Tema.vetro-bordo;
+        border-color: Tema.filo;
         drop-shadow-blur: 24px;
         drop-shadow-color: Tema.menu-ombra;
         drop-shadow-offset-y: 8px;

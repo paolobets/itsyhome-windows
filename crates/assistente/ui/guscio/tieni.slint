@@ -65,7 +65,7 @@ export component TieniPremuto inherits Rectangle {
     border-radius: self.height / 2;
     clip: true;
     background: root.nella-card ? (area.has-hover && root.attivo ? Tema.g2 : transparent)
-        : area.has-hover && root.attivo ? Tema.neutro-sopra : Tema.neutro-fondo;
+        : area.has-hover && root.attivo ? Tema.g4 : Tema.g3;
     accessible-role: none;
 
     function inizia(tasto: bool) {

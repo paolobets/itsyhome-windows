@@ -217,7 +217,7 @@ component RigaTabella inherits FocusScope {
         y: testa;
         height: alto-riga;
         border-radius: Tema.raggio-s;
-        background: root.has-focus ? Tema.g3 : riga.striscia ? Tema.card-fondo : transparent;
+        background: root.has-focus ? Tema.g3 : riga.striscia ? Tema.g1 : transparent;
     }
 
     for cella[ci] in riga.celle: Text {
@@ -417,7 +417,7 @@ export component Schede inherits Rectangle {
         y: alto-testa + 52px;
         width: root.width - 16px;
         height: Tema.filo-1;
-        background: Tema.vetro-bordo;
+        background: Tema.filo;
     }
 
     // Il corpo: scorrevole; le righe hanno il fuoco una alla volta.

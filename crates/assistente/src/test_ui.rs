@@ -472,7 +472,7 @@ fn menu_fondo_passaggio_scelta_in_ordine_crescente() {
     let (fondo, passaggio, scelta) = (l("menu-fondo"), l("menu-sopra"), l("menu-scelta"));
     assert!(fondo < passaggio && passaggio < scelta, "ordine: fondo {fondo:.4}, passaggio {passaggio:.4}, scelta {scelta:.4}");
     let menu = std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("ui/menu.slint")).expect("menu.slint leggibile");
-    assert!(!menu.contains("Tema.scheda-attiva") && !menu.contains("Tema.scheda-sopra"), "le righe del menu usano menu-sopra e menu-scelta");
+    assert!(!menu.contains("Tema.g3") && !menu.contains("Tema.g2"), "le righe del menu usano menu-sopra e menu-scelta");
 }
 
 /// Il corpo di un componente Slint (`component {nome} …` fino al componente seguente) nel file
@@ -501,16 +501,16 @@ fn contrasti_delle_superfici_vecchie() {
     };
     // Testi: carte e righe (g1), righe sotto il mouse (g2), sovrapposizioni e suggerimenti.
     for testo in ["testo", "testo-2", "testo-tenue"] {
-        for fondo in ["nero", "card-fondo", "scheda-sopra", "menu-fondo"] {
+        for fondo in ["nero", "g1", "g2", "menu-fondo"] {
             verifica(testo, fondo, 4.5);
         }
     }
-    verifica("segnaposto", "riquadro-fondo", 4.5);
+    verifica("segnaposto", "g1", 4.5);
     verifica("testo", "suggerimento", 4.5);
     verifica("testo", "menu-sopra", 4.5);
     verifica("testo", "menu-scelta", 4.5);
     // Pulsanti: grigio (neutro) col testo bianco, bianco (azione) col testo nero.
-    for fondo in ["neutro-fondo", "neutro-sopra", "scheda-attiva"] {
+    for fondo in ["g3", "g4"] {
         verifica("testo", fondo, 4.5);
     }
     for fondo in ["azione-fondo", "azione-sopra"] {
@@ -519,12 +519,12 @@ fn contrasti_delle_superfici_vecchie() {
     // Lo stato della riga di una sessione e i livelli (pillola, Coda, Impostazioni), anche sulla
     // riga sotto il mouse.
     for tono in ["attivo", "bloccante", "attenzione", "informazione", "errore", "caldo-1", "caldo-2"] {
-        for fondo in ["nero", "card-fondo", "scheda-sopra"] {
+        for fondo in ["nero", "g1", "g2"] {
             verifica(tono, fondo, 4.5);
         }
     }
     // Segni e bordi: bordo dei campi, icona spenta, interruttore acceso.
-    for fondo in ["card-fondo", "scheda-sopra"] {
+    for fondo in ["g1", "g2"] {
         verifica("bordo-ctl", fondo, 3.0);
         verifica("icona-spenta", fondo, 3.0);
         verifica("interruttore-acceso", fondo, 3.0);
@@ -533,13 +533,13 @@ fn contrasti_delle_superfici_vecchie() {
     // Barre e archi: il pieno si legge sulla traccia e sulla carta (la traccia, come nelle bozze, è
     // un grigio appena sopra la carta: il valore lo dice il pieno, e la parola accanto).
     for pieno in ["petalo-2", "caldo-2", "attenzione", "fatto", "testo", "batteria-carica"] {
-        for fondo in ["traccia", "card-fondo", "nero"] {
+        for fondo in ["traccia", "g1", "nero"] {
             verifica(pieno, fondo, 3.0);
         }
     }
     // L'anello di Windows: bianco sul nero e sulle carte, il filo nero esterno sul primario bianco.
     verifica("anello", "nero", 3.0);
-    verifica("anello", "card-fondo", 3.0);
+    verifica("anello", "g1", 3.0);
     verifica("anello-esterno", "primario", 3.0);
     assert!(sotto.is_empty(), "contrasti sotto soglia:\n{}", sotto.join("\n"));
 
@@ -547,8 +547,8 @@ fn contrasti_delle_superfici_vecchie() {
     // elenco a comparsa, scelta dell'icona, conferma) sopra le righe g1; il suggerimento sopra la
     // riga sotto il mouse.
     let l = |nome: &str| luminanza(&colore(nome));
-    assert!(l("menu-fondo") > l("card-fondo"), "sovrapposizioni più chiare delle righe");
-    assert!(l("suggerimento") > l("scheda-sopra"), "il suggerimento sopra la riga sotto il mouse si stacca");
+    assert!(l("menu-fondo") > l("g1"), "sovrapposizioni più chiare delle righe");
+    assert!(l("suggerimento") > l("g2"), "il suggerimento sopra la riga sotto il mouse si stacca");
     // Il fondo del menu è un grigio scritto a sé, non l'alias del suggerimento (Task 1).
     let riga = tema.lines().find(|r| r.contains("out property <color> menu-fondo:")).expect("token menu-fondo");
     assert!(!riga.contains("suggerimento"), "menu-fondo alias del suggerimento: {riga}");
@@ -577,7 +577,7 @@ fn sovrapposizioni_staccate_dalle_righe() {
         assert!(corpo.contains("background: Tema.menu-fondo"), "{nome}: il fondo non è menu-fondo");
         assert!(corpo.contains("drop-shadow-color: Tema.menu-ombra"), "{nome}: senza ombra");
         assert!(!corpo.contains("background: Tema.g1"), "{nome}: ancora g1 sopra le righe g1");
-        assert!(!corpo.contains("Tema.scheda-sopra"), "{nome}: il passaggio g2 sparisce sul fondo g2");
+        assert!(!corpo.contains("Tema.g2"), "{nome}: il passaggio g2 sparisce sul fondo g2");
     }
 }
 
@@ -728,7 +728,7 @@ fn riconosce_i_colori_a_mano() {
     assert!(colore_a_mano("color: rgba(255, 255, 255, 0.04);"));
     assert!(colore_a_mano("color: Colors.red;"));
     assert!(colore_a_mano("color: Colors.hsv(120, 0.5, 0.5);"));
-    assert!(!colore_a_mano("background: Tema.card-fondo;"));
+    assert!(!colore_a_mano("background: Tema.g1;"));
     assert!(!colore_a_mano("text: \"+\" + altre;"));
     // Il commento si toglie solo fuori dalle stringhe.
     assert!(colore_a_mano(senza_commento("text: \"https://slint.dev\"; color: #fff;")));
@@ -973,6 +973,119 @@ fn ui_senza_misure_a_mano() {
     assert!(sbagliate.is_empty(), "eccezioni da aggiornare:\n{}", sbagliate.join("\n"));
 }
 
+/// I vecchi nomi dei grigi e il nome canonico di ognuno (Giro grafico, Task 11c, FE B1): erano
+/// alias di `g1`…`g4` e `filo`; chi li usava ora scrive il grigio.
+const ALIAS_DEI_GRIGI: &[(&str, &str)] = &[
+    ("scheda-sopra", "g2"),
+    ("scheda-attiva", "g3"),
+    ("vetro-bordo", "filo"),
+    ("card-fondo", "g1"),
+    ("riquadro-fondo", "g1"),
+    ("neutro-fondo", "g3"),
+    ("neutro-sopra", "g4"),
+];
+
+/// Dove nel codice (senza commenti) compare `Tema.{nome}` come nome intero (`Tema.g1` non è
+/// `Tema.g10`).
+fn usi_del_token(codice: &str, nome: &str) -> usize {
+    let cerca = format!("Tema.{nome}");
+    codice
+        .match_indices(&cerca)
+        .filter(|(i, _)| !codice[i + cerca.len()..].chars().next().is_some_and(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_'))
+        .count()
+}
+
+#[test]
+fn riconosce_gli_usi_di_un_token() {
+    assert_eq!(usi_del_token("a: Tema.g1; b: Tema.g10; c: Tema.g1-x;", "g1"), 1);
+    assert_eq!(usi_del_token("Tema.card-fondo", "card-fondo"), 1);
+    assert_eq!(usi_del_token("", "g1"), 0);
+}
+
+#[test]
+fn un_nome_per_grigio() {
+    // Giro grafico, Task 11c (FE B1): un grigio ha un nome solo. Gli alias di ruolo (`scheda-sopra`,
+    // `scheda-attiva`, `vetro-bordo`, `card-fondo`, `riquadro-fondo`, `neutro-fondo`, `neutro-sopra`)
+    // non esistono più: né definiti in tema.slint né usati altrove (assistente e gestione).
+    let mut trovati = Vec::new();
+    for percorso in file_slint() {
+        let testo = std::fs::read_to_string(&percorso).expect("file .slint leggibile");
+        let codice = senza_commenti(&testo);
+        for (alias, canonico) in ALIAS_DEI_GRIGI {
+            let usi = usi_del_token(&codice, alias);
+            if usi > 0 {
+                trovati.push(format!("{}: {usi} usi di Tema.{alias} (scrivere Tema.{canonico})", percorso.display()));
+            }
+            if codice.contains(&format!("<color> {alias}:")) {
+                trovati.push(format!("{}: definisce ancora il token {alias}", percorso.display()));
+            }
+        }
+    }
+    assert!(trovati.is_empty(), "alias dei grigi ancora vivi:\n{}", trovati.join("\n"));
+}
+
+#[test]
+fn sovrapposizioni_raggio_menu() {
+    // Giro grafico, Task 11c (FE B7): il menu «⋯», il suo sottomenu «Schermo», il popup di `Scelta`
+    // e le sovrapposizioni delle Impostazioni (scelta dell'icona, conferma in linea, conferma nella
+    // card) hanno lo stesso fondo (`menu-fondo`) e lo stesso raggio: `raggio-menu`, non il `raggio-l`
+    // o `raggio-m` o `raggio-xl` di chi li ha scritti per primo.
+    assert_eq!(lunghezza_del_token(&tema_slint(), "raggio-menu"), 12.0);
+    let mut viste = 0;
+    let mut storte = Vec::new();
+    for percorso in file_slint() {
+        let testo = std::fs::read_to_string(&percorso).expect("file .slint leggibile");
+        let codice = senza_commenti(&testo);
+        let righe: Vec<&str> = codice.lines().collect();
+        for (i, riga) in righe.iter().enumerate() {
+            if riga.trim() != "background: Tema.menu-fondo;" {
+                continue;
+            }
+            viste += 1;
+            // Il raggio dello stesso rettangolo: poche righe prima o dopo il fondo.
+            let finestra = &righe[i.saturating_sub(6)..(i + 4).min(righe.len())];
+            let raggi: Vec<&str> = finestra.iter().map(|r| r.trim()).filter(|r| r.starts_with("border-radius:")).collect();
+            if raggi != ["border-radius: Tema.raggio-menu;"] {
+                storte.push(format!("{}:{}: {raggi:?}", percorso.display(), i + 1));
+            }
+        }
+    }
+    assert_eq!(viste, 6, "i sei fondi di sovrapposizione (menu, Schermo, Scelta, SceltaIcona, due conferme)");
+    assert!(storte.is_empty(), "sovrapposizioni senza `Tema.raggio-menu`:\n{}", storte.join("\n"));
+}
+
+#[test]
+fn fascia_del_cursore_dal_tema() {
+    // Giro grafico, Task 11c: nel piano B di Gestione (testo semplice) il testo lascia a destra la
+    // fascia della barra di scorrimento; i suoi 12 px sono un token di `Tema`, non un letterale.
+    assert_eq!(lunghezza_del_token(&tema_slint(), "fascia-cursore"), 12.0);
+    let cornice = std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("../gestione/ui/cornice.slint")).expect("cornice di gestione leggibile");
+    let codice = senza_commenti(&cornice);
+    let flick = &codice[codice.find("piano-flick := Flickable").expect("il Flickable del piano B")..];
+    let flick = &flick[..flick.find("content-height").expect("la sua altezza")];
+    assert!(flick.contains("width: parent.width - Tema.fascia-cursore;"), "la fascia del piano B non usa il token: {flick}");
+}
+
+#[test]
+fn codice_morto_tolto() {
+    // Giro grafico, Task 11c: l'insieme `claude_ripiego` (solo scritto, mai letto fuori dai test),
+    // la rilettura della raggiungibilità che lo teneva e il campo `nota` di `RigaModuloUi` (sempre
+    // vuoto da quando la riga non dice più il ripiego) non esistono più.
+    let leggi = |file: &str| std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join(file)).unwrap_or_else(|e| panic!("{file}: {e}"));
+    for file in ["src/ponte.rs", "src/ponte/con_claude.rs"] {
+        let testo = leggi(file);
+        for morto in ["claude_ripiego", "claude_rileggi_ripiego", "fn raggiungibili", "ISTANTANEE_PROVA", "RAGGIUNGIBILE_PROVA"] {
+            assert!(!testo.contains(morto), "{file} ha ancora «{morto}»");
+        }
+    }
+    let voci = leggi("ui/voci.slint");
+    let inizio = voci.find("export struct RigaModuloUi {").expect("RigaModuloUi");
+    let struttura = &voci[inizio..inizio + voci[inizio..].find("\n}").expect("fine della struttura")];
+    assert!(!senza_commenti(struttura).contains("nota:"), "RigaModuloUi ha ancora il campo nota");
+    assert!(!senza_commenti(&leggi("ui/impianti/elenco_dettaglio.slint")).contains("riga.nota"), "il dettaglio legge ancora riga.nota");
+    assert!(!leggi("src/moduli/pagina_agenti.rs").contains("nota: \"\".into()"), "pagina_agenti scrive ancora la nota vuota");
+}
+
 /// Il sorgente delle Impostazioni senza i commenti.
 fn impostazioni_slint() -> String {
     let testo = std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("ui/impostazioni.slint")).expect("impostazioni.slint leggibile");
@@ -1006,7 +1119,7 @@ fn rosa_leggibile() {
     // Il rosa dell'errore, a 13 px (corpo del testo d'errore), si legge sui fondi delle Impostazioni:
     // la finestra, la carta g1 e il fondo dei menu (la conferma di «Togli»).
     let tema = tema_slint();
-    for fondo in ["nero", "g1", "card-fondo", "menu-fondo"] {
+    for fondo in ["nero", "g1", "menu-fondo"] {
         let c = contrasto(&colore_del_token(&tema, "errore"), &colore_del_token(&tema, fondo));
         assert!(c >= 4.5, "errore su {fondo}: {c:.2}:1");
     }
@@ -6651,7 +6764,6 @@ mod accessibilita {
             d1: campo("Strumento", "Modifica"),
             d2: campo("Da", "3:12"),
             d3: campo("Contesto", "42 %"),
-            nota: Default::default(),
             azione_id: crate::moduli::agenti::TERMINALE.into(),
             azione_testo: "Apri il terminale".into(),
             voce: Default::default(),
@@ -8183,7 +8295,6 @@ mod accessibilita {
                 cosa: "Chiede: un comando con un nome davvero molto lungo".into(),
                 valore: "12:34:56".into(),
                 sotto: "una-cartella-dal-nome-davvero-molto-lungo-che-non-finisce".into(),
-                nota: "Apre la finestra del terminale, non la scheda".into(),
                 ..riga_agenti(&format!("id{i}"), &lungo(i), crate::TonoModuloUi::Attivo)
             })
             .collect();
@@ -13262,7 +13373,7 @@ mod accessibilita {
             }
             let sezione = super::super::componente_slint("impostazioni.slint", "Sezione");
             assert!(sezione.contains("Filtro {") && sezione.contains("icona:"), "Sezione disegna un Filtro con l'icona");
-            assert!(!sezione.contains("Tema.scheda-attiva") && !sezione.contains("Tema.scheda-sopra"), "niente pillola disegnata a mano");
+            assert!(!sezione.contains("Tema.g3") && !sezione.contains("Tema.g2"), "niente pillola disegnata a mano");
         }
 
         #[test]
@@ -13928,7 +14039,8 @@ mod accessibilita {
             let q = testo(&f, "Rimuovere «Casa finta»? Si cancella anche il token.").expect("la domanda");
             let annulla = pulsante(&f, "Annulla");
             assert!(annulla.absolute_position().x >= q.absolute_position().x + q.size().width - 1.0, "a 720 la forma è larga: pulsanti accanto al testo");
-            let lungo = "Casa al mare con un nome davvero troppo lungo per stare in una riga sola della conferma";
+            let lungo = "Casa al mare con un nome davvero troppo lungo per stare in una riga sola della conferma ".repeat(2);
+            let lungo = lungo.trim();
             f.set_ambienti(case(&[lungo]));
             pulsante(&f, &format!("Rimuovi «{lungo}»…")).invoke_accessible_default_action();
             let q = testo(&f, &format!("Rimuovere «{lungo}»? Si cancella anche il token.")).expect("la domanda lunga");
@@ -13944,8 +14056,18 @@ mod accessibilita {
             let testo_slint = &conferma_slint[conferma_slint.find("text: root.domanda").expect("il testo della conferma")..];
             let testo_slint = &testo_slint[..testo_slint.find('}').unwrap_or(testo_slint.len())];
             assert!(testo_slint.contains("wrap: word-wrap;") && testo_slint.contains("overflow: elide;"), "il testo della conferma va a capo e si elide: {testo_slint}");
-            // Il caso esercita davvero il taglio: il nome non può stare nella riga di una sola riga larga.
-            assert!(lungo.chars().count() > 60, "il nome è davvero lungo");
+            // Il caso esercita davvero il taglio (Task 11c): il testo non sta nelle righe che il suo
+            // posto ha. Un carattere di Inter 13 largo meno di 5 px non c'è (la media è sopra i 6): se
+            // i caratteri del testo intero, a 5 px l'uno, riempiono più righe di quelle del posto
+            // (15 px di riga al più), il taglio c'è per forza.
+            let righe_del_posto = (q.size().height / 15.0).floor().max(1.0);
+            let intero = format!("Rimuovere «{lungo}»? Si cancella anche il token.");
+            assert!(
+                intero.chars().count() as f32 * 5.0 > q.size().width * righe_del_posto,
+                "il nome non sfora il posto ({} caratteri, {righe_del_posto} righe da {} px): il taglio non è provato",
+                intero.chars().count(),
+                q.size().width
+            );
             // Il testo (elisso) non arriva sotto i pulsanti: finisce prima di «Annulla».
             assert!(q.absolute_position().x + q.size().width <= annulla.absolute_position().x, "il testo finisce prima dei pulsanti: {} contro {}", q.absolute_position().x + q.size().width, annulla.absolute_position().x);
             assert!(annulla.absolute_position().y + annulla.size().height <= fondo + 0.5);

@@ -920,10 +920,6 @@ pub struct Ponte {
     /// La catena dei processi dell'aiutante per sessione (`session_id`), presa al primo evento:
     /// serve a portare davanti il terminale (Task 10). Al più 16, tolta con la sessione.
     claude_catene: RefCell<HashMap<String, Vec<(u32, String)>>>,
-    /// Le sessioni il cui terminale non si raggiunge dalla catena (finestra non trovata alla
-    /// prima richiesta, all'apertura della vista Claude o all'ultimo clic): il clic ripiega
-    /// sull'ultimo terminale usato, e la riga lo dice. Solo sessioni vive (tolte con loro).
-    claude_ripiego: RefCell<std::collections::HashSet<String>>,
     /// Toglie da sola la voce «Non trovo il terminale».
     sveglia_terminale: slint::Timer,
     /// La pagina Agenti del pannello (ridisegno F2, Task 6): si vede (pannello aperto su di lei) e
@@ -1129,7 +1125,6 @@ pub fn collega(
         claude_limiti: RefCell::new(None),
         claude_contesto: RefCell::new(HashMap::new()),
         claude_catene: RefCell::new(HashMap::new()),
-        claude_ripiego: RefCell::new(std::collections::HashSet::new()),
         sveglia_terminale: slint::Timer::default(),
         vista_claude: Cell::new(false),
         vista_coda: Cell::new(false),

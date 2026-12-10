@@ -97,12 +97,12 @@ export global Tema {
     // L'occhio che dorme (trattino): più tenue.
     out property <color> occhio-dorme: occhio.with-alpha(0.6);
     out property <color> bagliore-occhio: occhio;
-    // Velo della ricerca sopra il corpo: il fondo al 94 %, la pagina sotto resta una sagoma
-    // (decisione del giro grafico, Paolo, tavola 7B).
     // Il posto che la riga della ricerca lascia a destra al tasto («Ctrl Invio», il più largo): il
     // valore sta sempre prima di lui. Un test (`posto_del_tasto_basta_a_ctrl_invio`) verifica che
     // il tasto ci stia con almeno 8 px di respiro.
     out property <length> posto-tasto-ricerca: 88px;
+    // Velo della ricerca sopra il corpo: il fondo al 94 %, la pagina sotto resta una sagoma
+    // (decisione del giro grafico, Paolo, tavola 7B).
     out property <float> velo-alfa: 0.94;
     out property <color> velo: nero.with-alpha(velo-alfa);
 
@@ -118,21 +118,15 @@ export global Tema {
     // la vogliono anche più scura). Il valore lo dicono il pieno, ≥ 3:1 sulla traccia e sulla carta
     // (lo controlla un test), e la parola accanto: un limite a zero non ha l'arco ma il testo.
     out property <color> traccia: g4;
-    out property <color> vetro-bordo: filo;
-    out property <color> scheda-sopra: g2;
-    out property <color> scheda-attiva: g3;
-    // Fondo delle card (voci chiuse, righe delle Impostazioni, card tenui della Casa) e dei
-    // riquadri (voce espansa, casella di un campo): la carta. La sfumatura in fondo al testo
-    // lungo svanisce in lei (`g1` con trasparenza 0).
-    out property <color> card-fondo: g1;
-    out property <color> riquadro-fondo: g1;
+    // (Un grigio ha un nome solo, Giro grafico Task 11c: i fondi di card, riquadri, righe sotto il
+    // mouse e pulsanti neutri sono `g1`…`g4`, il filo fra le superfici è `filo`. Le card e i
+    // riquadri stanno su `g1`, la carta; la sfumatura in fondo al testo lungo svanisce in lei, `g1`
+    // con trasparenza 0.)
 
-    // Pulsanti (un solo stile, vedi componenti.slint): neutro (grigio pieno), azione (bianco con
-    // testo nero), pericolo (rosa dell'errore).
+    // Pulsanti (un solo stile, vedi componenti.slint): neutro (`g3`, `g4` sotto il mouse), azione
+    // (bianco con testo nero), pericolo (rosa dell'errore).
     // «Tieni premuto» (ridisegno F5, Task 6): il riempimento bianco al 22 % che avanza da sinistra.
     out property <color> tieni-riempimento: testo.with-alpha(0.22);
-    out property <color> neutro-fondo: g3;
-    out property <color> neutro-sopra: g4;
     out property <color> azione-fondo: primario;
     out property <color> azione-sopra: primario-sopra;
     out property <color> azione-bordo: primario;
@@ -250,6 +244,8 @@ export global Tema {
     out property <length> raggio-l: 12px;
     // Riga di un elenco (Agenti, Coda) e menu: oggi 12 come `raggio-l`, ma ruoli distinti.
     out property <length> raggio-riga: 12px;
+    // Ogni sovrapposizione col fondo `menu-fondo` (menu «⋯» e «Schermo», popup di `Scelta`, scelta
+    // dell'icona, conferme in linea delle Impostazioni): lo controlla `sovrapposizioni_raggio_menu`.
     out property <length> raggio-menu: 12px;
     out property <length> raggio-xl: 16px;
     out property <length> raggio-carta: 20px;
@@ -301,6 +297,9 @@ export global Tema {
     // Pollice della barra di scorrimento e bordo di una riga scelta.
     out property <color> cursore-scorrimento: #4a4a50;
     out property <color> riga-scelta-bordo: #34343a;
+    // Il posto che il testo semplice del piano B di Gestione lascia a destra alla barra di
+    // scorrimento: 3 px di pollice, 4 dal bordo e il respiro.
+    out property <length> fascia-cursore: 12px;
 
     // ─── Pixel fisici (FE27) ───
     // Scala della finestra (1, 1,25, 1,75…): la scrive Rust per ogni finestra, all'avvio e quando

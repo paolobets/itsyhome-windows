@@ -250,7 +250,7 @@ export component Pulsante inherits FocusScope {
             ? (sopra ? Tema.azione-sopra : Tema.azione-fondo)
             : tipo-visto == TipoPulsante.pericolo
                 ? (sopra ? Tema.pericolo-sopra : Tema.pericolo-fondo)
-                : (sopra ? Tema.neutro-sopra : Tema.neutro-fondo);
+                : (sopra ? Tema.g4 : Tema.g3);
 
         // Con l'icona, icona e testo stanno insieme al centro: il testo scivola a destra di metà
         // del posto dell'icona.
@@ -485,7 +485,7 @@ export component Scelta inherits FocusScope {
 
     Rectangle {
         border-radius: Tema.raggio-m;
-        background: area.has-hover ? Tema.neutro-sopra : Tema.neutro-fondo;
+        background: area.has-hover ? Tema.g4 : Tema.g3;
 
         Text {
             x: 12px;
@@ -558,10 +558,10 @@ export component Scelta inherits FocusScope {
 
             // Sopra le righe g1 delle Impostazioni: il fondo dei menu, un gradino sopra, con l'ombra.
             Rectangle {
-                border-radius: Tema.raggio-m;
+                border-radius: Tema.raggio-menu;
                 background: Tema.menu-fondo;
                 border-width: Tema.filo-1;
-                border-color: Tema.vetro-bordo;
+                border-color: Tema.filo;
                 drop-shadow-blur: 24px;
                 drop-shadow-color: Tema.menu-ombra;
                 drop-shadow-offset-y: 8px;

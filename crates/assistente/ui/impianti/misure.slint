@@ -212,7 +212,7 @@ component Rimando inherits Rectangle {
     width: scritta.preferred-width + 6px + 12px + 2px + 6px;
     height: 24px;
     border-radius: Tema.raggio-s;
-    background: tocco.has-hover ? Tema.scheda-sopra : transparent;
+    background: tocco.has-hover ? Tema.g2 : transparent;
     accessible-role: button;
     accessible-label: root.nome;
     accessible-description: "Apre le Impostazioni di Windows";
@@ -281,7 +281,7 @@ export component RigaMisura inherits Rectangle {
     width: GeometriaMisure.largo-riga;
     height: GeometriaMisure.alto-riga;
     border-radius: Tema.raggio-m;
-    background: root.interruttore && root.riga.attiva && tocco-riga.has-hover ? Tema.scheda-sopra : transparent;
+    background: root.interruttore && root.riga.attiva && tocco-riga.has-hover ? Tema.g2 : transparent;
 
     // Il ruolo accessibile è una costante in Slint: la riga di stato ha il suo elemento di testo.
     if root.riga.tipo == TipoRigaMisuraUi.stato: Rectangle {
@@ -325,7 +325,7 @@ export component RigaMisura inherits Rectangle {
         width: 28px;
         height: 28px;
         border-radius: Tema.raggio-s;
-        background: tocco-altoparlante.has-hover ? Tema.scheda-sopra : transparent;
+        background: tocco-altoparlante.has-hover ? Tema.g2 : transparent;
         accessible-role: button;
         accessible-label: root.muto ? "Riattiva l'audio" : "Disattiva l'audio";
         accessible-action-default => { root.cambia-muto(!root.muto); }

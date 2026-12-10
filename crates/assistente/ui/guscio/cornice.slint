@@ -320,7 +320,7 @@ export component SchedaBarra inherits Rectangle {
     animate x, width { duration: Movimento.ridotto ? 0ms : 200ms; easing: ease-out; }
     height: 36px;
     border-radius: self.height / 2;
-    background: !attiva && area.has-hover ? Tema.scheda-sopra : transparent;
+    background: !attiva && area.has-hover ? Tema.g2 : transparent;
     accessible-role: tab;
     accessible-label: scheda.narratore;
     accessible-item-selectable: true;
@@ -387,7 +387,7 @@ export component PulsanteRicerca inherits Rectangle {
     height: 32px;
     width: 10px + 16px + 8px + kbd.width + 6px;
     border-radius: self.height / 2;
-    background: Tema.scheda-sopra;
+    background: Tema.g2;
     accessible-role: button;
     accessible-label: root.bloccata ? "Cerca, non disponibile mentre un permesso aspetta" : "Cerca, Ctrl K";
     accessible-action-default => { root.premuto(); }
@@ -524,7 +524,7 @@ export component Barra inherits Rectangle {
             animate x, width { duration: Movimento.ridotto ? 0ms : 200ms; easing: ease-out; }
             height: 36px;
             border-radius: self.height / 2;
-            background: Tema.scheda-attiva;
+            background: Tema.g3;
         }
 
         // Il divisore dopo la Panoramica.

@@ -165,7 +165,7 @@ component Campo inherits Rectangle {
 
 // Il dettaglio della riga scelta: in alto la capsula del tono e, a destra, il pulsante dell'azione
 // (32 r9, primario bianco: è il terminale, non un consenso); sotto il nome (Inter 700 18,
-// ellissi), la cartella in mono, i tre campi e la nota.
+// ellissi), la cartella in mono e i tre campi.
 export component DettaglioRiga inherits Rectangle {
     in property <RigaModuloUi> riga;
     // Il fuoco da tastiera è sul pulsante dell'azione.
@@ -243,18 +243,6 @@ export component DettaglioRiga inherits Rectangle {
             valore: root.riga.d3.valore;
             caldo: root.riga.d3.caldo;
         }
-    }
-
-    if root.riga.nota != "": Text {
-        x: 0;
-        y: 140px;
-        width: parent.width;
-        height: 16px;
-        text: root.riga.nota;
-        vertical-alignment: center;
-        overflow: elide;
-        font-size: Tema.testo-piccolo;
-        color: Tema.testo-tenue;
     }
 }
 

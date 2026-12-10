@@ -95,7 +95,6 @@ pub fn riga(r: &RigaSessione, permesso: Option<(&str, i32, &DatiPermesso)>) -> R
         d1,
         d2,
         d3,
-        nota: "".into(),
         azione_id: azione_id.into(),
         azione_testo: azione_testo.into(),
         voce: permesso.map_or("", |(v, _, _)| v).into(),
@@ -183,8 +182,6 @@ pub fn sintesi(
     }
 }
 
-/// Lo stato della pagina: scollegato (frase e «Collega»), nessuna sessione (frase senza azione:
-/// non ce n'è una vera, pre-flight C19), altrimenti l'elenco.
 /// Il collegamento di Claude Code da aggiornare, visto dalla pagina: da quanto la voce c'è, com'è
 /// andato l'ultimo «Riprova» e a che ora.
 #[derive(Debug, Clone, Default)]
@@ -194,10 +191,12 @@ pub struct DaAggiornare {
     pub esito_alle: String,
 }
 
-/// Come `stato` del solito, col collegamento di Claude Code da aggiornare: senza sessioni da
-/// mostrare la pagina è fuori servizio come ogni altra (`fuori_servizio`: la frase con l'età, il
-/// motivo o l'esito, «Riprova» che ricontrolla il collegamento, «Impostazioni di Claude» grigio);
-/// con delle sessioni resta l'elenco, perché le si vede lo stesso.
+/// Lo stato della pagina: scollegato (frase e «Collega»), nessuna sessione (frase senza azione:
+/// non ce n'è una vera, pre-flight C19), altrimenti l'elenco; col collegamento di Claude Code da
+/// aggiornare, senza sessioni da mostrare la pagina è fuori servizio come ogni altra
+/// (`fuori_servizio`: la frase con l'età, il motivo o l'esito, «Riprova» che ricontrolla il
+/// collegamento, «Impostazioni di Claude» grigio); con delle sessioni resta l'elenco, perché le si
+/// vede lo stesso.
 pub fn stato_con_aggiornamento(collegato: bool, righe: usize, da_aggiornare: Option<&DaAggiornare>) -> StatoPaginaUi {
     if let Some(a) = da_aggiornare.filter(|_| collegato && righe == 0) {
         use super::pagina_casa::Riprova;
@@ -397,7 +396,7 @@ mod test {
     fn apri_l_ultimo_terminale() {
         for stato in [Stato::Lavora, Stato::TiAspetta, Stato::Errore, Stato::Fatto] {
             let r = riga(&sessione(stato, false), None);
-            assert_eq!((r.azione_id.as_str(), r.azione_testo.as_str(), r.nota.as_str()), (TERMINALE, "Apri l'ultimo terminale", ""), "{stato:?}");
+            assert_eq!((r.azione_id.as_str(), r.azione_testo.as_str()), (TERMINALE, "Apri l'ultimo terminale"), "{stato:?}");
         }
         assert_eq!(riga(&sessione(Stato::Fatto, true), None).azione_testo.as_str(), "Apri l'ultimo terminale");
     }
@@ -503,13 +502,13 @@ mod test {
         assert_eq!(limiti([None, None], 80), [LimiteUi::default(), LimiteUi::default()]);
     }
 
-    /// A14: l'avviso della chiave da amministratore non sta nella testata al posto dei limiti.
-    /// Senza Claude collegato non c'è; con Claude collegato diventa il collegamento breve
-    /// «Spesa: aggiungi la chiave ›» (che apre Impostazioni › Agenti); con la chiave torna «Dettagli».
     fn con_chiave_nome() -> String {
         sintesi(true, &R1::default(), &[], [None, None], 80, ("1 $", ""), true).azione_nome.to_string()
     }
 
+    /// A14: l'avviso della chiave da amministratore non sta nella testata al posto dei limiti.
+    /// Senza Claude collegato non c'è; con Claude collegato diventa il collegamento breve
+    /// «Spesa: aggiungi la chiave ›» (che apre Impostazioni › Agenti); con la chiave torna «Dettagli».
     #[test]
     fn chiave_admin_fuori_dalla_testata() {
         let r1 = R1::default();

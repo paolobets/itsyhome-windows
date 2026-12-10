@@ -636,38 +636,11 @@ impl Ponte {
             catene.retain(|id, _| note.contains(id));
         }
         if catene.contains_key(sessione) || catene.len() < MASSIMO_CONTESTI {
-            let raggiungibile = raggiungibili(std::slice::from_ref(&catena))[0];
             catene.insert(sessione.to_owned(), catena);
-            let mut ripiego = self.claude_ripiego.borrow_mut();
-            if raggiungibile {
-                ripiego.remove(sessione);
-            } else {
-                ripiego.insert(sessione.to_owned());
-            }
         }
         drop(catene);
         // La riga della sessione (già scritta dall'evento) ora sa di avere la catena.
         self.aggiorna_vista_claude();
-    }
-
-    /// Rilegge per ogni sessione con la catena salvata se il suo terminale si raggiunge (una sola
-    /// istantanea per tutte). Si fa all'apertura della vista Claude, non su un timer.
-    #[cfg(any(windows, test))]
-    fn claude_rileggi_ripiego(&self) {
-        if self.claude_catene.borrow().is_empty() {
-            return;
-        }
-        let (ids, catene): (Vec<String>, Vec<Vec<(u32, String)>>) =
-            self.claude_catene.borrow().iter().map(|(i, c)| (i.clone(), c.clone())).unzip();
-        let esiti = raggiungibili(&catene);
-        let mut ripiego = self.claude_ripiego.borrow_mut();
-        for (id, ok) in ids.into_iter().zip(esiti) {
-            if ok {
-                ripiego.remove(&id);
-            } else {
-                ripiego.insert(id);
-            }
-        }
     }
 
     /// Porta davanti il terminale della sessione con quell'impronta (il pulsante «Apri il
@@ -695,21 +668,12 @@ impl Ponte {
         self.porta_davanti_sessione(&id);
     }
 
-    /// Il clic vero: la catena salvata, poi il ripiego sull'ultimo terminale; lo stato
-    /// di ripiego si tiene (la riga non lo dice più), e se non c'è nulla lo dice una voce.
+    /// Il clic vero: la catena salvata, poi il ripiego sull'ultimo terminale; se non c'è nulla, o
+    /// Windows non lo porta davanti, lo dice una voce. La riga non dice mai quale terminale è.
     #[cfg(any(windows, test))]
     fn porta_davanti_sessione(&self, id: &str) {
         let salvata = self.claude_catene.borrow().get(id).cloned().unwrap_or_default();
         let esito = porta_davanti_il_terminale(&salvata);
-        // Un rifiuto di Windows non dice nulla sul terminale della sessione: la riga resta com'è.
-        let cambiato = match esito {
-            Esito::Sessione => self.claude_ripiego.borrow_mut().remove(id),
-            Esito::Ripiego | Esito::Niente => self.claude_ripiego.borrow_mut().insert(id.to_owned()),
-            Esito::Rifiutato => false,
-        };
-        if cambiato {
-            self.aggiorna_vista_claude();
-        }
         let voce = match esito {
             Esito::Niente => Some(claude::voce_terminale_mancante(Instant::now())),
             Esito::Rifiutato => Some(claude::voce_terminale_rifiutato(Instant::now())),
@@ -994,7 +958,6 @@ impl Ponte {
     fn togli_voci_sessione(&self, id: &str) {
         self.claude_contesto.borrow_mut().remove(id);
         self.claude_catene.borrow_mut().remove(id);
-        self.claude_ripiego.borrow_mut().remove(id);
         for voce in claude::id_voci(id) {
             self.togli_voce(&voce);
         }
@@ -1091,9 +1054,6 @@ impl Ponte {
                 p.set_elenco_fuoco(0);
                 p.set_elenco_lato(0);
             }
-            // Il terminale di una sessione può essere sparito dall'ultima volta: lo si rilegge qui.
-            #[cfg(any(windows, test))]
-            self.claude_rileggi_ripiego();
             // Un limite ricordato dal file di stato scade con la sveglia singola dei limiti.
             self.arma_sveglia_limiti(self.prossimo_azzeramento(adesso_unix()), adesso_unix());
         }
@@ -1487,29 +1447,12 @@ fn porta_davanti_il_terminale(salvata: &[(u32, String)]) -> Esito {
     }
 }
 
-/// Per ogni catena: la sua finestra si trova (una sola istantanea per tutte).
-#[cfg(all(windows, not(test)))]
-fn raggiungibili(catene: &[Vec<(u32, String)>]) -> Vec<bool> {
-    use crate::sistema::terminale;
-    let (processi, finestre) = (terminale::processi(), terminale::finestre_visibili());
-    catene.iter().map(|c| terminale::finestra_della_sessione(c, &processi, &finestre).is_some()).collect()
-}
-
-// Fuori da Windows (e fuori dai test) non c'è nulla da raggiungere: nessuno lo chiede.
-#[cfg(all(not(windows), not(test)))]
-fn raggiungibili(catene: &[Vec<(u32, String)>]) -> Vec<bool> {
-    vec![true; catene.len()]
-}
-
 // Nei test non si tocca nessuna finestra: si annota la catena con cui sarebbe partita e l'esito
-// (e la raggiungibilità) lo decide il test.
+// lo decide il test.
 #[cfg(test)]
 thread_local! {
     static PORTATI_DAVANTI: std::cell::RefCell<Vec<Vec<(u32, String)>>> = const { std::cell::RefCell::new(Vec::new()) };
     static ESITO_PROVA: Cell<Esito> = const { Cell::new(Esito::Sessione) };
-    static RAGGIUNGIBILE_PROVA: Cell<bool> = const { Cell::new(true) };
-    /// Quante istantanee (una per chiamata a `raggiungibili`) si sono prese.
-    static ISTANTANEE_PROVA: Cell<u32> = const { Cell::new(0) };
 }
 
 #[cfg(test)]
@@ -1523,12 +1466,6 @@ fn porta_davanti_il_terminale(salvata: &[(u32, String)]) -> Esito {
 #[cfg(test)]
 pub(super) fn portati_davanti_prova() -> Vec<Vec<(u32, String)>> {
     PORTATI_DAVANTI.with(|v| std::mem::take(&mut *v.borrow_mut()))
-}
-
-#[cfg(test)]
-fn raggiungibili(catene: &[Vec<(u32, String)>]) -> Vec<bool> {
-    ISTANTANEE_PROVA.with(|c| c.set(c.get() + 1));
-    vec![RAGGIUNGIBILE_PROVA.with(Cell::get); catene.len()]
 }
 
 #[cfg(test)]
@@ -1605,9 +1542,8 @@ mod test {
     }
 
     /// Ripristina i valori di prova (i thread di test si riusano).
-    fn esito_prova(e: Esito, raggiungibile: bool) {
+    fn esito_prova(e: Esito) {
         ESITO_PROVA.with(|c| c.set(e));
-        RAGGIUNGIBILE_PROVA.with(|c| c.set(raggiungibile));
     }
 
     /// Una sessione con la catena arrivata col primo evento.
@@ -1678,40 +1614,31 @@ mod test {
         assert!(portati_davanti().is_empty());
     }
 
-    /// Il filo intero: catena salvata -> raggiungibilità -> stato di ripiego. La riga della pagina
-    /// non ha più nessuna nota sul terminale (Giro grafico, Task 7, A18): il ripiego si tiene
-    /// (un clic andato bene lo toglie, uno ripiegato lo rimette) ma la riga non lo dice.
+    /// La riga della pagina non ha nessuna nota sul terminale (Giro grafico, Task 7, A18): il
+    /// pulsante dice «Apri l'ultimo terminale» con la catena raggiungibile e senza.
     #[test]
-    fn la_riga_non_dichiara_il_ripiego_ma_lo_stato_si_tiene() {
+    fn la_riga_non_dichiara_il_ripiego() {
         let (_s, p, _pillola, _d) = ponte_di_prova();
-        esito_prova(Esito::Sessione, true);
+        esito_prova(Esito::Sessione);
         let pannello = con_pannello(&p);
         p.casa().aggiorna_config(|c| c.claude.collegato = true);
         p.vista_claude(true);
         con_catena(&p, "a", TipoEvento::UserPromptSubmit);
-        assert!(!p.claude_ripiego.borrow().contains("a"));
-        esito_prova(Esito::Ripiego, false);
+        esito_prova(Esito::Ripiego);
         con_catena(&p, "b", TipoEvento::UserPromptSubmit);
-        assert!(p.claude_ripiego.borrow().contains("b"));
         p.vista_claude(false);
         p.vista_claude(true);
-        assert!(p.claude_ripiego.borrow().contains("a") && p.claude_ripiego.borrow().contains("b"));
         for id in ["a", "b"] {
-            assert_eq!(testo_terminale(&pannello, id), "", "nessuna nota sul terminale");
             assert_eq!(riga_di(&pannello, id).azione_testo.as_str(), "Apri l'ultimo terminale");
         }
-        esito_prova(Esito::Sessione, true);
-        p.claude_apri_terminale(&claude::id_sessione("a"));
-        assert!(!p.claude_ripiego.borrow().contains("a"));
-        esito_prova(Esito::Ripiego, true);
-        p.claude_apri_terminale(&claude::id_sessione("a"));
-        assert!(p.claude_ripiego.borrow().contains("a"));
-        esito_prova(Esito::Sessione, true);
-    }
-
-    /// La nota del terminale (o vuota) della riga della sessione `id`.
-    fn testo_terminale(pannello: &crate::Pannello, id: &str) -> String {
-        riga_di(pannello, id).nota.to_string()
+        // Un clic ripiegato o andato bene non cambia la riga e non fa nessuna voce.
+        for esito in [Esito::Sessione, Esito::Ripiego] {
+            esito_prova(esito);
+            p.claude_apri_terminale(&claude::id_sessione("a"));
+            assert_eq!(riga_di(&pannello, "a").azione_testo.as_str(), "Apri l'ultimo terminale");
+            assert!(p.attese.borrow().voce(ID_TERMINALE_MANCANTE).is_none());
+        }
+        esito_prova(Esito::Sessione);
     }
 
     /// La riga della pagina Agenti della sessione `id`.
@@ -1721,38 +1648,22 @@ mod test {
     }
 
     #[test]
-    fn un_rifiuto_di_windows_ha_la_sua_voce_e_non_segna_il_ripiego() {
+    fn un_rifiuto_di_windows_ha_la_sua_voce() {
         let (_s, p, _pillola, _d) = ponte_di_prova();
-        esito_prova(Esito::Sessione, true);
+        esito_prova(Esito::Sessione);
         let pannello = con_pannello(&p);
         p.casa().aggiorna_config(|c| c.claude.collegato = true);
         p.vista_claude(true);
         con_catena(&p, "a", TipoEvento::UserPromptSubmit);
-        esito_prova(Esito::Rifiutato, true);
+        esito_prova(Esito::Rifiutato);
         p.claude_apri_terminale(&claude::id_sessione("a"));
-        esito_prova(Esito::Sessione, true);
-        assert!(!p.claude_ripiego.borrow().contains("a"), "il terminale della sessione c'è: non è un ripiego");
-        assert!(!testo_terminale(&pannello, "a").contains("ultimo terminale"));
+        esito_prova(Esito::Sessione);
+        assert_eq!(riga_di(&pannello, "a").azione_testo.as_str(), "Apri l'ultimo terminale");
         let voce = p.attese.borrow().voce(ID_TERMINALE_MANCANTE).cloned().expect("la voce c'è");
         assert_eq!(voce.dettaglio, "Windows non ha permesso di portare davanti il terminale: cliccalo nella barra.");
         assert_ne!(voce.titolo, "Non trovo il terminale di questa sessione");
         assert!(p.sveglia_terminale.running());
     }
-
-    #[test]
-    fn senza_catene_la_rilettura_non_fa_nulla() {
-        let (_s, p, _pillola, _d) = ponte_di_prova();
-        manda(&p, ev("a", TipoEvento::UserPromptSubmit));
-        let prima = ISTANTANEE_PROVA.with(Cell::get);
-        p.claude_rileggi_ripiego();
-        assert_eq!(ISTANTANEE_PROVA.with(Cell::get), prima, "nessuna catena, nessuna istantanea");
-        // Con una catena salvata l'istantanea si prende.
-        con_catena(&p, "a", TipoEvento::UserPromptSubmit);
-        let prima = ISTANTANEE_PROVA.with(Cell::get);
-        p.claude_rileggi_ripiego();
-        assert_eq!(ISTANTANEE_PROVA.with(Cell::get), prima + 1);
-    }
-
     #[test]
     fn fuori_da_windows_un_pannello_chiuso_si_apre_sulla_vista_claude() {
         let (_s, p, _pillola, _d) = ponte_di_prova();
@@ -1917,9 +1828,9 @@ mod test {
     fn senza_finestra_una_voce_lo_dice_e_sparisce() {
         let (_s, p, _pillola, _d) = ponte_di_prova();
         con_catena(&p, "a", TipoEvento::UserPromptSubmit);
-        esito_prova(Esito::Niente, true);
+        esito_prova(Esito::Niente);
         p.claude_apri_terminale(&claude::id_sessione("a"));
-        esito_prova(Esito::Sessione, true);
+        esito_prova(Esito::Sessione);
         let voce = p.attese.borrow().voce(ID_TERMINALE_MANCANTE).cloned().expect("la voce c'è");
         assert_eq!(voce.livello, Livello::Informazione);
         assert_eq!(voce.titolo, "Non trovo il terminale di questa sessione");

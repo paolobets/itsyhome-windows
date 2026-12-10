@@ -253,9 +253,9 @@ export struct CampoDettaglioUi {
 // Una riga della pagina Agenti (una sessione). `tono` e `parola` (la capsula, vuota se calmo);
 // `nome` è il titolo della scheda di Claude Code, altrimenti la cartella, e `sotto` la cartella
 // quando c'è un titolo; `chi` il fornitore come parola («Claude»); `cosa` e `valore` (la durata in
-// mono per chi lavora); `narratore` il nome intero per Narrator; `nota` cosa fa il terminale
-// (solo per Narrator); `azione-id`/`azione-testo` l'azione del dettaglio; `voce` l'id della voce
-// del permesso in attesa ("" senza) e `attesa` il suo indice nel modello delle attese (-1 senza).
+// mono per chi lavora); `narratore` il nome intero per Narrator; `azione-id`/`azione-testo`
+// l'azione del dettaglio; `voce` l'id della voce del permesso in attesa ("" senza) e `attesa` il
+// suo indice nel modello delle attese (-1 senza).
 export struct RigaModuloUi {
     id: string,
     tono: TonoModuloUi,
@@ -269,7 +269,6 @@ export struct RigaModuloUi {
     d1: CampoDettaglioUi,
     d2: CampoDettaglioUi,
     d3: CampoDettaglioUi,
-    nota: string,
     azione-id: string,
     azione-testo: string,
     voce: string,

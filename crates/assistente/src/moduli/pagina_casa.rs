@@ -397,9 +397,10 @@ fn accese_su(accese: usize, n: usize) -> String {
 /// dispositivi»). `accese`: le luci accese **del filtro come si vedono adesso**
 /// (`luci_accese_del_filtro`: con l'ottimismo), per il «Spegni la stanza» che sparisce al tocco;
 /// `accese_casa`: quelle di tutta la casa, il numero del «Spegni le 3 luci». Azioni: il verbo dice
-/// l'ambito, con il numero: «Spegni le 3 luci» primaria (bianca, con l'icona) nei filtri della casa,
-/// anche in «Preferiti» (spegne la casa, e il numero lo dice), «Spegni la stanza» secondaria in una
-/// stanza; «Riprova» o «Collega» secondarie a casa scollegata coi dati, che dice anche «ultimo
+/// l'ambito, con il numero: «Spegni le 3 luci» primaria (bianca, con l'icona) in «Tutta la casa» e
+/// «Luci accese»; in «Preferiti» «Spegni la luce preferita» / «Spegni le 2 luci preferite»
+/// (id suo, solo le preferite accese) e in una stanza «Spegni la stanza», entrambe secondarie
+/// (grigie); «Riprova» o «Collega» secondarie a casa scollegata coi dati, che dice anche «ultimo
 /// contatto 10:42» (senza dati l'azione è nello stato della pagina, una volta sola).
 /// Niente «aggiornato ora»: servirebbe un orologio che lo rinfresca.
 pub fn sintesi(

@@ -182,7 +182,7 @@ export component Cornice inherits Window {
             y: alto-testata;
             width: root.width;
             height: Tema.filo-1;
-            background: Tema.vetro-bordo;
+            background: Tema.filo;
         }
 
         // Filo intorno al contenuto: il riquadro web sta dentro, la cornice tutt'intorno.
@@ -193,7 +193,7 @@ export component Cornice inherits Window {
             width: contenuto-l + 2 * Tema.filo-1;
             height: contenuto-a + 2 * Tema.filo-1;
             border-width: Tema.filo-1;
-            border-color: Tema.vetro-bordo;
+            border-color: Tema.filo;
         }
 
         // Dettaglio delle API: schede Slint, nello stesso posto del riquadro web.
@@ -217,7 +217,7 @@ export component Cornice inherits Window {
 
             // A destra la fascia del cursore (3 px, 4 px dal bordo): il testo non ci arriva.
             piano-flick := Flickable {
-                width: parent.width - 12px;
+                width: parent.width - Tema.fascia-cursore;
                 height: parent.height;
                 content-height: max(self.height, corpo.preferred-height + 40px);
 
