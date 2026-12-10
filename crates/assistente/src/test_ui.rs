@@ -13936,6 +13936,16 @@ mod accessibilita {
             let gruppo = ElementHandle::find_by_accessible_label(&f, &format!("Conferma della rimozione di «{lungo}»")).next().expect("il gruppo");
             let fondo = gruppo.absolute_position().y + gruppo.size().height;
             assert!(q.absolute_position().y + q.size().height <= fondo, "il testo sta nella conferma");
+            // L'elisione stessa: il testo ha una larghezza e un'altezza fisse (non può crescere), quindi
+            // un nome lungo non ci sta e si taglia; se non fosse `elide` il taglio sarebbe secco. Le
+            // misure di un Text non dicono come si taglia, quindi qui sta il recinto sul sorgente:
+            // il Text della conferma ha `overflow: elide` e non un'altra forma di taglio.
+            let conferma_slint = super::super::componente_slint("impostazioni.slint", "ConfermaInLinea");
+            let testo_slint = &conferma_slint[conferma_slint.find("text: root.domanda").expect("il testo della conferma")..];
+            let testo_slint = &testo_slint[..testo_slint.find('}').unwrap_or(testo_slint.len())];
+            assert!(testo_slint.contains("wrap: word-wrap;") && testo_slint.contains("overflow: elide;"), "il testo della conferma va a capo e si elide: {testo_slint}");
+            // Il caso esercita davvero il taglio: il nome non può stare nella riga di una sola riga larga.
+            assert!(lungo.chars().count() > 60, "il nome è davvero lungo");
             // Il testo (elisso) non arriva sotto i pulsanti: finisce prima di «Annulla».
             assert!(q.absolute_position().x + q.size().width <= annulla.absolute_position().x, "il testo finisce prima dei pulsanti: {} contro {}", q.absolute_position().x + q.size().width, annulla.absolute_position().x);
             assert!(annulla.absolute_position().y + annulla.size().height <= fondo + 0.5);
