@@ -1664,6 +1664,7 @@ mod test {
         assert_ne!(voce.titolo, "Non trovo il terminale di questa sessione");
         assert!(p.sveglia_terminale.running());
     }
+
     #[test]
     fn fuori_da_windows_un_pannello_chiuso_si_apre_sulla_vista_claude() {
         let (_s, p, _pillola, _d) = ponte_di_prova();

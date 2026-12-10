@@ -154,8 +154,10 @@ solo al cambio di tono.
 **Giro grafico (dicembre 2026): valori che sostituiscono quelli sopra.**
 - **Velo della ricerca al 94 %** (`Tema.velo-alfa`, non più 82 %): la pagina sotto resta una sagoma, non un testo da
   leggere in trasparenza.
-- **Tempi del Moto** tutti in `tema.slint` (`Moto`): apertura 420 ms, chiusura 340 ms, ingresso del corpo di 26 px in
-  280 ms, capsula 200 ms, menu 220 ms; sempre dietro «Mostra animazioni» di Windows (`Movimento.ridotto`). A riposo
+- **Tempi del Moto**: i valori sono quelli di `Moto` in `tema.slint` (apertura 420 ms, chiusura 340 ms, pagina 280 ms,
+  capsula 200 ms, menu 220 ms), con l'ingresso del corpo di 26 px. Restano letterali con gli stessi valori: i 200 ms
+  della capsula in `guscio/cornice.slint`, i 220 ms in `pillola.slint` (vicina alle regole M3, non si tocca) e i 26 px
+  in `pannello.slint` (nessun token in `Moto`); sempre dietro «Mostra animazioni» di Windows (`Movimento.ridotto`). A riposo
   nessun timer e nessuna animazione.
 - **Un bianco per vista**: il bianco con testo nero è solo l'azione consigliata della vista; ogni altra azione è `g3`
   (grigio pieno, `g4` sotto il mouse). Nei permessi «Consenti» resta neutro.

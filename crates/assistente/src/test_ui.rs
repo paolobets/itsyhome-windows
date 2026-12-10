@@ -14057,9 +14057,10 @@ mod accessibilita {
             let testo_slint = &testo_slint[..testo_slint.find('}').unwrap_or(testo_slint.len())];
             assert!(testo_slint.contains("wrap: word-wrap;") && testo_slint.contains("overflow: elide;"), "il testo della conferma va a capo e si elide: {testo_slint}");
             // Il caso esercita davvero il taglio (Task 11c): il testo non sta nelle righe che il suo
-            // posto ha. Un carattere di Inter 13 largo meno di 5 px non c'è (la media è sopra i 6): se
-            // i caratteri del testo intero, a 5 px l'uno, riempiono più righe di quelle del posto
-            // (15 px di riga al più), il taglio c'è per forza.
+            // posto ha. La larghezza media di un carattere di un testo italiano in Inter 13 supera i
+            // 6 px (qualche lettera stretta, come «i» o «l», è sotto, ma la media no): se i
+            // caratteri del testo intero, contati a 5 px l'uno, riempiono più righe di quelle del
+            // posto (15 px di riga al più), il taglio c'è per forza.
             let righe_del_posto = (q.size().height / 15.0).floor().max(1.0);
             let intero = format!("Rimuovere «{lungo}»? Si cancella anche il token.");
             assert!(
