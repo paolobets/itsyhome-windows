@@ -1047,6 +1047,9 @@ impl Ponte {
         // Chiusa o appena aperta l'ordine delle righe non c'è: all'apertura si decide di nuovo
         // (per urgenza) e il fuoco riparte dalla prima riga (RC-53).
         self.claude_ordine.borrow_mut().clear();
+        // L'esito di «Riprova» (revisione finale T11a) vale per la vista in cui è nato: chiusa o
+        // riaperta, un «Ancora da aggiornare · 09:23» vecchio non deve tornare.
+        self.riprova_claude.set(crate::moduli::pagina_casa::Riprova::Nessuna);
         if si {
             self.elenco_righe.set_vec(Vec::new());
             if let Some(p) = self.pannello.borrow().upgrade() {
@@ -3483,6 +3486,43 @@ mod test {
         p.attese.borrow_mut().togli(crate::claude::ID_AGGIORNA);
         p.aggiorna_vista_claude();
         assert_eq!(p.riprova_claude.get(), Riprova::Nessuna);
+    }
+
+    /// Revisione finale T11a: l'esito di «Riprova» non sopravvive a ciò che lo rendeva vero. Né alla
+    /// vista che si chiude (e si riapre) né alla voce che sparisce a vista chiusa: un «Ancora da
+    /// aggiornare · 09:23» vecchio non ricompare quando la voce torna.
+    #[test]
+    fn l_esito_di_riprova_non_sopravvive_alla_vista_ne_alla_voce() {
+        use crate::moduli::pagina_casa::Riprova;
+        let (_s, p, _pillola, _d) = ponte_di_prova();
+        let _pannello = con_pannello(&p);
+        p.casa().aggiorna_config(|c| c.claude.collegato = true);
+        let voce = || Voce {
+            id: crate::claude::ID_AGGIORNA.into(),
+            livello: Livello::Informazione,
+            fonte: Fonte::Claude,
+            titolo: crate::claude::TITOLO_AGGIORNA.into(),
+            dettaglio: String::new(),
+            pulsanti: vec![],
+            creata: Instant::now(),
+            permesso: None,
+            destinazione: "agenti",
+            raggruppa_come: None,
+        };
+        // La vista si chiude: l'esito se ne va.
+        p.attese.borrow_mut().metti(voce());
+        p.vista_claude(true);
+        p.riprova_claude.set(Riprova::Fallita);
+        p.vista_claude(false);
+        assert_eq!(p.riprova_claude.get(), Riprova::Nessuna, "chiusa la vista l'esito non vale più");
+        // La voce sparisce a vista chiusa: l'esito se ne va, e non torna con la voce.
+        p.riprova_claude.set(Riprova::Fallita);
+        p.togli_voce(crate::claude::ID_AGGIORNA);
+        assert_eq!(p.riprova_claude.get(), Riprova::Nessuna, "senza la voce l'esito non vale più");
+        p.attese.borrow_mut().metti(voce());
+        p.vista_claude(true);
+        p.aggiorna_vista_claude();
+        assert_eq!(p.riprova_claude.get(), Riprova::Nessuna, "la voce che torna non riporta l'esito vecchio");
     }
 
     #[test]

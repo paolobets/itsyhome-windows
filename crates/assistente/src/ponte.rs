@@ -2684,6 +2684,11 @@ impl Ponte {
         }
         self.attese.borrow_mut().togli(id);
         self.non_archiviate.borrow_mut().remove(id);
+        // Senza la voce di «Claude Code da aggiornare» l'esito di «Riprova» non vale più, anche a
+        // vista chiusa (revisione finale T11a).
+        if id == crate::claude::ID_AGGIORNA {
+            self.riprova_claude.set(crate::moduli::pagina_casa::Riprova::Nessuna);
+        }
         self.attese_cambiate();
     }
 
