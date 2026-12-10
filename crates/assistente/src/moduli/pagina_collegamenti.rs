@@ -7,7 +7,7 @@ use super::registro::tono_ui;
 use super::{Tono, R1};
 use crate::collegamenti::{indirizzo_corto, iniziale, tono};
 use crate::pannello::icona;
-use crate::{CardUi, SintesiUi, StatoPaginaUi, TipoCardUi, TipoStatoPaginaUi};
+use crate::{CardUi, PersonaggioUi, SintesiUi, StatoPaginaUi, TipoCardUi, TipoStatoPaginaUi};
 use casa_core::config::Collegamento;
 
 /// «Modifica»: l'azione della testata, le Impostazioni sulla scheda Collegamenti.
@@ -67,6 +67,8 @@ pub fn stato(n: usize) -> StatoPaginaUi {
         sotto: "Le pagine si aprono nel browser.".into(),
         azione_id: AGGIUNGI.into(),
         azione_testo: "Aggiungi un collegamento".into(),
+        // Nessun collegamento: gli occhi tondi, fermi, sopra la frase (Task 11b).
+        personaggio: PersonaggioUi::Tondi,
         ..Default::default()
     }
 }

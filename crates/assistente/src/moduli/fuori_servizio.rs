@@ -77,6 +77,7 @@ pub fn pagina(q: Quadro) -> StatoPaginaUi {
         azione2_testo: azione2_testo.into(),
         azione_occupata: q.occupata,
         azione_ricarica: q.riprova,
+        ..Default::default()
     }
 }
 

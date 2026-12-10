@@ -374,6 +374,11 @@ export struct FiltroUi {
 // Lo stato di una pagina: `pieno` mostra l'elenco; gli altri una frase con al più un'azione.
 export enum TipoStatoPaginaUi { pieno, vuoto, fuori-servizio, primo-avvio }
 
+// Il personaggio di uno stato fermo (Giro grafico, Task 11b, voce 9): gli occhi grandi sopra la
+// frase, fermi. `chiusi` a trattino (HIRIS non c'è ancora), `tondi` (nessun collegamento), `occhi`
+// quelli di sempre in scala 2 (la pagina «chi sono»).
+export enum PersonaggioUi { nessuno, chiusi, tondi, occhi }
+
 export struct StatoPaginaUi {
     tipo: TipoStatoPaginaUi,
     frase: string,
@@ -387,6 +392,10 @@ export struct StatoPaginaUi {
     azione-occupata: bool,
     // L'azione consigliata è un «Riprova» (ha l'icona della ricarica): lo dice Rust, non il testo.
     azione-ricarica: bool,
+    // Il personaggio sopra la frase (Task 11b); `nessuno` = niente occhi, come le altre pagine.
+    personaggio: PersonaggioUi,
+    // L'unica azione non è «la» consigliata (HIRIS non c'è ancora: si torna indietro): grigia.
+    azione-grigia: bool,
 }
 
 // ─── La pagina PC sull'impianto Misure (ridisegno F3) ───────────────────────────────────────────

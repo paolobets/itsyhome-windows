@@ -7,7 +7,7 @@
 // stanno anche lì come costanti; un test di `cargo test` crea pillola e pannello col backend di
 // prova di Slint, senza finestre, e fallisce se un numero non coincide (`misure_slint_e_rust`).
 import { Tema } from "tema.slint";
-import { UmoreUi } from "voci.slint";
+import { UmoreUi, PersonaggioUi } from "voci.slint";
 
 // Proporzioni di TwoCode (decisione del 13/11; ridisegno F4, spec §5.8): pillola a riposo
 // 116 × 32, occhi 6 × 10; il resto è scalato di 6/9 rispetto alla pillola di prima (200 × 48,
@@ -23,6 +23,13 @@ export global Faccia {
     // Occhio ad arco quando è contento (13 × 10 × 6/9).
     out property <length> larghezza-arco: 9px;
     out property <length> altezza-arco: 7px;
+    // Il personaggio degli stati fermi (Giro grafico, Task 11b): gli occhi in scala 2 (12 × 20,
+    // raggio 6, distanza 24); tondi 14 × 14; chiusi un trattino largo 14.
+    out property <length> larghezza-occhio-grande: 12px;
+    out property <length> altezza-occhio-grande: 20px;
+    out property <length> raggio-occhio-grande: 6px;
+    out property <length> spazio-occhi-grande: 24px;
+    out property <length> tondo-grande: 14px;
 }
 
 // Forma di un occhio: aperto (rettangolo di luce), ad arco (contento), trattino (dorme).
@@ -40,6 +47,10 @@ export component Occhio inherits Rectangle {
     // «Non disturbare» (giro grafico, Task 4, tavola 11A): la palpebra piatta sopra e il tondo
     // sotto (6 × 4, raggio solo in basso), un filo meno bianco e senza bagliore, fermo.
     in property <bool> socchiuso: false;
+    // Il raggio della luce (di serie quello della faccia) e se ha il bagliore (i personaggi fermi
+    // non lo hanno: niente ombra).
+    in property <length> raggio: Faccia.raggio-occhio;
+    in property <bool> con-bagliore: true;
 
     width: forma == FormaOcchio.arco ? Faccia.larghezza-arco : larghezza-occhio;
     height: forma == FormaOcchio.arco ? Faccia.altezza-arco : forma == FormaOcchio.trattino ? 2px : (chiuso ? 1px : socchiuso ? 4px : altezza-occhio);
@@ -47,13 +58,13 @@ export component Occhio inherits Rectangle {
 
     luce := Rectangle {
         visible: forma != FormaOcchio.arco;
-        border-top-left-radius: socchiuso ? 0px : Faccia.raggio-occhio;
-        border-top-right-radius: socchiuso ? 0px : Faccia.raggio-occhio;
-        border-bottom-left-radius: Faccia.raggio-occhio;
-        border-bottom-right-radius: Faccia.raggio-occhio;
+        border-top-left-radius: socchiuso ? 0px : root.raggio;
+        border-top-right-radius: socchiuso ? 0px : root.raggio;
+        border-bottom-left-radius: root.raggio;
+        border-bottom-right-radius: root.raggio;
         // Trasparenza nel colore, non `opacity` (che disegnerebbe un livello a parte).
         background: forma == FormaOcchio.trattino ? colore.with-alpha(0.6) : socchiuso ? colore.with-alpha(0.9) : colore;
-        drop-shadow-blur: forma == FormaOcchio.aperto && !socchiuso ? 5px : 0px;
+        drop-shadow-blur: con-bagliore && forma == FormaOcchio.aperto && !socchiuso ? 5px : 0px;
         drop-shadow-color: bagliore;
     }
 
@@ -84,6 +95,9 @@ export component Occhi inherits Rectangle {
     in property <bool> ad-arco: false;
     // «Non disturbare»: occhi socchiusi e senza bagliore, e niente battito (stanno fermi).
     in property <bool> socchiusi: false;
+    // Raggio degli occhi e bagliore, come per `Occhio` (di serie quelli della faccia).
+    in property <length> raggio: Faccia.raggio-occhio;
+    in property <bool> con-bagliore: true;
     property <bool> contento: umore == UmoreUi.contento || ad-arco;
     property <bool> dorme: umore == UmoreUi.dorme;
     out property <length> ingombro: 2 * (contento ? Faccia.larghezza-arco : larghezza-occhio) + spazio;
@@ -114,6 +128,8 @@ export component Occhi inherits Rectangle {
         forma: root.forma;
         chiuso: palpebra;
         socchiuso: root.socchiusi;
+        raggio: root.raggio;
+        con-bagliore: root.con-bagliore;
         larghezza-occhio: root.larghezza-occhio;
         altezza-occhio: root.altezza-occhio;
         bagliore: root.bagliore;
@@ -126,9 +142,38 @@ export component Occhi inherits Rectangle {
         forma: root.forma;
         chiuso: palpebra;
         socchiuso: root.socchiusi;
+        raggio: root.raggio;
+        con-bagliore: root.con-bagliore;
         larghezza-occhio: root.larghezza-occhio;
         altezza-occhio: root.altezza-occhio;
         bagliore: root.bagliore;
         colore: root.colore;
+    }
+}
+
+// Il personaggio di uno stato fermo (Giro grafico, Task 11b, voce 9): gli occhi grandi, fermi, che
+// stanno sopra la frase. Statico: `attivo` resta falso (nessun battito, nessun timer in corsa),
+// nessun bagliore e nessuna animazione. Chiusi (un trattino) per «HIRIS non è ancora disponibile»,
+// tondi per «Nessun collegamento», in scala 2 per «Informazioni».
+export component Personaggio inherits Rectangle {
+    in property <PersonaggioUi> forma: PersonaggioUi.occhi;
+    property <bool> tondi: root.forma == PersonaggioUi.tondi;
+    property <bool> chiusi: root.forma == PersonaggioUi.chiusi;
+
+    height: Faccia.altezza-occhio-grande;
+    width: occhi.ingombro;
+
+    occhi := Occhi {
+        x: 0px;
+        y: 0px;
+        width: self.ingombro;
+        height: parent.height;
+        umore: root.chiusi ? UmoreUi.dorme : UmoreUi.tranquillo;
+        larghezza-occhio: root.tondi || root.chiusi ? Faccia.tondo-grande : Faccia.larghezza-occhio-grande;
+        altezza-occhio: root.tondi ? Faccia.tondo-grande : Faccia.altezza-occhio-grande;
+        raggio: root.tondi ? Faccia.tondo-grande / 2 : Faccia.raggio-occhio-grande;
+        spazio: Faccia.spazio-occhi-grande;
+        con-bagliore: false;
+        accessible-role: none;
     }
 }

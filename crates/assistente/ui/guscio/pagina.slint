@@ -11,10 +11,11 @@
 // `StatoPagina`: una pagina senza elenco (scollegata, vuota): una frase, un sotto e al più un
 // pulsante, centrati nel corpo sotto la testata.
 import { Tema } from "../tema.slint";
-import { TonoModuloUi, LimiteUi, StatoPaginaUi, TipoStatoPaginaUi } from "../voci.slint";
+import { TonoModuloUi, LimiteUi, StatoPaginaUi, TipoStatoPaginaUi, PersonaggioUi } from "../voci.slint";
 import { Icone } from "../icone.slint";
 import { Pulsante, TipoPulsante } from "../componenti.slint";
 import { Occhietti } from "occhietti.slint";
+import { Personaggio } from "../faccia.slint";
 
 // Un limite a barra: fornitore (in grassetto, solo sul primo), nome, barra 44 × 4 e numero mono.
 // Caldo oltre la soglia dell'utente (barra e numero nel colore del lavoro); il valore ricordato da
@@ -234,6 +235,16 @@ export component StatoPagina inherits Rectangle {
         padding-left: 16px;
         padding-right: 16px;
 
+        // Il personaggio (Task 11b): occhi grandi e fermi sopra la frase, nell'umore dello stato.
+        if root.stato.personaggio != PersonaggioUi.nessuno: HorizontalLayout {
+            alignment: center;
+            padding-bottom: 6px;
+
+            Personaggio {
+                forma: root.stato.personaggio;
+            }
+        }
+
         Text {
             text: root.stato.frase;
             horizontal-alignment: center;
@@ -248,7 +259,9 @@ export component StatoPagina inherits Rectangle {
             text: root.stato.sotto;
             horizontal-alignment: center;
             wrap: word-wrap;
-            font-family: root.stato.tipo == TipoStatoPaginaUi.fuori-servizio ? Tema.carattere-mono : Tema.carattere;
+            // Il motivo di un fuori servizio è un dato tecnico; con il personaggio il sotto è una
+            // frase («Qui risponderà alle domande…»), nel carattere normale.
+            font-family: root.stato.tipo == TipoStatoPaginaUi.fuori-servizio && root.stato.personaggio == PersonaggioUi.nessuno ? Tema.carattere-mono : Tema.carattere;
             font-size: Tema.testo-piccolo;
             color: Tema.testo-tenue;
         }
@@ -262,7 +275,8 @@ export component StatoPagina inherits Rectangle {
             // Narrator). Il bianco resta alla prima azione; la seconda è grigia (un bianco per vista).
             Pulsante {
                 testo: root.stato.azione-testo;
-                tipo: TipoPulsante.azione;
+                // Il bianco è dell'azione consigliata; se l'unica azione è solo «torna indietro» è grigia.
+                tipo: root.stato.azione-grigia ? TipoPulsante.neutro : TipoPulsante.azione;
                 // Fuori servizio le due azioni hanno l'icona della bozza: ricarica e ingranaggio.
                 con-icona: root.stato.azione-ricarica;
                 icona: Icone.ricarica;
