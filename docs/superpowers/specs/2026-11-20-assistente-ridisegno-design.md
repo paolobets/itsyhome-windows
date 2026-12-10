@@ -105,8 +105,8 @@ nella carta; **bianco con testo nero = azione primaria, grigio pieno = secondari
 JetBrains Mono per numeri, ore, durate ed etichette maiuscole; **raggi proporzionali all'altezza** (pulsante 32 → 9,
 40 → 12, carta 84 → 20, isola → 34); occhi 6 × 10 a ±8,5 con bagliore del loro colore e umore come forma (socchiusi =
 lavora, tondi = chiede, ^ ^ = fatto); orologio grande Inter 700; **capsula delle schede** col nome solo sulla scheda
-attiva; **cornice ferma** (riga alta + barra bassa: cambiando pagina si muove solo il corpo); «fatto» blu finché non
-guardi, poi verde acqua che sfuma in 2,8 s; carte con nome-modulo mono maiuscolo + valore grande + riga (vista «All apps»).
+attiva; **cornice ferma** (riga alta + barra bassa: cambiando pagina si muove solo il corpo); «fatto» verde acqua finché non
+guardi (poi sfuma in 2,8 s); carte con nome-modulo mono maiuscolo + valore grande + riga (vista «All apps»).
 
 **Ottimizzato (decisione di Paolo, con il perché in 10 §2).**
 - Testo ≥ 12 px; mono maiuscolo ≥ 11 px con tracking .07–.08em; data e ora in testata 12–13 px.
@@ -130,8 +130,9 @@ modulo la porta l'icona.
 |---|---|---|---|---|
 | Al lavoro (anche un timer in corso) | `caldo-2` | `#fb923c` | `#fcb67d` | |
 | Ti aspetta | `caldo-1` | `#fbbf24` | `#fcd56e` | |
-| Guarda presto / fatto non visto | `petalo-3` | `#60a5fa` | `#a2cafc` | |
-| Fatto (visto) | `petalo-5` | `#2dd4bf` | — | sfuma in 2,8 s |
+| Guarda presto | `petalo-3` | `#60a5fa` | `#a2cafc` | solo «guarda presto» è blu |
+| Fatto non visto | `fatto` (= `petalo-5`) | `#2dd4bf` | `#93eadd` (`occhio-fatto`) | decisione di Paolo, 10/12: verde acqua della tavola (`--fatto`); contrasto 4,5:1 o più su `g1`…`g3`, quindi vale anche per il testo |
+| Fatto (visto) | `fatto` | `#2dd4bf` | — | sfuma in 2,8 s |
 | Errore | `caldo-3` | `#f472b6` | — | non su `caldo-2`, per non confondersi con «al lavoro» |
 | «$» del terminale | da `petalo-5` | `#7ce4d7` | — | |
 
@@ -336,7 +337,7 @@ Tre altezze come TwoCode (32 / 36 / 40), orecchie di 10 px, luce dal basso nel c
   bianco, Ctrl+Invio; testo tagliato → il secondo pulsante diventa «Apri» (dec. 11).
 - **Attenzione**: icona del modulo + fatto, larga per 20 s poi puntino accanto agli occhi; al più un allargamento ogni
   10 min per modulo.
-- **Fatto**: occhi ^ ^, luce blu finché non guardi, poi verde acqua che sfuma in 2,8 s e torna il riposo.
+- **Fatto**: occhi ^ ^ (chiari, `occhio-fatto`), luce verde acqua finché non guardi, poi sfuma in 2,8 s e torna il riposo.
 - **Precedenza** (nessuna rotazione): bloccante di qualunque modulo → attenzione nuova → attività del primo modulo
   «nella pillola» (a parità la più recente) → riposo. Non disturbare (Focus, schermo intero): passa solo il bloccante.
 - **Ritirata**: linea che prende colore dal livello più alto e avanzamento dall'attività mostrata (come oggi).
@@ -446,7 +447,7 @@ deciso diversamente da questa spec:
   «Nessun link»): i limiti in pixel (§13.7) sono vincolanti, il `Registro` rifiuta ciò che sta fuori misura.
 - **«Tocca a te»** (tono Guarda) per la sessione ferma in attesa di un messaggio: «Ti aspetta» è riservata al tono
   Aspetta del permesso bloccante.
-- **Fatto non visto = blu** (petalo-3), non più verde acqua; colori dei token non elencati per regola unica (neutro →
+- **Fatto non visto = verde acqua** (`fatto`; per una scelta del giro era blu `petalo-3`, rimessa al verde acqua della tavola da Paolo il 10/12); colori dei token non elencati per regola unica (neutro →
   g3/g4, azione → primario, pericolo → errore, vetri → g1/g2/filo); tracking mono .07em; «›» come `Path`, tolto dal
   nome per Narrator.
 - **La luce che sale in 1,2 s all'apertura** del pannello con un tono acceso resta (l'apertura è una transizione

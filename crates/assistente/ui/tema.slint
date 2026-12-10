@@ -84,14 +84,17 @@ export global Tema {
     out property <color> luce-attivo: rgb(251, 137, 43);
     out property <color> luce-aspetta: rgb(220, 160, 4);
     out property <color> luce-guarda: rgb(17, 121, 248);
-    // La luce del fatto nella pillola (ridisegno F4, Task 4; spec §5.8): blu finché non lo
-    // guardi, poi verde acqua che sfuma. Solo la pillola: `luce-tono(fatto)` resta senza luce.
-    out property <color> luce-fatto-nuovo: petalo-3;
-    out property <color> luce-fatto: petalo-5;
+    // La luce del fatto nella pillola (ridisegno F4, Task 4; spec §5.8): verde acqua (`fatto`,
+    // decisione di Paolo del 10/12: non più blu) finché non lo guardi, poi sfuma. Solo la
+    // pillola: `luce-tono(fatto)` resta senza luce.
+    out property <color> luce-fatto-nuovo: fatto;
+    out property <color> luce-fatto: fatto;
     // Gli occhi hanno la tinta dello stato, più chiara della luce (il bagliore è il loro colore).
     out property <color> occhio-lavora: #fcb67d;
     out property <color> occhio-chiede: #fcd56e;
     out property <color> occhio-guarda: #a2cafc;
+    // Occhi del fatto non visto: il verde acqua `fatto` più chiaro, come gli altri occhi.
+    out property <color> occhio-fatto: #93eadd;
     // Occhi di chi non ha niente da dire: bianchi, col bagliore del loro colore.
     out property <color> occhio: #ffffff;
     // L'occhio che dorme (trattino): più tenue.
@@ -163,8 +166,8 @@ export global Tema {
 
     // Livelli dell'attenzione (riga «In attesa», puntino e bordo della pillola): stessa tinta dei
     // toni (spec §5.2): bloccante = aspetta (ambra), attenzione = guarda (blu). L'informazione è
-    // neutra (`testo-tenue`): il blu vale solo per «guarda presto» e per il fatto non visto
-    // (giro grafico, A1). Il colore è sempre accompagnato dalla parola del livello o dalla forma.
+    // neutra (`testo-tenue`): il blu vale solo per «guarda presto» (giro grafico, A1; il fatto
+    // non visto è verde acqua, decisione di Paolo del 10/12). Il colore è sempre accompagnato dalla parola del livello o dalla forma.
     out property <color> bloccante: aspetta;
     out property <color> attenzione: guarda;
     out property <color> informazione: testo-tenue;
@@ -188,25 +191,26 @@ export global Tema {
 
     // Il colore di un tono di modulo (capsula, segni): i cinque toni coi loro colori; calmo col
     // testo secondario, vuoto e fermo col terziario (tenue: lo dice anche la parola). Una carta
-    // dice «Fatto» solo finché non è visto: blu `petalo-3` (spec §5.2, «fatto non visto»); il verde
-    // acqua `fatto` è del fatto visto, che sulla carta torna calmo.
+    // dice «Fatto» solo finché non è visto: verde acqua `fatto` (spec §5.2, «fatto non visto»,
+    // decisione di Paolo del 10/12); visto, sulla carta torna calmo.
     public pure function colore-tono(t: TonoModuloUi) -> color {
         if (t == TonoModuloUi.attivo) { return attivo; }
         if (t == TonoModuloUi.aspetta) { return aspetta; }
         if (t == TonoModuloUi.guarda) { return guarda; }
-        if (t == TonoModuloUi.fatto) { return petalo-3; }
+        if (t == TonoModuloUi.fatto) { return fatto; }
         if (t == TonoModuloUi.errore) { return errore; }
         if (t == TonoModuloUi.calmo) { return testo-2; }
         return testo-tenue;
     }
 
     // Il colore degli occhi della riga alta (giro grafico, Task 5; B3): quello della pillola per
-    // il tono più alto: al lavoro, ti aspetta, guarda presto e il fatto non visto (come la
-    // pillola, blu); a riposo (calmo, vuoto, fermo, errore) restano bianchi.
+    // il tono più alto: al lavoro, ti aspetta, guarda presto (blu) e il fatto non visto (verde
+    // acqua), come la pillola; a riposo (calmo, vuoto, fermo, errore) restano bianchi.
     public pure function colore-occhi(t: TonoModuloUi) -> color {
         if (t == TonoModuloUi.attivo) { return occhio-lavora; }
         if (t == TonoModuloUi.aspetta) { return occhio-chiede; }
-        if (t == TonoModuloUi.guarda || t == TonoModuloUi.fatto) { return occhio-guarda; }
+        if (t == TonoModuloUi.guarda) { return occhio-guarda; }
+        if (t == TonoModuloUi.fatto) { return occhio-fatto; }
         return occhio;
     }
 

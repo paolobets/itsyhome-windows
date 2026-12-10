@@ -301,8 +301,8 @@ export component Pillola inherits Window {
     // solo il battito di ciglia).
     property <length> sguardo-y: pensa ? -2px : 0px;
     // Gli occhi dell'attività e del fatto hanno la tinta dello stato (bozza: arancio chiaro al
-    // lavoro, blu chiaro per il fatto non visto); la tinta delle sessioni che aspettano vince.
-    property <color> colore-media: in-attivita ? Tema.occhio-lavora : in-fatto && !fatto-visto ? Tema.occhio-guarda : Tema.occhio;
+    // lavoro, verde acqua chiaro per il fatto non visto); la tinta delle sessioni che aspettano vince.
+    property <color> colore-media: in-attivita ? Tema.occhio-lavora : in-fatto && !fatto-visto ? Tema.occhio-fatto : Tema.occhio;
     // Allargata gli occhi dicono lo stato (bozze): gialli sorpresi nel bloccante («chiede»), blu
     // chiaro nell'attenzione («guarda»), col bagliore del loro colore; vincono sulla tinta delle
     // sessioni.
@@ -311,7 +311,7 @@ export component Pillola inherits Window {
         : tinta-occhi != LivelloUi.nessuno ? Tema.colore-livello(tinta-occhi) : media ? colore-media : Tema.occhio;
     property <color> bagliore-occhi: allargata ? colore-allerta : allerta ? Tema.caldo-2
         : tinta-occhi != LivelloUi.nessuno ? Tema.colore-livello(tinta-occhi) : media ? colore-media : Tema.bagliore-occhio;
-    // La luce del fatto: blu finché non lo guardi, poi verde acqua che sfuma in 2,8 s (una volta
+    // La luce del fatto: verde acqua finché non lo guardi, poi sfuma in 2,8 s (una volta
     // sola, 0 ms col movimento ridotto) e resta spenta; gli altri toni come `Tema.luce-tono`.
     property <bool> fatto-sfuma: tono == TonoModuloUi.fatto && fatto-visto;
     property <color> luce-pillola: tono != TonoModuloUi.fatto ? Tema.luce-tono(tono) : fatto-visto ? Tema.luce-fatto : Tema.luce-fatto-nuovo;

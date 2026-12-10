@@ -2917,8 +2917,46 @@ mod accessibilita {
         assert_eq!(fondo_del_pulsante(&foto, scala, &archivia), grigio, "«Archivia» è grigio");
     }
 
+    /// Decisione di Paolo (10/12): il fatto non visto è verde acqua (`Tema.fatto`, `--fatto` della
+    /// tavola), non più blu: il blu `petalo-3` resta per «guarda presto». Vale per il segno «^ ^» e
+    /// il nome «FATTO» della Coda, la capsula della carta, gli occhi della riga alta e della pillola
+    /// e la luce del fatto nuovo. Il contrasto regge anche per il testo (≥ 4,5:1 sui grigi di fondo).
+    #[test]
+    fn fatto_in_verde_acqua() {
+        use crate::TonoModuloUi as T;
+        let tema = super::tema_slint();
+        let (acqua, blu) = (rgb_del_token("fatto"), rgb_del_token("petalo-3"));
+        assert_eq!(acqua, (0x2d, 0xd4, 0xbf), "il verde acqua della tavola");
+        let da_colore = |c: (u8, u8, u8)| slint::Color::from_rgb_u8(c.0, c.1, c.2);
+        // Il segno «^ ^» di una voce fatta nella Coda.
+        let fatto = crate::RigaCodaUi {
+            fatto: true,
+            ..riga_voce("f", "Claude ha finito · blog", LivelloUi::Informazione, "Agenti", "agenti", &[("terminale", "Apri il terminale")])
+        };
+        let (p, foto, scala) = coda_fotografata(vec![fatto], vec![]);
+        let (x0, y0, _, y1) = rettangolo(&elemento(&p, "Claude ha finito · blog, Guarda presto · Agenti"));
+        let segno = (x0 + 8.0, y0 + (y1 - y0) / 2.0 - 6.0, x0 + 28.0, y0 + (y1 - y0) / 2.0 + 6.0);
+        assert!(ha_il_colore(&foto, scala, segno, acqua), "il «^ ^» è verde acqua");
+        assert!(!ha_il_colore(&foto, scala, segno, blu), "non blu");
+        // Gli occhi della riga alta, la luce della pillola e i suoi occhi.
+        let (riga_alta, _) = pannello_casa();
+        riga_alta.set_tono_isola(T::Fatto);
+        assert_eq!(riga_alta.get_occhi_colore(), da_colore(rgb_del_token("occhio-fatto")), "occhi della riga alta");
+        assert_ne!(rgb_del_token("occhio-fatto"), rgb_del_token("occhio-guarda"));
+        assert_eq!(rgb_del_token("luce-fatto-nuovo"), acqua, "luce del fatto nuovo");
+        // Il blu resta di «guarda presto».
+        riga_alta.set_tono_isola(T::Guarda);
+        assert_eq!(riga_alta.get_occhi_colore(), da_colore(rgb_del_token("occhio-guarda")));
+        assert_eq!(rgb_del_token("guarda"), blu);
+        // Contrasto del verde acqua sui fondi (WCAG: ≥ 3:1 per i segni, ≥ 4,5:1 per il testo).
+        for fondo in ["g1", "g2", "g3"] {
+            let c = super::contrasto(&super::colore_del_token(&tema, "fatto"), &super::colore_del_token(&tema, fondo));
+            assert!(c >= 4.5, "il verde acqua su {fondo}: {c:.1}:1");
+        }
+    }
+
     /// Giro grafico, A3: la voce «Claude ha finito» ha il segno «^ ^» nel colore del fatto non
-    /// visto (blu, spec §5.2 e §5.8), non il trattino né un colore di livello.
+    /// visto (verde acqua, decisione di Paolo del 10/12), non il trattino né un colore di livello.
     #[test]
     fn claude_ha_finito_segno_fatto_icona_agenti() {
         let fatto = crate::RigaCodaUi {
@@ -2927,15 +2965,15 @@ mod accessibilita {
         };
         let altra = riga_voce("i1", "Lavatrice finita", LivelloUi::Informazione, "Casa", "casa", &[("archivia", "Archivia")]);
         let (p, foto, scala) = coda_fotografata(vec![fatto, altra], vec![]);
-        // La voce «fatto» c'è solo finché non è vista: nella Coda è un fatto non visto, blu.
+        // La voce «fatto» c'è solo finché non è vista: nella Coda è un fatto non visto, verde acqua.
         let (acqua, blu, tenue) = (rgb_del_token("fatto"), rgb_del_token("petalo-3"), rgb_del_token("testo-tenue"));
         let segno = |nome: &str| {
             let (x0, y0, _, y1) = rettangolo(&elemento(&p, nome));
             (x0 + 8.0, y0 + (y1 - y0) / 2.0 - 6.0, x0 + 28.0, y0 + (y1 - y0) / 2.0 + 6.0)
         };
         let del_fatto = segno("Claude ha finito · blog, Guarda presto · Agenti");
-        assert!(ha_il_colore(&foto, scala, del_fatto, blu), "il «^ ^» è blu, fatto non visto");
-        assert!(!ha_il_colore(&foto, scala, del_fatto, acqua) && !ha_il_colore(&foto, scala, del_fatto, tenue), "né verde acqua né il trattino");
+        assert!(ha_il_colore(&foto, scala, del_fatto, acqua), "il «^ ^» è verde acqua, fatto non visto");
+        assert!(!ha_il_colore(&foto, scala, del_fatto, blu) && !ha_il_colore(&foto, scala, del_fatto, tenue), "né blu né il trattino");
         let dell_altra = segno("Lavatrice finita, Guarda presto · Casa");
         assert!(ha_il_colore(&foto, scala, dell_altra, tenue) && !ha_il_colore(&foto, scala, dell_altra, blu), "le altre hanno il trattino");
     }
@@ -3394,8 +3432,8 @@ mod accessibilita {
         assert_eq!(h.1, prima.3, "l'intestazione subito sotto le voci da guardare");
         assert_eq!(primo_fatto.1, h.3, "e subito sopra la prima voce fatta");
         assert_eq!(secondo_fatto.1 - primo_fatto.1, 32.0, "una sola intestazione, poi passo 32");
-        // Gli occhietti «^ ^» (il segno con il fatto) nell'intestazione, e il suo nome nel blu del fatto.
-        let blu = rgb_del_token("petalo-3");
+        // Gli occhietti «^ ^» (il segno con il fatto) nell'intestazione, e il suo nome nel verde acqua del fatto.
+        let blu = rgb_del_token("fatto");
         assert!(ha_il_colore(&foto, scala, (h.0 + 8.0, h.1 + 4.0, h.0 + 28.0, h.3), blu), "gli occhietti ^ ^ nel colore del fatto");
         assert!(ha_il_colore(&foto, scala, (h.0 + 34.0, h.1, h.0 + 80.0, h.3), blu), "«FATTO» nel colore del fatto");
         // Senza voci fatte nessuna intestazione: nessun testo «Fatto» nella Coda.
@@ -9404,10 +9442,10 @@ mod accessibilita {
     }
 
     /// Ridisegno F4, Task 4 (bozza `tc-pill-fatto`): il fatto ha gli occhi ad arco «^ ^» e la luce
-    /// blu (`petalo-3`) finché non lo guardi; visto, la luce passa subito al verde acqua
-    /// (`petalo-5`) e sfuma in 2,8 s (una volta sola, nessun timer), poi nessuna luce.
+    /// verde acqua (`fatto`, decisione di Paolo del 10/12: non più blu) finché non lo guardi; visto,
+    /// la luce resta verde acqua e sfuma in 2,8 s (una volta sola, nessun timer), poi nessuna luce.
     #[test]
-    fn pillola_fatto_occhi_ad_arco_luce_blu() {
+    fn pillola_fatto_occhi_ad_arco_luce_verde_acqua() {
         use crate::finestre::{ALTEZZA_ATTIVITA, LARGHEZZA_FATTO};
         use crate::{StatoPillolaUi, TonoModuloUi};
         super::piattaforma_che_disegna();
@@ -9442,13 +9480,13 @@ mod accessibilita {
             }
             n
         };
-        let (blu, verde) = (rgb_del_token("petalo-3"), rgb_del_token("petalo-5"));
+        let (blu, verde) = (rgb_del_token("petalo-3"), rgb_del_token("fatto"));
         assert_eq!(blu, (0x60, 0xa5, 0xfa));
         assert_eq!(verde, (0x2d, 0xd4, 0xbf));
         let (b, v) = (tinti(&p, blu), tinti(&p, verde));
-        assert!(b > 20 && v == 0, "non visto: luce blu ({b} punti blu, {v} verdi)");
+        assert!(v > 20 && b == 0, "non visto: luce verde acqua ({v} punti verdi, {b} blu)");
 
-        // Visto: all'inizio della sfumatura la luce è verde acqua.
+        // Visto: all'inizio della sfumatura la luce è sempre verde acqua, mai blu.
         p.set_fatto_visto(true);
         slint::platform::update_timers_and_animations();
         avanza(50);
@@ -9463,12 +9501,12 @@ mod accessibilita {
         assert!(b == 0 && v == 0, "sfumata: nessuna luce ({b} blu, {v} verdi)");
 
         // Revisione finale F4 (Minor T4 m7): col movimento ridotto niente sfumatura. Un fatto
-        // nuovo ha subito la luce blu e, visto, la luce si spegne di colpo (0 ms, non 2,8 s).
+        // nuovo ha subito la luce verde acqua e, visto, la luce si spegne di colpo (0 ms, non 2,8 s).
         p.global::<crate::Movimento>().set_ridotto(true);
         p.set_fatto_visto(false);
         slint::platform::update_timers_and_animations();
         let (b, v) = (tinti(&p, blu), tinti(&p, verde));
-        assert!(b > 20 && v == 0, "ridotto, non visto: luce blu subito ({b} blu, {v} verdi)");
+        assert!(v > 20 && b == 0, "ridotto, non visto: luce verde acqua subito ({b} blu, {v} verdi)");
         p.set_fatto_visto(true);
         slint::platform::update_timers_and_animations();
         avanza(50);
