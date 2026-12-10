@@ -14080,7 +14080,7 @@ mod accessibilita {
             // Il badge richiesto dalla licenza resta, piccolo e in fondo.
             let badge = ElementHandle::find_by_element_type_name(&f, "AboutSlint").next().expect("il badge di Slint (licenza)");
             let (alto, largo) = (badge.size().height, badge.size().width);
-            assert!(alto > 0.0 && alto <= 64.0 && largo <= 160.0, "piccolo: {largo} × {alto}");
+            assert!(alto > 0.0 && alto <= 90.0 && largo <= 160.0, "piccolo: {largo} × {alto}");
             let ultimo = &ordine[ordine.len() - 1].1;
             assert!(badge.absolute_position().y >= ultimo.absolute_position().y, "il badge sta in fondo");
             let finestra_alta = f.window().size().to_logical(f.window().scale_factor()).height;

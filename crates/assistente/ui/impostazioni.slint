@@ -518,36 +518,38 @@ component Testata inherits Rectangle {
     in property <string> titolo;
     in property <string> spiegazione;
 
-    height: 52px;
+    height: 62px;
 
-    HorizontalLayout {
-        spacing: 12px;
+    VerticalLayout {
+        spacing: 2px;
 
-        VerticalLayout {
-            horizontal-stretch: 1;
-            alignment: center;
-            spacing: 2px;
+        // Il nome a sinistra e, a destra, il pulsante; la spiegazione sotto, a tutta larghezza.
+        HorizontalLayout {
+            height: 34px;
+            spacing: 12px;
 
             Text {
+                horizontal-stretch: 1;
                 text: root.titolo;
+                vertical-alignment: center;
                 overflow: elide;
                 font-weight: 700;
                 font-size: Tema.testo-valore;
                 color: Tema.testo;
             }
 
-            Text {
-                text: root.spiegazione;
-                overflow: elide;
-                font-size: Tema.testo-corpo;
-                color: Tema.testo-tenue;
+            VerticalLayout {
+                alignment: center;
+
+                @children
             }
         }
 
-        VerticalLayout {
-            alignment: center;
-
-            @children
+        Text {
+            text: root.spiegazione;
+            overflow: elide;
+            font-size: Tema.testo-corpo;
+            color: Tema.testo-tenue;
         }
     }
 }
@@ -662,7 +664,7 @@ component PaginaInformazioni inherits Rectangle {
 
             AboutSlint {
                 width: 120px;
-                height: 60px;
+                height: 84px;
             }
         }
     }
