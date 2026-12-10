@@ -31,13 +31,14 @@
 // Esc a livelli: prima la conferma o il campo, poi il modulo (ambienti o collegamenti), poi la
 // finestra.
 import { Tema, Movimento } from "tema.slint";
-import { AmbienteUi, TonoUi, RigaDispositivoUi, TipoRigaUi, CollegamentoUi } from "voci.slint";
+import { AmbienteUi, TonoUi, RigaDispositivoUi, TipoRigaUi, CollegamentoUi, PersonaggioUi } from "voci.slint";
 import { AboutSlint, Palette } from "std-widgets.slint";
 // Solo componenti comuni: il campo del modulo è `CampoTesto` (alto 40, etichetta a sinistra,
 // casella a destra), le sezioni sono `Filtro`, gli interruttori `Interruttore` con la tastiera,
 // i pulsanti d'icona `PulsanteIcona` da 32, la barretta `Cursore`, i gruppi `EtichettaMono`.
 import { Anello, Fuoco, Pulsante, TipoPulsante, EtichettaMono, Scelta, Cursore, CampoTesto as Campo, Filtro, Interruttore, PulsanteIcona, Tastiera } from "componenti.slint";
 import { Icone } from "icone.slint";
+import { Personaggio } from "faccia.slint";
 
 export { AmbienteUi, TonoUi, RigaDispositivoUi, TipoRigaUi, CollegamentoUi }
 
@@ -114,6 +115,8 @@ component ComandiClaude inherits HorizontalLayout {
     in property <bool> scollega;
     in property <bool> collega;
     in property <bool> aggiorna;
+    // «Impostazioni di Claude»: il pulsante che collega (o aggiorna) prende il fuoco.
+    in property <bool> chiede-collega;
     callback scollega-premuto();
     callback collega-premuto();
     callback fuoco-preso();
@@ -129,6 +132,7 @@ component ComandiClaude inherits HorizontalLayout {
     if collega: Bottone {
         testo: aggiorna ? "Aggiorna il collegamento" : "Collega Claude Code";
         tipo: TipoPulsante.azione;
+        chiede-fuoco: root.chiede-collega;
         premuto => { root.collega-premuto(); }
         fuoco-preso => { root.fuoco-preso(); }
     }
@@ -428,18 +432,23 @@ component SceltaIcona inherits FocusScope {
     }
 }
 
-// La conferma di un'eliminazione dentro la finestra (non un dialogo di sistema): nomina ciò che
-// sparisce. Il fuoco parte da «Annulla»; Esc annulla; Tab resta fra i due pulsanti finché non si
-// sceglie; un clic dentro il riquadro ma fuori dai pulsanti non fa nulla.
-component ConfermaElimina inherits FocusScope {
+// La conferma di una rimozione, in linea (Giro grafico, Task 11b, voce 8A): una sola forma per le
+// azioni distruttive. Sta dentro la card di ciò che si rimuove e dice, in una frase, cosa si
+// rimuove e cosa comporta («Rimuovere «NAS»? Sparisce dal pannello e dalle Impostazioni.»), con
+// «Annulla» e «Rimuovi» a destra. Il fuoco parte da «Annulla» (Invio per sbaglio non rimuove); Esc
+// annulla; Tab resta fra i due pulsanti. Nessuna ombra, nessun livello sopra: è una riga della card.
+// Largo (testo a sinistra, pulsanti a destra) o stretto (testo, poi i pulsanti sotto a destra):
+// `stretta` e l'altezza li decide chi la contiene.
+component ConfermaInLinea inherits FocusScope {
     in property <string> nome;
+    in property <string> conseguenza;
+    in property <bool> stretta;
     callback conferma();
     callback annulla();
 
-    property <string> domanda: "Eliminare “" + nome + "”?";
-    height: corpo.preferred-height;
+    property <string> domanda: "Rimuovere «" + nome + "»?";
     accessible-role: groupbox;
-    accessible-label: domanda;
+    accessible-label: "Conferma della rimozione di «" + nome + "»";
     init => {
         annulla.focus();
     }
@@ -450,7 +459,7 @@ component ConfermaElimina inherits FocusScope {
         }
         if (evento.text == Key.Tab || evento.text == Key.Backtab) {
             if (annulla.has-focus) {
-                elimina.focus();
+                rimuovi.focus();
             } else {
                 annulla.focus();
             }
@@ -459,59 +468,201 @@ component ConfermaElimina inherits FocusScope {
         return reject;
     }
 
-    TouchArea {}
-
-    // Sopra le righe g1: il fondo dei menu, un gradino sopra, con l'ombra; il filo rosa dice
-    // l'eliminazione.
+    // Un gradino sopra la card; il filo rosa dice che si toglie qualcosa.
     Rectangle {
-        border-radius: Tema.raggio-xl;
+        border-radius: Tema.raggio-l;
         background: Tema.menu-fondo;
         border-width: Tema.filo-1;
         border-color: Tema.pericolo-filo;
-        drop-shadow-blur: 24px;
-        drop-shadow-color: Tema.menu-ombra;
-        drop-shadow-offset-y: 8px;
     }
 
-    corpo := VerticalLayout {
-        padding-left: 18px;
-        padding-right: 18px;
-        padding-top: 16px;
-        padding-bottom: 16px;
+    Text {
+        x: 16px;
+        y: 12px;
+        width: root.stretta ? root.width - 32px : max(0px, root.width - 32px - botoni.preferred-width - 12px);
+        height: root.stretta ? 44px : root.height - 24px;
+        text: root.domanda + " " + root.conseguenza;
+        wrap: word-wrap;
+        vertical-alignment: root.stretta ? top : center;
+        font-size: Tema.testo-corpo;
+        color: Tema.testo;
+    }
+
+    botoni := HorizontalLayout {
+        x: 16px;
+        y: root.stretta ? root.height - 32px - 12px : (root.height - 32px) / 2;
+        width: root.width - 32px;
+        height: 32px;
+        spacing: 8px;
+        alignment: end;
+
+        annulla := Pulsante {
+            testo: "Annulla";
+            largo-min: 72px;
+            premuto => { root.annulla(); }
+        }
+
+        rimuovi := Pulsante {
+            testo: "Rimuovi";
+            tipo: TipoPulsante.pericolo;
+            largo-min: 72px;
+            nome-accessibile: "Rimuovi «" + root.nome + "»";
+            premuto => { root.conferma(); }
+        }
+    }
+}
+
+// La testata di una sezione (Task 11b, voce 8A): il nome e, sotto, una riga che dice a cosa serve;
+// a destra i figli (di norma un pulsante).
+component Testata inherits Rectangle {
+    in property <string> titolo;
+    in property <string> spiegazione;
+
+    height: 52px;
+
+    HorizontalLayout {
+        spacing: 12px;
+
+        VerticalLayout {
+            horizontal-stretch: 1;
+            alignment: center;
+            spacing: 2px;
+
+            Text {
+                text: root.titolo;
+                overflow: elide;
+                font-weight: 700;
+                font-size: Tema.testo-valore;
+                color: Tema.testo;
+            }
+
+            Text {
+                text: root.spiegazione;
+                overflow: elide;
+                font-size: Tema.testo-corpo;
+                color: Tema.testo-tenue;
+            }
+        }
+
+        VerticalLayout {
+            alignment: center;
+
+            @children
+        }
+    }
+}
+
+// «Informazioni» come pagina «chi sono» (Giro grafico, Task 11b, voce 9): gli occhi (scala 2,
+// fermi), il nome, la versione in mono con la data, l'autore, la riga dei dettagli tecnici (col
+// riquadro degli errori, se ce ne sono) e, in fondo, «Fatto con Slint» col badge richiesto dalla
+// licenza Slint royalty-free 2.0, punto 2(a)
+// (https://github.com/slint-ui/slint/blob/master/LICENSES/LicenseRef-Slint-Royalty-free-2.0.md):
+// «Display the `AboutSlint` widget in an "About" screen or dialog that is accessible from the top
+// level menu of the Application.» Il widget resta, piccolo e nella variante scura (la tavolozza
+// scura la imposta la finestra).
+component PaginaInformazioni inherits Rectangle {
+    in property <string> versione;
+    in property <string> data-versione;
+    in property <string> versione-slint;
+    in property <string> dettagli-tecnici;
+    in property <int> errori-registrati;
+
+    // Quanti errori dice la riga: quelli contati da Rust, o almeno uno se c'è del testo.
+    property <int> errori: errori-registrati > 0 ? errori-registrati : dettagli-tecnici != "" ? 1 : 0;
+
+    // Niente `alignment`: lo spazio che resta lo prende il segnaposto in fondo.
+    VerticalLayout {
+        padding-top: 12px;
         spacing: 6px;
 
+        HorizontalLayout {
+            alignment: center;
+            padding-bottom: 6px;
+
+            Personaggio {
+                forma: PersonaggioUi.occhi;
+            }
+        }
+
         Text {
-            text: domanda;
-            overflow: elide;
-            font-weight: 500;
-            font-size: Tema.testo-medio;
+            text: "isola";
+            horizontal-alignment: center;
+            font-weight: 700;
+            font-size: Tema.testo-sottotitolo;
             color: Tema.testo;
         }
 
         Text {
-            text: "Sparisce dal pannello e dalle Impostazioni.";
-            wrap: word-wrap;
+            text: "versione " + root.versione + (root.data-versione != "" ? " · " + root.data-versione : "");
+            horizontal-alignment: center;
+            font-family: Tema.carattere-mono;
+            font-size: Tema.testo-piccolo;
+            color: Tema.testo-2;
+        }
+
+        Text {
+            text: "© Paolo Bets";
+            horizontal-alignment: center;
             font-size: Tema.testo-corpo;
+            color: Tema.testo-2;
+        }
+
+        Text {
+            text: "Dettagli tecnici · " + (root.errori == 0 ? "nessun errore registrato" : root.errori == 1 ? "1 errore registrato" : root.errori + " errori registrati");
+            horizontal-alignment: center;
+            font-weight: 700;
+            font-size: Tema.testo-corpo;
+            color: root.errori == 0 ? Tema.testo-tenue : Tema.errore;
+        }
+
+        // Il riquadro degli errori: alto quanto il testo, ma non oltre 140 (poi scorre).
+        if root.dettagli-tecnici != "": riquadro-dettagli := Rectangle {
+            height: min(140px, dettagli.preferred-height + 20px);
+            border-radius: Tema.raggio-m;
+            background: Tema.card-fondo;
+            border-width: Tema.filo-1;
+            border-color: Tema.vetro-bordo;
+
+            Scorrevole {
+                x: 10px;
+                y: 10px;
+                width: parent.width - 20px;
+                height: parent.height - 20px;
+                alto-contenuto: dettagli.preferred-height;
+
+                dettagli := Text {
+                    y: 0;
+                    width: parent.width;
+                    height: self.preferred-height;
+                    text: root.dettagli-tecnici;
+                    wrap: word-wrap;
+                    vertical-alignment: top;
+                    font-family: Tema.carattere-mono;
+                    font-size: Tema.testo-piccolo;
+                    color: Tema.testo-tenue;
+                }
+            }
+        }
+
+        // Lo spazio che resta: «Fatto con Slint» e il badge vanno in fondo.
+        Rectangle {
+            vertical-stretch: 1;
+        }
+
+        Text {
+            text: "Fatto con Slint " + root.versione-slint + " · slint.dev";
+            horizontal-alignment: center;
+            font-size: Tema.testo-piccolo;
             color: Tema.testo-tenue;
         }
 
+        // Il badge: piccolo, dentro la sua tavolozza scura.
         HorizontalLayout {
-            padding-top: 14px;
-            spacing: 10px;
-            alignment: end;
+            alignment: center;
 
-            annulla := Pulsante {
-                testo: "Annulla";
-                largo-min: 84px;
-                premuto => { root.annulla(); }
-            }
-
-            elimina := Pulsante {
-                testo: "Elimina";
-                tipo: TipoPulsante.pericolo;
-                largo-min: 84px;
-                accessible-label: "Elimina “" + nome + "”";
-                premuto => { root.conferma(); }
+            AboutSlint {
+                width: 120px;
+                height: 60px;
             }
         }
     }
@@ -575,7 +726,15 @@ export component FinestraImpostazioni inherits Window {
     in property <bool> fuori-da-windows: false;
     in property <bool> config-non-salvata;
     in property <string> versione;
+    // La data della costruzione («05/12/2026») e la versione di Slint, per «Informazioni».
+    in property <string> data-versione;
+    in property <string> versione-slint;
     in property <string> dettagli-tecnici;
+    // Quanti errori dicono i dettagli tecnici (uno per riga): lo conta Rust.
+    in property <int> errori-registrati;
+    // Il campo da mettere a fuoco quando la finestra si apre su un punto («Impostazioni di …»):
+    // «aggiungi-casa», «collega-claude», «chiave», «aggiungi-collegamento». Chi lo prende lo azzera.
+    in-out property <string> campo-chiesto;
     // Esito di «Prova connessione» e suo tono: lo scrive Rust.
     in-out property <string> esito-prova;
     in-out property <TonoUi> tono-prova;
@@ -675,6 +834,9 @@ export component FinestraImpostazioni inherits Window {
     in property <bool> api-presente;
     in property <string> api-ultime;
     in property <bool> api-occupato;
+    // La prova ha dato esito buono per la chiave che c'è nel campo: solo allora «Salva» si accende.
+    // Rust la scrive quando la prova finisce; cambiare la chiave o rifare la prova la spegne.
+    in-out property <bool> api-prova-riuscita;
     in property <string> api-esito;
     in property <bool> api-esito-errore;
     in property <string> api-stato;
@@ -705,10 +867,15 @@ export component FinestraImpostazioni inherits Window {
     property <string> errore-soglia-limite;
     property <string> errore-soglia-spesa;
 
-    // 0 Home Assistant, 1 Dispositivi, 2 Collegamenti, 3 Isola, 4 Agenti (Claude Code e le
-    // chiavi), 5 Sistema, 6 Informazioni.
+    // Gli identificativi delle sezioni (non cambiano): 0 Home Assistant, 1 Dispositivi, 2
+    // Collegamenti, 3 Isola, 4 Agenti (Claude Code e le chiavi), 5 Sistema, 6 Informazioni.
     in-out property <int> sezione: 0;
     property <[string]> nomi-sezioni: ["Casa", "Dispositivi", "Collegamenti", "Isola", "Agenti", "Sistema", "Informazioni"];
+    // L'ordine in cui si mostrano (Giro grafico, Task 11b, voce 8A: per frequenza): Isola; sotto
+    // «MODULI» Agenti, Casa, Dispositivi, Collegamenti; poi, dopo un filo, Sistema e Informazioni.
+    // `posto-sezione` è l'inverso: il posto di ogni identificativo.
+    property <[int]> ordine-sezioni: [3, 4, 0, 1, 2, 5, 6];
+    property <[int]> posto-sezione: [2, 3, 4, 0, 1, 5, 6];
     // Sale a ogni ↑ o ↓ nella colonna delle sezioni: la sezione scelta prende il fuoco.
     property <int> richiesta-sezione;
     // Agenti, un bianco solo: l'azione di Claude Code (collegare, aggiornare, scrivere l'anteprima)
@@ -726,10 +893,15 @@ export component FinestraImpostazioni inherits Window {
     property <string> campo-url;
     property <string> campo-token;
     property <string> errore-modulo;
-    // Ambiente in attesa di conferma per la rimozione e conferma armata (dopo 400 ms: un doppio
-    // clic non conferma per sbaglio).
+    // Ambiente in attesa di conferma per la rimozione (la conferma è in linea, nella sua card:
+    // niente timer, niente tempo che scade) e quello che torna a prendere il fuoco dopo «Annulla».
     property <string> conferma-id;
-    property <bool> conferma-pronta;
+    property <string> fuoco-rimuovi;
+    // Sotto questa larghezza la conferma in linea manda i pulsanti sotto il testo; le altezze sono
+    // quelle delle due forme.
+    property <length> soglia-conferma: 440px;
+    property <length> alto-conferma-larga: 64px;
+    property <length> alto-conferma-stretta: 104px;
     property <string> errore-elenco;
 
     // Le misure della cornice: margini della finestra, colonna delle sezioni, spazio sopra; e
@@ -763,7 +935,7 @@ export component FinestraImpostazioni inherits Window {
     property <string> conferma-c-id;
     property <string> conferma-c-nome;
 
-    title: "isola — Impostazioni";
+    title: "Impostazioni · isola";
     preferred-width: 720px;
     preferred-height: 520px;
     min-width: 600px;
@@ -823,20 +995,24 @@ export component FinestraImpostazioni inherits Window {
         }
     }
 
-    // Primo tocco: «Conferma» per 4 s sul pulsante stesso; secondo tocco (dopo 400 ms): via.
-    function rimuovi(id: string) {
+    // «Rimuovi…» chiede soltanto: la domanda compare nella card, con «Annulla» e «Rimuovi». Non si
+    // rimuove nulla finché non si preme «Rimuovi».
+    function chiedi-rimuovi(id: string) {
         errore-elenco = "";
-        if (conferma-id == id && conferma-pronta) {
-            conferma-id = "";
-            errore-elenco = root.rimuovi-ambiente(id);
-            radice.focus();
-        } else if (conferma-id != id) {
-            conferma-pronta = false;
-            conferma-id = id;
-            // Passando da un ambiente all'altro i 4 s ripartono.
-            scadenza-conferma.restart();
-            armo-conferma.restart();
-        }
+        fuoco-rimuovi = "";
+        conferma-id = id;
+    }
+
+    // «Annulla» o Esc: la domanda si chiude e il fuoco torna su «Rimuovi…» della stessa casa.
+    function annulla-rimuovi() {
+        fuoco-rimuovi = conferma-id;
+        conferma-id = "";
+    }
+
+    function conferma-rimuovi() {
+        errore-elenco = root.rimuovi-ambiente(conferma-id);
+        conferma-id = "";
+        radice.focus();
     }
 
     // Il fuoco chiesto da una modifica è arrivato: la richiesta non vale più (un elenco rifatto più
@@ -956,6 +1132,22 @@ export component FinestraImpostazioni inherits Window {
         api-conferma-togli = false;
     }
 
+    // «Prova»: una lettura con la chiave scritta; finché Rust non dice che è riuscita «Salva» resta
+    // spento. Chi cambia la chiave spegne la prova (`changed api-campo`).
+    function prova-chiave() {
+        if (!api-occupato) {
+            api-prova-riuscita = false;
+            root.api-prova(api-campo);
+        }
+    }
+
+    // Una chiave cambiata non è più quella provata.
+    changed api-campo => {
+        if (api-prova-riuscita) {
+            api-prova-riuscita = false;
+        }
+    }
+
     // «Salva» la chiave (pulsante o Invio nel campo): se Rust la accetta il campo sparisce e il
     // fuoco va su «Togli» della stessa card, non al primo campo degli Avvisi.
     function salva-chiave() {
@@ -978,10 +1170,11 @@ export component FinestraImpostazioni inherits Window {
         }
     }
 
-    // ↑ e ↓ nella colonna: la sezione prima o dopo (ai capi nulla) e il fuoco con lei.
+    // ↑ e ↓ nella colonna: la sezione prima o dopo, nell'ordine mostrato (ai capi nulla), e il
+    // fuoco con lei.
     function sposta-sezione(verso: int) {
-        if (sezione + verso >= 0 && sezione + verso < nomi-sezioni.length) {
-            sezione = sezione + verso;
+        if (posto-sezione[sezione] + verso >= 0 && posto-sezione[sezione] + verso < ordine-sezioni.length) {
+            sezione = ordine-sezioni[posto-sezione[sezione] + verso];
             richiesta-sezione += 1;
         }
     }
@@ -996,17 +1189,14 @@ export component FinestraImpostazioni inherits Window {
         root.cambia-icona-barra(icona-barra);
     }
 
-    // Conferma della rimozione: si arma dopo 400 ms e scade dopo 4 s (timer solo in quei momenti).
-    armo-conferma := Timer {
+    // La richiesta di un campo («Impostazioni di …») vale il tempo che la finestra crea i suoi
+    // controlli e uno di loro prende il fuoco; poi si dimentica, così un controllo che nasce più
+    // tardi (cambiando sezione, riaprendo un modulo) non ruba il fuoco. Il timer corre solo mentre
+    // c'è una richiesta.
+    dimentica-richiesta := Timer {
         interval: 400ms;
-        running: conferma-id != "" && !conferma-pronta;
-        triggered => { conferma-pronta = true; }
-    }
-
-    scadenza-conferma := Timer {
-        interval: 4s;
-        running: conferma-id != "";
-        triggered => { conferma-id = ""; }
+        running: campo-chiesto != "";
+        triggered => { campo-chiesto = ""; }
     }
 
     // Tiene il fuoco quando nessun campo o pulsante lo ha: Esc chiude la finestra. I tasti non
@@ -1037,6 +1227,8 @@ export component FinestraImpostazioni inherits Window {
                     chiudi-togli();
                 } else if (sezione == 2 && conferma-c-id != "") {
                     annulla-elimina-collegamento();
+                } else if (sezione == 0 && conferma-id != "") {
+                    annulla-rimuovi();
                 } else if (sezione == 0 && modo == ModoAmbienti.modulo) {
                     chiudi-modulo();
                 } else if (sezione == 2 && modulo-collegamento) {
@@ -1073,19 +1265,39 @@ export component FinestraImpostazioni inherits Window {
                 alignment: start;
                 spacing: 6px;
 
-                for nome[i] in nomi-sezioni: Sezione {
-                    nome: nome;
-                    icona: Icone.sezioni[i];
-                    attiva: sezione == i;
-                    indice: i;
-                    quante: nomi-sezioni.length;
-                    richiesta: richiesta-sezione;
-                    scelta => { sezione = i; }
-                    cliccata => {
-                        sezione = i;
-                        radice.focus();
+                for id[posto] in ordine-sezioni: VerticalLayout {
+                    spacing: 6px;
+
+                    // Il gruppo dei moduli ha la sua etichetta; Sistema è staccato da un filo.
+                    if id == 4: EtichettaGruppo {
+                        height: 26px;
+                        text: "MODULI";
                     }
-                    sposta(verso) => { sposta-sezione(verso); }
+
+                    if id == 5: Rectangle {
+                        height: 13px;
+
+                        Rectangle {
+                            y: 6px;
+                            height: Tema.filo-1;
+                            background: Tema.vetro-bordo;
+                        }
+                    }
+
+                    Sezione {
+                        nome: nomi-sezioni[id];
+                        icona: Icone.sezioni[id];
+                        attiva: sezione == id;
+                        indice: posto;
+                        quante: ordine-sezioni.length;
+                        richiesta: richiesta-sezione;
+                        scelta => { sezione = id; }
+                        cliccata => {
+                            sezione = id;
+                            radice.focus();
+                        }
+                        sposta(verso) => { sposta-sezione(verso); }
+                    }
                 }
             }
 
@@ -1102,30 +1314,25 @@ export component FinestraImpostazioni inherits Window {
                 if sezione == 0 && modo == ModoAmbienti.elenco: VerticalLayout {
                     spacing: 14px;
 
-                    // L'etichetta, l'errore dell'ultima rimozione e, con degli ambienti, il pulsante
-                    // in alto a destra (a elenco vuoto sta sotto il messaggio e al centro, come nel
-                    // pannello).
-                    HorizontalLayout {
-                        height: 30px;
-                        spacing: 12px;
-
-                        EtichettaGruppo {
-                            text: "CASA (HOME ASSISTANT)";
-                        }
-
-                        Text {
-                            horizontal-stretch: 1;
-                            text: errore-elenco;
-                            vertical-alignment: center;
-                            overflow: elide;
-                            font-size: Tema.testo-corpo;
-                            color: Tema.errore;
-                        }
+                    // La testata (il nome, la riga che spiega) e, con delle case, il pulsante in alto a
+                    // destra (a elenco vuoto sta sotto il messaggio e al centro, come nel pannello).
+                    Testata {
+                        titolo: "Casa";
+                        spiegazione: "Le case Home Assistant da cui isola legge e comanda.";
 
                         if ambienti.length > 0: Bottone {
                             testo: "Aggiungi una casa";
+                            chiede-fuoco: campo-chiesto == "aggiungi-casa";
                             premuto => { apri-modulo(-1); }
                         }
+                    }
+
+                    // L'errore dell'ultima rimozione.
+                    if errore-elenco != "": Text {
+                        text: errore-elenco;
+                        wrap: word-wrap;
+                        font-size: Tema.testo-corpo;
+                        color: Tema.errore;
                     }
 
                     if ambienti.length == 0: VerticalLayout {
@@ -1156,6 +1363,7 @@ export component FinestraImpostazioni inherits Window {
                             Bottone {
                                 testo: "Aggiungi una casa";
                                 tipo: TipoPulsante.azione;
+                                chiede-fuoco: campo-chiesto == "aggiungi-casa";
                                 premuto => { apri-modulo(-1); }
                             }
                         }
@@ -1172,15 +1380,16 @@ export component FinestraImpostazioni inherits Window {
 
                             for amb[i] in ambienti: riga-ambiente := Rectangle {
                                 property <bool> conferma: conferma-id == amb.id;
-                                height: alto-riga;
+                                property <bool> stretta: self.width - 32px < soglia-conferma;
+                                height: alto-riga + (conferma ? 4px + (stretta ? alto-conferma-stretta : alto-conferma-larga) : 0px);
                                 border-radius: Tema.raggio-xl;
-                                background: conferma ? Tema.pericolo-velo : Tema.card-fondo;
+                                background: Tema.card-fondo;
                                 border-width: Tema.filo-1;
-                                border-color: conferma ? Tema.pericolo-filo : Tema.vetro-bordo;
+                                border-color: Tema.vetro-bordo;
 
-                                // Riga 1: nome e stato (oppure la domanda che nomina l'ambiente);
-                                // riga 2: indirizzo (o cosa succede); riga 3: i pulsanti. Così ci
-                                // sta anche stretta.
+                                // Riga 1: nome e stato; riga 2: indirizzo; riga 3: i pulsanti, con
+                                // «Rimuovi…» staccato all'estremità destra; sotto, se si chiede di
+                                // rimuovere, la conferma in linea. Così ci sta anche stretta.
                                 VerticalLayout {
                                     padding-left: 16px;
                                     padding-right: 16px;
@@ -1194,15 +1403,15 @@ export component FinestraImpostazioni inherits Window {
 
                                         Text {
                                             horizontal-stretch: 1;
-                                            text: conferma ? "Rimuovere «" + amb.nome + "»?" : amb.nome;
+                                            text: amb.nome;
                                             overflow: elide;
                                             font-weight: 500;
                                             font-size: Tema.testo-medio;
-                                            color: conferma ? Tema.errore : Tema.testo;
+                                            color: Tema.testo;
                                         }
 
                                         // A destra, al bordo della card (largo quanto la parola, al più 150).
-                                        if !conferma: Stato {
+                                        Stato {
                                             width: min(150px, self.naturale);
                                             testo: amb.stato;
                                             tono: amb.tono;
@@ -1211,7 +1420,7 @@ export component FinestraImpostazioni inherits Window {
 
                                     Text {
                                         height: 20px;
-                                        text: conferma ? "Si cancella anche il token. Conferma entro 4 s." : amb.url;
+                                        text: amb.url;
                                         overflow: elide;
                                         font-size: Tema.testo-piccolo;
                                         color: Tema.testo-tenue;
@@ -1220,9 +1429,8 @@ export component FinestraImpostazioni inherits Window {
                                     HorizontalLayout {
                                         height: 30px;
                                         spacing: 8px;
-                                        alignment: start;
 
-                                        if !conferma: Bottone {
+                                        Bottone {
                                             testo: amb.collegato ? "Disconnetti" : "Connetti";
                                             // Un solo bianco per vista: «Connetti» lo è solo se c'è una casa
                                             // sola; con più case nessuna è «la» consigliata.
@@ -1238,24 +1446,38 @@ export component FinestraImpostazioni inherits Window {
                                         }
 
                                         Bottone {
-                                            testo: conferma ? "Annulla" : "Modifica";
+                                            testo: "Modifica";
                                             fuoco-preso => { elenco.porta-in-vista(riga-ambiente.y, riga-ambiente.height); }
-                                            premuto => {
-                                                if (conferma) {
-                                                    conferma-id = "";
-                                                } else {
-                                                    apri-modulo(i);
-                                                }
-                                            }
+                                            premuto => { apri-modulo(i); }
                                         }
 
-                                        Bottone {
-                                            testo: conferma ? "Conferma" : "Rimuovi";
-                                            tipo: conferma ? TipoPulsante.pericolo : TipoPulsante.neutro;
-                                            accessible-label: conferma ? "Conferma la rimozione di " + amb.nome : "Rimuovi " + amb.nome;
-                                            fuoco-preso => { elenco.porta-in-vista(riga-ambiente.y, riga-ambiente.height); }
-                                            premuto => { rimuovi(amb.id); }
+                                        // Lo spazio che stacca l'azione distruttiva dalle altre.
+                                        Rectangle {
+                                            horizontal-stretch: 1;
                                         }
+
+                                        // Chiede soltanto: la conferma sta sotto, in linea.
+                                        if !conferma: Bottone {
+                                            testo: "Rimuovi…";
+                                            nome-accessibile: "Rimuovi «" + amb.nome + "»";
+                                            chiede-fuoco: fuoco-rimuovi == amb.id;
+                                            fuoco-preso => {
+                                                elenco.porta-in-vista(riga-ambiente.y, riga-ambiente.height);
+                                                if (fuoco-rimuovi == amb.id) {
+                                                    fuoco-rimuovi = "";
+                                                }
+                                            }
+                                            premuto => { chiedi-rimuovi(amb.id); }
+                                        }
+                                    }
+
+                                    if conferma: ConfermaInLinea {
+                                        height: riga-ambiente.stretta ? alto-conferma-stretta : alto-conferma-larga;
+                                        stretta: riga-ambiente.stretta;
+                                        nome: amb.nome;
+                                        conseguenza: "Si cancella anche il token.";
+                                        conferma => { conferma-rimuovi(); }
+                                        annulla => { annulla-rimuovi(); }
                                     }
                                 }
                             }
@@ -1352,23 +1574,18 @@ export component FinestraImpostazioni inherits Window {
                 // icona della stanza, stanze comprimibili. Ogni modifica è salvata subito e si vede
                 // subito nel pannello.
                 if sezione == 1: VerticalLayout {
-                    VerticalLayout {
-                        height: 52px;
-                        alignment: start;
+                    Testata {
+                        titolo: "Dispositivi";
+                        spiegazione: "Stanze e dispositivi: ordine, preferiti e cosa nascondere.";
+                    }
 
-                        EtichettaGruppo {
-                            height: 26px;
-                            text: "STANZE E DISPOSITIVI";
-                        }
-
-                        // Le istruzioni servono solo se c'è qualcosa da ordinare.
-                        if righe-dispositivi.length > 0: Text {
-                            height: 18px;
-                            text: "Ordine con le frecce, preferiti con la stella, nascosti con l'occhio.";
-                            overflow: elide;
-                            font-size: Tema.testo-piccolo;
-                            color: Tema.testo-tenue;
-                        }
+                    // Le istruzioni servono solo se c'è qualcosa da ordinare.
+                    if righe-dispositivi.length > 0: Text {
+                        height: 22px;
+                        text: "Ordine con le frecce, preferiti con la stella, nascosti con l'occhio.";
+                        overflow: elide;
+                        font-size: Tema.testo-piccolo;
+                        color: Tema.testo-tenue;
                     }
 
                     // L'elenco e, sopra, la scelta dell'icona quando è aperta.
@@ -1616,18 +1833,13 @@ export component FinestraImpostazioni inherits Window {
 
                         // Con dei collegamenti il pulsante sta in alto a destra; a elenco vuoto, sotto
                         // il messaggio e al centro (come nel pannello).
-                        HorizontalLayout {
-                            height: 30px;
-                            spacing: 12px;
-
-                            EtichettaGruppo {
-                                horizontal-stretch: 1;
-                                text: "COLLEGAMENTI";
-                            }
+                        Testata {
+                            titolo: "Collegamenti";
+                            spiegazione: "Le pagine delle tue gestioni: il pannello le apre nel browser predefinito.";
 
                             if collegamenti.length > 0: Bottone {
                                 testo: "Aggiungi un collegamento";
-                                chiede-fuoco: fuoco-azione-collegamento == "aggiungi";
+                                chiede-fuoco: fuoco-azione-collegamento == "aggiungi" || campo-chiesto == "aggiungi-collegamento";
                                 fuoco-preso => {
                                     if (fuoco-azione-collegamento == "aggiungi") {
                                         fuoco-azione-collegamento = "";
@@ -1635,14 +1847,6 @@ export component FinestraImpostazioni inherits Window {
                                 }
                                 premuto => { apri-modulo-collegamento(-1); }
                             }
-                        }
-
-                        Text {
-                            height: 22px;
-                            text: "Le pagine delle tue gestioni: il pannello le apre nel browser predefinito.";
-                            overflow: elide;
-                            font-size: Tema.testo-piccolo;
-                            color: Tema.testo-tenue;
                         }
 
                         area-collegamenti := Rectangle {
@@ -1675,7 +1879,7 @@ export component FinestraImpostazioni inherits Window {
                                     Bottone {
                                         testo: "Aggiungi un collegamento";
                                         tipo: TipoPulsante.azione;
-                                        chiede-fuoco: fuoco-azione-collegamento == "aggiungi";
+                                        chiede-fuoco: fuoco-azione-collegamento == "aggiungi" || campo-chiesto == "aggiungi-collegamento";
                                         fuoco-preso => {
                                             if (fuoco-azione-collegamento == "aggiungi") {
                                                 fuoco-azione-collegamento = "";
@@ -1696,11 +1900,27 @@ export component FinestraImpostazioni inherits Window {
 
                                     for c[i] in collegamenti: riga-collegamento := Rectangle {
                                         property <string> tra-virgolette: "«" + c.nome + "»";
-                                        height: alto-collegamento;
+                                        property <bool> conferma: conferma-c-id == c.id;
+                                        property <bool> stretta: self.width < soglia-conferma;
+                                        height: conferma ? (stretta ? alto-conferma-stretta : alto-conferma-larga) : alto-collegamento;
                                         border-radius: Tema.raggio-m;
                                         background: Tema.card-fondo;
 
-                                        HorizontalLayout {
+                                        // La conferma di eliminazione prende il posto della riga: in linea,
+                                        // con la stessa forma di quella delle case.
+                                        if conferma: ConfermaInLinea {
+                                            x: 0;
+                                            y: 0;
+                                            width: parent.width;
+                                            height: parent.height;
+                                            stretta: riga-collegamento.stretta;
+                                            nome: c.nome;
+                                            conseguenza: "Sparisce dal pannello e dalle Impostazioni.";
+                                            conferma => { conferma-elimina-collegamento(); }
+                                            annulla => { annulla-elimina-collegamento(); }
+                                        }
+
+                                        if !conferma: HorizontalLayout {
                                             padding-left: 12px;
                                             padding-right: 4px;
                                             spacing: 10px;
@@ -1747,7 +1967,7 @@ export component FinestraImpostazioni inherits Window {
                                                 alignment: center;
 
                                                 HorizontalLayout {
-                                                    width: 136px;
+                                                    width: 148px;
                                                     spacing: 2px;
                                                     alignment: end;
 
@@ -1793,6 +2013,11 @@ export component FinestraImpostazioni inherits Window {
                                                         premuto => { apri-modulo-collegamento(i); }
                                                     }
 
+                                                    // Staccato dagli altri: l'azione distruttiva sta da sola, a destra.
+                                                    Rectangle {
+                                                        width: 12px;
+                                                    }
+
                                                     BottoneIcona {
                                                         icona: Icone.cestino;
                                                         nome: "Elimina " + tra-virgolette;
@@ -1812,22 +2037,6 @@ export component FinestraImpostazioni inherits Window {
                                 }
                             }
                         }
-                    }
-
-                    // Con la conferma aperta il resto della sezione non risponde al mouse: un clic
-                    // fuori dal riquadro annulla, come Esc.
-                    if conferma-c-id != "": TouchArea {
-                        clicked => { annulla-elimina-collegamento(); }
-                    }
-
-                    // La conferma sta in cima all'elenco.
-                    if conferma-c-id != "": ConfermaElimina {
-                        x: 0;
-                        y: area-collegamenti.y;
-                        width: min(parent.width, 400px);
-                        nome: conferma-c-nome;
-                        conferma => { conferma-elimina-collegamento(); }
-                        annulla => { annulla-elimina-collegamento(); }
                     }
                 }
 
@@ -1981,6 +2190,11 @@ export component FinestraImpostazioni inherits Window {
                         alignment: start;
                         spacing: 8px;
 
+                        Testata {
+                            titolo: "Isola";
+                            spiegazione: "Cosa mostra la pillola, il volume e da dove viene il meteo.";
+                        }
+
                         // La modalità della Panoramica (ridisegno F1, Task 9; spec §5.5): vale dal
                         // prossimo pannello.
                         EtichettaGruppo {
@@ -2096,6 +2310,11 @@ export component FinestraImpostazioni inherits Window {
                         alignment: start;
                         spacing: 8px;
 
+                        Testata {
+                            titolo: "Agenti";
+                            spiegazione: "Il collegamento con Claude Code, la chiave per i consumi e gli avvisi.";
+                        }
+
                         EtichettaGruppo {
                             height: 30px;
                             text: "CLAUDE CODE";
@@ -2166,6 +2385,7 @@ export component FinestraImpostazioni inherits Window {
                                             scollega: card-stato.scollega;
                                             collega: card-stato.collega;
                                             aggiorna: claude-da-aggiornare;
+                                            chiede-collega: campo-chiesto == "collega-claude";
                                             scollega-premuto => { chiedi-scollega(); }
                                             collega-premuto => { prepara-claude(); }
                                             fuoco-preso => { claude.porta-in-vista(card-stato.y, card-stato.height); }
@@ -2178,6 +2398,7 @@ export component FinestraImpostazioni inherits Window {
                                     scollega: card-stato.scollega;
                                     collega: card-stato.collega;
                                     aggiorna: claude-da-aggiornare;
+                                    chiede-collega: campo-chiesto == "collega-claude";
                                     scollega-premuto => { chiedi-scollega(); }
                                     collega-premuto => { prepara-claude(); }
                                     fuoco-preso => { claude.porta-in-vista(card-stato.y, card-stato.height); }
@@ -2274,6 +2495,12 @@ export component FinestraImpostazioni inherits Window {
                                     height: 30px;
                                     spacing: 10px;
                                     alignment: end;
+                                    // Appena la riga trova il suo posto (la card nasce col fuoco su «Annulla»
+                                    // ma non scorre da sé) la porta in vista: con la testata la sezione è più
+                                    // alta della finestra minima.
+                                    changed y => {
+                                        claude.porta-in-vista(card-anteprima.y + self.y, self.height + 16px);
+                                    }
 
                                     annulla-claude := Bottone {
                                         testo: "Annulla";
@@ -2407,12 +2634,23 @@ export component FinestraImpostazioni inherits Window {
                                     nome-accessibile: "Chiave da amministratore";
                                     password: true;
                                     testo <=> api-campo;
-                                    invio => { salva-chiave(); }
-                                    // Ricompare dopo aver tolto la chiave: il fuoco ci torna.
+                                    // Invio fa il passo che serve: la prova, e dopo una prova riuscita il salvataggio.
+                                    invio => {
+                                        if (api-prova-riuscita) {
+                                            salva-chiave();
+                                        } else {
+                                            prova-chiave();
+                                        }
+                                    }
+                                    // Ricompare dopo aver tolto la chiave: il fuoco ci torna. Lo prende
+                                    // anche chi chiede la chiave («Impostazioni»).
                                     init => {
                                         if (fuoco-chiave) {
                                             fuoco-chiave = false;
                                             fuoco-togli = false;
+                                            self.prendi();
+                                        } else if (campo-chiesto == "chiave") {
+                                            campo-chiesto = "";
                                             self.prendi();
                                         }
                                     }
@@ -2433,21 +2671,21 @@ export component FinestraImpostazioni inherits Window {
                                     spacing: 10px;
                                     alignment: start;
 
-                                    if !api-presente: Bottone {
-                                        testo: "Salva";
-                                        // Il bianco è del collegamento con Claude Code, se ha un'azione.
-                                        tipo: claude-ha-azione ? TipoPulsante.neutro : TipoPulsante.azione;
-                                        premuto => { salva-chiave(); }
+                                    // «Prova» prima di «Salva»; «Salva» si accende solo dopo una prova
+                                    // riuscita. Il bianco, uno solo: del collegamento con Claude Code se
+                                    // ha un'azione; poi di «Prova», e a prova riuscita di «Salva».
+                                    Bottone {
+                                        testo: api-occupato ? "Provo…" : "Prova";
+                                        tipo: !claude-ha-azione && !api-presente && !api-prova-riuscita ? TipoPulsante.azione : TipoPulsante.neutro;
+                                        premuto => { prova-chiave(); }
                                         fuoco-preso => { claude.porta-in-vista(card-api.y + riga-api.y, riga-api.height); }
                                     }
 
-                                    Bottone {
-                                        testo: api-occupato ? "Provo…" : "Prova";
-                                        premuto => {
-                                            if (!api-occupato) {
-                                                root.api-prova(api-campo);
-                                            }
-                                        }
+                                    if !api-presente: Bottone {
+                                        testo: "Salva";
+                                        inerte: !api-prova-riuscita;
+                                        tipo: claude-ha-azione || !api-prova-riuscita ? TipoPulsante.neutro : TipoPulsante.azione;
+                                        premuto => { salva-chiave(); }
                                         fuoco-preso => { claude.porta-in-vista(card-api.y + riga-api.y, riga-api.height); }
                                     }
 
@@ -2544,6 +2782,14 @@ export component FinestraImpostazioni inherits Window {
                                     }
                                 }
 
+                                // Cosa ci si aspetta: «Salva» non si accende finché la prova non riesce.
+                                if !api-presente && api-esito == "": Text {
+                                    text: "«Salva» si accende dopo una prova riuscita.";
+                                    wrap: word-wrap;
+                                    font-size: Tema.testo-piccolo;
+                                    color: Tema.testo-tenue;
+                                }
+
                                 if api-esito != "": Text {
                                     text: api-esito;
                                     wrap: word-wrap;
@@ -2637,9 +2883,9 @@ export component FinestraImpostazioni inherits Window {
                     alignment: start;
                     spacing: 12px;
 
-                    EtichettaGruppo {
-                        height: 32px;
-                        text: "SISTEMA";
+                    Testata {
+                        titolo: "Sistema";
+                        spiegazione: "Avvio con il sistema e icona nell'area di notifica.";
                     }
 
                     CardRiga {
@@ -2686,73 +2932,12 @@ export component FinestraImpostazioni inherits Window {
                 }
 
                 // ─── Informazioni ───
-                if sezione == 6: VerticalLayout {
-                    alignment: start;
-
-                    Text {
-                        height: 30px;
-                        text: "ItsyHome assistente · versione " + versione;
-                        vertical-alignment: center;
-                        font-weight: 500;
-                        font-size: Tema.testo-titolo;
-                        color: Tema.testo;
-                    }
-
-                    Text {
-                        height: 22px;
-                        text: "© Paolo Bets";
-                        vertical-alignment: center;
-                        font-size: Tema.testo-corpo;
-                        color: Tema.testo-2;
-                    }
-
-                    // Attribuzione richiesta dalla licenza Slint royalty-free 2.0, punto 2(a)
-                    // (https://github.com/slint-ui/slint/blob/master/LICENSES/LicenseRef-Slint-Royalty-free-2.0.md):
-                    // «Display the `AboutSlint` widget in an "About" screen or dialog that is
-                    // accessible from the top level menu of the Application.» Il testo non dice se
-                    // il widget si possa rimpicciolire o scurire (R1-25): resta com'è.
-                    // Largo quanto il logo (alto 48, circa 105 di larghezza) più 12 di margine interno
-                    // per lato, e spostato indietro di quel margine: il logo parte allineato a
-                    // «© Paolo Bets».
-                    Rectangle {
-                        height: 106px;
-
-                        AboutSlint {
-                            x: -12px;
-                            y: 6px;
-                            width: 130px;
-                            height: 96px;
-                        }
-                    }
-
-                    EtichettaGruppo {
-                        height: 30px;
-                        text: "DETTAGLI TECNICI";
-                    }
-
-                    // Nessun errore: una frase nel carattere normale, in alto (non a metà della finestra).
-                    if dettagli-tecnici == "": Text {
-                        text: "Nessun errore registrato.";
-                        font-size: Tema.testo-corpo;
-                        color: Tema.testo-tenue;
-                    }
-
-                    if dettagli-tecnici != "": Scorrevole {
-                        vertical-stretch: 1;
-                        alto-contenuto: dettagli.preferred-height;
-
-                        dettagli := Text {
-                            y: 0;
-                            width: parent.width;
-                            height: self.preferred-height;
-                            text: dettagli-tecnici;
-                            wrap: word-wrap;
-                            vertical-alignment: top;
-                            font-family: Tema.carattere-mono;
-                            font-size: Tema.testo-piccolo;
-                            color: Tema.testo-tenue;
-                        }
-                    }
+                if sezione == 6: PaginaInformazioni {
+                    versione: root.versione;
+                    data-versione: root.data-versione;
+                    versione-slint: root.versione-slint;
+                    dettagli-tecnici: root.dettagli-tecnici;
+                    errori-registrati: root.errori-registrati;
                 }
             }
         }

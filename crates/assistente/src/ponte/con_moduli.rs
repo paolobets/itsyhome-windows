@@ -10,7 +10,7 @@
 use super::{aggiorna_modello, azione_delicata, luci_accese_ora, Ponte};
 use crate::claude;
 use crate::delicata::Esito;
-use crate::finestra_impostazioni::{apri_alla_sezione, SEZIONE_CASA, SEZIONE_CLAUDE, SEZIONE_COLLEGAMENTI};
+use crate::finestra_impostazioni::{apri_al_punto, PUNTO_CASA, PUNTO_CHIAVE, PUNTO_CLAUDE, PUNTO_COLLEGAMENTI};
 use crate::moduli::panoramica::ModoPanoramica;
 use crate::moduli::registro::tono_ui;
 use crate::moduli::{agenti, casa, collegamenti, pagina_agenti, pagina_casa, pagina_collegamenti, pc, Riassunto};
@@ -355,14 +355,14 @@ impl Ponte {
                     self.claude_apri_terminale(&impronta);
                 }
             }
-            ("agenti", agenti::COLLEGA) => apri_alla_sezione(SEZIONE_CLAUDE, || self.chiedi_impostazioni()),
+            ("agenti", agenti::COLLEGA) => apri_al_punto(PUNTO_CLAUDE, || self.chiedi_impostazioni()),
             ("casa", casa::SPEGNI) => {
                 if self.azione_casa_armata(ora) {
                     self.spegni_tutte();
                 }
             }
             ("casa", casa::RIPROVA) => self.riprova_casa(),
-            ("casa", casa::COLLEGA | casa::IMPOSTAZIONI) => apri_alla_sezione(SEZIONE_CASA, || self.chiedi_impostazioni()),
+            ("casa", casa::COLLEGA | casa::IMPOSTAZIONI) => apri_al_punto(PUNTO_CASA, || self.chiedi_impostazioni()),
             ("collegamenti", collegamenti::APRI) => {
                 // Il più usato di adesso (lo stesso della carta), aperto come il clic sulla sua
                 // card: se il browser parte il pannello si chiude, se no resta aperto con l'errore.
@@ -371,7 +371,7 @@ impl Ponte {
                     self.lancia_collegamento(&id);
                 }
             }
-            ("collegamenti", collegamenti::AGGIUNGI) => apri_alla_sezione(SEZIONE_COLLEGAMENTI, || self.chiedi_impostazioni()),
+            ("collegamenti", collegamenti::AGGIUNGI) => apri_al_punto(PUNTO_COLLEGAMENTI, || self.chiedi_impostazioni()),
             _ => eprintln!("azione di modulo sconosciuta: {modulo} {azione}"),
         }
     }
@@ -401,7 +401,7 @@ impl Ponte {
             ("agenti", agenti::COLLEGA) => self.azione_modulo(modulo, azione),
             ("agenti", agenti::RIPROVA) => self.riprova_aggiornamento(),
             ("agenti", pagina_agenti::DETTAGLI) => self.claude_apri_dettagli(),
-            ("agenti", pagina_agenti::CHIAVE) => apri_alla_sezione(SEZIONE_CLAUDE, || self.chiedi_impostazioni()),
+            ("agenti", pagina_agenti::CHIAVE) => apri_al_punto(PUNTO_CHIAVE, || self.chiedi_impostazioni()),
             ("casa", casa::SPEGNI | casa::RIPROVA | casa::COLLEGA | casa::IMPOSTAZIONI) => self.azione_modulo_alle(modulo, azione, ora),
             ("casa", pagina_casa::SPEGNI_PREFERITI) => {
                 if self.azione_casa_armata(ora) {
@@ -414,7 +414,7 @@ impl Ponte {
                 }
             }
             ("collegamenti", pagina_collegamenti::MODIFICA | collegamenti::AGGIUNGI) => {
-                apri_alla_sezione(SEZIONE_COLLEGAMENTI, || self.chiedi_impostazioni());
+                apri_al_punto(PUNTO_COLLEGAMENTI, || self.chiedi_impostazioni());
             }
             _ => eprintln!("azione di pagina sconosciuta: {modulo} {azione}"),
         }
@@ -692,6 +692,31 @@ mod test {
         // Un'azione che non è sua non apre nulla.
         ponte.azione_pagina("collegamenti", "collegamenti.boh", "");
         assert_eq!((aperte.get(), chiusure.get()), (3, 0));
+    }
+
+    /// Giro grafico, Task 11b: ogni «Impostazioni di …» e ogni invito a collegare chiede alla
+    /// finestra la sezione *e* il campo giusti: la casa e i collegamenti l'«Aggiungi», Claude il
+    /// collegamento (carta e pagina, anche «Impostazioni di Claude» della pagina da aggiornare), la
+    /// chiave la sua casella.
+    #[test]
+    fn impostazioni_di_chiedono_il_punto_giusto() {
+        use crate::finestra_impostazioni::{punto_in_attesa, PUNTO_CASA, PUNTO_CHIAVE, PUNTO_CLAUDE, PUNTO_COLLEGAMENTI};
+        use crate::moduli::{agenti, collegamenti, pagina_agenti, pagina_collegamenti};
+        let (_spegni, ponte, _pillola, _cartella) = ponte_di_prova();
+        ponte.su_apri_impostazioni(|| {});
+        let chiesto = |f: &dyn Fn()| {
+            f();
+            punto_in_attesa()
+        };
+        assert_eq!(chiesto(&|| ponte.azione_modulo("casa", casa::IMPOSTAZIONI)), Some(PUNTO_CASA));
+        assert_eq!(chiesto(&|| ponte.azione_modulo("casa", casa::COLLEGA)), Some(PUNTO_CASA));
+        assert_eq!(chiesto(&|| ponte.azione_pagina("casa", casa::IMPOSTAZIONI, "")), Some(PUNTO_CASA));
+        assert_eq!(chiesto(&|| ponte.azione_modulo("agenti", agenti::COLLEGA)), Some(PUNTO_CLAUDE));
+        assert_eq!(chiesto(&|| ponte.azione_pagina("agenti", agenti::COLLEGA, "")), Some(PUNTO_CLAUDE));
+        assert_eq!(chiesto(&|| ponte.azione_pagina("agenti", pagina_agenti::CHIAVE, "")), Some(PUNTO_CHIAVE));
+        assert_eq!(chiesto(&|| ponte.azione_modulo("collegamenti", collegamenti::AGGIUNGI)), Some(PUNTO_COLLEGAMENTI));
+        assert_eq!(chiesto(&|| ponte.azione_pagina("collegamenti", pagina_collegamenti::MODIFICA, "")), Some(PUNTO_COLLEGAMENTI));
+        assert_eq!(chiesto(&|| ponte.azione_pagina("collegamenti", collegamenti::AGGIUNGI, "")), Some(PUNTO_COLLEGAMENTI));
     }
 
     fn evento(id: &str, tipo: TipoEvento) -> EventoHook {

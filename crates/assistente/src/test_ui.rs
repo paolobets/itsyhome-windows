@@ -570,7 +570,9 @@ fn sovrapposizioni_staccate_dalle_righe() {
     // Task 1, minore rimandato: la scelta dell'icona, la conferma dell'eliminazione e l'elenco
     // del selettore stanno sopra righe g1; il loro fondo è quello dei menu (g2) con l'ombra, e la
     // cella sotto il mouse e quella evidenziata usano i gradini del menu (si vedono sul g2).
-    for (file, nome) in [("impostazioni.slint", "SceltaIcona"), ("impostazioni.slint", "ConfermaElimina"), ("componenti.slint", "Scelta")] {
+    // (Task 11b: la conferma dell'eliminazione non è più una sovrapposizione: è in linea, dentro la
+    // riga, senza ombra; non è più in questo elenco.)
+    for (file, nome) in [("impostazioni.slint", "SceltaIcona"), ("componenti.slint", "Scelta")] {
         let corpo = componente_slint(file, nome);
         assert!(corpo.contains("background: Tema.menu-fondo"), "{nome}: il fondo non è menu-fondo");
         assert!(corpo.contains("drop-shadow-color: Tema.menu-ombra"), "{nome}: senza ombra");
@@ -4760,7 +4762,8 @@ mod accessibilita {
         let ha = elemento(&f, "Casa");
         assert_eq!(ha.accessible_role(), Some(AccessibleRole::Tab));
         assert_eq!((ha.accessible_item_selected(), ha.accessible_item_count()), (Some(true), Some(7)));
-        assert_eq!(elemento(&f, "Collegamenti").accessible_item_index(), Some(2));
+        // Giro grafico, Task 11b: l'indice è il posto mostrato (Isola, Agenti, Casa, Dispositivi, Collegamenti…).
+        assert_eq!(elemento(&f, "Collegamenti").accessible_item_index(), Some(4));
         f.set_sezione(crate::finestra_impostazioni::SEZIONE_INFORMAZIONI);
         assert_eq!(elemento(&f, "Informazioni").accessible_item_selected(), Some(true));
         assert_eq!(elemento(&f, "Casa").accessible_item_selected(), Some(false));
@@ -8365,7 +8368,7 @@ mod accessibilita {
     /// nella parte visibile (prima «Scrivi in settings.json» finiva mezzo sotto il bordo).
     #[test]
     fn anteprima_claude_coi_pulsanti_in_vista() {
-        piattaforma_di_prova();
+        super::piattaforma_che_disegna();
         let f = FinestraImpostazioni::new().expect("impostazioni");
         f.set_sezione(crate::finestra_impostazioni::SEZIONE_CLAUDE);
         f.show().expect("impostazioni mostrate nel backend di prova");
@@ -8380,6 +8383,9 @@ mod accessibilita {
             f.set_claude_passo(1);
         });
         elemento(&f, "Collega Claude Code").invoke_accessible_default_action();
+        // Task 11b: con la testata la sezione è più alta e lo scorrimento in vista (parte da un
+        // `changed`, che gira a ogni fotogramma) lavora davvero: si lascia disegnare un fotogramma.
+        let _ = f.window().take_snapshot().expect("il disegno");
         let alto = f.window().size().to_logical(f.window().scale_factor()).height;
         for nome in ["Annulla", "Scrivi in settings.json"] {
             let p = ElementHandle::find_by_accessible_label(&f, nome)
@@ -8444,6 +8450,8 @@ mod accessibilita {
             chiave().absolute_position()
         );
         scrivi(&f, "sk-ant-admin01-finta");
+        // Task 11b: Invio salva solo dopo una prova riuscita (qui la dà Rust, finta).
+        f.set_api_prova_riuscita(true);
         tasto_finestra(&f, Key::Return);
         assert!(f.get_api_presente());
         assert!(col_fuoco(&f).ends_with("togli-chiave"), "dopo «Salva» il fuoco è su «{}»", col_fuoco(&f));
@@ -8482,6 +8490,8 @@ mod accessibilita {
         }
         assert!(ha_il_fuoco(&f, &chiave()), "Tab arriva al campo della chiave");
         scrivi(&f, "sbagliata");
+        // Task 11b: la prova è riuscita (finta), Rust poi rifiuta il salvataggio.
+        f.set_api_prova_riuscita(true);
         tasto_finestra(&f, Key::Return);
         assert!(!f.get_api_presente());
         f.set_api_presente(true);
@@ -8526,15 +8536,28 @@ mod accessibilita {
                 .is_none_or(|e| e.absolute_position().y + e.size().height > 520.0),
             "all'apertura l'errore è sotto il bordo (altrimenti il test non prova nulla)"
         );
-        // Si esce dalla casella e ci si torna con Tab (il giro ricomincia dall'alto).
+        // Si esce dalla casella e ci si torna con Tab (il giro ricomincia dall'alto). Con la testata
+        // (Task 11b) la casella parte sotto il bordo della finestra minima e la ricerca del backend
+        // di prova non la trova finché non è in vista: il fuoco si legge dal nome dell'elemento che
+        // lo ha.
+        let col_nome = || {
+            use i_slint_core::accessibility::AccessibleStringProperty;
+            i_slint_core::window::WindowInner::from_pub(f.window())
+                .focus_item
+                .borrow()
+                .upgrade()
+                .and_then(|i| i.accessible_string_property(AccessibleStringProperty::Label))
+                .map(|e| e.to_string())
+                .unwrap_or_default()
+        };
         tasto_finestra(&f, Key::Tab);
         for _ in 0..40 {
-            if ha_il_fuoco(&f, &spesa()) {
+            if col_nome() == "Soglia di spesa mensile ($)" {
                 break;
             }
             tasto_finestra(&f, Key::Tab);
         }
-        assert!(ha_il_fuoco(&f, &spesa()), "Tab arriva alla soglia di spesa");
+        assert_eq!(col_nome(), "Soglia di spesa mensile ($)", "Tab arriva alla soglia di spesa");
         let (y, h) = (errore().absolute_position().y, errore().size().height);
         assert!(y >= 18.0 && y + h <= 520.0 + 0.5, "la riga d'errore è fuori vista: y {y} + {h}");
     }
@@ -8797,43 +8820,37 @@ mod accessibilita {
             .unwrap_or_default()
     }
 
-    /// L'eliminazione chiede conferma dentro la finestra nominando il collegamento; il fuoco parte
-    /// da «Annulla» (Invio lì non elimina); Esc annulla; «Elimina» elimina quell'id.
+    /// L'eliminazione chiede conferma in linea, dentro la riga, nominando il collegamento (Task
+    /// 11b: la stessa forma della rimozione di una casa); il fuoco parte da «Annulla» (Invio lì
+    /// non elimina); Esc annulla; «Rimuovi» elimina quell'id.
     #[test]
     fn scheda_collegamenti_conferma_di_eliminazione() {
         use slint::platform::Key;
         let (f, eventi) = scheda_collegamenti();
-        let conferma = |f: &FinestraImpostazioni| ElementHandle::find_by_accessible_label(f, "Eliminare “NAS”?").next();
+        let domanda = "Rimuovere «NAS»? Sparisce dal pannello e dalle Impostazioni.";
+        let conferma = |f: &FinestraImpostazioni| {
+            ElementHandle::find_by_accessible_label(f, domanda).find(|e| e.accessible_role() == Some(AccessibleRole::Text))
+        };
         elemento(&f, "Elimina «NAS»").invoke_accessible_default_action();
-        assert_eq!(conferma(&f).and_then(|c| c.accessible_role()), Some(AccessibleRole::Groupbox));
+        let gruppo = ElementHandle::find_by_accessible_label(&f, "Conferma della rimozione di «NAS»").next().expect("il gruppo della conferma");
+        assert_eq!(gruppo.accessible_role(), Some(AccessibleRole::Groupbox));
+        assert!(conferma(&f).is_some(), "la domanda c'è, nel testo");
         assert!(col_fuoco(&f).ends_with("::annulla"), "fuoco su «{}»", col_fuoco(&f));
         tasto_finestra(&f, Key::Return);
         assert!(conferma(&f).is_none(), "Invio su «Annulla» chiude la conferma");
         // Tab resta nella conferma; Esc annulla senza chiudere la finestra.
         elemento(&f, "Elimina «NAS»").invoke_accessible_default_action();
         tasto_finestra(&f, Key::Tab);
-        assert!(col_fuoco(&f).ends_with("::elimina"), "fuoco su «{}»", col_fuoco(&f));
+        assert!(col_fuoco(&f).ends_with("::rimuovi"), "fuoco su «{}»", col_fuoco(&f));
         tasto_finestra(&f, Key::Tab);
         assert!(col_fuoco(&f).ends_with("::annulla"), "fuoco su «{}»", col_fuoco(&f));
         tasto_finestra(&f, Key::Escape);
         assert!(conferma(&f).is_none());
         assert!(eventi.borrow().is_empty(), "{:?}", eventi.borrow());
-        // Un clic dentro il riquadro (sul testo) non la chiude; «Elimina» elimina.
+        // «Rimuovi» elimina.
         elemento(&f, "Elimina «NAS»").invoke_accessible_default_action();
-        let riquadro = conferma(&f).unwrap();
-        let (pos, _) = (riquadro.absolute_position(), riquadro.size());
-        let punto = slint::LogicalPosition::new(pos.x + 30.0, pos.y + 60.0);
-        use slint::platform::{PointerEventButton, WindowEvent};
-        let button = PointerEventButton::Left;
-        // Due volte: il primo clic su elementi appena nati da un `if` il backend di prova non lo
-        // consegna sempre (visto anche nella scelta dell'icona); col secondo il controllo vale.
-        for _ in 0..2 {
-            f.window().dispatch_event(WindowEvent::PointerMoved { position: punto });
-            f.window().dispatch_event(WindowEvent::PointerPressed { position: punto, button });
-            f.window().dispatch_event(WindowEvent::PointerReleased { position: punto, button });
-        }
-        assert!(conferma(&f).is_some(), "un clic nel riquadro l'ha chiusa");
-        elemento(&f, "Elimina “NAS”").invoke_accessible_default_action();
+        assert!(conferma(&f).is_some());
+        elemento(&f, "Rimuovi «NAS»").invoke_accessible_default_action();
         assert!(conferma(&f).is_none());
         assert_eq!(*eventi.borrow(), ["elimina nas"]);
     }
@@ -8892,26 +8909,21 @@ mod accessibilita {
         assert!((filo(1.75) - 3.0 / 1.75).abs() < 0.001, "a 175% 3 px fisici: {}", filo(1.75));
     }
 
-    /// Giro di rifinitura: un clic fuori dalla conferma vale «Annulla»; con la conferma aperta i
-    /// pulsanti delle righe sotto sono spenti (Narrator e UIA non li invocano).
+    /// Con la conferma aperta i pulsanti delle altre righe sono spenti (Narrator e UIA non li
+    /// invocano) e la conferma non cambia; Esc la chiude e li riaccende. (Task 11b: la conferma è
+    /// in linea, nella sua riga, non un riquadro sopra l'elenco: «un clic fuori annulla» non c'è
+    /// più, non c'è nulla sopra da cliccare fuori.)
     #[test]
-    fn conferma_clic_fuori_e_righe_spente() {
-        use slint::platform::{PointerEventButton, WindowEvent};
+    fn conferma_righe_spente() {
+        use slint::platform::Key;
         let (f, eventi) = scheda_collegamenti();
+        let domanda = "Rimuovere «NAS»? Sparisce dal pannello e dalle Impostazioni.";
         elemento(&f, "Elimina «NAS»").invoke_accessible_default_action();
         assert_eq!(elemento(&f, "Elimina «Router»").accessible_enabled(), Some(false));
         elemento(&f, "Elimina «Router»").invoke_accessible_default_action();
-        assert!(ElementHandle::find_by_accessible_label(&f, "Eliminare “NAS”?").next().is_some(), "la conferma non cambia");
-        let riquadro = elemento(&f, "Eliminare “NAS”?");
-        let (pos, lato) = (riquadro.absolute_position(), riquadro.size());
-        let punto = slint::LogicalPosition::new(pos.x + 20.0, pos.y + lato.height + 40.0);
-        let button = PointerEventButton::Left;
-        for _ in 0..2 {
-            f.window().dispatch_event(WindowEvent::PointerMoved { position: punto });
-            f.window().dispatch_event(WindowEvent::PointerPressed { position: punto, button });
-            f.window().dispatch_event(WindowEvent::PointerReleased { position: punto, button });
-        }
-        assert!(ElementHandle::find_by_accessible_label(&f, "Eliminare “NAS”?").next().is_none(), "il clic fuori annulla");
+        assert!(ElementHandle::find_by_accessible_label(&f, domanda).next().is_some(), "la conferma non cambia");
+        tasto_finestra(&f, Key::Escape);
+        assert!(ElementHandle::find_by_accessible_label(&f, domanda).next().is_none(), "Esc annulla");
         assert_eq!(elemento(&f, "Elimina «Router»").accessible_enabled(), Some(true));
         assert!(eventi.borrow().is_empty(), "{:?}", eventi.borrow());
     }
@@ -9756,13 +9768,14 @@ mod accessibilita {
         assert_ne!(p.get_larghezza_pillola(), crate::finestre::LARGHEZZA_ATTIVITA);
     }
 
-    /// La sezione «Isola» sta fra Collegamenti e Sistema; «Informazioni» passa alla 5.
+    /// La sezione «Isola» ha il suo identificativo (3) e, dal Task 11b, il primo posto fra le
+    /// sezioni mostrate; Agenti il secondo; Sistema e Informazioni gli ultimi due.
     #[test]
     fn sezione_isola_e_informazioni_spostata() {
         let (f, _) = scheda_isola();
         f.set_sezione(0);
-        assert_eq!(elemento(&f, "Isola").accessible_item_index(), Some(3));
-        assert_eq!(elemento(&f, "Agenti").accessible_item_index(), Some(4));
+        assert_eq!(elemento(&f, "Isola").accessible_item_index(), Some(0));
+        assert_eq!(elemento(&f, "Agenti").accessible_item_index(), Some(1));
         assert_eq!(elemento(&f, "Sistema").accessible_item_index(), Some(5));
         assert_eq!(elemento(&f, "Informazioni").accessible_item_index(), Some(6));
         assert_eq!(crate::finestra_impostazioni::SEZIONE_CLAUDE, 4);
@@ -13229,11 +13242,14 @@ mod accessibilita {
             let f = finestra(0);
             let filtri: Vec<_> = ElementHandle::find_by_element_type_name(&f, "Filtro").collect();
             assert_eq!(filtri.len(), 7, "un Filtro per sezione");
-            for (i, nome) in SEZIONI.iter().enumerate() {
+            // Task 11b: il posto è quello mostrato (Isola, Agenti, Casa, Dispositivi, Collegamenti,
+            // Sistema, Informazioni); la scelta (finestra(0)) è Casa.
+            let mostrate = ["Isola", "Agenti", "Casa", "Dispositivi", "Collegamenti", "Sistema", "Informazioni"];
+            for (i, nome) in mostrate.iter().enumerate() {
                 let e = elemento(&f, nome);
                 assert_eq!(e.accessible_role(), Some(AccessibleRole::Tab), "{nome}");
                 assert_eq!((e.accessible_item_index(), e.accessible_item_count()), (Some(i), Some(7)), "{nome}");
-                assert_eq!(e.accessible_item_selected(), Some(i == 0), "{nome}");
+                assert_eq!(e.accessible_item_selected(), Some(*nome == "Casa"), "{nome}");
                 let schede = ElementHandle::find_by_accessible_label(&f, nome).filter(|e| e.accessible_role() == Some(AccessibleRole::Tab)).count();
                 assert_eq!(schede, 1, "«{nome}»: una scheda sola, non due una dentro l'altra");
                 assert!(e.size().height >= 32.0, "{nome}: bersaglio alto {}", e.size().height);
@@ -13251,7 +13267,7 @@ mod accessibilita {
             let f = finestra(4);
             let agenti = elemento(&f, "Agenti");
             assert_eq!(agenti.accessible_role(), Some(AccessibleRole::Tab));
-            assert_eq!((agenti.accessible_item_index(), agenti.accessible_item_selected()), (Some(4), Some(true)));
+            assert_eq!((agenti.accessible_item_index(), agenti.accessible_item_selected()), (Some(1), Some(true)), "secondo posto mostrato");
             assert!(ElementHandle::find_by_accessible_label(&f, "Claude").next().is_none(), "nessuna sezione «Claude»");
             // La sezione si chiama Agenti, il suo contenuto no: il blocco resta «CLAUDE CODE».
             assert!(ElementHandle::find_by_accessible_label(&f, "CLAUDE CODE").next().is_some());
@@ -13264,24 +13280,27 @@ mod accessibilita {
             let f = finestra(3);
             tasto_finestra(&f, Key::Tab);
             assert_eq!(etichetta_fuoco(&f), "Isola", "il primo Tab entra sulla sezione scelta");
+            // Task 11b: le frecce vanno nell'ordine mostrato (Isola, Agenti, Casa, Dispositivi…).
             tasto_finestra(&f, Key::DownArrow);
             assert_eq!((f.get_sezione(), etichetta_fuoco(&f).as_str()), (4, "Agenti"), "↓: la sezione e il fuoco");
+            tasto_finestra(&f, Key::DownArrow);
+            assert_eq!((f.get_sezione(), etichetta_fuoco(&f).as_str()), (0, "Casa"));
             tasto_finestra(&f, Key::UpArrow);
             tasto_finestra(&f, Key::UpArrow);
-            assert_eq!((f.get_sezione(), etichetta_fuoco(&f).as_str()), (2, "Collegamenti"));
+            assert_eq!((f.get_sezione(), etichetta_fuoco(&f).as_str()), (3, "Isola"));
             // Ai capi non si esce.
             for _ in 0..5 {
                 tasto_finestra(&f, Key::UpArrow);
             }
-            assert_eq!((f.get_sezione(), etichetta_fuoco(&f).as_str()), (0, "Casa"));
+            assert_eq!((f.get_sezione(), etichetta_fuoco(&f).as_str()), (3, "Isola"));
             // Tab esce dalla colonna: non passa per le altre sezioni.
             tasto_finestra(&f, Key::Tab);
             assert!(!SEZIONI.contains(&etichetta_fuoco(&f).as_str()), "fuori dalla colonna: {}", etichetta_fuoco(&f));
             // Invio e Spazio sulla sezione scelta non cambiano nulla; il clic sì.
             con_modificatori_finestra(&f, &[Key::Shift], Key::Tab);
-            assert_eq!(etichetta_fuoco(&f), "Casa");
+            assert_eq!(etichetta_fuoco(&f), "Isola");
             tasto_finestra(&f, Key::Return);
-            assert_eq!(f.get_sezione(), 0);
+            assert_eq!(f.get_sezione(), 3);
             clic(&f, &elemento(&f, "Sistema"));
             assert_eq!(f.get_sezione(), 5, "il clic sceglie");
         }
@@ -13574,9 +13593,15 @@ mod accessibilita {
             f.set_sezione(4);
             assert!(ha_bianco(&f, "Collega Claude Code"));
             assert!(!ha_bianco(&f, "Salva"), "«Salva» è grigio quando Claude Code ha la sua azione");
-            // Collegato e aggiornato: nessuna azione di Claude Code → il bianco passa a «Salva».
+            // Collegato e aggiornato: nessuna azione di Claude Code → il bianco passa alla chiave:
+            // a «Prova» (Task 11b: «Salva» è spento finché la prova non riesce) e, a prova riuscita,
+            // a «Salva».
             f.set_claude_collegato(true);
-            assert!(ha_bianco(&f, "Salva"), "senza azione di Claude Code «Salva» è l'azione");
+            assert!(ha_bianco(&f, "Prova"), "senza azione di Claude Code «Prova» è l'azione");
+            assert!(!ha_bianco(&f, "Salva"), "«Salva» è spento: non è bianco");
+            f.set_api_prova_riuscita(true);
+            assert!(ha_bianco(&f, "Salva"), "a prova riuscita «Salva» è l'azione");
+            assert!(!ha_bianco(&f, "Prova"), "e «Prova» torna grigio");
         }
 
         /// Nei campi l'anello compare col fuoco da tastiera (Tab) o dato dal modulo che si apre da
@@ -13623,6 +13648,483 @@ mod accessibilita {
             clic(&f, &nome);
             slint::platform::update_timers_and_animations();
             assert_eq!((etichetta_fuoco(&f).as_str(), anelli(&f)), ("Nome", 0), "il clic non mette l'anello");
+        }
+    }
+
+    /// Giro grafico, Task 11b: Impostazioni ordinate per frequenza (voce 8A) e stati col personaggio
+    /// con «Informazioni» come pagina «chi sono» (voce 9).
+    mod giro_11b {
+        use super::{
+            elemento, ha_il_colore, pannello, pannello_collegamenti, piattaforma_di_prova, rgb_del_token, scheda_collegamenti, scrivi,
+            sei_collegamenti, tasto_finestra, FinestraImpostazioni,
+        };
+        use crate::Pannello;
+        use i_slint_backend_testing::{AccessibleRole, ElementHandle};
+        use slint::platform::{Key, PointerEventButton, WindowEvent};
+        use slint::{ComponentHandle, ModelRc, VecModel};
+        use std::cell::{Cell, RefCell};
+        use std::rc::Rc;
+
+        /// Le sezioni come le vede chi guarda: (nome, identificativo interno). Gli identificativi
+        /// restano quelli di sempre (`SEZIONE_*`): cambia solo l'ordine in cui si mostrano.
+        const ORDINE: [(&str, i32); 7] =
+            [("Isola", 3), ("Agenti", 4), ("Casa", 0), ("Dispositivi", 1), ("Collegamenti", 2), ("Sistema", 5), ("Informazioni", 6)];
+
+        fn finestra(sezione: i32) -> FinestraImpostazioni {
+            piattaforma_di_prova();
+            let f = FinestraImpostazioni::new().expect("impostazioni");
+            f.set_sezione(sezione);
+            f.show().expect("impostazioni mostrate nel backend di prova");
+            f.window().set_size(slint::LogicalSize::new(760.0, 1000.0));
+            f.window().dispatch_event(WindowEvent::WindowActiveChanged(true));
+            f
+        }
+
+        fn etichetta_fuoco(f: &FinestraImpostazioni) -> String {
+            use i_slint_core::accessibility::AccessibleStringProperty;
+            use i_slint_core::item_tree::ParentItemTraversalMode;
+            let mut corrente = i_slint_core::window::WindowInner::from_pub(f.window()).focus_item.borrow().upgrade();
+            while let Some(item) = corrente {
+                if let Some(e) = item.accessible_string_property(AccessibleStringProperty::Label).filter(|e| !e.is_empty()) {
+                    return e.to_string();
+                }
+                corrente = item.parent_item(ParentItemTraversalMode::StopAtPopups);
+            }
+            String::new()
+        }
+
+        /// Il testo (ruolo `Text`) con questo nome.
+        fn testo(f: &impl i_slint_backend_testing::ElementRoot, nome: &str) -> Option<ElementHandle> {
+            ElementHandle::find_by_accessible_label(f, nome).find(|e| e.accessible_role() == Some(AccessibleRole::Text))
+        }
+
+        fn pulsante(f: &impl i_slint_backend_testing::ElementRoot, nome: &str) -> ElementHandle {
+            ElementHandle::find_by_accessible_label(f, nome)
+                .find(|e| e.accessible_role() == Some(AccessibleRole::Button))
+                .unwrap_or_else(|| panic!("nessun pulsante «{nome}»"))
+        }
+
+        fn clic(f: &FinestraImpostazioni, e: &ElementHandle) {
+            let (pos, lato) = (e.absolute_position(), e.size());
+            let centro = slint::LogicalPosition::new(pos.x + lato.width / 2.0, pos.y + lato.height / 2.0);
+            f.window().dispatch_event(WindowEvent::PointerMoved { position: centro });
+            f.window().dispatch_event(WindowEvent::PointerPressed { position: centro, button: PointerEventButton::Left });
+            f.window().dispatch_event(WindowEvent::PointerReleased { position: centro, button: PointerEventButton::Left });
+        }
+
+        fn case(nomi: &[&str]) -> ModelRc<crate::AmbienteUi> {
+            ModelRc::new(VecModel::from(
+                nomi.iter()
+                    .map(|n| crate::AmbienteUi {
+                        id: (*n).into(),
+                        nome: (*n).into(),
+                        url: "http://127.0.0.1:18181".into(),
+                        stato: "Connessa".into(),
+                        tono: crate::TonoUi::Ok,
+                        attivo: true,
+                        collegato: true,
+                    })
+                    .collect::<Vec<_>>(),
+            ))
+        }
+
+        /// Le sezioni stanno in ordine di frequenza: Isola; poi, sotto «MODULI», Agenti, Casa,
+        /// Dispositivi, Collegamenti; poi, staccate da un filo, Sistema e Informazioni. Ognuna è una
+        /// scheda con la sua posizione; le frecce vanno per posizione, non per numero interno.
+        #[test]
+        fn sezioni_in_ordine_di_frequenza() {
+            let f = finestra(0);
+            let mut y_prima = -1.0;
+            for (i, (nome, _)) in ORDINE.iter().enumerate() {
+                let e = elemento(&f, nome);
+                assert_eq!(e.accessible_role(), Some(AccessibleRole::Tab), "{nome}");
+                assert_eq!((e.accessible_item_index(), e.accessible_item_count()), (Some(i), Some(7)), "{nome}: posto");
+                let y = e.absolute_position().y;
+                assert!(y > y_prima, "{nome} sta sotto la precedente");
+                y_prima = y;
+                assert_eq!(e.size().height, 32.0, "{nome}: alta 32");
+            }
+            // L'etichetta del gruppo sta fra Isola e Agenti; il filo fra Collegamenti e Sistema.
+            let gruppo = testo(&f, "MODULI").expect("l'etichetta del gruppo");
+            let y = |n: &str| elemento(&f, n).absolute_position().y;
+            assert!(gruppo.absolute_position().y > y("Isola") + 32.0 && gruppo.absolute_position().y + gruppo.size().height <= y("Agenti"), "MODULI fra Isola e Agenti");
+            assert!(y("Sistema") - (y("Collegamenti") + 32.0) >= 12.0, "il filo stacca Sistema dai moduli");
+            assert!(testo(&f, "SISTEMA").is_none() && testo(&f, "ISOLA").is_none(), "solo MODULI porta l'etichetta (la bozza approvata)");
+            // Le frecce seguono l'ordine mostrato; ai capi non si esce.
+            let f = finestra(3);
+            tasto_finestra(&f, Key::Tab);
+            assert_eq!(etichetta_fuoco(&f), "Isola");
+            tasto_finestra(&f, Key::UpArrow);
+            assert_eq!(f.get_sezione(), 3, "Isola è la prima");
+            for (nome, interno) in &ORDINE[1..] {
+                tasto_finestra(&f, Key::DownArrow);
+                assert_eq!((f.get_sezione(), etichetta_fuoco(&f).as_str()), (*interno, *nome), "↓ va a «{nome}»");
+            }
+            tasto_finestra(&f, Key::DownArrow);
+            assert_eq!(f.get_sezione(), 6, "Informazioni è l'ultima");
+            tasto_finestra(&f, Key::UpArrow);
+            assert_eq!(f.get_sezione(), 5, "↑ da Informazioni va a Sistema");
+            // Il segno di ognuna: sette icone, una per sezione, nell'ordine interno.
+            let codice = super::super::impostazioni_slint();
+            assert!(codice.contains("icona: Icone.sezioni[id];"), "la sezione prende il suo segno dall'identificativo");
+        }
+
+        /// Ogni sezione (tranne «Informazioni», che è la pagina «chi sono») ha una testata: il nome e,
+        /// sotto, una riga che spiega a cosa serve.
+        #[test]
+        fn testata_con_spiegazione() {
+            let attese = [
+                (0, "Casa", "Le case Home Assistant da cui isola legge e comanda."),
+                (1, "Dispositivi", "Stanze e dispositivi: ordine, preferiti e cosa nascondere."),
+                (2, "Collegamenti", "Le pagine delle tue gestioni: il pannello le apre nel browser predefinito."),
+                (3, "Isola", "Cosa mostra la pillola, il volume e da dove viene il meteo."),
+                (4, "Agenti", "Il collegamento con Claude Code, la chiave per i consumi e gli avvisi."),
+                (5, "Sistema", "Avvio con il sistema e icona nell'area di notifica."),
+            ];
+            for (sezione, nome, spiega) in attese {
+                let f = finestra(sezione);
+                let titolo = testo(&f, nome).unwrap_or_else(|| panic!("sezione {sezione}: manca il titolo «{nome}»"));
+                let riga = testo(&f, spiega).unwrap_or_else(|| panic!("sezione {sezione}: manca la spiegazione «{spiega}»"));
+                let (t, r) = (titolo.absolute_position(), riga.absolute_position());
+                assert!(r.y >= t.y + titolo.size().height - 1.0, "{nome}: la spiegazione sta sotto il titolo");
+                assert!((r.x - t.x).abs() < 1.0, "{nome}: titolo e spiegazione partono allo stesso punto");
+                assert!(titolo.size().height >= 18.0 && riga.size().height >= 14.0, "{nome}: misure leggibili");
+            }
+            // Nessun titolo vecchio rimasto in giro.
+            let f = finestra(0);
+            assert!(testo(&f, "CASA (HOME ASSISTANT)").is_none(), "il vecchio titolo in maiuscolo non c'è più");
+            let codice = super::super::impostazioni_slint();
+            assert!(!codice.contains("Informazioni · "), "«Informazioni» non ha testata: è la pagina «chi sono»");
+        }
+
+        /// Rimuovere una casa: «Rimuovi…» sta all'estremità destra, staccato dagli altri pulsanti;
+        /// la conferma è in linea («Rimuovere «X»? …» con «Annulla» e «Rimuovi»), il fuoco parte da
+        /// «Annulla», Esc annulla, e nulla si rimuove senza il clic che conferma.
+        #[test]
+        fn rimuovi_con_conferma_in_linea() {
+            let f = finestra(0);
+            let rimosse = Rc::new(RefCell::new(Vec::<String>::new()));
+            let r = rimosse.clone();
+            f.on_rimuovi_ambiente(move |id| {
+                r.borrow_mut().push(id.to_string());
+                "".into()
+            });
+            let chiusa = Rc::new(Cell::new(false));
+            let c = chiusa.clone();
+            f.on_chiudi(move || c.set(true));
+            f.set_ambienti(case(&["Casa finta"]));
+            let domanda = "Rimuovere «Casa finta»? Si cancella anche il token.";
+            // A riposo: nessuna domanda; «Rimuovi…» è l'ultimo pulsante a destra, staccato.
+            assert!(testo(&f, domanda).is_none(), "la domanda non c'è finché non la si chiede");
+            let rimuovi = pulsante(&f, "Rimuovi «Casa finta»");
+            let modifica = pulsante(&f, "Modifica");
+            let fine = |e: &ElementHandle| e.absolute_position().x + e.size().width;
+            assert!(rimuovi.absolute_position().x > fine(&modifica) + 24.0, "staccato dagli altri pulsanti");
+            let scheda = ElementHandle::find_by_element_id(&f, "FinestraImpostazioni::riga-ambiente").next().expect("la card");
+            assert!((fine(&scheda) - fine(&rimuovi)).abs() <= 24.0, "all'estremità destra della card: {} contro {}", fine(&scheda), fine(&rimuovi));
+            // Il primo gesto chiede soltanto.
+            rimuovi.invoke_accessible_default_action();
+            assert!(rimosse.borrow().is_empty(), "il primo gesto non rimuove");
+            let q = testo(&f, domanda).expect("la domanda in linea");
+            assert!(q.absolute_position().y > modifica.absolute_position().y, "la domanda sta sotto i pulsanti, dentro la card");
+            assert!(q.absolute_position().y + q.size().height <= scheda.absolute_position().y + scheda.size().height + 1.0, "e dentro la sua card");
+            assert_eq!(etichetta_fuoco(&f), "Annulla", "il fuoco parte da «Annulla»");
+            let conferma = pulsante(&f, "Rimuovi «Casa finta»");
+            assert!(fine(&conferma) > fine(&q) - 1.0, "«Rimuovi» in fondo a destra");
+            assert!(pulsante(&f, "Annulla").absolute_position().x < conferma.absolute_position().x, "prima «Annulla», poi «Rimuovi»");
+            // Annulla (con Invio sul fuoco): niente rimosso.
+            tasto_finestra(&f, Key::Return);
+            assert!(testo(&f, domanda).is_none() && rimosse.borrow().is_empty(), "«Annulla» chiude e non rimuove");
+            // Esc chiude la domanda, non la finestra.
+            pulsante(&f, "Rimuovi «Casa finta»").invoke_accessible_default_action();
+            tasto_finestra(&f, Key::Escape);
+            assert!(testo(&f, domanda).is_none() && !chiusa.get() && rimosse.borrow().is_empty(), "Esc: un livello");
+            // Il clic che conferma rimuove, una volta.
+            pulsante(&f, "Rimuovi «Casa finta»").invoke_accessible_default_action();
+            let conferma = pulsante(&f, "Rimuovi «Casa finta»");
+            clic(&f, &conferma);
+            assert_eq!(*rimosse.borrow(), ["Casa finta"], "rimossa una volta, quella giusta");
+            assert!(testo(&f, domanda).is_none(), "la domanda si chiude");
+            // Stessa forma per i collegamenti: domanda in linea, mai rimossi senza conferma.
+            let (c, eventi) = scheda_collegamenti();
+            pulsante(&c, "Elimina «NAS»").invoke_accessible_default_action();
+            let q = testo(&c, "Rimuovere «NAS»? Sparisce dal pannello e dalle Impostazioni.").expect("la domanda dei collegamenti");
+            assert!(q.size().height > 0.0);
+            assert!(eventi.borrow().is_empty(), "nulla rimosso senza conferma: {:?}", eventi.borrow());
+            assert_eq!(etichetta_fuoco(&c), "Annulla");
+            pulsante(&c, "Rimuovi «NAS»").invoke_accessible_default_action();
+            assert_eq!(*eventi.borrow(), ["elimina nas"]);
+        }
+
+        /// La chiave da amministratore: «Prova» viene prima di «Salva», e «Salva» si accende solo
+        /// dopo una prova riuscita (Rust la dice riuscita); cambiare la chiave la spegne di nuovo.
+        /// La chiave è finta e senza valore.
+        #[test]
+        fn prova_prima_di_salva() {
+            let f = finestra(4);
+            let salvate = Rc::new(RefCell::new(Vec::<String>::new()));
+            let provate = Rc::new(RefCell::new(Vec::<String>::new()));
+            let (s, p) = (salvate.clone(), provate.clone());
+            f.on_api_salva(move |k| s.borrow_mut().push(k.to_string()));
+            f.on_api_prova(move |k| p.borrow_mut().push(k.to_string()));
+            let prova = pulsante(&f, "Prova");
+            let salva = pulsante(&f, "Salva");
+            assert!(prova.absolute_position().x < salva.absolute_position().x, "«Prova» prima di «Salva»");
+            assert!((prova.absolute_position().y - salva.absolute_position().y).abs() < 1.0, "sulla stessa riga");
+            assert_eq!(salva.accessible_enabled(), Some(false), "«Salva» spento senza prova");
+            assert_eq!(prova.accessible_enabled(), Some(true));
+            assert!(testo(&f, "«Salva» si accende dopo una prova riuscita.").is_some(), "la frase che lo spiega");
+            // Salva non salva, né col clic di Narrator né con Invio nel campo (che fa la prova).
+            salva.invoke_accessible_default_action();
+            assert!(salvate.borrow().is_empty());
+            let campo = ElementHandle::find_by_accessible_label(&f, "Chiave da amministratore")
+                .find(|e| e.accessible_role() == Some(AccessibleRole::TextInput))
+                .expect("campo della chiave");
+            clic(&f, &campo);
+            scrivi(&f, "sk-ant-admin01-finta-di-prova");
+            tasto_finestra(&f, Key::Return);
+            assert!(salvate.borrow().is_empty(), "Invio senza prova non salva: {:?}", salvate.borrow());
+            assert_eq!(*provate.borrow(), ["sk-ant-admin01-finta-di-prova"], "Invio fa la prova");
+            // Prova esplicita; la risposta di Rust accende «Salva».
+            provate.borrow_mut().clear();
+            prova.invoke_accessible_default_action();
+            assert_eq!(provate.borrow().len(), 1);
+            assert!(!f.get_api_prova_riuscita(), "finché Rust non risponde");
+            f.set_api_prova_riuscita(true);
+            let salva = pulsante(&f, "Salva");
+            assert_eq!(salva.accessible_enabled(), Some(true), "dopo la prova riuscita «Salva» si accende");
+            // Invio nel campo ora salva.
+            salva.invoke_accessible_default_action();
+            assert_eq!(*salvate.borrow(), ["sk-ant-admin01-finta-di-prova"]);
+            // Una chiave cambiata non è più quella provata.
+            scrivi(&f, "x");
+            assert!(!f.get_api_prova_riuscita(), "scrivere ancora spegne la prova");
+            assert_eq!(pulsante(&f, "Salva").accessible_enabled(), Some(false));
+            // L'esito dice cosa è successo.
+            f.set_api_esito("Chiave valida.".into());
+            assert!(testo(&f, "Chiave valida.").is_some());
+            assert!(testo(&f, "«Salva» si accende dopo una prova riuscita.").is_none(), "la frase lascia il posto all'esito");
+        }
+
+        /// Ogni «Impostazioni di …» del pannello apre la sezione e il campo giusti: la finestra
+        /// porta il fuoco sul controllo chiesto e poi dimentica la richiesta.
+        #[test]
+        fn impostazioni_di_apre_il_punto_giusto() {
+            use crate::finestra_impostazioni::{PUNTO_CASA, PUNTO_CHIAVE, PUNTO_CLAUDE, PUNTO_COLLEGAMENTI};
+            for (punto, atteso) in [
+                (PUNTO_CASA, "Aggiungi una casa"),
+                (PUNTO_CHIAVE, "Chiave da amministratore"),
+                (PUNTO_CLAUDE, "Collega Claude Code"),
+                (PUNTO_COLLEGAMENTI, "Aggiungi un collegamento"),
+            ] {
+                piattaforma_di_prova();
+                let f = FinestraImpostazioni::new().expect("impostazioni");
+                f.set_sezione(punto.sezione);
+                f.set_campo_chiesto(punto.campo.into());
+                f.show().expect("mostrate");
+                f.window().set_size(slint::LogicalSize::new(760.0, 1000.0));
+                f.window().dispatch_event(WindowEvent::WindowActiveChanged(true));
+                slint::platform::update_timers_and_animations();
+                // Si guarda l'albero: gli elementi creati con `if` nascono solo così, nel backend di prova.
+                let _ = ElementHandle::find_by_accessible_label(&f, atteso).count();
+                slint::platform::update_timers_and_animations();
+                assert_eq!(etichetta_fuoco(&f), atteso, "{punto:?}: il fuoco");
+                // La richiesta vale poco: passato il tempo si dimentica (nessun timer resta acceso).
+                i_slint_backend_testing::mock_elapsed_time(std::time::Duration::from_millis(500));
+                assert_eq!(f.get_campo_chiesto().as_str(), "", "{punto:?}: la richiesta si dimentica");
+            }
+            // Ogni punto parla della sezione che la sua carta o la sua pagina chiede.
+            assert_eq!(
+                [PUNTO_CASA.sezione, PUNTO_CLAUDE.sezione, PUNTO_CHIAVE.sezione, PUNTO_COLLEGAMENTI.sezione],
+                [crate::finestra_impostazioni::SEZIONE_CASA, crate::finestra_impostazioni::SEZIONE_CLAUDE, crate::finestra_impostazioni::SEZIONE_CLAUDE, crate::finestra_impostazioni::SEZIONE_COLLEGAMENTI]
+            );
+        }
+
+        /// Il modulo di un nuovo collegamento nasce col fuoco nel campo «Nome» (non sulla finestra),
+        /// aperto col clic, con Narrator e in modifica. Indagine del Task 11b: non era un difetto
+        /// del modulo. Nel backend di prova gli elementi creati con `if` nascono solo quando
+        /// qualcuno guarda l'albero (una ricerca, un disegno, un clic): finché nessuno guarda il
+        /// modulo non esiste e il fuoco sta ancora sulla finestra (`radice`), dove l'ha lasciato
+        /// il pulsante appena distrutto. Appena nasce, `init => prendi()` porta il fuoco in «Nome»,
+        /// uguale a Casa. Qui si guarda l'albero prima di leggere il fuoco, come fanno le prove di Casa.
+        #[test]
+        fn modulo_collegamenti_nasce_col_fuoco_nel_nome() {
+            let aperto = |f: &FinestraImpostazioni| {
+                slint::platform::update_timers_and_animations();
+                assert!(testo(f, "NUOVO COLLEGAMENTO").is_some() || testo(f, "MODIFICA «NAS»").is_some(), "il modulo è aperto");
+            };
+            let (f, _) = scheda_collegamenti();
+            clic(&f, &elemento(&f, "Aggiungi un collegamento"));
+            aperto(&f);
+            assert_eq!(etichetta_fuoco(&f), "Nome", "aperto col clic");
+            let (f, _) = scheda_collegamenti();
+            elemento(&f, "Aggiungi un collegamento").invoke_accessible_default_action();
+            aperto(&f);
+            assert_eq!(etichetta_fuoco(&f), "Nome", "aperto da Narrator");
+            let (f, _) = scheda_collegamenti();
+            elemento(&f, "Modifica «NAS»").invoke_accessible_default_action();
+            aperto(&f);
+            assert_eq!(etichetta_fuoco(&f), "Nome", "aperto in modifica");
+            // Da tastiera: Tab fino a «Aggiungi un collegamento», Invio.
+            let (f, _) = scheda_collegamenti();
+            for _ in 0..4 {
+                if etichetta_fuoco(&f) == "Aggiungi un collegamento" {
+                    break;
+                }
+                tasto_finestra(&f, Key::Tab);
+            }
+            assert_eq!(etichetta_fuoco(&f), "Aggiungi un collegamento");
+            tasto_finestra(&f, Key::Return);
+            aperto(&f);
+            assert_eq!(etichetta_fuoco(&f), "Nome", "aperto con Invio");
+        }
+
+        fn occhi_dentro(radice: &impl i_slint_backend_testing::ElementRoot, contenitore: &ElementHandle) -> Vec<(f32, f32)> {
+            let (p, d) = (contenitore.absolute_position(), contenitore.size());
+            ElementHandle::find_by_element_type_name(radice, "Occhio")
+                .filter(|o| {
+                    let q = o.absolute_position();
+                    q.x >= p.x - 0.5 && q.x <= p.x + d.width + 0.5 && q.y >= p.y - 0.5 && q.y <= p.y + d.height + 0.5
+                })
+                .map(|o| (o.size().width, o.size().height))
+                .collect()
+        }
+
+        fn il_personaggio(p: &Pannello) -> ElementHandle {
+            let tutti: Vec<_> = ElementHandle::find_by_element_type_name(p, "Personaggio").collect();
+            assert_eq!(tutti.len(), 1, "un personaggio solo");
+            tutti.into_iter().next().unwrap()
+        }
+
+        /// Gli stati vuoti e fermi hanno il personaggio: gli occhi grandi, fermi, sopra la frase;
+        /// chiusi a trattino per HIRIS (con «Torna alla Panoramica», niente «Riprova»), tondi per
+        /// «Nessun collegamento». Statico: nessun timer, nessun battito, nessuna ombra.
+        #[test]
+        fn stati_col_personaggio() {
+            use crate::{PersonaggioUi, StatoHiris};
+            piattaforma_di_prova();
+            let p = pannello();
+            p.window().dispatch_event(WindowEvent::WindowActiveChanged(true));
+            p.global::<crate::Fuochi>().set_pronti(true);
+            p.invoke_vai_alla_vista("hiris".into());
+            assert_eq!(p.get_vista(), "hiris");
+            // HIRIS: occhi chiusi a trattino, sopra la frase.
+            let pers = il_personaggio(&p);
+            let occhi = occhi_dentro(&p, &pers);
+            assert_eq!(occhi.len(), 2, "due occhi");
+            assert!(occhi.iter().all(|(l, a)| (*l, *a) == (14.0, 2.0)), "chiusi: due trattini larghi 14 e alti 2: {occhi:?}");
+            let frase = elemento(&p, "HIRIS non è ancora disponibile");
+            assert!(pers.absolute_position().y + pers.size().height <= frase.absolute_position().y, "sopra la frase");
+            let sotto = testo(&p, "Qui risponderà alle domande sulla casa e sugli agenti.").expect("la riga che spiega");
+            assert!(sotto.absolute_position().y >= frase.absolute_position().y + frase.size().height - 1.0, "sotto la frase");
+            let torna = pulsante(&p, "Torna alla Panoramica");
+            assert!(ElementHandle::find_by_accessible_label(&p, "Riprova").next().is_none(), "HIRIS non c'è ancora: niente «Riprova»");
+            assert!(ElementHandle::find_by_accessible_label(&p, "Impostazioni di HIRIS").next().is_none());
+            assert!(torna.absolute_position().y > sotto.absolute_position().y);
+            let s = p.global::<StatoHiris>().get_stato();
+            assert_eq!((s.personaggio, s.azione_grigia, s.azione_ricarica), (PersonaggioUi::Chiusi, true, false));
+            // Collegamenti senza nulla: occhi tondi, frase e invito.
+            let (p, _) = pannello_collegamenti(&[]);
+            let pers = il_personaggio(&p);
+            let occhi = occhi_dentro(&p, &pers);
+            assert_eq!(occhi.len(), 2);
+            assert!(occhi.iter().all(|(l, a)| (*l, *a) == (14.0, 14.0)), "tondi: 14 × 14: {occhi:?}");
+            let frase = elemento(&p, "Le tue gestioni a portata di clic");
+            assert!(pers.absolute_position().y + pers.size().height <= frase.absolute_position().y, "sopra la frase");
+            assert!(testo(&p, "Le pagine si aprono nel browser.").is_some());
+            assert_eq!(pulsante(&p, "Aggiungi un collegamento").accessible_role(), Some(AccessibleRole::Button));
+            // Con dei collegamenti la pagina è piena: nessun personaggio.
+            let (p, _) = pannello_collegamenti(&sei_collegamenti());
+            assert_eq!(ElementHandle::find_by_element_type_name(&p, "Personaggio").count(), 0);
+            // Statico: il componente non ha né timer né animazioni né il battito.
+            let personaggio = super::super::componente_slint("faccia.slint", "Personaggio");
+            for vietato in ["Timer", "animate", "attivo: true", "drop-shadow"] {
+                assert!(!personaggio.contains(vietato), "Personaggio contiene «{vietato}»");
+            }
+            assert!(personaggio.contains("con-bagliore: false;"), "senza bagliore");
+            assert_eq!(crate::moduli::pagina_collegamenti::stato(0).personaggio, PersonaggioUi::Tondi);
+            assert_eq!(crate::moduli::pagina_collegamenti::stato(3).personaggio, PersonaggioUi::Nessuno);
+        }
+
+        /// «Informazioni» è la pagina «chi sono»: gli occhi, «isola», la versione in mono con la
+        /// data, l'autore, «Dettagli tecnici · nessun errore registrato», «Fatto con Slint 1.18.1 ·
+        /// slint.dev» e, piccolo in fondo, il badge di Slint richiesto dalla licenza.
+        #[test]
+        fn informazioni_chi_sono() {
+            let f = finestra(6);
+            f.set_versione("0.1.0".into());
+            f.set_data_versione("05/12/2026".into());
+            f.set_versione_slint("1.18.1".into());
+            let ordine: Vec<(&str, ElementHandle)> = [
+                "isola",
+                "versione 0.1.0 · 05/12/2026",
+                "© Paolo Bets",
+                "Dettagli tecnici · nessun errore registrato",
+                "Fatto con Slint 1.18.1 · slint.dev",
+            ]
+            .into_iter()
+            .map(|t| (t, testo(&f, t).unwrap_or_else(|| panic!("manca «{t}»"))))
+            .collect();
+            let mut y = -1.0;
+            for (t, e) in &ordine {
+                assert!(e.absolute_position().y > y, "«{t}» sta sotto la precedente");
+                y = e.absolute_position().y;
+            }
+            // Gli occhi stanno sopra il nome, grandi (scala 2) e dritti.
+            let occhi = ElementHandle::find_by_element_type_name(&f, "Occhio").collect::<Vec<_>>();
+            assert_eq!(occhi.len(), 2, "due occhi nella pagina");
+            assert!(occhi.iter().all(|o| (o.size().width, o.size().height) == (12.0, 20.0)), "occhi di scala 2: 12 × 20");
+            assert!(occhi[0].absolute_position().y + 20.0 <= ordine[0].1.absolute_position().y, "sopra «isola»");
+            // La pagina vecchia non c'è più.
+            assert!(testo(&f, "ItsyHome assistente · versione 0.1.0").is_none());
+            // Il badge richiesto dalla licenza resta, piccolo e in fondo.
+            let badge = ElementHandle::find_by_element_type_name(&f, "AboutSlint").next().expect("il badge di Slint (licenza)");
+            let (alto, largo) = (badge.size().height, badge.size().width);
+            assert!(alto > 0.0 && alto <= 64.0 && largo <= 160.0, "piccolo: {largo} × {alto}");
+            let ultimo = &ordine[ordine.len() - 1].1;
+            assert!(badge.absolute_position().y >= ultimo.absolute_position().y, "il badge sta in fondo");
+            let finestra_alta = f.window().size().to_logical(f.window().scale_factor()).height;
+            assert!(badge.absolute_position().y + alto >= finestra_alta - 60.0, "in fondo alla pagina: y {} alto {alto} finestra {finestra_alta}", badge.absolute_position().y);
+            // Il sorgente: la versione in mono, e il badge nella variante scura (palette scura).
+            let codice = super::super::impostazioni_slint();
+            assert!(codice.contains("Palette.color-scheme = ColorScheme.dark;"), "badge scuro");
+            let versione = super::super::componente_slint("impostazioni.slint", "PaginaInformazioni");
+            assert!(versione.contains("font-family: Tema.carattere-mono;"), "versione in mono");
+            // Versione di Slint: quella del Cargo.toml, senza scriverla a mano due volte.
+            let cargo = std::fs::read_to_string(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("Cargo.toml")).expect("Cargo.toml");
+            assert!(cargo.contains(&format!("version = \"={}\"", crate::finestra_impostazioni::VERSIONE_SLINT)), "la versione di Slint è quella pinnata");
+        }
+
+        /// «Dettagli tecnici»: con degli errori registrati il riquadro si vede davvero (altezza
+        /// positiva, dentro la finestra, testo disegnato) e la riga ne dice il conto; senza, niente
+        /// riquadro. Prima, con un errore, il riquadro era alto 0.
+        #[test]
+        fn dettagli_tecnici_si_vedono() {
+            super::super::piattaforma_che_disegna();
+            let f = FinestraImpostazioni::new().expect("impostazioni");
+            f.set_sezione(6);
+            f.show().expect("mostrate");
+            f.window().set_size(slint::LogicalSize::new(720.0, 520.0));
+            assert!(ElementHandle::find_by_element_id(&f, "PaginaInformazioni::riquadro-dettagli").next().is_none(), "senza errori niente riquadro");
+            let errori = "Connessione: 14:02 · token rifiutato\nConfigurazione: disco pieno";
+            f.set_dettagli_tecnici(errori.into());
+            f.set_errori_registrati(2);
+            assert!(testo(&f, "Dettagli tecnici · 2 errori registrati").is_some(), "il conto degli errori");
+            assert!(testo(&f, "Dettagli tecnici · nessun errore registrato").is_none());
+            let riquadro = ElementHandle::find_by_element_id(&f, "PaginaInformazioni::riquadro-dettagli").next().expect("il riquadro");
+            let (p, d) = (riquadro.absolute_position(), riquadro.size());
+            assert!(d.height >= 40.0 && d.width >= 200.0, "il riquadro ha un'altezza vera: {} × {}", d.width, d.height);
+            let finestra_alta = f.window().size().to_logical(f.window().scale_factor()).height;
+            assert!(p.y + d.height <= finestra_alta, "sta dentro la finestra");
+            let riga = testo(&f, errori).expect("il testo degli errori");
+            assert!(riga.size().height > 0.0 && riga.absolute_position().y >= p.y, "il testo sta nel riquadro");
+            // Si vede anche disegnato: dentro il riquadro ci sono pixel del colore del testo.
+            let foto = f.window().take_snapshot().expect("il disegno");
+            let scala = foto.width() as f32 / f.window().size().to_logical(f.window().scale_factor()).width;
+            assert!(ha_il_colore(&foto, scala, (p.x, p.y, p.x + d.width, p.y + d.height), rgb_del_token("testo-tenue")), "il testo è disegnato");
+            // Un solo errore: «1 errore registrato».
+            f.set_errori_registrati(1);
+            assert!(testo(&f, "Dettagli tecnici · 1 errore registrato").is_some());
         }
     }
 }

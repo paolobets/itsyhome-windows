@@ -204,9 +204,7 @@ pub fn azione(p: &Ponte, voce: &str, pulsante: &str) {
         p.togli_voce(voce);
     } else if voce == ID_AGGIORNA && pulsante == PULSANTE_IMPOSTAZIONI {
         // Si apre direttamente la sezione Claude, dove il collegamento si aggiorna (con anteprima e conferma).
-        crate::finestra_impostazioni::apri_alla_sezione(crate::finestra_impostazioni::SEZIONE_CLAUDE, || {
-            p.chiedi_impostazioni()
-        });
+        crate::finestra_impostazioni::apri_al_punto(crate::finestra_impostazioni::PUNTO_CLAUDE, || p.chiedi_impostazioni());
     } else if claude::e_voce_di_avviso(voce) {
         // «Archivia» (e ogni altro pulsante): l'avviso è già segnato come dato e non torna.
         p.togli_voce(voce);

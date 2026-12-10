@@ -1727,6 +1727,7 @@ impl Ponte {
             self.errore_collegamento.borrow().as_deref(),
         );
         if p.get_dettagli_tecnici() != dettagli.as_str() {
+            p.set_errori_registrati(impostazioni::conta_errori(&dettagli));
             p.set_dettagli_tecnici(dettagli.into());
         }
     }
@@ -1993,6 +1994,8 @@ impl Ponte {
         self.aggiorna_ambienti();
         f.set_ambienti(ModelRc::from(self.modello_ambienti.clone()));
         f.set_versione(env!("CARGO_PKG_VERSION").into());
+        f.set_data_versione(env!("ISOLA_DATA_COSTRUZIONE").into());
+        f.set_versione_slint(crate::finestra_impostazioni::VERSIONE_SLINT.into());
         f.set_icona_barra_disponibile(cfg!(windows));
         f.set_fuori_da_windows(cfg!(not(windows)));
         // Impostazioni › Isola: «Volume con la rotella sulla pillola», solo dove c'è il volume.

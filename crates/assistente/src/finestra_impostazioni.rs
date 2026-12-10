@@ -12,7 +12,7 @@ use std::time::Duration;
 /// (pillola e pannello no).
 // Lo usa solo il codice di Windows.
 #[cfg_attr(not(windows), allow(dead_code))]
-pub const TITOLO: &str = "isola — Impostazioni";
+pub const TITOLO: &str = "Impostazioni · isola";
 
 /// `DWMWA_USE_IMMERSIVE_DARK_MODE`: l'attributo di `DwmSetWindowAttribute` che chiede la barra del
 /// titolo scura (dalla build 18985 di Windows 10; prima il valore era 19, non documentato).
@@ -23,12 +23,16 @@ thread_local! {
     static FINESTRA: RefCell<Option<FinestraImpostazioni>> = const { RefCell::new(None) };
     /// Sezione da mostrare alla prossima apertura (voce «Informazioni» del menu).
     static SEZIONE: Cell<Option<i32>> = const { Cell::new(None) };
+    /// Il campo da mettere a fuoco nella sezione chiesta («Impostazioni di …»).
+    static CAMPO: Cell<Option<&'static str>> = const { Cell::new(None) };
 }
 
-/// Sezioni delle Impostazioni: 0 Home Assistant, 1 Dispositivi, 2 Collegamenti, 3 Isola, 4 Claude,
-/// 5 Sistema, 6 Informazioni. «Informazioni» la chiede il menu, «Collegamenti» il pannello,
-/// «Claude» la voce «il collegamento va aggiornato» e la carta Agenti, le case (Home Assistant)
-/// la carta Casa.
+/// Sezioni delle Impostazioni (identificativi interni, che non cambiano): 0 Home Assistant, 1
+/// Dispositivi, 2 Collegamenti, 3 Isola, 4 Claude (Agenti), 5 Sistema, 6 Informazioni. L'ordine in
+/// cui la finestra le mostra è un altro (Giro grafico, Task 11b: Isola, Agenti, Casa, Dispositivi,
+/// Collegamenti, Sistema, Informazioni) e sta in `impostazioni.slint`. «Informazioni» la chiede il
+/// menu, «Collegamenti» il pannello, «Claude» la voce «il collegamento va aggiornato» e la carta
+/// Agenti, le case (Home Assistant) la carta Casa.
 pub const SEZIONE_CASA: i32 = 0;
 pub const SEZIONE_COLLEGAMENTI: i32 = 2;
 pub const SEZIONE_CLAUDE: i32 = 4;
@@ -36,10 +40,49 @@ pub const SEZIONE_CLAUDE: i32 = 4;
 #[cfg_attr(not(windows), allow(dead_code))]
 pub const SEZIONE_INFORMAZIONI: i32 = 6;
 
+/// La versione di Slint che compare in «Informazioni»; il test la tiene uguale a quella del Cargo.toml.
+pub const VERSIONE_SLINT: &str = "1.18.1";
+
+/// Un punto delle Impostazioni: la sezione e il campo che prende il fuoco. I nomi dei campi sono
+/// quelli che `impostazioni.slint` legge in `campo-chiesto`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Punto {
+    pub sezione: i32,
+    pub campo: &'static str,
+}
+
+/// «Impostazioni di Casa» e «Collega» della carta: l'invito ad aggiungere una casa.
+pub const PUNTO_CASA: Punto = Punto { sezione: SEZIONE_CASA, campo: "aggiungi-casa" };
+/// «Impostazioni di Claude» e «Collega» di Agenti: il pulsante che collega o aggiorna Claude Code.
+pub const PUNTO_CLAUDE: Punto = Punto { sezione: SEZIONE_CLAUDE, campo: "collega-claude" };
+/// «Chiave» di Agenti: la casella della chiave da amministratore.
+pub const PUNTO_CHIAVE: Punto = Punto { sezione: SEZIONE_CLAUDE, campo: "chiave" };
+/// «Aggiungi» e «Modifica» di Collegamenti: l'invito ad aggiungere un collegamento.
+pub const PUNTO_COLLEGAMENTI: Punto = Punto { sezione: SEZIONE_COLLEGAMENTI, campo: "aggiungi-collegamento" };
+
 /// La prossima `apri_impostazioni` mostra questa sezione (la si chiede dal menu, prima che il
 /// pannello si chiuda e la finestra si apra).
 fn alla_sezione(sezione: i32) {
     SEZIONE.with(|s| s.set(Some(sezione)));
+    CAMPO.with(|c| c.set(None));
+}
+
+/// Chiede le Impostazioni su un punto (sezione e campo); `apri` dice se una finestra si è aperta
+/// davvero: se no, la richiesta si dimentica, come per `apri_alla_sezione`.
+pub fn apri_al_punto(punto: Punto, apri: impl FnOnce() -> bool) {
+    SEZIONE.with(|s| s.set(Some(punto.sezione)));
+    CAMPO.with(|c| c.set(Some(punto.campo)));
+    if !apri() {
+        dimentica_sezione();
+    }
+}
+
+/// Il punto chiesto e non ancora preso da una finestra (lo si prende: per le prove).
+#[cfg(test)]
+pub fn punto_in_attesa() -> Option<Punto> {
+    let sezione = SEZIONE.with(Cell::take)?;
+    let campo = CAMPO.with(Cell::take)?;
+    Some(Punto { sezione, campo })
 }
 
 /// Chiede le Impostazioni su `sezione` (voce «Informazioni» del menu). `apri` dice se una
@@ -55,10 +98,14 @@ pub fn apri_alla_sezione(sezione: i32, apri: impl FnOnce() -> bool) {
 /// La finestra non si è aperta: la sezione chiesta non resta in sospeso.
 fn dimentica_sezione() {
     SEZIONE.with(|s| s.set(None));
+    CAMPO.with(|c| c.set(None));
 }
 
 fn mostra_sezione_chiesta(f: &FinestraImpostazioni) {
+    let campo = CAMPO.with(Cell::take);
     if let Some(s) = SEZIONE.with(Cell::take) {
+        // Prima il campo, poi la sezione: il controllo nasce con la richiesta già scritta.
+        f.set_campo_chiesto(campo.unwrap_or("").into());
         f.set_sezione(s);
     }
 }
@@ -165,12 +212,17 @@ mod test {
         SEZIONE.with(Cell::get)
     }
 
-    /// Giro grafico, Task 9: la finestra si chiama «isola — Impostazioni» (in Rust, per il gancio
-    /// di winit, e in Slint, per la barra) e chiede la barra del titolo scura: su Windows,
-    /// `DwmSetWindowAttribute` con `DWMWA_USE_IMMERSIVE_DARK_MODE` (20).
+    fn in_attesa_campo() -> Option<&'static str> {
+        CAMPO.with(Cell::get)
+    }
+
+    /// Giro grafico, Task 9 e 11b: la finestra si chiama «Impostazioni · isola» (la bozza approvata
+    /// vince sul «isola — Impostazioni» del Task 9; in Rust, per il gancio di winit, e in Slint,
+    /// per la barra) e chiede la barra del titolo scura: su Windows, `DwmSetWindowAttribute` con
+    /// `DWMWA_USE_IMMERSIVE_DARK_MODE` (20).
     #[test]
     fn titolo_isola_e_barra_scura() {
-        assert_eq!(TITOLO, "isola — Impostazioni");
+        assert_eq!(TITOLO, "Impostazioni · isola");
         let slint = std::fs::read_to_string(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("ui/impostazioni.slint")).expect("impostazioni.slint");
         assert!(slint.contains(&format!("title: \"{TITOLO}\";")), "il titolo della finestra Slint è TITOLO");
         assert_eq!(DWMWA_USE_IMMERSIVE_DARK_MODE, 20);
@@ -204,5 +256,41 @@ mod test {
         });
         assert_eq!(vista, Some(SEZIONE_INFORMAZIONI), "l'apertura la trova");
         SEZIONE.with(|s| s.set(None));
+    }
+
+    /// Giro grafico, Task 11b: «Impostazioni di …» chiede un punto, la sezione e il campo; la
+    /// finestra che nasce lo trova, una che non nasce lo dimentica.
+    #[test]
+    fn il_punto_si_tiene_per_la_finestra_che_si_apre() {
+        let mut visto = None;
+        apri_al_punto(PUNTO_CHIAVE, || {
+            visto = in_attesa_campo();
+            true
+        });
+        assert_eq!(visto, Some(PUNTO_CHIAVE.campo), "l'apertura trova il campo");
+        assert_eq!(in_attesa(), Some(PUNTO_CHIAVE.sezione));
+        // Presa la richiesta, non resta.
+        let finestra_vera = SEZIONE.with(Cell::take);
+        CAMPO.with(|c| c.set(None));
+        assert_eq!(finestra_vera, Some(SEZIONE_CLAUDE));
+        apri_al_punto(PUNTO_CASA, || false);
+        assert_eq!((in_attesa(), in_attesa_campo()), (None, None), "non si apre nulla: né sezione né campo in sospeso");
+        // Una sezione chiesta senza campo (la voce «Informazioni» del menu) non porta un campo vecchio.
+        apri_al_punto(PUNTO_CHIAVE, || false);
+        apri_alla_sezione(SEZIONE_INFORMAZIONI, || {
+            assert_eq!(in_attesa_campo(), None, "nessun campo");
+            true
+        });
+        SEZIONE.with(|s| s.set(None));
+    }
+
+    /// «Informazioni» mostra la data della costruzione (gg/mm/aaaa, da `build.rs`): ben formata e
+    /// non quella del 1970 che darebbe un orologio mancante.
+    #[test]
+    fn data_della_costruzione_ben_formata() {
+        let parti: Vec<i32> = env!("ISOLA_DATA_COSTRUZIONE").split('/').map(|p| p.parse().expect("un numero")).collect();
+        assert_eq!(parti.len(), 3, "gg/mm/aaaa");
+        assert!((1..=31).contains(&parti[0]) && (1..=12).contains(&parti[1]) && parti[2] >= 2026, "{parti:?}");
+        assert_eq!(env!("ISOLA_DATA_COSTRUZIONE").len(), 10);
     }
 }

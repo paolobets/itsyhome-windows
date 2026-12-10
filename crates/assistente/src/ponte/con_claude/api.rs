@@ -379,24 +379,35 @@ impl Ponte {
             f.set_api_esito("".into());
         });
         let finta = finta_dall_ambiente();
+        // La chiave scritta nel campo (vuota se si prova quella salvata): la prova vale per
+        // «Salva» solo se, a risposta arrivata, nel campo c'è ancora lei.
+        let provata = campo.to_owned();
         let partito = std::thread::Builder::new()
             .name("api-claude".into())
             .spawn(move || {
                 let (testo, errore) = prova_chiave(&chiave, finta);
                 let _ = slint::invoke_from_event_loop(move || {
                     if let Some(p) = ponte() {
-                        p.api_prova_finita(&testo, errore);
+                        p.api_prova_finita(&testo, errore, &provata);
                     }
                 });
             });
         if partito.is_err() {
-            self.api_prova_finita("Non riesco ad avviare la lettura.", true);
+            self.api_prova_finita("Non riesco ad avviare la lettura.", true, "");
         }
     }
 
-    pub(crate) fn api_prova_finita(&self, testo: &str, errore: bool) {
+    /// La prova è finita. «Salva» si accende solo se è riuscita (`!errore`), era sulla chiave
+    /// scritta nel campo (`provata` non vuota) e il campo non è cambiato nel frattempo.
+    pub(crate) fn api_prova_finita(&self, testo: &str, errore: bool, provata: &str) {
         self.api_prova_in_corso.set(false);
-        self.con_finestra_claude(|f| f.set_api_occupato(false));
+        self.con_finestra_claude(|f| {
+            f.set_api_occupato(false);
+            let vale = !errore && !provata.is_empty() && f.get_api_campo().as_str() == provata;
+            if f.get_api_prova_riuscita() != vale {
+                f.set_api_prova_riuscita(vale);
+            }
+        });
         self.api_esito(testo, errore);
     }
 }
@@ -615,6 +626,26 @@ mod test {
         assert_eq!(f.get_api_esito().as_str(), "", "l'esito vecchio non resta");
         assert!(f.get_api_stato().starts_with("Lettura delle 10:05"), "{}", f.get_api_stato());
         p.sveglia_api.stop();
+    }
+
+    /// Giro grafico, Task 11b: «Salva» si accende solo dopo una prova riuscita di *quella* chiave:
+    /// una prova fallita, o di una chiave poi cambiata, non accende nulla. Chiave finta.
+    #[test]
+    fn la_prova_riuscita_accende_salva() {
+        let (_s, p, _pillola, _d) = ponte_di_prova();
+        let f = crate::FinestraImpostazioni::new().unwrap();
+        *p.finestra.borrow_mut() = slint::ComponentHandle::as_weak(&f);
+        let chiave = "sk-ant-admin01-finta-di-prova";
+        f.set_api_campo(chiave.into());
+        p.api_prova_finita("Chiave valida.", true, chiave);
+        assert!(!f.get_api_prova_riuscita(), "una prova fallita non accende «Salva»");
+        p.api_prova_finita("Chiave valida.", false, "un'altra chiave");
+        assert!(!f.get_api_prova_riuscita(), "la chiave nel campo non è quella provata");
+        p.api_prova_finita("Chiave valida.", false, "");
+        assert!(!f.get_api_prova_riuscita(), "una prova con la chiave già salvata non vale per «Salva»");
+        p.api_prova_finita("Chiave valida.", false, chiave);
+        assert!(f.get_api_prova_riuscita());
+        assert_eq!(f.get_api_esito().as_str(), "Chiave valida.");
     }
 
     #[test]

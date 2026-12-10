@@ -223,6 +223,11 @@ pub fn dettagli_tecnici(
         .join("\n")
 }
 
+/// Quanti errori dice il dettaglio tecnico: uno per riga (la riga di «Informazioni» ne dà il conto).
+pub fn conta_errori(dettagli: &str) -> i32 {
+    i32::try_from(dettagli.lines().filter(|r| !r.trim().is_empty()).count()).unwrap_or(i32::MAX)
+}
+
 #[cfg(test)]
 mod test {
     use super::*;
@@ -332,6 +337,15 @@ mod test {
         let a = prepara(&Config::default(), &m).unwrap();
         assert!(!format!("{a:?}").contains("segreto-123"));
         assert!(format!("{a:?}").contains("nascosto"));
+    }
+
+    #[test]
+    fn errori_contati_a_righe() {
+        assert_eq!(conta_errori(""), 0);
+        assert_eq!(conta_errori("Connessione: token rifiutato"), 1);
+        assert_eq!(conta_errori("Connessione: a
+Configurazione: b
+"), 2);
     }
 
     #[test]
