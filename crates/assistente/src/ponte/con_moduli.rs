@@ -689,7 +689,7 @@ mod test {
 
         ponte.cambia_modulo_attivo("musica", false);
         assert_eq!(ids(&p), ["agenti", "casa", "pc", "collegamenti"], "la carta sparisce");
-        assert_eq!(p.get_schede().row_count(), schede - 1, "e la scheda");
+        assert_eq!(p.get_schede().row_count(), schede, "la Musica non ha scheda (nessuna pagina): il dock non cambia");
         assert_eq!(ponte.registro().ordine_id(), ["agenti", "casa", "pc", "collegamenti"]);
         let salvato: Vec<(String, bool)> = ponte.casa().con_config(|c| c.moduli.iter().map(|m| (m.id.clone(), m.attivo)).collect());
         assert_eq!(salvato.len(), 5, "tutti i moduli al loro posto");
@@ -1303,8 +1303,8 @@ mod test {
         let p = Pannello::new().expect("pannello");
         ponte.moduli_nel_pannello(&p);
         let schede: Vec<String> = p.get_schede().iter().map(|v| v.id.to_string()).collect();
-        assert_eq!(schede[0], "panoramica");
-        assert_eq!(schede[1..], *atteso);
+        // Le schede sono dei moduli con una pagina: la Musica no.
+        assert_eq!(schede, ["panoramica", "collegamenti", "agenti", "casa", "pc"]);
         let carte: Vec<String> = p.get_moduli().iter().map(|m| m.id.to_string()).collect();
         assert_eq!(carte, atteso);
     }

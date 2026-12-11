@@ -56,8 +56,21 @@ pub fn interruttori(config: &[ConfigModulo], moduli: &[&'static Identita]) -> Ve
     moduli
         .iter()
         .filter(|m| spegnibile(m.id))
-        .map(|m| InterruttoreModuloUi { id: m.id.into(), nome: m.nome.into(), acceso: attivo(config, m.id) })
+        .map(|m| InterruttoreModuloUi {
+            id: m.id.into(),
+            nome: m.nome.into(),
+            descrizione: descrizione(m.id).into(),
+            acceso: attivo(config, m.id),
+        })
         .collect()
+}
+
+/// La riga sotto il nome dell'interruttore: che cosa fa il modulo e dove si vede.
+fn descrizione(id: &str) -> &'static str {
+    match id {
+        "musica" => "Cosa suona sul PC, nella Panoramica e nella pillola.",
+        _ => "",
+    }
 }
 
 #[cfg(test)]
@@ -92,6 +105,7 @@ mod test {
         if cfg!(windows) {
             assert_eq!(tutti.len(), 1);
             assert_eq!((tutti[0].id.as_str(), tutti[0].nome.as_str(), tutti[0].acceso), ("musica", "Musica", true));
+            assert_eq!(tutti[0].descrizione, "Cosa suona sul PC, nella Panoramica e nella pillola.");
             assert!(!spento[0].acceso);
         } else {
             assert!(tutti.is_empty() && spento.is_empty());

@@ -3815,6 +3815,13 @@ mod accessibilita {
         pc.misura = -1.0;
         moduli.set_row_data(2, pc);
         assert!(ElementHandle::find_by_element_id(&p, "CartaVista::linea").all(|e| e.size().width == 0.0), "−1: nessuna linea");
+        // Il colore: l'API dei test (`ElementHandle`) non legge lo sfondo di un elemento, quindi si
+        // controlla il sorgente della linea: il token del tono, nessun colore scritto a mano.
+        let sorgente = include_str!("../ui/guscio/carta.slint");
+        let linea = &sorgente[sorgente.find("linea := Rectangle {").expect("la linea")..];
+        let linea = &linea[..linea.find('}').expect("fine della linea")];
+        assert!(linea.contains("background: Tema.colore-tono(root.modulo.tono);"), "{linea}");
+        assert!(!linea.contains('#'), "nessun colore letterale");
     }
 
     /// I posti delle carte (visibili), nell'ordine: per riga, poi da sinistra.
@@ -10657,6 +10664,8 @@ mod accessibilita {
         assert_eq!(gruppi(&f), 2, "il gruppo «MODULI» della sezione Isola");
         let i = interruttore(&f).expect("l'interruttore «Musica»");
         assert_eq!(i.accessible_checked(), Some(true), "accesa di serie");
+        let descrizione = "Cosa suona sul PC, nella Panoramica e nella pillola.";
+        assert!(ElementHandle::find_by_accessible_label(&f, descrizione).next().is_some(), "la riga sotto il nome");
         let cambi = std::rc::Rc::new(std::cell::RefCell::new(Vec::<(String, bool)>::new()));
         let c = cambi.clone();
         f.on_cambia_modulo_attivo(move |id, acceso| c.borrow_mut().push((id.to_string(), acceso)));

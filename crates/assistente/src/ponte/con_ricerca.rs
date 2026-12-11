@@ -120,7 +120,8 @@ impl Ponte {
                 valore: String::new(),
                 lavora: false,
                 parole: Vec::new(),
-                destinazione: Destinazione::Modulo(m.id),
+                // Un modulo senza pagina (la Musica) porta alla Panoramica, dove sta la sua carta.
+                destinazione: Destinazione::Modulo(if m.pagina { m.id } else { "panoramica" }),
             })
             .collect();
         voci.extend(self.voci_dispositivi());
@@ -446,6 +447,21 @@ mod test {
         // I moduli del registro (su Windows anche la Musica, G1).
         let moduli: Vec<String> = crate::moduli::disponibili().iter().map(|m| m.id.to_owned()).collect();
         assert_eq!(ids(&p), moduli, "i moduli ci sono sempre");
+    }
+
+    /// Correzioni di G1.1: un modulo senza pagina (la Musica) resta nella ricerca; aprirlo porta alla
+    /// Panoramica, dove sta la sua carta, non a una pagina che non c'è.
+    #[test]
+    fn modulo_senza_pagina_nella_ricerca_apre_la_panoramica() {
+        use crate::moduli::{AGENTI, CASA, COLLEGAMENTI, MUSICA, PC};
+        use crate::ricerca::Destinazione;
+        let (_s, p, _pillola, _c) = crate::ponte::test::ponte_di_prova();
+        p.usa_registro(crate::moduli::registro::Registro::con_moduli(&[], &[&AGENTI, &MUSICA, &CASA, &PC, &COLLEGAMENTI]));
+        p.cerca("");
+        assert_eq!(ids(&p), ["agenti", "musica", "casa", "pc", "collegamenti"], "la Musica si trova");
+        let destinazione = |id: &str| p.ricerca_voci.borrow().iter().find(|v| v.id == id).map(|v| v.destinazione.clone());
+        assert_eq!(destinazione("musica"), Some(Destinazione::Modulo("panoramica")));
+        assert_eq!(destinazione("casa"), Some(Destinazione::Modulo("casa")));
     }
 
     /// Dopo `ricerca-chiusa` (o la chiusura del pannello) l'indice non è più in memoria: né i

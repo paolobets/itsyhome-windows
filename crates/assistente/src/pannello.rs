@@ -125,13 +125,21 @@ pub fn icona(nome: &str) -> Image {
 }
 
 /// Le schede della barra con la vista `vista` aperta: la Panoramica (la schermata principale) e poi
-/// i moduli nell'ordine del registro. Sulla scheda il nome breve maiuscolo (spec C12: «LINK», non
-/// «COLLEGAMENTI»), per Narrator il nome intero col tono effettivo; la geometria la dà
-/// `panoramica::geometria_schede` (la scheda della vista aperta è larga, col nome). Le Impostazioni
-/// non sono una scheda (Task 14i): si aprono dal menu «⋯» in alto a destra e dalla tray.
+/// i moduli **con una pagina** nell'ordine del registro (una scheda apre una pagina: la Musica, che
+/// non ne ha, sta solo nella Panoramica, nella ricerca e nella pillola; correzioni di G1.1). Sulla
+/// scheda il nome breve maiuscolo (spec C12: «LINK», non «COLLEGAMENTI»), per Narrator il nome
+/// intero col tono effettivo; la geometria la dà `panoramica::geometria_schede` (la scheda della
+/// vista aperta è larga, col nome). Le Impostazioni non sono una scheda (Task 14i): si aprono dal
+/// menu «⋯» in alto a destra e dalla tray.
 pub(crate) fn schede_ui(registro: &Registro, vista: &str) -> Vec<SchedaBarraUi> {
     let voci: Vec<(&str, &str, String, &str, Tono)> = std::iter::once(("panoramica", "Panoramica", "PANORAMICA".to_owned(), "panoramica", Tono::Calmo))
-        .chain(registro.ordine().into_iter().map(|m| (m.id, m.nome, m.nome_breve.to_uppercase(), m.icona, registro.tono_effettivo(m.id))))
+        .chain(
+            registro
+                .ordine()
+                .into_iter()
+                .filter(|m| m.pagina)
+                .map(|m| (m.id, m.nome, m.nome_breve.to_uppercase(), m.icona, registro.tono_effettivo(m.id))),
+        )
         .collect();
     let nomi: Vec<&str> = voci.iter().map(|v| v.2.as_str()).collect();
     let attiva = voci.iter().position(|v| v.0 == vista).unwrap_or(usize::MAX);
@@ -921,22 +929,42 @@ mod test {
         assert!(righe.is_empty() && scelto == -1);
     }
 
+    /// Correzioni di G1.1: una scheda apre una pagina, quindi un modulo senza pagina (la Musica) non
+    /// ha scheda nel dock; resta nel registro (carte, tessere, compatti, ricerca, pillola). Le schede
+    /// contano per Narrator solo quelle vere.
+    #[test]
+    fn modulo_senza_pagina_senza_scheda() {
+        use crate::moduli::{AGENTI, CASA, COLLEGAMENTI, MUSICA, PC};
+        // La Musica non ha una pagina (spec §5.2), gli altri sì.
+        let r =Registro::con_moduli(&[], &[&AGENTI, &MUSICA, &CASA, &PC, &COLLEGAMENTI]);
+        let voci = schede_ui(&r, "casa");
+        let ids: Vec<String> = voci.iter().map(|v| v.id.to_string()).collect();
+        assert_eq!(ids, ["panoramica", "agenti", "casa", "pc", "collegamenti"], "Panoramica + 4 schede");
+        for (k, v) in voci.iter().enumerate() {
+            assert!(v.narratore.ends_with(&format!("scheda {} di 5", k + 1)), "{}", v.narratore);
+        }
+        // La geometria è quella di cinque schede, con Casa (la vista aperta) larga.
+        assert_eq!(voci.iter().map(|v| (v.x, v.larghezza)).collect::<Vec<_>>(), {
+            let nomi = ["PANORAMICA", "AGENTI", "CASA", "PC", "COLLEG."];
+            panoramica::geometria_schede(&nomi, 2)
+        });
+        assert!(r.moduli_ui().iter().any(|m| m.id == "musica"), "la carta resta");
+        assert_eq!(r.ordine_id()[1], "musica", "e l'ordine dell'utente (pillola, ricerca)");
+        // Il registro vero: su Windows c'è la Musica, ma le schede restano cinque.
+        assert_eq!(schede_ui(&Registro::nuovo(&[]), "panoramica").len(), 5);
+    }
+
     #[test]
     fn ogni_app_del_registro_ha_la_sua_icona() {
         let voci = schede_ui(&Registro::nuovo(&[]), "panoramica");
         let ids: Vec<String> = voci.iter().map(|v| v.id.to_string()).collect();
         // Sulla scheda il nome breve maiuscolo, per Narrator il nome intero.
         let nomi: Vec<String> = voci.iter().map(|v| v.nome.to_string()).collect();
-        if cfg!(windows) {
-            // G1: la Musica, solo su Windows, dopo Agenti.
-            assert_eq!(ids, ["panoramica", "agenti", "musica", "casa", "pc", "collegamenti"]);
-            assert_eq!(nomi, ["PANORAMICA", "AGENTI", "MUSICA", "CASA", "PC", "COLLEG."]);
-            assert_eq!(voci[5].narratore, "Collegamenti, scheda 6 di 6");
-        } else {
-            assert_eq!(ids, ["panoramica", "agenti", "casa", "pc", "collegamenti"]);
-            assert_eq!(nomi, ["PANORAMICA", "AGENTI", "CASA", "PC", "COLLEG."]);
-            assert_eq!(voci[4].narratore, "Collegamenti, scheda 5 di 5");
-        }
+        // Su ogni sistema le stesse schede: la Musica di Windows non ha una pagina, quindi nemmeno
+        // una scheda (`modulo_senza_pagina_senza_scheda`).
+        assert_eq!(ids, ["panoramica", "agenti", "casa", "pc", "collegamenti"]);
+        assert_eq!(nomi, ["PANORAMICA", "AGENTI", "CASA", "PC", "COLLEG."]);
+        assert_eq!(voci[4].narratore, "Collegamenti, scheda 5 di 5");
         for app in voci.iter() {
             let dimensioni = app.icona.size();
             assert!(dimensioni.width > 0 && dimensioni.height > 0, "icona di {}", app.id);

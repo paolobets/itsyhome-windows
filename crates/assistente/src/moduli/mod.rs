@@ -101,25 +101,28 @@ impl Tono {
 }
 
 /// Chi è un modulo: identificativo fisso, nome (scheda, Narrator), nome breve (etichetta della
-/// carta accanto alla capsula) e icona (`pannello::icona`).
+/// carta accanto alla capsula), icona (`pannello::icona`) e se ha una pagina sua. Una scheda del
+/// dock apre una pagina: un modulo senza (la Musica, spec Focus + Musica §5.2) non ha scheda, ma
+/// resta nella Panoramica, nella ricerca e nella pillola.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Identita {
     pub id: &'static str,
     pub nome: &'static str,
     pub nome_breve: &'static str,
     pub icona: &'static str,
+    pub pagina: bool,
 }
 
-pub const AGENTI: Identita = Identita { id: "agenti", nome: "Agenti", nome_breve: "Agenti", icona: "agenti" };
-pub const CASA: Identita = Identita { id: "casa", nome: "Casa", nome_breve: "Casa", icona: "casa" };
-pub const PC: Identita = Identita { id: "pc", nome: "PC", nome_breve: "PC", icona: "pc" };
+pub const AGENTI: Identita = Identita { id: "agenti", nome: "Agenti", nome_breve: "Agenti", icona: "agenti", pagina: true };
+pub const CASA: Identita = Identita { id: "casa", nome: "Casa", nome_breve: "Casa", icona: "casa", pagina: true };
+pub const PC: Identita = Identita { id: "pc", nome: "PC", nome_breve: "PC", icona: "pc", pagina: true };
 pub const COLLEGAMENTI: Identita =
-    Identita { id: "collegamenti", nome: "Collegamenti", nome_breve: "Colleg.", icona: "collegamenti" };
+    Identita { id: "collegamenti", nome: "Collegamenti", nome_breve: "Colleg.", icona: "collegamenti", pagina: true };
 
-/// La Musica (G1): solo su Windows (spec Focus + Musica §5.4); altrove il modulo non esiste e la
-/// costante serve solo ai test del registro.
-#[cfg_attr(not(windows), allow(dead_code))]
-pub const MUSICA: Identita = Identita { id: "musica", nome: "Musica", nome_breve: "Musica", icona: "musica" };
+/// La Musica (G1): solo su Windows (spec Focus + Musica §5.4); altrove il modulo non esiste (la
+/// costante c'è solo per i test del registro). Nessuna pagina: niente scheda nel dock.
+#[cfg(any(windows, test))]
+pub const MUSICA: Identita = Identita { id: "musica", nome: "Musica", nome_breve: "Musica", icona: "musica", pagina: false };
 
 /// I moduli che esistono su questo sistema, nell'ordine predefinito (Agenti → Musica → Casa…,
 /// decisione di Paolo dell'11/12; il Focus arriva in G2 fra Agenti e Musica).
@@ -137,18 +140,18 @@ pub fn di_f1() -> [&'static Identita; 4] {
     [&AGENTI, &CASA, &PC, &COLLEGAMENTI]
 }
 
-/// Solo nei test: `n` moduli finti «prova1»…«prova8» (nome «Prova 1»…, icona «pc»).
+/// Solo nei test: `n` moduli finti «prova1»…«prova8» (nome «Prova 1»…, icona «pc», con pagina).
 #[cfg(test)]
 pub fn prove(n: usize) -> Vec<&'static Identita> {
     const PROVE: [Identita; 8] = [
-        Identita { id: "prova1", nome: "Prova 1", nome_breve: "Prova 1", icona: "pc" },
-        Identita { id: "prova2", nome: "Prova 2", nome_breve: "Prova 2", icona: "pc" },
-        Identita { id: "prova3", nome: "Prova 3", nome_breve: "Prova 3", icona: "pc" },
-        Identita { id: "prova4", nome: "Prova 4", nome_breve: "Prova 4", icona: "pc" },
-        Identita { id: "prova5", nome: "Prova 5", nome_breve: "Prova 5", icona: "pc" },
-        Identita { id: "prova6", nome: "Prova 6", nome_breve: "Prova 6", icona: "pc" },
-        Identita { id: "prova7", nome: "Prova 7", nome_breve: "Prova 7", icona: "pc" },
-        Identita { id: "prova8", nome: "Prova 8", nome_breve: "Prova 8", icona: "pc" },
+        Identita { id: "prova1", nome: "Prova 1", nome_breve: "Prova 1", icona: "pc", pagina: true },
+        Identita { id: "prova2", nome: "Prova 2", nome_breve: "Prova 2", icona: "pc", pagina: true },
+        Identita { id: "prova3", nome: "Prova 3", nome_breve: "Prova 3", icona: "pc", pagina: true },
+        Identita { id: "prova4", nome: "Prova 4", nome_breve: "Prova 4", icona: "pc", pagina: true },
+        Identita { id: "prova5", nome: "Prova 5", nome_breve: "Prova 5", icona: "pc", pagina: true },
+        Identita { id: "prova6", nome: "Prova 6", nome_breve: "Prova 6", icona: "pc", pagina: true },
+        Identita { id: "prova7", nome: "Prova 7", nome_breve: "Prova 7", icona: "pc", pagina: true },
+        Identita { id: "prova8", nome: "Prova 8", nome_breve: "Prova 8", icona: "pc", pagina: true },
     ];
     assert!(n <= PROVE.len(), "i moduli di prova sono al più {}", PROVE.len());
     PROVE.iter().take(n).collect()
