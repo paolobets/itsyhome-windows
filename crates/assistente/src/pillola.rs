@@ -631,7 +631,7 @@ mod test {
         // L'attività scelta dall'arbitro (ridisegno F4, Task 6).
         imposta(&ui, &VistaPillola::riposo(Umore::Tranquillo));
         let at = [attivita("x", "my-shop", t)];
-        let m = Arbitro::default().scegli(&Attese::default(), &at, &[], &["agenti"], false,t);
+        let m = Arbitro::default().scegli(&Attese::default(), &at, &[], &["agenti"], false, t);
         imposta(&ui, &da_mostra(Umore::Tranquillo, &m, &Attese::default(), &at, &[]));
         assert_eq!((ui.get_stato(), ui.get_tono()), (StatoPillolaUi::Attivita, TonoModuloUi::Attivo));
     }
@@ -760,7 +760,7 @@ mod test {
         let ora = t + Duration::from_secs(192);
         let nome = |s: &claude_hook::sessioni::Sessioni| {
             let at = crate::claude::attivita_di_agenti(s, ora);
-            let m = Arbitro::default().scegli(&Attese::default(), &at, &[], &["agenti"], false,ora);
+            let m = Arbitro::default().scegli(&Attese::default(), &at, &[], &["agenti"], false, ora);
             nome_parlato(&da_mostra(Umore::Tranquillo, &m, &Attese::default(), &at, &[]), ora)
         };
         assert_eq!(nome(&s), "bin, Modifica, 3 minuti");

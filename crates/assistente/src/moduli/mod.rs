@@ -133,6 +133,7 @@ pub fn prove(n: usize) -> Vec<&'static Identita> {
         Identita { id: "prova7", nome: "Prova 7", nome_breve: "Prova 7", icona: "pc" },
         Identita { id: "prova8", nome: "Prova 8", nome_breve: "Prova 8", icona: "pc" },
     ];
+    assert!(n <= PROVE.len(), "i moduli di prova sono al più {}", PROVE.len());
     PROVE.iter().take(n).collect()
 }
 

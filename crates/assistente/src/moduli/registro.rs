@@ -275,7 +275,7 @@ mod test {
     }
 
     /// Spec Review Focus 4: un ordine salvato con l'id `claude` di prima si legge con `agenti` al
-    /// suo posto; gli id sconosciuti o doppi si scartano, i mancanti vanno in fondo.
+    /// suo posto; gli id sconosciuti o doppi si scartano, i mancanti entrano dopo il loro precedente.
     #[test]
     fn ordine_con_l_id_claude_diventa_agenti() {
         let r = Registro::nuovo(&config(&["collegamenti", "claude", "casa"]));
