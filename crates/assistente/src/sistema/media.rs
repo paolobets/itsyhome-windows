@@ -1,0 +1,634 @@
+//! Il servizio media di Windows (G1, Task 3; spec Focus + Musica §5.1 e §9): cosa suona sul PC,
+//! letto dalla sessione multimediale corrente di Windows (quella dei tasti multimediali e del
+//! riquadro del volume), e il comando avvia/pausa. Solo su Windows: fuori da Windows il modulo
+//! c'è solo nei test, per la parte pura.
+//!
+//! Documentazione Microsoft letta prima di scrivere (learn.microsoft.com, 11/12/2026), con i
+//! vincoli che questo modulo rispetta:
+//!
+//! - `GlobalSystemMediaTransportControlsSessionManager` (uwp/api/windows.media.control.
+//!   globalsystemmediatransportcontrolssessionmanager): «Provides access to playback sessions
+//!   throughout the system». Requisiti: Windows 10 1809 (10.0.17763), UniversalApiContract v7;
+//!   capacità `globalMediaControl` (del manifesto delle app impacchettate: un'app desktop non
+//!   impacchettata non ha manifesto di capacità, e `Windows.Media.Control` non è fra le API che
+//!   chiedono l'identità del pacchetto nella pagina «WinRT APIs not supported in desktop apps»).
+//!   Attributi: `MarshalingBehavior(Agile)`, `Threading(Both)`: si usa da un thread dell'
+//!   appartamento multithread, come i thread `audio` e `rete`. `RequestAsync()` dà il gestore
+//!   (`IAsyncOperation`); `GetCurrentSession()` dà «the session the system believes the user would
+//!   most likely want to control» (senza sessioni: nulla → errore → `consegna(None)`);
+//!   `CurrentSessionChanged` (`TypedEventHandler<Manager, CurrentSessionChangedEventArgs>`) si
+//!   registra con un token e si toglie con `RemoveCurrentSessionChanged(token)`.
+//! - `GlobalSystemMediaTransportControlsSession` (…session): `Agile`, stessi requisiti.
+//!   `SourceAppUserModelId` (l'id dell'app: un AUMID o un `nome.exe`); `TryGetMediaPropertiesAsync`
+//!   (`IAsyncOperation<MediaProperties>`: `Title`, `Artist`, `Thumbnail`, un
+//!   `IRandomAccessStreamReference`); `GetPlaybackInfo()` («accurate to the time of the call»:
+//!   `PlaybackStatus`); `GetTimelineProperties()`; `TryTogglePlayPauseAsync()`
+//!   (`IAsyncOperation<bool>`, «start or pause playback, based on its current playback state»,
+//!   vero = riuscito). Eventi `MediaPropertiesChanged`, `PlaybackInfoChanged`,
+//!   `TimelinePropertiesChanged`, ciascuno col suo `Remove…(token)`.
+//! - `GlobalSystemMediaTransportControlsSessionPlaybackStatus`: Closed 0, Opened 1, Changing 2,
+//!   Stopped 3, Playing 4, Paused 5 (vedi `riproduzione_da`).
+//! - `GlobalSystemMediaTransportControlsSessionTimelineProperties`: `StartTime` ed `EndTime` del
+//!   brano, `Position` «current as of LastUpdatedTime», `LastUpdatedTime` in UTC. Quindi a brano
+//!   che suona la posizione si porta avanti di quanto è passato da `LastUpdatedTime`
+//!   (`posizione_ora`), e `tempo_da` scarta le posizioni oltre la fine.
+//! - `BitmapDecoder.CreateAsync(IRandomAccessStream)` («automatically determines the correct
+//!   bitmap decoder»), `BitmapFrame.GetPixelDataAsync(BitmapPixelFormat, BitmapAlphaMode,
+//!   BitmapTransform, ExifOrientationMode, ColorManagementMode)` (`IAsyncOperation<PixelDataProvider>`,
+//!   i byte con `DetachPixelData`) e `BitmapTransform` (`ScaledWidth`/`ScaledHeight` nello spazio
+//!   dell'immagine d'origine, `InterpolationMode`, `Bounds` dopo la scala: ordine scala → flip →
+//!   rotazione → ritaglio). Qui: scala col lato corto a 64, ritaglio centrale 64 × 64
+//!   (`ritaglio`), EXIF ignorato (così scala e ritaglio stanno nello stesso spazio), sRGB, BGRA
+//!   con alfa diritta. **Avvertenza**: la pagina «WinRT APIs not supported in desktop apps»
+//!   (aggiornata il 22/07/2026) mette `Windows.Graphics.Imaging` fra le classi che chiedono
+//!   l'identità del pacchetto, nella stessa lista dove compaiono `AsyncOperationCompletedHandler`
+//!   ed `EventHandler<T>`, che le app non impacchettate usano di continuo (`join()` qui sotto
+//!   compreso); la lista dice di sé «might not be comprehensive». Il test
+//!   `copertina_dal_decodificatore_di_windows` prova la decodifica in questo processo non
+//!   impacchettato; se fallisce, la copertina manca (`None`) e il resto funziona.
+//! - Gli eventi: le pagine non dicono su che thread arrivano (gli oggetti sono `Agile`, quindi un
+//!   thread di Windows qualsiasi): i gestori fanno solo un `send` sul canale del thread `media`,
+//!   che rilegge e consegna; nessun lavoro sul thread di Windows.
+//! - Crate `windows` 0.62: le operazioni asincrone (`windows_future::IAsyncOperation`) hanno
+//!   `join()`, che aspetta su un evento del kernel (`WaitForSingleObject`, niente sondaggio) sul
+//!   thread che chiama: solo sul thread `media`. I gestori nascono con
+//!   `TypedEventHandler::new(|_, _| …)`, la registrazione dà un token `i64` e `Remove…(token)` li
+//!   toglie.
+//!
+//! Leggerezza (spec §9): nessun timer; il thread `media` dorme su `recv()` finché Windows non
+//! segnala un cambio. Le proprietà del brano (`TryGetMediaPropertiesAsync`, fuori processo) si
+//! rileggono solo al cambio di sessione o di proprietà; la copertina solo se titolo, artista o
+//! app cambiano; ogni lettura si consegna solo se diversa dall'ultima.
+
+// Il ponte collega `Media` in G1.4: fino ad allora tipi e funzioni li usano solo i test (e il
+// thread, che nessuno avvia). Tolto in G1.4.
+#![allow(dead_code)]
+
+use crate::moduli::musica::Riproduzione;
+use std::time::Duration;
+
+/// Il lato della copertina in memoria (D6): 64 × 64.
+pub const LATO_COPERTINA: u32 = 64;
+/// Quanto la posizione può passare la fine ed essere ancora buona (arrotondamenti delle app).
+const TOLLERANZA_FINE: Duration = Duration::from_secs(2);
+
+/// Una lettura della sessione multimediale corrente di Windows.
+#[derive(Debug, Clone, PartialEq)]
+pub struct LetturaMedia {
+    pub titolo: String,
+    pub artista: String,
+    pub app_id: String,
+    pub riproduzione: Riproduzione,
+    /// Posizione e durata del brano (`tempo_da`); `None` se Windows non lo sa (dirette).
+    pub tempo: Option<(Duration, Duration)>,
+    pub copertina: Option<Copertina>,
+}
+
+/// La copertina ridotta a `lato` × `lato` (64), pixel BGRA con alfa diritta, righe dall'alto.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Copertina {
+    pub lato: u32,
+    pub bgra: Vec<u8>,
+}
+
+/// I comandi del thread `media`: avvia/pausa sulla sessione corrente, o chiudi il thread.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ComandoMedia {
+    AvviaPausa,
+    Ferma,
+}
+
+/// Parte pura: dagli stati di Windows (`GlobalSystemMediaTransportControlsSessionPlaybackStatus`) ai nostri.
+/// Playing (4) suona, Paused (5) è in pausa; Closed, Opened, Changing, Stopped e i valori che non
+/// conosciamo sono fermi.
+pub fn riproduzione_da(stato: i32) -> Riproduzione {
+    match stato {
+        4 => Riproduzione::Suona,
+        5 => Riproduzione::Pausa,
+        _ => Riproduzione::Ferma,
+    }
+}
+
+/// Parte pura: tempo valido solo se la durata è > 0 e la posizione ≤ durata + 2 s.
+/// Posizione e durata si contano da `inizio`; una posizione appena oltre la fine si ferma alla fine.
+pub fn tempo_da(inizio: Duration, fine: Duration, posizione: Duration) -> Option<(Duration, Duration)> {
+    let durata = fine.saturating_sub(inizio);
+    let posizione = posizione.saturating_sub(inizio);
+    if durata.is_zero() || posizione > durata + TOLLERANZA_FINE {
+        return None;
+    }
+    Some((posizione.min(durata), durata))
+}
+
+/// Un intervallo di Windows (`TimeSpan`, tick da 100 ns) come `Duration`; negativo vale zero.
+pub fn durata_da_tick(tick: i64) -> Duration {
+    let tick = u64::try_from(tick).unwrap_or(0);
+    Duration::from_secs(tick / 10_000_000) + Duration::from_nanos(tick % 10_000_000 * 100)
+}
+
+/// La posizione adesso: Windows la dà «current as of LastUpdatedTime»; se il brano suona si porta
+/// avanti del tempo passato da allora (`aggiornata` e `ora` in tick UTC di Windows). In pausa, senza
+/// `LastUpdatedTime` (zero) o con un orologio che va indietro resta quella letta.
+pub fn posizione_ora(posizione: Duration, aggiornata: i64, ora: i64, suona: bool) -> Duration {
+    if !suona || aggiornata <= 0 {
+        return posizione;
+    }
+    posizione + durata_da_tick(ora.saturating_sub(aggiornata))
+}
+
+/// Come ridurre un'immagine `larghezza` × `altezza` a un quadrato di `lato` senza deformarla: il
+/// lato corto va a `lato`, il lungo in proporzione, poi un ritaglio centrale. Restituisce
+/// (larghezza scalata, altezza scalata, x, y del ritaglio); `None` per un'immagine vuota.
+pub fn ritaglio(larghezza: u32, altezza: u32, lato: u32) -> Option<(u32, u32, u32, u32)> {
+    if larghezza == 0 || altezza == 0 || lato == 0 {
+        return None;
+    }
+    let corto = u64::from(larghezza.min(altezza));
+    let scala = |l: u32| -> u32 {
+        let s = (u64::from(l) * u64::from(lato) + corto / 2) / corto;
+        u32::try_from(s).unwrap_or(u32::MAX).max(lato)
+    };
+    let (sl, sa) = (scala(larghezza), scala(altezza));
+    Some((sl, sa, (sl - lato) / 2, (sa - lato) / 2))
+}
+
+/// Chi è il brano: se titolo, artista e app non cambiano, la copertina è la stessa.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Chiave {
+    pub titolo: String,
+    pub artista: String,
+    pub app_id: String,
+}
+
+/// La copertina va riletta? Solo se il brano (titolo, artista, app) non è quello della copertina
+/// che si ha già (`prima`), o non se ne ha nessuna lettura.
+pub fn rileggi_copertina(prima: Option<&Chiave>, ora: &Chiave) -> bool {
+    prima != Some(ora)
+}
+
+/// La lettura `letta` va consegnata? Sì se diversa dall'ultima consegnata (`ultima`, aggiornata);
+/// la prima sempre.
+pub fn da_consegnare(ultima: &mut Option<Option<LetturaMedia>>, letta: &Option<LetturaMedia>) -> bool {
+    if ultima.as_ref() == Some(letta) {
+        return false;
+    }
+    *ultima = Some(letta.clone());
+    true
+}
+
+// Lo usa il ponte da G1.4: fino ad allora nessuno lo importa. Tolto in G1.4.
+#[cfg(windows)]
+#[allow(unused_imports)]
+pub use winrt::Media;
+
+/// Il thread `media`: WinRT nell'appartamento multithread, mai sul thread dell'interfaccia.
+#[cfg(windows)]
+mod winrt {
+    use super::{
+        da_consegnare, durata_da_tick, posizione_ora, riproduzione_da, rileggi_copertina, ritaglio, tempo_da, Chiave,
+        ComandoMedia, Copertina, LetturaMedia, LATO_COPERTINA,
+    };
+    use crate::moduli::musica::Riproduzione;
+    use std::sync::mpsc::{self, Receiver, Sender};
+    use std::thread::JoinHandle;
+    use std::time::{SystemTime, UNIX_EPOCH};
+    use windows::core::{Interface, Result};
+    use windows::Foundation::TypedEventHandler;
+    use windows::Graphics::Imaging::{
+        BitmapAlphaMode, BitmapBounds, BitmapDecoder, BitmapInterpolationMode, BitmapPixelFormat, BitmapTransform,
+        ColorManagementMode, ExifOrientationMode,
+    };
+    use windows::Media::Control::{
+        GlobalSystemMediaTransportControlsSession as Sessione,
+        GlobalSystemMediaTransportControlsSessionManager as Gestore,
+    };
+    use windows::Storage::Streams::{IRandomAccessStream, IRandomAccessStreamReference};
+    use windows::Win32::System::Com::{CoInitializeEx, CoUninitialize, COINIT_MULTITHREADED};
+
+    /// Chi riceve ogni lettura (dal thread `media`): deve solo accodarla al ciclo eventi
+    /// (`slint::invoke_from_event_loop`). `None` = nessuna sessione.
+    type Consegna = fn(Option<LetturaMedia>);
+
+    /// Cosa arriva al thread `media`: i segnali dei gestori di Windows e i comandi.
+    enum Messaggio {
+        /// `CurrentSessionChanged`: ci si ricollega alla nuova sessione.
+        Sessione,
+        /// `MediaPropertiesChanged`: titolo, artista, copertina.
+        Proprieta,
+        /// `PlaybackInfoChanged` o `TimelinePropertiesChanged`.
+        Stato,
+        Comando(ComandoMedia),
+    }
+
+    /// Il servizio: il thread `media` e il canale dei comandi.
+    pub struct Media {
+        invia: Sender<Messaggio>,
+        thread: Option<JoinHandle<()>>,
+    }
+
+    impl Media {
+        /// Avvia il thread `media`: la prima lettura (o `None` senza sessione) arriva appena
+        /// collegato, poi una a ogni cambio segnalato da Windows.
+        pub fn avvia(consegna: fn(Option<LetturaMedia>)) -> Media {
+            let (invia, ricevi) = mpsc::channel();
+            let per_i_gestori = invia.clone();
+            let thread = std::thread::Builder::new()
+                .name("media".into())
+                .spawn(move || gira(consegna, per_i_gestori, ricevi));
+            let thread = match thread {
+                Ok(t) => Some(t),
+                Err(e) => {
+                    eprintln!("servizio media non avviato: {e}");
+                    None
+                }
+            };
+            Media { invia, thread }
+        }
+
+        /// Un comando al thread `media` (non aspetta: lo esegue il thread).
+        pub fn comanda(&self, c: ComandoMedia) {
+            let _ = self.invia.send(Messaggio::Comando(c));
+        }
+    }
+
+    impl Drop for Media {
+        /// `Ferma`, poi si aspetta che il thread tolga i gestori, chiuda WinRT e finisca.
+        fn drop(&mut self) {
+            let _ = self.invia.send(Messaggio::Comando(ComandoMedia::Ferma));
+            if let Some(t) = self.thread.take() {
+                let _ = t.join();
+            }
+        }
+    }
+
+    fn gira(consegna: Consegna, invia: Sender<Messaggio>, ricevi: Receiver<Messaggio>) {
+        // SAFETY: COM/WinRT su questo thread, multithread; chiuso alla fine con `CoUninitialize`,
+        // dopo che `lavora` ha rilasciato ogni oggetto WinRT.
+        if let Err(e) = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) }.ok() {
+            eprintln!("media: COM non inizializzato: {e}");
+            consegna(None);
+            return;
+        }
+        lavora(consegna, invia, &ricevi);
+        // SAFETY: bilancia il `CoInitializeEx` riuscito qui sopra, sullo stesso thread.
+        unsafe { CoUninitialize() };
+    }
+
+    /// La sessione corrente con i suoi tre gestori; lasciandola (`Drop`) i gestori si tolgono.
+    struct Collegata {
+        sessione: Sessione,
+        gettoni: [Option<i64>; 3],
+    }
+
+    impl Collegata {
+        fn nuova(sessione: Sessione, invia: &Sender<Messaggio>) -> Collegata {
+            let segnale = |m: fn() -> Messaggio| {
+                let invia = invia.clone();
+                move || {
+                    let _ = invia.send(m());
+                }
+            };
+            let proprieta = segnale(|| Messaggio::Proprieta);
+            let stato = segnale(|| Messaggio::Stato);
+            let tempo = segnale(|| Messaggio::Stato);
+            let gettoni = [
+                sessione
+                    .MediaPropertiesChanged(&TypedEventHandler::new(move |_, _| {
+                        proprieta();
+                        Ok(())
+                    }))
+                    .ok(),
+                sessione
+                    .PlaybackInfoChanged(&TypedEventHandler::new(move |_, _| {
+                        stato();
+                        Ok(())
+                    }))
+                    .ok(),
+                sessione
+                    .TimelinePropertiesChanged(&TypedEventHandler::new(move |_, _| {
+                        tempo();
+                        Ok(())
+                    }))
+                    .ok(),
+            ];
+            if gettoni.iter().any(Option::is_none) {
+                eprintln!("media: alcuni cambi della sessione non si vedranno");
+            }
+            Collegata { sessione, gettoni }
+        }
+    }
+
+    impl Drop for Collegata {
+        fn drop(&mut self) {
+            let [proprieta, stato, tempo] = self.gettoni;
+            if let Some(g) = proprieta {
+                let _ = self.sessione.RemoveMediaPropertiesChanged(g);
+            }
+            if let Some(g) = stato {
+                let _ = self.sessione.RemovePlaybackInfoChanged(g);
+            }
+            if let Some(g) = tempo {
+                let _ = self.sessione.RemoveTimelinePropertiesChanged(g);
+            }
+        }
+    }
+
+    /// Quello che si tiene fra una lettura e l'altra.
+    #[derive(Default)]
+    struct Memoria {
+        /// Titolo e artista dell'ultima lettura delle proprietà (riletti solo quando cambiano).
+        proprieta: Option<(String, String, Option<IRandomAccessStreamReference>)>,
+        /// La copertina e il brano a cui appartiene.
+        copertina: Option<(Chiave, Option<Copertina>)>,
+        ultima: Option<Option<LetturaMedia>>,
+    }
+
+    fn lavora(consegna: Consegna, invia: Sender<Messaggio>, ricevi: &Receiver<Messaggio>) {
+        let gestore = match Gestore::RequestAsync().and_then(|op| op.join()) {
+            Ok(g) => g,
+            Err(e) => {
+                eprintln!("media: gestore delle sessioni non disponibile: {e}");
+                consegna(None);
+                return;
+            }
+        };
+        let per_la_sessione = invia.clone();
+        let gettone = gestore
+            .CurrentSessionChanged(&TypedEventHandler::new(move |_, _| {
+                let _ = per_la_sessione.send(Messaggio::Sessione);
+                Ok(())
+            }))
+            .map_err(|e| eprintln!("media: il cambio di sessione non si vedrà: {e}"))
+            .ok();
+
+        let mut memoria = Memoria::default();
+        // Prima i gestori, poi la lettura: un cambio fra le due non va perso.
+        let mut collegata = gestore.GetCurrentSession().ok().map(|s| Collegata::nuova(s, &invia));
+        rileggi(collegata.as_ref(), true, &mut memoria, consegna);
+
+        // Fermo qui finché Windows non segnala qualcosa: nessun sondaggio.
+        'segnali: while let Ok(primo) = ricevi.recv() {
+            let (mut sessione, mut proprieta, mut stato) = (false, false, false);
+            // I segnali arrivati insieme fanno una lettura sola.
+            for messaggio in std::iter::once(primo).chain(ricevi.try_iter()) {
+                match messaggio {
+                    Messaggio::Comando(ComandoMedia::Ferma) => break 'segnali,
+                    Messaggio::Comando(ComandoMedia::AvviaPausa) => avvia_pausa(collegata.as_ref()),
+                    Messaggio::Sessione => sessione = true,
+                    Messaggio::Proprieta => proprieta = true,
+                    Messaggio::Stato => stato = true,
+                }
+            }
+            if sessione {
+                // Il vecchio collegamento toglie i suoi gestori prima del nuovo.
+                drop(collegata.take());
+                collegata = gestore.GetCurrentSession().ok().map(|s| Collegata::nuova(s, &invia));
+            }
+            if sessione || proprieta || stato {
+                rileggi(collegata.as_ref(), sessione || proprieta, &mut memoria, consegna);
+            }
+        }
+
+        drop(collegata);
+        if let Some(g) = gettone {
+            let _ = gestore.RemoveCurrentSessionChanged(g);
+        }
+    }
+
+    /// Avvia o mette in pausa la sessione corrente (se c'è); l'esito torna con `PlaybackInfoChanged`.
+    fn avvia_pausa(collegata: Option<&Collegata>) {
+        let Some(c) = collegata else { return };
+        match c.sessione.TryTogglePlayPauseAsync().and_then(|op| op.join()) {
+            Ok(true) => {}
+            Ok(false) => eprintln!("media: la sessione ha rifiutato avvia/pausa"),
+            Err(e) => eprintln!("media: avvia/pausa non riuscito: {e}"),
+        }
+    }
+
+    /// Rilegge la sessione (le proprietà solo se `proprieta`) e consegna se la lettura è cambiata.
+    fn rileggi(collegata: Option<&Collegata>, proprieta: bool, memoria: &mut Memoria, consegna: Consegna) {
+        let letta = collegata.and_then(|c| leggi(&c.sessione, proprieta, memoria));
+        if letta.is_none() {
+            memoria.proprieta = None;
+        }
+        if da_consegnare(&mut memoria.ultima, &letta) {
+            consegna(letta);
+        }
+    }
+
+    fn leggi(sessione: &Sessione, rileggi_proprieta: bool, memoria: &mut Memoria) -> Option<LetturaMedia> {
+        let app_id = sessione.SourceAppUserModelId().map(|s| s.to_string_lossy()).unwrap_or_default();
+        if rileggi_proprieta || memoria.proprieta.is_none() {
+            memoria.proprieta = match sessione.TryGetMediaPropertiesAsync().and_then(|op| op.join()) {
+                Ok(p) => Some((
+                    p.Title().map(|s| s.to_string_lossy()).unwrap_or_default(),
+                    p.Artist().map(|s| s.to_string_lossy()).unwrap_or_default(),
+                    p.Thumbnail().ok(),
+                )),
+                Err(e) => {
+                    eprintln!("media: proprietà del brano non lette: {e}");
+                    Some((String::new(), String::new(), None))
+                }
+            };
+        }
+        let (titolo, artista, miniatura) = memoria.proprieta.clone()?;
+        let stato = sessione.GetPlaybackInfo().and_then(|i| i.PlaybackStatus()).map(|s| s.0);
+        let riproduzione = match stato {
+            Ok(s) => riproduzione_da(s),
+            Err(e) => {
+                eprintln!("media: stato della riproduzione non letto: {e}");
+                return None;
+            }
+        };
+        let tempo = leggi_tempo(sessione, riproduzione == Riproduzione::Suona);
+
+        let chiave = Chiave { titolo: titolo.clone(), artista: artista.clone(), app_id: app_id.clone() };
+        if rileggi_copertina(memoria.copertina.as_ref().map(|(k, _)| k), &chiave) {
+            let copertina = miniatura.as_ref().and_then(|m| match leggi_copertina(m) {
+                Ok(c) => c,
+                Err(e) => {
+                    eprintln!("media: copertina non letta: {e}");
+                    None
+                }
+            });
+            memoria.copertina = Some((chiave, copertina));
+        }
+        let copertina = memoria.copertina.as_ref().and_then(|(_, c)| c.clone());
+        Some(LetturaMedia { titolo, artista, app_id, riproduzione, tempo, copertina })
+    }
+
+    fn leggi_tempo(sessione: &Sessione, suona: bool) -> Option<(std::time::Duration, std::time::Duration)> {
+        let t = sessione.GetTimelineProperties().ok()?;
+        let inizio = durata_da_tick(t.StartTime().ok()?.Duration);
+        let fine = durata_da_tick(t.EndTime().ok()?.Duration);
+        let posizione = durata_da_tick(t.Position().ok()?.Duration);
+        let aggiornata = t.LastUpdatedTime().map(|d| d.UniversalTime).unwrap_or(0);
+        tempo_da(inizio, fine, posizione_ora(posizione, aggiornata, ora_in_tick(), suona))
+    }
+
+    /// L'ora UTC in tick da 100 ns dal 1° gennaio 1601 (il `DateTime` di Windows).
+    fn ora_in_tick() -> i64 {
+        /// Dal 1601 al 1970, in tick.
+        const DAL_1601_AL_1970: i64 = 116_444_736_000_000_000;
+        let dal_1970 = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default();
+        i64::try_from(dal_1970.as_nanos() / 100).map_or(i64::MAX, |t| t.saturating_add(DAL_1601_AL_1970))
+    }
+
+    /// La copertina della sessione: `Ok(None)` se Windows non ne ha (riferimento nullo).
+    fn leggi_copertina(miniatura: &IRandomAccessStreamReference) -> Result<Option<Copertina>> {
+        let flusso = miniatura.OpenReadAsync()?.join()?;
+        riduci(&flusso.cast()?).map(Some)
+    }
+
+    /// Decodifica l'immagine del flusso col decodificatore di Windows e la riduce a 64 × 64.
+    pub(super) fn riduci(flusso: &IRandomAccessStream) -> Result<Copertina> {
+        let decodificatore = BitmapDecoder::CreateAsync(flusso)?.join()?;
+        let (l, a) = (decodificatore.PixelWidth()?, decodificatore.PixelHeight()?);
+        let Some((sl, sa, x, y)) = ritaglio(l, a, LATO_COPERTINA) else {
+            return Err(windows::core::Error::from_hresult(windows::Win32::Foundation::E_INVALIDARG));
+        };
+        let trasforma = BitmapTransform::new()?;
+        trasforma.SetScaledWidth(sl)?;
+        trasforma.SetScaledHeight(sa)?;
+        trasforma.SetInterpolationMode(BitmapInterpolationMode::Fant)?;
+        trasforma.SetBounds(BitmapBounds { X: x, Y: y, Width: LATO_COPERTINA, Height: LATO_COPERTINA })?;
+        let pixel = decodificatore
+            .GetPixelDataTransformedAsync(
+                BitmapPixelFormat::Bgra8,
+                BitmapAlphaMode::Straight,
+                &trasforma,
+                ExifOrientationMode::IgnoreExifOrientation,
+                ColorManagementMode::ColorManageToSRgb,
+            )?
+            .join()?;
+        let bgra = pixel.DetachPixelData()?.to_vec();
+        if bgra.len() != (LATO_COPERTINA * LATO_COPERTINA * 4) as usize {
+            return Err(windows::core::Error::from_hresult(windows::Win32::Foundation::E_UNEXPECTED));
+        }
+        Ok(Copertina { lato: LATO_COPERTINA, bgra })
+    }
+
+    #[cfg(test)]
+    mod test {
+        use super::riduci;
+        use windows::Storage::Streams::{DataWriter, InMemoryRandomAccessStream};
+        use windows::Win32::System::Com::{CoInitializeEx, COINIT_MULTITHREADED};
+
+        /// D6 in questo processo non impacchettato: l'icona della tray (PNG 32 × 32) passa dal
+        /// decodificatore di Windows e torna 64 × 64 BGRA, non tutta trasparente. Nessuna
+        /// sessione multimediale vera: solo byte in memoria.
+        #[test]
+        fn copertina_dal_decodificatore_di_windows() {
+            // SAFETY: COM/WinRT multithread su questo thread di test; non si chiude (il thread
+            // finisce col test).
+            let _ = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
+            let png = include_bytes!("../../assets/tray.png");
+            let scrittore = DataWriter::new().expect("DataWriter");
+            scrittore.WriteBytes(png).expect("byte");
+            let buffer = scrittore.DetachBuffer().expect("buffer");
+            let flusso = InMemoryRandomAccessStream::new().expect("flusso");
+            flusso.WriteAsync(&buffer).and_then(|op| op.join()).expect("scrittura");
+            flusso.Seek(0).expect("all'inizio");
+            let c = riduci(&flusso.into()).expect("decodifica");
+            assert_eq!(c.lato, 64);
+            assert_eq!(c.bgra.len(), 64 * 64 * 4);
+            assert!(c.bgra.chunks(4).any(|p| p[3] > 0), "qualche pixel visibile");
+        }
+    }
+}
+
+#[cfg(test)]
+mod test {
+    use super::*;
+
+    #[test]
+    fn stati_di_windows() {
+        assert_eq!(riproduzione_da(4), Riproduzione::Suona);
+        assert_eq!(riproduzione_da(5), Riproduzione::Pausa);
+        for altro in [0, 1, 2, 3] {
+            assert_eq!(riproduzione_da(altro), Riproduzione::Ferma, "stato {altro}");
+        }
+        for sconosciuto in [-1, 6, 99, i32::MAX] {
+            assert_eq!(riproduzione_da(sconosciuto), Riproduzione::Ferma, "stato sconosciuto {sconosciuto}");
+        }
+    }
+
+    #[test]
+    fn tempo_valido_solo_con_durata_e_posizione_sensata() {
+        let s = Duration::from_secs;
+        assert_eq!(tempo_da(s(0), s(0), s(0)), None, "durata 0: una diretta o nessun dato");
+        assert_eq!(tempo_da(s(10), s(10), s(10)), None, "inizio = fine");
+        assert_eq!(tempo_da(s(0), s(200), s(210)), None, "oltre la fine di 10 s");
+        assert_eq!(tempo_da(s(0), s(200), s(45)), Some((s(45), s(200))));
+        // Entro 2 s oltre la fine: vale, ferma alla fine.
+        assert_eq!(tempo_da(s(0), s(200), s(201)), Some((s(200), s(200))));
+        // Inizio non zero: posizione e durata si contano dall'inizio.
+        assert_eq!(tempo_da(s(30), s(230), s(75)), Some((s(45), s(200))));
+    }
+
+    #[test]
+    fn tick_di_windows() {
+        assert_eq!(durata_da_tick(0), Duration::ZERO);
+        assert_eq!(durata_da_tick(-5), Duration::ZERO, "negativo: zero");
+        assert_eq!(durata_da_tick(10_000_000), Duration::from_secs(1));
+        assert_eq!(durata_da_tick(15_000_001), Duration::from_nanos(1_500_000_100));
+    }
+
+    #[test]
+    fn posizione_portata_avanti_solo_se_suona() {
+        let s = Duration::from_secs;
+        let (allora, dopo_3s) = (1_000_000_000_i64, 1_030_000_000_i64);
+        assert_eq!(posizione_ora(s(40), allora, dopo_3s, true), s(43));
+        assert_eq!(posizione_ora(s(40), allora, dopo_3s, false), s(40), "in pausa resta");
+        assert_eq!(posizione_ora(s(40), 0, dopo_3s, true), s(40), "senza LastUpdatedTime resta");
+        assert_eq!(posizione_ora(s(40), dopo_3s, allora, true), s(40), "orologio indietro: resta");
+        // Una posizione vecchia portata oltre la fine non è un tempo valido.
+        assert_eq!(tempo_da(s(0), s(40), posizione_ora(s(40), allora, dopo_3s, true)), None);
+    }
+
+    #[test]
+    fn ritaglio_quadrato_senza_deformare() {
+        assert_eq!(ritaglio(32, 32, 64), Some((64, 64, 0, 0)));
+        assert_eq!(ritaglio(640, 640, 64), Some((64, 64, 0, 0)));
+        // 16:9 (le miniature dei video): lato corto a 64, ritaglio al centro.
+        assert_eq!(ritaglio(1280, 720, 64), Some((114, 64, 25, 0)));
+        assert_eq!(ritaglio(720, 1280, 64), Some((64, 114, 0, 25)));
+        assert_eq!(ritaglio(0, 10, 64), None);
+        // Mai sotto il lato, anche con proporzioni estreme.
+        let (sl, sa, x, y) = ritaglio(10_000, 1, 64).expect("striscia");
+        assert!(sl >= 64 && sa == 64 && x + 64 <= sl && y == 0);
+    }
+
+    fn chiave(titolo: &str, artista: &str, app: &str) -> Chiave {
+        Chiave { titolo: titolo.into(), artista: artista.into(), app_id: app.into() }
+    }
+
+    #[test]
+    fn copertina_riletta_solo_se_cambia_il_brano() {
+        let a = chiave("Bohemian Rhapsody", "Queen", "Spotify.exe");
+        assert!(rileggi_copertina(None, &a), "la prima volta sì");
+        assert!(!rileggi_copertina(Some(&a), &a.clone()), "stesso brano: no");
+        assert!(rileggi_copertina(Some(&a), &chiave("Innuendo", "Queen", "Spotify.exe")));
+        assert!(rileggi_copertina(Some(&a), &chiave("Bohemian Rhapsody", "Queen Live", "Spotify.exe")));
+        assert!(rileggi_copertina(Some(&a), &chiave("Bohemian Rhapsody", "Queen", "MSEdge")));
+    }
+
+    #[test]
+    fn si_consegnano_solo_le_letture_cambiate() {
+        let lettura = |riproduzione| LetturaMedia {
+            titolo: "Bohemian Rhapsody".into(),
+            artista: "Queen".into(),
+            app_id: "Spotify.exe".into(),
+            riproduzione,
+            tempo: None,
+            copertina: None,
+        };
+        let mut ultima = None;
+        assert!(da_consegnare(&mut ultima, &None), "la prima sempre, anche senza sessione");
+        assert!(!da_consegnare(&mut ultima, &None));
+        assert!(da_consegnare(&mut ultima, &Some(lettura(Riproduzione::Suona))));
+        assert!(!da_consegnare(&mut ultima, &Some(lettura(Riproduzione::Suona))));
+        assert!(da_consegnare(&mut ultima, &Some(lettura(Riproduzione::Pausa))));
+        assert!(da_consegnare(&mut ultima, &None));
+    }
+}

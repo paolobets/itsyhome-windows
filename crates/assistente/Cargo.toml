@@ -79,6 +79,12 @@ windows = { version = "0.62.2", features = [
     # «Non disturbare» di Windows (F4, Task 2): `ToastNotificationManagerForUser.NotificationMode`,
     # l'unica API documentata che lo dice (vedi `sistema::non_disturbare`).
     "UI_Notifications",
+    # Servizio media (G1, Task 3): la sessione multimediale corrente (`Media_Control`), la sua
+    # copertina come flusso (`Storage_Streams`) ridotta a 64 × 64 col decodificatore di Windows
+    # (`Graphics_Imaging`, D6: nessun crate d'immagini nuovo).
+    "Media_Control",
+    "Storage_Streams",
+    "Graphics_Imaging",
 ] }
 # `#[implement]` (callback COM di Core Audio): la macro scrive `::windows_core`, quindi serve come
 # dipendenza diretta (stessa versione di `windows`, già nel Cargo.lock).

@@ -16,6 +16,9 @@ pub mod batterie_bt;
 pub mod browser;
 pub mod inattivita;
 pub mod istanza;
+// Il servizio media: solo Windows; fuori da Windows c'è solo nei test (la parte pura).
+#[cfg(any(windows, test))]
+pub mod media;
 pub mod menu;
 pub mod movimento;
 pub mod non_disturbare;
