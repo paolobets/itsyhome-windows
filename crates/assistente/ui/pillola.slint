@@ -517,13 +517,13 @@ export component Pillola inherits Window {
             width: self.ingombro;
             height: parent.height;
 
-            // Il puntino: qualcosa è in attesa. Fermo, PIENO e accanto agli occhi (spec §5.8,
-            // giro grafico A19): a destra dell'occhio destro, alla sua quota, 5 × 5 col colore del
-            // livello e un leggero bagliore. Sta fra l'occhio e il lato destro (mai a contatto:
-            // la distanza dal lato è 12). Il bloccante non ha puntino (resta larga).
+            // Il puntino: qualcosa è in attesa. Fermo, PIENO (giro grafico A19) e sotto, al centro
+            // fra i due occhi (spec §5.8; accanto all'occhio destro non piaceva a Paolo nella prova
+            // dal vivo dell'11/12): 5 × 5 col colore del livello e un leggero bagliore, dentro la
+            // pillola. Il bloccante non ha puntino (resta larga).
             if aspetto == AspettoPillolaUi.puntino: Rectangle {
-                x: parent.width + 4px;
-                y: (parent.height - self.height) / 2;
+                x: (parent.width - self.width) / 2;
+                y: parent.height - 8px;
                 width: 5px;
                 height: 5px;
                 border-radius: self.height / 2;

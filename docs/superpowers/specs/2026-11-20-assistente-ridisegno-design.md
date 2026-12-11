@@ -335,7 +335,7 @@ Tre altezze come TwoCode (32 / 36 / 40), orecchie di 10 px, luce dal basso nel c
 - **Bloccante** (permesso) **540 × 40, ferma** *(dalla bozza approvata: progetto + comando mono + «+N» + due pulsanti
   non stanno in 440)*: occhi sorpresi, nome della sessione, comando in mono, «Nega» col fuoco iniziale, «Consenti»
   bianco, Ctrl+Invio; testo tagliato → il secondo pulsante diventa «Apri» (dec. 11).
-- **Attenzione**: icona del modulo + fatto, larga per 20 s poi puntino accanto agli occhi; al più un allargamento ogni
+- **Attenzione**: icona del modulo + fatto, larga per 20 s poi puntino sotto, fra gli occhi; al più un allargamento ogni
   10 min per modulo.
 - **Fatto**: occhi ^ ^ (chiari, `occhio-fatto`), luce verde acqua finché non guardi, poi sfuma in 2,8 s e torna il riposo.
 - **Precedenza** (nessuna rotazione): bloccante di qualunque modulo → attenzione nuova → attività del primo modulo

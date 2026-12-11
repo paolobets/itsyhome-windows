@@ -9609,14 +9609,15 @@ mod accessibilita {
         assert!(ElementHandle::find_by_accessible_label(&p, "ItsyHome, Non disturbare").next().is_none());
     }
 
-    /// G A19: il puntino è pieno e sta accanto agli occhi, non sotto (e nessun anello nel codice).
+    /// G A19 e prova dal vivo di Paolo (11/12): il puntino è pieno e sta sotto, al centro fra i
+    /// due occhi (accanto all'occhio destro non piaceva); nessun anello nel codice.
     #[test]
-    fn puntino_pieno_accanto_agli_occhi() {
+    fn puntino_pieno_sotto_fra_gli_occhi() {
         let pillola = include_str!("../ui/pillola.slint");
         let puntino = &pillola[pillola.find("if aspetto == AspettoPillolaUi.puntino: Rectangle {").expect("puntino")..];
         let puntino = &puntino[..puntino.find("\n            }").expect("fine del puntino")];
-        assert!(puntino.contains("x: parent.width + 4px;"), "accanto all'occhio destro: {puntino}");
-        assert!(puntino.contains("y: (parent.height - self.height) / 2;"), "alla quota degli occhi");
+        assert!(puntino.contains("x: (parent.width - self.width) / 2;"), "al centro fra gli occhi: {puntino}");
+        assert!(puntino.contains("y: parent.height - 8px;"), "sotto gli occhi, dentro la pillola");
         assert!(puntino.contains("background: Tema.colore-livello(livello);"), "pieno per ogni livello");
         assert!(!puntino.contains("border-width") && !puntino.contains("transparent"), "mai un anello");
     }
