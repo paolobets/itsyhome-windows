@@ -42,3 +42,6 @@ npm-debug.log*
 
 # Cargo workspace v3
 /target/
+
+# Grafo della conoscenza (graphify), locale
+graphify-out/
