@@ -7,7 +7,7 @@
 //! cambiato (`aggiorna_modello` tocca solo le righe diverse) e il tono dell'isola solo se è
 //! diverso da quello mostrato.
 
-use super::{aggiorna_modello, azione_delicata, luci_accese_ora, Ponte};
+use super::{aggiorna_modello, azione_delicata, luci_accese_ora, ponte, Ponte, MARGINE_SVEGLIA};
 use crate::attenzione::Livello;
 use crate::claude;
 use crate::delicata::Esito;
@@ -15,12 +15,15 @@ use crate::finestra_impostazioni::{apri_al_punto, PUNTO_CASA, PUNTO_CHIAVE, PUNT
 use crate::moduli::panoramica::ModoPanoramica;
 use crate::moduli::modulo::{attivo, interruttori, spegnibile};
 use crate::moduli::registro::{con_attivo, tono_ui};
-use crate::moduli::{agenti, casa, collegamenti, pagina_agenti, pagina_casa, pagina_collegamenti, pc, Riassunto};
+use crate::moduli::{agenti, casa, collegamenti, pagina_agenti, pagina_casa, pagina_collegamenti, pc, Riassunto, Tono};
 use crate::orologio::adesso_unix;
 use crate::pannello::schede_ui;
 use crate::{Pannello, TonoModuloUi};
-use slint::ModelRc;
-use std::time::Instant;
+use slint::{Model, ModelRc};
+use std::time::{Duration, Instant};
+
+/// D5: la `misura` di una carta si ricalcola al più ogni 5 s (e solo se si vede: `misura_serve`).
+pub(super) const PASSO_MISURA: Duration = Duration::from_secs(5);
 
 /// L'id con cui la guardia delle azioni delicate riconosce un elemento: «modulo/azione».
 fn id_delicata(modulo: &str, azione: &str) -> String {
@@ -90,6 +93,10 @@ impl Ponte {
             let config = self.casa.con_config(|c| c.moduli.clone());
             self.registro.borrow_mut().ricostruisci(&config);
             self.avvia_o_ferma(id, acceso);
+            // Spento, le sue attività spariscono dalla pillola e la sua sveglia non serve più.
+            let ora = Instant::now();
+            self.aggiorna_umore_a(ora);
+            self.arma_sveglia_moduli(ora);
             // Il modello delle carte sempre; schede, fascia e Orologio solo a pannello aperto
             // (all'apertura `moduli_nel_pannello` li riscrive dal registro).
             self.moduli_scrivi();
@@ -98,7 +105,7 @@ impl Ponte {
     }
 
     /// Avvia o ferma il modulo con una vita propria che ha questo id (G1.4: la Musica). Per un
-    /// modulo senza (oggi tutti) non c'è niente da fare.
+    /// modulo senza (i quattro di F1) non c'è niente da fare.
     fn avvia_o_ferma(&self, id: &str, acceso: bool) {
         if let Some(m) = self.moduli_vivi.borrow_mut().iter_mut().find(|m| m.identita().id == id) {
             if acceso {
@@ -109,10 +116,68 @@ impl Ponte {
         }
     }
 
-    /// Solo nei test: un modulo con una vita propria, come farà la Musica (G1.4).
+    /// Solo nei test: un modulo con una vita propria (la Musica col servizio media finto).
     #[cfg(test)]
     pub fn usa_modulo_vivo(&self, m: Box<dyn crate::moduli::modulo::Modulo>) {
         self.moduli_vivi.borrow_mut().push(m);
+    }
+
+    /// Gli id dei moduli vivi.
+    fn ids_vivi(&self) -> Vec<&'static str> {
+        self.moduli_vivi.borrow().iter().map(|m| m.identita().id).collect()
+    }
+
+    /// La sveglia singola dei moduli vivi: al più vicino dei loro `prossimo_cambio` (la pausa che
+    /// sparisce dalla pillola, la carta che dimentica il brano); nessuno, nessuna sveglia.
+    pub(super) fn arma_sveglia_moduli(&self, ora: Instant) {
+        let prossimo = self.moduli_vivi.borrow().iter().filter_map(|m| m.prossimo_cambio(ora)).min();
+        match prossimo {
+            Some(tra) => self.sveglia_moduli.start(slint::TimerMode::SingleShot, tra + MARGINE_SVEGLIA, || {
+                if let Some(p) = ponte() {
+                    p.sveglia_moduli_scattata_alle(Instant::now());
+                }
+            }),
+            None => self.sveglia_moduli.stop(),
+        }
+    }
+
+    /// La sveglia dei moduli vivi è scattata (`ora`): le loro carte, la pillola e la sveglia dopo.
+    pub(crate) fn sveglia_moduli_scattata_alle(&self, ora: Instant) {
+        for id in self.ids_vivi() {
+            self.moduli_aggiorna(id);
+        }
+        self.aggiorna_umore_a(ora);
+        self.arma_sveglia_moduli(ora);
+    }
+
+    /// D5: il ricalcolo della `misura` serve solo a pannello aperto (`p`) sulla Panoramica, per la
+    /// carta visibile (nell'Orologio solo le tessere) di un modulo vivo al lavoro con una misura.
+    fn misura_serve(&self, p: Option<&Pannello>) -> bool {
+        let Some(p) = p.filter(|p| self.modelli_vivi.get() && p.get_vista() == "panoramica") else { return false };
+        let orologio = ModoPanoramica::da_indice(p.get_panoramica_mostrata()) == ModoPanoramica::Orologio;
+        let tessere: Vec<i32> = if orologio { p.get_tessere().iter().collect() } else { Vec::new() };
+        let r = self.registro.borrow();
+        let ordine = r.ordine_id();
+        self.ids_vivi().into_iter().any(|id| {
+            let visibile = ordine.iter().position(|o| *o == id).is_some_and(|i| !orologio || tessere.contains(&(i as i32)));
+            visibile && r.riassunto(id).is_some_and(|x| x.misura.is_some() && x.tono == Tono::Attivo)
+        })
+    }
+
+    /// Accende o spegne il ricalcolo della misura (D5) secondo `misura_serve`: un timer da
+    /// `PASSO_MISURA` solo mentre serve.
+    pub(super) fn segui_misura(&self, p: Option<&Pannello>) {
+        if !self.misura_serve(p) {
+            self.sveglia_misura.stop();
+        } else if !self.sveglia_misura.running() {
+            self.sveglia_misura.start(slint::TimerMode::Repeated, PASSO_MISURA + MARGINE_SVEGLIA, || {
+                if let Some(p) = ponte() {
+                    for id in p.ids_vivi() {
+                        p.moduli_aggiorna(id);
+                    }
+                }
+            });
+        }
     }
 
     /// Gli interruttori di Impostazioni › Isola › Moduli dalla configurazione (solo le righe
@@ -158,6 +223,9 @@ impl Ponte {
             // Un tono che cambia fa entrare o uscire un compatto (G0.3).
             crate::pannello::scrivi_orologio(p, &self.registro.borrow());
         }
+        // La misura di una carta al lavoro si ricalcola solo se si vede (D5): carte, modalità o
+        // tessere cambiate possono accendere o spegnere il ricalcolo.
+        self.segui_misura(p);
     }
 
     /// Riscrive le schede della barra per la vista di adesso (geometria, segni, nomi per Narrator)
@@ -173,7 +241,8 @@ impl Ponte {
     /// dell'isola, scritti una volta sola.
     pub fn moduli_nel_pannello(&self, p: &Pannello) {
         if self.moduli_vecchi.replace(false) {
-            for id in ["agenti", "casa", "collegamenti"] {
+            // Anche i moduli vivi (la Musica): una lettura arrivata a pannello chiuso si vede ora.
+            for id in ["agenti", "casa", "collegamenti"].into_iter().chain(self.ids_vivi()) {
                 if let Some(r) = self.riassunto_di(id) {
                     self.moduli_accetta(id, r);
                 }
@@ -196,7 +265,7 @@ impl Ponte {
     }
 
     /// Il riassunto di un modulo dai dati che il ponte tiene (il PC no: i suoi campioni arrivano
-    /// dal thread del pannello, `moduli_aggiorna_con`).
+    /// dal thread del pannello, `moduli_aggiorna_con`); per un modulo vivo, il suo (`Modulo`).
     fn riassunto_di(&self, id: &str) -> Option<Riassunto> {
         match id {
             "agenti" => {
@@ -212,7 +281,7 @@ impl Ponte {
                 Some(casa::riassunto_con_eta(&stato, menu.as_deref(), accese, dati.as_deref(), self.casa_fuori_da()))
             }
             "collegamenti" => Some(self.casa.con_config(|c| collegamenti::riassunto(&c.collegamenti))),
-            _ => None,
+            _ => self.moduli_vivi.borrow().iter().find(|m| m.identita().id == id).map(|m| m.riassunto(Instant::now())),
         }
     }
 
@@ -261,6 +330,7 @@ impl Ponte {
         // La guardia di I1 (revisione finale di F3): un'azione nuova sulla carta di Casa nasce dove
         // c'era l'altra («Riprova» → «Spegni tutte» alla connessione, nella stessa casella).
         let azione = (id == "casa").then(|| r.azione.as_ref().map_or("", |a| a.id));
+        let r = self.misura_al_passo(id, r, Instant::now());
         let esito = self.registro.borrow_mut().aggiorna(id, r);
         if let (Some(azione), Ok(_)) = (azione, &esito) {
             if self.azione_carta_casa.replace(azione) != azione && !azione.is_empty() {
@@ -271,6 +341,23 @@ impl Ponte {
             eprintln!("riassunto scartato: {e}");
             false
         })
+    }
+
+    /// D5: se di un riassunto cambia solo la `misura` e l'ultima è stata scritta da meno di
+    /// `PASSO_MISURA`, resta quella di prima (le letture del tempo della Musica non ridisegnano la
+    /// carta più di una volta ogni 5 s); ogni altro cambio passa subito con la misura nuova.
+    fn misura_al_passo(&self, id: &'static str, mut r: Riassunto, ora: Instant) -> Riassunto {
+        let prima = self.registro.borrow().riassunto(id).map(|p| p.misura);
+        let Some(prima) = prima.filter(|&m| m != r.misura) else { return r };
+        let solo_misura = self.registro.borrow().riassunto(id).is_some_and(|p| *p == Riassunto { misura: p.misura, ..r.clone() });
+        let mut alle = self.misura_alle.borrow_mut();
+        let recente = alle.get(id).is_some_and(|&t| ora.saturating_duration_since(t) < PASSO_MISURA);
+        if solo_misura && recente && prima.is_some() && r.misura.is_some() {
+            r.misura = prima;
+        } else {
+            alle.insert(id, ora);
+        }
+        r
     }
 
     /// Il livello delle voci «In attesa» per modulo.
@@ -325,6 +412,20 @@ impl Ponte {
     /// quelli dei moduli (`agenti::TERMINALE`…). Va chiamata solo subito dopo il gesto dell'utente.
     pub fn azione_modulo(&self, modulo: &str, azione: &str) {
         self.azione_modulo_alle(modulo, azione, Instant::now());
+    }
+
+    /// Il clic (o Invio) sul corpo di una carta senza pagina (`corpo-carta` del pannello): la
+    /// Musica porta in primo piano l'app che suona (D7). Va chiamata solo subito dopo il gesto.
+    pub fn corpo_carta(&self, modulo: &str) {
+        if self.dal_velo_inerte(Instant::now()) {
+            return;
+        }
+        #[cfg(any(windows, test))]
+        if modulo == crate::moduli::MUSICA.id {
+            self.musica_in_primo_piano();
+        }
+        #[cfg(not(any(windows, test)))]
+        let _ = modulo;
     }
 
     /// L'azione delicata di una carta (ridisegno F5, Task 6): «tieni premuto» è partito.
@@ -489,7 +590,14 @@ impl Ponte {
                 }
             }
             ("collegamenti", collegamenti::AGGIUNGI) => apri_al_punto(PUNTO_COLLEGAMENTI, || self.chiedi_impostazioni()),
-            _ => eprintln!("azione di modulo sconosciuta: {modulo} {azione}"),
+            // Le azioni dei moduli vivi le esegue il modulo (la Musica: avvia/pausa, solo con una
+            // sessione).
+            _ => {
+                let eseguita = self.moduli_vivi.borrow_mut().iter_mut().any(|m| m.identita().id == modulo && m.azione(azione));
+                if !eseguita {
+                    eprintln!("azione di modulo sconosciuta: {modulo} {azione}");
+                }
+            }
         }
     }
 

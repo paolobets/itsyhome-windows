@@ -142,6 +142,9 @@ fn main() -> Result<(), slint::PlatformError> {
     let cervello = Rc::new(RefCell::new(Cervello::new(Instant::now())));
     let ponte = ponte::collega(casa.clone(), segreti, &pillola, cervello, forzato, errore_import);
     let ponte_servizi = ponte.clone();
+    // La Musica (G1.4, solo Windows): il servizio media parte ora se è accesa nelle Impostazioni.
+    #[cfg(windows)]
+    ponte.avvia_musica();
     // Claude Code (M3): se è collegato, l'ascolto degli hook parte ora.
     ponte::con_claude::avvia_se_collegato(&ponte);
     // Chiave da amministratore (M3, Task 8): se c'è, la prima lettura fra 60 s e poi ogni 3 ore.

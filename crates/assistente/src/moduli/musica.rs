@@ -6,10 +6,6 @@
 //! non aspettano nulla. L'avanzamento sta nella `misura` del riassunto (la linea in fondo alla
 //! carta), mai in un testo che conta i secondi.
 
-// Le funzioni le chiama il ponte da G1.4 (e il servizio media da G1.3): fino ad allora le usano
-// solo i test. Si toglie con G1.4.
-#![allow(dead_code)]
-
 use super::misura::{accorcia, Stile, MARGINE, SPAZIO_R1};
 use super::{massimo, riga, Azione, Riassunto, Tono, R1};
 use crate::arbitro::Attivita;

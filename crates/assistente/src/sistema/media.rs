@@ -63,10 +63,6 @@
 //! lettura si consegna solo se diversa dall'ultima. La chiusura aspetta il thread al più
 //! `ATTESA_CHIUSURA`.
 
-// Il ponte collega `Media` in G1.4: fino ad allora tipi e funzioni li usano solo i test (e il
-// thread, che nessuno avvia). Tolto in G1.4.
-#![allow(dead_code)]
-
 use crate::moduli::musica::Riproduzione;
 use std::time::Duration;
 
@@ -209,9 +205,8 @@ pub fn da_consegnare(ultima: &mut Option<Option<LetturaMedia>>, letta: &Option<L
     true
 }
 
-// Lo usa il ponte da G1.4: fino ad allora nessuno lo importa. Tolto in G1.4.
+// Lo avvia il ponte (`ponte::con_musica`, G1.4).
 #[cfg(windows)]
-#[allow(unused_imports)]
 pub use winrt::Media;
 
 /// Il thread `media`: WinRT nell'appartamento multithread, mai sul thread dell'interfaccia.

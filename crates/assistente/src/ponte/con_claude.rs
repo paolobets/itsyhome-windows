@@ -875,6 +875,8 @@ impl Ponte {
         self.vista_pagina(vista.as_str());
         // La scheda della vista nuova si allarga col nome (la capsula scivola).
         self.scrivi_schede(p);
+        // La misura delle carte si ricalcola solo nella Panoramica (D5).
+        self.segui_misura(Some(p));
     }
 
     /// La Coda si apre (vero) o si chiude (altra vista, pannello chiuso). È una superficie che
@@ -1358,17 +1360,20 @@ impl Ponte {
         self.mostrato.borrow().as_ref().is_some_and(|v| matches!(v.mostra, crate::arbitro::Mostra::Attivita { .. }))
     }
 
-    /// Le attività e i fatti di Agenti per l'arbitro. Ai fatti delle sessioni si aggiunge
+    /// Le attività e i fatti di Agenti (e le attività dei moduli vivi) per l'arbitro. Ai fatti delle sessioni si aggiunge
     /// l'istante in cui sono stati guardati (`fatti_visti`: le sessioni sanno solo `vista`, e quelli
     /// che sfumano non li danno più), e si tolgono quelli sostituiti da un'attività più nuova dello
     /// stesso modulo, che altrimenti tornerebbero quando l'attività sparisce (revisione del Task 1).
     /// La fine di ogni fatto è quella vista la prima volta (`fatti_finiti`, revisione finale I1):
     /// un `idle_prompt` dopo lo `Stop` non la sposta più.
     pub(super) fn attivita_e_fatti(&self, ora: Instant) -> (Vec<crate::arbitro::Attivita>, Vec<crate::arbitro::Fatto>) {
-        let (attivita, mut fatti) = {
+        let (mut attivita, mut fatti) = {
             let s = self.claude_sessioni.borrow();
             (claude::attivita_di_agenti(&s, ora), claude::fatti_di_agenti(&s, ora))
         };
+        // Le attività dei moduli vivi (G1.4: la Musica che suona o è in pausa da poco); l'arbitro
+        // le ordina con l'ordine dell'utente.
+        attivita.extend(self.moduli_vivi.borrow().iter().flat_map(|m| m.attivita(ora)));
         {
             let mut finiti = self.fatti_finiti.borrow_mut();
             finiti.retain(|id, _| fatti.iter().any(|f| &f.id == id));

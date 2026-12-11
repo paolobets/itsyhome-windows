@@ -47,6 +47,9 @@ use std::time::{Duration, Instant};
 pub(crate) mod con_claude;
 mod con_coda;
 mod con_moduli;
+// La Musica (G1, Task 4): solo su Windows; nei test si compila ovunque, col servizio media finto.
+#[cfg(any(windows, test))]
+mod con_musica;
 mod con_pagine;
 mod con_ricerca;
 use con_pagine::CampionePc;
@@ -848,8 +851,17 @@ pub struct Ponte {
     /// o no (sopravvive alla finestra, come gli altri modelli). Vedi `con_moduli`.
     interruttori_moduli: Rc<VecModel<crate::InterruttoreModuloUi>>,
     /// I moduli con una vita propria (`moduli::modulo::Modulo`): li avvia e li ferma
-    /// l'interruttore. Oggi nessuno (i quattro di F1 sono funzioni pure); la Musica da G1.4.
+    /// l'interruttore. Oggi solo la Musica, su Windows (G1.4, `con_musica`); i quattro di F1 sono
+    /// funzioni pure.
     moduli_vivi: RefCell<Vec<Box<dyn crate::moduli::modulo::Modulo>>>,
+    /// La sveglia singola dei moduli vivi, al più vicino dei loro `prossimo_cambio` (G1.4: la
+    /// pausa della Musica che sparisce dalla pillola, la carta che dimentica il brano).
+    sveglia_moduli: slint::Timer,
+    /// Il ricalcolo della `misura` delle carte (D5, ogni `PASSO_MISURA`): gira solo a pannello
+    /// aperto sulla Panoramica, con la carta visibile di un modulo vivo che lavora e ha una misura.
+    sveglia_misura: slint::Timer,
+    /// Quando la `misura` di ogni carta è stata scritta l'ultima volta (D5: al più ogni 5 s).
+    misura_alle: RefCell<HashMap<&'static str, Instant>>,
     /// Da chiuso è cambiato un dato dei moduli (sessioni, casa, voci): riassunti e livelli si
     /// ricalcolano all'apertura, una volta. Vero all'avvio (nessun riassunto ancora calcolato).
     moduli_vecchi: Cell<bool>,
@@ -1097,6 +1109,9 @@ pub fn collega(
         modello_schede: Rc::new(VecModel::default()),
         interruttori_moduli: Rc::new(VecModel::default()),
         moduli_vivi: RefCell::new(Vec::new()),
+        sveglia_moduli: slint::Timer::default(),
+        sveglia_misura: slint::Timer::default(),
+        misura_alle: RefCell::new(HashMap::new()),
         moduli_vecchi: Cell::new(true),
         avanzamenti: RefCell::new(Vec::new()),
         prova_avanzamento: slint::Timer::default(),
@@ -2307,6 +2322,12 @@ impl Ponte {
                 ponte.azione_modulo(&modulo, &azione);
             }
         });
+        // Il corpo di una carta senza pagina (G1.4, D7: la Musica porta davanti l'app che suona).
+        p.on_corpo_carta(|modulo| {
+            if let Some(ponte) = ponte() {
+                ponte.corpo_carta(&modulo);
+            }
+        });
         // L'azione delicata di una carta: «tieni premuto» (ridisegno F5, Task 6). Il completato
         // esegue solo se la guardia di Rust ha visto la pressione da 4 s.
         // Vero = la guardia ha rifiutato la pressione: l'interfaccia non riempie la card.
@@ -2417,7 +2438,12 @@ impl Ponte {
                 None => DallaPillola::Panoramica,
             },
             Mostra::Attenzione { voce_id } => attese.voce(voce_id).map_or(DallaPillola::Panoramica, pagina),
-            Mostra::Fatto { .. } | Mostra::Attivita { .. } if attivita_visibile && !v.modulo.is_empty() => {
+            // Un modulo senza pagina (la Musica) apre la Panoramica, dove sta la sua carta.
+            Mostra::Fatto { .. } | Mostra::Attivita { .. }
+                if attivita_visibile
+                    && !v.modulo.is_empty()
+                    && !self.registro.borrow().identita(v.modulo).is_some_and(|m| !m.pagina) =>
+            {
                 DallaPillola::Vista(v.modulo)
             }
             Mostra::Riposo { puntino: Some(_) } => DallaPillola::Vista("coda"),
@@ -2485,6 +2511,8 @@ impl Ponte {
         self.vista_coda(false);
         *self.pannello.borrow_mut() = slint::Weak::default();
         self.modelli_vivi.set(false);
+        // Nessuna carta in vista: la misura non si ricalcola (D5).
+        self.segui_misura(None);
         self.collegamento_aperto.set(false);
         // L'elenco è stato guardato: i «fatto» di Claude Code sono visti. Prima la sfumatura dei
         // fatti (da adesso, con la pillola che ricompare), poi le sessioni viste: dopo non

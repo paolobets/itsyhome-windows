@@ -148,6 +148,25 @@ fn shell_execute(cosa: &str) -> Result<(), String> {
     }
 }
 
+/// Apre (o porta davanti) un'app impacchettata dal suo AUMID (G1.4, D7: l'app che suona): la
+/// shell risolve `shell:AppsFolder\<AUMID>` col verbo «open» (`ShellExecuteW`, riuscito oltre 32).
+/// Solo quell'inizio, niente spazi, virgolette né caratteri di controllo (`ammesso_app`).
+#[cfg(all(windows, not(test)))]
+pub fn apri_app(uri: &str) -> Result<(), String> {
+    if !ammesso_app(uri) {
+        return Err("app non ammessa".into());
+    }
+    shell_execute(uri)
+}
+
+/// L'unica forma che `apri_app` accetta: `shell:AppsFolder\` seguito da un id senza spazi,
+/// virgolette né caratteri di controllo.
+#[cfg_attr(not(windows), allow(dead_code))]
+pub fn ammesso_app(uri: &str) -> bool {
+    uri.strip_prefix("shell:AppsFolder\\")
+        .is_some_and(|id| !id.is_empty() && !id.chars().any(|c| c.is_whitespace() || c.is_control() || c == '"'))
+}
+
 /// Ultima difesa se in futuro qualcuno chiamasse `apri` senza passare da
 /// `collegamenti::valida_indirizzo`: solo `http://` o `https://`, niente spazi né virgolette.
 pub fn ammesso(url: &str) -> bool {
@@ -158,6 +177,15 @@ pub fn ammesso(url: &str) -> bool {
 #[cfg(test)]
 mod test {
     use super::*;
+
+    /// G1.4, D7: solo `shell:AppsFolder\<AUMID>`, senza nulla che la shell possa leggere come altro.
+    #[test]
+    fn solo_app_impacchettate() {
+        assert!(ammesso_app("shell:AppsFolder\\SpotifyAB.SpotifyMusic_zpdnekdrzrea0!Spotify"));
+        for no in ["shell:AppsFolder\\", "shell:AppsFolder\\a b", "shell:AppsFolder\\a\"b", "shell:AppsFolder\\a\nb", "https://x", "Spotify.exe", "shell:Startup"] {
+            assert!(!ammesso_app(no), "«{no}»");
+        }
+    }
 
     #[test]
     fn solo_http_e_https() {

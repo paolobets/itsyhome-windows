@@ -10,8 +10,9 @@ use casa_core::config::ConfigModulo;
 
 /// L'id di Agenti nei file di prima del ridisegno (la vista si chiamava «Claude»).
 const ID_DI_PRIMA: &str = "claude";
-/// Il motivo del «—» finché un modulo non ha dato il suo primo riassunto.
-const MOTIVO_AVVIO: &str = "In attesa di dati";
+/// Il motivo del «—» finché un modulo non ha dato il suo primo riassunto (anche un modulo vivo che
+/// non ha ancora letto nulla: la Musica prima della prima lettura del servizio media).
+pub const MOTIVO_AVVIO: &str = "In attesa di dati";
 /// La parola della carta coperta dalla voce che ti aspetta (spec §5.5, G0.2).
 const COPERTA: &str = "Aspetta";
 
@@ -196,6 +197,12 @@ impl Registro {
             cambiato |= posto.tono() != prima;
         }
         cambiato
+    }
+
+    /// L'ultimo riassunto accettato di un modulo (D5: il ponte tiene ferma la `misura` fra un
+    /// ricalcolo e l'altro); `None` per un modulo che non c'è.
+    pub fn riassunto(&self, id: &str) -> Option<&Riassunto> {
+        self.posto(id).map(|p| &p.riassunto)
     }
 
     /// Il titolo della testata di pagina che il registro tiene per un modulo, per i test che lo

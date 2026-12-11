@@ -5,22 +5,21 @@
 //! continuo).
 //!
 //! I quattro moduli di F1 (Agenti, Casa, PC, Collegamenti) **non** lo implementano: restano funzioni
-//! pure sopra il `Ponte` e sono sempre accesi (D4). Il primo a implementarlo è la Musica (G1.4);
-//! fino ad allora il ponte non ne tiene nessuno e accendere o spegnere un modulo cambia solo il
-//! registro (`Ponte::cambia_modulo_attivo`).
+//! pure sopra il `Ponte` e sono sempre accesi (D4). Il primo a implementarlo è la Musica (G1.4,
+//! `ponte::con_musica::ModuloMusica`): il ponte ne chiede riassunto, attività e prossimo cambio
+//! attraverso questo contratto.
 
 use super::{Identita, Riassunto};
 use crate::arbitro::Attivita;
 use crate::InterruttoreModuloUi;
 use casa_core::config::ConfigModulo;
+use std::any::Any;
 use std::time::{Duration, Instant};
 
 /// Un modulo con una vita sua. Il ponte lo avvia solo se è acceso nella configurazione e lo ferma
-/// (liberando osservatori e thread) quando lo si spegne.
-// I metodi oltre ad avvia/ferma li chiama il ponte da G1.4 (Musica): fino ad allora nessun
-// modulo li implementa.
-#[allow(dead_code)]
-pub trait Modulo {
+/// (liberando osservatori e thread) quando lo si spegne. `Any`: il ponte ritrova il suo tipo per
+/// ciò che non sta nel contratto (le letture del servizio media della Musica).
+pub trait Modulo: Any {
     fn identita(&self) -> &'static Identita;
     fn avvia(&mut self);
     fn ferma(&mut self);

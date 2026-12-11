@@ -280,6 +280,9 @@ export component Pannello inherits Window {
     // Il bottone d'azione di una carta: (id del modulo, id dell'azione). Lo traduce Rust
     // (`Ponte::azione_modulo`).
     callback azione-modulo(string, string);
+    // Il corpo di una carta senza pagina (G1.4): l'id del modulo. Per la Musica Rust porta davanti
+    // l'app che suona (D7, `Ponte::corpo_carta`); se nulla corrisponde il pannello resta aperto.
+    callback corpo-carta(string);
     // L'azione delicata di una carta (ridisegno F5, Task 6): «tieni premuto» premuto, rilasciato o
     // annullato (puntatore uscito, pannello chiuso, azione cambiata), completato dal timer da 4 s
     // (id del modulo, id dell'azione). La guardia vera la tiene Rust (`delicata::Delicata`): il
@@ -1267,6 +1270,9 @@ export component Pannello inherits Window {
             root.filtro-pagina("casa", "casa.luci");
         } else if (scheda-di(moduli[k].id) >= 0) {
             apri(scheda-di(moduli[k].id), moduli[k].id);
+        } else {
+            // Un modulo senza pagina (la Musica): lo decide Rust (D7).
+            root.corpo-carta(moduli[k].id);
         }
     }
 

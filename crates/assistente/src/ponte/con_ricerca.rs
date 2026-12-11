@@ -48,6 +48,8 @@ fn risultato_ui(v: &Voce) -> RisultatoUi {
     // Narrator legge titolo, contesto e valore, in quest'ordine (poi, per HIRIS, il suo tasto).
     let con_valore = |base: String| if v.valore.is_empty() { base } else { format!("{base}, {}", v.valore) };
     let narratore = match v.genere {
+        // Un modulo senza pagina (la Musica) porta alla sua carta nella Panoramica: niente «pagina».
+        Genere::Modulo if v.destinazione == Destinazione::Modulo("panoramica") => format!("{}, carta della Panoramica", v.titolo),
         Genere::Modulo => format!("{}, pagina", v.titolo),
         Genere::Hiris => format!("{}, Ctrl Invio", con_valore(v.titolo.clone())),
         _ if sotto.is_empty() => con_valore(v.titolo.clone()),
@@ -462,6 +464,10 @@ mod test {
         let destinazione = |id: &str| p.ricerca_voci.borrow().iter().find(|v| v.id == id).map(|v| v.destinazione.clone());
         assert_eq!(destinazione("musica"), Some(Destinazione::Modulo("panoramica")));
         assert_eq!(destinazione("casa"), Some(Destinazione::Modulo("casa")));
+        // G1.4: Narrator non dice «pagina» per un modulo che non ne ha una.
+        let narratore = |id: &str| p.ricerca_modello.iter().find(|r| r.id == id).map(|r| r.narratore.to_string());
+        assert_eq!(narratore("musica").as_deref(), Some("Musica, carta della Panoramica"));
+        assert_eq!(narratore("casa").as_deref(), Some("Casa, pagina"));
     }
 
     /// Dopo `ricerca-chiusa` (o la chiusura del pannello) l'indice non è più in memoria: né i
