@@ -7,7 +7,7 @@
 //   se è un numero) e riga 12. Quando il bottone d'azione si vede, valore e riga si accorciano
 //   di 38 px (§13.6): l'ellissi non finisce mai sotto il bottone. La luce sale dal basso per i
 //   toni che ce l'hanno. Nessun testo è per Narrator: il nome intero lo porta il `Posto`.
-// - `Posto`: uno dei 4 posti fissi del pool di fuoco (mai dentro `if`/`for`, spike 11 §1). Il fuoco
+// - `Posto`: uno degli 8 posti fissi del pool di fuoco (mai dentro `if`/`for`, spike 11 §1). Il fuoco
 //   vero sta nel `Fuoco` del corpo (nome per Narrator dal modello) e in quello del bottone
 //   d'azione; il bottone c'è solo se il modulo ha un'azione (§13.9: nessun nodo vuoto per
 //   Narrator) e si vede al passaggio o col fuoco sulla carta (dissolvenza 120 ms); nella tessera
@@ -180,6 +180,10 @@ export component Posto inherits Rectangle {
     in property <int> k;
     in property <ModuloUi> modulo;
     in property <bool> presente;
+    // Coperta dalla voce che ti aspetta (G0.2, prima riga con 5+ moduli): niente passaggio, clic,
+    // fuoco né azione finché la voce è lì; la parola «Aspetta» e il nome per Narrator li scrive
+    // Rust nel modulo.
+    in property <bool> coperta;
     // Il bersaglio della Panoramica col fuoco (-1 nessuno) e se l'anello si vede (da tastiera).
     in property <int> fuoco: -1;
     in property <bool> anello;
@@ -190,9 +194,9 @@ export component Posto inherits Rectangle {
     in property <bool> azione-sempre;
     // Il pannello è aperto sulla Panoramica: fuori da qui un «tieni premuto» in corso si annulla.
     in property <bool> attiva: true;
-    out property <bool> sopra: area.has-hover || area-azione.has-hover || tieni.sopra;
+    out property <bool> sopra: !coperta && (area.has-hover || area-azione.has-hover || tieni.sopra);
     // Il bottone si vede sempre (tessera) o al passaggio o col fuoco sulla carta o sul bottone.
-    out property <bool> mostra-azione: modulo.con-azione && (azione-sempre || sopra || fuoco == k * 2 || fuoco == k * 2 + 1);
+    out property <bool> mostra-azione: modulo.con-azione && !coperta && (azione-sempre || sopra || fuoco == k * 2 || fuoco == k * 2 + 1);
     // Clic (o Narrator) sul corpo (`2k`) o sul bottone (`2k + 1`).
     callback scelta(int);
     // Il bottone d'azione sparisce col fuoco addosso: il pannello porta il fuoco sul corpo.
@@ -227,12 +231,13 @@ export component Posto inherits Rectangle {
     }
 
     area := TouchArea {
+        enabled: !root.coperta;
         mouse-cursor: pointer;
         clicked => { root.scelta(root.k * 2); }
     }
 
     corpo := Fuoco {
-        chiede: root.presente && root.fuoco == root.k * 2;
+        chiede: root.presente && !root.coperta && root.fuoco == root.k * 2;
         accessible-role: button;
         accessible-label: root.modulo.narratore;
         accessible-action-default => { root.scelta(root.k * 2); }
@@ -275,7 +280,7 @@ export component Posto inherits Rectangle {
             }
 
             Fuoco {
-                chiede: root.presente && root.modulo.con-azione && !root.modulo.azione-delicata && root.fuoco == root.k * 2 + 1;
+                chiede: root.presente && !root.coperta && root.modulo.con-azione && !root.modulo.azione-delicata && root.fuoco == root.k * 2 + 1;
                 accessible-role: button;
                 accessible-label: root.modulo.narratore-azione;
                 accessible-action-default => { root.scelta(root.k * 2 + 1); }
@@ -291,7 +296,7 @@ export component Posto inherits Rectangle {
             verbo: root.modulo.azione-testo;
             ridotto: Movimento.ridotto;
             attivo: root.attiva && root.presente && root.modulo.azione-delicata && root.mostra-azione;
-            chiede: root.presente && root.modulo.con-azione && root.modulo.azione-delicata && root.fuoco == root.k * 2 + 1;
+            chiede: root.presente && !root.coperta && root.modulo.con-azione && root.modulo.azione-delicata && root.fuoco == root.k * 2 + 1;
             premuto => { return root.tieni-premuto(root.k); }
             rilasciato => { root.tieni-rilasciato(); }
             completato => { root.tieni-completato(root.k); }

@@ -26,8 +26,10 @@ pub const ID_MENU: i32 = 320;
 pub const ID_IN_ATTESA: i32 = 330;
 /// «Non disturbare ×» della riga alta (c'è solo se l'ha acceso l'interruttore: si spegne da qui).
 pub const ID_NON_DISTURBARE: i32 = 340;
-/// I posti delle carte: la carta k è `2k`, il suo bottone d'azione `2k + 1`.
-pub const POSTI: usize = 4;
+/// I posti delle carte: la carta k è `2k`, il suo bottone d'azione `2k + 1` (con 8 posti: 0…15).
+/// Le carte stanno 4 per riga (`PER_RIGA`), in una o due righe (`righe`).
+pub const POSTI: usize = 8;
+pub const PER_RIGA: usize = 4;
 
 /// Ciò che la Panoramica mostra adesso, per l'ordine di Tab: la voce che ti aspetta (coi suoi
 /// pulsanti), il suo «+N», «Non disturbare ×» e «N in attesa ›» della riga alta, quali carte hanno l'azione, quante
@@ -46,7 +48,8 @@ pub struct Composizione {
 /// L'ordine di Tab della Panoramica: voce («Nega» → «Consenti» → «+N»), «Non disturbare ×» (se c'è,
 /// prima di «N in attesa ›» come nella riga alta), «N in attesa ›» (spec
 /// §5.9, C11: la riga alta in cima, prima delle carte), carte (corpo → azione, solo se c'è),
-/// schede, ricerca, volume (se c'è), «⋯». Con al più `POSTI` moduli nessuna carta è coperta.
+/// schede, ricerca, volume (se c'è), «⋯». Le carte coperte dalla voce (`coperta`: la prima riga
+/// con 5+ moduli) non sono tappe finché la voce si vede.
 pub fn ordine_tab(c: &Composizione) -> Vec<i32> {
     let mut ordine = Vec::new();
     if c.voce {
@@ -61,7 +64,11 @@ pub fn ordine_tab(c: &Composizione) -> Vec<i32> {
     if c.in_attesa {
         ordine.push(ID_IN_ATTESA);
     }
+    let moduli = c.azioni.len().min(POSTI);
     for (k, &azione) in c.azioni.iter().take(POSTI).enumerate() {
+        if coperta(k, moduli, c.voce) {
+            continue;
+        }
         let k = k as i32;
         ordine.push(2 * k);
         if azione {
@@ -75,6 +82,24 @@ pub fn ordine_tab(c: &Composizione) -> Vec<i32> {
     }
     ordine.push(ID_MENU);
     ordine
+}
+
+/// Le righe di carte della Griglia (spec §5.5): una fino a `PER_RIGA` moduli (sopra c'è
+/// l'orologio grande), poi due (l'ora va piccola nella riga alta).
+pub fn righe(moduli: usize) -> usize {
+    if moduli > PER_RIGA {
+        2
+    } else {
+        1
+    }
+}
+
+/// La carta k è coperta dalla voce che ti aspetta (spec §5.5): con 5+ moduli la voce sta sulla
+/// prima riga, alta come una carta, finché non rispondi. Coperta, la carta dice «Aspetta» e non
+/// è una tappa di Tab; nessuna carta si sposta. Con al più 4 moduli la voce sta al posto
+/// dell'orologio e non copre nulla.
+pub fn coperta(k: usize, moduli: usize, voce: bool) -> bool {
+    voce && righe(moduli) == 2 && k < PER_RIGA
 }
 
 /// Il bersaglio dopo (o prima) di `attuale`, in giro; un `attuale` che non è nell'elenco (nessun
@@ -352,6 +377,56 @@ mod test {
         // Le costanti sono quelle della spec.
         assert_eq!((ID_NEGA, ID_CONSENTI, ID_ALTRE, ID_SCHEDA, ID_RICERCA, ID_VOLUME, ID_MENU, ID_IN_ATTESA), (100, 101, 102, 200, 300, 310, 320, 330));
         assert_eq!(ID_NON_DISTURBARE, 340);
+    }
+
+    /// G0.2: fino a 4 moduli una riga (sotto l'orologio grande), da 5 a 8 due righe.
+    #[test]
+    fn righe_per_moduli() {
+        for n in 1..=4 {
+            assert_eq!(righe(n), 1, "{n} moduli");
+        }
+        for n in 5..=8 {
+            assert_eq!(righe(n), 2, "{n} moduli");
+        }
+    }
+
+    /// G0.2: con 5+ moduli la voce copre la prima riga, e solo finché si vede.
+    #[test]
+    fn carte_coperte_dalla_voce() {
+        for k in 0..4 {
+            assert!(coperta(k, 5, true), "carta {k} con 5 moduli e la voce");
+            assert!(coperta(k, 8, true), "carta {k} con 8 moduli e la voce");
+            assert!(!coperta(k, 8, false), "carta {k} senza voce");
+            assert!(!coperta(k, 4, true), "carta {k} con 4 moduli: la voce sta al posto dell'orologio");
+        }
+        for k in 4..8 {
+            assert!(!coperta(k, 8, true), "la seconda riga non è mai coperta: carta {k}");
+        }
+    }
+
+    /// G0.2: otto carte, tre con l'azione (1, 5, 6). Con la voce: «Nega», «Consenti», poi solo le
+    /// carte della seconda riga (le coperte 0–3 non sono tappe), schede, ricerca, volume, menu.
+    /// Senza voce tutte e otto, corpo e azione dove c'è.
+    #[test]
+    fn tab_con_otto_moduli() {
+        let otto = Composizione {
+            azioni: vec![false, true, false, false, false, true, true, false],
+            schede: 5,
+            volume: true,
+            ..Composizione::default()
+        };
+        let mut atteso = vec![100, 101, 8, 10, 11, 12, 13, 14];
+        atteso.extend(200..205);
+        atteso.extend([300, 310, 320]);
+        assert_eq!(ordine_tab(&Composizione { voce: true, ..otto.clone() }), atteso, "con la voce");
+
+        let mut atteso = vec![0, 2, 3, 4, 6, 8, 10, 11, 12, 13, 14];
+        atteso.extend(200..205);
+        atteso.extend([300, 310, 320]);
+        assert_eq!(ordine_tab(&otto), atteso, "senza voce");
+        // Le carte oltre i posti non esistono.
+        let nove = Composizione { azioni: vec![true; 9], ..Composizione::default() };
+        assert!(!ordine_tab(&nove).contains(&16), "nessun posto 8");
     }
 
     #[test]

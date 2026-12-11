@@ -3788,12 +3788,23 @@ mod accessibilita {
         p
     }
 
-    /// I quattro posti delle carte (visibili), nell'ordine.
+    /// I posti delle carte (visibili), nell'ordine: per riga, poi da sinistra.
     fn posti(p: &Pannello) -> Vec<ElementHandle> {
         let mut v: Vec<ElementHandle> =
             ElementHandle::find_by_element_type_name(p, "Posto").filter(|e| e.size().width > 0.0).collect();
-        v.sort_by(|a, b| a.absolute_position().x.total_cmp(&b.absolute_position().x));
+        v.sort_by(|a, b| {
+            let (pa, pb) = (a.absolute_position(), b.absolute_position());
+            pa.y.total_cmp(&pb.y).then(pa.x.total_cmp(&pb.x))
+        });
         v
+    }
+
+    /// G0.2: `n` moduli di prova («Prova 1»…) come li scrive il ponte, con la voce che ti aspetta
+    /// mostrata o no (le carte coperte dicono «Aspetta»).
+    fn carte_di_prova(n: usize, voce: bool) -> Vec<crate::ModuloUi> {
+        let mut r = crate::moduli::registro::Registro::con_moduli(&[], &crate::moduli::prove(n));
+        r.voce_mostrata(voce);
+        r.moduli_ui()
     }
 
     /// L'elemento `id` dentro il posto della carta `k`.
@@ -3883,6 +3894,7 @@ mod accessibilita {
             (r::ID_NEGA, r::ID_CONSENTI, r::ID_ALTRE, r::ID_SCHEDA, r::ID_RICERCA, r::ID_VOLUME, r::ID_MENU, r::ID_IN_ATTESA)
         );
         assert_eq!(b.get_non_disturbare(), r::ID_NON_DISTURBARE);
+        assert_eq!(b.get_posti(), r::POSTI as i32, "G0.2: i posti delle carte");
     }
 
     /// Con quattro moduli: l'orologio grande in alto, le carte in una riga, e nessun elemento
@@ -4047,6 +4059,115 @@ mod accessibilita {
         slint::platform::update_timers_and_animations();
         assert!(ElementHandle::find_by_accessible_label(&p, "09:45").any(|e| e.absolute_position().y >= 44.0), "l'orologio grande torna");
         assert!(!p.get_ora_riga_visibile());
+    }
+
+    /// Posizione e misura di un elemento.
+    fn misura(e: &ElementHandle) -> (f32, f32, f32, f32) {
+        let (pos, lato) = (e.absolute_position(), e.size());
+        (pos.x, pos.y, lato.width, lato.height)
+    }
+
+    /// L'orologio grande della Panoramica (l'`OrologioGrande` visibile), se c'è.
+    fn orologio_grande(p: &Pannello) -> Option<ElementHandle> {
+        ElementHandle::find_by_element_type_name(p, "OrologioGrande").find(|e| e.size().height > 0.0)
+    }
+
+    /// G0.2: con 4 moduli la Griglia è quella del Task 8 di F1: carte a x 34, 224, 414, 604 e
+    /// y 160 (alte 108, il corpo 44..268), l'orologio grande sopra, largo quanto il corpo (752) e
+    /// alto 116; l'ora piccola non c'è. Con la voce: niente orologio, la voce a y 44 alta 108.
+    #[test]
+    fn griglia_quattro_moduli_invariata() {
+        let p = pannello_panoramica(ModelRc::new(VecModel::from(carte_di_prova(4, false))));
+        let attese: Vec<_> = [34.0, 224.0, 414.0, 604.0].into_iter().map(|x| (x, 160.0, 182.0, 108.0)).collect();
+        let carte: Vec<_> = posti(&p).iter().map(misura).collect();
+        assert_eq!(carte, attese, "le carte del Task 8");
+        let orologio = orologio_grande(&p).expect("l'orologio grande");
+        assert_eq!(misura(&orologio), (34.0, 44.0, 752.0, 116.0), "l'orologio grande del Task 8");
+        assert!(!p.get_ora_riga_visibile(), "niente ora piccola");
+        assert_eq!(p.get_moduli().row_data(0).map(|m| m.parola.to_string()).as_deref(), Some(""), "nessuna carta coperta");
+
+        p.set_attese(ModelRc::new(VecModel::from(vec![permesso_corto()])));
+        slint::platform::update_timers_and_animations();
+        assert!(orologio_grande(&p).is_none(), "la voce al posto dell'orologio");
+        let voce = elemento(&p, "Ti aspetta · Agenti: Claude chiede: PowerShell npm test");
+        assert_eq!(misura(&voce), (34.0, 44.0, 752.0, 108.0));
+        assert_eq!(posti(&p).iter().map(misura).collect::<Vec<_>>(), attese, "le carte non si spostano");
+        assert_eq!(etichetta_col_fuoco(&p), "Nega");
+    }
+
+    /// G0.2: cinque moduli in Griglia: due righe, le carte 0–3 alla stessa y, la carta 4 una riga
+    /// sotto (y + 116) e allineata alla carta 0; niente orologio grande, l'ora nella riga alta.
+    #[test]
+    fn griglia_cinque_moduli_due_righe() {
+        let p = pannello_panoramica(ModelRc::new(VecModel::from(carte_di_prova(5, false))));
+        let posti = posti(&p);
+        assert_eq!(posti.len(), 5);
+        let (x0, y0, _, _) = misura(&posti[0]);
+        for (k, posto) in posti.iter().enumerate().take(4) {
+            assert_eq!(misura(posto), (x0 + 190.0 * k as f32, y0, 182.0, 108.0), "carta {k}");
+        }
+        assert_eq!(misura(&posti[4]), (x0, y0 + 116.0, 182.0, 108.0), "carta 4 una riga sotto, sotto la carta 0");
+        assert_eq!(x0, 34.0, "la prima riga piena, centrata nel corpo");
+        assert_eq!(y0 + 116.0 + 108.0, 268.0, "la seconda riga finisce dove finiva la riga sola");
+        let panoramica = ElementHandle::find_by_element_type_name(&p, "Panoramica").next().expect("la Panoramica");
+        assert_eq!(misura(&panoramica).3, 224.0, "il corpo: 2 × 108 + 8");
+        assert_eq!(p.get_moduli().row_count(), 5);
+        assert!(orologio_grande(&p).is_none(), "con 5 moduli niente orologio grande");
+        assert!(p.get_ora_riga_visibile(), "l'ora piccola nella riga alta");
+        assert!(ElementHandle::find_by_accessible_label(&p, "09:45").all(|e| e.absolute_position().y < 44.0), "solo l'ora piccola");
+        // Il nome per Narrator col totale vero.
+        assert!(p.get_moduli().row_data(4).is_some_and(|m| m.narratore.ends_with("modulo 5 di 5")));
+    }
+
+    /// G0.2: sei moduli e un permesso in attesa: la voce copre la prima riga (alta 108, alla sua
+    /// y), le carte 4–5 non si muovono, la carta 0 dice «Aspetta» a Narrator e Tab salta le
+    /// coperte (da «Consenti» alla carta 4). Alla risposta la voce sparisce e nessuna carta si è
+    /// mossa.
+    #[test]
+    fn voce_copre_la_prima_riga() {
+        use slint::platform::Key;
+        let modello = std::rc::Rc::new(VecModel::from(carte_di_prova(6, false)));
+        let p = pannello_panoramica(ModelRc::from(modello.clone()));
+        let prima: Vec<_> = posti(&p).iter().map(misura).collect();
+        assert_eq!(prima.len(), 6);
+        let voci = std::rc::Rc::new(VecModel::from(vec![permesso_corto()]));
+        // Il ponte riscrive le carte coperte insieme alla voce.
+        modello.set_vec(carte_di_prova(6, true));
+        p.set_attese(ModelRc::from(voci.clone()));
+        slint::platform::update_timers_and_animations();
+        let voce = elemento(&p, "Ti aspetta · Agenti: Claude chiede: PowerShell npm test");
+        assert_eq!(misura(&voce), (prima[0].0, prima[0].1, 752.0, 108.0), "la voce sulla prima riga");
+        let dopo: Vec<_> = posti(&p).iter().map(misura).collect();
+        assert_eq!(dopo[4..], prima[4..], "le carte 4–5 non si spostano");
+        let narratore = p.get_moduli().row_data(0).map(|m| m.narratore.to_string()).unwrap_or_default();
+        assert!(narratore.contains("Aspetta"), "{narratore}");
+        assert!(ElementHandle::find_by_accessible_label(&p, &narratore).next().is_some(), "il nome arriva alla carta");
+        assert!(p.get_ora_riga_visibile(), "l'ora resta nella riga alta");
+        assert_eq!(etichetta_col_fuoco(&p), "Nega");
+        tasto(&p, Key::Tab);
+        assert_eq!(etichetta_col_fuoco(&p), "Consenti");
+        tasto(&p, Key::Tab);
+        assert!(etichetta_col_fuoco(&p).ends_with("modulo 5 di 6"), "Tab salta le carte coperte: {}", etichetta_col_fuoco(&p));
+        // ↑ torna alla voce, ↓ scende alla prima carta non coperta; Maiusc+Tab dalla carta 4 alla voce.
+        tasto(&p, Key::UpArrow);
+        assert_eq!(etichetta_col_fuoco(&p), "Nega");
+        tasto(&p, Key::DownArrow);
+        assert!(etichetta_col_fuoco(&p).ends_with("modulo 5 di 6"), "↓ alla carta 4: {}", etichetta_col_fuoco(&p));
+        con_modificatori_pannello(&p, &[Key::Shift], Key::Tab);
+        assert_eq!(etichetta_col_fuoco(&p), "Consenti");
+        // Il clic su una carta coperta cade sulla voce, non sulla carta.
+        let (x, y) = (prima[1].0 + 20.0, prima[1].1 + 60.0);
+        p.window().dispatch_event(slint::platform::WindowEvent::PointerPressed { position: slint::LogicalPosition::new(x, y), button: slint::platform::PointerEventButton::Left });
+        p.window().dispatch_event(slint::platform::WindowEvent::PointerReleased { position: slint::LogicalPosition::new(x, y), button: slint::platform::PointerEventButton::Left });
+        assert_eq!(p.get_vista(), "panoramica", "nessuna carta coperta si apre");
+
+        // La risposta: la voce sparisce, le carte tornano visibili dove erano.
+        voci.remove(0);
+        modello.set_vec(carte_di_prova(6, false));
+        slint::platform::update_timers_and_animations();
+        assert!(ElementHandle::find_by_accessible_label(&p, "Ti aspetta · Agenti: Claude chiede: PowerShell npm test").next().is_none());
+        assert_eq!(posti(&p).iter().map(misura).collect::<Vec<_>>(), prima, "nessuna carta si è mossa");
+        assert!(!p.get_moduli().row_data(0).is_some_and(|m| m.narratore.contains("Aspetta")));
     }
 
     /// La voce che ti aspetta col fuoco su «Consenti»: (Tab da «Nega»).

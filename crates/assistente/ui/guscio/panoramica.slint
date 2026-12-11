@@ -1,12 +1,14 @@
 // La Panoramica a griglia (ridisegno F1, Task 8; spec §5.5–§5.6 e §13.8, spike 11 §1–§2): in
 // alto l'orologio grande o, al suo posto, la voce che ti aspetta; sotto le carte dei moduli in
-// una riga (182 × 108, spazio 8, gruppo centrato), che non si spostano mai. In modalità Orologio
+// una riga (182 × 108, spazio 8, gruppo centrato), che non si spostano mai. Da 5 a 8 moduli
+// (G0.2) le carte vanno su due righe e riempiono il corpo: niente orologio grande (l'ora va
+// piccola nella riga alta) e la voce che ti aspetta copre la prima riga. In modalità Orologio
 // (Task 9) gli stessi posti diventano tessere 182 × 84 sotto la fascia «parlata».
 //
 // Il fuoco da tastiera è un numero (`fuoco`) che il pannello muove con Tab (l'ordine lo calcola
-// Rust, `moduli::panoramica::ordine_tab`): `2k` il corpo della carta k, `2k + 1` il suo bottone
-// d'azione, 100/101/102 «Nega», l'altro pulsante e «+N» della voce. Le costanti sono le stesse di
-// `panoramica.rs` (un test le confronta). I bersagli sono posti fissi, mai dentro `if`/`for`: un
+// Rust, `moduli::panoramica::ordine_tab`): `2k` il corpo della carta k (k da 0 a 7), `2k + 1` il
+// suo bottone d'azione, 100/101/102 «Nega», l'altro pulsante e «+N» della voce. Le costanti sono
+// le stesse di `panoramica.rs` (un test le confronta). I bersagli sono posti fissi, mai dentro `if`/`for`: un
 // elemento distrutto col fuoco addosso lascerebbe il pannello senza tastiera.
 import { Tema, Movimento } from "../tema.slint";
 import { PulsanteTesto } from "../componenti.slint";
@@ -26,6 +28,8 @@ export global Bersagli {
     out property <int> in-attesa: 330;
     // «Non disturbare ×» della riga alta (spegnibile dall'interruttore).
     out property <int> non-disturbare: 340;
+    // I posti delle carte (G0.2: 8, due righe da 4): le carte sono i bersagli 0 … 2 × posti − 1.
+    out property <int> posti: 8;
 }
 
 // L'ora grande (Inter 700 96): cinque celle ferme, ognuna larga come la cifra più larga («0»,
@@ -178,17 +182,30 @@ export component Panoramica inherits Rectangle {
     callback tieni-rilasciato();
     callback tieni-completato(int);
 
-    property <int> carte: min(4, moduli.length);
+    // Le righe di carte (G0.2, `moduli::panoramica::righe`): nella Griglia una fino a 4 moduli
+    // (sopra l'orologio grande), due da 5 a 8 (l'ora va piccola nella riga alta: il pannello lo
+    // legge da qui). L'Orologio resta a una riga di 4 tessere (i compatti sono di G0.3).
+    out property <int> righe: !root.orologio && moduli.length > 4 ? 2 : 1;
+    property <int> carte: min(root.orologio ? 4 : Bersagli.posti, moduli.length);
+    // La prima riga centra il gruppo; la seconda comincia sotto la prima carta.
+    property <int> colonne: min(4, carte);
     property <length> passo: 182px + 8px;
-    property <length> x0: (root.width - carte * passo + 8px) / 2;
+    property <length> x0: (root.width - colonne * passo + 8px) / 2;
     property <length> alta-carta: root.orologio ? 84px : 108px;
-    property <length> y-carte: root.height - alta-carta;
+    // La y della prima riga: con due righe il corpo è pieno (altezza − 2 × 108 − 8).
+    property <length> y-carte: root.height - righe * alta-carta - (righe - 1) * 8px;
+    property <length> y-seconda: y-carte + alta-carta + 8px;
+    // Con due righe la voce che ti aspetta copre la prima (alta 108 come le carte, spec §5.5):
+    // nessuna carta si sposta; le coperte (`moduli::panoramica::coperta`) dicono «Aspetta» (la
+    // parola e il nome per Narrator li scrive Rust) e non si toccano né si raggiungono con Tab.
+    property <bool> coperte: root.voce-mostrata && righe == 2;
     property <length> alta-fascia: root.orologio ? 32px : 0px;
     // Le transizioni della voce solo nell'Orologio (la Griglia cambia di colpo, come nel Task 8).
     property <bool> anima: root.orologio && !Movimento.ridotto;
 
     orologio-el := OrologioGrande {
-        opacity: root.voce-mostrata ? 0 : 1;
+        // Con due righe di carte non c'è posto: l'ora sta piccola nella riga alta.
+        opacity: root.voce-mostrata || righe == 2 ? 0 : 1;
         animate opacity { duration: root.anima ? 160ms : 0ms; }
         // Dissolto, non c'è più (nemmeno per Narrator).
         visible: self.opacity > 0;
@@ -207,7 +224,9 @@ export component Panoramica inherits Rectangle {
         animate scala { duration: root.anima ? 280ms : 0ms; easing: ease-out; }
         visible: root.voce-mostrata;
         x: 0;
-        y: 0;
+        // Con due righe sulla prima riga, sopra le carte coperte (z), alta 108 come loro.
+        y: righe == 2 ? y-carte : 0;
+        z: 1;
         transform-scale-x: self.scala;
         transform-scale-y: self.scala;
         voce: root.voce;
@@ -238,6 +257,7 @@ export component Panoramica inherits Rectangle {
         k: 0;
         x: x0;
         y: y-carte;
+        coperta: root.coperte;
         altezza: alta-carta;
         azione-sempre: root.orologio;
         presente: root.carte > 0;
@@ -256,6 +276,7 @@ export component Panoramica inherits Rectangle {
         k: 1;
         x: x0 + passo;
         y: y-carte;
+        coperta: root.coperte;
         altezza: alta-carta;
         azione-sempre: root.orologio;
         presente: root.carte > 1;
@@ -273,6 +294,7 @@ export component Panoramica inherits Rectangle {
         k: 2;
         x: x0 + 2 * passo;
         y: y-carte;
+        coperta: root.coperte;
         altezza: alta-carta;
         azione-sempre: root.orologio;
         presente: root.carte > 2;
@@ -290,10 +312,81 @@ export component Panoramica inherits Rectangle {
         k: 3;
         x: x0 + 3 * passo;
         y: y-carte;
+        coperta: root.coperte;
         altezza: alta-carta;
         azione-sempre: root.orologio;
         presente: root.carte > 3;
         modulo: root.moduli[3];
+        attiva: root.attiva;
+        tieni-premuto(k) => { return root.tieni-premuto(k); }
+        tieni-rilasciato => { root.tieni-rilasciato(); }
+        tieni-completato(k) => { root.tieni-completato(k); }
+        fuoco: root.fuoco;
+        anello: root.anello;
+        scelta(id) => { root.scelta(id); }
+        ripara(id) => { root.ripara(id); }
+    }
+    // La seconda riga (G0.2, da 5 a 8 moduli): quattro posti fissi come i primi, sotto la prima
+    // riga e allineati a sinistra con lei; mai coperti dalla voce.
+    p4 := Posto {
+        k: 4;
+        x: x0;
+        y: y-seconda;
+        altezza: alta-carta;
+        azione-sempre: root.orologio;
+        presente: root.carte > 4;
+        modulo: root.moduli[4];
+        attiva: root.attiva;
+        tieni-premuto(k) => { return root.tieni-premuto(k); }
+        tieni-rilasciato => { root.tieni-rilasciato(); }
+        tieni-completato(k) => { root.tieni-completato(k); }
+        fuoco: root.fuoco;
+        anello: root.anello;
+        scelta(id) => { root.scelta(id); }
+        ripara(id) => { root.ripara(id); }
+    }
+    p5 := Posto {
+        k: 5;
+        x: x0 + passo;
+        y: y-seconda;
+        altezza: alta-carta;
+        azione-sempre: root.orologio;
+        presente: root.carte > 5;
+        modulo: root.moduli[5];
+        attiva: root.attiva;
+        tieni-premuto(k) => { return root.tieni-premuto(k); }
+        tieni-rilasciato => { root.tieni-rilasciato(); }
+        tieni-completato(k) => { root.tieni-completato(k); }
+        fuoco: root.fuoco;
+        anello: root.anello;
+        scelta(id) => { root.scelta(id); }
+        ripara(id) => { root.ripara(id); }
+    }
+    p6 := Posto {
+        k: 6;
+        x: x0 + 2 * passo;
+        y: y-seconda;
+        altezza: alta-carta;
+        azione-sempre: root.orologio;
+        presente: root.carte > 6;
+        modulo: root.moduli[6];
+        attiva: root.attiva;
+        tieni-premuto(k) => { return root.tieni-premuto(k); }
+        tieni-rilasciato => { root.tieni-rilasciato(); }
+        tieni-completato(k) => { root.tieni-completato(k); }
+        fuoco: root.fuoco;
+        anello: root.anello;
+        scelta(id) => { root.scelta(id); }
+        ripara(id) => { root.ripara(id); }
+    }
+    p7 := Posto {
+        k: 7;
+        x: x0 + 3 * passo;
+        y: y-seconda;
+        altezza: alta-carta;
+        azione-sempre: root.orologio;
+        presente: root.carte > 7;
+        modulo: root.moduli[7];
         attiva: root.attiva;
         tieni-premuto(k) => { return root.tieni-premuto(k); }
         tieni-rilasciato => { root.tieni-rilasciato(); }

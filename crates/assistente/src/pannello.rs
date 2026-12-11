@@ -7,7 +7,7 @@
 //! la sua finestra né i suoi buffer né animazioni in sospeso, e la pillola torna al suo peso.
 //! I dati della casa e l'umore arrivano dal `Ponte`, che il pannello riprende a ogni apertura.
 
-use crate::moduli::panoramica::{contatore, fascia, ordine_tab, prossimo, Composizione};
+use crate::moduli::panoramica::{contatore, fascia, ordine_tab, prossimo, Composizione, PER_RIGA, POSTI};
 use crate::moduli::registro::Registro;
 use crate::moduli::{panoramica, Tono};
 use crate::pc_stats::{Campionatore, Fonti, TintaBatteria};
@@ -168,7 +168,14 @@ pub(crate) fn composizione(p: &Pannello) -> Composizione {
         // la voce al posto dell'orologio la fascia tace: nessun bersaglio, Tab non ci si ferma.
         in_attesa: p.get_in_attesa() > 0 && !(p.get_panoramica() == 1 && p.get_voce_mostrata()),
         non_disturbare: p.get_non_disturbare() && p.get_non_disturbare_spegnibile(),
-        azioni: p.get_moduli().iter().map(|m| m.con_azione).collect(),
+        // L'Orologio ha 4 tessere (le altre carte arrivano nei compatti, G0.3): solo quelle sono
+        // tappe, e la voce (al posto dell'orologio) non ne copre nessuna.
+        azioni: p
+            .get_moduli()
+            .iter()
+            .take(if p.get_panoramica() == 1 { PER_RIGA } else { POSTI })
+            .map(|m| m.con_azione)
+            .collect(),
         schede: p.get_schede().row_count(),
         volume: p.get_volume_disponibile(),
     }

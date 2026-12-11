@@ -8,6 +8,7 @@
 //! diverso da quello mostrato.
 
 use super::{aggiorna_modello, azione_delicata, luci_accese_ora, Ponte};
+use crate::attenzione::Livello;
 use crate::claude;
 use crate::delicata::Esito;
 use crate::finestra_impostazioni::{apri_al_punto, PUNTO_CASA, PUNTO_CHIAVE, PUNTO_CLAUDE, PUNTO_COLLEGAMENTI};
@@ -103,6 +104,9 @@ impl Ponte {
             let livelli = self.livelli_delle_voci();
             self.registro.borrow_mut().livelli_voci(&livelli);
         }
+        // La voce e la modalità possono essere cambiate da chiuso (G0.2).
+        let voce = self.voce_in_griglia();
+        self.registro.borrow_mut().voce_mostrata(voce);
         self.moduli_accetta("pc", pc::riassunto(None));
         p.set_moduli(ModelRc::from(self.modello_moduli.clone()));
         p.set_schede(ModelRc::from(self.modello_schede.clone()));
@@ -192,14 +196,30 @@ impl Ponte {
         self.attese.borrow().ordinate().iter().map(|v| (v.fonte.modulo(), v.livello)).collect()
     }
 
-    /// Le voci «In attesa» sono cambiate: alzano (o non alzano più) il tono delle carte.
+    /// La Griglia mostra la voce che ti aspetta: la prima voce in attesa è bloccante (la stessa
+    /// regola di `voce-mostrata` del pannello, che guarda la prima riga di `attese`). Nell'Orologio
+    /// la voce sta al posto dell'orologio e non copre carte. La vista non conta: le carte si
+    /// vedono solo nella Panoramica.
+    fn voce_in_griglia(&self) -> bool {
+        let prima_bloccante = self.attese.borrow().ordinate().first().is_some_and(|v| v.livello == Livello::Bloccante);
+        prima_bloccante && self.casa.con_config(|c| ModoPanoramica::da_config(&c.panoramica)) == ModoPanoramica::Griglia
+    }
+
+    /// Le voci «In attesa» sono cambiate: alzano (o non alzano più) il tono delle carte e, con
+    /// 5+ moduli, la voce che compare o sparisce copre o scopre la prima riga (G0.2).
     pub(super) fn moduli_livelli(&self) {
         if !self.modelli_vivi.get() {
             self.moduli_vecchi.set(true);
             return;
         }
         let livelli = self.livelli_delle_voci();
-        if self.registro.borrow_mut().livelli_voci(&livelli) {
+        let voce = self.voce_in_griglia();
+        let cambiato = {
+            let mut r = self.registro.borrow_mut();
+            let livelli = r.livelli_voci(&livelli);
+            r.voce_mostrata(voce) | livelli
+        };
+        if cambiato {
             self.moduli_scrivi();
         }
     }
@@ -455,6 +475,48 @@ mod test {
         ponte.moduli_scrivi();
         assert_eq!(p.get_tono_isola(), TonoModuloUi::Aspetta);
         assert_eq!(p.get_moduli().row_data(0).map(|m| m.tono), Some(TonoModuloUi::Aspetta));
+    }
+
+    /// Una voce bloccante della casa, come quelle di prova dei test qui sotto.
+    fn voce_bloccante(id: &str) -> crate::attenzione::Voce {
+        crate::attenzione::Voce {
+            id: id.into(),
+            livello: Livello::Bloccante,
+            fonte: crate::attenzione::Fonte::Casa,
+            titolo: "Prova".into(),
+            dettaglio: String::new(),
+            pulsanti: vec![],
+            creata: Instant::now(),
+            permesso: None,
+            destinazione: "casa",
+            raggruppa_come: None,
+        }
+    }
+
+    /// G0.2: con 6 moduli, una voce bloccante (che la Griglia mostra sulla prima riga) fa dire
+    /// «Aspetta» alle carte 0–3, coperte; risolta, tornano come prima. Nell'Orologio la voce sta
+    /// al posto dell'orologio e non copre nessuna carta.
+    #[test]
+    fn carte_coperte_dalla_voce() {
+        let (_spegni, ponte, _pillola, _cartella) = ponte_di_prova();
+        *ponte.registro.borrow_mut() = crate::moduli::registro::Registro::con_moduli(&[], &crate::moduli::prove(6));
+        let p = Pannello::new().expect("pannello");
+        ponte.riempi(&p);
+        ponte.pannello_aperto(&p);
+        let parola = |k: usize| p.get_moduli().row_data(k).map(|m| m.parola.to_string()).unwrap_or_default();
+        assert_eq!(p.get_moduli().row_count(), 6);
+        assert_eq!(parola(0), "");
+        ponte.metti_voce(voce_bloccante("prova.coperta"), false);
+        for k in 0..4 {
+            assert_eq!(parola(k), "Aspetta", "carta {k} coperta");
+        }
+        assert_eq!(parola(4), "", "la seconda riga resta com'è");
+        ponte.togli_voce("prova.coperta");
+        assert_eq!(parola(0), "", "risolta, la carta torna");
+
+        ponte.casa().aggiorna_config(|c| c.panoramica = "orologio".into());
+        ponte.metti_voce(voce_bloccante("prova.orologio"), false);
+        assert_eq!(parola(0), "", "nell'Orologio nessuna carta è coperta");
     }
 
     fn titolo(p: &Pannello, i: usize) -> String {

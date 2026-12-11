@@ -9,6 +9,11 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 > **Nota sul trasporto di M3.** Le sezioni «Task 1», «Task 2», «Task 4», «Task 6» e «Task 7» qui sotto raccontano il primo giro, con hook HTTP su `127.0.0.1`, porta, codice segreto, variabile `ISOLA_HOOK_TOKEN`, `assistente --barra-stato` e «Rigenera il codice». **Nulla di tutto ciò è mai stato rilasciato**: i Task 7A/7B (18/11) lo hanno sostituito con l'aiutante `isola-hook.exe` e un tubo con nome riservato all'utente (spec M3 §10). Le sezioni restano come storia.
 
+### Changed (G0, Task 2: la Griglia da 5 a 8 moduli)
+- **Due righe di carte da 5 a 8 moduli**: la Panoramica in Griglia ha otto posti fissi, quattro per riga; con più di quattro moduli le carte vanno su due righe (la seconda allineata alla prima a sinistra), l'orologio grande lascia il posto e l'ora sta piccola nella riga alta. Con quattro moduli o meno nulla cambia.
+- **La voce che ti aspetta copre la prima riga**: con 5+ moduli un permesso in attesa sta sopra le prime quattro carte, alto quanto loro; nessuna carta si sposta. Le carte coperte dicono «Aspetta» (anche a Narrator), non si aprono col clic e Tab le salta (da «Consenti» alla prima carta della seconda riga, e ↓ dalla voce va lì); alla risposta tornano come prima.
+- Narrator dice «modulo k di n» col numero vero dei moduli. L'Orologio resta com'è (quattro tessere); i compatti per gli altri moduli arrivano col Task 3.
+
 ### Changed (G0, Task 1: i moduli come elenco e l'arbitro sull'ordine dell'utente)
 - **I moduli sono un elenco, non più quattro posti fissi**: `moduli::disponibili()` dice quali moduli esistono su questo sistema, nell'ordine predefinito; il registro li legge da lì (`Registro::con_moduli` per i test, con otto moduli di prova). Un modulo che nell'ordine salvato dall'utente manca entra subito dopo il suo precedente nell'ordine predefinito, non più in fondo.
 - **La pillola segue l'ordine dell'utente**: fra più attività vince quella del modulo che sta prima nell'ordine scelto dall'utente (a parità la più recente), non più quella che sta prima nell'ordine predefinito. Nessun cambiamento visibile finché l'ordine resta quello predefinito.

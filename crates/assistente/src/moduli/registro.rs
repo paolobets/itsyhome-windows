@@ -11,6 +11,8 @@ use casa_core::config::ConfigModulo;
 const ID_DI_PRIMA: &str = "claude";
 /// Il motivo del «—» finché un modulo non ha dato il suo primo riassunto.
 const MOTIVO_AVVIO: &str = "In attesa di dati";
+/// La parola della carta coperta dalla voce che ti aspetta (spec §5.5, G0.2).
+const COPERTA: &str = "Aspetta";
 
 /// Un modulo nel registro: chi è, l'ultimo riassunto accettato e la voce «In attesa» più urgente
 /// che lo riguarda.
@@ -34,6 +36,8 @@ impl Posto {
 
 pub struct Registro {
     posti: Vec<Posto>,
+    /// La voce che ti aspetta si vede nella Griglia (G0.2): con 5+ moduli copre la prima riga.
+    voce: bool,
 }
 
 /// L'urgenza di un livello, per scegliere fra più voci dello stesso modulo.
@@ -77,7 +81,14 @@ impl Registro {
             .into_iter()
             .map(|identita| Posto { identita, riassunto: Riassunto::primo_avvio(MOTIVO_AVVIO), livello: None })
             .collect();
-        Registro { posti }
+        Registro { posti, voce: false }
+    }
+
+    /// La voce che ti aspetta si vede (nella Griglia) o no; vero se cambia. Con 5+ moduli le
+    /// carte della prima riga, coperte, dicono «Aspetta» (`panoramica::coperta`).
+    pub fn voce_mostrata(&mut self, voce: bool) -> bool {
+        let prima = std::mem::replace(&mut self.voce, voce);
+        prima != voce
     }
 
     fn posto(&self, id: &str) -> Option<&Posto> {
@@ -156,11 +167,20 @@ impl Registro {
         self.posto(id).map(|p| p.identita)
     }
 
+    /// La carta in `posizione` è coperta dalla voce che ti aspetta (G0.2, `panoramica::coperta`).
+    fn coperta(&self, posizione: usize) -> bool {
+        super::panoramica::coperta(posizione, self.posti.len().min(super::panoramica::POSTI), self.voce)
+    }
+
     /// Il nome per Narrator della carta in `posizione` (da 0): «{nome}, {titolo}, {riga intera}
     /// [, {tono}], modulo {i} di {n}[, azione: {azione}]». Il «—» dell'assenza non si legge (il
-    /// motivo accanto basta, spec §13.10).
+    /// motivo accanto basta, spec §13.10). Una carta coperta dalla voce dice solo «{nome},
+    /// Aspetta, modulo {i} di {n}»: non si legge e non si raggiunge finché la voce è lì.
     pub fn nome_narrator(&self, posizione: usize) -> String {
         let Some(posto) = self.posti.get(posizione) else { return String::new() };
+        if self.coperta(posizione) {
+            return format!("{}, {COPERTA}, modulo {} di {}", posto.identita.nome, posizione + 1, self.posti.len());
+        }
         let r = &posto.riassunto;
         let mut parti = vec![posto.identita.nome];
         for testo in [&r.titolo, &r.sec_intera] {
@@ -194,7 +214,7 @@ impl Registro {
                     nome_breve: m.nome_breve.into(),
                     icona: icona(m.icona),
                     tono: tono_ui(tono),
-                    parola: tono.parola().into(),
+                    parola: if self.coperta(i) { COPERTA } else { tono.parola() }.into(),
                     titolo: r.titolo.as_str().into(),
                     numerico: r.titolo_numerico,
                     sec: r.sec.as_str().into(),
@@ -313,6 +333,31 @@ mod test {
         let r = Registro::con_moduli(&[], &prove(8));
         assert_eq!(r.moduli_ui().len(), 8);
         assert!(r.nome_narrator(7).ends_with("modulo 8 di 8"), "{}", r.nome_narrator(7));
+    }
+
+    /// G0.2: con 6 moduli e la voce mostrata le carte 0–3 (coperte) dicono «Aspetta», nella
+    /// capsula e a Narrator, col totale vero; le altre no. Tolta la voce tornano come prima; il
+    /// cambio si segnala una volta sola. Con 4 moduli la voce non copre nessuna carta.
+    #[test]
+    fn carte_coperte_dicono_aspetta() {
+        use crate::moduli::prove;
+        let mut r = Registro::con_moduli(&[], &prove(6));
+        let prima = r.moduli_ui();
+        assert!(r.voce_mostrata(true), "cambiato");
+        assert!(!r.voce_mostrata(true), "già così");
+        let ui = r.moduli_ui();
+        for (k, m) in ui.iter().enumerate().take(4) {
+            assert_eq!(m.parola, "Aspetta", "carta {k}");
+            assert_eq!(m.narratore, format!("Prova {}, Aspetta, modulo {} di 6", k + 1, k + 1));
+        }
+        assert_eq!(ui[4..], prima[4..], "la seconda riga non cambia");
+        assert!(r.voce_mostrata(false));
+        assert_eq!(r.moduli_ui(), prima);
+
+        let mut quattro = Registro::con_moduli(&[], &prove(4));
+        let prima = quattro.moduli_ui();
+        quattro.voce_mostrata(true);
+        assert_eq!(quattro.moduli_ui(), prima, "con 4 moduli nessuna carta è coperta");
     }
 
     #[test]

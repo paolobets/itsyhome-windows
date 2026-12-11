@@ -122,8 +122,9 @@ export component Pannello inherits Window {
     in property <string> fascia-testo;
     in property <string> fascia-nome;
     in property <string> fascia-avvisi;
-    // L'ora piccola della riga alta: nascosta quando la Panoramica mostra l'orologio grande.
-    out property <bool> ora-riga-visibile: !(vista == "panoramica" && !voce-mostrata);
+    // L'ora piccola della riga alta: nascosta quando la Panoramica mostra l'orologio grande (una
+    // riga di carte e nessuna voce); con due righe (5+ moduli, G0.2) l'ora sta sempre qui.
+    out property <bool> ora-riga-visibile: !(vista == "panoramica" && !voce-mostrata && panoramica-el.righe == 1);
     // Il bersaglio col fuoco nella Panoramica (`Bersagli`: 2k la carta k, 2k + 1 la sua azione,
     // 100/101/102 la voce, -1 nessuno). Tab lo muove con `prossimo-fuoco` (l'ordine lo decide Rust
     // da ciò che c'è adesso).
@@ -353,7 +354,15 @@ export component Pannello inherits Window {
     // ─── Panoramica: il pool di fuoco (spike 11 §1) ───
     // Il pool vale solo nella Panoramica col fuoco sul contenuto.
     property <bool> pool-attivo: vista == "panoramica" && zona == Zona.contenuto;
-    property <int> carte: min(4, moduli.length);
+    // Le carte della Panoramica: fino a 8 nella Griglia (due righe, G0.2), 4 tessere nell'Orologio.
+    property <int> carte: min(root.orologio ? 4 : Bersagli.posti, moduli.length);
+    // La voce copre la prima riga (5+ moduli, `moduli::panoramica::coperta`): le carte 0–3 non
+    // sono bersagli finché la voce si vede.
+    property <bool> carte-coperte: voce-mostrata && panoramica-el.righe == 2;
+    // La prima carta che si può raggiungere (-1: nessuna): la 4 se la prima riga è coperta.
+    pure function prima-carta() -> int {
+        return carte-coperte ? 8 : (carte > 0 ? 0 : -1);
+    }
     // Il fuoco è sul bottone «tieni premuto» di una carta (azione delicata): Spazio tenuto giù lo
     // governa lui, Invio non fa nulla.
     // Anche nella Casa: la card delicata (garage, cancello, serratura: `verbo` pieno) col fuoco.
@@ -376,7 +385,7 @@ export component Pannello inherits Window {
         if (voce-altre) {
             return Bersagli.altre;
         }
-        return carte > 0 ? 0 : -1;
+        return prima-carta();
     }
     // Porta il fuoco della Panoramica su `id`. Se cambia, col fuoco sul contenuto, il fuoco vero
     // passa prima a `tasti`: l'elemento di prima può essere sparito (il «Nega» di una voce che non
@@ -399,7 +408,7 @@ export component Pannello inherits Window {
                 sposta-fuoco-voce(bersaglio-iniziale-voce());
             }
         } else if (fuoco >= Bersagli.nega && fuoco <= Bersagli.altre) {
-            fuoco = carte > 0 ? 0 : -1;
+            fuoco = prima-carta();
         }
     }
     // Un'altra voce al posto della prima: mai il fuoco sul consenso o su «+N» di una richiesta che
@@ -428,12 +437,12 @@ export component Pannello inherits Window {
     // iniziale della voce.
     changed voce-altre => {
         if (!voce-altre && fuoco == Bersagli.altre) {
-            sposta-fuoco-voce(voce-mostrata ? bersaglio-iniziale-voce() : (carte > 0 ? 0 : -1));
+            sposta-fuoco-voce(voce-mostrata ? bersaglio-iniziale-voce() : prima-carta());
         }
     }
     // Le carte calano col fuoco sull'ultima: il fuoco va alla più vicina.
     changed carte => {
-        if (fuoco >= 0 && fuoco < 2 * 4 && floor(fuoco / 2) >= carte) {
+        if (fuoco >= 0 && fuoco < 2 * Bersagli.posti && floor(fuoco / 2) >= carte) {
             fuoco = carte > 0 ? (carte - 1) * 2 : -1;
         }
     }
@@ -441,14 +450,14 @@ export component Pannello inherits Window {
     changed in-attesa => {
         if (in-attesa == 0 && zona == Zona.attesa) {
             zona = Zona.contenuto;
-            fuoco = voce-mostrata ? bersaglio-iniziale-voce() : (carte > 0 ? 0 : -1);
+            fuoco = voce-mostrata ? bersaglio-iniziale-voce() : prima-carta();
         }
     }
     // «Non disturbare ×» sparisce col fuoco addosso (spento con Invio): il fuoco va al contenuto.
     changed capsula-nd => {
         if (!capsula-nd && zona == Zona.silenzio) {
             zona = ha-zona(Zona.contenuto) ? Zona.contenuto : Zona.dock;
-            fuoco = vista == "panoramica" ? (voce-mostrata ? bersaglio-iniziale-voce() : (carte > 0 ? 0 : -1)) : fuoco;
+            fuoco = vista == "panoramica" ? (voce-mostrata ? bersaglio-iniziale-voce() : prima-carta()) : fuoco;
         }
     }
 
@@ -1069,8 +1078,9 @@ export component Pannello inherits Window {
         if (id == Bersagli.altre) {
             return voce-altre;
         }
-        if (id >= 0 && id < 2 * 4) {
-            return floor(id / 2) < carte && (mod(id, 2) == 0 || moduli[floor(id / 2)].con-azione);
+        if (id >= 0 && id < 2 * Bersagli.posti) {
+            return floor(id / 2) < carte && !(carte-coperte && floor(id / 2) < 4)
+                && (mod(id, 2) == 0 || moduli[floor(id / 2)].con-azione);
         }
         return true;
     }
@@ -1100,14 +1110,14 @@ export component Pannello inherits Window {
     function freccia-panoramica(avanti: bool) {
         let n1 = root.prossimo-fuoco(fuoco, avanti);
         let n2 = esiste(n1) ? n1 : root.prossimo-fuoco(n1, avanti);
-        if ((n2 >= 0 && n2 < 2 * 4) || (n2 >= Bersagli.nega && n2 <= Bersagli.altre)) {
+        if ((n2 >= 0 && n2 < 2 * Bersagli.posti) || (n2 >= Bersagli.nega && n2 <= Bersagli.altre)) {
             fuoco = n2;
         }
     }
 
     // Invio (o Ctrl+Invio) su un bersaglio della Panoramica.
     function attiva-panoramica(ctrl: bool) {
-        if (fuoco >= 0 && fuoco < 2 * 4) {
+        if (fuoco >= 0 && fuoco < 2 * Bersagli.posti) {
             if (!ctrl) {
                 scegli-carta(fuoco);
             }
@@ -1150,7 +1160,8 @@ export component Pannello inherits Window {
     // tiene per la prima scrittura della pagina (pre-flight C9: un solo ingresso).
     function scegli-carta(id: int) {
         let k = floor(id / 2);
-        if (k >= carte) {
+        // Una carta coperta dalla voce non si apre (G0.2).
+        if (k >= carte || (carte-coperte && k < 4)) {
             return;
         }
         if (mod(id, 2) == 1) {
@@ -1762,7 +1773,8 @@ export component Pannello inherits Window {
                 // ↑ dalle carte alla voce: il suo bersaglio iniziale, se è sulla voce.
                 fuoco = bersaglio-iniziale-voce();
             } else if (k == Key.DownArrow && (fuoco < 0 || fuoco >= Bersagli.nega) && carte > 0) {
-                fuoco = 0;
+                // ↓ dalla voce: la prima carta non coperta (la 4 con la prima riga sotto la voce).
+                fuoco = prima-carta();
             }
         } else if (zona == Zona.contenuto && pagina-comandi) {
             freccia-comandi(k);
