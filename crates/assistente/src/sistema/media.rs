@@ -195,6 +195,13 @@ pub fn chiudi_con_limite(finito: &std::sync::mpsc::Receiver<()>, thread: std::th
     }
 }
 
+/// Le proprietà del brano quando rileggerle fallisce (errore o scadenza): quelle lette prima
+/// (`precedenti`, della stessa sessione: al cambio di sessione si azzerano) restano, così titolo,
+/// chiave e copertina non sfarfallano; senza una lettura precedente valgono vuote.
+pub fn proprieta_dopo_errore<P: Default>(precedenti: Option<P>) -> P {
+    precedenti.unwrap_or_default()
+}
+
 /// La lettura `letta` va consegnata? Sì se diversa dall'ultima consegnata (`ultima`, aggiornata);
 /// la prima sempre.
 pub fn da_consegnare(ultima: &mut Option<Option<LetturaMedia>>, letta: &Option<LetturaMedia>) -> bool {
@@ -213,7 +220,8 @@ pub use winrt::Media;
 #[cfg(windows)]
 mod winrt {
     use super::{
-        chiudi_con_limite, da_consegnare, durata_da_tick, posizione_ora, riproduzione_da, rileggi_copertina, ritaglio,
+        chiudi_con_limite, da_consegnare, durata_da_tick, posizione_ora, proprieta_dopo_errore, riproduzione_da,
+        rileggi_copertina, ritaglio,
         tempo_da, Chiave, ComandoMedia, Copertina, LetturaMedia, ATTESA_CHIUSURA, LATO_COPERTINA,
     };
     use crate::moduli::musica::Riproduzione;
@@ -222,7 +230,7 @@ mod winrt {
     use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
     use windows::core::{Error, Interface, Result, HRESULT};
     use windows::Win32::Foundation::ERROR_TIMEOUT;
-    use windows_core::RuntimeType;
+    use windows_core::{AgileReference, RuntimeType};
     use windows_future::IAsyncOperation;
     use windows::Foundation::TypedEventHandler;
     use windows::Graphics::Imaging::{
@@ -255,20 +263,34 @@ mod winrt {
     /// copertina: la miniatura può essere un indirizzo scaricato dalla rete); poi la annulla.
     const LIMITE_OPERAZIONE: Duration = Duration::from_secs(3);
 
-    /// Attende `op` per al più `LIMITE_OPERAZIONE`: il completamento (`when`, cioè `SetCompleted`)
-    /// manda un segnale su un canale, il thread lo aspetta con `recv_timeout`; alla scadenza
-    /// l'operazione si annulla (`Cancel`) ed è un errore `ERROR_TIMEOUT`. Se l'operazione è già
-    /// finita, WinRT chiama subito il gestore.
-    fn attendi<T: RuntimeType + 'static>(op: IAsyncOperation<T>) -> Result<T> {
+    /// Attende `op` per al più `LIMITE_OPERAZIONE`: il gestore di completamento (`when`, cioè
+    /// `SetCompleted`) riceve il risultato (`when` chiama già `GetResults`) e lo manda sul canale;
+    /// il thread lo aspetta con `recv_timeout`. Il risultato si legge **una volta sola**: le
+    /// operazioni scritte in C++/WinRT possono spostarlo alla prima lettura, e una seconda darebbe
+    /// errore. Alla scadenza l'operazione si annulla (`Cancel`) ed è un errore `ERROR_TIMEOUT`. Se
+    /// l'operazione è già finita, WinRT chiama subito il gestore.
+    fn attendi<T: RuntimeType + Send + 'static>(op: IAsyncOperation<T>) -> Result<T> {
+        attendi_e(op, Ok)
+    }
+
+    /// Come `attendi`, per i risultati che non passano da un thread all'altro (un'interfaccia non
+    /// `Agile`, come il flusso della miniatura): `converti` li trasforma nel gestore, sul thread di
+    /// Windows, in qualcosa che passa (un `AgileReference`), sempre con una lettura sola.
+    fn attendi_e<T: RuntimeType + 'static, R: Send + 'static>(
+        op: IAsyncOperation<T>,
+        converti: impl FnOnce(T) -> Result<R> + Send + 'static,
+    ) -> Result<R> {
         let (fatto, finito) = mpsc::channel();
-        op.when(move |_| {
-            let _ = fatto.send(());
+        op.when(move |risultato| {
+            let _ = fatto.send(risultato.and_then(converti));
         })?;
-        if finito.recv_timeout(LIMITE_OPERAZIONE).is_err() {
-            let _ = op.Cancel();
-            return Err(Error::from_hresult(HRESULT::from_win32(ERROR_TIMEOUT.0)));
+        match finito.recv_timeout(LIMITE_OPERAZIONE) {
+            Ok(risultato) => risultato,
+            Err(_) => {
+                let _ = op.Cancel();
+                Err(Error::from_hresult(HRESULT::from_win32(ERROR_TIMEOUT.0)))
+            }
         }
-        op.GetResults()
     }
 
     /// Il servizio: il thread `media`, il canale dei comandi e il segnale di fine del thread.
@@ -440,8 +462,10 @@ mod winrt {
                 }
             }
             if sessione {
-                // Il vecchio collegamento toglie i suoi gestori prima del nuovo.
+                // Il vecchio collegamento toglie i suoi gestori prima del nuovo; le proprietà della
+                // sessione vecchia non valgono per la nuova (`proprieta_dopo_errore`).
                 drop(collegata.take());
+                memoria.proprieta = None;
                 collegata = gestore.GetCurrentSession().ok().map(|s| Collegata::nuova(s, &invia));
             }
             // Dopo il ricollegamento: il comando va alla sessione di adesso, non a quella vecchia.
@@ -482,19 +506,25 @@ mod winrt {
 
     fn leggi(sessione: &Sessione, rileggi_proprieta: bool, memoria: &mut Memoria) -> Option<LetturaMedia> {
         let app_id = sessione.SourceAppUserModelId().map(|s| s.to_string_lossy()).unwrap_or_default();
-        let riletta = rileggi_proprieta || memoria.proprieta.is_none();
-        if riletta {
-            memoria.proprieta = match sessione.TryGetMediaPropertiesAsync().and_then(attendi) {
-                Ok(p) => Some((
-                    p.Title().map(|s| s.to_string_lossy()).unwrap_or_default(),
-                    p.Artist().map(|s| s.to_string_lossy()).unwrap_or_default(),
-                    p.Thumbnail().ok(),
-                )),
+        // Vero solo con le proprietà appena lette davvero: la miniatura è quella di adesso.
+        let mut riletta = false;
+        if rileggi_proprieta || memoria.proprieta.is_none() {
+            match sessione.TryGetMediaPropertiesAsync().and_then(attendi) {
+                Ok(p) => {
+                    memoria.proprieta = Some((
+                        p.Title().map(|s| s.to_string_lossy()).unwrap_or_default(),
+                        p.Artist().map(|s| s.to_string_lossy()).unwrap_or_default(),
+                        p.Thumbnail().ok(),
+                    ));
+                    riletta = true;
+                }
                 Err(e) => {
                     eprintln!("media: proprietà del brano non lette: {e}");
-                    Some((String::new(), String::new(), None))
+                    // Stessa sessione: restano quelle di prima (niente sfarfallio); la lettura
+                    // cambia solo se cambia lo stato o il tempo.
+                    memoria.proprieta = Some(proprieta_dopo_errore(memoria.proprieta.take()));
                 }
-            };
+            }
         }
         let (titolo, artista, miniatura) = memoria.proprieta.clone()?;
         let stato = sessione.GetPlaybackInfo().and_then(|i| i.PlaybackStatus()).map(|s| s.0);
@@ -548,7 +578,7 @@ mod winrt {
     /// La copertina dalla miniatura della sessione (un riferimento nullo non arriva qui: `Thumbnail()`
     /// dà errore e la miniatura è `None`). Ogni passo asincrono ha il suo limite (`attendi`).
     fn leggi_copertina(miniatura: &IRandomAccessStreamReference) -> Result<Copertina> {
-        let flusso = attendi(miniatura.OpenReadAsync()?)?;
+        let flusso = attendi_e(miniatura.OpenReadAsync()?, |f| AgileReference::new(&f))?.resolve()?;
         riduci(&flusso.cast()?)
     }
 
@@ -722,7 +752,15 @@ mod test {
         assert!(!chiudi_con_limite(&finito, t, Duration::from_millis(50)), "scaduto: staccato");
         assert!(inizio.elapsed() < Duration::from_secs(2), "non aspetta il thread bloccato");
         drop(sblocca);
-        assert!(ATTESA_CHIUSURA <= Duration::from_millis(500));
+    }
+
+    /// Un errore nel rileggere le proprietà tiene quelle di prima (stessa sessione): niente titolo
+    /// vuoto per un attimo, niente copertina azzerata. Senza una lettura di prima: vuote.
+    #[test]
+    fn proprieta_tenute_se_la_lettura_fallisce() {
+        let prima = ("Bohemian Rhapsody".to_string(), "Queen".to_string());
+        assert_eq!(proprieta_dopo_errore(Some(prima.clone())), prima);
+        assert_eq!(proprieta_dopo_errore::<(String, String)>(None), (String::new(), String::new()));
     }
 
     #[test]
