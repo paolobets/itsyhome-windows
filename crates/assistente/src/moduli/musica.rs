@@ -1,0 +1,337 @@
+//! Il riassunto della Musica (G1, spec Focus + Musica §5.1–5.3): cosa suona sul PC, come funzione
+//! pura. Niente ponte, niente Slint, niente Windows: il servizio media (G1.3) riempie un `Brano`
+//! e il ponte (G1.4) chiama queste funzioni quando cambia.
+//!
+//! Il tempo entra sempre come argomento (`ora`): nessuna funzione legge l'orologio, quindi i test
+//! non aspettano nulla. L'avanzamento sta nella `misura` del riassunto (la linea in fondo alla
+//! carta), mai in un testo che conta i secondi.
+
+// Le funzioni le chiama il ponte da G1.4 (e il servizio media da G1.3): fino ad allora le usano
+// solo i test. Si toglie con G1.4.
+#![allow(dead_code)]
+
+use super::misura::{accorcia, Stile, MARGINE, SPAZIO_R1};
+use super::{massimo, riga, Azione, Riassunto, Tono, R1};
+use crate::arbitro::Attivita;
+use std::time::{Duration, Instant};
+
+/// L'azione unica della carta: avvia o mette in pausa (il tasto multimediale del PC).
+pub const AVVIA_PAUSA: &str = "musica.avvia_pausa";
+/// Dopo quanto una musica messa in pausa sparisce dalla pillola (D5).
+pub const PAUSA_SPARISCE: Duration = Duration::from_secs(5);
+/// Dopo quanto senza nulla che suona la carta torna «Niente in riproduzione» (D5).
+pub const DIMENTICA_DOPO: Duration = Duration::from_secs(10 * 60);
+
+/// Lo stato della riproduzione di una sessione multimediale di Windows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Riproduzione {
+    Suona,
+    Pausa,
+    Ferma,
+}
+
+/// Il brano della sessione corrente: quello che Windows dice, senza interpretazioni.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Brano {
+    pub titolo: String,
+    pub artista: String,
+    /// L'id dell'app di Windows (`Spotify.exe`, un AUMID…): `nome_app` ne ricava il nome.
+    pub app_id: String,
+    pub riproduzione: Riproduzione,
+    /// L'ultimo cambio di riproduzione: da quando suona o è in pausa.
+    pub dal: Instant,
+    pub tempo: Option<Tempo>,
+    /// C'è una copertina in memoria (la legge G1.5).
+    pub copertina: bool,
+}
+
+/// Dove sta il brano, come l'ha letto Windows alle `letto_alle`.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Tempo {
+    pub posizione: Duration,
+    pub durata: Duration,
+    pub letto_alle: Instant,
+}
+
+/// Il nome dell'app dall'id di Windows (D8): con un AUMID (`pacchetto!App`) si tiene la parte dopo
+/// «!» (l'app, non il pacchetto); si toglie «.exe»; i nomi noti hanno la loro scrittura
+/// (`msedge` → «Edge»); gli altri iniziano con la maiuscola.
+pub fn nome_app(app_id: &str) -> String {
+    let dopo = app_id.rsplit('!').next().unwrap_or(app_id).trim();
+    let minuscolo = dopo.to_lowercase();
+    let radice = minuscolo.strip_suffix(".exe").unwrap_or(&minuscolo);
+    let senza_exe = &dopo[..radice.len()];
+    match radice {
+        "msedge" => "Edge".into(),
+        "chrome" => "Chrome".into(),
+        "firefox" => "Firefox".into(),
+        "spotify" => "Spotify".into(),
+        "vlc" => "VLC".into(),
+        _ => {
+            let mut c = senza_exe.chars();
+            c.next().map(|p| p.to_uppercase().chain(c).collect()).unwrap_or_default()
+        }
+    }
+}
+
+/// Quanto del brano è passato, da 0 a 1: si ferma in pausa (e se Windows non dice che suona).
+/// Con una durata di zero (Windows non la sa) non c'è nulla da misurare: 0.
+pub fn avanzamento(t: &Tempo, suona: bool, ora: Instant) -> f32 {
+    if t.durata.is_zero() {
+        return 0.0;
+    }
+    let trascorso = if suona { ora.saturating_duration_since(t.letto_alle) } else { Duration::ZERO };
+    ((t.posizione + trascorso).as_secs_f32() / t.durata.as_secs_f32()).clamp(0.0, 1.0)
+}
+
+/// Il brano che la carta e la pillola devono ancora mostrare: uno che suona, oppure in pausa o
+/// fermo da meno di `DIMENTICA_DOPO`.
+fn presente(brano: Option<&Brano>, ora: Instant) -> Option<&Brano> {
+    brano.filter(|b| b.riproduzione == Riproduzione::Suona || ora.saturating_duration_since(b.dal) < DIMENTICA_DOPO)
+}
+
+/// Il titolo, o «Brano senza titolo» se Windows non ne dà uno.
+fn titolo_intero(b: &Brano) -> &str {
+    let t = b.titolo.trim();
+    if t.is_empty() { "Brano senza titolo" } else { t }
+}
+
+/// «artista · app» (solo l'app senza artista); vuota se non si sa nulla di nessuno dei due.
+fn riga_intera(b: &Brano) -> String {
+    let artista = b.artista.trim();
+    let app = nome_app(&b.app_id);
+    match (artista.is_empty(), app.is_empty()) {
+        (false, false) => format!("{artista} · {app}"),
+        (false, true) => artista.to_owned(),
+        (true, _) => app,
+    }
+}
+
+/// Un testo al più di `massimo` caratteri, con «…» in fondo se è stato tagliato.
+fn al_piu_caratteri(testo: &str, massimo: usize) -> String {
+    if testo.chars().count() <= massimo {
+        return testo.to_owned();
+    }
+    let taglio: String = testo.chars().take(massimo - 1).collect();
+    format!("{}…", taglio.trim_end())
+}
+
+/// La carta della Musica: niente (o dimenticato) → «Niente in riproduzione»; suona → «Al lavoro»
+/// con «Pausa»; in pausa → calma con «Riproduci». L'avanzamento è la `misura`, solo se Windows
+/// dice dov'è il brano.
+pub fn riassunto(brano: Option<&Brano>, ora: Instant) -> Riassunto {
+    let Some(b) = presente(brano, ora) else { return Riassunto::primo_avvio("Niente in riproduzione") };
+    let suona = b.riproduzione == Riproduzione::Suona;
+    let intero = titolo_intero(b);
+    // Con l'azione sempre in vista (suona, pausa, fermo): titolo e riga hanno lo spazio accanto al bottone.
+    let titolo = accorcia(intero, Stile::Titolo, massimo(true));
+    let riga_testo = riga_intera(b);
+    let sec = riga(&riga_testo, true);
+    // Per Narrator il titolo e la riga interi, se la carta li ha tagliati.
+    let sec_intera = if titolo == intero { riga_testo.clone() } else { format!("{intero}, {riga_testo}") };
+    let fatto = al_piu_caratteri(&accorcia(intero, Stile::Titolo, SPAZIO_R1 - MARGINE), 32);
+    let azione = if suona {
+        Azione { id: AVVIA_PAUSA, testo: "Pausa".into(), icona: "pause", delicata: false }
+    } else {
+        Azione { id: AVVIA_PAUSA, testo: "Riproduci".into(), icona: "play", delicata: false }
+    };
+    Riassunto {
+        tono: if suona { Tono::Attivo } else { Tono::Calmo },
+        titolo,
+        titolo_numerico: false,
+        sec,
+        sec_intera,
+        azione: Some(azione),
+        r1: R1 { fatto, valore: String::new() },
+        misura: b.tempo.as_ref().map(|t| avanzamento(t, suona, ora)),
+    }
+}
+
+/// L'attività della pillola: solo se suona o è in pausa da meno di `PAUSA_SPARISCE`. Nessun
+/// cronometro (`dal: None`): la pillola mostra titolo e artista, non da quanto.
+pub fn attivita(brano: Option<&Brano>, ora: Instant) -> Option<Attivita> {
+    let b = brano?;
+    let visibile = match b.riproduzione {
+        Riproduzione::Suona => true,
+        Riproduzione::Pausa => ora.saturating_duration_since(b.dal) < PAUSA_SPARISCE,
+        Riproduzione::Ferma => false,
+    };
+    if !visibile {
+        return None;
+    }
+    let artista = b.artista.trim();
+    Some(Attivita {
+        modulo: "musica",
+        id: "musica".into(),
+        nome: al_piu_caratteri(titolo_intero(b), 24),
+        resto: if artista.is_empty() { nome_app(&b.app_id) } else { artista.to_owned() },
+        dal: None,
+        iniziata: b.dal,
+    })
+}
+
+/// Fra quanto qualcosa cambia da solo (la pillola smette di mostrare la pausa, la carta dimentica
+/// il brano): chi chiama si risveglia allora e non prima. `None` se non cambia nulla.
+pub fn prossimo_cambio(brano: Option<&Brano>, ora: Instant) -> Option<Duration> {
+    let b = brano?;
+    if b.riproduzione == Riproduzione::Suona {
+        return None;
+    }
+    let da = ora.saturating_duration_since(b.dal);
+    [PAUSA_SPARISCE, DIMENTICA_DOPO]
+        .into_iter()
+        // La pillola segue la pausa, non lo stato «fermo»: per quello c'è solo l'oblio.
+        .filter(|&limite| b.riproduzione == Riproduzione::Pausa || limite == DIMENTICA_DOPO)
+        .find(|&limite| da < limite)
+        .map(|limite| limite - da)
+}
+
+#[cfg(test)]
+mod test {
+    use super::*;
+    use crate::moduli::controlla;
+
+    fn brano(riproduzione: Riproduzione, dal: Instant) -> Brano {
+        Brano {
+            titolo: "Yellow".into(),
+            artista: "Queen".into(),
+            app_id: "Spotify.exe".into(),
+            riproduzione,
+            dal,
+            tempo: None,
+            copertina: false,
+        }
+    }
+
+    fn s(n: u64) -> Duration {
+        Duration::from_secs(n)
+    }
+
+    #[test]
+    fn sessione_assente_niente_in_riproduzione() {
+        let t = Instant::now();
+        let r = riassunto(None, t);
+        assert_eq!((r.tono, r.titolo.as_str(), r.sec.as_str()), (Tono::Vuoto, "—", "Niente in riproduzione"));
+        assert_eq!(r.azione, None);
+        assert_eq!(r.misura, None);
+        assert_eq!(controlla("musica", &r), Ok(()));
+        assert_eq!(attivita(None, t), None);
+        assert_eq!(prossimo_cambio(None, t), None);
+    }
+
+    #[test]
+    fn suona_e_pausa() {
+        let t = Instant::now();
+        let r = riassunto(Some(&brano(Riproduzione::Suona, t)), t);
+        assert_eq!((r.tono, r.titolo.as_str(), r.sec.as_str()), (Tono::Attivo, "Yellow", "Queen · Spotify"));
+        let a = r.azione.as_ref().expect("azione");
+        assert_eq!((a.id, a.testo.as_str(), a.icona, a.delicata), (AVVIA_PAUSA, "Pausa", "pause", false));
+        assert_eq!(r.r1, R1 { fatto: "Yellow".into(), valore: String::new() });
+        assert_eq!(controlla("musica", &r), Ok(()));
+
+        let r = riassunto(Some(&brano(Riproduzione::Pausa, t)), t);
+        assert_eq!((r.tono, r.sec.as_str()), (Tono::Calmo, "Queen · Spotify"));
+        let a = r.azione.as_ref().expect("azione");
+        assert_eq!((a.id, a.testo.as_str(), a.icona), (AVVIA_PAUSA, "Riproduci", "play"));
+        assert_eq!(controlla("musica", &r), Ok(()));
+    }
+
+    #[test]
+    fn attivita_sparisce_dopo_la_pausa() {
+        let t = Instant::now();
+        let b = brano(Riproduzione::Pausa, t);
+        let a = attivita(Some(&b), t + s(4)).expect("a 4 s c'è");
+        assert_eq!((a.modulo, a.nome.as_str(), a.resto.as_str(), a.dal), ("musica", "Yellow", "Queen", None));
+        assert_eq!(attivita(Some(&b), t + s(5)), None, "a 5 s no");
+        assert_eq!(prossimo_cambio(Some(&b), t + s(4)), Some(s(1)));
+        // Passata la pausa, il prossimo cambio è l'oblio della carta.
+        assert_eq!(prossimo_cambio(Some(&b), t + s(5)), Some(DIMENTICA_DOPO - s(5)));
+        assert_eq!(prossimo_cambio(Some(&b), t + DIMENTICA_DOPO), None);
+        // Chi suona ha l'attività e nessun cambio in vista; fermo non ha attività.
+        let suona = brano(Riproduzione::Suona, t);
+        assert!(attivita(Some(&suona), t + s(3600)).is_some());
+        assert_eq!(prossimo_cambio(Some(&suona), t + s(3600)), None);
+        assert_eq!(attivita(Some(&brano(Riproduzione::Ferma, t)), t), None);
+    }
+
+    #[test]
+    fn dimenticato_dopo_dieci_minuti() {
+        let t = Instant::now();
+        let b = brano(Riproduzione::Pausa, t);
+        let r = riassunto(Some(&b), t + DIMENTICA_DOPO - s(1));
+        assert_eq!(r.tono, Tono::Calmo, "a 9 min 59 s la carta c'è ancora");
+        let r = riassunto(Some(&b), t + DIMENTICA_DOPO);
+        assert_eq!((r.tono, r.titolo.as_str(), r.sec.as_str()), (Tono::Vuoto, "—", "Niente in riproduzione"));
+        assert_eq!(r.azione, None);
+        assert_eq!(attivita(Some(&b), t + DIMENTICA_DOPO), None);
+        // Anche un brano fermo viene dimenticato.
+        let r = riassunto(Some(&brano(Riproduzione::Ferma, t)), t + DIMENTICA_DOPO);
+        assert_eq!(r.tono, Tono::Vuoto);
+    }
+
+    #[test]
+    fn avanzamento_si_ferma_in_pausa() {
+        let t = Instant::now();
+        let tempo = Tempo { posizione: s(60), durata: s(240), letto_alle: t };
+        assert_eq!(avanzamento(&tempo, true, t), 0.25);
+        assert_eq!(avanzamento(&tempo, true, t + s(60)), 0.5);
+        assert_eq!(avanzamento(&tempo, false, t + s(60)), 0.25, "in pausa non avanza");
+        assert_eq!(avanzamento(&tempo, true, t + s(100_000)), 1.0, "oltre la durata si ferma a 1");
+        let nulla = Tempo { posizione: s(5), durata: Duration::ZERO, letto_alle: t };
+        assert_eq!(avanzamento(&nulla, true, t + s(5)), 0.0, "durata zero: niente divisioni per zero");
+        // La misura della carta segue lo stesso conto, e senza `tempo` non c'è (assenza ≠ zero).
+        let mut b = brano(Riproduzione::Suona, t);
+        assert_eq!(riassunto(Some(&b), t).misura, None);
+        b.tempo = Some(tempo);
+        assert_eq!(riassunto(Some(&b), t + s(60)).misura, Some(0.5));
+        b.riproduzione = Riproduzione::Pausa;
+        assert_eq!(riassunto(Some(&b), t + s(60)).misura, Some(0.25));
+    }
+
+    #[test]
+    fn titoli_strani() {
+        let t = Instant::now();
+        let mut b = brano(Riproduzione::Suona, t);
+        b.titolo.clear();
+        let r = riassunto(Some(&b), t);
+        assert_eq!(r.r1.fatto, "Brano senza titolo");
+        assert!(r.titolo.starts_with("Brano"), "{}", r.titolo);
+        assert!(r.sec_intera.starts_with("Brano senza titolo, "), "Narrator legge il titolo intero: {}", r.sec_intera);
+        assert_eq!(attivita(Some(&b), t).unwrap().nome, "Brano senza titolo");
+        b.artista.clear();
+        let r = riassunto(Some(&b), t);
+        assert_eq!(r.sec, "Spotify", "senza artista solo l'app, senza « · »");
+        assert_eq!(attivita(Some(&b), t).unwrap().resto, "Spotify");
+        assert_eq!(controlla("musica", &r), Ok(()));
+
+        b.titolo = "🎵 Una canzone dal titolo davvero troppo lungo ✨ ".repeat(5).chars().take(200).collect();
+        b.artista = "Un artista con un nome lunghissimo, ".repeat(6);
+        for riproduzione in [Riproduzione::Suona, Riproduzione::Pausa] {
+            b.riproduzione = riproduzione;
+            let r = riassunto(Some(&b), t);
+            assert_eq!(controlla("musica", &r), Ok(()), "{r:?}");
+            assert!(r.titolo.ends_with('…'), "{}", r.titolo);
+            assert!(r.r1.fatto.chars().count() <= 32, "{}", r.r1.fatto);
+            assert!(r.sec_intera.contains("lunghissimo"), "Narrator legge la riga intera");
+            assert!(r.sec_intera.starts_with("🎵"), "e il titolo intero");
+            let nome = attivita(Some(&b), t).unwrap().nome;
+            assert!(nome.chars().count() <= 24 && nome.ends_with('…'), "{nome}");
+        }
+    }
+
+    #[test]
+    fn nomi_delle_app() {
+        for (id, nome) in [
+            ("Spotify.exe", "Spotify"),
+            ("MSEdge", "Edge"),
+            ("chrome", "Chrome"),
+            ("SpotifyAB.SpotifyMusic_zpdnekdrzrea0!Spotify", "Spotify"),
+            ("foobar2000.exe", "Foobar2000"),
+            ("firefox.exe", "Firefox"),
+            ("vlc.exe", "VLC"),
+            ("", ""),
+        ] {
+            assert_eq!(nome_app(id), nome, "{id}");
+        }
+    }
+}

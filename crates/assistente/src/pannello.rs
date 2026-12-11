@@ -73,7 +73,7 @@ thread_local! {
 }
 
 /// Le icone che Rust passa all'interfaccia: un solo elenco, nome e SVG insieme.
-const ICONE_SVG: [(&str, &[u8]); 23] = [
+const ICONE_SVG: [(&str, &[u8]); 25] = [
     ("panoramica", include_bytes!("../assets/icone/panoramica.svg")),
     // Il modulo Agenti (ridisegno F1): il terminale di Lucide (ISC).
     ("agenti", include_bytes!("../assets/icone/lucide/terminal.svg")),
@@ -83,6 +83,9 @@ const ICONE_SVG: [(&str, &[u8]); 23] = [
     ("collegamenti", include_bytes!("../assets/icone/lucide/link.svg")),
     // Il modulo Musica (G1, solo su Windows): la nota di Lucide (ISC), già fra le icone delle stanze.
     ("musica", include_bytes!("../assets/icone/lucide/music.svg")),
+    // Le azioni della carta Musica (G1, Task 2; Lucide «play» e «pause», ISC).
+    ("play", include_bytes!("../assets/icone/lucide/play.svg")),
+    ("pause", include_bytes!("../assets/icone/lucide/pause.svg")),
     // Fonte «prova» delle voci in attesa (un campanello).
     ("avviso", include_bytes!("../assets/icone/avviso.svg")),
     // L'azione «Spegni tutte» della carta Casa (ridisegno F1).

@@ -15,6 +15,9 @@ pub mod collegamenti;
 pub mod fuori_servizio;
 pub mod misura;
 pub mod modulo;
+// La Musica esiste solo su Windows (G1); nei test si compila ovunque.
+#[cfg(any(windows, test))]
+pub mod musica;
 pub mod pagina_agenti;
 pub mod pagina_casa;
 pub mod pagina_collegamenti;
@@ -600,6 +603,35 @@ mod test {
             let c: Vec<char> = t.chars().collect();
             let cronometro = c.windows(3).any(|w| w[0].is_ascii_digit() && w[1] == ':' && w[2].is_ascii_digit());
             assert!(!cronometro && !t.contains(" s ") && !t.contains("sec") && !t.contains("min"), "«{t}» sembra un cronometro");
+        }
+        // La Musica (G1, Task 2): l'avanzamento sta nella `misura`, non nel testo. Con lo stesso
+        // brano che suona, il riassunto a `t` e a `t + 1 h` ha gli stessi testi (senza `tempo`
+        // anche la misura è la stessa) e nessun testo sembra un cronometro.
+        {
+            use musica::{Brano, Riproduzione, Tempo};
+            let t = std::time::Instant::now();
+            let ora_e_dopo = std::time::Duration::from_secs(3600);
+            let mut brano = Brano {
+                titolo: "Bohemian Rhapsody".into(),
+                artista: "Queen".into(),
+                app_id: "Spotify.exe".into(),
+                riproduzione: Riproduzione::Suona,
+                dal: t,
+                tempo: None,
+                copertina: false,
+            };
+            let a = musica::riassunto(Some(&brano), t);
+            assert_eq!(a, musica::riassunto(Some(&brano), t + ora_e_dopo), "il testo non dipende da quanto suona");
+            // Con il tempo noto cambia solo la misura, mai un testo.
+            brano.tempo = Some(Tempo { posizione: std::time::Duration::ZERO, durata: std::time::Duration::from_secs(7200), letto_alle: t });
+            let (b, c) = (musica::riassunto(Some(&brano), t), musica::riassunto(Some(&brano), t + ora_e_dopo));
+            assert_ne!(b.misura, c.misura, "l'avanzamento sta nella misura");
+            assert_eq!(Riassunto { misura: None, ..b }, Riassunto { misura: None, ..c }, "e solo lì");
+            for t in [&a.titolo, &a.sec, &a.sec_intera] {
+                let c: Vec<char> = t.chars().collect();
+                let cronometro = c.windows(3).any(|w| w[0].is_ascii_digit() && w[1] == ':' && w[2].is_ascii_digit());
+                assert!(!cronometro && !t.contains("n:n"), "«{t}» sembra un cronometro");
+            }
         }
         let radice = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("ui/guscio");
         for file in ["carta.slint", "panoramica.slint"] {

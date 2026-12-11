@@ -9,6 +9,13 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 > **Nota sul trasporto di M3.** Le sezioni «Task 1», «Task 2», «Task 4», «Task 6» e «Task 7» qui sotto raccontano il primo giro, con hook HTTP su `127.0.0.1`, porta, codice segreto, variabile `ISOLA_HOOK_TOKEN`, `assistente --barra-stato` e «Rigenera il codice». **Nulla di tutto ciò è mai stato rilasciato**: i Task 7A/7B (18/11) lo hanno sostituito con l'aiutante `isola-hook.exe` e un tubo con nome riservato all'utente (spec M3 §10). Le sezioni restano come storia.
 
+### Added (G1, Task 2: il modulo Musica come funzione pura)
+- **Il riassunto della Musica** (`moduli::musica`, solo su Windows; compilato su ogni sistema solo nei test): nessuna sessione o brano dimenticato → «—» e «Niente in riproduzione», senza azione; suona → tono «Al lavoro», titolo del brano, riga «artista · app» (solo l'app senza artista) e azione «Pausa»; in pausa → calma e azione «Riproduci». Titolo vuoto → «Brano senza titolo»; titolo e riga si accorciano alla misura della carta, Narrator li legge interi. Il titolo della testata è il titolo del brano (al più 32 caratteri).
+- **L'avanzamento sta nella linea in fondo alla carta** (`misura`), mai in un testo: si ferma in pausa, non supera 1 e manca se Windows non dice dov'è il brano (assenza ≠ zero). La funzione è pura: l'ora entra come argomento.
+- **I tempi**: l'attività della pillola sparisce 5 s dopo la pausa (`PAUSA_SPARISCE`); la carta dimentica il brano dopo 10 minuti senza nulla che suona (`DIMENTICA_DOPO`); `prossimo_cambio` dice fra quanto svegliarsi, senza timer continui. Il nome dell'app si ricava dall'id di Windows (`Spotify.exe`, `MSEdge` → «Edge», `pacchetto!App` → «App»).
+- Icone `play` e `pause` di Lucide (ISC), registrate in `pannello::icona`.
+- Test `sessione_assente_niente_in_riproduzione`, `suona_e_pausa`, `attivita_sparisce_dopo_la_pausa`, `dimenticato_dopo_dieci_minuti`, `avanzamento_si_ferma_in_pausa`, `titoli_strani`, `nomi_delle_app`; `carte_senza_ridisegno_al_secondo` esteso alla Musica.
+
 ### Added (G1, Task 1: il contratto dei moduli, i moduli spegnibili e l'avanzamento nella carta)
 - **La Musica entra nell'elenco dei moduli, solo su Windows**: ordine predefinito Agenti, Musica, Casa, PC, Collegamenti; un ordine salvato di prima la riceve subito dopo Agenti. Su Linux e macOS il modulo non esiste (nemmeno nel codice). Finché il servizio media non è collegato (G1, Task 4) la sua carta dice «In attesa di dati».
 - **Un modulo senza pagina non ha scheda nel dock**: una scheda apre una pagina, e la Musica non ne ha; resta nella Panoramica (carta, tessera, compatto), nella ricerca (che porta alla Panoramica) e nella pillola. Il dock e la sua numerazione per Narrator («scheda k di n») restano quelli di prima.
