@@ -132,7 +132,12 @@ impl Ponte {
         }
         // La voce e la modalità possono essere cambiate da chiuso (G0.2).
         let voce = self.voce_in_griglia(Some(p));
-        self.registro.borrow_mut().voce_mostrata(voce);
+        let modulo = self.modulo_della_voce_mostrata();
+        {
+            let mut r = self.registro.borrow_mut();
+            r.voce_mostrata(voce);
+            r.modulo_della_voce(modulo);
+        }
         self.moduli_accetta("pc", pc::riassunto(None));
         p.set_moduli(ModelRc::from(self.modello_moduli.clone()));
         p.set_schede(ModelRc::from(self.modello_schede.clone()));
@@ -237,6 +242,13 @@ impl Ponte {
         prima_bloccante && modo == ModoPanoramica::Griglia
     }
 
+    /// Il modulo della voce che ti aspetta mostrata nella Panoramica (la prima voce in attesa, se è
+    /// bloccante: la regola di `voce-mostrata` del pannello), in ogni modalità. Correzione dopo la
+    /// revisione di G0.3: quel modulo non dà anche un compatto.
+    fn modulo_della_voce_mostrata(&self) -> Option<&'static str> {
+        self.attese.borrow().ordinate().first().filter(|v| v.livello == Livello::Bloccante).map(|v| v.fonte.modulo())
+    }
+
     /// Le voci «In attesa» sono cambiate: alzano (o non alzano più) il tono delle carte e, con
     /// 5+ moduli, la voce che compare o sparisce copre o scopre la prima riga (G0.2).
     pub(super) fn moduli_livelli(&self) {
@@ -247,10 +259,11 @@ impl Ponte {
         let livelli = self.livelli_delle_voci();
         let p = self.pannello.borrow().upgrade();
         let voce = self.voce_in_griglia(p.as_ref());
+        let modulo = self.modulo_della_voce_mostrata();
         let cambiato = {
             let mut r = self.registro.borrow_mut();
             let livelli = r.livelli_voci(&livelli);
-            r.voce_mostrata(voce) | livelli
+            r.voce_mostrata(voce) | r.modulo_della_voce(modulo) | livelli
         };
         if cambiato {
             self.moduli_scrivi();
@@ -617,6 +630,29 @@ mod test {
         ponte.tono_di_prova("prova2", Tono::Calmo);
         assert_eq!(p.get_compatti().row_count(), 3);
         assert_eq!(p.get_compatti_altri().as_str(), "", "nessun altro");
+    }
+
+    /// Correzione dopo la revisione di G0.3: con la Casa come quinto modulo (senza tessera) e al
+    /// lavoro, la sua voce bloccante mostrata non lascia anche il compatto «Casa»; risolta la voce,
+    /// il compatto torna. Vale nell'Orologio, dove la voce sta al posto dell'orologio.
+    #[test]
+    fn voce_mostrata_niente_doppione_dal_ponte() {
+        use crate::moduli::Tono;
+        let (_spegni, ponte, _pillola, _cartella) = ponte_di_prova();
+        let mut moduli = crate::moduli::prove(4);
+        moduli.push(&crate::moduli::CASA);
+        ponte.usa_registro(crate::moduli::registro::Registro::con_moduli(&[], &moduli));
+        ponte.casa().aggiorna_config(|c| c.panoramica = "orologio".into());
+        let p = Pannello::new().expect("pannello");
+        ponte.riempi(&p);
+        ponte.pannello_aperto(&p);
+        ponte.tono_di_prova("casa", Tono::Attivo);
+        let compatti = |p: &Pannello| p.get_compatti().iter().map(|c| c.id.to_string()).collect::<Vec<_>>();
+        assert_eq!(compatti(&p), ["casa"]);
+        ponte.metti_voce(voce_bloccante("prova.doppione"), false);
+        assert!(compatti(&p).is_empty(), "la Casa sta già nella voce: {:?}", compatti(&p));
+        ponte.togli_voce("prova.doppione");
+        assert_eq!(compatti(&p), ["casa"], "risolta la voce, torna il compatto");
     }
 
     /// G0.3, D2: la Griglia mostrata da «Tutte le app» è una Griglia: con 6 moduli la voce che ti

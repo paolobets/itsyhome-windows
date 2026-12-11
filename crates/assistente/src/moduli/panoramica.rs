@@ -284,11 +284,14 @@ pub struct DivisioneOrologio {
     pub tutte: bool,
 }
 
-/// Tessere = i primi 4 fissati nell'ordine; compatti = gli altri con tono sopra Calmo, al più 3,
+/// Tessere = i primi 4 fissati nell'ordine; compatti = gli altri con un tono che non è Calmo né
+/// Vuoto (tranne il modulo della voce mostrata), al più 3,
 /// nell'ordine; `altri` = quanti ne restano con qualcosa da dire; `tutte` = vero con più di 4 moduli.
-/// Fuori dalle tessere un modulo «ha qualcosa da dire» con un tono sopra Calmo per priorità (al
-/// lavoro, fatto, guarda, errore, aspetta); vuoto e fermo, come calmo, no. Nessuna rotazione e
-/// nessun ordine per urgenza: i compatti seguono l'ordine dell'utente.
+/// Fuori dalle tessere un modulo «ha qualcosa da dire» con ogni tono tranne calmo e vuoto (al
+/// lavoro, fatto, guarda, errore, aspetta e anche fermo: non raggiungibile è una notizia). Il
+/// modulo della voce che ti aspetta già mostrata (`Registro::modulo_voce`) non dà anche un
+/// compatto: niente doppione. Nessuna rotazione e nessun ordine per urgenza: i compatti seguono
+/// l'ordine dell'utente.
 pub fn dividi_orologio(registro: &Registro) -> DivisioneOrologio {
     let ordine = registro.ordine();
     let n = ordine.len();
@@ -297,9 +300,9 @@ pub fn dividi_orologio(registro: &Registro) -> DivisioneOrologio {
     let da_dire: Vec<(usize, Tono)> = ordine
         .iter()
         .enumerate()
-        .filter(|(_, m)| !tessere.contains(&m.id))
+        .filter(|(_, m)| !tessere.contains(&m.id) && registro.modulo_voce() != Some(m.id))
         .map(|(i, m)| (i, registro.tono_effettivo(m.id)))
-        .filter(|(_, tono)| tono.priorita() > Tono::Calmo.priorita())
+        .filter(|(_, tono)| !matches!(tono, Tono::Calmo | Tono::Vuoto))
         .collect();
     let compatti = da_dire
         .iter()
@@ -657,9 +660,36 @@ mod test {
         assert_eq!(altri(1), ("+1".to_owned(), "Un altro modulo ha qualcosa da dire".to_owned()));
         assert_eq!(altri(3), ("+3".to_owned(), "Altri 3 moduli hanno qualcosa da dire".to_owned()));
         assert_eq!(altri(0), (String::new(), String::new()));
-        // Calmo, vuoto e fermo non hanno niente da dire.
-        let d = dividi_orologio(&registro_di_prova(7, &[], &[(4, Tono::Fermo), (5, Tono::Vuoto)]));
+        // Calmo e vuoto non hanno niente da dire (fermo sì: `fermo_diventa_compatto`).
+        let d = dividi_orologio(&registro_di_prova(7, &[], &[(4, Tono::Calmo), (5, Tono::Vuoto)]));
         assert!(d.compatti.is_empty() && d.altri == 0 && d.tutte, "{d:?}");
+    }
+
+    /// Correzione dopo la revisione: un modulo fermo (non raggiungibile) ha qualcosa da dire e
+    /// diventa compatto, con la sua parola («Fermo») e «non risponde» per Narrator.
+    #[test]
+    fn fermo_diventa_compatto() {
+        let d = dividi_orologio(&registro_di_prova(6, &[], &[(4, Tono::Fermo), (5, Tono::Vuoto)]));
+        let compatti: Vec<(&str, &str)> = d.compatti.iter().map(|c| (c.id, c.valore.as_str())).collect();
+        assert_eq!(compatti, [("prova5", "Fermo")], "il fermo sì, il vuoto no");
+        assert_eq!(d.compatti[0].narratore, "Prova 5, non risponde, modulo 5 di 6");
+    }
+
+    /// Correzione dopo la revisione: il modulo della voce già mostrata (al posto dell'orologio) non
+    /// dà anche un compatto. Risolta la voce, torna compatto se il suo tono lo vuole.
+    #[test]
+    fn voce_mostrata_niente_doppione() {
+        let mut r = registro_di_prova(6, &[], &[(4, Tono::Attivo)]);
+        r.livelli_voci(&[("prova5", Livello::Bloccante), ("prova6", Livello::Bloccante)]);
+        r.modulo_della_voce(Some("prova5"));
+        let ids: Vec<&str> = dividi_orologio(&r).compatti.iter().map(|c| c.id).collect();
+        assert_eq!(ids, ["prova6"], "prova5 sta già nella voce; prova6 (un'altra voce, non mostrata) sì");
+        // Risolte le voci: prova5 torna compatto col suo tono, prova6 (calmo) no.
+        r.livelli_voci(&[]);
+        r.modulo_della_voce(None);
+        let d = dividi_orologio(&r);
+        let compatti: Vec<(&str, &str)> = d.compatti.iter().map(|c| (c.id, c.valore.as_str())).collect();
+        assert_eq!(compatti, [("prova5", "Al lavoro")]);
     }
 
     /// Con il 2° non fissato le tessere sono 1°, 3°, 4°, 5°; il 2°, se ha qualcosa da dire, va

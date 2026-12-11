@@ -41,6 +41,8 @@ pub struct Registro {
     posti: Vec<Posto>,
     /// La voce che ti aspetta si vede nella Griglia (G0.2): con 5+ moduli copre la prima riga.
     voce: bool,
+    /// Il modulo della voce che ti aspetta mostrata, in ogni modalità (G0.3: niente compatto doppione).
+    modulo_voce: Option<&'static str>,
 }
 
 /// L'urgenza di un livello, per scegliere fra più voci dello stesso modulo.
@@ -96,7 +98,20 @@ impl Registro {
                 fissato: fissato(identita.id),
             })
             .collect();
-        Registro { posti, voce: false }
+        Registro { posti, voce: false, modulo_voce: None }
+    }
+
+    /// Il modulo della voce che ti aspetta mostrata nella Panoramica (al posto dell'orologio o
+    /// sulla prima riga), o nessuno; vero se cambia. Quel modulo non dà anche un compatto
+    /// (`panoramica::dividi_orologio`: niente doppione).
+    pub fn modulo_della_voce(&mut self, modulo: Option<&'static str>) -> bool {
+        let prima = std::mem::replace(&mut self.modulo_voce, modulo);
+        prima != modulo
+    }
+
+    /// Il modulo della voce che ti aspetta mostrata, se c'è (`modulo_della_voce`).
+    pub fn modulo_voce(&self) -> Option<&'static str> {
+        self.modulo_voce
     }
 
     /// La voce che ti aspetta si vede (nella Griglia) o no; vero se cambia. Con 5+ moduli le
