@@ -3895,6 +3895,7 @@ mod accessibilita {
         );
         assert_eq!(b.get_non_disturbare(), r::ID_NON_DISTURBARE);
         assert_eq!(b.get_posti(), r::POSTI as i32, "G0.2: i posti delle carte");
+        assert_eq!(b.get_per_riga(), r::PER_RIGA as i32, "G0.2: le carte per riga");
     }
 
     /// Con quattro moduli: l'orologio grande in alto, le carte in una riga, e nessun elemento

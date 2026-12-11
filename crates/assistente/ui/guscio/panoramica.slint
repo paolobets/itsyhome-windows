@@ -30,6 +30,8 @@ export global Bersagli {
     out property <int> non-disturbare: 340;
     // I posti delle carte (G0.2: 8, due righe da 4): le carte sono i bersagli 0 … 2 × posti − 1.
     out property <int> posti: 8;
+    // Le carte per riga (e le tessere dell'Orologio): la voce, con due righe, copre le prime.
+    out property <int> per-riga: 4;
 }
 
 // L'ora grande (Inter 700 96): cinque celle ferme, ognuna larga come la cifra più larga («0»,
@@ -185,10 +187,10 @@ export component Panoramica inherits Rectangle {
     // Le righe di carte (G0.2, `moduli::panoramica::righe`): nella Griglia una fino a 4 moduli
     // (sopra l'orologio grande), due da 5 a 8 (l'ora va piccola nella riga alta: il pannello lo
     // legge da qui). L'Orologio resta a una riga di 4 tessere (i compatti sono di G0.3).
-    out property <int> righe: !root.orologio && moduli.length > 4 ? 2 : 1;
-    property <int> carte: min(root.orologio ? 4 : Bersagli.posti, moduli.length);
+    out property <int> righe: !root.orologio && moduli.length > Bersagli.per-riga ? 2 : 1;
+    property <int> carte: min(root.orologio ? Bersagli.per-riga : Bersagli.posti, moduli.length);
     // La prima riga centra il gruppo; la seconda comincia sotto la prima carta.
-    property <int> colonne: min(4, carte);
+    property <int> colonne: min(Bersagli.per-riga, carte);
     property <length> passo: 182px + 8px;
     property <length> x0: (root.width - colonne * passo + 8px) / 2;
     property <length> alta-carta: root.orologio ? 84px : 108px;

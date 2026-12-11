@@ -105,7 +105,7 @@ impl Ponte {
             self.registro.borrow_mut().livelli_voci(&livelli);
         }
         // La voce e la modalità possono essere cambiate da chiuso (G0.2).
-        let voce = self.voce_in_griglia();
+        let voce = self.voce_in_griglia(Some(p));
         self.registro.borrow_mut().voce_mostrata(voce);
         self.moduli_accetta("pc", pc::riassunto(None));
         p.set_moduli(ModelRc::from(self.modello_moduli.clone()));
@@ -199,10 +199,16 @@ impl Ponte {
     /// La Griglia mostra la voce che ti aspetta: la prima voce in attesa è bloccante (la stessa
     /// regola di `voce-mostrata` del pannello, che guarda la prima riga di `attese`). Nell'Orologio
     /// la voce sta al posto dell'orologio e non copre carte. La vista non conta: le carte si
-    /// vedono solo nella Panoramica.
-    fn voce_in_griglia(&self) -> bool {
+    /// vedono solo nella Panoramica. La modalità è quella **mostrata** dal pannello `p` (revisione
+    /// di G0.2: la configurazione può essere già cambiata senza che il pannello lo sappia); senza
+    /// pannello, quella salvata.
+    fn voce_in_griglia(&self, p: Option<&Pannello>) -> bool {
         let prima_bloccante = self.attese.borrow().ordinate().first().is_some_and(|v| v.livello == Livello::Bloccante);
-        prima_bloccante && self.casa.con_config(|c| ModoPanoramica::da_config(&c.panoramica)) == ModoPanoramica::Griglia
+        let modo = match p {
+            Some(p) => ModoPanoramica::da_indice(p.get_panoramica()),
+            None => self.casa.con_config(|c| ModoPanoramica::da_config(&c.panoramica)),
+        };
+        prima_bloccante && modo == ModoPanoramica::Griglia
     }
 
     /// Le voci «In attesa» sono cambiate: alzano (o non alzano più) il tono delle carte e, con
@@ -213,7 +219,8 @@ impl Ponte {
             return;
         }
         let livelli = self.livelli_delle_voci();
-        let voce = self.voce_in_griglia();
+        let p = self.pannello.borrow().upgrade();
+        let voce = self.voce_in_griglia(p.as_ref());
         let cambiato = {
             let mut r = self.registro.borrow_mut();
             let livelli = r.livelli_voci(&livelli);
@@ -514,9 +521,40 @@ mod test {
         ponte.togli_voce("prova.coperta");
         assert_eq!(parola(0), "", "risolta, la carta torna");
 
-        ponte.casa().aggiorna_config(|c| c.panoramica = "orologio".into());
+        ponte.scegli_panoramica(1);
         ponte.metti_voce(voce_bloccante("prova.orologio"), false);
         assert_eq!(parola(0), "", "nell'Orologio nessuna carta è coperta");
+    }
+
+    /// Revisione di G0.2: la copertura segue la modalità **mostrata** dal pannello, non quella
+    /// salvata. Un pannello aperto in Orologio con la configurazione passata alla Griglia (senza
+    /// che il pannello lo sappia) e un bloccante: nessun «Aspetta» sulle tessere. E il cambio di
+    /// modalità dalle Impostazioni a pannello aperto, con la voce già lì, copre e scopre subito.
+    #[test]
+    fn copertura_dalla_modalita_del_pannello() {
+        let (_spegni, ponte, _pillola, _cartella) = ponte_di_prova();
+        *ponte.registro.borrow_mut() = crate::moduli::registro::Registro::con_moduli(&[], &crate::moduli::prove(6));
+        ponte.casa().aggiorna_config(|c| c.panoramica = "orologio".into());
+        let p = Pannello::new().expect("pannello");
+        ponte.riempi(&p);
+        ponte.pannello_aperto(&p);
+        assert_eq!(p.get_panoramica(), 1, "il pannello in Orologio");
+        let parola = |k: usize| p.get_moduli().row_data(k).map(|m| m.parola.to_string()).unwrap_or_default();
+
+        ponte.casa().aggiorna_config(|c| c.panoramica = "griglia".into());
+        ponte.metti_voce(voce_bloccante("prova.uno"), false);
+        assert_eq!(p.get_panoramica(), 1, "il pannello non lo sa ancora");
+        for k in 0..4 {
+            assert_eq!(parola(k), "", "tessera {k}: l'Orologio mostrato non copre nulla");
+        }
+
+        // Dalle Impostazioni, con la voce già mostrata: Griglia → copre, Orologio → scopre.
+        ponte.scegli_panoramica(1);
+        ponte.scegli_panoramica(0);
+        assert_eq!(p.get_panoramica(), 0);
+        assert_eq!(parola(0), "Aspetta", "nella Griglia la voce copre la prima riga");
+        ponte.scegli_panoramica(1);
+        assert_eq!(parola(0), "", "di nuovo nell'Orologio la carta torna subito");
     }
 
     fn titolo(p: &Pannello, i: usize) -> String {

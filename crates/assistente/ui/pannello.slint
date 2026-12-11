@@ -355,13 +355,13 @@ export component Pannello inherits Window {
     // Il pool vale solo nella Panoramica col fuoco sul contenuto.
     property <bool> pool-attivo: vista == "panoramica" && zona == Zona.contenuto;
     // Le carte della Panoramica: fino a 8 nella Griglia (due righe, G0.2), 4 tessere nell'Orologio.
-    property <int> carte: min(root.orologio ? 4 : Bersagli.posti, moduli.length);
+    property <int> carte: min(root.orologio ? Bersagli.per-riga : Bersagli.posti, moduli.length);
     // La voce copre la prima riga (5+ moduli, `moduli::panoramica::coperta`): le carte 0–3 non
     // sono bersagli finché la voce si vede.
     property <bool> carte-coperte: voce-mostrata && panoramica-el.righe == 2;
     // La prima carta che si può raggiungere (-1: nessuna): la 4 se la prima riga è coperta.
     pure function prima-carta() -> int {
-        return carte-coperte ? 8 : (carte > 0 ? 0 : -1);
+        return carte-coperte ? 2 * Bersagli.per-riga : (carte > 0 ? 0 : -1);
     }
     // Il fuoco è sul bottone «tieni premuto» di una carta (azione delicata): Spazio tenuto giù lo
     // governa lui, Invio non fa nulla.
@@ -1079,7 +1079,7 @@ export component Pannello inherits Window {
             return voce-altre;
         }
         if (id >= 0 && id < 2 * Bersagli.posti) {
-            return floor(id / 2) < carte && !(carte-coperte && floor(id / 2) < 4)
+            return floor(id / 2) < carte && !(carte-coperte && floor(id / 2) < Bersagli.per-riga)
                 && (mod(id, 2) == 0 || moduli[floor(id / 2)].con-azione);
         }
         return true;
@@ -1161,7 +1161,7 @@ export component Pannello inherits Window {
     function scegli-carta(id: int) {
         let k = floor(id / 2);
         // Una carta coperta dalla voce non si apre (G0.2).
-        if (k >= carte || (carte-coperte && k < 4)) {
+        if (k >= carte || (carte-coperte && k < Bersagli.per-riga)) {
             return;
         }
         if (mod(id, 2) == 1) {

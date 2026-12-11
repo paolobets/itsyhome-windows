@@ -12,6 +12,7 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 ### Changed (G0, Task 2: la Griglia da 5 a 8 moduli)
 - **Due righe di carte da 5 a 8 moduli**: la Panoramica in Griglia ha otto posti fissi, quattro per riga; con più di quattro moduli le carte vanno su due righe (la seconda allineata alla prima a sinistra), l'orologio grande lascia il posto e l'ora sta piccola nella riga alta. Con quattro moduli o meno nulla cambia.
 - **La voce che ti aspetta copre la prima riga**: con 5+ moduli un permesso in attesa sta sopra le prime quattro carte, alto quanto loro; nessuna carta si sposta. Le carte coperte dicono «Aspetta» (anche a Narrator), non si aprono col clic e Tab le salta (da «Consenti» alla prima carta della seconda riga, e ↓ dalla voce va lì); alla risposta tornano come prima.
+- Le carte coperte seguono la modalità che il pannello mostra davvero: passando fra Griglia e Orologio dalle Impostazioni a pannello aperto, le tessere dell'Orologio non dicono mai «Aspetta» e le carte si coprono o scoprono subito.
 - Narrator dice «modulo k di n» col numero vero dei moduli. L'Orologio resta com'è (quattro tessere); i compatti per gli altri moduli arrivano col Task 3.
 
 ### Changed (G0, Task 1: i moduli come elenco e l'arbitro sull'ordine dell'utente)

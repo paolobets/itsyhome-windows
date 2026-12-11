@@ -1581,6 +1581,9 @@ impl Ponte {
         if let Some(p) = self.pannello.borrow().upgrade() {
             self.scrivi_panoramica(&p);
         }
+        // La voce che ti aspetta copre la prima riga solo nella Griglia (G0.2): con la modalità
+        // nuova le carte coperte cambiano subito.
+        self.moduli_livelli();
         // I testi delle carte si misurano diversamente nella tessera (col bottone sempre in vista).
         for id in ["agenti", "casa", "collegamenti"] {
             self.moduli_aggiorna(id);
