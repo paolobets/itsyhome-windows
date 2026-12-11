@@ -6,9 +6,11 @@
 //! lo decide `ordine_tab` da ciò che c'è adesso (`Composizione`).
 //!
 //! L'Orologio (Task 9) usa gli stessi posti e lo stesso ordine: la modalità (`ModoPanoramica`) e
-//! il testo della fascia (`fascia`) sono qui.
+//! il testo della fascia (`fascia`) sono qui. Oltre 4 moduli (G0.3) `dividi_orologio` decide chi ha
+//! la tessera e chi va nei compatti della fascia, con «+N» e «Tutte le app».
 
 use super::misura::{larghezza, Stile};
+use super::registro::Registro;
 use super::Tono;
 use crate::attenzione::Livello;
 
@@ -30,6 +32,12 @@ pub const ID_NON_DISTURBARE: i32 = 340;
 /// Le carte stanno 4 per riga (`PER_RIGA`), in una o due righe (`righe`).
 pub const POSTI: usize = 8;
 pub const PER_RIGA: usize = 4;
+/// I compatti della fascia dell'Orologio (G0.3): il compatto i è `ID_COMPATTO + i` (i da 0 a
+/// `COMPATTI - 1`), «Tutte le app» è `ID_TUTTE`.
+pub const ID_COMPATTO: i32 = 350;
+pub const ID_TUTTE: i32 = 360;
+/// I posti fissi dei compatti nella fascia (spec §5.5).
+pub const COMPATTI: usize = 3;
 
 /// Ciò che la Panoramica mostra adesso, per l'ordine di Tab: la voce che ti aspetta (coi suoi
 /// pulsanti), il suo «+N», «Non disturbare ×» e «N in attesa ›» della riga alta, quali carte hanno l'azione, quante
@@ -43,13 +51,20 @@ pub struct Composizione {
     pub azioni: Vec<bool>,
     pub schede: usize,
     pub volume: bool,
+    /// Solo nell'Orologio (G0.3): le tessere, come indici in `azioni` nell'ordine dei posti
+    /// (`None`: la Griglia, dove le carte sono le prime `POSTI`).
+    pub tessere: Option<Vec<usize>>,
+    /// Quanti compatti mostra la fascia (al più `COMPATTI`) e se c'è «Tutte le app».
+    pub compatti: usize,
+    pub tutte: bool,
 }
 
 /// L'ordine di Tab della Panoramica: voce («Nega» → «Consenti» → «+N»), «Non disturbare ×» (se c'è,
 /// prima di «N in attesa ›» come nella riga alta), «N in attesa ›» (spec
 /// §5.9, C11: la riga alta in cima, prima delle carte), carte (corpo → azione, solo se c'è),
 /// schede, ricerca, volume (se c'è), «⋯». Le carte coperte dalla voce (`coperta`: la prima riga
-/// con 5+ moduli) non sono tappe finché la voce si vede.
+/// con 5+ moduli) non sono tappe finché la voce si vede. Nell'Orologio (G0.3) le carte sono le
+/// tessere, e dopo di loro vengono i compatti e «Tutte le app».
 pub fn ordine_tab(c: &Composizione) -> Vec<i32> {
     let mut ordine = Vec::new();
     if c.voce {
@@ -65,15 +80,24 @@ pub fn ordine_tab(c: &Composizione) -> Vec<i32> {
         ordine.push(ID_IN_ATTESA);
     }
     let moduli = c.azioni.len().min(POSTI);
-    for (k, &azione) in c.azioni.iter().take(POSTI).enumerate() {
-        if coperta(k, moduli, c.voce) {
-            continue;
-        }
+    // Le carte: nella Griglia le prime `POSTI` meno le coperte, nell'Orologio le tessere (la voce
+    // non ne copre nessuna).
+    let carte: Vec<usize> = match &c.tessere {
+        None => (0..moduli).filter(|&k| !coperta(k, moduli, c.voce)).collect(),
+        Some(tessere) => tessere.iter().copied().filter(|&k| k < c.azioni.len()).take(PER_RIGA).collect(),
+    };
+    for k in carte {
+        let azione = c.azioni[k];
         let k = k as i32;
         ordine.push(2 * k);
         if azione {
             ordine.push(2 * k + 1);
         }
+    }
+    // G0.3: dopo le tessere i compatti della fascia e «Tutte le app» (spec §5.9).
+    ordine.extend((0..c.compatti.min(COMPATTI) as i32).map(|i| ID_COMPATTO + i));
+    if c.tutte {
+        ordine.push(ID_TUTTE);
     }
     ordine.extend((0..c.schede as i32).map(|k| ID_SCHEDA + k));
     ordine.push(ID_RICERCA);
@@ -235,6 +259,73 @@ pub fn fascia(avvisi: Option<&Contatore>, in_attesa_di_dati: usize) -> Fascia {
     };
     let avvisi = avvisi.map_or_else(String::new, |c| c.testo.clone());
     Fascia { testo, avvisi, nome }
+}
+
+/// Un compatto della fascia dell'Orologio (spec §5.5, G0.3): un modulo che non ha la tessera ma
+/// ha qualcosa da dire. `valore` è la parola del tono (D3, `Tono::parola`); `narratore` il nome
+/// per Narrator, composto qui («Prova 5, al lavoro, modulo 5 di 6»).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Compatto {
+    pub id: &'static str,
+    pub nome_breve: String,
+    pub valore: String,
+    pub tono: Tono,
+    pub narratore: String,
+}
+
+/// Come l'Orologio divide i moduli: le tessere (gli id, nell'ordine dei posti), i compatti (al
+/// più `COMPATTI`), quanti altri moduli hanno qualcosa da dire ma non ci stanno («+N») e se c'è
+/// «Tutte le app» (più moduli dei posti delle tessere).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct DivisioneOrologio {
+    pub tessere: Vec<&'static str>,
+    pub compatti: Vec<Compatto>,
+    pub altri: usize,
+    pub tutte: bool,
+}
+
+/// Tessere = i primi 4 fissati nell'ordine; compatti = gli altri con tono sopra Calmo, al più 3,
+/// nell'ordine; `altri` = quanti ne restano con qualcosa da dire; `tutte` = vero con più di 4 moduli.
+/// Fuori dalle tessere un modulo «ha qualcosa da dire» con un tono sopra Calmo per priorità (al
+/// lavoro, fatto, guarda, errore, aspetta); vuoto e fermo, come calmo, no. Nessuna rotazione e
+/// nessun ordine per urgenza: i compatti seguono l'ordine dell'utente.
+pub fn dividi_orologio(registro: &Registro) -> DivisioneOrologio {
+    let ordine = registro.ordine();
+    let n = ordine.len();
+    let tessere: Vec<&'static str> =
+        ordine.iter().map(|m| m.id).filter(|id| registro.fissato(id)).take(PER_RIGA).collect();
+    let da_dire: Vec<(usize, Tono)> = ordine
+        .iter()
+        .enumerate()
+        .filter(|(_, m)| !tessere.contains(&m.id))
+        .map(|(i, m)| (i, registro.tono_effettivo(m.id)))
+        .filter(|(_, tono)| tono.priorita() > Tono::Calmo.priorita())
+        .collect();
+    let compatti = da_dire
+        .iter()
+        .take(COMPATTI)
+        .map(|&(i, tono)| {
+            let m = ordine[i];
+            Compatto {
+                id: m.id,
+                nome_breve: m.nome_breve.to_owned(),
+                valore: tono.parola().to_owned(),
+                tono,
+                narratore: format!("{}, {}, modulo {} di {n}", m.nome, tono.per_narrator(), i + 1),
+            }
+        })
+        .collect();
+    DivisioneOrologio { tessere, compatti, altri: da_dire.len().saturating_sub(COMPATTI), tutte: n > PER_RIGA }
+}
+
+/// «+N» della fascia per `altri` moduli che hanno qualcosa da dire senza un compatto, e la frase
+/// per Narrator; vuoti senza altri.
+pub fn altri(n: usize) -> (String, String) {
+    match n {
+        0 => (String::new(), String::new()),
+        1 => ("+1".to_owned(), "Un altro modulo ha qualcosa da dire".to_owned()),
+        n => (format!("+{n}"), format!("Altri {n} moduli hanno qualcosa da dire")),
+    }
 }
 
 /// Una scheda inattiva: solo l'icona, in un cerchio di 36.
@@ -505,4 +596,119 @@ mod test {
         assert_eq!(ModoPanoramica::da_indice(7), ModoPanoramica::Griglia, "un indice sconosciuto: Griglia");
     }
 
+    // ─── G0.3: l'Orologio oltre 4 moduli ───
+
+    /// `n` moduli di prova coi fissati dati (`fissati[k]` per «prova{k+1}») e i toni dati
+    /// (`toni[k]`, gli altri Calmo).
+    fn registro_di_prova(n: usize, fissati: &[bool], toni: &[(usize, Tono)]) -> Registro {
+        use casa_core::config::ConfigModulo;
+        let moduli = crate::moduli::prove(n);
+        let config: Vec<ConfigModulo> = moduli
+            .iter()
+            .enumerate()
+            .map(|(k, m)| ConfigModulo { id: m.id.into(), fissato: fissati.get(k).copied().unwrap_or(true) })
+            .collect();
+        let mut r = Registro::con_moduli(&config, &moduli);
+        for (k, m) in moduli.iter().enumerate() {
+            let tono = toni.iter().find(|(i, _)| *i == k).map_or(Tono::Calmo, |&(_, t)| t);
+            let riassunto = crate::moduli::Riassunto {
+                tono,
+                titolo: "Prova".into(),
+                titolo_numerico: false,
+                sec: "Riga".into(),
+                sec_intera: "Riga".into(),
+                azione: None,
+                r1: crate::moduli::R1::default(),
+            };
+            r.aggiorna(m.id, riassunto).expect("riassunto di prova nella carta");
+        }
+        r
+    }
+
+    /// Sei moduli fissati, il 5° al lavoro, il 6° calmo: tessere i primi 4, un compatto (il 5°, col
+    /// valore = la parola del tono), nessun altro, «Tutte le app».
+    #[test]
+    fn orologio_con_sei_moduli() {
+        let r = registro_di_prova(6, &[], &[(4, Tono::Attivo)]);
+        let d = dividi_orologio(&r);
+        assert_eq!(d.tessere, ["prova1", "prova2", "prova3", "prova4"]);
+        assert_eq!(
+            d.compatti,
+            [Compatto {
+                id: "prova5",
+                nome_breve: "Prova 5".into(),
+                valore: Tono::Attivo.parola().into(),
+                tono: Tono::Attivo,
+                narratore: "Prova 5, al lavoro, modulo 5 di 6".into(),
+            }]
+        );
+        assert_eq!((d.altri, d.tutte), (0, true));
+    }
+
+    /// Otto moduli, gli ultimi 4 tutti sopra Calmo: tre compatti nell'ordine, uno in più («+1»).
+    #[test]
+    fn compatti_al_piu_tre() {
+        let toni = [(4, Tono::Guarda), (5, Tono::Errore), (6, Tono::Fatto), (7, Tono::Aspetta)];
+        let d = dividi_orologio(&registro_di_prova(8, &[], &toni));
+        let ids: Vec<&str> = d.compatti.iter().map(|c| c.id).collect();
+        assert_eq!(ids, ["prova5", "prova6", "prova7"], "nell'ordine, non per urgenza");
+        assert_eq!(d.compatti[2].valore, "Fatto");
+        assert_eq!((d.altri, d.tutte), (1, true));
+        assert_eq!(altri(1), ("+1".to_owned(), "Un altro modulo ha qualcosa da dire".to_owned()));
+        assert_eq!(altri(3), ("+3".to_owned(), "Altri 3 moduli hanno qualcosa da dire".to_owned()));
+        assert_eq!(altri(0), (String::new(), String::new()));
+        // Calmo, vuoto e fermo non hanno niente da dire.
+        let d = dividi_orologio(&registro_di_prova(7, &[], &[(4, Tono::Fermo), (5, Tono::Vuoto)]));
+        assert!(d.compatti.is_empty() && d.altri == 0 && d.tutte, "{d:?}");
+    }
+
+    /// Con il 2° non fissato le tessere sono 1°, 3°, 4°, 5°; il 2°, se ha qualcosa da dire, va
+    /// nei compatti.
+    #[test]
+    fn non_fissato_non_e_tessera() {
+        let d = dividi_orologio(&registro_di_prova(6, &[true, false], &[(1, Tono::Attivo)]));
+        assert_eq!(d.tessere, ["prova1", "prova3", "prova4", "prova5"]);
+        let ids: Vec<&str> = d.compatti.iter().map(|c| c.id).collect();
+        assert_eq!(ids, ["prova2"]);
+    }
+
+    /// Con al più 4 moduli (tutti fissati): le tessere sono loro, niente compatti né «Tutte le
+    /// app», come prima di G0.3.
+    #[test]
+    fn orologio_fino_a_quattro_moduli_senza_compatti() {
+        for n in 1..=4 {
+            let d = dividi_orologio(&registro_di_prova(n, &[], &[(0, Tono::Attivo)]));
+            assert_eq!(d.tessere.len(), n);
+            assert!(d.compatti.is_empty() && d.altri == 0 && !d.tutte, "{n} moduli: {d:?}");
+        }
+        let d = dividi_orologio(&Registro::nuovo(&[]));
+        assert_eq!(d.tessere, ["agenti", "casa", "pc", "collegamenti"]);
+    }
+
+    /// L'ordine di Tab dell'Orologio (spec §5.9): tessere (nell'ordine dei posti, corpo → azione)
+    /// → compatti → «Tutte le app» → schede. Le carte che non sono tessere non sono tappe.
+    #[test]
+    fn tab_dell_orologio_coi_compatti() {
+        let c = Composizione {
+            azioni: vec![true, false, false, true, true, false],
+            schede: 7,
+            volume: false,
+            tessere: Some(vec![0, 2, 3, 4]),
+            compatti: 2,
+            tutte: true,
+            in_attesa: true,
+            ..Composizione::default()
+        };
+        let mut atteso = vec![ID_IN_ATTESA, 0, 1, 4, 6, 7, 8, 9, 350, 351, 360];
+        atteso.extend(200..207);
+        atteso.extend([300, 320]);
+        assert_eq!(ordine_tab(&c), atteso);
+        // Senza compatti né «Tutte le app» (4 moduli): come prima.
+        let quattro = Composizione { azioni: vec![true; 4], schede: 5, tessere: Some(vec![0, 1, 2, 3]), ..Composizione::default() };
+        let griglia = Composizione { tessere: None, ..quattro.clone() };
+        assert_eq!(ordine_tab(&quattro), ordine_tab(&griglia));
+        // I compatti sono al più tre; le costanti sono quelle della spec.
+        assert!(!ordine_tab(&Composizione { compatti: 5, ..c }).contains(&353));
+        assert_eq!((ID_COMPATTO, ID_TUTTE, COMPATTI), (350, 360, 3));
+    }
 }

@@ -7,16 +7,16 @@
 //! la sua finestra né i suoi buffer né animazioni in sospeso, e la pillola torna al suo peso.
 //! I dati della casa e l'umore arrivano dal `Ponte`, che il pannello riprende a ogni apertura.
 
-use crate::moduli::panoramica::{contatore, fascia, ordine_tab, prossimo, Composizione, PER_RIGA, POSTI};
-use crate::moduli::registro::Registro;
+use crate::moduli::panoramica::{contatore, dividi_orologio, fascia, ordine_tab, prossimo, Composizione};
+use crate::moduli::registro::{tono_ui, Registro};
 use crate::moduli::{panoramica, Tono};
 use crate::pc_stats::{Campionatore, Fonti, TintaBatteria};
 use crate::ponte::{DallaPillola, Ponte};
 use crate::sistema::menu::{self, Voce};
 use crate::sistema::servizi;
 use crate::{
-    finestra_impostazioni, finestre, orologio, LivelloUi, Movimento, Pannello, Pillola, SchedaBarraUi, SchermoMenuUi, TintaBatteriaUi,
-    VoceMenuUi,
+    finestra_impostazioni, finestre, orologio, CompattoUi, LivelloUi, Movimento, Pannello, Pillola, SchedaBarraUi, SchermoMenuUi,
+    TintaBatteriaUi, VoceMenuUi,
 };
 use crate::pillola;
 use slint::winit_030::{winit, EventResult, WinitWindowAccessor};
@@ -160,24 +160,61 @@ pub(crate) fn scrivi_ora(pannello: &Pannello, ora: &str) {
 }
 
 /// Ciò che la Panoramica mostra adesso, per l'ordine di Tab (`ordine_tab`).
+/// La modalità è quella **mostrata** (`panoramica-mostrata`: «Tutte le app» mostra la Griglia
+/// anche con l'Orologio salvato, D2).
 pub(crate) fn composizione(p: &Pannello) -> Composizione {
+    let orologio = p.get_panoramica_mostrata() == 1;
     Composizione {
         voce: p.get_voce_mostrata(),
         altre: p.get_voce_altre(),
         // Il contatore si vede nella riga alta (Griglia) o nella fascia (Orologio); nell'Orologio con
         // la voce al posto dell'orologio la fascia tace: nessun bersaglio, Tab non ci si ferma.
-        in_attesa: p.get_in_attesa() > 0 && !(p.get_panoramica() == 1 && p.get_voce_mostrata()),
+        in_attesa: p.get_in_attesa() > 0 && !(orologio && p.get_voce_mostrata()),
         non_disturbare: p.get_non_disturbare() && p.get_non_disturbare_spegnibile(),
-        // L'Orologio ha 4 tessere (le altre carte arrivano nei compatti, G0.3): solo quelle sono
-        // tappe, e la voce (al posto dell'orologio) non ne copre nessuna.
-        azioni: p
-            .get_moduli()
-            .iter()
-            .take(if p.get_panoramica() == 1 { PER_RIGA } else { POSTI })
-            .map(|m| m.con_azione)
-            .collect(),
+        // Tutti i moduli: la Griglia ne prende i primi `POSTI`, l'Orologio le tessere (G0.3),
+        // che la voce (al posto dell'orologio) non copre.
+        azioni: p.get_moduli().iter().map(|m| m.con_azione).collect(),
         schede: p.get_schede().row_count(),
         volume: p.get_volume_disponibile(),
+        tessere: orologio.then(|| p.get_tessere().iter().filter_map(|k| usize::try_from(k).ok()).collect()),
+        compatti: if orologio { p.get_compatti().row_count() } else { 0 },
+        tutte: orologio && p.get_tutte_le_app(),
+    }
+}
+
+/// L'Orologio oltre 4 moduli (G0.3, `dividi_orologio`): le tessere come indici dei moduli
+/// nell'ordine del registro, i compatti, «+N» e «Tutte le app». Ogni proprietà solo se cambia.
+pub(crate) fn scrivi_orologio(p: &Pannello, registro: &Registro) {
+    let d = dividi_orologio(registro);
+    let ordine = registro.ordine_id();
+    let tessere: Vec<i32> =
+        d.tessere.iter().filter_map(|id| ordine.iter().position(|o| o == id)).map(|i| i as i32).collect();
+    if !p.get_tessere().iter().eq(tessere.iter().copied()) {
+        p.set_tessere(ModelRc::new(VecModel::from(tessere)));
+    }
+    let compatti: Vec<CompattoUi> = d
+        .compatti
+        .iter()
+        .map(|c| CompattoUi {
+            id: c.id.into(),
+            nome_breve: c.nome_breve.as_str().into(),
+            valore: c.valore.as_str().into(),
+            tono: tono_ui(c.tono),
+            narratore: c.narratore.as_str().into(),
+        })
+        .collect();
+    if !p.get_compatti().iter().eq(compatti.iter().cloned()) {
+        p.set_compatti(ModelRc::new(VecModel::from(compatti)));
+    }
+    let (altri, nome) = panoramica::altri(d.altri);
+    if p.get_compatti_altri() != altri.as_str() {
+        p.set_compatti_altri(altri.into());
+    }
+    if p.get_compatti_altri_nome() != nome.as_str() {
+        p.set_compatti_altri_nome(nome.into());
+    }
+    if p.get_tutte_le_app() != d.tutte {
+        p.set_tutte_le_app(d.tutte);
     }
 }
 

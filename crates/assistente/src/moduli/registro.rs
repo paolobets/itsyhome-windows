@@ -20,6 +20,9 @@ struct Posto {
     identita: &'static Identita,
     riassunto: Riassunto,
     livello: Option<Livello>,
+    /// Fissato dall'utente (`ConfigModulo::fissato`, vero se l'ordine salvato non lo nomina):
+    /// solo i fissati diventano tessere dell'Orologio (G0.3).
+    fissato: bool,
 }
 
 impl Posto {
@@ -77,9 +80,21 @@ impl Registro {
                 .map_or(0, |pos| pos + 1);
             ordine.insert(dopo, m);
         }
+        // Fissato come dice la prima voce dell'ordine salvato che lo nomina; senza voce, fissato.
+        let fissato = |id: &str| {
+            config
+                .iter()
+                .find(|c| (if c.id == ID_DI_PRIMA { "agenti" } else { c.id.as_str() }) == id)
+                .is_none_or(|c| c.fissato)
+        };
         let posti = ordine
             .into_iter()
-            .map(|identita| Posto { identita, riassunto: Riassunto::primo_avvio(MOTIVO_AVVIO), livello: None })
+            .map(|identita| Posto {
+                identita,
+                riassunto: Riassunto::primo_avvio(MOTIVO_AVVIO),
+                livello: None,
+                fissato: fissato(identita.id),
+            })
             .collect();
         Registro { posti, voce: false }
     }
@@ -160,6 +175,11 @@ impl Registro {
     /// Gli id dei moduli nell'ordine dell'utente (per l'arbitro della pillola).
     pub fn ordine_id(&self) -> Vec<&'static str> {
         self.posti.iter().map(|p| p.identita.id).collect()
+    }
+
+    /// Il modulo è fissato dall'utente (`ConfigModulo::fissato`); falso per un id sconosciuto.
+    pub fn fissato(&self, id: &str) -> bool {
+        self.posto(id).is_some_and(|p| p.fissato)
     }
 
     /// L'identità del modulo con quell'id, se esiste nel registro.

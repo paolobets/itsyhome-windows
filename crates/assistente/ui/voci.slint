@@ -67,6 +67,17 @@ export struct ModuloUi {
     narratore-azione: string,
 }
 
+// Un compatto della fascia dell'Orologio (G0.3, `moduli::panoramica::Compatto`): un modulo senza
+// tessera che ha qualcosa da dire. Nome breve (≤ 8) e valore (la parola del tono, D3); il nome
+// per Narrator già composto in Rust («Prova 5, al lavoro, modulo 5 di 6»).
+export struct CompattoUi {
+    id: string,
+    nome-breve: string,
+    valore: string,
+    tono: TonoModuloUi,
+    narratore: string,
+}
+
 // Una riga del menu «⋯» del pannello (Task 8), nell'ordine di `voci_pannello`. `id` è quello che
 // Rust ritraduce nel suo comando (`menu::comando`); `sotto`: apre il sottomenu «Schermo» (nessun
 // comando suo); `separatore`: il filo sta sopra la riga (prima di «Esci»); `spunta`: voce a spunta

@@ -3,17 +3,19 @@
 // una riga (182 × 108, spazio 8, gruppo centrato), che non si spostano mai. Da 5 a 8 moduli
 // (G0.2) le carte vanno su due righe e riempiono il corpo: niente orologio grande (l'ora va
 // piccola nella riga alta) e la voce che ti aspetta copre la prima riga. In modalità Orologio
-// (Task 9) gli stessi posti diventano tessere 182 × 84 sotto la fascia «parlata».
+// (Task 9) gli stessi posti diventano tessere 182 × 84 sotto la fascia «parlata»; oltre 4 moduli
+// (G0.3) le tessere sono i primi 4 fissati e gli altri parlano nei compatti della fascia.
 //
 // Il fuoco da tastiera è un numero (`fuoco`) che il pannello muove con Tab (l'ordine lo calcola
 // Rust, `moduli::panoramica::ordine_tab`): `2k` il corpo della carta k (k da 0 a 7), `2k + 1` il
-// suo bottone d'azione, 100/101/102 «Nega», l'altro pulsante e «+N» della voce. Le costanti sono
+// suo bottone d'azione, 100/101/102 «Nega», l'altro pulsante e «+N» della voce, 350–352 i compatti
+// e 360 «Tutte le app» della fascia (G0.3). Le costanti sono
 // le stesse di `panoramica.rs` (un test le confronta). I bersagli sono posti fissi, mai dentro `if`/`for`: un
 // elemento distrutto col fuoco addosso lascerebbe il pannello senza tastiera.
 import { Tema, Movimento } from "../tema.slint";
-import { PulsanteTesto } from "../componenti.slint";
+import { Anello, EtichettaMono, Fuoco, PulsanteTesto } from "../componenti.slint";
 import { Icone } from "../icone.slint";
-import { ModuloUi, VoceAttesaUi, LivelloUi } from "../voci.slint";
+import { CompattoUi, ModuloUi, VoceAttesaUi, LivelloUi } from "../voci.slint";
 import { Posto } from "carta.slint";
 import { VoceInAttesa } from "voce.slint";
 
@@ -32,6 +34,11 @@ export global Bersagli {
     out property <int> posti: 8;
     // Le carte per riga (e le tessere dell'Orologio): la voce, con due righe, copre le prime.
     out property <int> per-riga: 4;
+    // G0.3, nella fascia dell'Orologio: il compatto i è `compatto + i` (i da 0 a `compatti` − 1),
+    // «Tutte le app» è `tutte`.
+    out property <int> compatto: 350;
+    out property <int> compatti: 3;
+    out property <int> tutte: 360;
 }
 
 // L'ora grande (Inter 700 96): cinque celle ferme, ognuna larga come la cifra più larga («0»,
@@ -75,12 +82,67 @@ export component OrologioGrande inherits Rectangle {
     }
 }
 
+// Un compatto della fascia (G0.3, spec §5.5): nome breve in mono maiuscolo (come l'etichetta delle
+// carte) e la parola del tono nel suo colore, in un bersaglio alto 32. Per Narrator un pulsante col
+// nome intero di Rust; i due testi non si leggono da soli. Assente: largo 0 e invisibile (il posto
+// resta nel pool).
+component Compatto inherits Rectangle {
+    in property <CompattoUi> compatto;
+    in property <bool> presente;
+    in property <bool> chiede-fuoco;
+    in property <bool> anello;
+    callback premuto();
+
+    visible: root.presente;
+    width: root.presente ? 6px + nome-el.preferred-width + 5px + valore-el.preferred-width + 6px : 0px;
+    height: 32px;
+    border-radius: self.height / 2;
+    background: area.has-hover ? Tema.g3 : transparent;
+    accessible-role: button;
+    accessible-label: root.compatto.narratore;
+    accessible-action-default => { root.premuto(); }
+
+    nome-el := EtichettaMono {
+        x: 6px;
+        height: parent.height;
+        text: root.compatto.nome-breve.to-uppercase();
+        color: Tema.testo-2;
+        vertical-alignment: center;
+    }
+
+    valore-el := Text {
+        x: nome-el.x + nome-el.preferred-width + 5px;
+        height: parent.height;
+        text: root.compatto.valore;
+        font-weight: 700;
+        font-size: Tema.testo-piccolo;
+        color: Tema.colore-tono(root.compatto.tono);
+        vertical-alignment: center;
+        accessible-role: none;
+    }
+
+    area := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.premuto(); }
+    }
+
+    Fuoco { chiede: root.chiede-fuoco; }
+
+    if root.anello: Anello { raggio: root.height / 2; }
+}
+
 // La fascia «parlata» dell'Orologio (Task 9; spec §5.5, 07 §3.1.2): alta 32, senza fondo,
 // sempre alla stessa quota fra l'orologio e le tessere. Il testo per regola lo scrive Rust
 // (`moduli::panoramica::fascia`); «{n} avvisi ›» è un bersaglio (`Bersagli.in-attesa`, lo stesso
 // posto di Tab di «N in attesa ›» della Griglia) che apre la Coda; la freccia è un'icona e
 // Narrator non la legge (§13.10). Con la voce che ti aspetta al posto dell'orologio la fascia
 // tace (non direbbe «Niente ti aspetta») ma resta al suo posto.
+//
+// G0.3, oltre 4 moduli: dopo il testo i **compatti** (al più tre, posti fissi `c0`…`c2`: il
+// compatto i è il bersaglio `Bersagli.compatto + i`), «+N» contato da Rust, poi gli avvisi e in
+// fondo «Tutte le app» (`Bersagli.tutte`). Compatti e «Tutte le app» restano anche con la voce che
+// ti aspetta (non dicono «Niente ti aspetta»). Con al più 4 moduli non c'è nessuno dei due e la
+// fascia è quella del Task 9.
 export component Fascia inherits Rectangle {
     in property <string> testo;
     in property <string> nome;
@@ -92,17 +154,42 @@ export component Fascia inherits Rectangle {
     in property <bool> fuoco-avvisi;
     in property <bool> anello-avvisi;
     callback avvisi-premuto();
+    // G0.3: compatti, «+N» (testo e nome per Narrator), «Tutte le app»; il fuoco è quello del pool
+    // della Panoramica (`Bersagli`), l'anello solo da tastiera.
+    in property <[CompattoUi]> compatti;
+    in property <string> altri;
+    in property <string> altri-nome;
+    in property <bool> tutte-le-app;
+    in property <int> fuoco: -1;
+    in property <bool> anello;
+    callback scelta(int);
 
     property <bool> con-avvisi: !root.zitta && root.avvisi != "";
-    // Testo, «·» e il bottone degli avvisi in fila, il gruppo centrato.
-    property <length> largo: testo-el.preferred-width + (con-avvisi ? 6px + punto.preferred-width + 2px + avvisi-el.width : 0px);
+    // I compatti, l'uno accanto all'altro (2 px fra due), 8 px dopo il testo.
+    property <length> largo-compatti: (c0.presente ? c0.width : 0px) + (c1.presente ? 2px + c1.width : 0px)
+        + (c2.presente ? 2px + c2.width : 0px);
+    property <bool> con-altri: c0.presente && root.altri != "";
+    property <length> largo-altri: con-altri ? 4px + altri-el.preferred-width : 0px;
+    // Tutto ciò che sta dopo il testo: compatti, «+N», «·» e il bottone degli avvisi, «Tutte le app».
+    property <length> largo-resto: largo-compatti + largo-altri
+        + (con-avvisi ? 6px + punto.preferred-width + 2px + avvisi-el.width : 0px)
+        + (root.tutte-le-app ? 4px + tutte-el.width : 0px);
+    // Con tre compatti, gli avvisi e «Tutte le app» (7–8 moduli) la fila può non stare nel corpo:
+    // allora la frase cede il posto (i bersagli restano tutti). Con al più 6 moduli sta sempre.
+    property <bool> testo-cede: testo-el.preferred-width + (c0.presente ? 8px : 0px) + largo-resto > root.width;
+    property <length> largo-testo: !root.zitta && root.testo != "" && !testo-cede ? testo-el.preferred-width : 0px;
+    property <length> dopo-testo: largo-testo > 0 && c0.presente ? 8px : 0px;
+    // In fila, il gruppo centrato.
+    property <length> largo: largo-testo + dopo-testo + largo-resto;
     property <length> inizio: (root.width - largo) / 2;
+    property <length> x-compatti: inizio + largo-testo + dopo-testo;
+    property <length> x-avvisi: x-compatti + largo-compatti + largo-altri;
 
     height: 32px;
     accessible-role: none;
 
     testo-el := Text {
-        visible: !root.zitta && root.testo != "";
+        visible: !root.zitta && root.testo != "" && !testo-cede;
         x: inizio;
         height: root.height;
         text: root.testo;
@@ -113,9 +200,52 @@ export component Fascia inherits Rectangle {
         accessible-label: root.nome;
     }
 
+    // I tre posti fissi dei compatti (mai dentro `if`/`for`: il fuoco non si perde).
+    c0 := Compatto {
+        presente: root.compatti.length > 0;
+        x: x-compatti;
+        y: 0;
+        compatto: root.compatti[0];
+        chiede-fuoco: self.presente && root.fuoco == Bersagli.compatto;
+        anello: self.presente && root.anello && root.fuoco == Bersagli.compatto;
+        premuto => { root.scelta(Bersagli.compatto); }
+    }
+    c1 := Compatto {
+        presente: root.compatti.length > 1;
+        x: x-compatti + c0.width + 2px;
+        y: 0;
+        compatto: root.compatti[1];
+        chiede-fuoco: self.presente && root.fuoco == Bersagli.compatto + 1;
+        anello: self.presente && root.anello && root.fuoco == Bersagli.compatto + 1;
+        premuto => { root.scelta(Bersagli.compatto + 1); }
+    }
+    c2 := Compatto {
+        presente: root.compatti.length > 2;
+        x: c1.x + c1.width + 2px;
+        y: 0;
+        compatto: root.compatti[2];
+        chiede-fuoco: self.presente && root.fuoco == Bersagli.compatto + 2;
+        anello: self.presente && root.anello && root.fuoco == Bersagli.compatto + 2;
+        premuto => { root.scelta(Bersagli.compatto + 2); }
+    }
+
+    // «+N»: gli altri moduli che hanno qualcosa da dire ma non hanno un posto (Narrator legge la
+    // frase intera di Rust).
+    altri-el := Text {
+        visible: con-altri;
+        x: x-compatti + largo-compatti + 4px;
+        height: root.height;
+        text: root.altri;
+        font-size: Tema.testo-corpo;
+        color: Tema.testo-2;
+        vertical-alignment: center;
+        accessible-role: text;
+        accessible-label: root.altri-nome;
+    }
+
     punto := Text {
         visible: con-avvisi;
-        x: inizio + testo-el.preferred-width + 6px;
+        x: x-avvisi + 6px;
         height: root.height;
         text: "·";
         font-size: Tema.testo-corpo;
@@ -134,6 +264,18 @@ export component Fascia inherits Rectangle {
         chiede-fuoco: con-avvisi && root.fuoco-avvisi;
         anello: con-avvisi && root.anello-avvisi;
         premuto => { root.avvisi-premuto(); }
+    }
+
+    // «Tutte le app» (G0.3, D2): la Panoramica in Griglia finché il pannello resta aperto o si
+    // sceglie la scheda Panoramica.
+    tutte-el := PulsanteTesto {
+        visible: root.tutte-le-app;
+        x: x-avvisi + (con-avvisi ? 6px + punto.preferred-width + 2px + avvisi-el.width : 0px) + 4px;
+        y: (root.height - self.height) / 2;
+        testo: "Tutte le app";
+        chiede-fuoco: root.tutte-le-app && root.fuoco == Bersagli.tutte;
+        anello: root.tutte-le-app && root.anello && root.fuoco == Bersagli.tutte;
+        premuto => { root.scelta(Bersagli.tutte); }
     }
 }
 
@@ -169,6 +311,14 @@ export component Panoramica inherits Rectangle {
     in property <LivelloUi> avvisi-livello;
     in property <bool> fuoco-avvisi;
     in property <bool> anello-avvisi;
+    // G0.3, l'Orologio oltre 4 moduli: gli indici in `moduli` di chi ha la tessera (nell'ordine dei
+    // posti: il posto j mostra `moduli[tessere[j]]` e i suoi bersagli sono quelli di quel modulo,
+    // 2k e 2k + 1), i compatti, «+N» e «Tutte le app» della fascia.
+    in property <[int]> tessere: [0, 1, 2, 3];
+    in property <[CompattoUi]> compatti;
+    in property <string> compatti-altri;
+    in property <string> compatti-altri-nome;
+    in property <bool> tutte-le-app;
     // Le misure della voce, per il pannello (che decide Invio e Ctrl+Invio).
     out property <int> indice-nega: voce-el.indice-nega;
     out property <int> indice-altro: voce-el.indice-altro;
@@ -186,9 +336,10 @@ export component Panoramica inherits Rectangle {
 
     // Le righe di carte (G0.2, `moduli::panoramica::righe`): nella Griglia una fino a 4 moduli
     // (sopra l'orologio grande), due da 5 a 8 (l'ora va piccola nella riga alta: il pannello lo
-    // legge da qui). L'Orologio resta a una riga di 4 tessere (i compatti sono di G0.3).
+    // legge da qui). L'Orologio resta a una riga di al più 4 tessere (G0.3: gli altri moduli nei
+    // compatti della fascia).
     out property <int> righe: !root.orologio && moduli.length > Bersagli.per-riga ? 2 : 1;
-    property <int> carte: min(root.orologio ? Bersagli.per-riga : Bersagli.posti, moduli.length);
+    property <int> carte: min(root.orologio ? min(root.tessere.length, Bersagli.per-riga) : Bersagli.posti, moduli.length);
     // La prima riga centra il gruppo; la seconda comincia sotto la prima carta.
     property <int> colonne: min(Bersagli.per-riga, carte);
     property <length> passo: 182px + 8px;
@@ -253,10 +404,19 @@ export component Panoramica inherits Rectangle {
         fuoco-avvisi: root.orologio && root.fuoco-avvisi;
         anello-avvisi: root.anello-avvisi;
         avvisi-premuto => { root.avvisi-premuto(); }
+        compatti: root.compatti;
+        altri: root.compatti-altri;
+        altri-nome: root.compatti-altri-nome;
+        tutte-le-app: root.tutte-le-app;
+        fuoco: root.orologio ? root.fuoco : -1;
+        anello: root.anello;
+        scelta(id) => { root.scelta(id); }
     }
 
+    // La prima riga: nell'Orologio il posto j mostra la tessera j (`tessere[j]`, G0.3), e `k` è
+    // l'indice del modulo (i bersagli 2k e 2k + 1 restano quelli del modulo).
     p0 := Posto {
-        k: 0;
+        k: root.orologio ? root.tessere[0] : 0;
         x: x0;
         y: y-carte;
         coperta: root.coperte;
@@ -264,7 +424,7 @@ export component Panoramica inherits Rectangle {
         azione-sempre: root.orologio;
         presente: root.carte > 0;
         // Fuori dall'elenco Slint dà il modulo vuoto (e il posto non si vede).
-        modulo: root.moduli[0];
+        modulo: root.moduli[self.k];
         attiva: root.attiva;
         tieni-premuto(k) => { return root.tieni-premuto(k); }
         tieni-rilasciato => { root.tieni-rilasciato(); }
@@ -275,14 +435,14 @@ export component Panoramica inherits Rectangle {
         ripara(id) => { root.ripara(id); }
     }
     p1 := Posto {
-        k: 1;
+        k: root.orologio ? root.tessere[1] : 1;
         x: x0 + passo;
         y: y-carte;
         coperta: root.coperte;
         altezza: alta-carta;
         azione-sempre: root.orologio;
         presente: root.carte > 1;
-        modulo: root.moduli[1];
+        modulo: root.moduli[self.k];
         attiva: root.attiva;
         tieni-premuto(k) => { return root.tieni-premuto(k); }
         tieni-rilasciato => { root.tieni-rilasciato(); }
@@ -293,14 +453,14 @@ export component Panoramica inherits Rectangle {
         ripara(id) => { root.ripara(id); }
     }
     p2 := Posto {
-        k: 2;
+        k: root.orologio ? root.tessere[2] : 2;
         x: x0 + 2 * passo;
         y: y-carte;
         coperta: root.coperte;
         altezza: alta-carta;
         azione-sempre: root.orologio;
         presente: root.carte > 2;
-        modulo: root.moduli[2];
+        modulo: root.moduli[self.k];
         attiva: root.attiva;
         tieni-premuto(k) => { return root.tieni-premuto(k); }
         tieni-rilasciato => { root.tieni-rilasciato(); }
@@ -311,14 +471,14 @@ export component Panoramica inherits Rectangle {
         ripara(id) => { root.ripara(id); }
     }
     p3 := Posto {
-        k: 3;
+        k: root.orologio ? root.tessere[3] : 3;
         x: x0 + 3 * passo;
         y: y-carte;
         coperta: root.coperte;
         altezza: alta-carta;
         azione-sempre: root.orologio;
         presente: root.carte > 3;
-        modulo: root.moduli[3];
+        modulo: root.moduli[self.k];
         attiva: root.attiva;
         tieni-premuto(k) => { return root.tieni-premuto(k); }
         tieni-rilasciato => { root.tieni-rilasciato(); }

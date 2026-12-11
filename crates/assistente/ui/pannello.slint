@@ -12,7 +12,8 @@
 //
 // Tastiera: nella Panoramica Tab / Maiusc+Tab seguono l'ordine che calcola Rust
 // (`prossimo-fuoco`, `moduli::panoramica::ordine_tab`): voce («Nega» → «Consenti» o «Apri» →
-// «+N»), «N in attesa ›», carte (corpo → azione), schede, ricerca, volume, «⋯». Nelle altre viste
+// «+N»), «N in attesa ›», carte (corpo → azione), nell'Orologio i compatti e «Tutte le app» della
+// fascia (G0.3), schede, ricerca, volume, «⋯». Nelle altre viste
 // fra contenuto, schede, ricerca, volume (se c'è) e «⋯» (in
 // giro: da «⋯» Tab torna in cima; Invio o Spazio lì aprono il menu, che è in Slint dentro il
 // pannello — `menu.slint`, RC-58: con il menu aperto i tasti sono suoi e Esc chiude solo lui);
@@ -59,7 +60,7 @@ import { Tema, Movimento, Moto } from "tema.slint";
 import { Occhi } from "faccia.slint";
 import { Anello, Fuoco, Fuochi, Inerzia } from "componenti.slint";
 import { ContornoIsola, RigaAlta, Barra } from "guscio/cornice.slint";
-import { SchedaBarraUi, PulsanteUi, VoceAttesaUi, RigaCodaUi, RisultatoUi, UmoreUi, VoceMenuUi, SchermoMenuUi, ModuloUi, TonoModuloUi, LivelloUi, RigaModuloUi, SintesiUi, StatoPaginaUi, TipoStatoPaginaUi, CardUi, FiltroUi, MisuraUi, RigaMisuraUi, TipoRigaMisuraUi } from "voci.slint";
+import { SchedaBarraUi, PulsanteUi, VoceAttesaUi, RigaCodaUi, RisultatoUi, UmoreUi, VoceMenuUi, SchermoMenuUi, ModuloUi, CompattoUi, TonoModuloUi, LivelloUi, RigaModuloUi, SintesiUi, StatoPaginaUi, TipoStatoPaginaUi, CardUi, FiltroUi, MisuraUi, RigaMisuraUi, TipoRigaMisuraUi } from "voci.slint";
 import { ImpiantoElenco } from "impianti/elenco.slint";
 import { ImpiantoElencoDettaglio, GeometriaElencoDettaglio } from "impianti/elenco_dettaglio.slint";
 import { ImpiantoComandi } from "impianti/comandi.slint";
@@ -117,7 +118,25 @@ export component Pannello inherits Window {
     // La scrive Rust all'apertura (`ModoPanoramica::indice`). Nell'Orologio «N in attesa ›» non
     // sta nella riga alta ma nella fascia («{n} avvisi ›», stesso bersaglio e posto di Tab).
     in property <int> panoramica;
-    property <bool> orologio: panoramica == 1;
+    // D2 (G0.3): «Tutte le app» dell'Orologio mostra la Panoramica in Griglia finché il pannello
+    // resta aperto (un pannello nuovo riparte falso) o si sceglie la scheda Panoramica. La scelta
+    // salvata non cambia.
+    property <bool> griglia-di-passaggio: false;
+    property <bool> orologio: panoramica == 1 && !griglia-di-passaggio;
+    // G0.3: l'Orologio oltre 4 moduli (`moduli::panoramica::dividi_orologio`, scritto da Rust solo
+    // se cambia). `tessere`: gli indici in `moduli` dei moduli che hanno la tessera, nell'ordine dei
+    // posti (di serie i primi quattro, come prima di G0.3); `compatti`: al più tre, nei posti fissi
+    // della fascia; «+N» (testo e nome per Narrator) e «Tutte le app» (più di quattro moduli).
+    in property <[int]> tessere: [0, 1, 2, 3];
+    in property <[CompattoUi]> compatti;
+    in property <string> compatti-altri;
+    in property <string> compatti-altri-nome;
+    in property <bool> tutte-le-app;
+    // La modalità che la Panoramica mostra davvero (0 Griglia, 1 Orologio): Rust la legge per le
+    // carte coperte dalla voce, e `panoramica-mostrata-cambiata` gli dice quando cambia a pannello
+    // aperto (D2: «Tutte le app» e ritorno).
+    out property <int> panoramica-mostrata: orologio ? 1 : 0;
+    callback panoramica-mostrata-cambiata();
     // La fascia dell'Orologio (`moduli::panoramica::fascia`, scritta da Rust solo se cambia).
     in property <string> fascia-testo;
     in property <string> fascia-nome;
@@ -354,19 +373,38 @@ export component Pannello inherits Window {
     // ─── Panoramica: il pool di fuoco (spike 11 §1) ───
     // Il pool vale solo nella Panoramica col fuoco sul contenuto.
     property <bool> pool-attivo: vista == "panoramica" && zona == Zona.contenuto;
-    // Le carte della Panoramica: fino a 8 nella Griglia (due righe, G0.2), 4 tessere nell'Orologio.
-    property <int> carte: min(root.orologio ? Bersagli.per-riga : Bersagli.posti, moduli.length);
+    // Le carte della Panoramica: fino a 8 nella Griglia (due righe, G0.2), al più 4 tessere
+    // nell'Orologio (G0.3: i moduli `tessere`, non per forza i primi).
+    property <int> carte: min(root.orologio ? min(tessere.length, Bersagli.per-riga) : Bersagli.posti, moduli.length);
     // La voce copre la prima riga (5+ moduli, `moduli::panoramica::coperta`): le carte 0–3 non
     // sono bersagli finché la voce si vede.
     property <bool> carte-coperte: voce-mostrata && panoramica-el.righe == 2;
-    // La prima carta che si può raggiungere (-1: nessuna): la 4 se la prima riga è coperta.
+    // Il modulo k ha la tessera nell'Orologio (uno dei primi `carte` di `tessere`).
+    pure function tessera(k: int) -> bool {
+        return (carte > 0 && tessere[0] == k) || (carte > 1 && tessere[1] == k) || (carte > 2 && tessere[2] == k)
+            || (carte > 3 && tessere[3] == k);
+    }
+    // La carta del modulo k si vede e si raggiunge adesso: una tessera nell'Orologio; nella Griglia
+    // una delle prime `carte`, non coperta dalla voce.
+    pure function carta-c-e(k: int) -> bool {
+        return k >= 0 && k < moduli.length && (orologio ? tessera(k) : k < carte && !(carte-coperte && k < Bersagli.per-riga));
+    }
+    // La prima carta che si può raggiungere (-1: nessuna): la 4 se la prima riga è coperta; nell'Orologio la prima tessera.
     pure function prima-carta() -> int {
-        return carte-coperte ? 2 * Bersagli.per-riga : (carte > 0 ? 0 : -1);
+        return orologio ? (carte > 0 ? 2 * tessere[0] : -1) : carte-coperte ? 2 * Bersagli.per-riga : (carte > 0 ? 0 : -1);
+    }
+    // L'ultima carta (-1: nessuna).
+    pure function ultima-carta() -> int {
+        return carte <= 0 ? -1 : orologio ? 2 * tessere[carte - 1] : 2 * (carte - 1);
+    }
+    // Il compatto i (G0.3) c'è adesso: nell'Orologio, fra quelli scritti da Rust.
+    pure function compatto-c-e(i: int) -> bool {
+        return orologio && i >= 0 && i < min(compatti.length, Bersagli.compatti);
     }
     // Il fuoco è sul bottone «tieni premuto» di una carta (azione delicata): Spazio tenuto giù lo
     // governa lui, Invio non fa nulla.
     // Anche nella Casa: la card delicata (garage, cancello, serratura: `verbo` pieno) col fuoco.
-    property <bool> fuoco-su-delicata: (pool-attivo && fuoco >= 0 && fuoco < 2 * carte && mod(fuoco, 2) == 1
+    property <bool> fuoco-su-delicata: (pool-attivo && fuoco >= 0 && fuoco < 2 * Bersagli.posti && carta-c-e(floor(fuoco / 2)) && mod(fuoco, 2) == 1
         && moduli[floor(fuoco / 2)].azione-delicata)
         || (vista == "casa" && zona == Zona.contenuto && comandi-pieno && comandi-lato-valido == 1 && n-card > 0
         && comandi-card[card-valida].verbo != "");
@@ -440,10 +478,25 @@ export component Pannello inherits Window {
             sposta-fuoco-voce(voce-mostrata ? bersaglio-iniziale-voce() : prima-carta());
         }
     }
-    // Le carte calano col fuoco sull'ultima: il fuoco va alla più vicina.
+    // Le carte calano col fuoco sull'ultima: il fuoco va alla più vicina. (Nell'Orologio vale per
+    // le tessere: un modulo che non ha più la tessera lascia il fuoco all'ultima.)
     changed carte => {
-        if (fuoco >= 0 && fuoco < 2 * Bersagli.posti && floor(fuoco / 2) >= carte) {
-            fuoco = carte > 0 ? (carte - 1) * 2 : -1;
+        if (fuoco >= 0 && fuoco < 2 * Bersagli.posti && (orologio ? !tessera(floor(fuoco / 2)) : floor(fuoco / 2) >= carte)) {
+            fuoco = ultima-carta();
+        }
+    }
+    // Un compatto sparisce col fuoco addosso (il suo modulo si è calmato) o «Tutte le app» con lui
+    // (si passa alla Griglia): il fuoco va al compatto prima, se c'è, altrimenti alla prima carta.
+    property <int> quanti-compatti: orologio ? min(compatti.length, Bersagli.compatti) : 0;
+    changed quanti-compatti => {
+        if (fuoco >= Bersagli.compatto && fuoco < Bersagli.compatto + Bersagli.compatti && !compatto-c-e(fuoco - Bersagli.compatto)) {
+            sposta-fuoco-voce(quanti-compatti > 0 ? Bersagli.compatto + quanti-compatti - 1 : prima-carta());
+        }
+    }
+    property <bool> tutte-c-e: orologio && tutte-le-app;
+    changed tutte-c-e => {
+        if (!tutte-c-e && fuoco == Bersagli.tutte) {
+            sposta-fuoco-voce(prima-carta());
         }
     }
     // «N in attesa ›» sparisce col fuoco addosso: il fuoco va al contenuto.
@@ -1079,8 +1132,13 @@ export component Pannello inherits Window {
             return voce-altre;
         }
         if (id >= 0 && id < 2 * Bersagli.posti) {
-            return floor(id / 2) < carte && !(carte-coperte && floor(id / 2) < Bersagli.per-riga)
-                && (mod(id, 2) == 0 || moduli[floor(id / 2)].con-azione);
+            return carta-c-e(floor(id / 2)) && (mod(id, 2) == 0 || moduli[floor(id / 2)].con-azione);
+        }
+        if (id >= Bersagli.compatto && id < Bersagli.compatto + Bersagli.compatti) {
+            return compatto-c-e(id - Bersagli.compatto);
+        }
+        if (id == Bersagli.tutte) {
+            return tutte-c-e;
         }
         return true;
     }
@@ -1127,7 +1185,40 @@ export component Pannello inherits Window {
             }
         } else if (fuoco == Bersagli.nega || fuoco == Bersagli.consenti) {
             premi-voce(fuoco, ctrl ? 2 : 1);
+        } else if (fuoco >= Bersagli.compatto && fuoco < Bersagli.compatto + Bersagli.compatti) {
+            if (!ctrl) {
+                scegli-compatto(fuoco - Bersagli.compatto);
+            }
+        } else if (fuoco == Bersagli.tutte) {
+            if (!ctrl) {
+                tutte-le-app-scelta();
+            }
         }
+    }
+
+    // Il compatto i (G0.3): la pagina del suo modulo; senza scheda nella barra (oltre l'ottava),
+    // la Griglia come «Tutte le app».
+    function scegli-compatto(i: int) {
+        if (!compatto-c-e(i)) {
+            return;
+        }
+        let id = compatti[i].id;
+        if (scheda-di(id) >= 0) {
+            apri(scheda-di(id), id);
+        } else {
+            tutte-le-app-scelta();
+        }
+    }
+
+    // «Tutte le app» (D2): la Panoramica in Griglia, e Rust lo sa (le carte coperte dalla voce
+    // seguono la modalità mostrata). Il fuoco, che stava nella fascia, va alla prima carta.
+    function tutte-le-app-scelta() {
+        if (griglia-di-passaggio) {
+            return;
+        }
+        griglia-di-passaggio = true;
+        root.panoramica-mostrata-cambiata();
+        sposta-fuoco-voce(voce-mostrata ? bersaglio-iniziale-voce() : prima-carta());
     }
 
     // Un pulsante della voce che ti aspetta (`id` 100 o 101), con un gesto: 0 clic o Narrator,
@@ -1160,8 +1251,8 @@ export component Pannello inherits Window {
     // tiene per la prima scrittura della pagina (pre-flight C9: un solo ingresso).
     function scegli-carta(id: int) {
         let k = floor(id / 2);
-        // Una carta coperta dalla voce non si apre (G0.2).
-        if (k >= carte || (carte-coperte && k < Bersagli.per-riga)) {
+        // Una carta coperta dalla voce non si apre (G0.2), né un modulo senza tessera (G0.3).
+        if (!carta-c-e(k)) {
             return;
         }
         if (mod(id, 2) == 1) {
@@ -1614,6 +1705,11 @@ export component Pannello inherits Window {
 
     function apri(i: int, id: string) {
         fuoco-dock = i;
+        // D2: la scheda Panoramica riporta la modalità salvata (l'Orologio dopo «Tutte le app»).
+        if (id == "panoramica" && griglia-di-passaggio) {
+            griglia-di-passaggio = false;
+            root.panoramica-mostrata-cambiata();
+        }
         vai(id);
         dal-dock = zona == Zona.dock;
         root.apri-app(id);
@@ -2093,6 +2189,11 @@ export component Pannello inherits Window {
                     avvisi-livello: root.attesa-livello;
                     fuoco-avvisi: da-tastiera && zona == Zona.attesa && vista == "panoramica" && root.in-attesa > 0;
                     anello-avvisi: da-tastiera && zona == Zona.attesa;
+                    tessere: root.tessere;
+                    compatti: root.compatti;
+                    compatti-altri: root.compatti-altri;
+                    compatti-altri-nome: root.compatti-altri-nome;
+                    tutte-le-app: root.tutte-le-app;
                     avvisi-premuto => {
                         da-tastiera = false;
                         apri-elenco(0);
@@ -2115,6 +2216,10 @@ export component Pannello inherits Window {
                             apri-elenco(1);
                         } else if (id == Bersagli.nega || id == Bersagli.consenti) {
                             premi-voce(id, 0);
+                        } else if (id >= Bersagli.compatto && id < Bersagli.compatto + Bersagli.compatti) {
+                            scegli-compatto(id - Bersagli.compatto);
+                        } else if (id == Bersagli.tutte) {
+                            tutte-le-app-scelta();
                         } else {
                             scegli-carta(id);
                         }

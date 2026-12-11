@@ -50,6 +50,30 @@ impl Ponte {
         self.registro.borrow()
     }
 
+    /// Solo nei test: un registro con altri moduli (i moduli di prova, G0.3).
+    #[cfg(test)]
+    pub fn usa_registro(&self, r: crate::moduli::registro::Registro) {
+        *self.registro.borrow_mut() = r;
+    }
+
+    /// Solo nei test: il modulo `id` dice `tono` (un riassunto di prova, «Prova» / «Riga») e le
+    /// carte si riscrivono come per un dato vero.
+    #[cfg(test)]
+    pub fn tono_di_prova(&self, id: &'static str, tono: crate::moduli::Tono) {
+        let r = Riassunto {
+            tono,
+            titolo: "Prova".into(),
+            titolo_numerico: false,
+            sec: "Riga".into(),
+            sec_intera: "Riga".into(),
+            azione: None,
+            r1: crate::moduli::R1::default(),
+        };
+        if self.moduli_accetta(id, r) {
+            self.moduli_scrivi();
+        }
+    }
+
     /// Riscrive le carte dal registro (solo le righe cambiate) e il tono dell'isola del pannello
     /// aperto (solo se diverso).
     pub(super) fn moduli_scrivi(&self) {
@@ -80,6 +104,8 @@ impl Ponte {
             self.scrivi_schede(p);
             // Un modulo che dà il primo riassunto cambia la fascia dell'Orologio («Avvio in corso»).
             self.scrivi_fascia(p);
+            // Un tono che cambia fa entrare o uscire un compatto (G0.3).
+            crate::pannello::scrivi_orologio(p, &self.registro.borrow());
         }
     }
 
@@ -200,12 +226,12 @@ impl Ponte {
     /// regola di `voce-mostrata` del pannello, che guarda la prima riga di `attese`). Nell'Orologio
     /// la voce sta al posto dell'orologio e non copre carte. La vista non conta: le carte si
     /// vedono solo nella Panoramica. La modalità è quella **mostrata** dal pannello `p` (revisione
-    /// di G0.2: la configurazione può essere già cambiata senza che il pannello lo sappia); senza
-    /// pannello, quella salvata.
+    /// di G0.2: la configurazione può essere già cambiata senza che il pannello lo sappia; G0.3,
+    /// D2: «Tutte le app» mostra la Griglia con l'Orologio salvato); senza pannello, quella salvata.
     fn voce_in_griglia(&self, p: Option<&Pannello>) -> bool {
         let prima_bloccante = self.attese.borrow().ordinate().first().is_some_and(|v| v.livello == Livello::Bloccante);
         let modo = match p {
-            Some(p) => ModoPanoramica::da_indice(p.get_panoramica()),
+            Some(p) => ModoPanoramica::da_indice(p.get_panoramica_mostrata()),
             None => self.casa.con_config(|c| ModoPanoramica::da_config(&c.panoramica)),
         };
         prima_bloccante && modo == ModoPanoramica::Griglia
@@ -555,6 +581,71 @@ mod test {
         assert_eq!(parola(0), "Aspetta", "nella Griglia la voce copre la prima riga");
         ponte.scegli_panoramica(1);
         assert_eq!(parola(0), "", "di nuovo nell'Orologio la carta torna subito");
+    }
+
+    /// G0.3: il ponte scrive nel pannello la divisione dell'Orologio (`dividi_orologio`): le
+    /// tessere come indici dei moduli, i compatti col tono, «+N» e «Tutte le app»; e la riscrive
+    /// quando un tono cambia.
+    #[test]
+    fn orologio_scritto_dal_ponte() {
+        use crate::moduli::Tono;
+        use casa_core::config::ConfigModulo;
+        let (_spegni, ponte, _pillola, _cartella) = ponte_di_prova();
+        let moduli = crate::moduli::prove(8);
+        let config = [ConfigModulo { id: "prova2".into(), fissato: false }];
+        ponte.usa_registro(crate::moduli::registro::Registro::con_moduli(&config, &moduli));
+        let p = Pannello::new().expect("pannello");
+        ponte.riempi(&p);
+        ponte.pannello_aperto(&p);
+        assert_eq!(p.get_tessere().iter().collect::<Vec<_>>(), [0, 2, 3, 4]);
+        assert_eq!((p.get_compatti().row_count(), p.get_tutte_le_app()), (0, true));
+        for id in ["prova2", "prova6", "prova7", "prova8"] {
+            ponte.tono_di_prova(id, Tono::Attivo);
+        }
+        let compatti: Vec<(String, String, String, TonoModuloUi)> =
+            p.get_compatti().iter().map(|c| (c.id.to_string(), c.nome_breve.to_string(), c.valore.to_string(), c.tono)).collect();
+        assert_eq!(
+            compatti,
+            [
+                ("prova2".to_owned(), "Prova 2".to_owned(), "Al lavoro".to_owned(), TonoModuloUi::Attivo),
+                ("prova6".to_owned(), "Prova 6".to_owned(), "Al lavoro".to_owned(), TonoModuloUi::Attivo),
+                ("prova7".to_owned(), "Prova 7".to_owned(), "Al lavoro".to_owned(), TonoModuloUi::Attivo),
+            ]
+        );
+        assert_eq!(p.get_compatti().row_data(0).map(|c| c.narratore.to_string()).as_deref(), Some("Prova 2, al lavoro, modulo 2 di 8"));
+        assert_eq!((p.get_compatti_altri().as_str(), p.get_compatti_altri_nome().as_str()), ("+1", "Un altro modulo ha qualcosa da dire"));
+        ponte.tono_di_prova("prova2", Tono::Calmo);
+        assert_eq!(p.get_compatti().row_count(), 3);
+        assert_eq!(p.get_compatti_altri().as_str(), "", "nessun altro");
+    }
+
+    /// G0.3, D2: la Griglia mostrata da «Tutte le app» è una Griglia: con 6 moduli la voce che ti
+    /// aspetta copre la prima riga («Aspetta»); tornati all'Orologio dalla scheda Panoramica la
+    /// copertura sparisce subito.
+    #[test]
+    fn tutte_le_app_copre_come_la_griglia() {
+        use i_slint_backend_testing::ElementHandle;
+        let (_spegni, ponte, _pillola, _cartella) = ponte_di_prova();
+        ponte.usa_registro(crate::moduli::registro::Registro::con_moduli(&[], &crate::moduli::prove(6)));
+        ponte.casa().aggiorna_config(|c| c.panoramica = "orologio".into());
+        let p = Pannello::new().expect("pannello");
+        ponte.riempi(&p);
+        ponte.pannello_aperto(&p);
+        // Aperto e mostrato (nel backend di prova): le schede della barra nascono in un `for`.
+        p.set_aperto(true);
+        p.show().expect("pannello mostrato");
+        let parola = |k: usize| p.get_moduli().row_data(k).map(|m| m.parola.to_string()).unwrap_or_default();
+        ponte.metti_voce(voce_bloccante("prova.tutte"), false);
+        assert_eq!(parola(0), "", "nell'Orologio nessuna tessera è coperta");
+        let elemento = |nome: &str| ElementHandle::find_by_accessible_label(&p, nome).next().unwrap_or_else(|| panic!("«{nome}»"));
+        elemento("Tutte le app").invoke_accessible_default_action();
+        assert_eq!(p.get_panoramica_mostrata(), 0);
+        for k in 0..4 {
+            assert_eq!(parola(k), "Aspetta", "carta {k} coperta nella Griglia di «Tutte le app»");
+        }
+        elemento("Panoramica, scheda 1 di 7").invoke_accessible_default_action();
+        assert_eq!(p.get_panoramica_mostrata(), 1);
+        assert_eq!(parola(0), "", "di nuovo l'Orologio: scoperta");
     }
 
     fn titolo(p: &Pannello, i: usize) -> String {

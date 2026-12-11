@@ -3896,6 +3896,7 @@ mod accessibilita {
         assert_eq!(b.get_non_disturbare(), r::ID_NON_DISTURBARE);
         assert_eq!(b.get_posti(), r::POSTI as i32, "G0.2: i posti delle carte");
         assert_eq!(b.get_per_riga(), r::PER_RIGA as i32, "G0.2: le carte per riga");
+        assert_eq!((b.get_compatto(), b.get_compatti(), b.get_tutte()), (r::ID_COMPATTO, r::COMPATTI as i32, r::ID_TUTTE), "G0.3: compatti e «Tutte le app»");
     }
 
     /// Con quattro moduli: l'orologio grande in alto, le carte in una riga, e nessun elemento
@@ -4881,6 +4882,217 @@ mod accessibilita {
         assert!(ElementHandle::find_by_accessible_label(&p, "In attesa: 2 da guardare").next().is_none());
         tasto(&p, Key::Tab);
         assert_eq!(etichetta_col_fuoco(&p), "Apri il terminale, Agenti", "il fuoco non si perde");
+    }
+
+    // ─── G0.3: l'Orologio oltre 4 moduli ───
+
+    /// Il pannello aperto dal ponte di prova col registro dato e la Panoramica salvata in Orologio,
+    /// come lo apre l'isola (tessere, compatti e «Tutte le app» li scrive il ponte), con l'ora
+    /// «09:45» e la tastiera pronta.
+    fn orologio_dal_ponte(ponte: &crate::ponte::Ponte, registro: Option<crate::moduli::registro::Registro>) -> Pannello {
+        if let Some(r) = registro {
+            ponte.usa_registro(r);
+        }
+        ponte.casa().aggiorna_config(|c| c.panoramica = "orologio".into());
+        let p = pannello();
+        ponte.riempi(&p);
+        ponte.pannello_aperto(&p);
+        crate::pannello::scrivi_ora(&p, "09:45");
+        p.window().dispatch_event(slint::platform::WindowEvent::WindowActiveChanged(true));
+        p.global::<crate::Fuochi>().set_pronti(true);
+        slint::platform::update_timers_and_animations();
+        p
+    }
+
+    /// `n` moduli di prova («prova1»…), coi fissati dati (gli altri fissati).
+    fn registro_prove(n: usize, fissati: &[bool]) -> crate::moduli::registro::Registro {
+        let moduli = crate::moduli::prove(n);
+        let config: Vec<casa_core::config::ConfigModulo> = moduli
+            .iter()
+            .enumerate()
+            .map(|(k, m)| casa_core::config::ConfigModulo { id: m.id.into(), fissato: fissati.get(k).copied().unwrap_or(true) })
+            .collect();
+        crate::moduli::registro::Registro::con_moduli(&config, &moduli)
+    }
+
+    /// G0.3, D2: l'Orologio con 5 moduli ha «Tutte le app»: mostra la Panoramica in Griglia a due
+    /// righe (la scelta salvata resta l'Orologio); scegliendo la scheda Panoramica torna
+    /// l'Orologio, e così un pannello riaperto.
+    #[test]
+    fn tutte_le_app_mostra_la_griglia() {
+        let (_spegni, ponte, _pillola, _cartella) = crate::ponte::test::ponte_di_prova();
+        let p = orologio_dal_ponte(&ponte, Some(registro_prove(5, &[])));
+        let tessere = |p: &Pannello| {
+            let v = posti(p);
+            v.len() == 4 && v.iter().all(|e| e.size().height == 84.0)
+        };
+        assert_eq!(p.get_panoramica_mostrata(), 1);
+        assert!(tessere(&p), "quattro tessere");
+        let tutte = elemento(&p, "Tutte le app");
+        assert_eq!(tutte.accessible_role(), Some(AccessibleRole::Button));
+        tutte.invoke_accessible_default_action();
+        slint::platform::update_timers_and_animations();
+        assert_eq!(p.get_panoramica_mostrata(), 0, "la Griglia");
+        let carte = posti(&p);
+        assert_eq!(carte.len(), 5);
+        assert!(carte.iter().all(|e| e.size().height == 108.0), "carte della Griglia");
+        assert_eq!(misura(&carte[4]).1, misura(&carte[0]).1 + 116.0, "due righe");
+        assert!(p.get_ora_riga_visibile(), "l'ora piccola nella riga alta");
+        assert!(ElementHandle::find_by_accessible_label(&p, "Tutte le app").next().is_none(), "nella Griglia non c'è");
+        assert_eq!(ponte.casa().config().panoramica, "orologio", "la scelta salvata non cambia");
+
+        // La scheda Panoramica riporta l'Orologio.
+        elemento(&p, "Panoramica, scheda 1 di 6").invoke_accessible_default_action();
+        slint::platform::update_timers_and_animations();
+        assert_eq!(p.get_panoramica_mostrata(), 1);
+        assert!(tessere(&p), "di nuovo le tessere");
+
+        // Di nuovo la Griglia, poi il pannello si chiude e si riapre: l'Orologio.
+        elemento(&p, "Tutte le app").invoke_accessible_default_action();
+        assert_eq!(p.get_panoramica_mostrata(), 0);
+        ponte.pannello_chiuso();
+        let p = orologio_dal_ponte(&ponte, None);
+        assert_eq!(p.get_panoramica_mostrata(), 1, "riaperto: l'Orologio");
+        assert!(tessere(&p));
+    }
+
+    /// G0.3: con 4 moduli l'Orologio è quello del Task 9: tessere ai posti di sempre, niente
+    /// compatti, niente «+N», niente «Tutte le app», la fascia centrata come prima, e Tab non ha
+    /// bersagli nuovi.
+    #[test]
+    fn orologio_quattro_moduli_invariato() {
+        let (_spegni, ponte, _pillola, _cartella) = crate::ponte::test::ponte_di_prova();
+        let p = orologio_dal_ponte(&ponte, None);
+        assert_eq!(p.get_tessere().iter().collect::<Vec<_>>(), [0, 1, 2, 3]);
+        assert_eq!((p.get_compatti().row_count(), p.get_tutte_le_app(), p.get_compatti_altri().as_str()), (0, false, ""));
+        let carte: Vec<_> = posti(&p).iter().map(misura).collect();
+        let attese: Vec<_> = [34.0, 224.0, 414.0, 604.0].into_iter().map(|x| (x, 184.0, 182.0, 84.0)).collect();
+        assert_eq!(carte, attese, "le tessere del Task 9");
+        assert!(ElementHandle::find_by_accessible_label(&p, "Tutte le app").next().is_none());
+        let testo = elemento(&p, "Niente ti aspetta");
+        let (x, _, w, _) = misura(&testo);
+        assert!((x + w / 2.0 - 410.0).abs() < 1.0, "il testo della fascia al centro del corpo: {x} + {w}");
+        let ordine = crate::moduli::panoramica::ordine_tab(&crate::pannello::composizione(&p));
+        assert!(!ordine.iter().any(|id| (350..=360).contains(id)), "nessun bersaglio nuovo: {ordine:?}");
+    }
+
+    /// G0.3: Orologio con 8 moduli, i 4 senza tessera tutti al lavoro, due avvisi. Nella fascia
+    /// tre compatti (nome breve + parola del tono, bottoni alti 32 col nome per Narrator), «+1»,
+    /// gli avvisi e «Tutte le app», tutti dentro il corpo e in fila (la frase cede il posto; con
+    /// due compatti torna, prima di loro). Tab: avvisi
+    /// → tessere → compatti → «Tutte le app» → schede. Invio su un compatto apre il suo modulo; un
+    /// compatto senza scheda (l'ottavo modulo: la barra ha otto posti) mostra la Griglia.
+    #[test]
+    fn orologio_compatti_nella_fascia() {
+        use crate::moduli::Tono;
+        use slint::platform::Key;
+        let (_spegni, ponte, _pillola, _cartella) = crate::ponte::test::ponte_di_prova();
+        let p = orologio_dal_ponte(&ponte, Some(registro_prove(8, &[])));
+        // Tutti hanno dato il primo riassunto (niente «Avvio in corso»): le tessere calme.
+        for id in ["prova1", "prova2", "prova3", "prova4"] {
+            ponte.tono_di_prova(id, Tono::Calmo);
+        }
+        for id in ["prova5", "prova6", "prova7", "prova8"] {
+            ponte.tono_di_prova(id, Tono::Attivo);
+        }
+        let voci: Vec<VoceAttesaUi> =
+            (0..2).map(|i| voce_coda(&format!("a{i}"), &format!("Avviso {i}"), LivelloUi::Attenzione, "Guarda presto · Casa", false)).collect();
+        p.set_attese(ModelRc::new(VecModel::from(voci)));
+        crate::pannello::scrivi_in_attesa(&p, [2, 0, 2, 0]);
+        crate::pannello::scrivi_fascia(&p, 0);
+        slint::platform::update_timers_and_animations();
+
+        let nomi = ["Prova 5, al lavoro, modulo 5 di 8", "Prova 6, al lavoro, modulo 6 di 8", "Prova 7, al lavoro, modulo 7 di 8"];
+        let compatti: Vec<ElementHandle> = nomi.iter().map(|n| elemento(&p, n)).collect();
+        let altri = elemento(&p, "Un altro modulo ha qualcosa da dire");
+        assert_eq!(altri.accessible_role(), Some(AccessibleRole::Text));
+        let avvisi = elemento(&p, "In attesa: 2 da guardare");
+        let tutte = elemento(&p, "Tutte le app");
+        // Tutto insieme (7–8 moduli) la fila non starebbe nel corpo: la frase cede il posto.
+        assert!(ElementHandle::find_by_accessible_label(&p, "Niente ti aspetta").next().is_none(), "la frase cede il posto");
+        let fila: Vec<&ElementHandle> = compatti.iter().chain([&altri, &avvisi, &tutte]).collect();
+        in_fila_nella_fascia(&p, &fila);
+        for c in &compatti {
+            assert_eq!(c.accessible_role(), Some(AccessibleRole::Button));
+            assert_eq!(c.size().height, 32.0, "bersaglio alto 32");
+        }
+        assert!(ElementHandle::find_by_accessible_label(&p, "Al lavoro").next().is_none(), "il valore non si legge da solo");
+
+        // Tab: avvisi, le quattro tessere (senza azione), i tre compatti, «Tutte le app», le schede.
+        tasto(&p, Key::Tab);
+        assert_eq!(etichetta_col_fuoco(&p), "In attesa: 2 da guardare");
+        for k in 1..=4 {
+            tasto(&p, Key::Tab);
+            assert!(etichetta_col_fuoco(&p).starts_with(&format!("Prova {k},")), "tessera {k}: {}", etichetta_col_fuoco(&p));
+        }
+        for n in nomi {
+            tasto(&p, Key::Tab);
+            assert_eq!(etichetta_col_fuoco(&p), n);
+        }
+        tasto(&p, Key::Tab);
+        assert_eq!(etichetta_col_fuoco(&p), "Tutte le app");
+        tasto(&p, Key::Tab);
+        assert!(etichetta_col_fuoco(&p).starts_with("Panoramica, scheda 1"), "{}", etichetta_col_fuoco(&p));
+        // Indietro da «Tutte le app» al terzo compatto, poi Invio: la pagina del modulo.
+        con_modificatori_pannello(&p, &[Key::Shift], Key::Tab);
+        con_modificatori_pannello(&p, &[Key::Shift], Key::Tab);
+        assert_eq!(etichetta_col_fuoco(&p), nomi[2]);
+        tasto(&p, Key::Return);
+        assert_eq!(p.get_vista(), "prova7", "Invio apre il modulo del compatto");
+
+        // Il quinto e il sesto tornano calmi: i compatti sono il 7° e l'8° (senza scheda), niente
+        // «+N», e la frase c'è di nuovo, prima dei compatti.
+        p.set_vista("panoramica".into());
+        ponte.tono_di_prova("prova5", Tono::Calmo);
+        ponte.tono_di_prova("prova6", Tono::Calmo);
+        slint::platform::update_timers_and_animations();
+        assert!(ElementHandle::find_by_accessible_label(&p, "Un altro modulo ha qualcosa da dire").next().is_none());
+        let testo = elemento(&p, "Niente ti aspetta");
+        let ottavo = elemento(&p, "Prova 8, al lavoro, modulo 8 di 8");
+        let settimo = elemento(&p, "Prova 7, al lavoro, modulo 7 di 8");
+        let avvisi = elemento(&p, "In attesa: 2 da guardare");
+        let tutte = elemento(&p, "Tutte le app");
+        in_fila_nella_fascia(&p, &[&testo, &settimo, &ottavo, &avvisi, &tutte]);
+        ottavo.invoke_accessible_default_action();
+        slint::platform::update_timers_and_animations();
+        assert_eq!((p.get_vista().as_str(), p.get_panoramica_mostrata()), ("panoramica", 0), "senza scheda: la Griglia");
+    }
+
+    /// Gli elementi `fila` stanno nella fascia, dentro il corpo (34..786), da sinistra a destra
+    /// senza sovrapporsi.
+    fn in_fila_nella_fascia(p: &Pannello, fila: &[&ElementHandle]) {
+        let fascia = misura(&fascia_el(p));
+        for (i, e) in fila.iter().enumerate() {
+            let (x, y, w, h) = misura(e);
+            assert!(x >= 34.0 && x + w <= 786.0, "elemento {i} dentro il corpo: {x}..{}", x + w);
+            assert!(y >= fascia.1 && y + h <= fascia.1 + 32.0 + 0.01, "elemento {i} nella fascia");
+            if i > 0 {
+                let (x0, _, w0, _) = misura(fila[i - 1]);
+                assert!(x >= x0 + w0, "elemento {i} dopo il precedente, senza sovrapporsi");
+            }
+        }
+    }
+
+    /// G0.3: le tessere sono i primi quattro moduli **fissati**: col secondo non fissato le
+    /// tessere sono 1°, 3°, 4° e 5°, ai posti di sempre; Tab e il clic seguono il modulo vero.
+    #[test]
+    fn tessere_seguono_i_fissati() {
+        use slint::platform::Key;
+        let (_spegni, ponte, _pillola, _cartella) = crate::ponte::test::ponte_di_prova();
+        let p = orologio_dal_ponte(&ponte, Some(registro_prove(6, &[true, false])));
+        assert_eq!(p.get_tessere().iter().collect::<Vec<_>>(), [0, 2, 3, 4]);
+        let carte: Vec<_> = posti(&p).iter().map(misura).collect();
+        let attese: Vec<_> = [34.0, 224.0, 414.0, 604.0].into_iter().map(|x| (x, 184.0, 182.0, 84.0)).collect();
+        assert_eq!(carte, attese, "gli stessi posti");
+        let narratore = |k: usize| p.get_moduli().row_data(k).map(|m| m.narratore.to_string()).unwrap_or_default();
+        for (posto, k) in [0, 2, 3, 4].into_iter().enumerate() {
+            tasto(&p, Key::Tab);
+            assert_eq!(etichetta_col_fuoco(&p), narratore(k), "posto {posto}: il modulo {k}");
+        }
+        assert!(ElementHandle::find_by_accessible_label(&p, &narratore(1)).next().is_none(), "il non fissato non ha tessera");
+        let (x, y) = centro(&posti(&p)[1]);
+        clic_in(&p, x, y);
+        assert_eq!(p.get_vista(), "prova3", "il clic sul secondo posto apre il terzo modulo");
     }
 
     /// Impostazioni › Isola: la riga «Panoramica» («Griglia» / «Orologio») c'è, nessuna riga dei

@@ -2258,6 +2258,13 @@ impl Ponte {
         p.set_attese(ModelRc::from(self.modello_attese.clone()));
         // La modalità della Panoramica (Impostazioni › Isola › Panoramica), prima delle voci.
         self.scrivi_panoramica(p);
+        // D2 (G0.3): «Tutte le app» mostra la Griglia, la scheda Panoramica riporta l'Orologio. La
+        // voce che ti aspetta copre o scopre subito la prima riga, come per la scelta salvata.
+        p.on_panoramica_mostrata_cambiata(|| {
+            if let Some(ponte) = ponte() {
+                ponte.moduli_livelli();
+            }
+        });
         self.scrivi_moduli_in_attesa(p);
         // Un permesso aperto nella Coda, il suo «Consenti» che compare o la voce che ti aspetta
         // nella Panoramica: si arma di nuovo.
