@@ -89,6 +89,9 @@ windows = { version = "0.62.2", features = [
 # `#[implement]` (callback COM di Core Audio): la macro scrive `::windows_core`, quindi serve come
 # dipendenza diretta (stessa versione di `windows`, già nel Cargo.lock).
 windows-core = "0.62.2"
+# Le operazioni asincrone di WinRT (`IAsyncOperation`) come tipo, per attenderle con un limite nel
+# servizio media (G1.3): `windows` non lo riesporta; stessa versione già nel Cargo.lock.
+windows-future = "0.3.2"
 
 [target.'cfg(not(windows))'.dependencies]
 # Avvio con il sistema fuori da Windows (su Windows lo scrive l'app nel registro, solo HKCU).

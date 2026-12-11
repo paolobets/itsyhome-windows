@@ -314,6 +314,7 @@ dependencies = [
  "url",
  "windows",
  "windows-core",
+ "windows-future",
  "windows-registry",
  "windows-sys 0.52.0",
 ]

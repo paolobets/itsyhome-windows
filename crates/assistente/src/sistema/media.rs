@@ -42,23 +42,26 @@
 //!   con alfa diritta. **Avvertenza**: la pagina «WinRT APIs not supported in desktop apps»
 //!   (aggiornata il 22/07/2026) mette `Windows.Graphics.Imaging` fra le classi che chiedono
 //!   l'identità del pacchetto, nella stessa lista dove compaiono `AsyncOperationCompletedHandler`
-//!   ed `EventHandler<T>`, che le app non impacchettate usano di continuo (`join()` qui sotto
+//!   ed `EventHandler<T>`, che le app non impacchettate usano di continuo (`attendi` qui sotto
 //!   compreso); la lista dice di sé «might not be comprehensive». Il test
 //!   `copertina_dal_decodificatore_di_windows` prova la decodifica in questo processo non
 //!   impacchettato; se fallisce, la copertina manca (`None`) e il resto funziona.
 //! - Gli eventi: le pagine non dicono su che thread arrivano (gli oggetti sono `Agile`, quindi un
 //!   thread di Windows qualsiasi): i gestori fanno solo un `send` sul canale del thread `media`,
 //!   che rilegge e consegna; nessun lavoro sul thread di Windows.
-//! - Crate `windows` 0.62: le operazioni asincrone (`windows_future::IAsyncOperation`) hanno
-//!   `join()`, che aspetta su un evento del kernel (`WaitForSingleObject`, niente sondaggio) sul
-//!   thread che chiama: solo sul thread `media`. I gestori nascono con
-//!   `TypedEventHandler::new(|_, _| …)`, la registrazione dà un token `i64` e `Remove…(token)` li
-//!   toglie.
+//! - Crate `windows` 0.62 (`windows-future` 0.3): le operazioni asincrone
+//!   (`windows_future::IAsyncOperation`) hanno `join()`, che aspetta senza limite su un evento del
+//!   kernel, e `when()` (cioè `SetCompleted`), `GetResults()` e `Cancel()`. Qui non si usa `join()`:
+//!   `attendi` aspetta il completamento con `recv_timeout` e alla scadenza annulla l'operazione,
+//!   solo sul thread `media`. I gestori nascono con `TypedEventHandler::new(|_, _| …)`, la
+//!   registrazione dà un token `i64` e `Remove…(token)` li toglie.
 //!
 //! Leggerezza (spec §9): nessun timer; il thread `media` dorme su `recv()` finché Windows non
 //! segnala un cambio. Le proprietà del brano (`TryGetMediaPropertiesAsync`, fuori processo) si
-//! rileggono solo al cambio di sessione o di proprietà; la copertina solo se titolo, artista o
-//! app cambiano; ogni lettura si consegna solo se diversa dall'ultima.
+//! rileggono solo al cambio di sessione o di proprietà; la copertina solo con le proprietà appena
+//! rilette e secondo `rileggi_copertina` (brano nuovo, primi 5 s dopo, o copertina mancante); ogni
+//! lettura si consegna solo se diversa dall'ultima. La chiusura aspetta il thread al più
+//! `ATTESA_CHIUSURA`.
 
 // Il ponte collega `Media` in G1.4: fino ad allora tipi e funzioni li usano solo i test (e il
 // thread, che nessuno avvia). Tolto in G1.4.
@@ -71,6 +74,13 @@ use std::time::Duration;
 pub const LATO_COPERTINA: u32 = 64;
 /// Quanto la posizione può passare la fine ed essere ancora buona (arrotondamenti delle app).
 const TOLLERANZA_FINE: Duration = Duration::from_secs(2);
+/// Per quanto dopo un cambio di brano ogni `MediaPropertiesChanged` rilegge la copertina: molte app
+/// (Chromium/Edge, Spotify) mandano prima titolo e artista e poi la miniatura, con la stessa chiave.
+pub const COPERTINA_ASSESTA: Duration = Duration::from_secs(5);
+/// Oltre questa proporzione (lato lungo / lato corto) nessuna copertina: niente scale enormi.
+const PROPORZIONE_MASSIMA: u32 = 8;
+/// Quanto la chiusura del servizio aspetta il thread `media`; poi lo lascia finire da solo.
+pub const ATTESA_CHIUSURA: Duration = Duration::from_millis(500);
 
 /// Una lettura della sessione multimediale corrente di Windows.
 #[derive(Debug, Clone, PartialEq)]
@@ -138,9 +148,14 @@ pub fn posizione_ora(posizione: Duration, aggiornata: i64, ora: i64, suona: bool
 
 /// Come ridurre un'immagine `larghezza` × `altezza` a un quadrato di `lato` senza deformarla: il
 /// lato corto va a `lato`, il lungo in proporzione, poi un ritaglio centrale. Restituisce
-/// (larghezza scalata, altezza scalata, x, y del ritaglio); `None` per un'immagine vuota.
+/// (larghezza scalata, altezza scalata, x, y del ritaglio); `None` per un'immagine vuota o più
+/// allungata di `PROPORZIONE_MASSIMA`:1 (una striscia non è una copertina, e la scala sarebbe enorme).
 pub fn ritaglio(larghezza: u32, altezza: u32, lato: u32) -> Option<(u32, u32, u32, u32)> {
     if larghezza == 0 || altezza == 0 || lato == 0 {
+        return None;
+    }
+    let (lungo, corto) = (larghezza.max(altezza), larghezza.min(altezza));
+    if u64::from(lungo) > u64::from(corto) * u64::from(PROPORZIONE_MASSIMA) {
         return None;
     }
     let corto = u64::from(larghezza.min(altezza));
@@ -152,7 +167,7 @@ pub fn ritaglio(larghezza: u32, altezza: u32, lato: u32) -> Option<(u32, u32, u3
     Some((sl, sa, (sl - lato) / 2, (sa - lato) / 2))
 }
 
-/// Chi è il brano: se titolo, artista e app non cambiano, la copertina è la stessa.
+/// Chi è il brano: titolo, artista e app. Quando cambia, la copertina in memoria si azzera.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Chiave {
     pub titolo: String,
@@ -160,10 +175,28 @@ pub struct Chiave {
     pub app_id: String,
 }
 
-/// La copertina va riletta? Solo se il brano (titolo, artista, app) non è quello della copertina
-/// che si ha già (`prima`), o non se ne ha nessuna lettura.
-pub fn rileggi_copertina(prima: Option<&Chiave>, ora: &Chiave) -> bool {
-    prima != Some(ora)
+/// La copertina va riletta? Si decide solo a proprietà del brano appena rilette (cambio di
+/// sessione o `MediaPropertiesChanged`), e solo se Windows ha una miniatura (`windows_ne_ha`):
+/// (a) il brano è cambiato (`chiave_cambiata`; la copertina in memoria è già stata azzerata);
+/// (b) siamo entro `COPERTINA_ASSESTA` dal cambio di brano (`da_cambio`): la miniatura può
+///     arrivare dopo il titolo, o il primo evento può portare ancora quella vecchia;
+/// (c) non c'è una copertina in memoria (`ho_copertina` falso) e Windows ora ne ha una.
+pub fn rileggi_copertina(chiave_cambiata: bool, da_cambio: Duration, ho_copertina: bool, windows_ne_ha: bool) -> bool {
+    windows_ne_ha && (chiave_cambiata || da_cambio < COPERTINA_ASSESTA || !ho_copertina)
+}
+
+/// Aspetta la fine di `thread` per al più `limite`: il segnale su `finito` arriva alla fine del
+/// thread (o il canale si chiude se il thread cade). Finito: lo raccoglie (`join`) e dà vero;
+/// scaduto: il `JoinHandle` si lascia cadere (thread staccato, finirà da sé) e dà falso.
+pub fn chiudi_con_limite(finito: &std::sync::mpsc::Receiver<()>, thread: std::thread::JoinHandle<()>, limite: Duration) -> bool {
+    use std::sync::mpsc::RecvTimeoutError;
+    match finito.recv_timeout(limite) {
+        Ok(()) | Err(RecvTimeoutError::Disconnected) => {
+            let _ = thread.join();
+            true
+        }
+        Err(RecvTimeoutError::Timeout) => false,
+    }
 }
 
 /// La lettura `letta` va consegnata? Sì se diversa dall'ultima consegnata (`ultima`, aggiornata);
@@ -185,14 +218,17 @@ pub use winrt::Media;
 #[cfg(windows)]
 mod winrt {
     use super::{
-        da_consegnare, durata_da_tick, posizione_ora, riproduzione_da, rileggi_copertina, ritaglio, tempo_da, Chiave,
-        ComandoMedia, Copertina, LetturaMedia, LATO_COPERTINA,
+        chiudi_con_limite, da_consegnare, durata_da_tick, posizione_ora, riproduzione_da, rileggi_copertina, ritaglio,
+        tempo_da, Chiave, ComandoMedia, Copertina, LetturaMedia, ATTESA_CHIUSURA, LATO_COPERTINA,
     };
     use crate::moduli::musica::Riproduzione;
     use std::sync::mpsc::{self, Receiver, Sender};
     use std::thread::JoinHandle;
-    use std::time::{SystemTime, UNIX_EPOCH};
-    use windows::core::{Interface, Result};
+    use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+    use windows::core::{Error, Interface, Result, HRESULT};
+    use windows::Win32::Foundation::ERROR_TIMEOUT;
+    use windows_core::RuntimeType;
+    use windows_future::IAsyncOperation;
     use windows::Foundation::TypedEventHandler;
     use windows::Graphics::Imaging::{
         BitmapAlphaMode, BitmapBounds, BitmapDecoder, BitmapInterpolationMode, BitmapPixelFormat, BitmapTransform,
@@ -220,10 +256,30 @@ mod winrt {
         Comando(ComandoMedia),
     }
 
-    /// Il servizio: il thread `media` e il canale dei comandi.
+    /// Quanto il thread `media` aspetta un'operazione di Windows (proprietà del brano, avvia/pausa,
+    /// copertina: la miniatura può essere un indirizzo scaricato dalla rete); poi la annulla.
+    const LIMITE_OPERAZIONE: Duration = Duration::from_secs(3);
+
+    /// Attende `op` per al più `LIMITE_OPERAZIONE`: il completamento (`when`, cioè `SetCompleted`)
+    /// manda un segnale su un canale, il thread lo aspetta con `recv_timeout`; alla scadenza
+    /// l'operazione si annulla (`Cancel`) ed è un errore `ERROR_TIMEOUT`. Se l'operazione è già
+    /// finita, WinRT chiama subito il gestore.
+    fn attendi<T: RuntimeType + 'static>(op: IAsyncOperation<T>) -> Result<T> {
+        let (fatto, finito) = mpsc::channel();
+        op.when(move |_| {
+            let _ = fatto.send(());
+        })?;
+        if finito.recv_timeout(LIMITE_OPERAZIONE).is_err() {
+            let _ = op.Cancel();
+            return Err(Error::from_hresult(HRESULT::from_win32(ERROR_TIMEOUT.0)));
+        }
+        op.GetResults()
+    }
+
+    /// Il servizio: il thread `media`, il canale dei comandi e il segnale di fine del thread.
     pub struct Media {
         invia: Sender<Messaggio>,
-        thread: Option<JoinHandle<()>>,
+        thread: Option<(JoinHandle<()>, Receiver<()>)>,
     }
 
     impl Media {
@@ -232,11 +288,13 @@ mod winrt {
         pub fn avvia(consegna: fn(Option<LetturaMedia>)) -> Media {
             let (invia, ricevi) = mpsc::channel();
             let per_i_gestori = invia.clone();
-            let thread = std::thread::Builder::new()
-                .name("media".into())
-                .spawn(move || gira(consegna, per_i_gestori, ricevi));
+            let (fatto, finito) = mpsc::channel();
+            let thread = std::thread::Builder::new().name("media".into()).spawn(move || {
+                gira(consegna, per_i_gestori, ricevi);
+                let _ = fatto.send(());
+            });
             let thread = match thread {
-                Ok(t) => Some(t),
+                Ok(t) => Some((t, finito)),
                 Err(e) => {
                     eprintln!("servizio media non avviato: {e}");
                     None
@@ -252,11 +310,15 @@ mod winrt {
     }
 
     impl Drop for Media {
-        /// `Ferma`, poi si aspetta che il thread tolga i gestori, chiuda WinRT e finisca.
+        /// `Ferma`, poi si aspetta che il thread tolga i gestori, chiuda WinRT e finisca, ma al più
+        /// `ATTESA_CHIUSURA`: se è fermo dentro un'operazione di Windows, resta staccato e si
+        /// chiude da sé (COM con lui) appena l'operazione finisce o scade.
         fn drop(&mut self) {
             let _ = self.invia.send(Messaggio::Comando(ComandoMedia::Ferma));
-            if let Some(t) = self.thread.take() {
-                let _ = t.join();
+            if let Some((t, finito)) = self.thread.take() {
+                if !chiudi_con_limite(&finito, t, ATTESA_CHIUSURA) {
+                    eprintln!("media: il thread non si è chiuso in tempo, resta staccato");
+                }
             }
         }
     }
@@ -338,13 +400,15 @@ mod winrt {
     struct Memoria {
         /// Titolo e artista dell'ultima lettura delle proprietà (riletti solo quando cambiano).
         proprieta: Option<(String, String, Option<IRandomAccessStreamReference>)>,
-        /// La copertina e il brano a cui appartiene.
-        copertina: Option<(Chiave, Option<Copertina>)>,
+        /// Il brano attuale e da quando (per `COPERTINA_ASSESTA`).
+        chiave: Option<(Chiave, Instant)>,
+        /// La copertina del brano attuale (azzerata a ogni cambio di brano).
+        copertina: Option<Copertina>,
         ultima: Option<Option<LetturaMedia>>,
     }
 
     fn lavora(consegna: Consegna, invia: Sender<Messaggio>, ricevi: &Receiver<Messaggio>) {
-        let gestore = match Gestore::RequestAsync().and_then(|op| op.join()) {
+        let gestore = match Gestore::RequestAsync().and_then(attendi) {
             Ok(g) => g,
             Err(e) => {
                 eprintln!("media: gestore delle sessioni non disponibile: {e}");
@@ -369,11 +433,12 @@ mod winrt {
         // Fermo qui finché Windows non segnala qualcosa: nessun sondaggio.
         'segnali: while let Ok(primo) = ricevi.recv() {
             let (mut sessione, mut proprieta, mut stato) = (false, false, false);
+            let mut avvia_pausa_chiesti = 0_usize;
             // I segnali arrivati insieme fanno una lettura sola.
             for messaggio in std::iter::once(primo).chain(ricevi.try_iter()) {
                 match messaggio {
                     Messaggio::Comando(ComandoMedia::Ferma) => break 'segnali,
-                    Messaggio::Comando(ComandoMedia::AvviaPausa) => avvia_pausa(collegata.as_ref()),
+                    Messaggio::Comando(ComandoMedia::AvviaPausa) => avvia_pausa_chiesti += 1,
                     Messaggio::Sessione => sessione = true,
                     Messaggio::Proprieta => proprieta = true,
                     Messaggio::Stato => stato = true,
@@ -383,6 +448,10 @@ mod winrt {
                 // Il vecchio collegamento toglie i suoi gestori prima del nuovo.
                 drop(collegata.take());
                 collegata = gestore.GetCurrentSession().ok().map(|s| Collegata::nuova(s, &invia));
+            }
+            // Dopo il ricollegamento: il comando va alla sessione di adesso, non a quella vecchia.
+            for _ in 0..avvia_pausa_chiesti {
+                avvia_pausa(collegata.as_ref());
             }
             if sessione || proprieta || stato {
                 rileggi(collegata.as_ref(), sessione || proprieta, &mut memoria, consegna);
@@ -398,7 +467,7 @@ mod winrt {
     /// Avvia o mette in pausa la sessione corrente (se c'è); l'esito torna con `PlaybackInfoChanged`.
     fn avvia_pausa(collegata: Option<&Collegata>) {
         let Some(c) = collegata else { return };
-        match c.sessione.TryTogglePlayPauseAsync().and_then(|op| op.join()) {
+        match c.sessione.TryTogglePlayPauseAsync().and_then(attendi) {
             Ok(true) => {}
             Ok(false) => eprintln!("media: la sessione ha rifiutato avvia/pausa"),
             Err(e) => eprintln!("media: avvia/pausa non riuscito: {e}"),
@@ -418,8 +487,9 @@ mod winrt {
 
     fn leggi(sessione: &Sessione, rileggi_proprieta: bool, memoria: &mut Memoria) -> Option<LetturaMedia> {
         let app_id = sessione.SourceAppUserModelId().map(|s| s.to_string_lossy()).unwrap_or_default();
-        if rileggi_proprieta || memoria.proprieta.is_none() {
-            memoria.proprieta = match sessione.TryGetMediaPropertiesAsync().and_then(|op| op.join()) {
+        let riletta = rileggi_proprieta || memoria.proprieta.is_none();
+        if riletta {
+            memoria.proprieta = match sessione.TryGetMediaPropertiesAsync().and_then(attendi) {
                 Ok(p) => Some((
                     p.Title().map(|s| s.to_string_lossy()).unwrap_or_default(),
                     p.Artist().map(|s| s.to_string_lossy()).unwrap_or_default(),
@@ -443,17 +513,23 @@ mod winrt {
         let tempo = leggi_tempo(sessione, riproduzione == Riproduzione::Suona);
 
         let chiave = Chiave { titolo: titolo.clone(), artista: artista.clone(), app_id: app_id.clone() };
-        if rileggi_copertina(memoria.copertina.as_ref().map(|(k, _)| k), &chiave) {
-            let copertina = miniatura.as_ref().and_then(|m| match leggi_copertina(m) {
-                Ok(c) => c,
-                Err(e) => {
-                    eprintln!("media: copertina non letta: {e}");
-                    None
-                }
-            });
-            memoria.copertina = Some((chiave, copertina));
+        let chiave_cambiata = memoria.chiave.as_ref().map(|(k, _)| k) != Some(&chiave);
+        if chiave_cambiata {
+            // Brano nuovo: la copertina vecchia non si mostra mai sotto il titolo nuovo.
+            memoria.copertina = None;
+            memoria.chiave = Some((chiave, Instant::now()));
         }
-        let copertina = memoria.copertina.as_ref().and_then(|(_, c)| c.clone());
+        let da_cambio = memoria.chiave.as_ref().map_or(Duration::ZERO, |(_, dal)| dal.elapsed());
+        // Solo con le proprietà appena rilette: la miniatura è quella di adesso.
+        if riletta && rileggi_copertina(chiave_cambiata, da_cambio, memoria.copertina.is_some(), miniatura.is_some()) {
+            if let Some(m) = &miniatura {
+                match leggi_copertina(m) {
+                    Ok(c) => memoria.copertina = Some(c),
+                    Err(e) => eprintln!("media: copertina non letta: {e}"),
+                }
+            }
+        }
+        let copertina = memoria.copertina.clone();
         Some(LetturaMedia { titolo, artista, app_id, riproduzione, tempo, copertina })
     }
 
@@ -474,15 +550,16 @@ mod winrt {
         i64::try_from(dal_1970.as_nanos() / 100).map_or(i64::MAX, |t| t.saturating_add(DAL_1601_AL_1970))
     }
 
-    /// La copertina della sessione: `Ok(None)` se Windows non ne ha (riferimento nullo).
-    fn leggi_copertina(miniatura: &IRandomAccessStreamReference) -> Result<Option<Copertina>> {
-        let flusso = miniatura.OpenReadAsync()?.join()?;
-        riduci(&flusso.cast()?).map(Some)
+    /// La copertina dalla miniatura della sessione (un riferimento nullo non arriva qui: `Thumbnail()`
+    /// dà errore e la miniatura è `None`). Ogni passo asincrono ha il suo limite (`attendi`).
+    fn leggi_copertina(miniatura: &IRandomAccessStreamReference) -> Result<Copertina> {
+        let flusso = attendi(miniatura.OpenReadAsync()?)?;
+        riduci(&flusso.cast()?)
     }
 
     /// Decodifica l'immagine del flusso col decodificatore di Windows e la riduce a 64 × 64.
     pub(super) fn riduci(flusso: &IRandomAccessStream) -> Result<Copertina> {
-        let decodificatore = BitmapDecoder::CreateAsync(flusso)?.join()?;
+        let decodificatore = attendi(BitmapDecoder::CreateAsync(flusso)?)?;
         let (l, a) = (decodificatore.PixelWidth()?, decodificatore.PixelHeight()?);
         let Some((sl, sa, x, y)) = ritaglio(l, a, LATO_COPERTINA) else {
             return Err(windows::core::Error::from_hresult(windows::Win32::Foundation::E_INVALIDARG));
@@ -492,15 +569,13 @@ mod winrt {
         trasforma.SetScaledHeight(sa)?;
         trasforma.SetInterpolationMode(BitmapInterpolationMode::Fant)?;
         trasforma.SetBounds(BitmapBounds { X: x, Y: y, Width: LATO_COPERTINA, Height: LATO_COPERTINA })?;
-        let pixel = decodificatore
-            .GetPixelDataTransformedAsync(
-                BitmapPixelFormat::Bgra8,
-                BitmapAlphaMode::Straight,
-                &trasforma,
-                ExifOrientationMode::IgnoreExifOrientation,
-                ColorManagementMode::ColorManageToSRgb,
-            )?
-            .join()?;
+        let pixel = attendi(decodificatore.GetPixelDataTransformedAsync(
+            BitmapPixelFormat::Bgra8,
+            BitmapAlphaMode::Straight,
+            &trasforma,
+            ExifOrientationMode::IgnoreExifOrientation,
+            ColorManagementMode::ColorManageToSRgb,
+        )?)?;
         let bgra = pixel.DetachPixelData()?.to_vec();
         if bgra.len() != (LATO_COPERTINA * LATO_COPERTINA * 4) as usize {
             return Err(windows::core::Error::from_hresult(windows::Win32::Foundation::E_UNEXPECTED));
@@ -594,23 +669,65 @@ mod test {
         assert_eq!(ritaglio(1280, 720, 64), Some((114, 64, 25, 0)));
         assert_eq!(ritaglio(720, 1280, 64), Some((64, 114, 0, 25)));
         assert_eq!(ritaglio(0, 10, 64), None);
-        // Mai sotto il lato, anche con proporzioni estreme.
-        let (sl, sa, x, y) = ritaglio(10_000, 1, 64).expect("striscia");
-        assert!(sl >= 64 && sa == 64 && x + 64 <= sl && y == 0);
+        // Mai sotto il lato, fino a 8:1.
+        let (sl, sa, x, y) = ritaglio(800, 100, 64).expect("8:1");
+        assert!(sl == 512 && sa == 64 && x + 64 <= sl && y == 0);
     }
 
-    fn chiave(titolo: &str, artista: &str, app: &str) -> Chiave {
-        Chiave { titolo: titolo.into(), artista: artista.into(), app_id: app.into() }
+    /// La copertina in due tempi (revisione, giro 1): molte app mandano prima titolo e artista e poi
+    /// la miniatura, con la stessa chiave.
+    #[test]
+    fn copertina_in_due_tempi() {
+        let s = Duration::from_secs;
+        // (a) Brano nuovo: sì (se Windows ne ha una).
+        assert!(rileggi_copertina(true, Duration::ZERO, false, true));
+        assert!(!rileggi_copertina(true, Duration::ZERO, false, false), "Windows non ne ha: niente da leggere");
+        // (b) Ogni cambio di proprietà entro 5 s dal cambio di brano, anche con la copertina già letta
+        // (il primo evento può portare ancora la miniatura vecchia).
+        assert!(rileggi_copertina(false, s(1), true, true));
+        assert!(rileggi_copertina(false, COPERTINA_ASSESTA - Duration::from_millis(1), true, true));
+        assert!(!rileggi_copertina(false, COPERTINA_ASSESTA, true, true), "dopo 5 s, con la copertina: no");
+        assert!(!rileggi_copertina(false, s(60), true, true));
+        // (c) Senza copertina in memoria e Windows ora ne ha una: sì, anche dopo 5 s.
+        assert!(rileggi_copertina(false, s(60), false, true));
+        assert!(!rileggi_copertina(false, s(60), false, false));
     }
 
     #[test]
-    fn copertina_riletta_solo_se_cambia_il_brano() {
-        let a = chiave("Bohemian Rhapsody", "Queen", "Spotify.exe");
-        assert!(rileggi_copertina(None, &a), "la prima volta sì");
-        assert!(!rileggi_copertina(Some(&a), &a.clone()), "stesso brano: no");
-        assert!(rileggi_copertina(Some(&a), &chiave("Innuendo", "Queen", "Spotify.exe")));
-        assert!(rileggi_copertina(Some(&a), &chiave("Bohemian Rhapsody", "Queen Live", "Spotify.exe")));
-        assert!(rileggi_copertina(Some(&a), &chiave("Bohemian Rhapsody", "Queen", "MSEdge")));
+    fn proporzioni_estreme_senza_copertina() {
+        assert!(ritaglio(64 * 8, 64, 64).is_some(), "8:1 ancora sì");
+        assert_eq!(ritaglio(64 * 8 + 1, 64, 64), None, "oltre 8:1 no");
+        assert_eq!(ritaglio(1, 10_000, 64), None);
+        assert_eq!(ritaglio(10_000, 1, 64), None, "niente scala enorme");
+    }
+
+    /// La chiusura non aspetta un thread fermo oltre il limite: il thread resta staccato.
+    #[test]
+    fn chiusura_con_limite() {
+        use std::sync::mpsc;
+        use std::time::Instant;
+        // Un thread che finisce subito: si aspetta e si raccoglie.
+        let (fatto, finito) = mpsc::channel();
+        let t = std::thread::spawn(move || {
+            let _ = fatto.send(());
+        });
+        assert!(chiudi_con_limite(&finito, t, Duration::from_secs(5)));
+        // Un thread caduto senza segnale (panic): il canale si chiude, si raccoglie lo stesso.
+        let (fatto, finito) = mpsc::channel::<()>();
+        let t = std::thread::spawn(move || drop(fatto));
+        assert!(chiudi_con_limite(&finito, t, Duration::from_secs(5)));
+        // Un thread bloccato (come dentro un `join()` di Windows): si torna dopo il limite.
+        let (sblocca, bloccato) = mpsc::channel::<()>();
+        let (fatto, finito) = mpsc::channel();
+        let t = std::thread::spawn(move || {
+            let _ = bloccato.recv();
+            let _ = fatto.send(());
+        });
+        let inizio = Instant::now();
+        assert!(!chiudi_con_limite(&finito, t, Duration::from_millis(50)), "scaduto: staccato");
+        assert!(inizio.elapsed() < Duration::from_secs(2), "non aspetta il thread bloccato");
+        drop(sblocca);
+        assert!(ATTESA_CHIUSURA <= Duration::from_millis(500));
     }
 
     #[test]
