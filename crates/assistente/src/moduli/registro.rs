@@ -1,6 +1,7 @@
 //! Il registro dei moduli: l'ordine scelto dall'utente, l'ultimo riassunto di ogni modulo e il
 //! livello delle sue voci «In attesa». Da qui le schede del dock, le carte e il tono dell'isola.
 
+use super::modulo::attivo;
 use super::{controlla, disponibili, FuoriMisura, Identita, Riassunto, Tono};
 use crate::attenzione::Livello;
 use crate::pannello::icona;
@@ -38,6 +39,10 @@ impl Posto {
 }
 
 pub struct Registro {
+    /// I moduli che esistono (anche gli spenti), nell'ordine predefinito: `ricostruisci` li rilegge
+    /// con la configurazione nuova (G1).
+    moduli: Vec<&'static Identita>,
+    /// I moduli accesi, nell'ordine dell'utente.
     posti: Vec<Posto>,
     /// La voce che ti aspetta si vede nella Griglia (G0.2): con 5+ moduli copre la prima riga.
     voce: bool,
@@ -50,55 +55,95 @@ fn urgenza(l: Livello) -> u8 {
     Tono::da_livello(l).priorita()
 }
 
+/// L'ordine scelto dall'utente, di tutti i moduli dati (accesi o spenti): gli id sconosciuti (o già
+/// visti) si scartano, `claude` vale `agenti` (una volta sola: nessuno riscrive il file qui, il
+/// prossimo salvataggio dell'ordine scriverà `agenti`); un modulo che manca entra subito dopo il
+/// suo precedente nell'ordine predefinito (se anche quello manca, dopo il precedente ancora; in
+/// testa se nessuno c'è).
+fn ordine_completo(config: &[ConfigModulo], moduli: &[&'static Identita]) -> Vec<&'static Identita> {
+    let mut ordine: Vec<&'static Identita> = Vec::with_capacity(moduli.len());
+    let scelti = config.iter().map(|c| if c.id == ID_DI_PRIMA { "agenti" } else { c.id.as_str() });
+    for id in scelti {
+        if let Some(&m) = moduli.iter().find(|m| m.id == id) {
+            if !ordine.iter().any(|o| o.id == m.id) {
+                ordine.push(m);
+            }
+        }
+    }
+    for (i, &m) in moduli.iter().enumerate() {
+        if ordine.iter().any(|o| o.id == m.id) {
+            continue;
+        }
+        // Il primo precedente (nell'ordine predefinito) già al suo posto; nessuno: in testa.
+        let dopo = moduli[..i]
+            .iter()
+            .rev()
+            .find_map(|p| ordine.iter().position(|o| o.id == p.id))
+            .map_or(0, |pos| pos + 1);
+        ordine.insert(dopo, m);
+    }
+    ordine
+}
+
+/// Fissato come dice la prima voce dell'ordine salvato che lo nomina; senza voce, fissato.
+fn fissato_in(config: &[ConfigModulo], id: &str) -> bool {
+    config.iter().find(|c| (if c.id == ID_DI_PRIMA { "agenti" } else { c.id.as_str() }) == id).is_none_or(|c| c.fissato)
+}
+
+/// L'ordine salvato con il modulo `id` acceso o spento (G1, Impostazioni › Isola › Moduli): tutti i
+/// moduli dati, nell'ordine dell'utente (quello di `ordine_completo`, così un modulo spento ritrova
+/// il suo posto quando si riaccende), ognuno col suo `fissato` e il suo `attivo`. Gli id
+/// sconosciuti si perdono e `claude` diventa `agenti`, come promette `ordine_completo`.
+pub fn con_attivo(config: &[ConfigModulo], moduli: &[&'static Identita], id: &str, acceso: bool) -> Vec<ConfigModulo> {
+    ordine_completo(config, moduli)
+        .into_iter()
+        .map(|m| ConfigModulo {
+            id: m.id.into(),
+            fissato: fissato_in(config, m.id),
+            attivo: if m.id == id { acceso } else { attivo(config, m.id) },
+        })
+        .collect()
+}
+
 impl Registro {
-    /// L'ordine scelto dall'utente: gli id sconosciuti (o già visti) si scartano, `claude` vale
-    /// `agenti` (una volta sola: nessuno riscrive il file qui, il prossimo salvataggio dell'ordine
-    /// scriverà `agenti`); un modulo che manca entra subito dopo il suo precedente nell'ordine
-    /// predefinito (se anche quello manca, dopo il precedente ancora; in testa se nessuno c'è).
+    /// I moduli disponibili nell'ordine scelto dall'utente (`ordine_completo`), senza quelli spenti
+    /// (G1: un modulo spento non c'è da nessuna parte; si spengono solo i moduli `spegnibile`).
     pub fn nuovo(config: &[ConfigModulo]) -> Registro {
         Registro::con_moduli(config, disponibili())
     }
 
     /// Come `nuovo`, ma con l'elenco dei moduli dato (i test usano moduli di prova).
     pub fn con_moduli(config: &[ConfigModulo], moduli: &[&'static Identita]) -> Registro {
-        let mut ordine: Vec<&'static Identita> = Vec::with_capacity(moduli.len());
-        let scelti = config.iter().map(|c| if c.id == ID_DI_PRIMA { "agenti" } else { c.id.as_str() });
-        for id in scelti {
-            if let Some(&m) = moduli.iter().find(|m| m.id == id) {
-                if !ordine.iter().any(|o| o.id == m.id) {
-                    ordine.push(m);
-                }
-            }
-        }
-        for (i, &m) in moduli.iter().enumerate() {
-            if ordine.iter().any(|o| o.id == m.id) {
-                continue;
-            }
-            // Il primo precedente (nell'ordine predefinito) già al suo posto; nessuno: in testa.
-            let dopo = moduli[..i]
-                .iter()
-                .rev()
-                .find_map(|p| ordine.iter().position(|o| o.id == p.id))
-                .map_or(0, |pos| pos + 1);
-            ordine.insert(dopo, m);
-        }
-        // Fissato come dice la prima voce dell'ordine salvato che lo nomina; senza voce, fissato.
-        let fissato = |id: &str| {
-            config
-                .iter()
-                .find(|c| (if c.id == ID_DI_PRIMA { "agenti" } else { c.id.as_str() }) == id)
-                .is_none_or(|c| c.fissato)
-        };
-        let posti = ordine
+        let posti = ordine_completo(config, moduli)
             .into_iter()
+            .filter(|m| attivo(config, m.id))
             .map(|identita| Posto {
                 identita,
                 riassunto: Riassunto::primo_avvio(MOTIVO_AVVIO),
                 livello: None,
-                fissato: fissato(identita.id),
+                fissato: fissato_in(config, identita.id),
             })
             .collect();
-        Registro { posti, voce: false, modulo_voce: None }
+        Registro { moduli: moduli.to_vec(), posti, voce: false, modulo_voce: None }
+    }
+
+    /// L'ordine o i moduli accesi sono cambiati (G1: un interruttore delle Impostazioni): il
+    /// registro si rifà con la configurazione nuova, sugli stessi moduli, e i moduli che restano
+    /// tengono l'ultimo riassunto e il livello delle loro voci (nessun «In attesa di dati» finto).
+    pub fn ricostruisci(&mut self, config: &[ConfigModulo]) {
+        let mut nuovo = Registro::con_moduli(config, &self.moduli);
+        for posto in &mut nuovo.posti {
+            if let Some(vecchio) = self.posti.iter_mut().find(|p| p.identita.id == posto.identita.id) {
+                posto.riassunto = std::mem::replace(&mut vecchio.riassunto, Riassunto::primo_avvio(MOTIVO_AVVIO));
+                posto.livello = vecchio.livello;
+            }
+        }
+        self.posti = nuovo.posti;
+    }
+
+    /// I moduli che esistono per questo registro (anche gli spenti), nell'ordine predefinito.
+    pub fn moduli(&self) -> &[&'static Identita] {
+        &self.moduli
     }
 
     /// Il modulo della voce che ti aspetta mostrata nella Panoramica (al posto dell'orologio o
@@ -267,6 +312,8 @@ impl Registro {
                         .map(|a| format!("{}, {}", a.testo, m.nome))
                         .unwrap_or_default()
                         .into(),
+                    // −1 = nessuna linea (assenza ≠ zero); `controlla` tiene la misura in 0..=1.
+                    misura: r.misura.unwrap_or(-1.0),
                 }
             })
             .collect()
@@ -300,7 +347,74 @@ mod test {
     use crate::moduli::{Azione, R1};
 
     fn config(ids: &[&str]) -> Vec<ConfigModulo> {
-        ids.iter().map(|id| ConfigModulo { id: (*id).into(), fissato: true }).collect()
+        ids.iter().map(|id| ConfigModulo { id: (*id).into(), fissato: true, attivo: true }).collect()
+    }
+
+    /// Agenti, Musica, Casa, PC, Collegamenti: i moduli di Windows, uguali su ogni sistema.
+    fn con_musica() -> [&'static Identita; 5] {
+        use crate::moduli::{AGENTI, CASA, COLLEGAMENTI, MUSICA, PC};
+        [&AGENTI, &MUSICA, &CASA, &PC, &COLLEGAMENTI]
+    }
+
+    /// G1, Task 1: la Musica spenta non c'è da nessuna parte: né nell'ordine (pillola, schede) né
+    /// nelle carte, e Narrator conta 4 moduli. Accesa (di serie) sta dopo Agenti. Agenti non si
+    /// spegne neanche se la configurazione lo dice (D4).
+    #[test]
+    fn modulo_spento_assente_ovunque() {
+        let spenta = [ConfigModulo { id: "musica".into(), fissato: true, attivo: false }];
+        let r = Registro::con_moduli(&spenta, &con_musica());
+        assert_eq!(r.ordine_id(), ["agenti", "casa", "pc", "collegamenti"]);
+        let ui = r.moduli_ui();
+        assert!(ui.iter().all(|m| m.id != "musica"), "nessuna carta della Musica");
+        assert_eq!(ui.len(), 4);
+        assert!(r.identita("musica").is_none());
+        assert_eq!(r.nome_narrator(0), "Agenti, In attesa di dati, modulo 1 di 4");
+        assert_eq!(r.moduli().len(), 5, "il registro sa che la Musica esiste");
+
+        let accesa = Registro::con_moduli(&[], &con_musica());
+        assert_eq!(accesa.ordine_id(), ["agenti", "musica", "casa", "pc", "collegamenti"]);
+        assert_eq!(accesa.moduli_ui()[1].nome, "Musica");
+
+        let agenti_spento = [ConfigModulo { id: "agenti".into(), fissato: true, attivo: false }];
+        assert_eq!(Registro::con_moduli(&agenti_spento, &con_musica()).ordine_id()[0], "agenti", "Agenti resta acceso");
+    }
+
+    /// G1, Task 1: l'interruttore riscrive l'ordine salvato con tutti i moduli al loro posto (anche
+    /// lo spento: riacceso, ritrova il posto), coi `fissato` di prima; il registro rifatto tiene i
+    /// riassunti dei moduli che restano.
+    #[test]
+    fn interruttore_tiene_ordine_e_riassunti() {
+        let utente = config(&["casa", "claude", "pc"]);
+        let spenta = con_attivo(&utente, &con_musica(), "musica", false);
+        let ids: Vec<(&str, bool)> = spenta.iter().map(|c| (c.id.as_str(), c.attivo)).collect();
+        assert_eq!(ids, [("casa", true), ("agenti", true), ("musica", false), ("pc", true), ("collegamenti", true)]);
+        let riaccesa = con_attivo(&spenta, &con_musica(), "musica", true);
+        assert!(riaccesa.iter().all(|c| c.attivo));
+        assert_eq!(riaccesa.iter().map(|c| c.id.as_str()).collect::<Vec<_>>(), ["casa", "agenti", "musica", "pc", "collegamenti"]);
+        let mut non_fissato = config(&["agenti"]);
+        non_fissato[0].fissato = false;
+        assert!(!con_attivo(&non_fissato, &con_musica(), "musica", false)[0].fissato, "il fissato resta");
+
+        let mut r = Registro::con_moduli(&utente, &con_musica());
+        r.aggiorna("casa", calmo("4 luci", "21,5° dentro")).unwrap();
+        r.livelli_voci(&[("casa", Livello::Attenzione)]);
+        r.ricostruisci(&spenta);
+        assert_eq!(r.ordine_id(), ["casa", "agenti", "pc", "collegamenti"]);
+        assert_eq!(r.nome_narrator(0), "Casa, 4 luci, 21,5° dentro, guarda presto, modulo 1 di 4");
+        r.ricostruisci(&riaccesa);
+        assert_eq!(r.ordine_id(), ["casa", "agenti", "musica", "pc", "collegamenti"]);
+        assert_eq!(r.tono_effettivo("casa"), Tono::Guarda, "il livello resta");
+        assert_eq!(r.in_attesa_di_dati(), 4, "solo la Casa ha un riassunto");
+    }
+
+    /// G1, Task 1: la `misura` del riassunto arriva alla carta; senza, −1 (nessuna linea).
+    #[test]
+    fn misura_arriva_alla_carta() {
+        let mut r = Registro::con_moduli(&[], &crate::moduli::di_f1());
+        r.aggiorna("pc", Riassunto { misura: Some(0.25), ..calmo("CPU 12%", "") }).unwrap();
+        let ui = r.moduli_ui();
+        assert_eq!(ui[2].misura, 0.25);
+        assert!(ui.iter().enumerate().all(|(i, m)| i == 2 || m.misura == -1.0));
     }
 
     fn ids(r: &Registro) -> Vec<&'static str> {
@@ -316,15 +430,31 @@ mod test {
             sec_intera: sec.into(),
             azione: None,
             r1: R1::default(),
+            misura: None,
         }
     }
 
+    /// I quattro moduli di F1, uguali su ogni sistema (senza la Musica di Windows).
+    fn f1(c: &[ConfigModulo]) -> Registro {
+        Registro::con_moduli(c, &crate::moduli::di_f1())
+    }
+
+    /// L'ordine predefinito: su Windows la Musica subito dopo Agenti (G1, decisione di Paolo
+    /// dell'11/12); altrove i quattro di F1. Una configurazione salvata con i quattro di prima
+    /// riceve la Musica dopo Agenti.
     #[test]
     fn ordine_predefinito() {
         let r = Registro::nuovo(&[]);
-        assert_eq!(ids(&r), ["agenti", "casa", "pc", "collegamenti"]);
         let nomi: Vec<_> = r.ordine().iter().map(|m| m.nome).collect();
-        assert_eq!(nomi, ["Agenti", "Casa", "PC", "Collegamenti"]);
+        if cfg!(windows) {
+            assert_eq!(ids(&r), ["agenti", "musica", "casa", "pc", "collegamenti"]);
+            assert_eq!(nomi, ["Agenti", "Musica", "Casa", "PC", "Collegamenti"]);
+            let di_prima = Registro::nuovo(&config(&["casa", "agenti", "pc", "collegamenti"]));
+            assert_eq!(ids(&di_prima), ["casa", "agenti", "musica", "pc", "collegamenti"]);
+        } else {
+            assert_eq!(ids(&r), ["agenti", "casa", "pc", "collegamenti"]);
+            assert_eq!(nomi, ["Agenti", "Casa", "PC", "Collegamenti"]);
+        }
         // Le Impostazioni e la Panoramica non sono moduli.
         assert!(r.ordine().iter().all(|m| m.id != "impostazioni" && m.id != "panoramica"));
     }
@@ -333,9 +463,9 @@ mod test {
     /// suo posto; gli id sconosciuti o doppi si scartano, i mancanti entrano dopo il loro precedente.
     #[test]
     fn ordine_con_l_id_claude_diventa_agenti() {
-        let r = Registro::nuovo(&config(&["collegamenti", "claude", "casa"]));
+        let r = f1(&config(&["collegamenti", "claude", "casa"]));
         assert_eq!(ids(&r), ["collegamenti", "agenti", "casa", "pc"]);
-        let r = Registro::nuovo(&config(&["pc", "", "meteo", "pc", "agenti", "claude"]));
+        let r = f1(&config(&["pc", "", "meteo", "pc", "agenti", "claude"]));
         // G0.1: i mancanti entrano dopo il loro precedente nell'ordine predefinito.
         assert_eq!(ids(&r), ["pc", "collegamenti", "agenti", "casa"]);
     }
@@ -397,7 +527,7 @@ mod test {
 
     #[test]
     fn rifiuta_oltre_i_limiti() {
-        let mut r = Registro::nuovo(&[]);
+        let mut r = f1(&[]);
         let prima = calmo("4 luci", "21,5° dentro");
         assert_eq!(r.aggiorna("casa", prima.clone()), Ok(true));
         let largo = calmo("WWWWWWWWWWWWWWW", "21,5° dentro");
@@ -428,7 +558,7 @@ mod test {
     /// un «—» con un motivo vero (il PC che legge).
     #[test]
     fn moduli_in_attesa_di_dati() {
-        let mut r = Registro::nuovo(&[]);
+        let mut r = f1(&[]);
         assert_eq!(r.in_attesa_di_dati(), 4);
         r.aggiorna("pc", Riassunto::primo_avvio("Lettura in corso")).unwrap();
         r.aggiorna("casa", calmo("4 luci", "21,5° dentro")).unwrap();
@@ -474,7 +604,7 @@ mod test {
 
     #[test]
     fn nome_per_narrator_composto() {
-        let mut r = Registro::nuovo(&[]);
+        let mut r = f1(&[]);
         let mut casa = calmo("4 luci accese", "21,5° dentro");
         casa.azione = Some(Azione { id: "spegni", testo: "Spegni tutte".into(), icona: "luce", delicata: false });
         // «4 luci accese» con l'azione sta nei 113 px.
@@ -508,7 +638,7 @@ mod test {
     /// Ridisegno F5, Task 6: l'azione delicata di un riassunto arriva alla carta come `azione-delicata`.
     #[test]
     fn azione_delicata_arriva_alla_carta() {
-        let mut r = Registro::nuovo(&config(&["casa", "agenti", "pc", "collegamenti"]));
+        let mut r = f1(&config(&["casa", "agenti", "pc", "collegamenti"]));
         let mut casa = calmo("Garage", "");
         casa.azione = Some(Azione { id: "garage.chiudi", testo: "Chiudi".into(), icona: "luce", delicata: true });
         r.aggiorna("casa", casa).unwrap();
@@ -521,7 +651,7 @@ mod test {
 
     #[test]
     fn moduli_per_l_interfaccia() {
-        let mut r = Registro::nuovo(&config(&["casa", "agenti", "pc", "collegamenti"]));
+        let mut r = f1(&config(&["casa", "agenti", "pc", "collegamenti"]));
         let mut casa = calmo("4 luci accese", "21,5° dentro");
         casa.azione = Some(Azione { id: "spegni", testo: "Spegni tutte".into(), icona: "luce", delicata: false });
         r.aggiorna("casa", casa).unwrap();

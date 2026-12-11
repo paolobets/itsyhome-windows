@@ -22,6 +22,7 @@ fn carta(tono: Tono, titolo: String, testo: &str) -> Riassunto {
         azione: None,
         // Il titolo della testata è quello della carta; senza misura è il motivo (`primo_avvio`).
         r1: R1 { fatto: titolo_r1, valore: String::new() },
+        misura: None,
     }
 }
 

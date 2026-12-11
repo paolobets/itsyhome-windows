@@ -14,6 +14,7 @@ pub mod casa;
 pub mod collegamenti;
 pub mod fuori_servizio;
 pub mod misura;
+pub mod modulo;
 pub mod pagina_agenti;
 pub mod pagina_casa;
 pub mod pagina_collegamenti;
@@ -115,9 +116,25 @@ pub const PC: Identita = Identita { id: "pc", nome: "PC", nome_breve: "PC", icon
 pub const COLLEGAMENTI: Identita =
     Identita { id: "collegamenti", nome: "Collegamenti", nome_breve: "Colleg.", icona: "collegamenti" };
 
-/// I moduli che esistono su questo sistema, nell'ordine predefinito.
+/// La Musica (G1): solo su Windows (spec Focus + Musica §5.4); altrove il modulo non esiste e la
+/// costante serve solo ai test del registro.
+#[cfg_attr(not(windows), allow(dead_code))]
+pub const MUSICA: Identita = Identita { id: "musica", nome: "Musica", nome_breve: "Musica", icona: "musica" };
+
+/// I moduli che esistono su questo sistema, nell'ordine predefinito (Agenti → Musica → Casa…,
+/// decisione di Paolo dell'11/12; il Focus arriva in G2 fra Agenti e Musica).
 pub fn disponibili() -> &'static [&'static Identita] {
-    &[&AGENTI, &CASA, &PC, &COLLEGAMENTI]
+    #[cfg(windows)]
+    return &[&AGENTI, &MUSICA, &CASA, &PC, &COLLEGAMENTI];
+    #[cfg(not(windows))]
+    return &[&AGENTI, &CASA, &PC, &COLLEGAMENTI];
+}
+
+/// Solo nei test: i quattro moduli di F1, gli stessi su ogni sistema (i test che parlano di
+/// Agenti, Casa, PC e Collegamenti e non della Musica).
+#[cfg(test)]
+pub fn di_f1() -> [&'static Identita; 4] {
+    [&AGENTI, &CASA, &PC, &COLLEGAMENTI]
 }
 
 /// Solo nei test: `n` moduli finti «prova1»…«prova8» (nome «Prova 1»…, icona «pc»).
@@ -162,8 +179,10 @@ pub struct R1 {
 
 /// Quello che una carta mostra. `sec` è la riga (già accorciata), `sec_intera` la stessa per
 /// Narrator; `titolo_numerico`: il titolo è un numero (mono 26); `r1`: il titolo della testata
-/// della pagina del modulo.
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// della pagina del modulo; `misura`: l'avanzamento da 0 a 1 (la linea in fondo alla carta, G1),
+/// `None` se il modulo non ne ha uno (assenza ≠ zero). Niente cronometro: la misura cambia al più
+/// ogni pochi secondi e la carta non ha testi che contano il tempo.
+#[derive(Debug, Clone, PartialEq)]
 pub struct Riassunto {
     pub tono: Tono,
     pub titolo: String,
@@ -172,6 +191,7 @@ pub struct Riassunto {
     pub sec_intera: String,
     pub azione: Option<Azione>,
     pub r1: R1,
+    pub misura: Option<f32>,
 }
 
 impl Riassunto {
@@ -186,6 +206,7 @@ impl Riassunto {
             sec_intera: motivo.into(),
             azione: None,
             r1: R1 { fatto: motivo.into(), valore: String::new() },
+            misura: None,
         }
     }
 }
@@ -304,6 +325,10 @@ pub fn controlla(id: &'static str, r: &Riassunto) -> Result<(), FuoriMisura> {
     let valore = r.r1.valore.chars().count();
     if valore > MASSIMO_VALORE {
         return Err(FuoriMisura { modulo: id, campo: "r1.valore", larghezza: valore as f32, massimo: MASSIMO_VALORE as f32 });
+    }
+    // L'avanzamento (G1): da 0 a 1, estremi compresi; un NaN non sta in nessun intervallo.
+    if let Some(m) = r.misura.filter(|m| !(0.0..=1.0).contains(m)) {
+        return Err(FuoriMisura { modulo: id, campo: "misura", larghezza: m, massimo: 1.0 });
     }
     Ok(())
 }
@@ -710,6 +735,22 @@ mod test {
         // Senza azione (PC) nulla cambia.
         let pc = Riassunto::primo_avvio("In attesa di dati");
         assert_eq!(per_tessera(pc.clone()), pc);
+    }
+
+    /// G1, Task 1: la `misura` sta in 0..=1 (gli estremi compresi) o non c'è; fuori (o non un
+    /// numero) il registro scarta il riassunto, come un testo che non sta nella carta.
+    #[test]
+    fn misura_fuori_intervallo_rifiutata() {
+        let con = |m: Option<f32>| Riassunto { misura: m, ..Riassunto::primo_avvio("Motivo") };
+        for m in [None, Some(0.0), Some(0.5), Some(1.0)] {
+            assert_eq!(controlla("pc", &con(m)), Ok(()), "{m:?}");
+        }
+        for m in [1.2, -0.1, f32::NAN, f32::INFINITY] {
+            assert!(matches!(controlla("pc", &con(Some(m))), Err(FuoriMisura { campo: "misura", .. })), "{m}");
+        }
+        let mut reg = registro::Registro::con_moduli(&[], &di_f1());
+        assert!(reg.aggiorna("pc", con(Some(1.2))).is_err());
+        assert_eq!(reg.in_attesa_di_dati(), 4, "resta il riassunto di prima");
     }
 
     #[test]

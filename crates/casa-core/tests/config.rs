@@ -349,8 +349,8 @@ fn moduli_salvati_e_file_di_prima() {
     assert!(c.moduli.is_empty(), "file di prima: l'ordine del registro");
     assert!(Config::default().moduli.is_empty());
     c.moduli = vec![
-        ConfigModulo { id: "collegamenti".into(), fissato: true },
-        ConfigModulo { id: "agenti".into(), fissato: false },
+        ConfigModulo { id: "collegamenti".into(), fissato: true, attivo: true },
+        ConfigModulo { id: "agenti".into(), fissato: false, attivo: true },
     ];
     st.salva(&c).unwrap();
     assert_eq!(st.leggi(), c);
@@ -366,9 +366,36 @@ fn moduli_salvati_e_file_di_prima() {
     assert_eq!(malformato.favorites, vec!["light.b"], "il resto del file si legge");
     assert_eq!(
         malformato.moduli,
-        vec![ConfigModulo { id: String::new(), fissato: false }, ConfigModulo { id: "casa".into(), fissato: true }],
+        vec![
+            ConfigModulo { id: String::new(), fissato: false, attivo: true },
+            ConfigModulo { id: "casa".into(), fissato: true, attivo: true }
+        ],
         "senza `fissato`: fissato"
     );
+}
+
+/// G1, Task 1: un modulo senza `attivo` (ogni file di prima) è acceso; il campo si scrive solo se
+/// falso e si rilegge uguale.
+#[test]
+fn attivo_predefinito_vero() {
+    let d = tempfile::tempdir().unwrap();
+    std::fs::write(d.path().join("assistente.json"), r#"{ "moduli": [ { "id": "musica" }, { "id": "casa", "attivo": false } ] }"#)
+        .unwrap();
+    let st = ConfigStore::apri(d.path());
+    let c = st.leggi();
+    assert_eq!(
+        c.moduli,
+        vec![
+            ConfigModulo { id: "musica".into(), fissato: true, attivo: true },
+            ConfigModulo { id: "casa".into(), fissato: true, attivo: false }
+        ],
+        "senza `attivo`: acceso"
+    );
+    st.salva(&c).unwrap();
+    assert_eq!(st.leggi(), c);
+    let testo = std::fs::read_to_string(d.path().join("assistente.json")).unwrap();
+    assert_eq!(testo.matches(r#""attivo""#).count(), 1, "solo lo spento lo scrive: {testo}");
+    assert!(testo.contains(r#""attivo": false"#), "{testo}");
 }
 
 /// Ridisegno F1, Task 5: un `assistente.json` di prima (collegamenti con `id`, `nome`, `url`) si

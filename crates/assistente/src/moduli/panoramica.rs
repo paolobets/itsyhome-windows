@@ -609,7 +609,7 @@ mod test {
         let config: Vec<ConfigModulo> = moduli
             .iter()
             .enumerate()
-            .map(|(k, m)| ConfigModulo { id: m.id.into(), fissato: fissati.get(k).copied().unwrap_or(true) })
+            .map(|(k, m)| ConfigModulo { id: m.id.into(), fissato: fissati.get(k).copied().unwrap_or(true), attivo: true })
             .collect();
         let mut r = Registro::con_moduli(&config, &moduli);
         for (k, m) in moduli.iter().enumerate() {
@@ -622,6 +622,7 @@ mod test {
                 sec_intera: "Riga".into(),
                 azione: None,
                 r1: crate::moduli::R1::default(),
+                misura: None,
             };
             r.aggiorna(m.id, riassunto).expect("riassunto di prova nella carta");
         }
@@ -711,7 +712,7 @@ mod test {
             assert_eq!(d.tessere.len(), n);
             assert!(d.compatti.is_empty() && d.altri == 0 && !d.tutte, "{n} moduli: {d:?}");
         }
-        let d = dividi_orologio(&Registro::nuovo(&[]));
+        let d = dividi_orologio(&Registro::con_moduli(&[], &crate::moduli::di_f1()));
         assert_eq!(d.tessere, ["agenti", "casa", "pc", "collegamenti"]);
     }
 

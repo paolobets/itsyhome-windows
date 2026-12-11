@@ -1,0 +1,137 @@
+//! Il contratto comune dei moduli (spec Focus + Musica §6; spec del ridisegno §5.10): un modulo che
+//! ha una vita sua (osservatori, thread) la comincia con `avvia` e la finisce con `ferma`, dà il
+//! riassunto della carta, esegue le azioni della carta, dice le sue attività per la pillola e,
+//! se ne ha bisogno, quando il ponte deve svegliarsi per lui (una sveglia sola, mai un timer
+//! continuo).
+//!
+//! I quattro moduli di F1 (Agenti, Casa, PC, Collegamenti) **non** lo implementano: restano funzioni
+//! pure sopra il `Ponte` e sono sempre accesi (D4). Il primo a implementarlo è la Musica (G1.4);
+//! fino ad allora il ponte non ne tiene nessuno e accendere o spegnere un modulo cambia solo il
+//! registro (`Ponte::cambia_modulo_attivo`).
+
+use super::{Identita, Riassunto};
+use crate::arbitro::Attivita;
+use crate::InterruttoreModuloUi;
+use casa_core::config::ConfigModulo;
+use std::time::{Duration, Instant};
+
+/// Un modulo con una vita sua. Il ponte lo avvia solo se è acceso nella configurazione e lo ferma
+/// (liberando osservatori e thread) quando lo si spegne.
+// I metodi oltre ad avvia/ferma li chiama il ponte da G1.4 (Musica): fino ad allora nessun
+// modulo li implementa.
+#[allow(dead_code)]
+pub trait Modulo {
+    fn identita(&self) -> &'static Identita;
+    fn avvia(&mut self);
+    fn ferma(&mut self);
+    fn riassunto(&self, ora: Instant) -> Riassunto;
+    /// Vero se l'ha eseguita (l'id è uno dei suoi).
+    fn azione(&mut self, id: &str) -> bool;
+    /// I lavori in corso per la pillola (`arbitro`).
+    fn attivita(&self, _ora: Instant) -> Vec<Attivita> {
+        Vec::new()
+    }
+    /// Fra quanto il riassunto o le attività cambiano da sé: la sveglia singola del ponte.
+    fn prossimo_cambio(&self, _ora: Instant) -> Option<Duration> {
+        None
+    }
+}
+
+/// I moduli che si possono spegnere (D4): solo i nuovi. Agenti, Casa, PC e Collegamenti restano
+/// sempre accesi (spegnere Agenti spegnerebbe i permessi di Claude; la loro gestione è di F6).
+pub fn spegnibile(id: &str) -> bool {
+    matches!(id, "musica")
+}
+
+/// Il modulo è acceso secondo la configurazione: quelli che non si spengono sempre; gli altri
+/// come dice la prima voce che li nomina, accesi se nessuna li nomina.
+pub fn attivo(config: &[ConfigModulo], id: &str) -> bool {
+    !spegnibile(id) || config.iter().find(|c| c.id == id).is_none_or(|c| c.attivo)
+}
+
+/// Gli interruttori di Impostazioni › Isola › Moduli: un modulo spegnibile fra quelli dati (per il
+/// ponte quelli del registro, cioè `disponibili()`), nell'ordine predefinito, acceso o no. Vuoto
+/// dove non ce n'è nessuno (oggi fuori da Windows: il gruppo «MODULI» non c'è).
+pub fn interruttori(config: &[ConfigModulo], moduli: &[&'static Identita]) -> Vec<InterruttoreModuloUi> {
+    moduli
+        .iter()
+        .filter(|m| spegnibile(m.id))
+        .map(|m| InterruttoreModuloUi { id: m.id.into(), nome: m.nome.into(), acceso: attivo(config, m.id) })
+        .collect()
+}
+
+#[cfg(test)]
+mod test {
+    use super::*;
+    use crate::moduli::disponibili;
+
+    #[test]
+    fn spegnibili_solo_i_nuovi() {
+        assert!(spegnibile("musica"));
+        for id in ["agenti", "casa", "pc", "collegamenti", "claude", "", "prova1"] {
+            assert!(!spegnibile(id), "«{id}» resta sempre acceso");
+        }
+    }
+
+    /// Acceso di serie; spento solo se la configurazione lo dice e il modulo si può spegnere.
+    #[test]
+    fn attivo_dalla_configurazione() {
+        let voce = |id: &str, attivo| ConfigModulo { id: id.into(), fissato: true, attivo };
+        assert!(attivo(&[], "musica"));
+        assert!(!attivo(&[voce("musica", false)], "musica"));
+        assert!(attivo(&[voce("musica", true), voce("musica", false)], "musica"), "vale la prima voce");
+        assert!(attivo(&[voce("agenti", false), voce("casa", false)], "agenti"), "Agenti non si spegne");
+    }
+
+    /// Gli interruttori esistono solo per i moduli spegnibili disponibili: la Musica su Windows,
+    /// nessuno altrove.
+    #[test]
+    fn interruttori_dei_moduli_spegnibili() {
+        let tutti = interruttori(&[], disponibili());
+        let spento = interruttori(&[ConfigModulo { id: "musica".into(), fissato: true, attivo: false }], disponibili());
+        if cfg!(windows) {
+            assert_eq!(tutti.len(), 1);
+            assert_eq!((tutti[0].id.as_str(), tutti[0].nome.as_str(), tutti[0].acceso), ("musica", "Musica", true));
+            assert!(!spento[0].acceso);
+        } else {
+            assert!(tutti.is_empty() && spento.is_empty());
+        }
+    }
+
+    /// Un modulo di prova col contratto: i metodi facoltativi dicono «nulla» di serie.
+    struct Prova {
+        acceso: bool,
+    }
+
+    impl Modulo for Prova {
+        fn identita(&self) -> &'static Identita {
+            crate::moduli::prove(1)[0]
+        }
+        fn avvia(&mut self) {
+            self.acceso = true;
+        }
+        fn ferma(&mut self) {
+            self.acceso = false;
+        }
+        fn riassunto(&self, _ora: Instant) -> Riassunto {
+            Riassunto::primo_avvio(if self.acceso { "Acceso" } else { "Spento" })
+        }
+        fn azione(&mut self, id: &str) -> bool {
+            id == "prova"
+        }
+    }
+
+    #[test]
+    fn contratto_coi_valori_di_serie() {
+        let ora = Instant::now();
+        let mut m = Prova { acceso: false };
+        m.avvia();
+        assert_eq!(m.riassunto(ora).sec, "Acceso");
+        m.ferma();
+        assert_eq!(m.riassunto(ora).sec, "Spento");
+        assert!(m.azione("prova") && !m.azione("altro"));
+        assert!(m.attivita(ora).is_empty());
+        assert_eq!(m.prossimo_cambio(ora), None);
+        assert_eq!(m.identita().id, "prova1");
+    }
+}

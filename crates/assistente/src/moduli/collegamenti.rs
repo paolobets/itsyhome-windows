@@ -32,6 +32,7 @@ pub fn riassunto(c: &[Collegamento]) -> Riassunto {
             sec_intera: "Aggiungi un collegamento".into(),
             azione: Some(Azione { id: AGGIUNGI, testo: "Aggiungi".into(), icona: "piu", delicata: false }),
             r1: R1 { fatto: "Nessun collegamento".into(), valore: String::new() },
+            misura: None,
         };
     };
     let riga = if c.len() == 1 { "unico collegamento".to_owned() } else { format!("il più usato di {}", c.len()) };
@@ -46,6 +47,7 @@ pub fn riassunto(c: &[Collegamento]) -> Riassunto {
         sec_intera: intera,
         azione: Some(Azione { id: APRI, testo: format!("Apri {}", primo.nome), icona: "collegamenti", delicata: false }),
         r1: R1 { fatto: if c.len() == 1 { "1 collegamento".into() } else { format!("{} collegamenti", c.len()) }, valore: String::new() },
+        misura: None,
     }
 }
 
@@ -179,7 +181,7 @@ mod test {
             assert!(r.r1.fatto.to_lowercase().contains("collegament"), "{}", r.r1.fatto);
         }
         // E la carta, nel registro, ha il nome intero per Narrator e quello breve per la scheda.
-        let mut reg = Registro::nuovo(&[]);
+        let mut reg = Registro::con_moduli(&[], &crate::moduli::di_f1());
         reg.aggiorna("collegamenti", riassunto(&[col("a", "NAS", 0, 0)])).unwrap();
         assert!(reg.nome_narrator(3).starts_with("Collegamenti, "));
     }

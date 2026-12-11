@@ -65,6 +65,17 @@ export struct ModuloUi {
     azione-delicata: bool,
     narratore: string,
     narratore-azione: string,
+    // L'avanzamento (G1, Task 1; spec Focus + Musica §5.2): da 0 a 1, la linea in fondo alla
+    // carta; −1 = nessuna linea (assenza ≠ zero: un'app che non dichiara la durata non ne ha una).
+    misura: float,
+}
+
+// Un interruttore di Impostazioni › Isola › Moduli (G1, Task 1, D4): un modulo che si può spegnere
+// (oggi la Musica, solo su Windows), dato da `moduli::modulo::interruttori`.
+export struct InterruttoreModuloUi {
+    id: string,
+    nome: string,
+    acceso: bool,
 }
 
 // Un compatto della fascia dell'Orologio (G0.3, `moduli::panoramica::Compatto`): un modulo senza

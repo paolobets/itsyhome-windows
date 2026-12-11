@@ -31,7 +31,7 @@
 // Esc a livelli: prima la conferma o il campo, poi il modulo (ambienti o collegamenti), poi la
 // finestra.
 import { Tema, Movimento } from "tema.slint";
-import { AmbienteUi, TonoUi, RigaDispositivoUi, TipoRigaUi, CollegamentoUi, PersonaggioUi } from "voci.slint";
+import { AmbienteUi, TonoUi, RigaDispositivoUi, TipoRigaUi, CollegamentoUi, PersonaggioUi, InterruttoreModuloUi } from "voci.slint";
 import { AboutSlint, Palette } from "std-widgets.slint";
 // Solo componenti comuni: il campo del modulo è `CampoTesto` (alto 40, etichetta a sinistra,
 // casella a destra), le sezioni sono `Filtro`, gli interruttori `Interruttore` con la tastiera,
@@ -802,6 +802,11 @@ export component FinestraImpostazioni inherits Window {
     // riscrive solo se cambia e salva la scelta solo se è diversa.
     in property <int> panoramica-scelta;
     callback scegli-panoramica(int);
+    // I moduli che si possono spegnere (G1, Task 1, D4: oggi la Musica, solo su Windows): vuoto,
+    // il gruppo «MODULI» non c'è. Rust riscrive la riga dopo il salvataggio.
+    in property <[InterruttoreModuloUi]> moduli-spegnibili;
+    // (id del modulo, acceso).
+    callback cambia-modulo-attivo(string, bool);
     // (0 sinistra / 1 destra, indice in `scelte-lati`).
     callback scegli-lato(int, int);
     callback scegli-meteo(int);
@@ -2223,6 +2228,26 @@ export component FinestraImpostazioni inherits Window {
                             indice: panoramica-scelta;
                             scelto(i) => { root.scegli-panoramica(i); }
                             fuoco-preso => { isola.porta-in-vista(self.y, self.height); }
+                        }
+
+                        // I moduli che si possono spegnere (G1, Task 1, D4): spento, il modulo non
+                        // c'è da nessuna parte (Panoramica, barra, pillola). Agenti, Casa, PC e
+                        // Collegamenti restano sempre accesi e qui non compaiono.
+                        if moduli-spegnibili.length > 0: EtichettaGruppo {
+                            height: 30px;
+                            text: "MODULI";
+                        }
+
+                        for m in moduli-spegnibili: card-modulo := CardRiga {
+                            titolo: m.nome;
+
+                            Interruttore {
+                                con-tastiera: true;
+                                nome: m.nome;
+                                acceso: m.acceso;
+                                commutato => { root.cambia-modulo-attivo(m.id, !m.acceso); }
+                                fuoco-preso => { isola.porta-in-vista(card-modulo.y, card-modulo.height); }
+                            }
                         }
 
                         EtichettaGruppo {

@@ -75,8 +75,8 @@ pub struct Config {
     pub panoramica: String,
 }
 
-/// Un modulo nell'ordine scelto dall'utente. Entrambi i campi hanno un valore di serie: una voce
-/// scritta male si legge (e il registro scarta un id sconosciuto) invece di far rileggere tutta la
+/// Un modulo nell'ordine scelto dall'utente. Ogni campo ha un valore di serie: una voce scritta
+/// male si legge (e il registro scarta un id sconosciuto) invece di far rileggere tutta la
 /// configurazione come nuova.
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
@@ -85,6 +85,11 @@ pub struct ConfigModulo {
     pub id: String,
     #[serde(default = "vero")]
     pub fissato: bool,
+    /// Il modulo è acceso (G1, D4: si spengono solo i moduli nuovi, la Musica e poi il Focus; il
+    /// registro ignora il campo per gli altri). Vero di serie, e si scrive solo se falso: un file di
+    /// prima e uno con il modulo acceso dicono la stessa cosa.
+    #[serde(default = "vero", skip_serializing_if = "e_vero")]
+    pub attivo: bool,
 }
 
 /// Le scelte su Claude Code (M3). Nessun segreto e nessuna porta: il canale è il tubo protetto.
@@ -144,6 +149,11 @@ impl Default for ConfigClaude {
 
 fn vero() -> bool {
     true
+}
+
+/// Per `skip_serializing_if`: un valore vero di serie non si scrive.
+fn e_vero(b: &bool) -> bool {
+    *b
 }
 
 /// Come il `Default` derivato (tutto vuoto, falso, `None`), salvo `volume_rotella` acceso: una

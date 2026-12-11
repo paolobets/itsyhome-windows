@@ -73,7 +73,7 @@ thread_local! {
 }
 
 /// Le icone che Rust passa all'interfaccia: un solo elenco, nome e SVG insieme.
-const ICONE_SVG: [(&str, &[u8]); 22] = [
+const ICONE_SVG: [(&str, &[u8]); 23] = [
     ("panoramica", include_bytes!("../assets/icone/panoramica.svg")),
     // Il modulo Agenti (ridisegno F1): il terminale di Lucide (ISC).
     ("agenti", include_bytes!("../assets/icone/lucide/terminal.svg")),
@@ -81,6 +81,8 @@ const ICONE_SVG: [(&str, &[u8]); 22] = [
     ("pc", include_bytes!("../assets/icone/pc.svg")),
     // La catena di Lucide (ISC), come le card della vista Collegamenti.
     ("collegamenti", include_bytes!("../assets/icone/lucide/link.svg")),
+    // Il modulo Musica (G1, solo su Windows): la nota di Lucide (ISC), già fra le icone delle stanze.
+    ("musica", include_bytes!("../assets/icone/lucide/music.svg")),
     // Fonte «prova» delle voci in attesa (un campanello).
     ("avviso", include_bytes!("../assets/icone/avviso.svg")),
     // L'azione «Spegni tutte» della carta Casa (ridisegno F1).
@@ -923,11 +925,18 @@ mod test {
     fn ogni_app_del_registro_ha_la_sua_icona() {
         let voci = schede_ui(&Registro::nuovo(&[]), "panoramica");
         let ids: Vec<String> = voci.iter().map(|v| v.id.to_string()).collect();
-        assert_eq!(ids, ["panoramica", "agenti", "casa", "pc", "collegamenti"]);
         // Sulla scheda il nome breve maiuscolo, per Narrator il nome intero.
         let nomi: Vec<String> = voci.iter().map(|v| v.nome.to_string()).collect();
-        assert_eq!(nomi, ["PANORAMICA", "AGENTI", "CASA", "PC", "COLLEG."]);
-        assert_eq!(voci[4].narratore, "Collegamenti, scheda 5 di 5");
+        if cfg!(windows) {
+            // G1: la Musica, solo su Windows, dopo Agenti.
+            assert_eq!(ids, ["panoramica", "agenti", "musica", "casa", "pc", "collegamenti"]);
+            assert_eq!(nomi, ["PANORAMICA", "AGENTI", "MUSICA", "CASA", "PC", "COLLEG."]);
+            assert_eq!(voci[5].narratore, "Collegamenti, scheda 6 di 6");
+        } else {
+            assert_eq!(ids, ["panoramica", "agenti", "casa", "pc", "collegamenti"]);
+            assert_eq!(nomi, ["PANORAMICA", "AGENTI", "CASA", "PC", "COLLEG."]);
+            assert_eq!(voci[4].narratore, "Collegamenti, scheda 5 di 5");
+        }
         for app in voci.iter() {
             let dimensioni = app.icona.size();
             assert!(dimensioni.width > 0 && dimensioni.height > 0, "icona di {}", app.id);

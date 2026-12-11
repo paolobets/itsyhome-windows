@@ -112,7 +112,7 @@ pub(crate) fn pannello_comandi(
     p.on_indice_voce(move |id| debole.upgrade().map_or(-1, |p| crate::pannello::indice_voce(&p.get_attese(), &id)));
     p.set_aperto(true);
     p.show().expect("pannello mostrato nel backend di prova");
-    let registro = crate::moduli::registro::Registro::nuovo(&[]);
+    let registro = crate::moduli::registro::Registro::con_moduli(&[], &crate::moduli::di_f1());
     p.set_schede(ModelRc::new(VecModel::from(crate::pannello::schede_ui(&registro, modulo))));
     p.window().dispatch_event(slint::platform::WindowEvent::WindowActiveChanged(true));
     p.global::<crate::Fuochi>().set_pronti(true);
@@ -1322,10 +1322,10 @@ mod accessibilita {
         p
     }
 
-    /// Le schede della barra di un registro nuovo (Panoramica, Agenti, Casa, PC, Collegamenti), con
-    /// la vista `vista` aperta.
+    /// Le schede della barra di un registro coi quattro moduli di F1 (Panoramica, Agenti, Casa, PC,
+    /// Collegamenti; senza la Musica di Windows), con la vista `vista` aperta.
     fn schede_di(vista: &str) -> ModelRc<SchedaBarraUi> {
-        let registro = crate::moduli::registro::Registro::nuovo(&[]);
+        let registro = crate::moduli::registro::Registro::con_moduli(&[], &crate::moduli::di_f1());
         ModelRc::new(VecModel::from(crate::pannello::schede_ui(&registro, vista)))
     }
 
@@ -1380,7 +1380,7 @@ mod accessibilita {
         // Chi disegna il nome della scheda e della carta usa lo stesso componente.
         let p = pannello();
         p.set_schede(schede());
-        let registro = crate::moduli::registro::Registro::nuovo(&[]);
+        let registro = crate::moduli::registro::Registro::con_moduli(&[], &crate::moduli::di_f1());
         p.set_moduli(ModelRc::new(VecModel::from(registro.moduli_ui())));
         let nomi = ElementHandle::find_by_element_type_name(&p, "EtichettaMono").count();
         // 5 nomi di scheda (invisibili o no sono nell'albero) e 4 nomi di carta.
@@ -1586,7 +1586,7 @@ mod accessibilita {
     fn scheda_attiva_ha_il_nome_e_lo_stato() {
         piattaforma_di_prova();
         let p = pannello();
-        let mut registro = crate::moduli::registro::Registro::nuovo(&[]);
+        let mut registro = crate::moduli::registro::Registro::con_moduli(&[], &crate::moduli::di_f1());
         registro.livelli_voci(&[("agenti", crate::attenzione::Livello::Bloccante)]);
         p.set_schede(ModelRc::new(VecModel::from(crate::pannello::schede_ui(&registro, "panoramica"))));
         let agenti = elemento(&p, "Agenti, ti aspetta, scheda 2 di 5");
@@ -3744,9 +3744,10 @@ mod accessibilita {
 
     // ─── Ridisegno F1, Task 8: Panoramica a griglia, voce che ti aspetta, pool di fuoco ───
 
-    /// I quattro moduli di un registro nuovo (primo avvio), come li scrive il ponte.
+    /// I quattro moduli di F1 di un registro nuovo (primo avvio), come li scrive il ponte (senza la
+    /// Musica di Windows).
     fn moduli_di_prova() -> ModelRc<crate::ModuloUi> {
-        ModelRc::new(VecModel::from(crate::moduli::registro::Registro::nuovo(&[]).moduli_ui()))
+        ModelRc::new(VecModel::from(crate::moduli::registro::Registro::con_moduli(&[], &crate::moduli::di_f1()).moduli_ui()))
     }
 
     /// Un modulo di prova: nome per Narrator «{nome}, {titolo}», l'azione «{azione}, {nome}».
@@ -3786,6 +3787,34 @@ mod accessibilita {
         p.window().dispatch_event(slint::platform::WindowEvent::WindowActiveChanged(true));
         p.global::<crate::Fuochi>().set_pronti(true);
         p
+    }
+
+    /// G1, Task 1 (spec Focus + Musica §5.2): una carta con `misura` 0,5 disegna in fondo una linea
+    /// alta 2 larga metà della carta; con −1 nessuna linea.
+    #[test]
+    fn carta_con_avanzamento() {
+        let moduli = quattro_moduli();
+        let mut pc = moduli.row_data(2).expect("PC");
+        pc.misura = 0.5;
+        moduli.set_row_data(2, pc.clone());
+        for k in [0, 1, 3] {
+            let mut m = moduli.row_data(k).expect("modulo");
+            m.misura = -1.0;
+            moduli.set_row_data(k, m);
+        }
+        let p = pannello_panoramica(ModelRc::from(moduli.clone()));
+        let linee: Vec<ElementHandle> =
+            ElementHandle::find_by_element_id(&p, "CartaVista::linea").filter(|e| e.size().width > 0.0).collect();
+        assert_eq!(linee.len(), 1, "una sola carta ha la linea");
+        let carta = posti(&p).into_iter().nth(2).expect("la carta PC, terza");
+        let (l, c) = (&linee[0], &carta);
+        assert_eq!(l.size().width, c.size().width / 2.0, "metà della carta");
+        assert_eq!(l.size().height, 2.0);
+        assert_eq!(l.absolute_position().y + 2.0, c.absolute_position().y + c.size().height, "sul fondo");
+        assert_eq!(l.absolute_position().x, c.absolute_position().x);
+        pc.misura = -1.0;
+        moduli.set_row_data(2, pc);
+        assert!(ElementHandle::find_by_element_id(&p, "CartaVista::linea").all(|e| e.size().width == 0.0), "−1: nessuna linea");
     }
 
     /// I posti delle carte (visibili), nell'ordine: per riga, poi da sinistra.
@@ -4910,7 +4939,7 @@ mod accessibilita {
         let config: Vec<casa_core::config::ConfigModulo> = moduli
             .iter()
             .enumerate()
-            .map(|(k, m)| casa_core::config::ConfigModulo { id: m.id.into(), fissato: fissati.get(k).copied().unwrap_or(true) })
+            .map(|(k, m)| casa_core::config::ConfigModulo { id: m.id.into(), fissato: fissati.get(k).copied().unwrap_or(true), attivo: true })
             .collect();
         crate::moduli::registro::Registro::con_moduli(&config, &moduli)
     }
@@ -4962,7 +4991,9 @@ mod accessibilita {
     #[test]
     fn orologio_quattro_moduli_invariato() {
         let (_spegni, ponte, _pillola, _cartella) = crate::ponte::test::ponte_di_prova();
-        let p = orologio_dal_ponte(&ponte, None);
+        // I quattro di F1 (su Windows il registro vero ha anche la Musica, G1).
+        let f1 = crate::moduli::registro::Registro::con_moduli(&[], &crate::moduli::di_f1());
+        let p = orologio_dal_ponte(&ponte, Some(f1));
         assert_eq!(p.get_tessere().iter().collect::<Vec<_>>(), [0, 1, 2, 3]);
         assert_eq!((p.get_compatti().row_count(), p.get_tutte_le_app(), p.get_compatti_altri().as_str()), (0, false, ""));
         let carte: Vec<_> = posti(&p).iter().map(misura).collect();
@@ -10602,6 +10633,42 @@ mod accessibilita {
         i.invoke_accessible_default_action();
         assert_eq!(*cambi.borrow(), [false]);
         assert_eq!(i.accessible_checked(), Some(false));
+    }
+
+    /// G1, Task 1 (D4): Impostazioni › Isola ha il gruppo «MODULI» con l'interruttore «Musica»
+    /// (Narrator «Musica»), acceso di serie; il commutatore chiede a Rust di spegnerla. Su Linux e
+    /// macOS la Musica non esiste e il gruppo non c'è.
+    #[test]
+    fn interruttore_musica_in_isola() {
+        let (f, _) = scheda_isola();
+        f.window().set_size(slint::LogicalSize::new(720.0, 1400.0));
+        // «MODULI» c'è già una volta: l'etichetta del gruppo di sezioni nella colonna a sinistra.
+        let gruppi = |f: &FinestraImpostazioni| ElementHandle::find_by_accessible_label(f, "MODULI").count();
+        assert_eq!(gruppi(&f), 1, "senza moduli spegnibili nessun gruppo nella sezione");
+        f.set_moduli_spegnibili(ModelRc::new(VecModel::from(crate::moduli::modulo::interruttori(&[], crate::moduli::disponibili()))));
+        let interruttore = |f: &FinestraImpostazioni| {
+            ElementHandle::find_by_accessible_label(f, "Musica").find(|e| e.accessible_role() == Some(AccessibleRole::Switch))
+        };
+        if cfg!(not(windows)) {
+            assert_eq!(gruppi(&f), 1, "fuori da Windows il gruppo non c'è");
+            assert!(interruttore(&f).is_none());
+            return;
+        }
+        assert_eq!(gruppi(&f), 2, "il gruppo «MODULI» della sezione Isola");
+        let i = interruttore(&f).expect("l'interruttore «Musica»");
+        assert_eq!(i.accessible_checked(), Some(true), "accesa di serie");
+        let cambi = std::rc::Rc::new(std::cell::RefCell::new(Vec::<(String, bool)>::new()));
+        let c = cambi.clone();
+        f.on_cambia_modulo_attivo(move |id, acceso| c.borrow_mut().push((id.to_string(), acceso)));
+        i.invoke_accessible_default_action();
+        assert_eq!(*cambi.borrow(), [("musica".to_owned(), false)]);
+        // Agenti, Casa, PC e Collegamenti non hanno un interruttore.
+        for nome in ["Agenti", "Casa", "PC", "Collegamenti"] {
+            assert!(
+                ElementHandle::find_by_accessible_label(&f, nome).all(|e| e.accessible_role() != Some(AccessibleRole::Switch)),
+                "«{nome}» resta sempre acceso"
+            );
+        }
     }
 
     /// Impostazioni › Isola: «Avvisa quando le cuffie Bluetooth sono scariche» solo su Windows,

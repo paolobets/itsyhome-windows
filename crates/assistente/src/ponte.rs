@@ -844,6 +844,12 @@ pub struct Ponte {
     /// Le schede della barra (ridisegno F1, Task 6): geometria, segni e nomi per Narrator, scritti
     /// da `scrivi_schede` (solo le righe cambiate).
     modello_schede: Rc<VecModel<SchedaBarraUi>>,
+    /// Gli interruttori di Impostazioni › Isola › Moduli (G1, Task 1): i moduli spegnibili, accesi
+    /// o no (sopravvive alla finestra, come gli altri modelli). Vedi `con_moduli`.
+    interruttori_moduli: Rc<VecModel<crate::InterruttoreModuloUi>>,
+    /// I moduli con una vita propria (`moduli::modulo::Modulo`): li avvia e li ferma
+    /// l'interruttore. Oggi nessuno (i quattro di F1 sono funzioni pure); la Musica da G1.4.
+    moduli_vivi: RefCell<Vec<Box<dyn crate::moduli::modulo::Modulo>>>,
     /// Da chiuso è cambiato un dato dei moduli (sessioni, casa, voci): riassunti e livelli si
     /// ricalcolano all'apertura, una volta. Vero all'avvio (nessun riassunto ancora calcolato).
     moduli_vecchi: Cell<bool>,
@@ -1089,6 +1095,8 @@ pub fn collega(
         registro: RefCell::new(registro),
         modello_moduli: Rc::new(VecModel::default()),
         modello_schede: Rc::new(VecModel::default()),
+        interruttori_moduli: Rc::new(VecModel::default()),
+        moduli_vivi: RefCell::new(Vec::new()),
         moduli_vecchi: Cell::new(true),
         avanzamenti: RefCell::new(Vec::new()),
         prova_avanzamento: slint::Timer::default(),
@@ -2029,6 +2037,14 @@ impl Ponte {
         f.on_scegli_meteo(|indice| {
             if let Some(p) = ponte() {
                 p.scegli_meteo(indice);
+            }
+        });
+        // Impostazioni › Isola › Moduli (G1, D4): gli interruttori dei moduli che si spengono.
+        self.scrivi_interruttori();
+        f.set_moduli_spegnibili(ModelRc::from(self.interruttori_moduli.clone()));
+        f.on_cambia_modulo_attivo(|id, acceso| {
+            if let Some(p) = ponte() {
+                p.cambia_modulo_attivo(&id, acceso);
             }
         });
         // Impostazioni › Isola › Panoramica: Griglia o Orologio.
@@ -4517,6 +4533,8 @@ pub(crate) mod test {
     #[test]
     fn panoramica_scelta_salvata() {
         let (_spegni, p, _pillola, _dir) = ponte_di_prova();
+        // I quattro di F1: la Musica di Windows resta «in attesa di dati» finché G1.4 non la collega.
+        p.usa_registro(Registro::con_moduli(&[], &crate::moduli::di_f1()));
         p.casa.aggiorna_config(|c| c.lato_destro = "cpu".into());
         let prima = p.casa.config();
         let pannello = crate::Pannello::new().unwrap();

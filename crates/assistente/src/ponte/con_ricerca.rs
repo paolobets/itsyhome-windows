@@ -443,7 +443,9 @@ mod test {
         p.cerca("luce");
         assert_eq!(ids(&p), ["hiris"], "nessun dato dalla casa");
         p.cerca("");
-        assert_eq!(ids(&p), ["agenti", "casa", "pc", "collegamenti"], "i moduli ci sono sempre");
+        // I moduli del registro (su Windows anche la Musica, G1).
+        let moduli: Vec<String> = crate::moduli::disponibili().iter().map(|m| m.id.to_owned()).collect();
+        assert_eq!(ids(&p), moduli, "i moduli ci sono sempre");
     }
 
     /// Dopo `ricerca-chiusa` (o la chiusura del pannello) l'indice non è più in memoria: né i

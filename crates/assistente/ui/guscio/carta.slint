@@ -173,6 +173,18 @@ export component CartaVista inherits Rectangle {
         overflow: elide;
         accessible-role: none;
     }
+
+    // L'avanzamento (G1, Task 1; spec Focus + Musica §5.2): una linea alta 2 sul fondo, nel colore
+    // del tono, larga quanto la `misura` (0..1). Con −1 nessuna linea (assenza ≠ zero). Decorativa:
+    // la ritaglia il raggio della carta; nessun testo né timer (la `misura` la scrive Rust).
+    if root.modulo.misura >= 0: linea := Rectangle {
+        x: 0;
+        y: root.height - self.height;
+        width: root.width * min(root.modulo.misura, 1);
+        height: 2px;
+        background: Tema.colore-tono(root.modulo.tono);
+        accessible-role: none;
+    }
 }
 
 export component Posto inherits Rectangle {

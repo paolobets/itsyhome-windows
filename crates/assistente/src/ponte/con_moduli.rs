@@ -13,7 +13,8 @@ use crate::claude;
 use crate::delicata::Esito;
 use crate::finestra_impostazioni::{apri_al_punto, PUNTO_CASA, PUNTO_CHIAVE, PUNTO_CLAUDE, PUNTO_COLLEGAMENTI};
 use crate::moduli::panoramica::ModoPanoramica;
-use crate::moduli::registro::tono_ui;
+use crate::moduli::modulo::{attivo, interruttori, spegnibile};
+use crate::moduli::registro::{con_attivo, tono_ui};
 use crate::moduli::{agenti, casa, collegamenti, pagina_agenti, pagina_casa, pagina_collegamenti, pc, Riassunto};
 use crate::orologio::adesso_unix;
 use crate::pannello::schede_ui;
@@ -68,10 +69,60 @@ impl Ponte {
             sec_intera: "Riga".into(),
             azione: None,
             r1: crate::moduli::R1::default(),
+            misura: None,
         };
         if self.moduli_accetta(id, r) {
             self.moduli_scrivi();
         }
+    }
+
+    /// Impostazioni › Isola › Moduli (G1, Task 1, D4): accende o spegne un modulo che si può
+    /// spegnere. La scelta si salva nell'ordine della configurazione (`registro::con_attivo`, tutti
+    /// i moduli al loro posto), il registro si rifà (un modulo spento non c'è da nessuna parte:
+    /// carte, schede, pillola) e il modulo con una vita propria si avvia o si ferma
+    /// (`avvia_o_ferma`). Un id che non si spegne, che non esiste qui o che è già così non cambia
+    /// nulla; l'interruttore torna comunque allo stato salvato.
+    pub fn cambia_modulo_attivo(&self, id: &str, acceso: bool) {
+        let moduli = self.registro.borrow().moduli().to_vec();
+        let gia_cosi = self.casa.con_config(|c| attivo(&c.moduli, id)) == acceso;
+        if spegnibile(id) && moduli.iter().any(|m| m.id == id) && !gia_cosi {
+            self.casa.aggiorna_config(|c| c.moduli = con_attivo(&c.moduli, &moduli, id, acceso));
+            let config = self.casa.con_config(|c| c.moduli.clone());
+            self.registro.borrow_mut().ricostruisci(&config);
+            self.avvia_o_ferma(id, acceso);
+            // Il modello delle carte sempre; schede, fascia e Orologio solo a pannello aperto
+            // (all'apertura `moduli_nel_pannello` li riscrive dal registro).
+            self.moduli_scrivi();
+        }
+        self.scrivi_interruttori();
+    }
+
+    /// Avvia o ferma il modulo con una vita propria che ha questo id (G1.4: la Musica). Per un
+    /// modulo senza (oggi tutti) non c'è niente da fare.
+    fn avvia_o_ferma(&self, id: &str, acceso: bool) {
+        if let Some(m) = self.moduli_vivi.borrow_mut().iter_mut().find(|m| m.identita().id == id) {
+            if acceso {
+                m.avvia();
+            } else {
+                m.ferma();
+            }
+        }
+    }
+
+    /// Solo nei test: un modulo con una vita propria, come farà la Musica (G1.4).
+    #[cfg(test)]
+    pub fn usa_modulo_vivo(&self, m: Box<dyn crate::moduli::modulo::Modulo>) {
+        self.moduli_vivi.borrow_mut().push(m);
+    }
+
+    /// Gli interruttori di Impostazioni › Isola › Moduli dalla configurazione (solo le righe
+    /// cambiate).
+    pub(super) fn scrivi_interruttori(&self) {
+        let voci = {
+            let r = self.registro.borrow();
+            self.casa.con_config(|c| interruttori(&c.moduli, r.moduli()))
+        };
+        aggiorna_modello(&self.interruttori_moduli, voci);
     }
 
     /// Riscrive le carte dal registro (solo le righe cambiate) e il tono dell'isola del pannello
@@ -511,7 +562,8 @@ mod test {
         let p = Pannello::new().expect("pannello");
         ponte.moduli_nel_pannello(&p);
         let ids: Vec<String> = p.get_moduli().iter().map(|m| m.id.to_string()).collect();
-        assert_eq!(ids, ["agenti", "casa", "pc", "collegamenti"]);
+        // L'ordine predefinito: su Windows c'è anche la Musica, dopo Agenti (G1).
+        assert_eq!(ids, crate::moduli::disponibili().iter().map(|m| m.id).collect::<Vec<_>>());
         // Claude non collegato: «Non collegato» (vuoto), primo a parità di priorità con la casa calma.
         assert_eq!(p.get_moduli().row_data(0).map(|m| m.titolo.to_string()).as_deref(), Some("Non collegato"));
         assert_eq!(p.get_tono_isola(), TonoModuloUi::Vuoto);
@@ -596,6 +648,66 @@ mod test {
         assert_eq!(parola(0), "", "di nuovo nell'Orologio la carta torna subito");
     }
 
+    /// G1, Task 1: l'interruttore della Musica. Spenta: la scelta è salvata (tutti i moduli nell'ordine,
+    /// lei con `attivo: false`), la sua carta e la sua scheda spariscono dal pannello aperto e il
+    /// modulo si ferma; di nuovo spenta non succede nulla; Agenti non si spegne; riaccesa torna al suo
+    /// posto e riparte. Su ogni sistema (il registro ha la Musica anche fuori da Windows, qui).
+    #[test]
+    fn interruttore_spegne_e_riaccende_il_modulo() {
+        use crate::moduli::modulo::Modulo;
+        use crate::moduli::{Identita, Riassunto, AGENTI, CASA, COLLEGAMENTI, MUSICA, PC};
+        use std::cell::RefCell;
+        use std::rc::Rc;
+        struct Vivo(Rc<RefCell<Vec<&'static str>>>);
+        impl Modulo for Vivo {
+            fn identita(&self) -> &'static Identita {
+                &MUSICA
+            }
+            fn avvia(&mut self) {
+                self.0.borrow_mut().push("avvia");
+            }
+            fn ferma(&mut self) {
+                self.0.borrow_mut().push("ferma");
+            }
+            fn riassunto(&self, _ora: Instant) -> Riassunto {
+                Riassunto::primo_avvio("Prova")
+            }
+            fn azione(&mut self, _id: &str) -> bool {
+                false
+            }
+        }
+        let (_spegni, ponte, _pillola, _cartella) = ponte_di_prova();
+        ponte.usa_registro(crate::moduli::registro::Registro::con_moduli(&[], &[&AGENTI, &MUSICA, &CASA, &PC, &COLLEGAMENTI]));
+        let fatti = Rc::new(RefCell::new(Vec::new()));
+        ponte.usa_modulo_vivo(Box::new(Vivo(fatti.clone())));
+        let p = Pannello::new().expect("pannello");
+        ponte.riempi(&p);
+        ponte.pannello_aperto(&p);
+        let ids = |p: &Pannello| p.get_moduli().iter().map(|m| m.id.to_string()).collect::<Vec<_>>();
+        let schede = p.get_schede().row_count();
+        assert_eq!(ids(&p), ["agenti", "musica", "casa", "pc", "collegamenti"]);
+
+        ponte.cambia_modulo_attivo("musica", false);
+        assert_eq!(ids(&p), ["agenti", "casa", "pc", "collegamenti"], "la carta sparisce");
+        assert_eq!(p.get_schede().row_count(), schede - 1, "e la scheda");
+        assert_eq!(ponte.registro().ordine_id(), ["agenti", "casa", "pc", "collegamenti"]);
+        let salvato: Vec<(String, bool)> = ponte.casa().con_config(|c| c.moduli.iter().map(|m| (m.id.clone(), m.attivo)).collect());
+        assert_eq!(salvato.len(), 5, "tutti i moduli al loro posto");
+        assert_eq!(salvato[1], ("musica".to_owned(), false));
+        assert_eq!(*fatti.borrow(), ["ferma"]);
+        assert_eq!(ponte.interruttori_moduli.row_data(0).map(|i| i.acceso), Some(false), "l'interruttore lo dice");
+
+        ponte.cambia_modulo_attivo("musica", false);
+        ponte.cambia_modulo_attivo("agenti", false);
+        assert_eq!(*fatti.borrow(), ["ferma"], "già spenta; Agenti non si spegne");
+        assert_eq!(ids(&p).len(), 4);
+
+        ponte.cambia_modulo_attivo("musica", true);
+        assert_eq!(ids(&p), ["agenti", "musica", "casa", "pc", "collegamenti"], "riaccesa al suo posto");
+        assert_eq!(*fatti.borrow(), ["ferma", "avvia"]);
+        assert_eq!(ponte.interruttori_moduli.row_data(0).map(|i| i.acceso), Some(true));
+    }
+
     /// G0.3: il ponte scrive nel pannello la divisione dell'Orologio (`dividi_orologio`): le
     /// tessere come indici dei moduli, i compatti col tono, «+N» e «Tutte le app»; e la riscrive
     /// quando un tono cambia.
@@ -605,7 +717,7 @@ mod test {
         use casa_core::config::ConfigModulo;
         let (_spegni, ponte, _pillola, _cartella) = ponte_di_prova();
         let moduli = crate::moduli::prove(8);
-        let config = [ConfigModulo { id: "prova2".into(), fissato: false }];
+        let config = [ConfigModulo { id: "prova2".into(), fissato: false, attivo: true }];
         ponte.usa_registro(crate::moduli::registro::Registro::con_moduli(&config, &moduli));
         let p = Pannello::new().expect("pannello");
         ponte.riempi(&p);
@@ -684,6 +796,12 @@ mod test {
         assert_eq!(parola(0), "", "di nuovo l'Orologio: scoperta");
     }
 
+    /// I quattro moduli di F1, uguali su ogni sistema: i test che contano le carte per posizione
+    /// (su Windows il registro vero ha anche la Musica, G1).
+    fn solo_f1() -> crate::moduli::registro::Registro {
+        crate::moduli::registro::Registro::con_moduli(&[], &crate::moduli::di_f1())
+    }
+
     fn titolo(p: &Pannello, i: usize) -> String {
         p.get_moduli().row_data(i).map(|m| m.titolo.to_string()).unwrap_or_default()
     }
@@ -693,6 +811,7 @@ mod test {
     #[test]
     fn le_carte_seguono_i_dati() {
         let (_spegni, ponte, _pillola, _cartella) = ponte_di_prova();
+        ponte.usa_registro(solo_f1());
         let p = Pannello::new().expect("pannello");
         ponte.riempi(&p);
         ponte.pannello_aperto(&p);
@@ -853,6 +972,7 @@ mod test {
         use std::cell::{Cell, RefCell};
         use std::rc::Rc;
         let (_spegni, ponte, _pillola, _cartella) = ponte_di_prova();
+        ponte.usa_registro(solo_f1());
         let p = Pannello::new().expect("pannello");
         ponte.riempi(&p);
         ponte.pannello_aperto(&p);
@@ -1144,6 +1264,7 @@ mod test {
     #[test]
     fn da_chiuso_non_si_ricalcola() {
         let (_spegni, ponte, _pillola, _cartella) = ponte_di_prova();
+        ponte.usa_registro(solo_f1());
         let p = Pannello::new().expect("pannello");
         ponte.riempi(&p);
         ponte.pannello_aperto(&p);
@@ -1175,13 +1296,17 @@ mod test {
         let config = r#"{ "moduli": [ { "id": "collegamenti" }, { "id": "claude", "fissato": false } ] }"#;
         let (_spegni, ponte, _pillola, _cartella) = ponte_di_prova_con(Some(config));
         let ordine: Vec<&str> = ponte.registro().ordine().iter().map(|m| m.id).collect();
-        assert_eq!(ordine, ["collegamenti", "agenti", "casa", "pc"]);
+        // G1: su Windows la Musica, che il file di prima non nomina, entra subito dopo Agenti.
+        let atteso: &[&str] =
+            if cfg!(windows) { &["collegamenti", "agenti", "musica", "casa", "pc"] } else { &["collegamenti", "agenti", "casa", "pc"] };
+        assert_eq!(ordine, atteso);
         let p = Pannello::new().expect("pannello");
         ponte.moduli_nel_pannello(&p);
         let schede: Vec<String> = p.get_schede().iter().map(|v| v.id.to_string()).collect();
-        assert_eq!(schede, ["panoramica", "collegamenti", "agenti", "casa", "pc"]);
+        assert_eq!(schede[0], "panoramica");
+        assert_eq!(schede[1..], *atteso);
         let carte: Vec<String> = p.get_moduli().iter().map(|m| m.id.to_string()).collect();
-        assert_eq!(carte, ["collegamenti", "agenti", "casa", "pc"]);
+        assert_eq!(carte, atteso);
     }
 
     /// Le schede si riscrivono solo se cambiano: due chiamate di fila senza cambi non toccano
@@ -1190,6 +1315,7 @@ mod test {
     #[test]
     fn schede_riscritte_solo_se_cambiano() {
         let (_spegni, ponte, _pillola, _cartella) = ponte_di_prova();
+        ponte.usa_registro(solo_f1());
         let p = Pannello::new().expect("pannello");
         ponte.moduli_nel_pannello(&p);
         assert_eq!(p.get_schede().row_count(), 5);
@@ -1221,6 +1347,7 @@ mod test {
             sec_intera: String::new(),
             azione: Some(Azione { id: "garage.chiudi", testo: "Chiudi".into(), icona: "luce", delicata }),
             r1: R1::default(),
+            misura: None,
         }
     }
 
