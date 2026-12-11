@@ -626,11 +626,24 @@ mod test {
             brano.tempo = Some(Tempo { posizione: std::time::Duration::ZERO, durata: std::time::Duration::from_secs(7200), letto_alle: t });
             let (b, c) = (musica::riassunto(Some(&brano), t), musica::riassunto(Some(&brano), t + ora_e_dopo));
             assert_ne!(b.misura, c.misura, "l'avanzamento sta nella misura");
-            assert_eq!(Riassunto { misura: None, ..b }, Riassunto { misura: None, ..c }, "e solo lì");
-            for t in [&a.titolo, &a.sec, &a.sec_intera] {
+            assert_eq!(Riassunto { misura: None, ..b.clone() }, Riassunto { misura: None, ..c.clone() }, "e solo lì");
+            // Nessun testo di nessun riassunto della Musica sembra un cronometro; il controllo
+            // scatta davvero: un titolo scritto apposta come «3:45» viene riconosciuto.
+            let sembra_cronometro = |t: &str| {
                 let c: Vec<char> = t.chars().collect();
-                let cronometro = c.windows(3).any(|w| w[0].is_ascii_digit() && w[1] == ':' && w[2].is_ascii_digit());
-                assert!(!cronometro && !t.contains("n:n"), "«{t}» sembra un cronometro");
+                c.windows(3).any(|w| w[0].is_ascii_digit() && w[1] == ':' && w[2].is_ascii_digit())
+            };
+            let mut finto = brano.clone();
+            finto.titolo = "3:45".into();
+            assert!(sembra_cronometro(&musica::riassunto(Some(&finto), t).titolo), "il controllo deve scattare");
+            for r in [&a, &b, &c, &musica::riassunto(None, t)] {
+                for testo in [&r.titolo, &r.sec, &r.sec_intera, &r.r1.fatto] {
+                    assert!(!sembra_cronometro(testo), "«{testo}» sembra un cronometro");
+                }
+            }
+            let in_pausa = Brano { riproduzione: Riproduzione::Pausa, ..brano.clone() };
+            for r in [musica::riassunto(Some(&in_pausa), t), musica::riassunto(Some(&in_pausa), t + ora_e_dopo)] {
+                assert!(![&r.titolo, &r.sec, &r.sec_intera].into_iter().any(|x| sembra_cronometro(x)), "{r:?}");
             }
         }
         let radice = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("ui/guscio");

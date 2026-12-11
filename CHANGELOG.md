@@ -15,6 +15,7 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 - **I tempi**: l'attività della pillola sparisce 5 s dopo la pausa (`PAUSA_SPARISCE`); la carta dimentica il brano dopo 10 minuti senza nulla che suona (`DIMENTICA_DOPO`); `prossimo_cambio` dice fra quanto svegliarsi, senza timer continui. Il nome dell'app si ricava dall'id di Windows (`Spotify.exe`, `MSEdge` → «Edge», `pacchetto!App` → «App»).
 - Icone `play` e `pause` di Lucide (ISC), registrate in `pannello::icona`.
 - Test `sessione_assente_niente_in_riproduzione`, `suona_e_pausa`, `attivita_sparisce_dopo_la_pausa`, `dimenticato_dopo_dieci_minuti`, `avanzamento_si_ferma_in_pausa`, `titoli_strani`, `nomi_delle_app`; `carte_senza_ridisegno_al_secondo` esteso alla Musica.
+- **Correzioni dopo la revisione**: il nome dell'app non va più in panic con id insoliti (il minuscolo non decide più i tagli); l'AUMID `pacchetto_hash!App.Nome` dà «Nome»; senza durata (dirette) la carta non ha la linea dell'avanzamento (prima: uno zero finto); il test anti-cronometro scatta davvero su un titolo come «3:45».
 
 ### Added (G1, Task 1: il contratto dei moduli, i moduli spegnibili e l'avanzamento nella carta)
 - **La Musica entra nell'elenco dei moduli, solo su Windows**: ordine predefinito Agenti, Musica, Casa, PC, Collegamenti; un ordine salvato di prima la riceve subito dopo Agenti. Su Linux e macOS il modulo non esiste (nemmeno nel codice). Finché il servizio media non è collegato (G1, Task 4) la sua carta dice «In attesa di dati».

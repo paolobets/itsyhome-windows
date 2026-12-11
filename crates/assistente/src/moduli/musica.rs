@@ -53,35 +53,45 @@ pub struct Tempo {
     pub letto_alle: Instant,
 }
 
-/// Il nome dell'app dall'id di Windows (D8): con un AUMID (`pacchetto!App`) si tiene la parte dopo
-/// «!» (l'app, non il pacchetto); si toglie «.exe»; i nomi noti hanno la loro scrittura
-/// (`msedge` → «Edge»); gli altri iniziano con la maiuscola.
+/// Il nome dell'app dall'id di Windows (D8), in ordine: la parte dopo l'ultimo «!» (l'app di un
+/// AUMID, non il pacchetto); via «.exe»; via il suffisso «_<hash>» dei pacchetti; l'ultimo segmento
+/// dopo il «.»; i nomi noti hanno la loro scrittura (`msedge` → «Edge»); gli altri iniziano con la
+/// maiuscola. Il minuscolo serve solo al confronto con la tabella: i tagli lavorano sul testo
+/// originale (il minuscolo di alcuni caratteri cambia la lunghezza in byte).
 pub fn nome_app(app_id: &str) -> String {
-    let dopo = app_id.rsplit('!').next().unwrap_or(app_id).trim();
-    let minuscolo = dopo.to_lowercase();
-    let radice = minuscolo.strip_suffix(".exe").unwrap_or(&minuscolo);
-    let senza_exe = &dopo[..radice.len()];
-    match radice {
+    let mut nome = app_id.rsplit('!').next().unwrap_or(app_id).trim();
+    if let Some(i) = nome.len().checked_sub(4).filter(|&i| nome.is_char_boundary(i)) {
+        if nome[i..].eq_ignore_ascii_case(".exe") {
+            nome = &nome[..i];
+        }
+    }
+    if let Some((prima, _)) = nome.rsplit_once('_').filter(|(prima, _)| !prima.is_empty()) {
+        nome = prima;
+    }
+    if let Some((_, ultimo)) = nome.rsplit_once('.').filter(|(_, ultimo)| !ultimo.is_empty()) {
+        nome = ultimo;
+    }
+    match nome.to_lowercase().as_str() {
         "msedge" => "Edge".into(),
         "chrome" => "Chrome".into(),
         "firefox" => "Firefox".into(),
         "spotify" => "Spotify".into(),
         "vlc" => "VLC".into(),
         _ => {
-            let mut c = senza_exe.chars();
+            let mut c = nome.chars();
             c.next().map(|p| p.to_uppercase().chain(c).collect()).unwrap_or_default()
         }
     }
 }
 
 /// Quanto del brano è passato, da 0 a 1: si ferma in pausa (e se Windows non dice che suona).
-/// Con una durata di zero (Windows non la sa) non c'è nulla da misurare: 0.
-pub fn avanzamento(t: &Tempo, suona: bool, ora: Instant) -> f32 {
+/// Senza durata (le dirette) non c'è nulla da misurare: `None`, mai uno zero finto.
+pub fn avanzamento(t: &Tempo, suona: bool, ora: Instant) -> Option<f32> {
     if t.durata.is_zero() {
-        return 0.0;
+        return None;
     }
     let trascorso = if suona { ora.saturating_duration_since(t.letto_alle) } else { Duration::ZERO };
-    ((t.posizione + trascorso).as_secs_f32() / t.durata.as_secs_f32()).clamp(0.0, 1.0)
+    Some(((t.posizione + trascorso).as_secs_f32() / t.durata.as_secs_f32()).clamp(0.0, 1.0))
 }
 
 /// Il brano che la carta e la pillola devono ancora mostrare: uno che suona, oppure in pausa o
@@ -143,7 +153,7 @@ pub fn riassunto(brano: Option<&Brano>, ora: Instant) -> Riassunto {
         sec_intera,
         azione: Some(azione),
         r1: R1 { fatto, valore: String::new() },
-        misura: b.tempo.as_ref().map(|t| avanzamento(t, suona, ora)),
+        misura: b.tempo.as_ref().and_then(|t| avanzamento(t, suona, ora)),
     }
 }
 
@@ -273,12 +283,12 @@ mod test {
     fn avanzamento_si_ferma_in_pausa() {
         let t = Instant::now();
         let tempo = Tempo { posizione: s(60), durata: s(240), letto_alle: t };
-        assert_eq!(avanzamento(&tempo, true, t), 0.25);
-        assert_eq!(avanzamento(&tempo, true, t + s(60)), 0.5);
-        assert_eq!(avanzamento(&tempo, false, t + s(60)), 0.25, "in pausa non avanza");
-        assert_eq!(avanzamento(&tempo, true, t + s(100_000)), 1.0, "oltre la durata si ferma a 1");
+        assert_eq!(avanzamento(&tempo, true, t), Some(0.25));
+        assert_eq!(avanzamento(&tempo, true, t + s(60)), Some(0.5));
+        assert_eq!(avanzamento(&tempo, false, t + s(60)), Some(0.25), "in pausa non avanza");
+        assert_eq!(avanzamento(&tempo, true, t + s(100_000)), Some(1.0), "oltre la durata si ferma a 1");
         let nulla = Tempo { posizione: s(5), durata: Duration::ZERO, letto_alle: t };
-        assert_eq!(avanzamento(&nulla, true, t + s(5)), 0.0, "durata zero: niente divisioni per zero");
+        assert_eq!(avanzamento(&nulla, true, t + s(5)), None, "durata zero: niente misura, niente divisioni per zero");
         // La misura della carta segue lo stesso conto, e senza `tempo` non c'è (assenza ≠ zero).
         let mut b = brano(Riproduzione::Suona, t);
         assert_eq!(riassunto(Some(&b), t).misura, None);
@@ -329,9 +339,33 @@ mod test {
             ("foobar2000.exe", "Foobar2000"),
             ("firefox.exe", "Firefox"),
             ("vlc.exe", "VLC"),
+            ("Microsoft.ZuneMusic_8wekyb3d8bbwe!Microsoft.ZuneMusic", "ZuneMusic"),
+            ("Microsoft.ZuneMusic_8wekyb3d8bbwe", "ZuneMusic"),
+            ("SPOTIFY.EXE", "Spotify"),
             ("", ""),
         ] {
             assert_eq!(nome_app(id), nome, "{id}");
         }
+    }
+
+    /// Un id che arriva da altre app non fa mai panic: il minuscolo di «İ» e del Kelvin cambia la
+    /// lunghezza in byte, quindi il taglio di «.exe» non può passare dal minuscolo.
+    #[test]
+    fn nome_app_senza_panic_su_unicode() {
+        assert_eq!(nome_app("İstanbul.exe"), "İstanbul");
+        assert_eq!(nome_app("\u{212A}elvin"), "\u{212A}elvin");
+        assert_eq!(nome_app("\u{212A}.EXE"), "\u{212A}");
+        for id in ["İ", "İ.ex", ".exe", "!", "a!", "_", ".", "é.exe", "日本語.exe"] {
+            let _ = nome_app(id);
+        }
+    }
+
+    /// Assenza ≠ zero: senza durata (dirette) non c'è una linea di avanzamento.
+    #[test]
+    fn durata_zero_niente_misura() {
+        let t = Instant::now();
+        let mut b = brano(Riproduzione::Suona, t);
+        b.tempo = Some(Tempo { posizione: s(5), durata: Duration::ZERO, letto_alle: t });
+        assert_eq!(riassunto(Some(&b), t + s(5)).misura, None);
     }
 }
