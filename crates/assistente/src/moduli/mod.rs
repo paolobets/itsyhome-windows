@@ -1,6 +1,6 @@
 //! Moduli del pannello (ridisegno F1): le carte della Panoramica e le loro regole.
 //!
-//! Il contratto è uguale per ogni modulo: un'identità fissa (`MODULI`) e un `Riassunto` con un
+//! Il contratto è uguale per ogni modulo: un'identità fissa (`disponibili`) e un `Riassunto` con un
 //! `Tono` del vocabolario chiuso (spec §5.3), un titolo, una riga e al più un'azione. I testi
 //! stanno nei limiti in pixel della carta (spec §13.6–§13.7): `controlla` li misura coi caratteri
 //! incorporati, e il `Registro` scarta un riassunto che non ci sta.
@@ -109,13 +109,32 @@ pub struct Identita {
     pub icona: &'static str,
 }
 
-/// I moduli di F1, nell'ordine predefinito.
-pub const MODULI: [Identita; 4] = [
-    Identita { id: "agenti", nome: "Agenti", nome_breve: "Agenti", icona: "agenti" },
-    Identita { id: "casa", nome: "Casa", nome_breve: "Casa", icona: "casa" },
-    Identita { id: "pc", nome: "PC", nome_breve: "PC", icona: "pc" },
-    Identita { id: "collegamenti", nome: "Collegamenti", nome_breve: "Colleg.", icona: "collegamenti" },
-];
+pub const AGENTI: Identita = Identita { id: "agenti", nome: "Agenti", nome_breve: "Agenti", icona: "agenti" };
+pub const CASA: Identita = Identita { id: "casa", nome: "Casa", nome_breve: "Casa", icona: "casa" };
+pub const PC: Identita = Identita { id: "pc", nome: "PC", nome_breve: "PC", icona: "pc" };
+pub const COLLEGAMENTI: Identita =
+    Identita { id: "collegamenti", nome: "Collegamenti", nome_breve: "Colleg.", icona: "collegamenti" };
+
+/// I moduli che esistono su questo sistema, nell'ordine predefinito.
+pub fn disponibili() -> &'static [&'static Identita] {
+    &[&AGENTI, &CASA, &PC, &COLLEGAMENTI]
+}
+
+/// Solo nei test: `n` moduli finti «prova1»…«prova8» (nome «Prova 1»…, icona «pc»).
+#[cfg(test)]
+pub fn prove(n: usize) -> Vec<&'static Identita> {
+    const PROVE: [Identita; 8] = [
+        Identita { id: "prova1", nome: "Prova 1", nome_breve: "Prova 1", icona: "pc" },
+        Identita { id: "prova2", nome: "Prova 2", nome_breve: "Prova 2", icona: "pc" },
+        Identita { id: "prova3", nome: "Prova 3", nome_breve: "Prova 3", icona: "pc" },
+        Identita { id: "prova4", nome: "Prova 4", nome_breve: "Prova 4", icona: "pc" },
+        Identita { id: "prova5", nome: "Prova 5", nome_breve: "Prova 5", icona: "pc" },
+        Identita { id: "prova6", nome: "Prova 6", nome_breve: "Prova 6", icona: "pc" },
+        Identita { id: "prova7", nome: "Prova 7", nome_breve: "Prova 7", icona: "pc" },
+        Identita { id: "prova8", nome: "Prova 8", nome_breve: "Prova 8", icona: "pc" },
+    ];
+    PROVE.iter().take(n).collect()
+}
 
 /// L'azione di una carta (il bottone tondo): `id` lo ritraduce il modulo, `testo` è per Narrator
 /// e per il suggerimento. `delicata`: l'azione muove qualcosa che non si deve muovere per sbaglio
@@ -329,7 +348,7 @@ mod test {
             .max_by(|a, b| larghezza(a.parola(), Stile::Capsula).total_cmp(&larghezza(b.parola(), Stile::Capsula)))
             .expect("toni con parola");
         assert_eq!(piu_larga.parola(), "Al lavoro", "la parola più larga è il tetto della capsula");
-        for m in MODULI {
+        for m in disponibili() {
             for t in &con_parola {
                 let totale = larghezza(&m.nome_breve.to_uppercase(), Stile::Etichetta)
                     + 22.0

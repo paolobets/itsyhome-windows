@@ -2,14 +2,14 @@
 //! avvisi, fatti e attività. Logica pura: il tempo arriva sempre dal chiamante, nessun timer.
 //!
 //! Precedenza, senza rotazione: bloccante di qualunque modulo (il più vecchio) → attenzione nuova
-//! → fatto non visto → attività del primo modulo (a parità la più recente) → riposo. Con «Non
+//! → fatto non visto → attività del primo modulo nell'ordine dell'utente (a parità la più
+//! recente) → riposo. Con «Non
 //! disturbare» passa solo il bloccante; il resto lascia la pillola a riposo, con il puntino.
 //!
 //! Un'attenzione allarga la pillola per `ALLARGATA_PER`; lo stesso **modulo** non la riallarga
 //! prima di `RIALLARGA_DOPO` (il limite è per modulo, non globale).
 
 use crate::attenzione::{Attese, Livello, Voce};
-use crate::moduli::MODULI;
 use std::cmp::Reverse;
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
@@ -95,6 +95,7 @@ impl Arbitro {
         attese: &Attese,
         attivita: &[Attivita],
         fatti: &[Fatto],
+        ordine: &[&'static str],
         non_disturbare: bool,
         ora: Instant,
     ) -> Mostra {
@@ -124,8 +125,9 @@ impl Arbitro {
                 return Mostra::Fatto { id: f.id.clone(), visto_alle: f.visto_alle };
             }
 
-            // 4. Un'attività: il primo modulo (nell'ordine di `MODULI`), a parità la più recente.
-            let posto = |a: &Attivita| MODULI.iter().position(|m| m.id == a.modulo).unwrap_or(MODULI.len());
+            // 4. Un'attività: il primo modulo nell'ordine dell'utente (uno fuori dall'ordine perde
+            //    contro tutti), a parità la più recente.
+            let posto = |a: &Attivita| ordine.iter().position(|&m| m == a.modulo).unwrap_or(ordine.len());
             if let Some(scelta) = attivita.iter().min_by_key(|a| (posto(a), Reverse(a.iniziata))) {
                 let mut altre: Vec<&Attivita> = attivita.iter().filter(|a| a.id != scelta.id).collect();
                 altre.sort_by_key(|a| Reverse(a.iniziata));
@@ -213,6 +215,7 @@ mod test {
             &a,
             &[attivita("agenti", "x", t)],
             &[fatto("agenti", "f", t, None)],
+            &["agenti"],
             false,
             t + S(6),
         );
@@ -224,8 +227,8 @@ mod test {
         let t = Instant::now();
         let a = attese(vec![di(Fonte::Casa, "a", Livello::Attenzione, t)]);
         let mut arb = Arbitro::default();
-        assert_eq!(arb.scegli(&a, &[], &[], false, t + S(19)), Mostra::Attenzione { voce_id: "a".into() });
-        assert_eq!(arb.scegli(&a, &[], &[], false, t + S(20)), Mostra::Riposo { puntino: Some(Livello::Attenzione) });
+        assert_eq!(arb.scegli(&a, &[], &[], &["agenti"], false,t + S(19)), Mostra::Attenzione { voce_id: "a".into() });
+        assert_eq!(arb.scegli(&a, &[], &[], &["agenti"], false,t + S(20)), Mostra::Riposo { puntino: Some(Livello::Attenzione) });
     }
 
     #[test]
@@ -233,20 +236,20 @@ mod test {
         let t = Instant::now();
         let mut arb = Arbitro::default();
         let mut a = attese(vec![di(Fonte::Casa, "c1", Livello::Attenzione, t)]);
-        assert_eq!(arb.scegli(&a, &[], &[], false, t), Mostra::Attenzione { voce_id: "c1".into() });
+        assert_eq!(arb.scegli(&a, &[], &[], &["agenti"], false,t), Mostra::Attenzione { voce_id: "c1".into() });
 
         // Un altro modulo, un minuto dopo: allarga lo stesso.
         a.metti(di(Fonte::Pc, "p1", Livello::Attenzione, t + S(60)));
-        assert_eq!(arb.scegli(&a, &[], &[], false, t + S(60)), Mostra::Attenzione { voce_id: "p1".into() });
+        assert_eq!(arb.scegli(&a, &[], &[], &["agenti"], false,t + S(60)), Mostra::Attenzione { voce_id: "p1".into() });
 
         // Casa di nuovo dopo 3 minuti: solo il puntino.
         a.metti(di(Fonte::Casa, "c2", Livello::Attenzione, t + S(180)));
-        assert_eq!(arb.scegli(&a, &[], &[], false, t + S(180)), Mostra::Riposo { puntino: Some(Livello::Attenzione) });
+        assert_eq!(arb.scegli(&a, &[], &[], &["agenti"], false,t + S(180)), Mostra::Riposo { puntino: Some(Livello::Attenzione) });
 
         // Casa dopo oltre 10 minuti dal primo allargamento: allarga.
         let tardi = t + S(10 * 60 + 1);
         a.metti(di(Fonte::Casa, "c3", Livello::Attenzione, tardi));
-        assert_eq!(arb.scegli(&a, &[], &[], false, tardi), Mostra::Attenzione { voce_id: "c3".into() });
+        assert_eq!(arb.scegli(&a, &[], &[], &["agenti"], false,tardi), Mostra::Attenzione { voce_id: "c3".into() });
     }
 
     #[test]
@@ -254,7 +257,7 @@ mod test {
         let t = Instant::now();
         let mut a = attese(vec![di(Fonte::Casa, "a", Livello::Attenzione, t)]);
         a.segna_viste();
-        let m = Arbitro::default().scegli(&a, &[], &[], false, t + S(1));
+        let m = Arbitro::default().scegli(&a, &[], &[], &["agenti"], false,t + S(1));
         assert_eq!(m, Mostra::Riposo { puntino: Some(Livello::Attenzione) });
     }
 
@@ -265,6 +268,7 @@ mod test {
             &Attese::default(),
             &[attivita("agenti", "x", t)],
             &[fatto("agenti", "f", t + S(5), None)],
+            &["agenti"],
             false,
             t + S(6),
         );
@@ -278,6 +282,7 @@ mod test {
             &Attese::default(),
             &[attivita("agenti", "nuova", t + S(10))],
             &[fatto("agenti", "f", t, None)],
+            &["agenti"],
             false,
             t + S(11),
         );
@@ -290,16 +295,35 @@ mod test {
         let f = [fatto("agenti", "f", t, Some(t))];
         let mut arb = Arbitro::default();
         let prima = t + SFUMA_FATTO - Duration::from_millis(1);
-        assert_eq!(arb.scegli(&Attese::default(), &[], &f, false, prima), Mostra::Fatto { id: "f".into(), visto_alle: Some(t) });
-        assert_eq!(arb.scegli(&Attese::default(), &[], &f, false, t + SFUMA_FATTO), Mostra::Riposo { puntino: None });
+        assert_eq!(arb.scegli(&Attese::default(), &[], &f, &["agenti"], false,prima), Mostra::Fatto { id: "f".into(), visto_alle: Some(t) });
+        assert_eq!(arb.scegli(&Attese::default(), &[], &f, &["agenti"], false,t + SFUMA_FATTO), Mostra::Riposo { puntino: None });
     }
 
     #[test]
     fn attivita_la_piu_recente_e_piu_n() {
         let t = Instant::now();
         let at = [attivita("agenti", "a", t), attivita("agenti", "b", t + S(1)), attivita("agenti", "c", t + S(2))];
-        let m = Arbitro::default().scegli(&Attese::default(), &at, &[], false, t + S(3));
+        let m = Arbitro::default().scegli(&Attese::default(), &at, &[], &["agenti"], false, t + S(3));
         assert_eq!(m, Mostra::Attivita { id: "c".into(), altre: vec!["Nome b".into(), "Nome a".into()] });
+    }
+
+    /// G0.1: fra due attività vince il modulo che sta prima nell'ordine dell'utente, anche se è
+    /// meno recente; un modulo fuori dall'ordine perde contro tutti.
+    #[test]
+    fn attivita_nell_ordine_dell_utente() {
+        let t = Instant::now();
+        let at = [attivita("agenti", "ag", t + S(5)), attivita("prova1", "pr", t)];
+        let scegli = |ordine: &[&'static str]| {
+            Arbitro::default().scegli(&Attese::default(), &at, &[], ordine, false, t + S(6))
+        };
+        let id = |m: Mostra| match m {
+            Mostra::Attivita { id, .. } => id,
+            altro => panic!("attesa un'attività: {altro:?}"),
+        };
+        assert_eq!(id(scegli(&["prova1", "agenti"])), "pr");
+        assert_eq!(id(scegli(&["agenti", "prova1"])), "ag");
+        assert_eq!(id(scegli(&["prova1"])), "pr", "agenti è fuori dall'ordine: perde");
+        assert_eq!(id(scegli(&["agenti"])), "ag", "prova1 è fuori dall'ordine: perde");
     }
 
     #[test]
@@ -308,15 +332,15 @@ mod test {
         let mut arb = Arbitro::default();
         let at = [attivita("agenti", "x", t)];
         let mut a = attese(vec![di(Fonte::Casa, "a", Livello::Attenzione, t)]);
-        assert_eq!(arb.scegli(&a, &at, &[], true, t + S(1)), Mostra::Riposo { puntino: Some(Livello::Attenzione) });
+        assert_eq!(arb.scegli(&a, &at, &[], &["agenti"], true, t + S(1)), Mostra::Riposo { puntino: Some(Livello::Attenzione) });
         // L'attenzione arrivata in ND non ha consumato i 10 minuti di Casa: una seconda voce di
         // Casa, 3 minuti dopo e fuori da ND, allarga (se l'allargamento fosse registrato in ND,
         // sarebbe bloccata).
         a.metti(di(Fonte::Casa, "a2", Livello::Attenzione, t + S(180)));
-        assert_eq!(arb.scegli(&a, &at, &[], false, t + S(180)), Mostra::Attenzione { voce_id: "a2".into() });
+        assert_eq!(arb.scegli(&a, &at, &[], &["agenti"], false, t + S(180)), Mostra::Attenzione { voce_id: "a2".into() });
 
         let b = attese(vec![di(Fonte::Claude, "b", Livello::Bloccante, t), di(Fonte::Casa, "a", Livello::Attenzione, t)]);
-        assert_eq!(arb.scegli(&b, &at, &[], true, t + S(3)), Mostra::Bloccante { voce_id: "b".into(), altri: 0 });
+        assert_eq!(arb.scegli(&b, &at, &[], &["agenti"], true, t + S(3)), Mostra::Bloccante { voce_id: "b".into(), altri: 0 });
     }
 
     #[test]
@@ -326,7 +350,7 @@ mod test {
         assert_eq!(arb.prossimo_cambio(&Attese::default(), &[], t), None);
 
         let a = attese(vec![di(Fonte::Casa, "a", Livello::Attenzione, t)]);
-        arb.scegli(&a, &[], &[], false, t);
+        arb.scegli(&a, &[], &[], &["agenti"], false,t);
         assert_eq!(arb.prossimo_cambio(&a, &[], t + S(5)), Some(S(15)));
         // Dopo i 20 s non scade più nulla.
         assert_eq!(arb.prossimo_cambio(&a, &[], t + S(20)), None);

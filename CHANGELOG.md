@@ -9,6 +9,10 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 > **Nota sul trasporto di M3.** Le sezioni «Task 1», «Task 2», «Task 4», «Task 6» e «Task 7» qui sotto raccontano il primo giro, con hook HTTP su `127.0.0.1`, porta, codice segreto, variabile `ISOLA_HOOK_TOKEN`, `assistente --barra-stato` e «Rigenera il codice». **Nulla di tutto ciò è mai stato rilasciato**: i Task 7A/7B (18/11) lo hanno sostituito con l'aiutante `isola-hook.exe` e un tubo con nome riservato all'utente (spec M3 §10). Le sezioni restano come storia.
 
+### Changed (G0, Task 1: i moduli come elenco e l'arbitro sull'ordine dell'utente)
+- **I moduli sono un elenco, non più quattro posti fissi**: `moduli::disponibili()` dice quali moduli esistono su questo sistema, nell'ordine predefinito; il registro li legge da lì (`Registro::con_moduli` per i test, con otto moduli di prova). Un modulo che nell'ordine salvato dall'utente manca entra subito dopo il suo precedente nell'ordine predefinito, non più in fondo.
+- **La pillola segue l'ordine dell'utente**: fra più attività vince quella del modulo che sta prima nell'ordine scelto dall'utente (a parità la più recente), non più quella che sta prima nell'ordine predefinito. Nessun cambiamento visibile finché l'ordine resta quello predefinito.
+
 ### Changed (Giro grafico, dicembre 2026: isola allineata alle bozze)
 - **Un solo linguaggio in tutta l'app**: un bianco per vista (solo l'azione consigliata, il resto grigio pieno), il colore dice solo lo stato (un dispositivo acceso è bianco per tutti, gli errori sono rosa), misure, caratteri e raggi sempre gli stessi in ogni pagina e nella finestra di Gestione.
 - **Pannello**: pagine Casa, Agenti, PC, Coda e Collegamenti riviste (stati vuoti e «Casa non raggiungibile» col personaggio, sintesi del filtro scelto con «Spegni» che dice quante luci spegne, «aggiornato ora» in testata, nomi più chiari, «Apri l'ultimo terminale»); la ricerca copre il corpo quasi per intero (velo al 94 %); il menu «⋯» e i menu a comparsa hanno tutti lo stesso fondo e lo stesso raggio.

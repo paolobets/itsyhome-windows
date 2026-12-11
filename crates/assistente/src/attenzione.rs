@@ -63,7 +63,7 @@ pub enum Fonte {
 }
 
 impl Fonte {
-    /// Il modulo del pannello a cui la voce appartiene (`moduli::MODULI`): il suo nome va sotto le
+    /// Il modulo del pannello a cui la voce appartiene (`moduli::disponibili`): il suo nome va sotto le
     /// voci «In attesa» («Aspetta te · Agenti») e la voce alza il tono della sua carta. «prova»
     /// non è un modulo (`Registro::nome` dice «Prova»).
     pub fn modulo(self) -> &'static str {
@@ -583,7 +583,7 @@ pub(crate) mod test {
     /// `aspetto_pillola` di prima non c'è più; i test della pillola passano dall'arbitro, che ha
     /// la stessa precedenza fra voci).
     fn aspetto_pillola(a: &Attese, ora: Instant) -> AspettoPillola {
-        match Arbitro::default().scegli(a, &[], &[], false, ora) {
+        match Arbitro::default().scegli(a, &[], &[], &["agenti"], false, ora) {
             Mostra::Bloccante { voce_id, .. } => AspettoPillola::Allargata { voce_id, ferma: true },
             Mostra::Attenzione { voce_id } => AspettoPillola::Allargata { voce_id, ferma: false },
             Mostra::Riposo { puntino: Some(_) } => AspettoPillola::Puntino,
@@ -593,7 +593,7 @@ pub(crate) mod test {
 
     /// Quanti bloccanti ci sono oltre a quello che la pillola mostra (il `altri` dell'arbitro).
     fn altri_bloccanti(a: &Attese) -> usize {
-        match Arbitro::default().scegli(a, &[], &[], false, Instant::now()) {
+        match Arbitro::default().scegli(a, &[], &[], &["agenti"], false, Instant::now()) {
             Mostra::Bloccante { altri, .. } => altri,
             _ => 0,
         }

@@ -9412,7 +9412,7 @@ mod accessibilita {
             })
             .collect();
         let a = crate::attenzione::Attese::default();
-        let m = Arbitro::default().scegli(&a, &at, &[], false, t);
+        let m = Arbitro::default().scegli(&a, &at, &[], &["agenti"], false, t);
         let vista = crate::pillola::da_mostra(crate::umore::Umore::Tranquillo, &m, &a, &at, &[]);
         let mut misure = vec![];
         for scala in [1.0f32, 1.75] {
@@ -9539,7 +9539,7 @@ mod accessibilita {
         for i in 0..altri {
             a.metti(crate::attenzione::test::voce(&format!("altro.{i}"), Livello::Bloccante, t));
         }
-        let scelta = crate::arbitro::Arbitro::default().scegli(&a, &[], &[], false, t);
+        let scelta = crate::arbitro::Arbitro::default().scegli(&a, &[], &[], &["agenti"], false, t);
         crate::pillola::imposta(p, &crate::pillola::da_mostra(crate::umore::Umore::TiCerca, &scelta, &a, &[], &[]));
     }
 
@@ -9639,7 +9639,7 @@ mod accessibilita {
             finito: t,
             visto_alle: None,
         }];
-        let m = Arbitro::default().scegli(&Attese::default(), &[], &f, false, t);
+        let m = Arbitro::default().scegli(&Attese::default(), &[], &f, &["agenti"], false, t);
         let v = crate::pillola::da_mostra(crate::umore::Umore::Tranquillo, &m, &Attese::default(), &[], &f);
         crate::pillola::imposta(&p, &v);
         crate::pillola::scrivi_tempo(&p, &v, t);

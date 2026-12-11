@@ -1470,7 +1470,8 @@ impl Ponte {
         let (attivita, fatti) = if umore == Umore::Dorme { Default::default() } else { tutti };
         let attese = self.attese.borrow();
         let mut arbitro = self.arbitro.borrow_mut();
-        let m = arbitro.scegli(&attese, &attivita, &fatti, self.non_disturbare.get(), ora);
+        let ordine = self.registro.borrow().ordine_id();
+        let m = arbitro.scegli(&attese, &attivita, &fatti, &ordine, self.non_disturbare.get(), ora);
         let tra = arbitro.prossimo_cambio(&attese, &fatti, ora);
         let mut vista = pillola::da_mostra(umore, &m, &attese, &attivita, &fatti);
         vista.non_disturbare = self.non_disturbare.get();

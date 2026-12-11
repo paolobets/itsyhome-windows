@@ -1,7 +1,7 @@
 //! Il registro dei moduli: l'ordine scelto dall'utente, l'ultimo riassunto di ogni modulo e il
 //! livello delle sue voci «In attesa». Da qui le schede del dock, le carte e il tono dell'isola.
 
-use super::{controlla, FuoriMisura, Identita, Riassunto, Tono, MODULI};
+use super::{controlla, disponibili, FuoriMisura, Identita, Riassunto, Tono};
 use crate::attenzione::Livello;
 use crate::pannello::icona;
 use crate::{ModuloUi, TonoModuloUi};
@@ -44,16 +44,34 @@ fn urgenza(l: Livello) -> u8 {
 impl Registro {
     /// L'ordine scelto dall'utente: gli id sconosciuti (o già visti) si scartano, `claude` vale
     /// `agenti` (una volta sola: nessuno riscrive il file qui, il prossimo salvataggio dell'ordine
-    /// scriverà `agenti`), i moduli che mancano vanno in fondo nell'ordine di `MODULI`.
+    /// scriverà `agenti`); un modulo che manca entra subito dopo il suo precedente nell'ordine
+    /// predefinito (se anche quello manca, dopo il precedente ancora; in testa se nessuno c'è).
     pub fn nuovo(config: &[ConfigModulo]) -> Registro {
-        let mut ordine: Vec<&'static Identita> = Vec::with_capacity(MODULI.len());
+        Registro::con_moduli(config, disponibili())
+    }
+
+    /// Come `nuovo`, ma con l'elenco dei moduli dato (i test usano moduli di prova).
+    pub fn con_moduli(config: &[ConfigModulo], moduli: &[&'static Identita]) -> Registro {
+        let mut ordine: Vec<&'static Identita> = Vec::with_capacity(moduli.len());
         let scelti = config.iter().map(|c| if c.id == ID_DI_PRIMA { "agenti" } else { c.id.as_str() });
-        for id in scelti.chain(MODULI.iter().map(|m| m.id)) {
-            if let Some(m) = MODULI.iter().find(|m| m.id == id) {
+        for id in scelti {
+            if let Some(&m) = moduli.iter().find(|m| m.id == id) {
                 if !ordine.iter().any(|o| o.id == m.id) {
                     ordine.push(m);
                 }
             }
+        }
+        for (i, &m) in moduli.iter().enumerate() {
+            if ordine.iter().any(|o| o.id == m.id) {
+                continue;
+            }
+            // Il primo precedente (nell'ordine predefinito) già al suo posto; nessuno: in testa.
+            let dopo = moduli[..i]
+                .iter()
+                .rev()
+                .find_map(|p| ordine.iter().position(|o| o.id == p.id))
+                .map_or(0, |pos| pos + 1);
+            ordine.insert(dopo, m);
         }
         let posti = ordine
             .into_iter()
@@ -128,6 +146,16 @@ impl Registro {
         self.posti.iter().map(|p| p.identita).collect()
     }
 
+    /// Gli id dei moduli nell'ordine dell'utente (per l'arbitro della pillola).
+    pub fn ordine_id(&self) -> Vec<&'static str> {
+        self.posti.iter().map(|p| p.identita.id).collect()
+    }
+
+    /// L'identità del modulo con quell'id, se esiste nel registro.
+    pub fn identita(&self, id: &str) -> Option<&'static Identita> {
+        self.posto(id).map(|p| p.identita)
+    }
+
     /// Il nome per Narrator della carta in `posizione` (da 0): «{nome}, {titolo}, {riga intera}
     /// [, {tono}], modulo {i} di {n}[, azione: {azione}]». Il «—» dell'assenza non si legge (il
     /// motivo accanto basta, spec §13.10).
@@ -192,7 +220,7 @@ impl Registro {
     /// Il nome del modulo per le voci «In attesa» («Aspetta te · Agenti»): un id che non è un
     /// modulo (le voci di prova) dice «Prova».
     pub fn nome(&self, id: &str) -> &'static str {
-        self.posto(id).map_or("Prova", |p| p.identita.nome)
+        self.identita(id).map_or("Prova", |m| m.nome)
     }
 }
 
@@ -253,7 +281,38 @@ mod test {
         let r = Registro::nuovo(&config(&["collegamenti", "claude", "casa"]));
         assert_eq!(ids(&r), ["collegamenti", "agenti", "casa", "pc"]);
         let r = Registro::nuovo(&config(&["pc", "", "meteo", "pc", "agenti", "claude"]));
-        assert_eq!(ids(&r), ["pc", "agenti", "casa", "collegamenti"]);
+        // G0.1: i mancanti entrano dopo il loro precedente nell'ordine predefinito.
+        assert_eq!(ids(&r), ["pc", "collegamenti", "agenti", "casa"]);
+    }
+
+    /// G0.1: un modulo nuovo che nell'ordine salvato non c'è entra subito dopo il suo precedente.
+    #[test]
+    fn modulo_nuovo_entra_dopo_il_precedente() {
+        use crate::moduli::{prove, AGENTI, CASA, COLLEGAMENTI, PC};
+        let prova1 = prove(1)[0];
+        let moduli = [&AGENTI, prova1, &CASA, &PC, &COLLEGAMENTI];
+        let r = Registro::con_moduli(&config(&["collegamenti", "claude", "casa", "pc"]), &moduli);
+        assert_eq!(ids(&r), ["collegamenti", "agenti", "prova1", "casa", "pc"]);
+        // Il precedente manca anch'esso: dopo il precedente ancora (agenti non ha precedenti: in testa).
+        let moduli = [&AGENTI, prova1, &CASA, &PC];
+        let r = Registro::con_moduli(&config(&["casa", "pc"]), &moduli);
+        assert_eq!(ids(&r), ["agenti", "prova1", "casa", "pc"]);
+        let moduli = [&CASA, &AGENTI, prova1, &PC];
+        let r = Registro::con_moduli(&config(&["pc", "casa"]), &moduli);
+        assert_eq!(ids(&r), ["pc", "casa", "agenti", "prova1"]);
+        // Nessun precedente presente: in testa.
+        let r = Registro::con_moduli(&config(&["pc"]), &[prova1, &PC]);
+        assert_eq!(ids(&r), ["prova1", "pc"]);
+        assert_eq!(r.identita("pc").map(|m| m.nome), Some("PC"));
+        assert_eq!(r.ordine_id(), ["prova1", "pc"]);
+    }
+
+    #[test]
+    fn otto_moduli_di_prova() {
+        use crate::moduli::prove;
+        let r = Registro::con_moduli(&[], &prove(8));
+        assert_eq!(r.moduli_ui().len(), 8);
+        assert!(r.nome_narrator(7).ends_with("modulo 8 di 8"), "{}", r.nome_narrator(7));
     }
 
     #[test]
@@ -307,7 +366,7 @@ mod test {
     #[test]
     fn voci_alzano_il_tono() {
         let mut r = Registro::nuovo(&[]);
-        for m in MODULI {
+        for m in disponibili() {
             r.aggiorna(m.id, calmo("Tutto ok", "")).unwrap();
         }
         assert_eq!(r.tono_isola(), Tono::Calmo);
@@ -369,7 +428,7 @@ mod test {
     /// Ridisegno F5, Task 6: l'azione delicata di un riassunto arriva alla carta come `azione-delicata`.
     #[test]
     fn azione_delicata_arriva_alla_carta() {
-        let mut r = Registro::nuovo(&config(&["casa"]));
+        let mut r = Registro::nuovo(&config(&["casa", "agenti", "pc", "collegamenti"]));
         let mut casa = calmo("Garage", "");
         casa.azione = Some(Azione { id: "garage.chiudi", testo: "Chiudi".into(), icona: "luce", delicata: true });
         r.aggiorna("casa", casa).unwrap();
@@ -382,7 +441,7 @@ mod test {
 
     #[test]
     fn moduli_per_l_interfaccia() {
-        let mut r = Registro::nuovo(&config(&["casa"]));
+        let mut r = Registro::nuovo(&config(&["casa", "agenti", "pc", "collegamenti"]));
         let mut casa = calmo("4 luci accese", "21,5° dentro");
         casa.azione = Some(Azione { id: "spegni", testo: "Spegni tutte".into(), icona: "luce", delicata: false });
         r.aggiorna("casa", casa).unwrap();

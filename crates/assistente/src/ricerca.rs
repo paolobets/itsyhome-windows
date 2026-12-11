@@ -114,7 +114,7 @@ impl Indice {
                 genere: Genere::Risposta,
                 modulo: r.modulo,
                 titolo: r.testo,
-                sotto: crate::moduli::MODULI.iter().find(|m| m.id == r.modulo).map_or_else(String::new, |m| m.nome.to_owned()),
+                sotto: crate::moduli::disponibili().iter().find(|m| m.id == r.modulo).map_or_else(String::new, |m| m.nome.to_owned()),
                 valore: String::new(),
                 lavora: false,
                 parole: r.parole.iter().map(|p| (*p).to_owned()).collect(),

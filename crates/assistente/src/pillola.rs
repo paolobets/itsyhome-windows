@@ -540,7 +540,7 @@ mod test {
     /// La vista della pillola per queste voci (senza attività né fatti), dalla scelta dell'arbitro
     /// (ridisegno F4, Task 6: `vista` di prima non c'è più).
     fn vista(umore: Umore, attese: &Attese, ora: Instant) -> VistaPillola {
-        let m = Arbitro::default().scegli(attese, &[], &[], false, ora);
+        let m = Arbitro::default().scegli(attese, &[], &[], &["agenti"], false, ora);
         da_mostra(umore, &m, attese, &[], &[])
     }
 
@@ -631,7 +631,7 @@ mod test {
         // L'attività scelta dall'arbitro (ridisegno F4, Task 6).
         imposta(&ui, &VistaPillola::riposo(Umore::Tranquillo));
         let at = [attivita("x", "my-shop", t)];
-        let m = Arbitro::default().scegli(&Attese::default(), &at, &[], false, t);
+        let m = Arbitro::default().scegli(&Attese::default(), &at, &[], &["agenti"], false,t);
         imposta(&ui, &da_mostra(Umore::Tranquillo, &m, &Attese::default(), &at, &[]));
         assert_eq!((ui.get_stato(), ui.get_tono()), (StatoPillolaUi::Attivita, TonoModuloUi::Attivo));
     }
@@ -654,7 +654,7 @@ mod test {
         let mut a = Attese::default();
         a.metti(voce("i", Livello::Informazione, t));
         let ora = t + Duration::from_secs(194);
-        let m = Arbitro::default().scegli(&a, &at, &[], false, ora);
+        let m = Arbitro::default().scegli(&a, &at, &[], &["agenti"], false, ora);
         let v = da_mostra(Umore::Tranquillo, &m, &a, &at, &[]);
         assert_eq!((v.nome.as_str(), v.dettaglio.as_str(), v.modulo), ("my-shop", "Modifica", "agenti"));
         assert_eq!((v.altre.as_str(), v.nome_altre.as_str()), ("+2", "altre 2 attività: conti, blog"));
@@ -672,16 +672,16 @@ mod test {
     fn fatto_dall_arbitro_nome_e_visto() {
         let t = Instant::now();
         let f = [fatto("f", "blog", t, None)];
-        let m = Arbitro::default().scegli(&Attese::default(), &[], &f, false, t);
+        let m = Arbitro::default().scegli(&Attese::default(), &[], &f, &["agenti"], false, t);
         let v = da_mostra(Umore::Tranquillo, &m, &Attese::default(), &[], &f);
         assert_eq!(stato_ui(&v.mostra), StatoPillolaUi::Fatto);
         assert_eq!((v.nome.as_str(), v.dettaglio.as_str(), v.fatto_visto), ("blog", "ha finito", false));
         assert_eq!((cronometro(&v, t), nome_parlato(&v, t)), (String::new(), "blog, ha finito".to_owned()));
         let visto = [fatto("f", "blog", t, Some(t))];
-        let m = Arbitro::default().scegli(&Attese::default(), &[], &visto, false, t);
+        let m = Arbitro::default().scegli(&Attese::default(), &[], &visto, &["agenti"], false, t);
         assert!(da_mostra(Umore::Tranquillo, &m, &Attese::default(), &[], &visto).fatto_visto);
         let con_durata = [Fatto { durata: Some(Duration::from_secs(254)), ..fatto("f", "blog", t, None) }];
-        let m = Arbitro::default().scegli(&Attese::default(), &[], &con_durata, false, t);
+        let m = Arbitro::default().scegli(&Attese::default(), &[], &con_durata, &["agenti"], false, t);
         let v = da_mostra(Umore::Tranquillo, &m, &Attese::default(), &[], &con_durata);
         // UX A23: «ha finito in 4:14», la durata nel testo e non da sola a destra.
         assert_eq!(v.dettaglio, "ha finito in 4:14");
@@ -760,7 +760,7 @@ mod test {
         let ora = t + Duration::from_secs(192);
         let nome = |s: &claude_hook::sessioni::Sessioni| {
             let at = crate::claude::attivita_di_agenti(s, ora);
-            let m = Arbitro::default().scegli(&Attese::default(), &at, &[], false, ora);
+            let m = Arbitro::default().scegli(&Attese::default(), &at, &[], &["agenti"], false,ora);
             nome_parlato(&da_mostra(Umore::Tranquillo, &m, &Attese::default(), &at, &[]), ora)
         };
         assert_eq!(nome(&s), "bin, Modifica, 3 minuti");

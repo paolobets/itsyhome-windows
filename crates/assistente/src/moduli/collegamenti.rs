@@ -166,8 +166,8 @@ mod test {
     /// nome accorciato («COLLEG.»), mai un'altra parola; «link» non compare da nessuna parte.
     #[test]
     fn collegamenti_un_nome_solo() {
-        use crate::moduli::{MODULI, registro::Registro};
-        let id = MODULI.iter().find(|m| m.id == "collegamenti").expect("modulo");
+        use crate::moduli::{COLLEGAMENTI, registro::Registro};
+        let id = &COLLEGAMENTI;
         assert_eq!((id.nome, id.nome_breve), ("Collegamenti", "Colleg."));
         let radice = id.nome_breve.trim_end_matches('.').to_lowercase();
         assert!(id.nome.to_lowercase().starts_with(&radice), "il nome breve è il nome accorciato");
