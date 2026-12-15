@@ -61,7 +61,8 @@ pub const PUNTO_CHIAVE: Punto = Punto { sezione: SEZIONE_CLAUDE, campo: "chiave"
 pub const PUNTO_COLLEGAMENTI: Punto = Punto { sezione: SEZIONE_COLLEGAMENTI, campo: "aggiungi-collegamento" };
 
 /// La prossima `apri_impostazioni` mostra questa sezione (la si chiede dal menu, prima che il
-/// pannello si chiuda e la finestra si apra).
+/// pannello si chiuda e la finestra si apra). Il menu c'è solo su Windows; altrove resta per i test.
+#[cfg(any(windows, test))]
 fn alla_sezione(sezione: i32) {
     SEZIONE.with(|s| s.set(Some(sezione)));
     CAMPO.with(|c| c.set(None));
@@ -87,7 +88,8 @@ pub fn punto_in_attesa() -> Option<Punto> {
 
 /// Chiede le Impostazioni su `sezione` (voce «Informazioni» del menu). `apri` dice se una
 /// finestra si è aperta davvero: se no, la sezione si dimentica (la prossima apertura normale
-/// non deve finire lì).
+/// non deve finire lì). Solo il menu di Windows la chiede; altrove resta per i test.
+#[cfg(any(windows, test))]
 pub fn apri_alla_sezione(sezione: i32, apri: impl FnOnce() -> bool) {
     alla_sezione(sezione);
     if !apri() {

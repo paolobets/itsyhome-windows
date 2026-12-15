@@ -443,15 +443,11 @@ impl Ponte {
         self.pc_quarto.set(Quarto::DaDecidere);
     }
 
-    /// Il volume del PC come lo leggono le righe e la sintesi: livello 0..1 e muto; `None` senza
-    /// uscita audio (e fuori da Windows, dove il volume non c'è).
+    /// Il volume del PC come lo leggono le righe: livello 0..1 e muto; `None` senza uscita audio.
+    /// Solo Windows: fuori il volume non c'è e le righe scrivono `None` da sé.
+    #[cfg(windows)]
     fn volume_pc(&self) -> Option<(f32, bool)> {
-        #[cfg(windows)]
-        {
-            self.volume.get().map(|s| (s.livello, s.muto))
-        }
-        #[cfg(not(windows))]
-        None
+        self.volume.get().map(|s| (s.livello, s.muto))
     }
 
     /// Le righe della pagina PC con lo stato che il ponte tiene (pre-flight C6): radio (col valore
