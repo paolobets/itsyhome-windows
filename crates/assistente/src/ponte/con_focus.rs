@@ -383,8 +383,12 @@ impl Ponte {
         }
     }
 
-    /// Un'azione del Focus dalla carta (riga vuota) o dalla pagina; salva se qualcosa cambia.
+    /// Un'azione del Focus dalla carta (riga vuota) o dalla pagina; salva se qualcosa cambia. Col
+    /// Focus spento non fa nulla (non c'è carta, ma un'azione arrivata tardi non deve avviarlo).
     pub fn focus_esegui(&self, azione: &str, riga: &str) {
+        if !self.casa.con_config(|c| attivo(&c.moduli, FOCUS.id)) {
+            return;
+        }
         let eseguita = self.focus().is_some_and(|mut m| m.esegui(azione, riga));
         if !eseguita {
             eprintln!("azione del Focus sconosciuta: {azione}");
@@ -392,9 +396,12 @@ impl Ponte {
         self.focus_dopo_il_cambio(Instant::now());
     }
 
-    /// La rotella sul tempo della pagina (D8).
+    /// La rotella sul tempo della pagina (D8); col Focus spento nulla.
     #[allow(dead_code)] // tolto in G2.5 (la pagina)
     pub fn focus_ruota(&self, scatti: i32) {
+        if !self.casa.con_config(|c| attivo(&c.moduli, FOCUS.id)) {
+            return;
+        }
         if let Some(mut m) = self.focus() {
             m.ruota(scatti);
         }
@@ -610,6 +617,8 @@ pub(crate) mod test {
         let v = p.mostrato.borrow().clone().expect("vista");
         assert_eq!((v.modulo, v.nome.as_str()), ("focus", "Lavoro"));
         assert_eq!(annotati(&effetti), lavoro_acceso(true));
+        // C8: il Focus non ha ancora la pagina: il clic sulla pillola apre la Panoramica.
+        assert_eq!(p.apertura_dalla_pillola(true), crate::ponte::DallaPillola::Panoramica);
         let salvata = corsa_salvata(&p).expect("la corsa salvata");
         assert_eq!((salvata.id.as_str(), salvata.fine_ms), ("lavoro", Some(alle(14, 52).unix_ms + 50 * MIN)));
         // Un secondo «Avvia» non fa una corsa nuova né accende di nuovo.
@@ -651,6 +660,7 @@ pub(crate) mod test {
         assert!(matches!(mostra(&p), Some(Mostra::Fatto { ref id, visto_alle: None }) if id == "focus"), "{:?}", mostra(&p));
         let v = p.mostrato.borrow().clone().expect("vista");
         assert_eq!((v.nome.as_str(), v.dettaglio.as_str()), ("Focus finito", "Lavoro in 50:00"));
+        assert_eq!(p.apertura_dalla_pillola(true), crate::ponte::DallaPillola::Panoramica, "C8: niente pagina");
         assert_eq!(annotati(&effetti), lavoro_acceso(false));
         assert_eq!(carta(&pn), Some(("Pronto".into(), "Lavoro · 50 min".into())));
         assert_eq!(corsa_salvata(&p), None);
@@ -760,6 +770,10 @@ pub(crate) mod test {
         assert_eq!(carta(&pn), None, "nessuna carta");
         assert_eq!(mostra(&p), Some(Mostra::Riposo { puntino: None }));
         assert!(!p.sveglia_moduli.running());
+        // Spento, un'azione (dalla pagina, G2.5) non fa partire nulla.
+        p.focus_esegui(AVVIA, "");
+        assert!(annotati(&effetti).is_empty() && corsa_salvata(&p).is_none());
+        assert!(p.focus().is_some_and(|m| m.corsa().is_none()));
         // Riacceso: pronto, senza effetti.
         p.cambia_modulo_attivo("focus", true);
         assert!(annotati(&effetti).is_empty());
