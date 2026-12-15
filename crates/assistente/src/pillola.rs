@@ -686,7 +686,7 @@ mod test {
     }
 
     fn attivita(id: &str, nome: &str, dal: Instant) -> Attivita {
-        Attivita { modulo: "agenti", id: id.into(), nome: nome.into(), resto: "Modifica".into(), dal: Some(dal), iniziata: dal, copertina: false }
+        Attivita { modulo: "agenti", id: id.into(), nome: nome.into(), resto: "Modifica".into(), dal: Some(dal), iniziata: dal, copertina: false, rovescia: None }
     }
 
     /// G1.5: l'avanzamento della pillola vale solo per l'attività della Musica mostrata (altrimenti
@@ -696,7 +696,7 @@ mod test {
     #[test]
     fn avanzamento_solo_se_visibile() {
         let t = Instant::now();
-        let musica = Attivita { modulo: "musica", id: "musica".into(), nome: "Yellow".into(), resto: "Queen".into(), dal: None, iniziata: t, copertina: true };
+        let musica = Attivita { modulo: "musica", id: "musica".into(), nome: "Yellow".into(), resto: "Queen".into(), dal: None, iniziata: t, copertina: true, rovescia: None };
         let m = Arbitro::default().scegli(&Attese::default(), std::slice::from_ref(&musica), &[], &["agenti", "musica"], false, t);
         let v = da_mostra(Umore::Tranquillo, &m, &Attese::default(), std::slice::from_ref(&musica), &[]);
         assert!(v.copertina, "la copertina viene dall'attività");

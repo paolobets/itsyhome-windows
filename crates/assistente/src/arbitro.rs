@@ -33,6 +33,17 @@ pub struct Attivita {
     /// La pillola mostra la copertina al posto dell'icona del modulo (G1.5: la Musica con un brano
     /// che ce l'ha); falso per tutti gli altri.
     pub copertina: bool,
+    /// Il conto alla rovescia del Focus (G2, D4): quando c'è, il cronometro della pillola mostra il
+    /// tempo che resta invece di quello trascorso. `None` per tutti gli altri moduli.
+    pub rovescia: Option<Rovescia>,
+}
+
+/// Il tempo che resta di un'attività che conta alla rovescia (il Focus, G2 D4): `Fino` = l'istante
+/// della fine (la corsa scorre), `Fermo` = quanto resta, fermo (la corsa è in pausa).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Rovescia {
+    Fino(Instant),
+    Fermo(Duration),
 }
 
 /// Un lavoro finito. `visto_alle` è l'istante in cui l'utente ha finito di guardarlo (pannello
@@ -191,7 +202,7 @@ mod test {
     }
 
     fn attivita(modulo: &'static str, id: &str, iniziata: Instant) -> Attivita {
-        Attivita { modulo, id: id.into(), nome: format!("Nome {id}"), resto: String::new(), dal: None, iniziata, copertina: false }
+        Attivita { modulo, id: id.into(), nome: format!("Nome {id}"), resto: String::new(), dal: None, iniziata, copertina: false, rovescia: None }
     }
 
     fn fatto(modulo: &'static str, id: &str, finito: Instant, visto_alle: Option<Instant>) -> Fatto {

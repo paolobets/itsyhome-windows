@@ -1,0 +1,730 @@
+//! Il Focus (G2, spec Focus + Musica §7): modalità, regole, tempo della corsa, testi ed effetti
+//! dovuti, come funzioni pure. Niente ponte, niente Slint, niente sistema: G2.3 lo collega.
+//!
+//! Il Focus conta col **tempo di muro** (D2): la fine è in millisecondi Unix, così la corsa
+//! sopravvive al riavvio e alla sospensione del PC; l'ora locale serve per «fino alle 7:00» e per
+//! i testi. L'orologio entra sempre come argomento (`Adesso`): nessuna funzione lo legge.
+
+// Provvisorio (C12): queste funzioni le usano i task successivi; si restringe in G2.3 e si toglie
+// in G2.5.
+#![allow(dead_code)]
+
+use super::misura::{accorcia, Stile, MARGINE, SPAZIO_R1};
+use super::{riga, Azione, Riassunto, Tono, R1};
+use crate::arbitro::{Attivita, Fatto, Rovescia};
+use chrono::{NaiveDateTime, NaiveTime, TimeDelta, Timelike};
+use std::time::{Duration, Instant};
+
+/// Le azioni del Focus (carta e pagina): `id` che il modulo ritraduce.
+pub const AVVIA: &str = "focus.avvia";
+pub const FERMA: &str = "focus.ferma";
+pub const PAUSA: &str = "focus.pausa";
+pub const RIPRENDI: &str = "focus.riprendi";
+pub const PIU_CINQUE: &str = "focus.piu5";
+pub const SCEGLI: &str = "focus.scegli";
+/// Un interruttore della pagina: la riga dice quale, `"blocca"`, `"solo_claude"` o `"musica"`.
+pub const INTERRUTTORE: &str = "focus.interruttore";
+
+/// I minuti di una corsa, come TwoCode (D8): da 5 a 600, a passi di 5.
+pub const MINUTI_MIN: u32 = 5;
+pub const MINUTI_MAX: u32 = 600;
+pub const PASSO_MINUTI: u32 = 5;
+/// L'ora di fine del Sonno, in minuti dalla mezzanotte: a passi di 30, da 0:00 a 23:30 (D8).
+pub const PASSO_FINE_MIN: u32 = 30;
+const FINE_MAX: u32 = 24 * 60 - PASSO_FINE_MIN;
+
+/// Una corsa non dura mai più di 34 h (D7): le 24 h del Sonno più i 600 minuti massimi. Oltre,
+/// l'orologio è stato spostato o il file manomesso; «+5 min» non lo supera mai.
+pub const TETTO_MS: i64 = 34 * 3_600_000;
+
+const MIN_MS: i64 = 60_000;
+
+/// Le quattro modalità (spec §7.1).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Modalita {
+    Lavoro,
+    Studio,
+    Sonno,
+    Gioco,
+}
+
+impl Modalita {
+    /// Nell'ordine dell'elenco della pagina.
+    pub const TUTTE: [Modalita; 4] = [Modalita::Lavoro, Modalita::Studio, Modalita::Sonno, Modalita::Gioco];
+
+    /// L'identificativo fisso (configurazione, azioni).
+    pub fn id(self) -> &'static str {
+        match self {
+            Modalita::Lavoro => "lavoro",
+            Modalita::Studio => "studio",
+            Modalita::Sonno => "sonno",
+            Modalita::Gioco => "gioco",
+        }
+    }
+
+    pub fn nome(self) -> &'static str {
+        match self {
+            Modalita::Lavoro => "Lavoro",
+            Modalita::Studio => "Studio",
+            Modalita::Sonno => "Sonno",
+            Modalita::Gioco => "Gioco",
+        }
+    }
+
+    /// La modalità di un id (solo quelli esatti di `id`); `None` per tutto il resto.
+    pub fn da_id(id: &str) -> Option<Modalita> {
+        Modalita::TUTTE.into_iter().find(|m| m.id() == id)
+    }
+
+    /// Il nome dell'icona in `pannello::icona` (Lucide: briefcase, book-open, moon, gamepad-2).
+    pub fn icona(self) -> &'static str {
+        self.id()
+    }
+}
+
+/// Quanto dura una corsa: minuti, oppure (il Sonno) fino a un'ora del giorno, in minuti da 0:00.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Durata {
+    Minuti(u32),
+    FinoAlle(u32),
+}
+
+/// Le regole di una modalità: quanto dura e cosa accende (spec §7.1). `musica`: la musica resta
+/// accesa (falso = la si mette in pausa all'avvio); `nascondi`: la pillola si ritira (il Gioco).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Regole {
+    pub durata: Durata,
+    pub blocca: bool,
+    pub solo_claude: bool,
+    pub musica: bool,
+    pub nascondi: bool,
+}
+
+/// Le regole di serie, dalla tabella di spec §7.1.
+pub fn predefinite(m: Modalita) -> Regole {
+    let base = Regole { durata: Durata::Minuti(50), blocca: true, solo_claude: true, musica: true, nascondi: false };
+    match m {
+        Modalita::Lavoro => base,
+        Modalita::Studio => Regole { durata: Durata::Minuti(25), ..base },
+        Modalita::Sonno => Regole { durata: Durata::FinoAlle(7 * 60), blocca: false, musica: false, ..base },
+        Modalita::Gioco => Regole { durata: Durata::Minuti(120), blocca: false, nascondi: true, ..base },
+    }
+}
+
+/// Il tempo di una corsa: scorre fino a `fine_ms` (ms Unix), o è fermo con `rimasto_ms`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Tempo {
+    Corre { fine_ms: i64 },
+    Pausa { rimasto_ms: i64 },
+}
+
+/// Una corsa del Focus. `durata_ms`: quanto dura in tutto (cresce con «+5 min»), per il fatto.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Corsa {
+    pub modalita: Modalita,
+    pub regole: Regole,
+    pub tempo: Tempo,
+    pub durata_ms: i64,
+}
+
+/// L'ora di adesso: ms Unix veri e ora locale.
+///
+/// `scarto`: minuti a est del tempo universale **in quell'ora locale** (C33). In produzione
+/// `|l| Local.offset_from_local_datetime(&l).earliest().map_or(<scarto di adesso>, |o| o.local_minus_utc() / 60)`
+/// (una chiusura senza catture, quindi un `fn`); nei test un `fn` finto, anche col salto del cambio d'ora.
+/// Niente `PartialEq` (confronto di puntatori a funzione): i test confrontano i campi.
+#[derive(Debug, Clone, Copy)]
+pub struct Adesso {
+    pub unix_ms: i64,
+    pub locale: NaiveDateTime,
+    pub scarto: fn(NaiveDateTime) -> i32,
+}
+
+/// Un sito (o app) che distrae, per «Blocca…» e per il guardiano (G3).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Sito {
+    pub id: &'static str,
+    pub nome: &'static str,
+}
+
+/// I siti e le app di spec §8.1: l'**unico** elenco, che il guardiano riusa in G3.1 (C19).
+pub const SITI: [Sito; 9] = [
+    Sito { id: "youtube", nome: "YouTube" },
+    Sito { id: "tiktok", nome: "TikTok" },
+    Sito { id: "instagram", nome: "Instagram" },
+    Sito { id: "x", nome: "X" },
+    Sito { id: "reddit", nome: "Reddit" },
+    Sito { id: "facebook", nome: "Facebook" },
+    Sito { id: "netflix", nome: "Netflix" },
+    Sito { id: "twitch", nome: "Twitch" },
+    Sito { id: "discord", nome: "Discord" },
+];
+
+/// Minuti di una regola riportati nei limiti (configurazione manomessa, T11).
+fn minuti_nei_limiti(n: u32) -> u32 {
+    n.clamp(MINUTI_MIN, MINUTI_MAX)
+}
+
+/// L'ora locale di un'ora di fine `FinoAlle`, strettamente dopo `dopo`.
+fn prossima(fine_min: u32, dopo: NaiveDateTime) -> NaiveDateTime {
+    let m = fine_min.min(FINE_MAX);
+    let ora = NaiveTime::from_hms_opt(m / 60, m % 60, 0).unwrap_or(NaiveTime::MIN);
+    let oggi = dopo.date().and_time(ora);
+    if oggi > dopo { oggi } else { oggi + TimeDelta::days(1) }
+}
+
+/// Avvia una corsa. A minuti: la fine è adesso + i minuti. Il Sonno: la fine è la prossima
+/// `FinoAlle` strettamente dopo l'ora locale (`T`), convertita in ms veri con lo scarto **in
+/// quell'ora** (`fine_ms = T − scarto(T)`), così la notte del cambio d'ora finisce alle 7:00 locali
+/// (C33). La durata resta comunque fra 0 e `TETTO_MS`.
+pub fn avvia(m: Modalita, r: Regole, adesso: Adesso) -> Corsa {
+    let durata_ms = match r.durata {
+        Durata::Minuti(n) => minuti_nei_limiti(n) as i64 * MIN_MS,
+        Durata::FinoAlle(fine) => {
+            let t = prossima(fine, adesso.locale);
+            let fine_ms = t.and_utc().timestamp_millis() - (adesso.scarto)(t) as i64 * MIN_MS;
+            fine_ms.saturating_sub(adesso.unix_ms)
+        }
+    }
+    .clamp(0, TETTO_MS);
+    Corsa { modalita: m, regole: r, tempo: Tempo::Corre { fine_ms: adesso.unix_ms.saturating_add(durata_ms) }, durata_ms }
+}
+
+/// Quanto resta, mai meno di zero.
+pub fn rimasto_ms(c: &Corsa, adesso_ms: i64) -> i64 {
+    match c.tempo {
+        Tempo::Corre { fine_ms } => fine_ms.saturating_sub(adesso_ms),
+        Tempo::Pausa { rimasto_ms } => rimasto_ms,
+    }
+    .max(0)
+}
+
+/// La corsa che scorre è arrivata alla fine (una in pausa non finisce mai da sola).
+pub fn finita(c: &Corsa, adesso_ms: i64) -> bool {
+    matches!(c.tempo, Tempo::Corre { .. }) && rimasto_ms(c, adesso_ms) == 0
+}
+
+/// Ferma il tempo; una corsa già in pausa resta com'è.
+pub fn pausa(c: Corsa, adesso_ms: i64) -> Corsa {
+    match c.tempo {
+        Tempo::Corre { .. } => Corsa { tempo: Tempo::Pausa { rimasto_ms: rimasto_ms(&c, adesso_ms) }, ..c },
+        Tempo::Pausa { .. } => c,
+    }
+}
+
+/// Riparte da dove era ferma; una corsa che scorre resta com'è.
+pub fn riprendi(c: Corsa, adesso_ms: i64) -> Corsa {
+    match c.tempo {
+        Tempo::Pausa { rimasto_ms } => Corsa { tempo: Tempo::Corre { fine_ms: adesso_ms.saturating_add(rimasto_ms.max(0)) }, ..c },
+        Tempo::Corre { .. } => c,
+    }
+}
+
+/// «+5 min», anche in pausa: il rimasto cresce di 5 minuti, mai oltre `TETTO_MS`; la durata della
+/// corsa cresce di quanto si è aggiunto davvero.
+pub fn piu_cinque(c: Corsa, adesso_ms: i64) -> Corsa {
+    let prima = rimasto_ms(&c, adesso_ms);
+    let dopo = (prima + PASSO_MINUTI as i64 * MIN_MS).min(TETTO_MS).max(prima);
+    let tempo = match c.tempo {
+        Tempo::Corre { .. } => Tempo::Corre { fine_ms: adesso_ms.saturating_add(dopo) },
+        Tempo::Pausa { .. } => Tempo::Pausa { rimasto_ms: dopo },
+    };
+    Corsa { tempo, durata_ms: c.durata_ms.saturating_add(dopo - prima), ..c }
+}
+
+/// La rotella sul tempo (D8): ±5 minuti a scatto entro 5–600; per il Sonno l'ora di fine ±30
+/// minuti a scatto, da 0:00 a 23:30. Il resto delle regole non cambia.
+pub fn ruota(r: Regole, scatti: i32) -> Regole {
+    let sposta = |da: u32, passo: u32, min: u32, max: u32| -> u32 {
+        (da as i64 + scatti as i64 * passo as i64).clamp(min as i64, max as i64) as u32
+    };
+    let durata = match r.durata {
+        Durata::Minuti(n) => Durata::Minuti(sposta(n, PASSO_MINUTI, MINUTI_MIN, MINUTI_MAX)),
+        Durata::FinoAlle(m) => Durata::FinoAlle(sposta(m, PASSO_FINE_MIN, 0, FINE_MAX)),
+    };
+    Regole { durata, ..r }
+}
+
+/// Il tempo che resta come lo scrive la pillola e la pagina («42:10», «1:05:00»): lo stesso testo
+/// di `claude::durata_breve` (C3).
+pub fn tempo_testo(ms: i64) -> String {
+    crate::claude::durata_breve(Duration::from_millis(ms.max(0) as u64))
+}
+
+/// «7:00», «15:42»: l'ora senza zero davanti.
+fn ora_testo(minuti: u32) -> String {
+    format!("{}:{:02}", minuti / 60, minuti % 60)
+}
+
+/// L'ora locale della fine, «15:42». Dalla fine vera (`fine_ms`, o adesso + rimasto in pausa) col
+/// suo scarto, stimato all'ora locale `adesso + rimasto`: così anche la notte del cambio d'ora il
+/// Sonno dice «7:00» (C33), e il testo non dipende dai secondi di adesso.
+pub fn ora_di_fine(c: &Corsa, adesso: Adesso) -> String {
+    let rimasto = rimasto_ms(c, adesso.unix_ms);
+    let fine_ms = adesso.unix_ms.saturating_add(rimasto);
+    let stima = adesso.locale + TimeDelta::milliseconds(rimasto);
+    let locale_ms = fine_ms.saturating_add((adesso.scarto)(stima) as i64 * MIN_MS);
+    let fine = chrono::DateTime::from_timestamp_millis(locale_ms).map_or(stima, |d| d.naive_utc());
+    ora_testo(fine.hour() * 60 + fine.minute())
+}
+
+/// Ciò che una modalità accende (spec §7.3, D5): Non disturbare interno di isola, pausa della
+/// musica, ritirata della pillola, guardiano.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct Effetti {
+    pub solo_claude: bool,
+    pub pausa_musica: bool,
+    pub ritirata: bool,
+    pub guardiano: bool,
+}
+
+/// Gli effetti dovuti per le regole: fuori da Windows niente pausa della musica né guardiano
+/// (spec §7.5).
+pub fn effetti(r: &Regole, windows: bool) -> Effetti {
+    Effetti { solo_claude: r.solo_claude, pausa_musica: windows && !r.musica, ritirata: r.nascondi, guardiano: windows && r.blocca }
+}
+
+/// Quanto resta in pausa, per eccesso (con del tempo che resta mai «0 min»): «42 min»; da 1000
+/// minuti in su (solo dopo molti «+5 min», fino al tetto di 34 h) le ore, «17 h», perché «2040 min»
+/// non sta nella riga.
+fn rimasto_testo(ms: i64) -> String {
+    let minuti = (ms.max(0) + MIN_MS - 1) / MIN_MS;
+    if minuti < 1000 { format!("{minuti} min") } else { format!("{} h", (minuti + 59) / 60) }
+}
+
+/// La durata scelta da fermo: «50 min» o «alle 7:00».
+fn durata_testo(d: Durata) -> String {
+    match d {
+        Durata::Minuti(n) => format!("{} min", minuti_nei_limiti(n)),
+        Durata::FinoAlle(m) => format!("alle {}", ora_testo(m.min(FINE_MAX))),
+    }
+}
+
+/// La carta del Focus (D9). Fermo: «Pronto», «Lavoro · 50 min», calma, «Avvia». In corsa: la
+/// modalità, «fino alle 15:42», al lavoro, «Ferma». In pausa: la modalità, «In pausa · 42 min»,
+/// calma, «Ferma». Nessun testo conta i secondi (la carta non ha cronometro): in corsa cambia solo
+/// con «+5 min» o con la pausa. `scelta` e `regole` valgono solo da fermo.
+pub fn riassunto(scelta: Modalita, regole: &Regole, corsa: Option<&Corsa>, adesso: Adesso) -> Riassunto {
+    let ferma = || Azione { id: FERMA, testo: "Ferma".into(), icona: "square", delicata: false };
+    let (tono, titolo, sec, fatto, azione) = match corsa {
+        None => (
+            Tono::Calmo,
+            "Pronto".to_owned(),
+            format!("{} · {}", scelta.nome(), durata_testo(regole.durata)),
+            "Focus pronto".to_owned(),
+            Azione { id: AVVIA, testo: "Avvia".into(), icona: "play", delicata: false },
+        ),
+        Some(c) => {
+            let nome = c.modalita.nome();
+            match c.tempo {
+                Tempo::Corre { .. } => {
+                    let fine = ora_di_fine(c, adesso);
+                    (Tono::Attivo, nome.to_owned(), format!("fino alle {fine}"), format!("{nome} fino alle {fine}"), ferma())
+                }
+                Tempo::Pausa { rimasto_ms } => (
+                    Tono::Calmo,
+                    nome.to_owned(),
+                    format!("In pausa · {}", rimasto_testo(rimasto_ms)),
+                    format!("{nome} in pausa"),
+                    ferma(),
+                ),
+            }
+        }
+    };
+    Riassunto {
+        tono,
+        // Testi brevi e fissi: ci stanno già (lo provano i test); `accorcia` e `riga` sono la rete.
+        titolo: accorcia(&titolo, Stile::Titolo, super::massimo(true)),
+        titolo_intero: None,
+        titolo_numerico: false,
+        sec: riga(&sec, true),
+        sec_intera: sec,
+        azione: Some(azione),
+        r1: R1 { fatto: accorcia(&fatto, Stile::Titolo, SPAZIO_R1 - MARGINE), valore: String::new() },
+        misura: None,
+    }
+}
+
+/// L'attività della pillola (D4, D9): `nome` = modalità, `resto` vuoto in corsa e «in pausa» in
+/// pausa; il conto alla rovescia in `rovescia` (`Fino` l'istante della fine, `Fermo` quanto resta).
+/// Senza corsa, o con la corsa finita (al suo posto il fatto), nessuna attività.
+pub fn attivita(corsa: Option<&Corsa>, adesso: Adesso, ora: Instant) -> Option<Attivita> {
+    let c = corsa?;
+    if finita(c, adesso.unix_ms) {
+        return None;
+    }
+    let rimasto = Duration::from_millis(rimasto_ms(c, adesso.unix_ms) as u64);
+    let trascorso = Duration::from_millis(c.durata_ms.max(0) as u64).saturating_sub(rimasto);
+    let (resto, rovescia) = match c.tempo {
+        Tempo::Corre { .. } => (String::new(), Rovescia::Fino(ora + rimasto)),
+        Tempo::Pausa { .. } => ("in pausa".to_owned(), Rovescia::Fermo(rimasto)),
+    };
+    Some(Attivita {
+        modulo: "focus",
+        id: "focus".into(),
+        nome: c.modalita.nome().into(),
+        resto,
+        dal: None,
+        iniziata: ora.checked_sub(trascorso).unwrap_or(ora),
+        copertina: false,
+        rovescia: Some(rovescia),
+    })
+}
+
+/// «Focus finito» (D12): solo alla fine naturale, con la modalità e la durata della corsa.
+pub fn fatto(c: &Corsa, finito: Instant) -> Fatto {
+    Fatto {
+        modulo: "focus",
+        id: "focus".into(),
+        nome: "Focus finito".into(),
+        resto: c.modalita.nome().into(),
+        durata: Some(Duration::from_millis(c.durata_ms.max(0) as u64)),
+        finito,
+        visto_alle: None,
+    }
+}
+
+/// La riga «Blocca…» (D9): i primi due nomi della lista accesa e «+N» per gli altri; con la lista
+/// vuota «Blocca le distrazioni».
+pub fn sito_riassunto(nomi: &[&str]) -> String {
+    match nomi {
+        [] => "Blocca le distrazioni".into(),
+        [a] => format!("Blocca {a}"),
+        [a, b] => format!("Blocca {a}, {b}"),
+        [a, b, altri @ ..] => format!("Blocca {a}, {b} +{}", altri.len()),
+    }
+}
+
+#[cfg(test)]
+mod test {
+    use super::*;
+    use crate::moduli::{controlla, Tono};
+    use chrono::{NaiveDate, NaiveDateTime, TimeDelta};
+    use std::time::{Duration, Instant};
+
+    const MIN: i64 = 60_000;
+    const ORA: i64 = 60 * MIN;
+
+    fn alle(mese: u32, giorno: u32, h: u32, m: u32) -> NaiveDateTime {
+        NaiveDate::from_ymd_opt(2026, mese, giorno).unwrap().and_hms_opt(h, m, 0).unwrap()
+    }
+
+    /// Un'ora (più o meno) qualunque, sempre la stessa.
+    fn scarto_fisso(_: NaiveDateTime) -> i32 {
+        60
+    }
+
+    /// La notte del passaggio all'ora legale (29/3/2026): +60 prima delle 2:00 locali, +120 dopo.
+    fn verso_l_ora_legale(l: NaiveDateTime) -> i32 {
+        if l < alle(3, 29, 2, 0) { 60 } else { 120 }
+    }
+
+    /// La notte del ritorno all'ora solare (25/10/2026): +120 prima delle 3:00 locali, +60 dopo.
+    fn verso_l_ora_solare(l: NaiveDateTime) -> i32 {
+        if l < alle(10, 25, 3, 0) { 120 } else { 60 }
+    }
+
+    /// Un orologio coerente: i ms veri si ricavano dall'ora locale col suo scarto.
+    fn adesso(locale: NaiveDateTime, scarto: fn(NaiveDateTime) -> i32) -> Adesso {
+        Adesso { unix_ms: locale.and_utc().timestamp_millis() - scarto(locale) as i64 * MIN, locale, scarto }
+    }
+
+    fn dopo(a: Adesso, ms: i64) -> Adesso {
+        Adesso { unix_ms: a.unix_ms + ms, locale: a.locale + TimeDelta::milliseconds(ms), scarto: a.scarto }
+    }
+
+    fn t0() -> Adesso {
+        adesso(alle(12, 15, 14, 52), scarto_fisso)
+    }
+
+    #[test]
+    fn predefinite_come_la_spec() {
+        let l = predefinite(Modalita::Lavoro);
+        assert_eq!(l, Regole { durata: Durata::Minuti(50), blocca: true, solo_claude: true, musica: true, nascondi: false });
+        let s = predefinite(Modalita::Studio);
+        assert_eq!(s, Regole { durata: Durata::Minuti(25), ..l });
+        let n = predefinite(Modalita::Sonno);
+        assert_eq!(n, Regole { durata: Durata::FinoAlle(420), blocca: false, solo_claude: true, musica: false, nascondi: false });
+        let g = predefinite(Modalita::Gioco);
+        assert_eq!(g, Regole { durata: Durata::Minuti(120), blocca: false, solo_claude: true, musica: true, nascondi: true });
+        // Identità delle modalità: id, nome, icona e ritorno dall'id.
+        let ids: Vec<_> = Modalita::TUTTE.iter().map(|m| m.id()).collect();
+        assert_eq!(ids, ["lavoro", "studio", "sonno", "gioco"]);
+        let nomi: Vec<_> = Modalita::TUTTE.iter().map(|m| m.nome()).collect();
+        assert_eq!(nomi, ["Lavoro", "Studio", "Sonno", "Gioco"]);
+        for m in Modalita::TUTTE {
+            assert_eq!(Modalita::da_id(m.id()), Some(m));
+        }
+        assert_eq!(Modalita::da_id("Lavoro"), None);
+        assert_eq!(Modalita::da_id(""), None);
+    }
+
+    #[test]
+    fn corsa_conta_alla_rovescia() {
+        let t = t0();
+        let c = avvia(Modalita::Lavoro, predefinite(Modalita::Lavoro), t);
+        assert_eq!(c.modalita, Modalita::Lavoro);
+        assert_eq!(c.tempo, Tempo::Corre { fine_ms: t.unix_ms + 50 * MIN });
+        assert_eq!(c.durata_ms, 50 * MIN);
+        assert_eq!(rimasto_ms(&c, t.unix_ms + 10 * MIN), 40 * MIN);
+        assert!(!finita(&c, t.unix_ms + 50 * MIN - 1000), "a 49:59 non è finita");
+        assert!(finita(&c, t.unix_ms + 50 * MIN));
+        assert_eq!(rimasto_ms(&c, t.unix_ms + 80 * MIN), 0, "dopo la fine mai negativo");
+        // Una regola fuori dai limiti (configurazione manomessa) non fa una corsa fuori dai limiti.
+        let troppo = Regole { durata: Durata::Minuti(100_000), ..predefinite(Modalita::Lavoro) };
+        assert_eq!(avvia(Modalita::Lavoro, troppo, t).durata_ms, MINUTI_MAX as i64 * MIN);
+        let poco = Regole { durata: Durata::Minuti(0), ..predefinite(Modalita::Lavoro) };
+        assert_eq!(avvia(Modalita::Lavoro, poco, t).durata_ms, MINUTI_MIN as i64 * MIN);
+    }
+
+    #[test]
+    fn pausa_ferma_il_tempo() {
+        let t = t0().unix_ms;
+        let c = avvia(Modalita::Lavoro, predefinite(Modalita::Lavoro), t0());
+        let p = pausa(c, t + 10 * MIN);
+        assert_eq!(p.tempo, Tempo::Pausa { rimasto_ms: 40 * MIN });
+        assert_eq!(rimasto_ms(&p, t + 25 * MIN), 40 * MIN, "in pausa il tempo non scorre");
+        assert!(!finita(&p, t + 500 * MIN));
+        assert_eq!(pausa(p, t + 20 * MIN), p, "una seconda pausa non cambia nulla");
+        let r = riprendi(p, t + 30 * MIN);
+        assert_eq!(r.tempo, Tempo::Corre { fine_ms: t + 70 * MIN });
+        assert_eq!(riprendi(r, t + 40 * MIN), r, "riprendere chi corre non cambia nulla");
+        assert_eq!(r.durata_ms, 50 * MIN, "la pausa non allunga la durata della corsa");
+        // +5 min in pausa aggiunge al rimasto, e alla durata della corsa.
+        let piu = piu_cinque(p, t + 20 * MIN);
+        assert_eq!(piu.tempo, Tempo::Pausa { rimasto_ms: 45 * MIN });
+        assert_eq!(piu.durata_ms, 55 * MIN);
+        // +5 min in corsa sposta la fine.
+        let piu = piu_cinque(c, t + 10 * MIN);
+        assert_eq!(piu.tempo, Tempo::Corre { fine_ms: t + 55 * MIN });
+        assert_eq!(piu.durata_ms, 55 * MIN);
+    }
+
+    #[test]
+    fn piu_cinque_mai_oltre_il_tetto() {
+        let t = t0();
+        let mut c = avvia(Modalita::Lavoro, predefinite(Modalita::Lavoro), t);
+        for _ in 0..1000 {
+            c = piu_cinque(c, t.unix_ms);
+        }
+        assert_eq!(rimasto_ms(&c, t.unix_ms), TETTO_MS);
+        assert_eq!(c.durata_ms, TETTO_MS, "la durata cresce solo di quanto si è aggiunto davvero");
+        let mut p = pausa(avvia(Modalita::Studio, predefinite(Modalita::Studio), t), t.unix_ms);
+        for _ in 0..1000 {
+            p = piu_cinque(p, t.unix_ms);
+        }
+        assert_eq!(p.tempo, Tempo::Pausa { rimasto_ms: TETTO_MS });
+    }
+
+    #[test]
+    fn sonno_oltre_la_mezzanotte() {
+        let sonno = predefinite(Modalita::Sonno);
+        let a = adesso(alle(12, 15, 23, 0), scarto_fisso);
+        let c = avvia(Modalita::Sonno, sonno, a);
+        assert_eq!(c.durata_ms, 8 * ORA);
+        assert_eq!(c.tempo, Tempo::Corre { fine_ms: a.unix_ms + 8 * ORA });
+        assert_eq!(ora_di_fine(&c, a), "7:00");
+        let a = adesso(alle(12, 16, 6, 59), scarto_fisso);
+        assert_eq!(avvia(Modalita::Sonno, sonno, a).durata_ms, MIN, "alle 6:59 un minuto");
+        let a = adesso(alle(12, 16, 7, 0), scarto_fisso);
+        assert_eq!(avvia(Modalita::Sonno, sonno, a).durata_ms, 24 * ORA, "alle 7:00 il giorno dopo");
+        // La notte del passaggio all'ora legale: 7:00 locali sono 7 h dopo le 23:00, non 8.
+        let a = adesso(alle(3, 28, 23, 0), verso_l_ora_legale);
+        let c = avvia(Modalita::Sonno, sonno, a);
+        assert_eq!(c.tempo, Tempo::Corre { fine_ms: alle(3, 29, 7, 0).and_utc().timestamp_millis() - 120 * MIN });
+        assert_eq!(c.durata_ms, 7 * ORA);
+        assert_eq!(ora_di_fine(&c, a), "7:00", "il testo dice comunque le 7:00");
+        assert_eq!(ora_di_fine(&c, dopo(a, 3 * ORA)), "7:00", "anche dopo il salto");
+        // Il ritorno all'ora solare: 9 h.
+        let a = adesso(alle(10, 24, 23, 0), verso_l_ora_solare);
+        let c = avvia(Modalita::Sonno, sonno, a);
+        assert_eq!(c.durata_ms, 9 * ORA);
+        assert_eq!(ora_di_fine(&c, a), "7:00");
+    }
+
+    #[test]
+    fn rotella_nei_limiti() {
+        let lavoro = predefinite(Modalita::Lavoro);
+        assert_eq!(ruota(lavoro, 3).durata, Durata::Minuti(65));
+        let con = |d| Regole { durata: d, ..lavoro };
+        assert_eq!(ruota(con(Durata::Minuti(5)), -1).durata, Durata::Minuti(5));
+        assert_eq!(ruota(con(Durata::Minuti(600)), 1).durata, Durata::Minuti(600));
+        assert_eq!(ruota(con(Durata::Minuti(50)), i32::MAX).durata, Durata::Minuti(MINUTI_MAX));
+        assert_eq!(ruota(con(Durata::Minuti(50)), i32::MIN).durata, Durata::Minuti(MINUTI_MIN));
+        assert_eq!(ruota(predefinite(Modalita::Sonno), 1).durata, Durata::FinoAlle(450));
+        assert_eq!(ruota(con(Durata::FinoAlle(1410)), 1).durata, Durata::FinoAlle(1410));
+        assert_eq!(ruota(con(Durata::FinoAlle(0)), -1).durata, Durata::FinoAlle(0));
+        assert_eq!(ruota(con(Durata::FinoAlle(420)), i32::MIN).durata, Durata::FinoAlle(0));
+        assert_eq!(ruota(con(Durata::FinoAlle(420)), i32::MAX).durata, Durata::FinoAlle(1410));
+        // Il resto delle regole non cambia.
+        assert_eq!(Regole { durata: lavoro.durata, ..ruota(lavoro, 2) }, lavoro);
+    }
+
+    #[test]
+    fn tempo_testo_breve() {
+        assert_eq!(tempo_testo(2_530_000), "42:10");
+        assert_eq!(tempo_testo(3_900_000), "1:05:00");
+        assert_eq!(tempo_testo(59_000), "0:59");
+        assert_eq!(tempo_testo(-5_000), "0:00");
+        for ms in [2_530_000, 3_900_000, 59_000, 0] {
+            assert_eq!(tempo_testo(ms), crate::claude::durata_breve(Duration::from_millis(ms as u64)));
+        }
+    }
+
+    #[test]
+    fn effetti_per_modalita_e_sistema() {
+        let e = effetti(&predefinite(Modalita::Lavoro), true);
+        assert_eq!(e, Effetti { solo_claude: true, pausa_musica: false, ritirata: false, guardiano: true });
+        assert!(effetti(&predefinite(Modalita::Sonno), true).pausa_musica);
+        assert!(!effetti(&predefinite(Modalita::Sonno), true).guardiano);
+        assert!(effetti(&predefinite(Modalita::Gioco), true).ritirata);
+        assert!(!effetti(&predefinite(Modalita::Lavoro), true).ritirata);
+        // Fuori da Windows: niente guardiano né pausa della musica, il resto sì.
+        let fuori = effetti(&predefinite(Modalita::Lavoro), false);
+        assert_eq!(fuori, Effetti { solo_claude: true, ..Effetti::default() });
+        let sonno = effetti(&predefinite(Modalita::Sonno), false);
+        assert_eq!(sonno, Effetti { solo_claude: true, ..Effetti::default() });
+        assert!(effetti(&predefinite(Modalita::Gioco), false).ritirata);
+    }
+
+    #[test]
+    fn testi_della_carta() {
+        let t = t0();
+        let lavoro = predefinite(Modalita::Lavoro);
+        // Fermo.
+        let r = riassunto(Modalita::Lavoro, &lavoro, None, t);
+        assert_eq!((r.tono, r.titolo.as_str(), r.sec.as_str()), (Tono::Calmo, "Pronto", "Lavoro · 50 min"));
+        let a = r.azione.as_ref().expect("azione");
+        assert_eq!((a.id, a.testo.as_str(), a.icona, a.delicata), (AVVIA, "Avvia", "play", false));
+        assert_eq!(r.r1.fatto, "Focus pronto");
+        assert_eq!(r.misura, None);
+        assert_eq!(controlla("focus", &r), Ok(()));
+        let r = riassunto(Modalita::Sonno, &predefinite(Modalita::Sonno), None, t);
+        assert_eq!((r.titolo.as_str(), r.sec.as_str()), ("Pronto", "Sonno · alle 7:00"));
+        assert_eq!(controlla("focus", &r), Ok(()));
+        // In corsa: avviato alle 14:52, fino alle 15:42.
+        let c = avvia(Modalita::Lavoro, lavoro, t);
+        let r = riassunto(Modalita::Lavoro, &lavoro, Some(&c), dopo(t, 8 * MIN));
+        assert_eq!((r.tono, r.titolo.as_str(), r.sec.as_str()), (Tono::Attivo, "Lavoro", "fino alle 15:42"));
+        let a = r.azione.as_ref().expect("azione");
+        assert_eq!((a.id, a.testo.as_str(), a.icona), (FERMA, "Ferma", "square"));
+        assert_eq!(r.r1.fatto, "Lavoro fino alle 15:42");
+        assert_eq!(controlla("focus", &r), Ok(()));
+        // La corsa vince sulla modalità scelta nell'elenco.
+        assert_eq!(riassunto(Modalita::Gioco, &predefinite(Modalita::Gioco), Some(&c), t).titolo, "Lavoro");
+        // In pausa a 8 min: ne restano 42.
+        let p = pausa(c, t.unix_ms + 8 * MIN);
+        let r = riassunto(Modalita::Lavoro, &lavoro, Some(&p), dopo(t, 20 * MIN));
+        assert_eq!((r.tono, r.titolo.as_str(), r.sec.as_str()), (Tono::Calmo, "Lavoro", "In pausa · 42 min"));
+        assert_eq!(r.azione.as_ref().map(|a| a.id), Some(FERMA));
+        assert_eq!(r.r1.fatto, "Lavoro in pausa");
+        assert_eq!(controlla("focus", &r), Ok(()));
+        // I minuti della pausa si arrotondano per eccesso: mai «0 min» con del tempo che resta.
+        let p = pausa(c, t.unix_ms + 50 * MIN - 1000);
+        assert_eq!(riassunto(Modalita::Lavoro, &lavoro, Some(&p), t).sec, "In pausa · 1 min");
+        let p = pausa(c, t.unix_ms + 8 * MIN - 1000);
+        assert_eq!(riassunto(Modalita::Lavoro, &lavoro, Some(&p), t).sec, "In pausa · 43 min");
+        // Da 1000 minuti in su (molti «+5 min») le ore, per eccesso.
+        let in_pausa = |rimasto_ms| Corsa { tempo: Tempo::Pausa { rimasto_ms }, ..c };
+        assert_eq!(riassunto(Modalita::Lavoro, &lavoro, Some(&in_pausa(999 * MIN)), t).sec, "In pausa · 999 min");
+        assert_eq!(riassunto(Modalita::Lavoro, &lavoro, Some(&in_pausa(1000 * MIN)), t).sec, "In pausa · 17 h");
+        assert_eq!(riassunto(Modalita::Lavoro, &lavoro, Some(&in_pausa(TETTO_MS)), t).sec, "In pausa · 34 h");
+        let piu_largo = riassunto(Modalita::Lavoro, &lavoro, Some(&in_pausa(998 * MIN)), t);
+        assert_eq!((piu_largo.sec.as_str(), controlla("focus", &piu_largo)), ("In pausa · 998 min", Ok(())));
+    }
+
+    #[test]
+    fn testi_della_carta_ai_limiti() {
+        for m in Modalita::TUTTE {
+            for durata in [Durata::Minuti(MINUTI_MAX), Durata::Minuti(MINUTI_MIN), Durata::FinoAlle(1410), Durata::FinoAlle(0)] {
+                let r = Regole { durata, ..predefinite(m) };
+                for (h, mi) in [(0, 0), (13, 28), (23, 59), (22, 58)] {
+                    let a = adesso(alle(12, 15, h, mi), scarto_fisso);
+                    let c = avvia(m, r, a);
+                    let piena = {
+                        let mut p = pausa(c, a.unix_ms);
+                        for _ in 0..1000 {
+                            p = piu_cinque(p, a.unix_ms);
+                        }
+                        p
+                    };
+                    for (stato, x) in [
+                        ("fermo", riassunto(m, &r, None, a)),
+                        ("in corsa", riassunto(m, &r, Some(&c), a)),
+                        ("in pausa", riassunto(m, &r, Some(&pausa(c, a.unix_ms)), a)),
+                        ("in pausa al tetto", riassunto(m, &r, Some(&piena), a)),
+                    ] {
+                        assert_eq!(controlla("focus", &x), Ok(()), "{m:?} {durata:?} {stato}: {x:?}");
+                        for testo in [&x.titolo, &x.sec, &x.sec_intera, &x.r1.fatto] {
+                            assert!(!testo.contains('…'), "{m:?} {durata:?} {stato}: «{testo}»");
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn attivita_con_rovescia() {
+        use crate::arbitro::Rovescia;
+        let t = t0();
+        let ora = Instant::now();
+        let c = avvia(Modalita::Lavoro, predefinite(Modalita::Lavoro), t);
+        let a = attivita(Some(&c), dopo(t, 10 * MIN), ora).expect("in corsa c'è");
+        assert_eq!(a.rovescia, Some(Rovescia::Fino(ora + Duration::from_secs(40 * 60))));
+        assert_eq!((a.modulo, a.id.as_str(), a.nome.as_str(), a.resto.as_str()), ("focus", "focus", "Lavoro", ""));
+        assert_eq!((a.dal, a.copertina), (None, false));
+        let p = pausa(c, t.unix_ms + 8 * MIN);
+        let a = attivita(Some(&p), dopo(t, 30 * MIN), ora).expect("in pausa c'è");
+        assert_eq!(a.rovescia, Some(Rovescia::Fermo(Duration::from_secs(42 * 60))));
+        assert_eq!((a.nome.as_str(), a.resto.as_str()), ("Lavoro", "in pausa"));
+        assert_eq!(attivita(None, t, ora), None);
+        // Finita: non è più un'attività (al suo posto arriva il fatto).
+        assert_eq!(attivita(Some(&c), dopo(t, 50 * MIN), ora), None);
+    }
+
+    #[test]
+    fn fatto_alla_fine() {
+        let t = Instant::now();
+        let c = avvia(Modalita::Lavoro, predefinite(Modalita::Lavoro), t0());
+        let f = fatto(&c, t);
+        assert_eq!((f.modulo, f.nome.as_str(), f.resto.as_str()), ("focus", "Focus finito", "Lavoro"));
+        assert_eq!((f.durata, f.finito, f.visto_alle), (Some(Duration::from_secs(50 * 60)), t, None));
+    }
+
+    #[test]
+    fn riassunto_dei_siti() {
+        assert_eq!(sito_riassunto(&["YouTube", "TikTok", "Instagram"]), "Blocca YouTube, TikTok +1");
+        assert_eq!(sito_riassunto(&[]), "Blocca le distrazioni");
+        assert_eq!(sito_riassunto(&["YouTube"]), "Blocca YouTube");
+        assert_eq!(sito_riassunto(&["YouTube", "TikTok"]), "Blocca YouTube, TikTok");
+        let tutti: Vec<&str> = SITI.iter().map(|s| s.nome).collect();
+        assert_eq!(sito_riassunto(&tutti), "Blocca YouTube, TikTok +7");
+    }
+
+    #[test]
+    fn siti_della_spec() {
+        let ids: Vec<&str> = SITI.iter().map(|s| s.id).collect();
+        assert_eq!(ids, ["youtube", "tiktok", "instagram", "x", "reddit", "facebook", "netflix", "twitch", "discord"]);
+        let nomi: Vec<&str> = SITI.iter().map(|s| s.nome).collect();
+        assert_eq!(nomi, ["YouTube", "TikTok", "Instagram", "X", "Reddit", "Facebook", "Netflix", "Twitch", "Discord"]);
+        let mut unici = ids.clone();
+        unici.sort_unstable();
+        unici.dedup();
+        assert_eq!(unici.len(), SITI.len(), "nessun doppione");
+    }
+
+    /// Le icone delle modalità e delle azioni della carta esistono in `pannello::icona` (un nome
+    /// sconosciuto darebbe un'immagine vuota in silenzio).
+    #[test]
+    fn icone_esistono() {
+        crate::test_ui::piattaforma_di_prova();
+        let t = t0();
+        let c = avvia(Modalita::Lavoro, predefinite(Modalita::Lavoro), t);
+        let azioni = [riassunto(Modalita::Lavoro, &predefinite(Modalita::Lavoro), None, t), riassunto(Modalita::Lavoro, &c.regole, Some(&c), t)];
+        let nomi = Modalita::TUTTE.iter().map(|m| m.icona()).chain(azioni.iter().filter_map(|r| r.azione.as_ref().map(|a| a.icona))).chain(["focus"]);
+        for nome in nomi {
+            assert!(crate::pannello::icona(nome).size().width > 0, "icona «{nome}»");
+        }
+    }
+}

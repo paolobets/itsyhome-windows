@@ -12,6 +12,7 @@ pub mod agenti;
 pub mod aggiornato;
 pub mod casa;
 pub mod collegamenti;
+pub mod focus;
 pub mod fuori_servizio;
 pub mod misura;
 pub mod modulo;
@@ -654,6 +655,41 @@ mod test {
             for r in [musica::riassunto(Some(&in_pausa), t), musica::riassunto(Some(&in_pausa), t + ora_e_dopo)] {
                 assert!(![&r.titolo, &r.sec, &r.sec_intera].into_iter().any(|x| sembra_cronometro(x)), "{r:?}");
             }
+        }
+        // Il Focus (G2, Task 1), con una regola propria: la sua carta dice «Lavoro · 50 min» da
+        // fermo e «In pausa · 42 min» (minuti che non scorrono), e in corsa l'ora di fine, che è un
+        // «n:nn» ma non un cronometro. Il riassunto in corsa è lo stesso a `t` e a `t + 59 s` e,
+        // tolta l'ora di fine, nessun testo sembra un cronometro.
+        {
+            use chrono::NaiveDate;
+            use focus::{avvia, ora_di_fine, pausa, predefinite, riassunto, Adesso, Modalita};
+            let sembra_cronometro = |t: &str| {
+                let c: Vec<char> = t.chars().collect();
+                c.windows(3).any(|w| w[0].is_ascii_digit() && w[1] == ':' && w[2].is_ascii_digit())
+            };
+            fn scarto(_: chrono::NaiveDateTime) -> i32 {
+                60
+            }
+            let locale = NaiveDate::from_ymd_opt(2026, 12, 15).unwrap().and_hms_opt(14, 52, 0).unwrap();
+            let t = Adesso { unix_ms: locale.and_utc().timestamp_millis() - 3_600_000, locale, scarto };
+            let poi = Adesso { unix_ms: t.unix_ms + 59_000, locale: locale + chrono::TimeDelta::seconds(59), scarto };
+            for m in Modalita::TUTTE {
+                let regole = predefinite(m);
+                let c = avvia(m, regole, t);
+                let (a, b) = (riassunto(m, &regole, Some(&c), t), riassunto(m, &regole, Some(&c), poi));
+                assert_eq!(a, b, "{m:?}: il testo in corsa non scorre coi secondi");
+                let fine = ora_di_fine(&c, t);
+                assert!(a.sec.contains(&fine), "{m:?}: «{}» dice l'ora di fine {fine}", a.sec);
+                let p = pausa(c, t.unix_ms + 8 * 60_000);
+                for r in [&a, &riassunto(m, &regole, None, t), &riassunto(m, &regole, Some(&p), t)] {
+                    for testo in [&r.titolo, &r.sec, &r.sec_intera, &r.r1.fatto] {
+                        let senza_fine = testo.replace(&fine, "");
+                        assert!(!sembra_cronometro(&senza_fine), "{m:?}: «{testo}» sembra un cronometro");
+                    }
+                }
+            }
+            // Il controllo scatta davvero: una seconda ora nel testo resta dopo aver tolto la fine.
+            assert!(sembra_cronometro(&"fino alle 15:42 · 42:10".replace("15:42", "")), "il controllo deve scattare");
         }
         let radice = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("ui/guscio");
         for file in ["carta.slint", "panoramica.slint"] {

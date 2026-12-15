@@ -206,6 +206,7 @@ pub fn attivita(brano: Option<&Brano>, ora: Instant) -> Option<Attivita> {
         dal: None,
         iniziata: b.dal,
         copertina: b.copertina,
+        rovescia: None,
     })
 }
 

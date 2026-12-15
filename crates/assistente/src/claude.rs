@@ -350,6 +350,7 @@ pub fn attivita_di_agenti(s: &Sessioni, ora: Instant) -> Vec<crate::arbitro::Att
             dal: x.lavora_da,
             iniziata: x.lavora_da.unwrap_or(x.ultimo),
             copertina: false,
+            rovescia: None,
         })
         .collect()
 }
@@ -2041,6 +2042,7 @@ mod test {
                 dal: Some(t),
                 iniziata: t,
                 copertina: false,
+                rovescia: None,
             }]
         );
         let fatti = fatti_di_agenti(&s, ora);

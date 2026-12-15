@@ -9782,6 +9782,7 @@ mod accessibilita {
                 dal: Some(t),
                 iniziata: t + std::time::Duration::from_secs(i as u64),
                 copertina: false,
+                rovescia: None,
             })
             .collect();
         let a = crate::attenzione::Attese::default();
@@ -9894,7 +9895,7 @@ mod accessibilita {
     fn musica_nella_pillola(p: &Pillola, copertina: bool) {
         use crate::arbitro::{Arbitro, Attivita};
         let t = std::time::Instant::now();
-        let at = [Attivita { modulo: "musica", id: "musica".into(), nome: "Yellow".into(), resto: "Queen".into(), dal: None, iniziata: t, copertina }];
+        let at = [Attivita { modulo: "musica", id: "musica".into(), nome: "Yellow".into(), resto: "Queen".into(), dal: None, iniziata: t, copertina, rovescia: None }];
         let a = crate::attenzione::Attese::default();
         let m = Arbitro::default().scegli(&a, &at, &[], &["agenti", "musica"], false, t);
         let mut vista = crate::pillola::da_mostra(crate::umore::Umore::Tranquillo, &m, &a, &at, &[]);
@@ -10002,7 +10003,7 @@ mod accessibilita {
         // Un'attività di Claude: nessuna zona, il punto della copertina apre il pannello.
         eventi.borrow_mut().clear();
         let t = std::time::Instant::now();
-        let at = [crate::arbitro::Attivita { modulo: "agenti", id: "x".into(), nome: "my-shop".into(), resto: "Modifica".into(), dal: Some(t), iniziata: t, copertina: false }];
+        let at = [crate::arbitro::Attivita { modulo: "agenti", id: "x".into(), nome: "my-shop".into(), resto: "Modifica".into(), dal: Some(t), iniziata: t, copertina: false, rovescia: None }];
         let a = crate::attenzione::Attese::default();
         let m = crate::arbitro::Arbitro::default().scegli(&a, &at, &[], &["agenti"], false, t);
         crate::pillola::imposta(&p, &crate::pillola::da_mostra(crate::umore::Umore::Tranquillo, &m, &a, &at, &[]));

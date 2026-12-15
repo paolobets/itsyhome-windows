@@ -73,7 +73,7 @@ thread_local! {
 }
 
 /// Le icone che Rust passa all'interfaccia: un solo elenco, nome e SVG insieme.
-const ICONE_SVG: [(&str, &[u8]); 25] = [
+const ICONE_SVG: [(&str, &[u8]); 33] = [
     ("panoramica", include_bytes!("../assets/icone/panoramica.svg")),
     // Il modulo Agenti (ridisegno F1): il terminale di Lucide (ISC).
     ("agenti", include_bytes!("../assets/icone/lucide/terminal.svg")),
@@ -86,6 +86,17 @@ const ICONE_SVG: [(&str, &[u8]); 25] = [
     // Le azioni della carta Musica (G1, Task 2; Lucide «play» e «pause», ISC).
     ("play", include_bytes!("../assets/icone/lucide/play.svg")),
     ("pause", include_bytes!("../assets/icone/lucide/pause.svg")),
+    // Il modulo Focus (G2, Task 1; Lucide, ISC): il timer per il modulo, il quadrato di «Ferma»,
+    // le quattro modalità (`focus::Modalita::icona`: briefcase, book-open, moon, gamepad-2) e le
+    // righe-interruttore della pagina (lo scudo di «Blocca…», il campanello di «Solo Claude»).
+    ("focus", include_bytes!("../assets/icone/lucide/timer.svg")),
+    ("square", include_bytes!("../assets/icone/lucide/square.svg")),
+    ("lavoro", include_bytes!("../assets/icone/lucide/briefcase.svg")),
+    ("studio", include_bytes!("../assets/icone/lucide/book-open.svg")),
+    ("sonno", include_bytes!("../assets/icone/lucide/moon.svg")),
+    ("gioco", include_bytes!("../assets/icone/lucide/gamepad-2.svg")),
+    ("scudo", include_bytes!("../assets/icone/lucide/shield.svg")),
+    ("campanello", include_bytes!("../assets/icone/lucide/bell.svg")),
     // Fonte «prova» delle voci in attesa (un campanello).
     ("avviso", include_bytes!("../assets/icone/avviso.svg")),
     // L'azione «Spegni tutte» della carta Casa (ridisegno F1).
