@@ -7469,6 +7469,38 @@ mod accessibilita {
         assert_eq!(p.get_elenco_fuoco(), 2);
     }
 
+    /// Revisione finale G2, M4: da tastiera, «Ferma» (il terzo pulsante) sparisce con la corsa;
+    /// il fuoco non deve cadere su «Avvia», o un secondo Invio (o la ripetizione del tasto) farebbe
+    /// ripartire subito una corsa. Va sul valore, dove Invio non fa nulla.
+    #[test]
+    fn dopo_ferma_il_fuoco_non_va_su_avvia() {
+        use crate::moduli::focus::{self, Modalita};
+        use slint::platform::Key;
+        let a = adesso_focus();
+        let corsa = focus::avvia(Modalita::Lavoro, focus::predefinite(Modalita::Lavoro), a);
+        let (p, eventi) = pannello_focus(Modalita::Lavoro, Some(&corsa));
+        // → nel dettaglio (su «Pausa»), ↓ ↓ su «Ferma», Invio.
+        tasto(&p, Key::RightArrow);
+        tasto(&p, Key::DownArrow);
+        tasto(&p, Key::DownArrow);
+        slint::platform::update_timers_and_animations();
+        assert_eq!(etichetta_col_fuoco(&p), "Ferma");
+        tasto(&p, Key::Return);
+        assert_eq!(*eventi.borrow(), ["focus focus.ferma"]);
+        // Rust risponde: la corsa non c'è più, il dettaglio torna da fermo.
+        let d = focus::dettaglio(Modalita::Lavoro, &focus::predefinite(Modalita::Lavoro), None, a, true, &siti(), None);
+        p.set_elenco_righe(ModelRc::new(VecModel::from(focus::righe_pagina(None))));
+        p.set_focus_ordine(ModelRc::new(VecModel::from(focus::ordine_dettaglio(&d))));
+        p.set_focus_dettaglio(dettaglio_ui(&d));
+        slint::platform::update_timers_and_animations();
+        assert_eq!(etichetta_col_fuoco(&p), "Lavoro, 50 minuti, usa su e giù per cambiare");
+        // Un secondo Invio non avvia nulla.
+        eventi.borrow_mut().clear();
+        tasto(&p, Key::Return);
+        slint::platform::update_timers_and_animations();
+        assert!(eventi.borrow().is_empty(), "{:?}", eventi.borrow());
+    }
+
     /// Revisione di G2.5 (3): i bersagli del dettaglio con un valore sono un pool fisso: dentro
     /// `DettaglioValore` nessun elemento sta in un `if` o in un `for`, tranne l'anello del valore
     /// (un disegno, non un bersaglio). Lo spinbox e il testo del valore sono due elementi fissi.

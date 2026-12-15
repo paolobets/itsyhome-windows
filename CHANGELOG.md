@@ -11,6 +11,7 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ### Fixed (G2, correzioni della revisione finale)
 - Il timer da 1 s della pillola per il cronometro di Claude gira solo se la pillola mostra un'attività **di Agenti**: con Claude al lavoro e davanti il Focus in pausa (sotto il Non disturbare) o la Musica, Claude è solo nel «+N» e il timer resta fermo (la Musica torna al suo passo da 2 s). Test `claude_al_lavoro_sotto_il_focus_in_pausa_senza_timer` (M1).
+- Pagina Focus da tastiera: dopo «Ferma» il fuoco va sul valore (dove Invio non fa nulla) e non più su «Avvia», così un secondo Invio o la ripetizione del tasto non fanno ripartire la corsa. Test `dopo_ferma_il_fuoco_non_va_su_avvia` (M4).
 
 ### Added (G2, Task 1: il Focus come funzione pura)
 - **Il Focus** (`moduli::focus`, su ogni sistema; non ancora collegato: lo fanno i task successivi di G2): quattro modalità con le regole di serie di spec §7.1 (Lavoro 50 min, Studio 25, Sonno fino alle 7:00, Gioco 120 con la pillola che si ritira); la rotella sul tempo (±5 min entro 5–600; il Sonno ±30 min da 0:00 a 23:30); avvio, pausa, ripresa e «+5 min» (anche in pausa, mai oltre il tetto di 34 h).

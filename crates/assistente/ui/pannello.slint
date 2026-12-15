@@ -859,7 +859,9 @@ export component Pannello inherits Window {
     // Le righe sono del Focus solo con `elenco-modulo` «focus». La riga scelta è la modalità (la
     // scrive Rust; ↑/↓ e il clic la chiedono con `focus.scegli`). Nel dettaglio il bersaglio col
     // fuoco è un numero di `focus-ordine` (Rust); uno non più presente (il pulsante premuto ha
-    // cambiato i pulsanti) passa al primo pulsante, o al primo bersaglio.
+    // cambiato i pulsanti) passa al valore se c'è (da fermo: Invio lì non fa nulla, così dopo
+    // «Ferma» un secondo Invio non fa ripartire la corsa; revisione finale G2, M4), poi al primo
+    // pulsante, o al primo bersaglio.
     property <bool> focus-pieno: elenco-modulo == "focus" && elenco-righe.length > 0;
     property <int> focus-n: min(7, focus-ordine.length);
     pure function focus-posto(b: int) -> int {
@@ -869,7 +871,7 @@ export component Pannello inherits Window {
             : focus-n > 6 && focus-ordine[6] == b ? 6 : -1;
     }
     property <int> focus-bersaglio: focus-n == 0 ? -1 : focus-posto(dettaglio-fuoco) >= 0 ? dettaglio-fuoco
-        : focus-posto(10) >= 0 ? 10 : focus-ordine[0];
+        : focus-posto(0) >= 0 ? 0 : focus-posto(10) >= 0 ? 10 : focus-ordine[0];
     // Il lato col fuoco: 1 (il dettaglio) solo se il dettaglio ha un bersaglio.
     property <int> focus-lato: elenco-lato == 1 && focus-n > 0 ? 1 : 0;
     // La riga scelta col clic o con ↑/↓: la modalità si chiede a Rust.
