@@ -321,12 +321,12 @@ component RigaInterruttore inherits Rectangle {
 }
 
 // Il dettaglio con un valore (G2.5, D10; la pagina Focus): in alto a sinistra il valore in mono
-// 40 (uno spinbox per Narrator se `ruotabile`: rotella e ↑/↓ lo cambiano), sotto la sua riga
-// tenue; a destra, alla stessa quota, fino a tre pulsanti (il primo primario); se non ci stanno
-// accanto al valore (un valore lungo, «1:05:00»), vanno sotto. Poi fino a tre righe-interruttore,
-// la nota (12 tenue) e il piede (vuoto = non c'è). Pool fisso: 1 + 3 + 3 bersagli, pulsanti e
-// righe mai in un `if` o in un `for` (lo spinbox sta in un `if` solo perché il ruolo è costante: il
-// fuoco ci arriva per proprietà, non per id). `bersaglio`: chi ha il fuoco da tastiera (0 il
+// 40 (26 se un tempo lungo non ci sta accanto ai pulsanti; uno spinbox per Narrator se
+// `ruotabile`: rotella e ↑/↓ lo cambiano), sotto la sua riga tenue; a destra, alla stessa quota,
+// fino a tre pulsanti (il primo primario). Poi fino a tre righe-interruttore, la nota (12 tenue) e
+// il piede (vuoto = non c'è). Pool fisso: 1 + 3 + 3 bersagli, mai in un `if` o in un `for` (lo
+// spinbox e il testo del valore sono due elementi fissi, uno solo visibile: il ruolo accessibile è
+// costante; test `dettaglio_valore_pool_fisso`). `bersaglio`: chi ha il fuoco da tastiera (0 il
 // valore, 10 + i i pulsanti, 20 + i gli interruttori, -1 nessuno); l'ordine lo decide Rust
 // (`focus::ordine_dettaglio`), la tastiera la governa il pannello.
 export component DettaglioValore inherits Rectangle {
@@ -341,16 +341,28 @@ export component DettaglioValore inherits Rectangle {
     property <length> spazio: 8px;
     property <length> largo-pulsanti: (n-pulsanti > 0 ? p0.width : 0px) + (n-pulsanti > 1 ? p1.width + spazio : 0px)
         + (n-pulsanti > 2 ? p2.width + spazio : 0px);
-    property <bool> in-riga: valore-testo.preferred-width + 16px + largo-pulsanti <= root.width;
+    // Una sola disposizione, sempre nei 224 della pagina (test `dettaglio_valore_sta_nella_pagina`):
+    // valore 0–48 coi pulsanti accanto, a destra (centrati sul valore); la riga sotto 48–64; le
+    // righe da 68 (fino a 3 × 40 = 188); la nota (16) a 192; il piede (16, G3.3) subito sotto, fino
+    // a 224. Il valore è a 40 se ci sta accanto ai pulsanti; un tempo lungo («10:00:00» con
+    // «Riprendi», «+5 min», «Ferma») scende al valore mono delle carte (26), mai sotto i pulsanti.
+    property <bool> grande: misura-grande.preferred-width + 16px + largo-pulsanti <= root.width;
     property <length> alto-valore: 48px;
-    // Accanto al valore: la riga sotto sotto di lui (16), le righe da 68. Sotto il valore: la riga
-    // sotto accanto a lui, i pulsanti da 48, le righe da 88. In tutti e due i casi, con tre righe e
-    // la nota, il dettaglio sta nei 224 della pagina (test `dettaglio_valore_sta_nella_pagina`).
-    property <length> y-pulsanti: in-riga ? (alto-valore - Tema.pulsante-alto) / 2 : alto-valore;
-    property <length> y-righe: in-riga ? alto-valore + 20px : y-pulsanti + Tema.pulsante-alto + 8px;
+    property <length> y-pulsanti: (alto-valore - Tema.pulsante-alto) / 2;
+    property <length> y-righe: alto-valore + 20px;
     property <length> y-nota: y-righe + n-interruttori * 40px + (n-interruttori > 0 ? 4px : 0px);
-    // I pulsanti da destra (accanto al valore) o da sinistra (sotto).
-    property <length> x-pulsanti: in-riga ? root.width - largo-pulsanti : 0px;
+    property <length> x-pulsanti: root.width - largo-pulsanti;
+
+    // Solo per misurare il valore al corpo grande (non si vede, Narrator non lo legge).
+    misura-grande := Text {
+        visible: false;
+        text: root.dati.valore;
+        font-family: Tema.carattere-mono;
+        font-weight: 500;
+        font-size: Tema.testo-valore-grande;
+        letter-spacing: Tema.traccia-valore-mono;
+        accessible-role: none;
+    }
 
     valore-el := Rectangle {
         x: 0;
@@ -359,16 +371,27 @@ export component DettaglioValore inherits Rectangle {
         height: root.alto-valore;
 
         // Il ruolo accessibile è una costante in Slint: lo spinbox (da fermo) e il testo (in corsa)
-        // sono due elementi. Il fuoco va solo allo spinbox (il valore in corsa non è un bersaglio).
-        if root.dati.ruotabile: Rectangle {
+        // sono due elementi fissi, uno solo visibile. Il fuoco va solo allo spinbox (il valore in
+        // corsa non è un bersaglio).
+        Rectangle {
+            visible: root.dati.ruotabile;
             accessible-role: spinbox;
             accessible-label: root.dati.narratore-valore;
             accessible-value: root.dati.valore;
-            accessible-action-increment => { root.ruota(1); }
-            accessible-action-decrement => { root.ruota(-1); }
-            Fuoco { chiede: root.bersaglio == 0; }
+            accessible-action-increment => {
+                if (root.dati.ruotabile) {
+                    root.ruota(1);
+                }
+            }
+            accessible-action-decrement => {
+                if (root.dati.ruotabile) {
+                    root.ruota(-1);
+                }
+            }
+            Fuoco { chiede: root.dati.ruotabile && root.bersaglio == 0; }
         }
-        if !root.dati.ruotabile: Rectangle {
+        Rectangle {
+            visible: !root.dati.ruotabile;
             accessible-role: text;
             accessible-label: root.dati.narratore-valore;
         }
@@ -380,7 +403,7 @@ export component DettaglioValore inherits Rectangle {
             vertical-alignment: center;
             font-family: Tema.carattere-mono;
             font-weight: 500;
-            font-size: Tema.testo-valore-grande;
+            font-size: root.grande ? Tema.testo-valore-grande : Tema.testo-valore-mono;
             letter-spacing: Tema.traccia-valore-mono;
             color: Tema.testo;
             accessible-role: none;
@@ -404,10 +427,10 @@ export component DettaglioValore inherits Rectangle {
     }
 
     Text {
-        x: root.in-riga ? 0px : valore-el.width + 12px;
-        y: root.in-riga ? root.alto-valore : 0px;
-        width: root.in-riga ? max(0px, root.x-pulsanti - 16px) : max(0px, root.width - self.x);
-        height: root.in-riga ? 16px : root.alto-valore;
+        x: 0;
+        y: root.alto-valore;
+        width: max(0px, root.x-pulsanti - 16px);
+        height: 16px;
         text: root.dati.sotto;
         vertical-alignment: center;
         overflow: elide;
@@ -504,7 +527,7 @@ export component DettaglioValore inherits Rectangle {
 
     Text {
         x: 0;
-        y: nota-testo.y + nota-testo.height + (root.dati.nota != "" ? 4px : 0px);
+        y: nota-testo.y + nota-testo.height;
         width: root.width;
         height: 16px;
         visible: root.dati.piede != "";
@@ -604,8 +627,8 @@ export component ImpiantoElencoDettaglio inherits Rectangle {
     }
 
     // Il dettaglio con un valore parte dall'alto, accanto al titolo della testata (che non arriva
-    // alla colonna del dettaglio: `SPAZIO_R1` 320 < 346): così il valore, i pulsanti, tre righe e
-    // la nota stanno nei 224 della pagina.
+    // alla colonna del dettaglio: `SPAZIO_R1` 320 < 346): così il valore, i pulsanti, tre righe,
+    // la nota e il piede stanno nei 224 della pagina.
     if root.righe.length > 0 && root.dettaglio-valore: DettaglioValore {
         x: root.x-dettaglio;
         y: 0;

@@ -699,7 +699,7 @@ impl Ponte {
     /// Fuori da Windows: il pannello sulla vista Claude. Già aperto: ci si porta; chiuso: si apre e
     /// `pannello_aperto` lo mette sulla vista Claude (un pannello nuovo parte dalla panoramica).
     #[cfg(any(not(windows), test))]
-    fn apri_la_vista_claude(&self) {
+    pub(super) fn apri_la_vista_claude(&self) {
         let aperto = self.pannello.borrow().upgrade();
         match aperto {
             Some(p) => {

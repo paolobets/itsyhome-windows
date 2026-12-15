@@ -94,6 +94,18 @@ impl Ponte {
             let config = self.casa.con_config(|c| c.moduli.clone());
             self.registro.borrow_mut().ricostruisci(&config);
             self.avvia_o_ferma(id, acceso);
+            // Spento con la sua pagina aperta (revisione di G2.5): il pannello torna alla
+            // Panoramica (fuoco sulla sua scheda) e, subito, la pagina si chiude come in
+            // `pannello_aperto` (il `vista-cambiata` di Slint è differito): righe tolte, timer fermi.
+            if !acceso {
+                let aperto = self.pannello.borrow().upgrade().filter(|p| p.get_vista() == id);
+                if let Some(p) = aperto {
+                    p.invoke_vai_alla_vista("panoramica".into());
+                    self.vista_claude(false);
+                    self.vista_coda(false);
+                    self.vista_pagina("panoramica");
+                }
+            }
             // Fuori dal prestito (D26): gli effetti che il Focus spento ha messo in coda (D14), la
             // corsa tolta dal disco e, riacceso, la sua carta («Pronto»: non aspetta dati).
             if id == FOCUS.id {

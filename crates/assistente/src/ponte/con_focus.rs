@@ -244,8 +244,10 @@ impl ModuloFocus {
             focus::PAUSA => self.corsa = self.corsa.map(|c| focus::pausa(c, ms)),
             focus::RIPRENDI => self.corsa = self.corsa.map(|c| focus::riprendi(c, ms)),
             focus::PIU_CINQUE => self.corsa = self.corsa.map(|c| focus::piu_cinque(c, ms)),
+            // In corsa la scelta non cambia (revisione di G2.5): la riga scelta è la modalità che
+            // corre, e un clic su un'altra non deve cambiare in silenzio quella salvata.
             focus::SCEGLI => {
-                if let Some(m) = Modalita::da_id(riga) {
+                if let Some(m) = Modalita::da_id(riga).filter(|_| self.corsa.is_none()) {
                     self.scelta = m;
                 }
             }
@@ -501,8 +503,14 @@ impl Ponte {
     /// (`elenco-modulo` «focus») e il nome dell'elenco, poi le righe, la riga scelta, la testata (il
     /// `r1.fatto` della carta) e il dettaglio. Vero se la pagina è aperta con una corsa che scorre
     /// (il timer della pagina serve); col Focus spento la pagina resta com'è e il timer no.
+    ///
+    /// Le righe sono di chi lo dice `elenco-modulo`: si legge dal pannello vivo. Regge perché
+    /// `pannello_chiuso` trova sempre il pannello ancora vivo (chiude la pagina con
+    /// `vista_pagina("")` prima di dimenticarlo) e un pannello nuovo riparte dai valori di serie.
+    /// Con la vista Agenti già chiesta (`vista_claude`, prima che il `vista-cambiata` differito di
+    /// Slint chiuda questa pagina) non si scrive nulla: le righe sono di Agenti.
     fn scrivi_pagina_focus(&self) -> bool {
-        if self.pagina_aperta.get() != Some(FOCUS.id) {
+        if self.pagina_aperta.get() != Some(FOCUS.id) || self.vista_claude.get() {
             return false;
         }
         let Some(p) = self.pannello.borrow().upgrade() else { return false };
@@ -1436,5 +1444,66 @@ pub(crate) mod test {
         // Da Focus a Casa: le righe del Focus si tolgono.
         vai(&p, &pn, "casa");
         assert!(ids(&pn).is_empty());
+    }
+
+    /// Revisione di G2.5 (1): il Focus spento dalle Impostazioni mentre la sua pagina è aperta
+    /// riporta il pannello alla Panoramica, subito: righe tolte, timer fermo, nessuna pagina
+    /// aperta. Con un'altra vista aperta il pannello resta dov'è.
+    #[test]
+    fn focus_spento_a_pagina_aperta_torna_alla_panoramica() {
+        let (_s, p, _pillola, _d) = ponte_di_prova();
+        let _effetti = p.con_focus(orologio(alle(14, 52)));
+        let pn = pannello(&p);
+        vai(&p, &pn, "focus");
+        p.azione_pagina("focus", AVVIA, "");
+        assert!(p.timer_pagina_focus.running());
+        p.cambia_modulo_attivo("focus", false);
+        assert_eq!(pn.get_vista(), "panoramica");
+        assert_eq!(pn.get_elenco_righe().row_count(), 0, "righe del Focus tolte");
+        assert!(!p.timer_pagina_focus.running(), "timer fermo");
+        assert_eq!(p.pagina_aperta.get(), None);
+        // Riacceso, da un'altra vista: spento di nuovo, la vista non cambia.
+        p.cambia_modulo_attivo("focus", true);
+        vai(&p, &pn, "casa");
+        p.cambia_modulo_attivo("focus", false);
+        assert_eq!(pn.get_vista(), "casa");
+    }
+
+    /// Revisione di G2.5 (2): in corsa «focus.scegli» non cambia la scelta (né quella salvata):
+    /// dopo «Ferma» la pagina mostra la modalità di prima.
+    #[test]
+    fn scegli_in_corsa_non_cambia_la_scelta() {
+        let (_s, p, _pillola, _d) = ponte_di_prova();
+        let _effetti = p.con_focus(orologio(alle(14, 52)));
+        let pn = pannello(&p);
+        vai(&p, &pn, "focus");
+        p.azione_pagina("focus", AVVIA, "");
+        p.azione_pagina("focus", SCEGLI, "studio");
+        assert_eq!(p.casa.con_config(|c| c.focus.scelta.clone()), "lavoro", "la scelta salvata resta Lavoro");
+        assert_eq!(pn.get_elenco_fuoco(), 0);
+        p.azione_pagina("focus", FERMA, "");
+        assert_eq!((pn.get_elenco_fuoco(), valore(&pn)), (0, "50:00".into()), "di nuovo Lavoro");
+    }
+
+    /// Revisione di G2.5 (6): fra `set_vista("agenti")` e il `vista-cambiata` differito di Slint la
+    /// pagina Focus risulta ancora aperta; un giro del suo timer (o un cambio del Focus) non deve
+    /// riscrivere sopra le righe di Agenti.
+    #[test]
+    fn la_pagina_focus_non_scrive_sopra_agenti() {
+        let (_s, p, _pillola, _d) = ponte_di_prova();
+        let _effetti = p.con_focus(orologio(alle(14, 52)));
+        p.casa.aggiorna_config(|c| c.claude.collegato = true);
+        evento_claude(&p);
+        let pn = pannello(&p);
+        vai(&p, &pn, "focus");
+        p.azione_pagina("focus", AVVIA, "");
+        p.apri_la_vista_claude();
+        assert_eq!(p.pagina_aperta.get(), Some("focus"), "la vista nuova non è ancora arrivata al ponte");
+        p.pagina_focus_al_secondo();
+        assert_eq!((p.pagina_aperta.get(), p.elenco_righe.row_count()), (Some("focus"), 1), "al giro del timer");
+        p.azione_pagina("focus", PAUSA, "");
+        let ids: Vec<String> = pn.get_elenco_righe().iter().map(|r| r.id.to_string()).collect();
+        assert_eq!((pn.get_elenco_modulo().as_str(), ids), ("agenti", vec![crate::claude::id_sessione("a")]));
+        assert!(!p.timer_pagina_focus.running());
     }
 }

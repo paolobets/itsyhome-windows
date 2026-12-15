@@ -785,6 +785,9 @@ export component Pannello inherits Window {
     // stessa sessione o sulla più vicina). Il lato col fuoco vale solo se il suo elemento c'è:
     // «Dettagli» sparito (la chiave tolta) o un dettaglio senza pulsante riportano all'elenco;
     // senza elenco il fuoco sta sul pulsante dello stato, o su quello della testata.
+    // La sintesi della testata di Agenti: la sua solo con le sue righe (revisione di G2.5).
+    property <SintesiUi> sintesi-vuota;
+    property <SintesiUi> sintesi-agenti: elenco-modulo == "agenti" ? elenco-sintesi : sintesi-vuota;
     // Le righe del Focus (`elenco-modulo`) non sono mai di Agenti: con quelle, niente elenco qui.
     property <bool> elenco-pieno: elenco-modulo == "agenti" && elenco-stato.tipo == TipoStatoPaginaUi.pieno
         && elenco-righe.length > 0;
@@ -2514,17 +2517,19 @@ export component Pannello inherits Window {
                         x: 0;
                         y: 0;
                         width: parent.width;
-                        titolo: root.elenco-sintesi.titolo;
-                        sotto: root.elenco-sintesi.sotto;
-                        tono: root.elenco-sintesi.tono;
-                        l1: root.elenco-sintesi.l1;
-                        l2: root.elenco-sintesi.l2;
-                        spesa: root.elenco-sintesi.spesa;
-                        spesa-nota: root.elenco-sintesi.spesa-nota;
-                        azione-testo: root.elenco-sintesi.azione-testo;
-                        azione-nome: root.elenco-sintesi.azione-nome;
-                        azione-primaria: root.elenco-sintesi.azione-primaria;
-                        azione-icona: root.elenco-sintesi.azione-icona;
+                        // La sintesi è di Agenti solo con le sue righe (`elenco-modulo`): quella
+                        // del Focus non si vede mai qui.
+                        titolo: root.sintesi-agenti.titolo;
+                        sotto: root.sintesi-agenti.sotto;
+                        tono: root.sintesi-agenti.tono;
+                        l1: root.sintesi-agenti.l1;
+                        l2: root.sintesi-agenti.l2;
+                        spesa: root.sintesi-agenti.spesa;
+                        spesa-nota: root.sintesi-agenti.spesa-nota;
+                        azione-testo: root.sintesi-agenti.azione-testo;
+                        azione-nome: root.sintesi-agenti.azione-nome;
+                        azione-primaria: root.sintesi-agenti.azione-primaria;
+                        azione-icona: root.sintesi-agenti.azione-icona;
                         fuoco-azione: da-tastiera && zona == Zona.contenuto && vista == "agenti" && root.elenco-lato-valido < 0;
                         azione => {
                             da-tastiera = false;

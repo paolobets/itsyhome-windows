@@ -7280,13 +7280,23 @@ mod accessibilita {
         scelta: crate::moduli::focus::Modalita,
         corsa: Option<&crate::moduli::focus::Corsa>,
     ) -> (Pannello, std::rc::Rc<std::cell::RefCell<Vec<String>>>) {
+        pannello_focus_con(scelta, corsa, "")
+    }
+
+    /// Come `pannello_focus`, col piede `piede` (G3.3: la riga dei conteggi).
+    fn pannello_focus_con(
+        scelta: crate::moduli::focus::Modalita,
+        corsa: Option<&crate::moduli::focus::Corsa>,
+        piede: &str,
+    ) -> (Pannello, std::rc::Rc<std::cell::RefCell<Vec<String>>>) {
         use crate::moduli::focus;
         piattaforma_di_prova();
         let p = pannello();
         p.set_schede(schede());
         p.window().dispatch_event(slint::platform::WindowEvent::WindowActiveChanged(true));
         p.global::<crate::Fuochi>().set_pronti(true);
-        let d = focus::dettaglio(scelta, &focus::predefinite(scelta), corsa, adesso_focus(), true, &siti(), None);
+        let mut d = focus::dettaglio(scelta, &focus::predefinite(scelta), corsa, adesso_focus(), true, &siti(), None);
+        d.piede = piede.to_owned();
         p.set_elenco_modulo("focus".into());
         p.set_nome_elenco("Modalità".into());
         p.set_elenco_righe(ModelRc::new(VecModel::from(focus::righe_pagina(corsa))));
@@ -7351,30 +7361,42 @@ mod accessibilita {
         );
     }
 
-    /// G2.5: in corsa, in pausa, col Gioco e un tempo lungo («2:00:00») i pulsanti vanno sotto il
-    /// valore, e il dettaglio (valore, tre pulsanti, tre righe, la nota) sta tutto nella colonna e
-    /// nei 224 della pagina (y da 44 a 268). Gli interruttori si vedono ma non si azionano.
+    /// G2.5 e revisione (4): in ogni caso il dettaglio (valore, tre pulsanti, tre righe, la nota e
+    /// il piede di G3.3 con i conteggi) sta tutto nella colonna e nei 224 della pagina (y da 44 a
+    /// 268). Il caso peggiore: il Gioco in pausa con «10:00:00», «Riprendi», la nota e il piede.
+    /// Gli interruttori in corsa si vedono ma non si azionano.
     #[test]
     fn dettaglio_valore_sta_nella_pagina() {
         use crate::moduli::focus::{self, Modalita};
         let a = adesso_focus();
+        let lungo = focus::Regole { durata: focus::Durata::Minuti(600), ..focus::predefinite(Modalita::Gioco) };
+        let peggiore = focus::pausa(focus::avvia(Modalita::Gioco, lungo, a), a.unix_ms);
         let gioco = focus::pausa(focus::avvia(Modalita::Gioco, focus::predefinite(Modalita::Gioco), a), a.unix_ms);
         let lavoro = focus::avvia(Modalita::Lavoro, focus::predefinite(Modalita::Lavoro), a);
-        for (corsa, valore) in [(Some(&gioco), "2:00:00"), (Some(&lavoro), "50:00"), (None, "50:00")] {
-            let (p, _) = pannello_focus(Modalita::Lavoro, corsa);
+        let piede = "Oggi: 12 fermate · 3 volte indietro";
+        for (corsa, valore) in [(Some(&peggiore), "10:00:00"), (Some(&gioco), "2:00:00"), (Some(&lavoro), "50:00"), (None, "50:00")] {
+            let (p, _) = pannello_focus_con(Modalita::Lavoro, corsa, piede);
             assert_eq!(p.get_focus_dettaglio().valore, valore);
-            let mut nomi = vec![p.get_focus_dettaglio().narratore_valore.to_string()];
+            let mut nomi = vec![p.get_focus_dettaglio().narratore_valore.to_string(), piede.to_owned()];
             nomi.extend(p.get_focus_dettaglio().pulsanti.iter().map(|b| b.testo.to_string()));
             nomi.extend(p.get_focus_dettaglio().interruttori.iter().map(|r| r.testo.to_string()));
-            if corsa == Some(&gioco) {
+            if corsa.is_some_and(|c| c.modalita == Modalita::Gioco) {
                 nomi.push("La pillola si ritira finché dura".into());
                 assert!(c_e(&p, "Riprendi"));
             }
+            let mut rettangoli = Vec::new();
             for nome in &nomi {
                 let e = ElementHandle::find_by_accessible_label(&p, nome).next().unwrap_or_else(|| panic!("«{nome}»"));
                 let (x0, y0, x1, y1) = rettangolo(&e);
                 assert!(x0 >= 34.0 + 346.0 - 0.5 && x1 <= 34.0 + 752.0 + 0.5, "«{nome}» fuori dalla colonna: {x0}–{x1}");
                 assert!(y0 >= 44.0 - 0.5 && y1 <= 44.0 + 224.0 + 0.5, "«{nome}» fuori dalla pagina: {y0}–{y1}");
+                rettangoli.push((nome, (x0, y0, x1, y1)));
+            }
+            // Nessuno sopra un altro (il valore, i pulsanti, le righe, la nota, il piede).
+            for (i, (a, ra)) in rettangoli.iter().enumerate() {
+                for (b, rb) in &rettangoli[i + 1..] {
+                    assert!(staccati(*ra, *rb, 0.0), "«{a}» e «{b}» si sovrappongono ({valore})");
+                }
             }
             if corsa.is_some() {
                 let r = ElementHandle::find_by_accessible_label(&p, "Solo Claude ti disturba")
@@ -7447,6 +7469,35 @@ mod accessibilita {
         assert_eq!(p.get_elenco_fuoco(), 2);
     }
 
+    /// Revisione di G2.5 (3): i bersagli del dettaglio con un valore sono un pool fisso: dentro
+    /// `DettaglioValore` nessun elemento sta in un `if` o in un `for`, tranne l'anello del valore
+    /// (un disegno, non un bersaglio). Lo spinbox e il testo del valore sono due elementi fissi.
+    #[test]
+    fn dettaglio_valore_pool_fisso() {
+        let testo = std::fs::read_to_string(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("ui/impianti/elenco_dettaglio.slint"))
+            .expect("elenco_dettaglio.slint");
+        let inizio = testo.find("export component DettaglioValore").expect("DettaglioValore");
+        let corpo = &testo[inizio..];
+        let corpo = &corpo[..corpo.find("\n}").expect("fine del componente")];
+        let condizionali: Vec<&str> = corpo
+            .lines()
+            .map(super::senza_commento)
+            .map(str::trim)
+            // Gli elementi condizionali e ripetuti (non le istruzioni `if (…)` dei gestori).
+            .filter(|r| (r.starts_with("if ") && !r.starts_with("if (")) || r.starts_with("for "))
+            .collect();
+        assert_eq!(condizionali, ["if root.bersaglio == 0: Anello {"]);
+        // Da fermo lo spinbox, in corsa il testo: mai tutti e due esposti.
+        use crate::moduli::focus::{self, Modalita};
+        let (p, _) = pannello_focus(Modalita::Lavoro, None);
+        let spinbox = |p: &Pannello| ElementHandle::find_by_accessible_label(p, &p.get_focus_dettaglio().narratore_valore).filter(|e| e.accessible_role() == Some(AccessibleRole::Spinbox)).count();
+        assert_eq!(spinbox(&p), 1);
+        let a = adesso_focus();
+        let (c, _) = pannello_focus(Modalita::Lavoro, Some(&focus::avvia(Modalita::Lavoro, focus::predefinite(Modalita::Lavoro), a)));
+        assert_eq!(spinbox(&c), 0);
+        assert_eq!(ElementHandle::find_by_accessible_label(&c, "Lavoro, fino alle 15:42").count(), 1, "in corsa il testo");
+    }
+
     /// C10 di D10: le righe sono di chi le ha scritte (`elenco-modulo`). Con quelle del Focus e la
     /// vista Agenti nessuna riga del Focus si vede (né un elenco di Agenti); con quelle di Agenti e
     /// la vista Focus nessuna sessione.
@@ -7455,10 +7506,14 @@ mod accessibilita {
         use crate::moduli::focus::Modalita;
         let (p, _) = pannello_focus(Modalita::Lavoro, None);
         p.set_elenco_stato(pagina_piena());
+        // La testata del Focus (revisione di G2.5, 7): nella vista Agenti non si vede.
+        p.set_elenco_sintesi(crate::SintesiUi { titolo: "Focus pronto".into(), ..Default::default() });
+        fine_arrivo();
         assert!(c_e(&p, "Lavoro"), "nella vista Focus le sue righe");
+        assert!(c_e(&p, "Focus pronto"), "e la sua testata");
         p.set_vista("agenti".into());
         fine_arrivo();
-        for nome in ["Lavoro", "Studio", "Sonno", "Gioco", "Modalità", "Avvia"] {
+        for nome in ["Lavoro", "Studio", "Sonno", "Gioco", "Modalità", "Avvia", "Focus pronto"] {
             assert!(!c_e(&p, nome), "«{nome}» nella vista Agenti");
         }
         // Le righe di Agenti nella vista Focus: nessuna sessione.
