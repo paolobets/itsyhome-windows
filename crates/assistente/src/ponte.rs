@@ -856,8 +856,8 @@ pub struct Ponte {
     /// funzioni pure.
     moduli_vivi: RefCell<Vec<Box<dyn crate::moduli::modulo::Modulo>>>,
     /// Chi esegue gli effetti di una modalità del Focus (G2.3, D26): il ponte svuota la coda di
-    /// `ModuloFocus` e li passa qui, fuori da ogni prestito di `moduli_vivi`. Nei test un finto che
-    /// annota (`con_focus`).
+    /// `ModuloFocus` e li passa qui, fuori da ogni prestito di `moduli_vivi`. In produzione
+    /// `EffettiIsola` (G2.4); nei test un finto che annota (`con_focus`).
     effetti_focus: RefCell<Box<dyn con_focus::EffettiFocus>>,
     /// La sveglia singola dei moduli vivi, al più vicino dei loro `prossimo_cambio` (G1.4: la
     /// pausa della Musica che sparisce dalla pillola, la carta che dimentica il brano).
@@ -1119,7 +1119,7 @@ pub fn collega(
         modello_schede: Rc::new(VecModel::default()),
         interruttori_moduli: Rc::new(VecModel::default()),
         moduli_vivi: RefCell::new(Vec::new()),
-        effetti_focus: RefCell::new(Box::new(con_focus::EffettiNulli)),
+        effetti_focus: RefCell::new(Box::new(con_focus::EffettiIsola)),
         sveglia_moduli: slint::Timer::default(),
         sveglia_misura: slint::Timer::default(),
         misura_alle: RefCell::new(HashMap::new()),

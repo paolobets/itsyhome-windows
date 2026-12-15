@@ -48,7 +48,8 @@ pub struct Servizi {
     /// C'era un bloccante in attesa all'ultima `applica`: quando arriva o sparisce, la
     /// visibilità si ricalcola subito (a schermo intero passa solo lui, D1).
     bloccante: Cell<bool>,
-    /// «Non disturbare»: interruttore del menu (fino all'uscita, D2), schermo intero, Windows.
+    /// «Non disturbare»: interruttore del menu (fino all'uscita, D2), schermo intero, Windows e
+    /// Focus (G2.4).
     non_disturbare: Cell<NonDisturbare>,
     /// Il thread che segue «Non disturbare» di Windows (nasce al primo giro, muore in `spegni`).
     #[cfg(windows)]
@@ -285,6 +286,34 @@ fn commuta_non_disturbare() {
     }
     s.ponte.non_disturbare_manuale(nd.manuale());
     s.ponte.non_disturbare(nd.attivo());
+}
+
+/// G2.4, D5: la fonte del Focus del Non disturbare interno di isola (mai quello di Windows),
+/// accesa da una modalità con «Solo Claude ti disturba» e spenta da ogni sua uscita; le altre fonti
+/// restano come sono. Stesso percorso dell'interruttore del menu. Senza servizi nulla.
+pub fn focus_non_disturbare(acceso: bool) {
+    let Some(s) = servizi() else { return };
+    let mut nd = s.non_disturbare.get();
+    nd.da_focus(acceso);
+    s.non_disturbare.set(nd);
+    s.ponte.non_disturbare_manuale(nd.manuale());
+    s.ponte.non_disturbare(nd.attivo());
+}
+
+/// G2.4, D5: la ritirata del Gioco, per lo stesso percorso del menu da icona o tasti (linea in
+/// alto; a pannello aperto vale da quando si chiude). Un bloccante, il mouse sulla linea o
+/// «Mostra» la tolgono come la manuale (`Ritirata`). Senza servizi nulla.
+pub fn focus_ritirata(acceso: bool) {
+    let Some(s) = servizi() else { return };
+    let cambiata = {
+        let mut r = s.ritirata.borrow_mut();
+        let prima = r.attiva();
+        r.per_focus(acceso);
+        prima != r.attiva()
+    };
+    if cambiata {
+        s.applica();
+    }
 }
 
 /// «Schermo» del menu: pillola e pannello (se aperto) vanno sul monitor `i` dell'elenco mostrato nel

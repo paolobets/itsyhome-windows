@@ -1,7 +1,8 @@
 //! La ritirata: la pillola diventa una linea 300 × 5 al bordo alto, con clic passanti. Entra e
 //! esce dal menu «⋯» del pannello (o dell'icona nella barra, se accesa) o con
 //! Ctrl+Alt+Maiusc+I; esce anche tenendo il mouse sulla linea per 450 ms (TwoCode) e da sola
-//! all'arrivo di un bloccante. Non si ricorda al riavvio. Logica pura: il tempo e la posizione del
+//! all'arrivo di un bloccante. Il Gioco del Focus la accende come fonte a sé (`per_focus`, G2.4).
+//! Non si ricorda al riavvio. Logica pura: il tempo e la posizione del
 //! mouse arrivano dal chiamante.
 
 use crate::attenzione::Livello;
@@ -23,26 +24,46 @@ pub const ALTEZZA_ZONA: f32 = 10.0;
 
 #[derive(Debug, Default)]
 pub struct Ritirata {
+    /// La ritirata manuale (menu o scorciatoia).
     attiva: bool,
+    /// La ritirata del Gioco (G2.4, D5), una fonte a sé.
+    per_focus: bool,
     /// Da quando il mouse sta sulla linea.
     sopra_da: Option<Instant>,
 }
 
 impl Ritirata {
+    /// Ritirata se lo è per il menu o per il Gioco.
     pub fn attiva(&self) -> bool {
-        self.attiva
+        self.attiva || self.per_focus
     }
 
-    /// Menu (pillola o icona) o scorciatoia.
+    /// Menu (pillola o icona) o scorciatoia: da ritirata (per qualunque fonte) la pillola torna e
+    /// le spegne entrambe («Mostra»); altrimenti si ritira a mano.
     pub fn commuta(&mut self) {
-        self.attiva = !self.attiva;
-        self.sopra_da = None;
+        if self.attiva() {
+            self.esci();
+        } else {
+            self.attiva = true;
+            self.sopra_da = None;
+        }
     }
 
-    /// La pillola torna (scorciatoia «apri», «Apri» del menu).
+    /// La pillola torna (scorciatoia «apri», «Apri» del menu, bloccante, mouse): anche la ritirata
+    /// del Gioco si spegne e non torna fino alla corsa dopo (D5).
     pub fn esci(&mut self) {
         self.attiva = false;
+        self.per_focus = false;
         self.sopra_da = None;
+    }
+
+    /// La ritirata del Gioco (G2.4, D5): accesa all'avvio della corsa, spenta da ogni sua uscita;
+    /// spegnerla lascia com'è la ritirata manuale.
+    pub fn per_focus(&mut self, acceso: bool) {
+        if self.per_focus != acceso {
+            self.per_focus = acceso;
+            self.sopra_da = None;
+        }
     }
 
     /// È arrivata una voce nuova di questo livello: un bloccante fa uscire dalla ritirata.
@@ -54,7 +75,7 @@ impl Ritirata {
 
     /// Un sondaggio del mouse. Vero se la pillola deve tornare adesso.
     pub fn mouse(&mut self, sopra: bool, ora: Instant) -> bool {
-        if !self.attiva || !sopra {
+        if !self.attiva() || !sopra {
             self.sopra_da = None;
             return false;
         }
@@ -143,6 +164,42 @@ mod test {
         // Rientrando, il tempo passato prima non vale.
         r.commuta();
         assert!(!r.mouse(true, t + Duration::from_secs(2)));
+    }
+
+    /// G2.4, D5: la ritirata del Gioco è una fonte a sé. Spegnerla lascia la ritirata manuale;
+    /// bloccante, mouse e «Mostra» del menu la tolgono (e non torna da sola).
+    #[test]
+    fn ritirata_del_focus() {
+        let t = Instant::now();
+        let mut r = Ritirata::default();
+        r.per_focus(true);
+        assert!(r.attiva());
+        r.per_focus(false);
+        assert!(!r.attiva());
+        // La ritirata manuale fatta prima del Gioco resta dopo la sua fine.
+        r.commuta();
+        r.per_focus(true);
+        r.per_focus(false);
+        assert!(r.attiva(), "resta la manuale");
+        r.esci();
+        assert!(!r.attiva());
+        // Un bloccante toglie anche quella del Focus.
+        r.per_focus(true);
+        r.arriva(Livello::Bloccante);
+        assert!(!r.attiva());
+        // Il mouse sulla linea per 450 ms idem.
+        r.per_focus(true);
+        assert!(!r.mouse(true, t));
+        assert!(r.mouse(true, t + RITORNO_DOPO));
+        assert!(!r.attiva());
+        // «Mostra» del menu (commuta a ritirata attiva solo per il Focus) fa tornare la pillola.
+        r.per_focus(true);
+        r.commuta();
+        assert!(!r.attiva(), "la pillola torna");
+        r.commuta();
+        assert!(r.attiva(), "la commuta dopo è manuale");
+        r.per_focus(false);
+        assert!(r.attiva(), "e non è del Focus");
     }
 
     #[test]

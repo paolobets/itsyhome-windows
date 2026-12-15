@@ -9,7 +9,7 @@
 //! modalità (Non disturbare interno, pausa della musica, ritirata, guardiano) `ModuloFocus` non li
 //! esegue mai: li mette in coda (`CambioEffetto`) e il ponte la svuota con `focus_applica_effetti`
 //! **fuori** da ogni prestito di `moduli_vivi` (D26), passandoli a `EffettiFocus` (finto nei test,
-//! vincolo a; quello vero arriva in G2.4).
+//! vincolo a; quello vero è `EffettiIsola`, G2.4).
 
 use super::Ponte;
 use crate::arbitro::{Attivita, Fatto, Rovescia};
@@ -42,13 +42,30 @@ pub trait EffettiFocus {
     fn guardiano(&self, acceso: bool);
 }
 
-/// Provvisorio (G2.3): nessun effetto. G2.4 lo sostituisce con `EffettiIsola` e lo toglie.
-pub struct EffettiNulli;
+/// Gli effetti veri (G2.4), tutti interni a isola tranne la pausa della musica (voluta e una
+/// tantum, D6): il Non disturbare e la ritirata come fonti dei servizi di sistema (D5: lo Stop
+/// spegne solo la fonte del Focus), la pausa attraverso la Musica del ponte. Senza servizi (nei
+/// test, o dopo `servizi::spegni`) Non disturbare e ritirata non fanno nulla.
+pub struct EffettiIsola;
 
-impl EffettiFocus for EffettiNulli {
-    fn non_disturbare(&self, _acceso: bool) {}
-    fn pausa_musica(&self) {}
-    fn ritirata(&self, _acceso: bool) {}
+impl EffettiFocus for EffettiIsola {
+    fn non_disturbare(&self, acceso: bool) {
+        crate::sistema::servizi::focus_non_disturbare(acceso);
+    }
+
+    /// C6: la Musica esiste solo su Windows (e nei test); altrove nessuna pausa.
+    fn pausa_musica(&self) {
+        #[cfg(any(windows, test))]
+        if let Some(p) = super::ponte() {
+            p.musica_pausa();
+        }
+    }
+
+    fn ritirata(&self, acceso: bool) {
+        crate::sistema::servizi::focus_ritirata(acceso);
+    }
+
+    /// D11: il guardiano arriva in G3; fino ad allora nulla.
     fn guardiano(&self, _acceso: bool) {}
 }
 
@@ -342,7 +359,8 @@ fn scarto_locale(l: chrono::NaiveDateTime) -> i32 {
 
 impl Ponte {
     /// All'avvio, da `main`, dopo i servizi (gli effetti di una corsa ripresa li trovano): il Focus
-    /// entra fra i moduli vivi con l'orologio vero. `EffettiIsola` arriva in G2.4.
+    /// entra fra i moduli vivi con l'orologio vero e gli effetti veri (`EffettiIsola`, che il ponte
+    /// ha già dalla nascita).
     pub fn avvia_focus(&self) {
         self.installa_focus(Box::new(adesso_vero), cfg!(windows));
     }
@@ -530,6 +548,62 @@ pub(crate) mod test {
         }
         fn guardiano(&self, acceso: bool) {
             self.0.borrow_mut().push(format!("guardiano {acceso}"));
+        }
+    }
+
+    /// C30: il finto che annota e poi percorre i percorsi veri del ponte: il Non disturbare per
+    /// `Ponte::non_disturbare` (lo stesso di `servizi::applica`: `aggiorna_umore` →
+    /// `attivita_e_fatti`), la pausa per `Ponte::musica_pausa` (col servizio media finto della
+    /// Musica); ritirata e guardiano vanno a `EffettiIsola`, che senza servizi non fa nulla.
+    struct EffettiDiProva {
+        ponte: std::rc::Weak<Ponte>,
+        annota: Rc<RefCell<Vec<String>>>,
+    }
+
+    impl EffettiFocus for EffettiDiProva {
+        fn non_disturbare(&self, acceso: bool) {
+            self.annota.borrow_mut().push(format!("non_disturbare {acceso}"));
+            if let Some(p) = self.ponte.upgrade() {
+                p.non_disturbare(acceso);
+            }
+        }
+        fn pausa_musica(&self) {
+            self.annota.borrow_mut().push("pausa_musica".into());
+            if let Some(p) = self.ponte.upgrade() {
+                p.musica_pausa();
+            }
+        }
+        fn ritirata(&self, acceso: bool) {
+            self.annota.borrow_mut().push(format!("ritirata {acceso}"));
+            EffettiIsola.ritirata(acceso);
+        }
+        fn guardiano(&self, acceso: bool) {
+            self.annota.borrow_mut().push(format!("guardiano {acceso}"));
+            EffettiIsola.guardiano(acceso);
+        }
+    }
+
+    /// Il Focus nel ponte di prova con `EffettiDiProva`, come su Windows (`windows = true`: anche
+    /// la pausa della musica, su ogni sistema).
+    fn con_effetti_di_prova(p: &Rc<Ponte>, adesso: Rc<Cell<Adesso>>) -> Rc<RefCell<Vec<String>>> {
+        let annota = Rc::new(RefCell::new(Vec::new()));
+        p.con_focus_con(adesso, true, Box::new(EffettiDiProva { ponte: Rc::downgrade(p), annota: annota.clone() }));
+        annota
+    }
+
+    /// Quante volte il servizio media finto ha ricevuto `comando`.
+    fn comandi(media: &RefCell<Vec<String>>, comando: &str) -> usize {
+        media.borrow().iter().filter(|c| *c == comando).count()
+    }
+
+    fn suona() -> crate::sistema::media::LetturaMedia {
+        crate::sistema::media::LetturaMedia {
+            titolo: "Yellow".into(),
+            artista: "Queen".into(),
+            app_id: "Spotify.exe".into(),
+            riproduzione: Some(crate::moduli::musica::Riproduzione::Suona),
+            tempo: None,
+            copertina: None,
         }
     }
 
@@ -909,6 +983,97 @@ pub(crate) mod test {
         assert!(!p.timer_attivita.running());
         p.azione_modulo("focus", RIPRENDI);
         assert!(p.attivita_serve());
+    }
+
+    /// G2.4, Review Focus 3: il Gioco accende Non disturbare e ritirata; lo Stop spegne quelle due
+    /// fonti del Focus e nient'altro (che il manuale resti lo provano `fonte_del_focus` e
+    /// `ritirata_del_focus` sulle fonti stesse).
+    #[test]
+    fn stop_rimette_com_era() {
+        let (_s, p, _pillola, _d) = ponte_di_prova();
+        let effetti = con_effetti_di_prova(&p, orologio(alle(14, 52)));
+        p.azione_pagina("focus", SCEGLI, "gioco");
+        p.azione_modulo("focus", AVVIA);
+        assert_eq!(annotati(&effetti), ["non_disturbare true", "ritirata true"]);
+        assert!(p.non_disturbare.get(), "il Non disturbare del ponte acceso");
+        p.azione_modulo("focus", FERMA);
+        assert_eq!(annotati(&effetti), ["non_disturbare false", "ritirata false"]);
+        assert!(!p.non_disturbare.get());
+    }
+
+    /// G2.4, D26, C5, C26, C30: gli effetti veri del ponte (Non disturbare → `aggiorna_umore` →
+    /// `attivita_e_fatti`, pausa della Musica che riprende `moduli_vivi`) si applicano fuori dai
+    /// prestiti, da `azione_modulo`, dallo spegnimento del Focus e dalla sveglia: nessun panico,
+    /// e la musica va in pausa una volta sola (solo il Sonno).
+    #[test]
+    fn effetti_fuori_dal_prestito() {
+        let (_s, p, _pillola, _d) = ponte_di_prova();
+        let media = super::super::con_musica::test::con_musica(&p);
+        p.musica_letta(Some(suona()));
+        let ora = orologio(alle(14, 52));
+        let effetti = con_effetti_di_prova(&p, ora.clone());
+        // Sonno da `azione_modulo`, fermato spegnendo il Focus.
+        p.azione_pagina("focus", SCEGLI, "sonno");
+        p.azione_modulo("focus", AVVIA);
+        assert!(p.non_disturbare.get(), "acceso dal Sonno");
+        assert_eq!(comandi(&media, "Pausa"), 1);
+        p.cambia_modulo_attivo("focus", false);
+        assert!(!p.non_disturbare.get(), "spento col Focus");
+        // Una seconda corsa, Lavoro (nessuna pausa della musica), finita dalla sveglia.
+        p.cambia_modulo_attivo("focus", true);
+        p.azione_pagina("focus", SCEGLI, "lavoro");
+        p.azione_modulo("focus", AVVIA);
+        assert!(p.non_disturbare.get(), "acceso da Lavoro");
+        avanza(&ora, 50 * MIN);
+        p.sveglia_moduli_scattata_alle(Instant::now());
+        assert!(!p.non_disturbare.get(), "spento alla fine");
+        assert!(matches!(mostra(&p), Some(Mostra::Fatto { ref id, .. }) if id == "focus"), "{:?}", mostra(&p));
+        assert_eq!(comandi(&media, "Pausa"), 1, "una pausa sola");
+        assert_eq!(comandi(&media, "AvviaPausa"), 0);
+        assert_eq!(
+            annotati(&effetti),
+            [
+                "non_disturbare true",
+                "pausa_musica",
+                "non_disturbare false",
+                "non_disturbare true",
+                "guardiano true",
+                "non_disturbare false",
+                "guardiano false"
+            ]
+        );
+    }
+
+    /// G2.4, T4: all'uscita da isola ogni effetto acceso si spegne, e la corsa resta sul disco (D7).
+    #[test]
+    fn uscita_toglie_gli_effetti() {
+        let (_s, p, _pillola, _d) = ponte_di_prova();
+        let effetti = con_effetti_di_prova(&p, orologio(alle(14, 52)));
+        p.azione_modulo("focus", AVVIA);
+        assert_eq!(annotati(&effetti), ["non_disturbare true", "guardiano true"]);
+        p.focus_all_uscita();
+        assert_eq!(annotati(&effetti), ["non_disturbare false", "guardiano false"]);
+        assert!(!p.non_disturbare.get());
+        assert!(corsa_salvata(&p).is_some(), "la corsa resta nella configurazione");
+        p.focus_all_uscita();
+        assert!(annotati(&effetti).is_empty(), "una seconda volta nulla");
+    }
+
+    /// G2.4, C5, C6, D6: il Sonno con la musica che suona la mette in pausa (`Pausa`, mai
+    /// avvia/pausa); lo Stop non la fa ripartire. Con `windows = true` vale su ogni sistema.
+    #[test]
+    fn sonno_mette_in_pausa_la_musica() {
+        let (_s, p, _pillola, _d) = ponte_di_prova();
+        let media = super::super::con_musica::test::con_musica(&p);
+        p.musica_letta(Some(suona()));
+        let effetti = con_effetti_di_prova(&p, orologio(alle(22, 30)));
+        p.azione_pagina("focus", SCEGLI, "sonno");
+        p.azione_modulo("focus", AVVIA);
+        assert_eq!(annotati(&effetti), ["non_disturbare true", "pausa_musica"]);
+        assert_eq!(*media.borrow(), ["avvia", "Pausa"]);
+        p.azione_modulo("focus", FERMA);
+        assert_eq!(annotati(&effetti), ["non_disturbare false"]);
+        assert_eq!(*media.borrow(), ["avvia", "Pausa"], "la musica non riparte");
     }
 
     /// Minor 6 di G2.3: il timer da un secondo della pillola non resta acceso dopo la fine

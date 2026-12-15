@@ -26,6 +26,15 @@
 //!   (`IAsyncOperation<bool>`, «start or pause playback, based on its current playback state»,
 //!   vero = riuscito). Eventi `MediaPropertiesChanged`, `PlaybackInfoChanged`,
 //!   `TimelinePropertiesChanged`, ciascuno col suo `Remove…(token)`.
+//! - G2.4 (letta il 15/12/2026, pagina aggiornata il 21/11/2025): `TryPauseAsync()` («Attempts to
+//!   request the session to pause», `IAsyncOperation<bool>`, `RemoteAsync`, capacità
+//!   `globalMediaControl` come le altre). Il valore restituito: «True indicates success; False
+//!   otherwise». La pagina **non dice** cosa succede se la sessione non accetta la pausa: per
+//!   `GlobalSystemMediaTransportControlsSessionPlaybackControls.IsPauseEnabled` («Whether the
+//!   session currently supports the pause command», stessa data) una sessione può non
+//!   supportarla; qui si tratta come un falso qualunque (una riga di diagnosi, nessun nuovo
+//!   tentativo). A differenza di `TryTogglePlayPauseAsync` non è un commutatore: non fa mai
+//!   partire una musica ferma (D6). Il ponte la manda comunque solo se il brano suona.
 //! - `GlobalSystemMediaTransportControlsSessionPlaybackStatus`: Closed 0, Opened 1, Changing 2,
 //!   Stopped 3, Playing 4, Paused 5 (vedi `riproduzione_da`).
 //! - `GlobalSystemMediaTransportControlsSessionTimelineProperties`: `StartTime` ed `EndTime` del
@@ -105,11 +114,28 @@ pub struct Copertina {
     pub bgra: Vec<u8>,
 }
 
-/// I comandi del thread `media`: avvia/pausa sulla sessione corrente, o chiudi il thread.
+/// I comandi del thread `media`: avvia/pausa (commutatore) o solo pausa sulla sessione corrente
+/// (G2.4, D6: la pausa del Sonno, che non fa mai partire una musica ferma), o `Ferma`, che non è
+/// un comando al lettore ma la chiusura del thread.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ComandoMedia {
     AvviaPausa,
+    Pausa,
     Ferma,
+}
+
+/// Parte pura del giro del thread `media`: un comando arrivato in un gruppo di segnali. I comandi
+/// al lettore si tengono nell'ordine d'arrivo (si eseguono dopo l'eventuale ricollegamento alla
+/// sessione di adesso); `Ferma` chiude il thread e ciò che resta non si esegue. Vero se il thread
+/// deve chiudersi.
+pub fn raccogli(chiesti: &mut Vec<ComandoMedia>, c: ComandoMedia) -> bool {
+    match c {
+        ComandoMedia::Ferma => true,
+        al_lettore => {
+            chiesti.push(al_lettore);
+            false
+        }
+    }
 }
 
 /// Parte pura: dagli stati di Windows (`GlobalSystemMediaTransportControlsSessionPlaybackStatus`) ai nostri.
@@ -309,7 +335,7 @@ pub use winrt::Media;
 #[cfg(windows)]
 mod winrt {
     use super::{
-        chiudi_con_limite, da_consegnare, durata_da_tick, posizione_ora, proprieta_dopo_errore, riproduzione_da,
+        chiudi_con_limite, da_consegnare, durata_da_tick, posizione_ora, proprieta_dopo_errore, raccogli, riproduzione_da,
         rileggi_copertina, ritaglio,
         passaggio_con_tetto, tempo_da, Chiave, ComandoMedia, Copertina, LetturaMedia, LineeViste, Passaggio, ATTESA_CHIUSURA,
         LATO_COPERTINA, LINEA_ASSESTA,
@@ -559,12 +585,15 @@ mod winrt {
         // singola dopo un cambio di brano, `ricontrolla`).
         'segnali: while let Some(primo) = prossimo(ricevi, memoria.ricontrolla) {
             let (mut sessione, mut proprieta, mut stato) = (false, false, false);
-            let mut avvia_pausa_chiesti = 0_usize;
+            let mut chiesti = Vec::new();
             // I segnali arrivati insieme fanno una lettura sola.
             for messaggio in std::iter::once(primo).chain(ricevi.try_iter()) {
                 match messaggio {
-                    Messaggio::Comando(ComandoMedia::Ferma) => break 'segnali,
-                    Messaggio::Comando(ComandoMedia::AvviaPausa) => avvia_pausa_chiesti += 1,
+                    Messaggio::Comando(c) => {
+                        if raccogli(&mut chiesti, c) {
+                            break 'segnali;
+                        }
+                    }
                     Messaggio::Sessione => sessione = true,
                     Messaggio::Proprieta => proprieta = true,
                     Messaggio::Stato => stato = true,
@@ -580,8 +609,13 @@ mod winrt {
                 collegata = gestore.GetCurrentSession().ok().map(|s| Collegata::nuova(s, &invia));
             }
             // Dopo il ricollegamento: il comando va alla sessione di adesso, non a quella vecchia.
-            for _ in 0..avvia_pausa_chiesti {
-                avvia_pausa(collegata.as_ref());
+            for c in chiesti {
+                match c {
+                    ComandoMedia::AvviaPausa => avvia_pausa(collegata.as_ref()),
+                    ComandoMedia::Pausa => pausa(collegata.as_ref()),
+                    // Non arriva qui: `raccogli` lo trasforma nella chiusura del thread.
+                    ComandoMedia::Ferma => {}
+                }
             }
             if sessione || proprieta || stato {
                 rileggi(collegata.as_ref(), sessione || proprieta, &mut memoria, consegna);
@@ -601,6 +635,19 @@ mod winrt {
             Ok(true) => {}
             Ok(false) => eprintln!("media: la sessione ha rifiutato avvia/pausa"),
             Err(e) => eprintln!("media: avvia/pausa non riuscito: {e}"),
+        }
+    }
+
+    /// Solo pausa sulla sessione corrente (se c'è; G2.4, D6). La documentazione dice soltanto
+    /// «True indicates success; False otherwise»: un rifiuto (per esempio una sessione che non
+    /// accetta la pausa, `IsPauseEnabled` falso) o un errore fanno una riga di diagnosi, senza
+    /// titoli e senza riprovare.
+    fn pausa(collegata: Option<&Collegata>) {
+        let Some(c) = collegata else { return };
+        match c.sessione.TryPauseAsync().and_then(attendi) {
+            Ok(true) => {}
+            Ok(false) => eprintln!("media: la sessione ha rifiutato la pausa"),
+            Err(e) => eprintln!("media: pausa non riuscita: {e}"),
         }
     }
 
@@ -823,6 +870,19 @@ mod winrt {
 #[cfg(test)]
 mod test {
     use super::*;
+
+    /// G2.4: i comandi al lettore di un giro restano nell'ordine d'arrivo (avvia/pausa e pausa non
+    /// si confondono); `Ferma` chiude il thread e non è un comando al lettore.
+    #[test]
+    fn comandi_del_giro_in_ordine() {
+        let mut chiesti = Vec::new();
+        assert!(!raccogli(&mut chiesti, ComandoMedia::Pausa));
+        assert!(!raccogli(&mut chiesti, ComandoMedia::AvviaPausa));
+        assert!(!raccogli(&mut chiesti, ComandoMedia::Pausa));
+        assert_eq!(chiesti, [ComandoMedia::Pausa, ComandoMedia::AvviaPausa, ComandoMedia::Pausa]);
+        assert!(raccogli(&mut chiesti, ComandoMedia::Ferma), "Ferma chiude il thread");
+        assert_eq!(chiesti.len(), 3, "Ferma non va al lettore");
+    }
 
     /// Revisione finale M1 e prova automatica: Changing (2) è un passaggio (la sostituzione della
     /// sorgente, ~340 ms), non un brano fermo: vale `None` e chi riceve tiene la riproduzione di prima.

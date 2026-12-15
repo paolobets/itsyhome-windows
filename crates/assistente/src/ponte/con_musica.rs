@@ -149,6 +149,16 @@ impl ModuloMusica {
         self.brano.as_ref().map(|b| b.app_id.as_str())
     }
 
+    /// G2.4, D6: solo pausa, e solo se il brano suona e il servizio è acceso (avvia/pausa è un
+    /// commutatore e farebbe partire una musica ferma). L'esito torna con la lettura seguente.
+    pub fn pausa(&self) {
+        if let (Some(s), Some(b)) = (&self.servizio, &self.brano) {
+            if b.riproduzione == musica::Riproduzione::Suona {
+                s.comanda(ComandoMedia::Pausa);
+            }
+        }
+    }
+
     /// Passato `DIMENTICA_DOPO` senza nulla che suona (la carta dice «Niente in riproduzione») il
     /// brano e la copertina si dimenticano davvero: niente app vecchia davanti, niente copertina.
     pub fn dimentica_se_vecchio(&mut self, ora: Instant) {
@@ -362,6 +372,15 @@ impl Ponte {
     pub(super) fn musica_dimentica_alle(&self, ora: Instant) {
         if let Some(mut m) = self.musica() {
             m.dimentica_se_vecchio(ora);
+        }
+    }
+
+    /// G2.4: la pausa della musica chiesta da una modalità del Focus (il Sonno), solo se il brano
+    /// suona; con la Musica spenta o senza sessione nulla. La chiama `EffettiIsola`, fuori da ogni
+    /// prestito di `moduli_vivi` (D26).
+    pub(crate) fn musica_pausa(&self) {
+        if let Some(m) = self.musica() {
+            m.pausa();
         }
     }
 
@@ -695,6 +714,28 @@ pub(crate) mod test {
         p.musica_letta(Some(lettura("Yellow", Riproduzione::Suona)));
         p.azione_modulo("musica", AVVIA_PAUSA);
         assert_eq!(*fatti.borrow(), ["avvia", "AvviaPausa"]);
+    }
+
+    /// G2.4, D6: la pausa del Focus va al servizio solo se il brano suona: in pausa, fermo, senza
+    /// sessione o con la Musica spenta nessun comando (mai un avvia/pausa).
+    #[test]
+    fn pausa_solo_se_suona() {
+        let (_s, p, _pillola, _d) = ponte_di_prova();
+        let fatti = con_musica(&p);
+        p.musica_letta(Some(lettura("Yellow", Riproduzione::Suona)));
+        p.musica_pausa();
+        assert_eq!(*fatti.borrow(), ["avvia", "Pausa"]);
+        p.musica_letta(Some(lettura("Yellow", Riproduzione::Pausa)));
+        p.musica_pausa();
+        p.musica_letta(Some(lettura("Yellow", Riproduzione::Ferma)));
+        p.musica_pausa();
+        p.musica_letta(None);
+        p.musica_pausa();
+        assert_eq!(*fatti.borrow(), ["avvia", "Pausa"], "in pausa, fermo o senza sessione nulla");
+        p.musica_letta(Some(lettura("Yellow", Riproduzione::Suona)));
+        p.cambia_modulo_attivo("musica", false);
+        p.musica_pausa();
+        assert_eq!(*fatti.borrow(), ["avvia", "Pausa", "ferma"], "Musica spenta: nulla");
     }
 
     /// Con la Musica che suona, spegnerla dalle Impostazioni ferma il servizio: niente attività,

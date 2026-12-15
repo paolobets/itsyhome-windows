@@ -1,6 +1,9 @@
 //! «Non disturbare» (F4, decisioni di Paolo del 27/11): la pillola resta a riposo (piccola, con
 //! gli occhi e i lati) e non si allarga per attività, fatti o avvisi; passa solo un permesso
-//! bloccante. Tre fonti, basta una:
+//! bloccante. Quattro fonti, basta una:
+//! - il Focus (G2.4, D5): una modalità con «Solo Claude ti disturba» la accende all'avvio e ogni
+//!   uscita della corsa la spegne (solo lei); è lo stato interno di isola, nessun effetto sul
+//!   «Non disturbare» di Windows;
 //! - l'interruttore manuale del menu (vassoio e «⋯», stessa voce): vale fino all'uscita da isola,
 //!   non si salva su disco (D2);
 //! - un'app a schermo intero sul monitor della pillola (la stessa isteresi che la nasconde,
@@ -35,17 +38,18 @@
 //!   token (`RemoveNotificationModeChanged`); stessi requisiti. La pagina non dice su che thread
 //!   arriva: il gestore fa solo `unpark` del thread `non-disturbare`.
 
-/// Lo stato di «Non disturbare»: acceso se almeno una delle tre fonti lo è.
+/// Lo stato di «Non disturbare»: acceso se almeno una delle quattro fonti lo è.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub struct NonDisturbare {
     manuale: bool,
     windows: bool,
     schermo_intero: bool,
+    focus: bool,
 }
 
 impl NonDisturbare {
     pub fn attivo(&self) -> bool {
-        self.manuale || self.windows || self.schermo_intero
+        self.manuale || self.windows || self.schermo_intero || self.focus
     }
 
     /// L'interruttore del menu (solo Windows: fuori non c'è menu).
@@ -75,6 +79,12 @@ impl NonDisturbare {
 
     pub fn da_schermo_intero(&mut self, acceso: bool) {
         self.schermo_intero = acceso;
+    }
+
+    /// La fonte del Focus (G2.4, D5): una modalità con «Solo Claude ti disturba» la accende
+    /// all'avvio e ogni uscita del Focus la spegne; le altre fonti non si toccano.
+    pub fn da_focus(&mut self, acceso: bool) {
+        self.focus = acceso;
     }
 }
 
@@ -206,6 +216,28 @@ mod test {
             assert_eq!(nd.attivo(), manuale || windows || schermo_intero, "manuale {manuale}, windows {windows}, schermo intero {schermo_intero}");
             assert_eq!(nd.manuale(), manuale, "la spunta dice solo l'interruttore");
         }
+    }
+
+    /// G2.4, D5: la fonte del Focus accende da sola; spegnendola, il manuale acceso resta acceso.
+    #[test]
+    fn fonte_del_focus() {
+        let mut nd = NonDisturbare::default();
+        nd.da_focus(true);
+        assert!(nd.attivo());
+        assert!(!nd.manuale(), "la spunta del menu dice solo l'interruttore");
+        nd.da_focus(false);
+        assert!(!nd.attivo());
+        nd.imposta_manuale(true);
+        nd.da_focus(true);
+        nd.da_focus(false);
+        assert!(nd.attivo(), "il manuale resta");
+        assert!(nd.manuale());
+        // Le altre fonti spente non spengono il Focus.
+        nd.imposta_manuale(false);
+        nd.da_focus(true);
+        nd.da_lettura_windows(None);
+        nd.da_schermo_intero(false);
+        assert!(nd.attivo());
     }
 
     /// m1: una lettura fallita dopo un «acceso» non lascia acceso «Non disturbare» di Windows
