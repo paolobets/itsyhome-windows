@@ -88,7 +88,9 @@ pub struct LetturaMedia {
     pub titolo: String,
     pub artista: String,
     pub app_id: String,
-    pub riproduzione: Riproduzione,
+    /// `None`: Windows sta cambiando la sorgente (Changing, uno stato di passaggio di qualche
+    /// centinaio di millisecondi); chi riceve tiene la riproduzione di prima (`ModuloMusica::leggi`).
+    pub riproduzione: Option<Riproduzione>,
     /// Posizione e durata del brano (`tempo_da`); `None` se Windows non lo sa (dirette).
     pub tempo: Option<(Duration, Duration)>,
     pub copertina: Option<Copertina>,
@@ -109,13 +111,15 @@ pub enum ComandoMedia {
 }
 
 /// Parte pura: dagli stati di Windows (`GlobalSystemMediaTransportControlsSessionPlaybackStatus`) ai nostri.
-/// Playing (4) suona, Paused (5) è in pausa; Closed, Opened, Changing, Stopped e i valori che non
-/// conosciamo sono fermi.
-pub fn riproduzione_da(stato: i32) -> Riproduzione {
+/// Playing (4) suona, Paused (5) è in pausa; Changing (2) è un passaggio (`None`: l'app sta
+/// cambiando sorgente, e la prova automatica lo ha visto durare ~340 ms prima di tornare a
+/// Playing); Closed, Opened, Stopped e i valori che non conosciamo sono fermi.
+pub fn riproduzione_da(stato: i32) -> Option<Riproduzione> {
     match stato {
-        4 => Riproduzione::Suona,
-        5 => Riproduzione::Pausa,
-        _ => Riproduzione::Ferma,
+        2 => None,
+        4 => Some(Riproduzione::Suona),
+        5 => Some(Riproduzione::Pausa),
+        _ => Some(Riproduzione::Ferma),
     }
 }
 
@@ -552,7 +556,7 @@ mod winrt {
                 return None;
             }
         };
-        let tempo = leggi_tempo(sessione, riproduzione == Riproduzione::Suona);
+        let tempo = leggi_tempo(sessione, riproduzione == Some(Riproduzione::Suona));
 
         let chiave = Chiave { titolo: titolo.clone(), artista: artista.clone(), app_id: app_id.clone() };
         let chiave_cambiata = memoria.chiave.as_ref().map(|(k, _)| k) != Some(&chiave);
@@ -658,15 +662,18 @@ mod winrt {
 mod test {
     use super::*;
 
+    /// Revisione finale M1 e prova automatica: Changing (2) è un passaggio (la sostituzione della
+    /// sorgente, ~340 ms), non un brano fermo: vale `None` e chi riceve tiene la riproduzione di prima.
     #[test]
     fn stati_di_windows() {
-        assert_eq!(riproduzione_da(4), Riproduzione::Suona);
-        assert_eq!(riproduzione_da(5), Riproduzione::Pausa);
-        for altro in [0, 1, 2, 3] {
-            assert_eq!(riproduzione_da(altro), Riproduzione::Ferma, "stato {altro}");
+        assert_eq!(riproduzione_da(4), Some(Riproduzione::Suona));
+        assert_eq!(riproduzione_da(5), Some(Riproduzione::Pausa));
+        assert_eq!(riproduzione_da(2), None, "Changing: di passaggio");
+        for altro in [0, 1, 3] {
+            assert_eq!(riproduzione_da(altro), Some(Riproduzione::Ferma), "stato {altro}");
         }
         for sconosciuto in [-1, 6, 99, i32::MAX] {
-            assert_eq!(riproduzione_da(sconosciuto), Riproduzione::Ferma, "stato sconosciuto {sconosciuto}");
+            assert_eq!(riproduzione_da(sconosciuto), Some(Riproduzione::Ferma), "stato sconosciuto {sconosciuto}");
         }
     }
 
@@ -789,7 +796,7 @@ mod test {
             titolo: "Bohemian Rhapsody".into(),
             artista: "Queen".into(),
             app_id: "Spotify.exe".into(),
-            riproduzione,
+            riproduzione: Some(riproduzione),
             tempo: None,
             copertina: None,
         };

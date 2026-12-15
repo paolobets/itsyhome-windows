@@ -310,6 +310,24 @@ mod test {
         assert_eq!(attivita(Some(&brano(Riproduzione::Ferma, t)), t), None);
     }
 
+    /// Minore rimandato di G1.2 (da aggiungere con M1): un brano fermo (Stopped, Opened, Closed) è
+    /// calmo con «Riproduci», non è un'attività della pillola, e il suo prossimo cambio è solo
+    /// l'oblio della carta, mai i 5 s della pausa.
+    #[test]
+    fn fermo_calmo_e_solo_l_oblio() {
+        let t = Instant::now();
+        let b = brano(Riproduzione::Ferma, t);
+        let r = riassunto(Some(&b), t);
+        assert_eq!((r.tono, r.titolo.as_str()), (Tono::Calmo, "Yellow"));
+        let a = r.azione.as_ref().expect("azione");
+        assert_eq!((a.testo.as_str(), a.icona), ("Riproduci", "play"));
+        assert_eq!(controlla("musica", &r), Ok(()));
+        assert_eq!(attivita(Some(&b), t), None);
+        assert_eq!(prossimo_cambio(Some(&b), t), Some(DIMENTICA_DOPO));
+        assert_eq!(prossimo_cambio(Some(&b), t + s(4)), Some(DIMENTICA_DOPO - s(4)), "niente sveglia a 5 s");
+        assert_eq!(prossimo_cambio(Some(&b), t + DIMENTICA_DOPO), None);
+    }
+
     #[test]
     fn dimenticato_dopo_dieci_minuti() {
         let t = Instant::now();

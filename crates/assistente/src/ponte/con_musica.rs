@@ -75,8 +75,11 @@ impl ModuloMusica {
     /// Una lettura del servizio media all'istante `ora`. Il brano prende titolo e artista (ripuliti
     /// e corti, `musica::testo_del_brano`), l'id dell'app così com'è (D7 lo controlla da sé),
     /// riproduzione e tempo; `dal` cambia solo se cambia la riproduzione (o se prima non c'era
-    /// nulla). Una copertina nuova si converte una volta; un brano senza copertina non tiene quella
-    /// di prima.
+    /// nulla). Una lettura di passaggio (Windows cambia sorgente: `riproduzione` vale `None`) tiene
+    /// la riproduzione di prima (fermo se non c'era un brano) e, se il brano è lo stesso, anche il
+    /// tempo: la carta non passa a «Riproduci», la pillola non perde l'attività e l'avanzamento non
+    /// riparte (revisione finale M1). Una copertina nuova si converte una volta; un brano senza
+    /// copertina non tiene quella di prima.
     pub fn leggi(&mut self, lettura: Option<LetturaMedia>, ora: Instant) {
         self.letto = true;
         let Some(l) = lettura else {
@@ -84,11 +87,21 @@ impl ModuloMusica {
             self.copertina = None;
             return;
         };
+        // Testi di altre app (e di qualunque sito): ripuliti e corti prima di ogni uso (I2).
+        let (titolo, artista) = (musica::testo_del_brano(&l.titolo), musica::testo_del_brano(&l.artista));
+        let tempo = l.tempo.map(|(posizione, durata)| Tempo { posizione, durata, letto_alle: ora });
+        let (riproduzione, tempo) = match (l.riproduzione, &self.brano) {
+            (Some(r), _) => (r, tempo),
+            (None, Some(b)) => {
+                let stesso = b.titolo == titolo && b.artista == artista && b.app_id == l.app_id;
+                (b.riproduzione, if stesso { b.tempo } else { tempo })
+            }
+            (None, None) => (musica::Riproduzione::Ferma, tempo),
+        };
         let dal = match &self.brano {
-            Some(b) if b.riproduzione == l.riproduzione => b.dal,
+            Some(b) if b.riproduzione == riproduzione => b.dal,
             _ => ora,
         };
-        let tempo = l.tempo.map(|(posizione, durata)| Tempo { posizione, durata, letto_alle: ora });
         self.copertina = match l.copertina {
             Some(c) => match self.copertina.take() {
                 Some((vecchia, immagine)) if vecchia == c => Some((vecchia, immagine)),
@@ -97,11 +110,10 @@ impl ModuloMusica {
             None => None,
         };
         self.brano = Some(Brano {
-            // Testi di altre app (e di qualunque sito): ripuliti e corti prima di ogni uso (I2).
-            titolo: musica::testo_del_brano(&l.titolo),
-            artista: musica::testo_del_brano(&l.artista),
+            titolo,
+            artista,
             app_id: l.app_id,
-            riproduzione: l.riproduzione,
+            riproduzione,
             dal,
             tempo,
             copertina: self.copertina.is_some(),
@@ -494,10 +506,15 @@ pub(crate) mod test {
             titolo: titolo.into(),
             artista: "Queen".into(),
             app_id: "Spotify.exe".into(),
-            riproduzione,
+            riproduzione: Some(riproduzione),
             tempo: None,
             copertina: None,
         }
+    }
+
+    /// Una lettura presa mentre Windows cambia la sorgente (Changing).
+    fn in_cambio(titolo: &str) -> LetturaMedia {
+        LetturaMedia { riproduzione: None, ..lettura(titolo, Riproduzione::Ferma) }
     }
 
     fn copertina() -> Copertina {
@@ -567,6 +584,43 @@ pub(crate) mod test {
         // Un titolo di soli caratteri invisibili è un titolo che manca.
         p.musica_letta(Some(lettura("\u{200B}\u{202E}\n", Riproduzione::Suona)));
         assert_eq!(pillola.get_nome_copertina(), "Pausa, Brano senza titolo");
+    }
+
+    /// Revisione finale M1, prova automatica (punti 1 e 2): alla sostituzione della sorgente Windows
+    /// passa per Changing (~340 ms), prima col titolo vecchio e poi con quello nuovo. Carta e pillola
+    /// tengono la riproduzione di prima: mai «Riproduci», l'attività resta, `dal` non riparte e,
+    /// finché il brano è lo stesso, nemmeno l'avanzamento (la linea del tempo di Windows in quel
+    /// momento può valere zero).
+    #[test]
+    fn cambio_di_sorgente_tiene_la_riproduzione() {
+        let (_s, p, _pillola, _d) = ponte_di_prova();
+        let _fatti = con_musica(&p);
+        let pn = pannello(&p);
+        let s = Duration::from_secs;
+        let t = Instant::now();
+        let azione = |pn: &Pannello| pn.get_moduli().iter().find(|m| m.id == "musica").map(|m| m.azione_testo.to_string());
+        let dal = |p: &Ponte| p.musica().and_then(|m| m.brano.as_ref().map(|b| (b.riproduzione, b.dal)));
+        let tempo = |p: &Ponte| p.musica().and_then(|m| m.brano.as_ref().and_then(|b| b.tempo));
+        p.musica_letta_alle(Some(LetturaMedia { tempo: Some((s(60), s(240))), ..lettura("A", Riproduzione::Suona) }), t);
+        let (prima, tempo_prima) = (dal(&p), tempo(&p));
+        assert_eq!(azione(&pn).as_deref(), Some("Pausa"));
+        for (passo, l) in [(1, in_cambio("A")), (2, in_cambio("C"))] {
+            p.musica_letta_alle(Some(l), t + Duration::from_millis(100 * passo));
+            assert_eq!(azione(&pn).as_deref(), Some("Pausa"), "passo {passo}: mai «Riproduci»");
+            assert!(matches!(mostra(&p), Some(Mostra::Attivita { ref id, .. }) if id == "musica"), "passo {passo}: {:?}", mostra(&p));
+            assert_eq!(dal(&p), prima, "passo {passo}: suona dallo stesso istante");
+            if passo == 1 {
+                assert_eq!(tempo(&p), tempo_prima, "stesso brano: l'avanzamento non riparte");
+            }
+        }
+        assert_eq!(titolo_carta(&pn, "musica").as_deref(), Some("C"), "il titolo nuovo arriva lo stesso");
+        p.musica_letta_alle(Some(lettura("C", Riproduzione::Suona)), t + s(1));
+        assert_eq!(dal(&p), prima);
+        // Senza un brano di prima, un Changing non suona: è fermo.
+        p.musica_letta(None);
+        p.musica_letta(Some(in_cambio("D")));
+        assert_eq!(dal(&p).map(|(r, _)| r), Some(Riproduzione::Ferma));
+        assert_eq!(azione(&pn).as_deref(), Some("Riproduci"));
     }
 
     /// Ordine predefinito (Agenti prima della Musica): Claude al lavoro e la Musica che suona → la

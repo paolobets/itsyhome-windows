@@ -9,6 +9,9 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 > **Nota sul trasporto di M3.** Le sezioni «Task 1», «Task 2», «Task 4», «Task 6» e «Task 7» qui sotto raccontano il primo giro, con hook HTTP su `127.0.0.1`, porta, codice segreto, variabile `ISOLA_HOOK_TOKEN`, `assistente --barra-stato` e «Rigenera il codice». **Nulla di tutto ciò è mai stato rilasciato**: i Task 7A/7B (18/11) lo hanno sostituito con l'aiutante `isola-hook.exe` e un tubo con nome riservato all'utente (spec M3 §10). Le sezioni restano come storia.
 
+### Fixed (G0 + G1, correzioni dalla prova automatica della musica)
+- **Cambio di sorgente senza sfarfallio** (revisione finale M1, confermato 3 volte su 3 dalla prova automatica): quando un'app sostituisce la sorgente, Windows passa per lo stato Changing per ~340 ms, che valeva «fermo»; la carta perdeva «Al lavoro» e mostrava «Riproduci», e la pillola perdeva l'attività. Ora Changing è uno stato di passaggio (`LetturaMedia.riproduzione` vale `None`) e `ModuloMusica::leggi` tiene la riproduzione di prima (`dal` compreso) e, se il brano è lo stesso, anche il tempo, così l'avanzamento non riparte; senza un brano di prima vale fermo. Si chiude così anche il titolo vecchio con «Riproduci» per ~23 ms (Changing arriva prima delle proprietà nuove): ora il titolo vecchio resta con «Pausa» finché arriva quello nuovo. Test `cambio_di_sorgente_tiene_la_riproduzione`, `stati_di_windows` aggiornato, e `fermo_calmo_e_solo_l_oblio` (tono e prossimo cambio di un brano fermo, minore rimandato di G1.2).
+
 ### Changed (G0 + G1, chiusura: misure a riposo)
 
 - **A riposo** (Musica accesa, nulla che suona e nessuna sessione media aperta, pannello chiuso; 4 corse da 60 s per variante, alternate, medie dal secondo 10, schermo sbloccato): RAM privata partenza `41658fa` **8,43 MB**, G1 con la Musica spenta **8,49 MB**, G1 con la Musica accesa **9,03 MB**. CPU 0,011 %, 0,014 %, 0,011 %; nessun picco di 1 s oltre lo 0,54 %.
