@@ -9,6 +9,9 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 > **Nota sul trasporto di M3.** Le sezioni «Task 1», «Task 2», «Task 4», «Task 6» e «Task 7» qui sotto raccontano il primo giro, con hook HTTP su `127.0.0.1`, porta, codice segreto, variabile `ISOLA_HOOK_TOKEN`, `assistente --barra-stato` e «Rigenera il codice». **Nulla di tutto ciò è mai stato rilasciato**: i Task 7A/7B (18/11) lo hanno sostituito con l'aiutante `isola-hook.exe` e un tubo con nome riservato all'utente (spec M3 §10). Le sezioni restano come storia.
 
+### Fixed (G2, correzioni della revisione finale)
+- Il timer da 1 s della pillola per il cronometro di Claude gira solo se la pillola mostra un'attività **di Agenti**: con Claude al lavoro e davanti il Focus in pausa (sotto il Non disturbare) o la Musica, Claude è solo nel «+N» e il timer resta fermo (la Musica torna al suo passo da 2 s). Test `claude_al_lavoro_sotto_il_focus_in_pausa_senza_timer` (M1).
+
 ### Added (G2, Task 1: il Focus come funzione pura)
 - **Il Focus** (`moduli::focus`, su ogni sistema; non ancora collegato: lo fanno i task successivi di G2): quattro modalità con le regole di serie di spec §7.1 (Lavoro 50 min, Studio 25, Sonno fino alle 7:00, Gioco 120 con la pillola che si ritira); la rotella sul tempo (±5 min entro 5–600; il Sonno ±30 min da 0:00 a 23:30); avvio, pausa, ripresa e «+5 min» (anche in pausa, mai oltre il tetto di 34 h).
 - **Tempo di muro**: la fine è in millisecondi Unix e l'ora entra sempre come argomento (`Adesso`). Il Sonno finisce alla prossima ora di fine dopo adesso (alle 23:00 → 8 h, alle 6:59 → 1 min, alle 7:00 → 24 h), convertita con lo scarto dal tempo universale **in quell'ora**: la notte del cambio d'ora finisce comunque alle 7:00 locali (7 h o 9 h dopo le 23:00) e il testo dice «7:00».

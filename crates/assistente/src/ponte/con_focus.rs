@@ -1132,6 +1132,26 @@ pub(crate) mod test {
         assert!(p.attivita_serve());
     }
 
+    /// Revisione finale G2, M1: Claude al lavoro ma la pillola mostra il Focus in pausa (fermo,
+    /// col «+1» di Claude sotto il Non disturbare): niente da ridisegnare al secondo, il timer
+    /// resta fermo. Il cronometro di Claude conta solo se è un'attività di Agenti a essere mostrata.
+    #[test]
+    fn claude_al_lavoro_sotto_il_focus_in_pausa_senza_timer() {
+        let (_s, p, _pillola, _d) = ponte_di_prova();
+        let _effetti = p.con_focus(orologio(alle(14, 52)));
+        p.azione_modulo("focus", AVVIA);
+        p.non_disturbare(true);
+        p.azione_modulo("focus", PAUSA);
+        evento_claude(&p);
+        let v = p.mostrato.borrow().clone().expect("vista");
+        assert_eq!((v.modulo, v.altre.as_str()), ("focus", "+1"), "{:?}", v.mostra);
+        assert!(!p.attivita_serve(), "il Focus in pausa non scorre e Claude non si vede");
+        assert!(!p.timer_attivita.running());
+        // Il Focus riprende: il conto scorre, il timer torna.
+        p.azione_modulo("focus", RIPRENDI);
+        assert!(p.timer_attivita.running());
+    }
+
     /// G2.4, Review Focus 3: il Gioco accende Non disturbare e ritirata; lo Stop spegne quelle due
     /// fonti del Focus e nient'altro (che il manuale resti lo provano `fonte_del_focus` e
     /// `ritirata_del_focus` sulle fonti stesse).

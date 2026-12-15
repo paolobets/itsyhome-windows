@@ -1039,8 +1039,8 @@ impl Ponte {
     }
 
     /// Il timer da un secondo serve solo se almeno una sessione lavora **e** qualcosa mostra la
-    /// durata: la pillola (si vede e mostra l'attività: non da allargata, né da addormentata, né col
-    /// fatto) oppure la vista Claude aperta (a pannello aperto la pillola è nascosta, e la vista
+    /// durata: la pillola (si vede e mostra l'attività di Agenti: non da allargata, né da
+    /// addormentata, né col fatto, né sotto un'altra attività) oppure la vista Claude aperta (a pannello aperto la pillola è nascosta, e la vista
     /// deve scorrere lo stesso); oppure la pillola visibile mostra il conto alla rovescia del Focus
     /// che scorre (G2.3, `pillola::al_secondo`). Una condizione sola, qui.
     pub(super) fn attivita_serve(&self) -> bool {
@@ -1379,9 +1379,13 @@ impl Ponte {
         self.scrivi_avanzamento_pillola(&ui, ora);
     }
 
-    /// La pillola mostra un'attività (scelta dall'arbitro).
+    /// La pillola mostra un'attività **di Agenti** (scelta dall'arbitro): solo allora il cronometro
+    /// di Claude va ridisegnato al secondo. Con un'altra attività davanti (il Focus in pausa, la
+    /// Musica) Claude è solo nel «+N» e il secondo non serve (revisione finale G2, M1).
     fn mostra_attivita(&self) -> bool {
-        self.mostrato.borrow().as_ref().is_some_and(|v| matches!(v.mostra, crate::arbitro::Mostra::Attivita { .. }))
+        self.mostrato.borrow().as_ref().is_some_and(|v| {
+            matches!(v.mostra, crate::arbitro::Mostra::Attivita { .. }) && v.modulo == crate::moduli::AGENTI.id
+        })
     }
 
     /// Le attività e i fatti di Agenti (e le attività dei moduli vivi) per l'arbitro. Ai fatti delle sessioni si aggiunge
