@@ -17,6 +17,7 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 - **«_» nel nome dell'app** (triage G1.2): si toglie solo il suffisso dei pacchetti (esattamente 13 caratteri `[a-z0-9]` dopo l'ultimo «_»); `my_player.exe` ora è «My_player», non «My».
 - **Narrator senza virgola in coda** (triage G1.2): con il titolo tagliato e né artista né app, la riga per Narrator è il solo titolo intero, non «Titolo, ».
 - Test `trattino_basso_solo_per_il_suffisso_dei_pacchetti`, `id_esadecimale_senza_nome`, `nome_app_ripulito_e_corto`, `testo_del_brano_ripulito_e_corto`, `narrator_senza_virgola_in_coda`, `titolo_e_artista_ripuliti_e_corti`.
+- Uno spazio mancante in un test del pannello (`let r = Registro::con_moduli`, triage G1.1).
 
 ### Added (G1, Task 5: copertina, clic e avanzamento della Musica nella pillola)
 - **La copertina nella pillola** (solo su Windows): nell'attività della Musica la copertina del brano (64 × 64 in memoria) prende il posto dell'icona del modulo, 16 × 16 con gli angoli di 4 (nuovo token `Tema.raggio-copertina`); senza copertina resta l'icona `music`. Un brano nuovo con un'altra copertina la cambia anche a parità di titolo; un brano senza copertina la toglie anche dalla pillola. L'attività dell'arbitro sa se c'è la copertina (`Attivita.copertina`, falso per Agenti).

@@ -939,7 +939,7 @@ mod test {
     fn modulo_senza_pagina_senza_scheda() {
         use crate::moduli::{AGENTI, CASA, COLLEGAMENTI, MUSICA, PC};
         // La Musica non ha una pagina (spec §5.2), gli altri sì.
-        let r =Registro::con_moduli(&[], &[&AGENTI, &MUSICA, &CASA, &PC, &COLLEGAMENTI]);
+        let r = Registro::con_moduli(&[], &[&AGENTI, &MUSICA, &CASA, &PC, &COLLEGAMENTI]);
         let voci = schede_ui(&r, "casa");
         let ids: Vec<String> = voci.iter().map(|v| v.id.to_string()).collect();
         assert_eq!(ids, ["panoramica", "agenti", "casa", "pc", "collegamenti"], "Panoramica + 4 schede");
