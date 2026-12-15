@@ -125,6 +125,19 @@ export component Pillola inherits Window {
     in property <bool> fatto-visto;
     in property <string> nome-attivita;
     in property <LivelloUi> tinta-occhi: LivelloUi.nessuno;
+    // La Musica nell'attività (G1.5, spec Focus + Musica §5.3). `con-copertina`: la `copertina`
+    // (64 × 64 in memoria, disegnata 16 × 16 con gli angoli di 4) prende il posto di
+    // `icona-modulo`. `nome-copertina` (composto in Rust: «Pausa, Yellow»): vuoto fuori dalla
+    // Musica; pieno, la copertina (o l'icona) ha una zona di clic sua di 32 px, un pulsante per
+    // Narrator che manda `copertina-premuta` (avvia/pausa); il resto della pillola apre il pannello
+    // come sempre. Nessun fuoco da tastiera: la pillola non ne dà (`tastiera`). `avanzamento`
+    // 0..1: la linea alta 2 in fondo alla pillola d'attività, nel colore del tono (−1 = nessuna
+    // linea); la scrive Rust al più ogni 2 s, e solo se cambiano i pixel.
+    in property <image> copertina;
+    in property <bool> con-copertina;
+    in property <string> nome-copertina;
+    in property <float> avanzamento: -1;
+    callback copertina-premuta();
     // Attenzione e bloccante (ridisegno F4, Task 5; bozze `tc-pill-casa` e `tc-pill-permesso`).
     // Attenzione: l'icona del modulo (`icona-fonte`), il fatto in grassetto (`messaggio`) e il resto
     // in grigio (`messaggio-resto`: la prima riga del dettaglio della voce, Task 6). Bloccante: il
@@ -249,6 +262,10 @@ export component Pillola inherits Window {
     property <length> spazio-occhi-media: 10px;
     property <length> lato-icona-media: 16px;
     property <length> x-icona-media: margine-media + fascia-occhi-media + spazio-media;
+    // La zona di clic della copertina (G1.5): 32 px centrati sull'immagine di 16, fra la fascia
+    // degli occhi e il nome (che inizia 10 px dopo l'immagine); alta quanto la pillola.
+    property <length> bersaglio-copertina: 32px;
+    property <bool> zona-copertina: in-attivita && nome-copertina != "";
     property <length> x-nome: in-attivita ? x-icona-media + lato-icona-media + spazio-media : margine-media + fascia-occhi-media + spazio-media;
     // Allargata la capsula sta prima dei pulsanti e dice gli altri bloccanti (`altri` « +2» c'è,
     // `altre` «+2» è il testo); nell'attività le altre attività (`altre`).
@@ -440,6 +457,18 @@ export component Pillola inherits Window {
                 p2: 0.45;
                 p3: 0.85;
             }
+
+            // L'avanzamento della Musica (G1.5): come la linea della carta, alta 2 sul fondo e
+            // larga quanto la frazione della pillola, nel colore del tono; la ritaglia la forma
+            // (angoli bassi tondi). Decorativa, senza animazione: la scrive Rust al passo.
+            if in-attivita && avanzamento >= 0: linea-avanzamento := Rectangle {
+                x: 0;
+                y: pillola.height - self.height;
+                width: pillola.width * min(avanzamento, 1);
+                height: 2px;
+                background: Tema.colore-tono(root.tono);
+                accessible-role: none;
+            }
         }
 
         // Clic sulla pillola (fuori dai pulsanti), orecchie comprese: apre il pannello, sulla
@@ -573,7 +602,7 @@ export component Pillola inherits Window {
         // Attività e fatto: icona del modulo (solo l'attività), nome in grassetto, resto in grigio,
         // cronometro in mono e capsula «+N». Sempre presenti (nascosti fuori dai due stati) perché
         // la geometria ne legge le larghezze. Il nome per Narrator sta sulla pillola, non qui.
-        if in-attivita: Image {
+        if in-attivita && !con-copertina: icona-attivita := Image {
             x: x-icona-media;
             y: (parent.height - self.height) / 2;
             width: lato-icona-media;
@@ -582,6 +611,40 @@ export component Pillola inherits Window {
             colorize: Tema.icona;
             accessible-role: none;
             image-rendering: smooth;
+        }
+        // La copertina della Musica al posto dell'icona (G1.5): stessa misura, angoli di 4 (li
+        // ritaglia il riquadro), coi suoi colori.
+        if in-attivita && con-copertina: riquadro-copertina := Rectangle {
+            x: x-icona-media;
+            y: (parent.height - self.height) / 2;
+            width: lato-icona-media;
+            height: lato-icona-media;
+            border-radius: Tema.raggio-copertina;
+            clip: true;
+            accessible-role: none;
+
+            Image {
+                width: parent.width;
+                height: parent.height;
+                source: copertina;
+                image-fit: cover;
+                image-rendering: smooth;
+                accessible-role: none;
+            }
+        }
+        // La zona di clic della copertina (G1.5): sopra il clic della pillola, solo nell'attività
+        // della Musica. Fissa (mai dentro un `if`), spenta fuori dalla Musica.
+        zona-copertina-el := TouchArea {
+            visible: zona-copertina;
+            enabled: zona-copertina;
+            x: x-icona-media + (lato-icona-media - self.width) / 2;
+            width: bersaglio-copertina;
+            height: parent.height;
+            mouse-cursor: pointer;
+            accessible-role: button;
+            accessible-label: nome-copertina;
+            accessible-action-default => { root.copertina-premuta(); }
+            clicked => { root.copertina-premuta(); }
         }
         nome-testo := Text {
             visible: media;

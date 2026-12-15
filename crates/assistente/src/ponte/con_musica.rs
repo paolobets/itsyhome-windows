@@ -106,13 +106,26 @@ impl ModuloMusica {
         });
     }
 
-    /// La copertina del brano di adesso, se ce l'ha.
-    // La chiede la pillola da G1.5 (`Ponte::musica_copertina`): fino ad allora solo i test. Si
-    // toglie in G1.5.
-    #[cfg_attr(not(test), allow(dead_code))]
+    /// La copertina del brano di adesso, se ce l'ha (per la pillola, G1.5).
     pub fn copertina(&self) -> Option<slint::Image> {
         self.brano.as_ref().filter(|b| b.copertina)?;
         self.copertina.as_ref().map(|(_, i)| i.clone())
+    }
+
+    /// Il nome per Narrator della copertina nella pillola («Pausa, Yellow»), se c'è un brano.
+    pub fn nome_copertina(&self) -> Option<String> {
+        self.brano.as_ref().map(musica::nome_copertina)
+    }
+
+    /// Quanto del brano è passato all'istante `ora` (0..1), se Windows ne dice la durata.
+    pub fn avanzamento(&self, ora: Instant) -> Option<f32> {
+        let b = self.brano.as_ref()?;
+        b.tempo.as_ref().and_then(|t| musica::avanzamento(t, b.riproduzione == musica::Riproduzione::Suona, ora))
+    }
+
+    /// Il brano avanza da solo (suona con una durata): la linea della pillola va ridisegnata.
+    pub fn scorre(&self) -> bool {
+        self.brano.as_ref().is_some_and(musica::scorre)
     }
 
     /// L'id dell'app che suona (o suonava), se c'è un brano.
@@ -337,12 +350,70 @@ impl Ponte {
     }
 
     /// La copertina del brano di adesso (per la pillola, G1.5).
-    // La pillola la usa da G1.5: fino ad allora solo i test. Si toglie in G1.5.
-    #[cfg_attr(not(test), allow(dead_code))]
     pub fn musica_copertina(&self) -> Option<slint::Image> {
         let mut m = self.musica()?;
         m.dimentica_se_vecchio(Instant::now());
         m.copertina()
+    }
+
+    /// G1.5: il clic (o l'azione di Narrator) sulla copertina della pillola. Lo stesso comando del
+    /// bottone della carta, uno per clic; va chiamata solo subito dopo il gesto dell'utente.
+    pub fn copertina_premuta(&self) {
+        self.azione_modulo(MUSICA.id, AVVIA_PAUSA);
+    }
+
+    /// Il nome per Narrator della copertina nella pillola (vuoto senza brano).
+    pub(super) fn musica_nome_copertina(&self) -> String {
+        self.musica().and_then(|m| m.nome_copertina()).unwrap_or_default()
+    }
+
+    /// La copertina nella pillola (G1.5), solo se cambia: quella del brano se la vista la mostra,
+    /// altrimenti nessuna (l'immagine vecchia non resta in memoria nella pillola). La pillola
+    /// nascosta non si tocca: si riscrive quando ricompare.
+    pub(super) fn scrivi_copertina_pillola(&self) {
+        let Some(ui) = self.pillola.upgrade().filter(|p| p.get_attiva()) else { return };
+        let con = self.mostrato.borrow().as_ref().is_some_and(|v| v.copertina);
+        let immagine = if con { self.musica_copertina().unwrap_or_default() } else { slint::Image::default() };
+        // Per Slint due immagini vuote non sono mai uguali (`ImageInner::None`): «nessuna» contro
+        // «nessuna» non si riscrive.
+        let vuota = |i: &slint::Image| i.size().width == 0;
+        let attuale = ui.get_copertina();
+        if !(vuota(&attuale) && vuota(&immagine)) {
+            super::scrivi_se_cambia(attuale, immagine, |i| ui.set_copertina(i));
+        }
+    }
+
+    /// Il passo del timer dell'attività per l'avanzamento della Musica (G1.5, D5): `PASSO_AVANZAMENTO`
+    /// (col margine delle sveglie) se la pillola mostra la Musica, la musica scorre e la pillola si
+    /// vede; altrimenti `None`.
+    pub(super) fn passo_avanzamento(&self) -> Option<Duration> {
+        let scorre = self.musica().is_some_and(|m| m.scorre());
+        let v = self.mostrato.borrow();
+        crate::pillola::prossimo_ridisegno(v.as_ref()?, scorre, self.pillola_mostrata.get()).map(|p| p + super::MARGINE_SVEGLIA)
+    }
+
+    /// L'avanzamento nella pillola (G1.5, D5), solo se cambiano i pixel della linea: subito se la
+    /// linea compare o sparisce o se è appena cambiata la vista (`avanzamento_alle` vuoto); per il
+    /// solo scorrere del tempo (timer o letture del servizio media) al più ogni `PASSO_AVANZAMENTO`.
+    pub(super) fn scrivi_avanzamento_pillola(&self, ui: &crate::Pillola, ora: Instant) {
+        use crate::pillola::{avanzamento, mostra_musica, pixel_avanzamento, PASSO_AVANZAMENTO};
+        let nuovo = {
+            let v = self.mostrato.borrow();
+            let Some(v) = v.as_ref() else { return };
+            let misura = if mostra_musica(v) { self.musica().and_then(|m| m.avanzamento(ora)) } else { None };
+            avanzamento(v, misura)
+        };
+        let vecchio = ui.get_avanzamento();
+        if pixel_avanzamento(vecchio) == pixel_avanzamento(nuovo) {
+            return;
+        }
+        let solo_tempo = vecchio >= 0.0 && nuovo >= 0.0;
+        let recente = self.avanzamento_alle.get().is_some_and(|t| ora.saturating_duration_since(t) < PASSO_AVANZAMENTO);
+        if solo_tempo && recente {
+            return;
+        }
+        ui.set_avanzamento(nuovo);
+        self.avanzamento_alle.set(Some(ora));
     }
 
     /// D7: il clic sul corpo della carta porta davanti l'app che suona; se è venuta, il pannello si
@@ -706,6 +777,124 @@ pub(crate) mod test {
         let nome = pn.get_moduli().iter().find(|m| m.id == "musica").map(|m| m.narratore.to_string()).expect("la carta");
         ElementHandle::find_by_accessible_label(&pn, &nome).next().unwrap_or_else(|| panic!("«{nome}»")).invoke_accessible_default_action();
         assert_eq!(PRIMO_PIANO_CHIESTO.with(|v| std::mem::take(&mut *v.borrow_mut())), [PrimoPiano::Finestra("Spotify.exe".into())]);
+    }
+
+    /// G1.5: la pillola sull'attività della Musica ha la copertina (l'immagine del ponte) e il nome
+    /// per Narrator della copertina, composto in Rust con la parola dell'azione della carta
+    /// («Pausa, Yellow» mentre suona, «Riproduci, Yellow» in pausa). Un brano nuovo con un'altra
+    /// copertina la cambia anche se la vista resta «con copertina»; un brano senza la toglie.
+    #[test]
+    fn copertina_e_nome_nella_pillola() {
+        let (_s, p, pillola, _d) = ponte_di_prova();
+        let _fatti = con_musica(&p);
+        p.musica_letta(Some(LetturaMedia { copertina: Some(copertina()), ..lettura("Yellow", Riproduzione::Suona) }));
+        assert!(pillola.get_con_copertina());
+        let c = pillola.get_copertina();
+        assert_eq!((c.size().width, c.size().height), (64, 64));
+        assert_eq!(pillola.get_nome_copertina(), "Pausa, Yellow");
+        p.musica_letta(Some(LetturaMedia { copertina: Some(copertina()), ..lettura("Yellow", Riproduzione::Pausa) }));
+        assert_eq!(pillola.get_nome_copertina(), "Riproduci, Yellow", "in pausa il clic riprende");
+        // Stesso titolo, copertina diversa: l'immagine si riscrive.
+        let prima = pillola.get_copertina();
+        let altra = Copertina { lato: 64, bgra: vec![10; 64 * 64 * 4] };
+        p.musica_letta(Some(LetturaMedia { copertina: Some(altra), ..lettura("Yellow", Riproduzione::Pausa) }));
+        assert!(pillola.get_copertina() != prima, "la copertina nuova arriva nella pillola");
+        p.musica_letta(Some(lettura("B", Riproduzione::Suona)));
+        assert!(!pillola.get_con_copertina(), "B non ha copertina");
+        assert_eq!(pillola.get_copertina().size().width, 0, "e quella di prima non resta in memoria nella pillola");
+        assert_eq!(pillola.get_nome_copertina(), "Pausa, B");
+        // A riposo nessun nome per la copertina.
+        p.musica_letta(None);
+        assert_eq!(pillola.get_nome_copertina(), "");
+    }
+
+    /// G1.5: il clic sulla copertina della pillola passa dallo stesso comando della carta, uno per
+    /// clic.
+    #[test]
+    fn copertina_premuta_un_comando() {
+        let (_s, p, pillola, _d) = ponte_di_prova();
+        let fatti = con_musica(&p);
+        p.musica_letta(Some(lettura("Yellow", Riproduzione::Suona)));
+        pillola.invoke_copertina_premuta();
+        assert_eq!(*fatti.borrow(), ["avvia", "AvviaPausa"], "un clic, un comando");
+        pillola.invoke_copertina_premuta();
+        assert_eq!(*fatti.borrow(), ["avvia", "AvviaPausa", "AvviaPausa"]);
+    }
+
+    /// G1.5, D5: l'avanzamento della pillola si scrive subito al cambio (brano nuovo, pausa, la
+    /// pillola che ricompare) e, per le sole letture del tempo, al più ogni `PASSO_AVANZAMENTO`.
+    /// Senza durata nessuna linea.
+    #[test]
+    fn avanzamento_nella_pillola_al_passo() {
+        use crate::pillola::PASSO_AVANZAMENTO;
+        let (_s, p, pillola, _d) = ponte_di_prova();
+        let _fatti = con_musica(&p);
+        let s = Duration::from_secs;
+        let t = Instant::now();
+        let con_tempo = |titolo: &str, pos: u64, r: Riproduzione| LetturaMedia { tempo: Some((s(pos), s(200))), ..lettura(titolo, r) };
+        p.musica_letta_alle(Some(con_tempo("Yellow", 50, Riproduzione::Suona)), t);
+        assert_eq!(pillola.get_avanzamento(), 0.25);
+        p.musica_letta_alle(Some(con_tempo("Yellow", 100, Riproduzione::Suona)), t + s(1));
+        assert_eq!(pillola.get_avanzamento(), 0.25, "entro 2 s una lettura del tempo non ridisegna");
+        p.segui_attivita(t + PASSO_AVANZAMENTO);
+        assert_eq!(pillola.get_avanzamento(), 0.505, "al passo sì (100 s letti a t + 1, più 1 s che suona)");
+        p.musica_letta_alle(Some(con_tempo("Altro", 100, Riproduzione::Suona)), t + PASSO_AVANZAMENTO + s(1));
+        assert_eq!(pillola.get_avanzamento(), 0.5, "brano nuovo: subito");
+        p.musica_letta_alle(Some(con_tempo("Altro", 120, Riproduzione::Pausa)), t + PASSO_AVANZAMENTO + s(1));
+        assert_eq!(pillola.get_avanzamento(), 0.6, "pausa: subito");
+        // La pillola nascosta non si tocca; ricomparsa, si riscrive subito.
+        p.pillola_visibile(false);
+        p.musica_letta_alle(Some(con_tempo("Altro", 160, Riproduzione::Pausa)), t + PASSO_AVANZAMENTO + s(2));
+        assert_eq!(pillola.get_avanzamento(), 0.6, "nascosta: niente");
+        p.pillola_visibile(true);
+        assert_eq!(pillola.get_avanzamento(), 0.8, "ricomparsa: subito");
+        p.musica_letta(Some(lettura("Senza durata", Riproduzione::Suona)));
+        assert_eq!(pillola.get_avanzamento(), -1.0, "senza durata nessuna linea");
+    }
+
+    /// G1.5, D5: lo stesso timer dell'attività fa il passo dell'avanzamento: 2 s (col margine)
+    /// mentre la Musica mostrata scorre e la pillola si vede; fermo in pausa, senza durata,
+    /// ritirata o nascosta; 1 s quando la pillola torna sul cronometro di Claude.
+    #[test]
+    fn timer_dell_avanzamento_solo_se_serve() {
+        use crate::pillola::PASSO_AVANZAMENTO;
+        use claude_hook::evento::{EventoHook, TipoEvento};
+        let (_s, p, _pillola, _d) = ponte_di_prova();
+        let _fatti = con_musica(&p);
+        let s = Duration::from_secs;
+        let con_tempo = |r: Riproduzione| LetturaMedia { tempo: Some((s(50), s(200))), ..lettura("Yellow", r) };
+        assert!(!p.timer_attivita.running(), "niente che suona: nessun timer");
+        p.musica_letta(Some(con_tempo(Riproduzione::Suona)));
+        assert!(p.timer_attivita.running());
+        assert_eq!(p.timer_attivita.interval(), PASSO_AVANZAMENTO + MARGINE_SVEGLIA);
+        p.musica_letta(Some(con_tempo(Riproduzione::Pausa)));
+        assert!(!p.timer_attivita.running(), "in pausa la linea non si muove");
+        p.musica_letta(Some(lettura("Yellow", Riproduzione::Suona)));
+        assert!(!p.timer_attivita.running(), "senza durata non c'è linea");
+        p.musica_letta(Some(con_tempo(Riproduzione::Suona)));
+        assert!(p.timer_attivita.running());
+        p.pillola_visibile(false);
+        assert!(!p.timer_attivita.running(), "ritirata o nascosta: fermo");
+        p.pillola_visibile(true);
+        assert!(p.timer_attivita.running());
+
+        // Claude al lavoro passa davanti (ordine predefinito): il cronometro al secondo; finita la
+        // sessione la Musica torna, col suo passo.
+        let ev = |tipo| EventoHook {
+            sessione: "a".into(),
+            tipo,
+            cartella: "cartella-a".into(),
+            strumento: None,
+            notifica: None,
+            errore: None,
+            riassunto: None,
+        };
+        p.claude_evento(ev(TipoEvento::UserPromptSubmit), 1, Instant::now());
+        assert_eq!(p.timer_attivita.interval(), Duration::from_secs(1), "il cronometro di Claude");
+        p.claude_evento(ev(TipoEvento::SessionEnd), 2, Instant::now());
+        assert!(matches!(mostra(&p), Some(Mostra::Attivita { ref id, .. }) if id == "musica"), "{:?}", mostra(&p));
+        assert!(p.timer_attivita.running());
+        assert_eq!(p.timer_attivita.interval(), PASSO_AVANZAMENTO + MARGINE_SVEGLIA, "di nuovo il passo della Musica");
     }
 
     #[test]

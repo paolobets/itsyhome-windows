@@ -37,7 +37,7 @@ pub struct Brano {
     /// L'ultimo cambio di riproduzione: da quando suona o è in pausa.
     pub dal: Instant,
     pub tempo: Option<Tempo>,
-    /// C'è una copertina in memoria (la legge G1.5).
+    /// C'è una copertina in memoria: la pillola la mostra al posto dell'icona (G1.5).
     pub copertina: bool,
 }
 
@@ -173,7 +173,21 @@ pub fn attivita(brano: Option<&Brano>, ora: Instant) -> Option<Attivita> {
         resto: if artista.is_empty() { nome_app(&b.app_id) } else { artista.to_owned() },
         dal: None,
         iniziata: b.dal,
+        copertina: b.copertina,
     })
+}
+
+/// Il nome per Narrator della copertina nella pillola (G1.5, spec §5.3): la parola dell'azione
+/// della carta e il titolo intero («Pausa, Yellow» mentre suona, «Riproduci, Yellow» altrimenti).
+pub fn nome_copertina(b: &Brano) -> String {
+    let azione = if b.riproduzione == Riproduzione::Suona { "Pausa" } else { "Riproduci" };
+    format!("{azione}, {}", titolo_intero(b))
+}
+
+/// La musica avanza da sola (suona e Windows ne dice la durata): solo allora la linea della
+/// pillola va ridisegnata al passo (G1.5, D5).
+pub fn scorre(b: &Brano) -> bool {
+    b.riproduzione == Riproduzione::Suona && b.tempo.is_some_and(|t| !t.durata.is_zero())
 }
 
 /// Fra quanto qualcosa cambia da solo (la pillola smette di mostrare la pausa, la carta dimentica
@@ -354,6 +368,29 @@ mod test {
         for id in ["İ", "İ.ex", ".exe", "!", "a!", "_", ".", "é.exe", "日本語.exe"] {
             let _ = nome_app(id);
         }
+    }
+
+    /// G1.5: l'attività dice se c'è la copertina; il nome della copertina per Narrator usa la
+    /// parola dell'azione della carta; scorre solo chi suona con una durata.
+    #[test]
+    fn copertina_nome_e_scorre() {
+        let t = Instant::now();
+        let mut b = brano(Riproduzione::Suona, t);
+        assert!(!attivita(Some(&b), t).unwrap().copertina);
+        b.copertina = true;
+        assert!(attivita(Some(&b), t).unwrap().copertina);
+        assert_eq!(nome_copertina(&b), "Pausa, Yellow");
+        assert!(!scorre(&b), "senza tempo non scorre");
+        b.tempo = Some(Tempo { posizione: s(5), durata: s(200), letto_alle: t });
+        assert!(scorre(&b));
+        b.riproduzione = Riproduzione::Pausa;
+        assert_eq!(nome_copertina(&b), "Riproduci, Yellow");
+        assert!(!scorre(&b), "in pausa non scorre");
+        b.riproduzione = Riproduzione::Suona;
+        b.tempo = Some(Tempo { posizione: s(5), durata: Duration::ZERO, letto_alle: t });
+        assert!(!scorre(&b), "senza durata non scorre");
+        b.titolo.clear();
+        assert_eq!(nome_copertina(&b), "Pausa, Brano senza titolo");
     }
 
     /// Assenza ≠ zero: senza durata (dirette) non c'è una linea di avanzamento.

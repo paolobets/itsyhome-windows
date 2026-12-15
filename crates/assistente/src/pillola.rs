@@ -65,6 +65,13 @@ pub struct VistaPillola {
     pub dal: Option<Instant>,
     pub durata: Option<Duration>,
     pub fatto_visto: bool,
+    /// G1.5: l'attività mostra la copertina al posto dell'icona del modulo (dall'attività: la
+    /// Musica con un brano che ce l'ha). L'immagine la scrive il ponte, che la tiene.
+    pub copertina: bool,
+    /// G1.5: il nome per Narrator della copertina, che nell'attività della Musica è un pulsante
+    /// (avvia/pausa): «Pausa, Yellow». Lo scrive il ponte; vuoto fuori dalla Musica, e allora la
+    /// copertina non ha una zona di clic sua.
+    pub nome_copertina: String,
     /// La capsula «+N» (senza spazio): gli altri bloccanti o le altre attività. `nome_altre`: le
     /// altre attività a parole, per Narrator («altre 2 attività: blog, conti»).
     pub altre: String,
@@ -95,6 +102,8 @@ impl VistaPillola {
             dal: None,
             durata: None,
             fatto_visto: false,
+            copertina: false,
+            nome_copertina: String::new(),
             altre: String::new(),
             nome_altre: String::new(),
             non_disturbare: false,
@@ -187,6 +196,7 @@ pub fn da_mostra(umore: Umore, m: &Mostra, attese: &Attese, attivita: &[Attivita
                 v.nome = a.nome.clone();
                 v.dettaglio = a.resto.clone();
                 v.dal = a.dal;
+                v.copertina = a.copertina;
                 if !altre.is_empty() {
                     v.altre = format!("+{}", altre.len());
                     v.nome_altre = nome_altre(altre);
@@ -247,6 +257,42 @@ pub fn nome_parlato(v: &VistaPillola, ora: Instant) -> String {
 pub fn scrivi_tempo(ui: &Pillola, v: &VistaPillola, ora: Instant) {
     scrivi_se_cambia(ui.get_cronometro(), cronometro(v, ora).into(), |t| ui.set_cronometro(t));
     scrivi_se_cambia(ui.get_nome_attivita(), nome_parlato(v, ora).into(), |t| ui.set_nome_attivita(t));
+}
+
+/// Il passo dell'avanzamento nella pillola (G1.5, D5): la linea si ridisegna al più ogni 2 s, e
+/// solo mentre la Musica mostrata scorre e la pillola si vede.
+#[cfg(any(windows, test))]
+pub const PASSO_AVANZAMENTO: Duration = Duration::from_secs(2);
+
+/// La vista mostra l'attività della Musica (non un suo fatto, non un'altra attività).
+#[cfg(any(windows, test))]
+pub fn mostra_musica(v: &VistaPillola) -> bool {
+    matches!(v.mostra, Mostra::Attivita { .. }) && v.modulo == crate::moduli::MUSICA.id
+}
+
+/// L'avanzamento da scrivere nella pillola (`avanzamento`, 0..1): la `misura` della Musica solo se
+/// la vista mostra la sua attività; altrimenti, o senza durata, −1 (nessuna linea).
+#[cfg(any(windows, test))]
+pub fn avanzamento(v: &VistaPillola, misura: Option<f32>) -> f32 {
+    misura.filter(|_| mostra_musica(v)).unwrap_or(-1.0)
+}
+
+/// Fra quanto ridisegnare la linea dell'avanzamento: `PASSO_AVANZAMENTO` se la vista mostra la
+/// Musica, la musica scorre (`musica::scorre`: suona con una durata) e la pillola si vede
+/// (`visibile`: né ritirata né nascosta); altrimenti `None`, nessun timer.
+#[cfg(any(windows, test))]
+pub fn prossimo_ridisegno(v: &VistaPillola, scorre: bool, visibile: bool) -> Option<Duration> {
+    (mostra_musica(v) && scorre && visibile).then_some(PASSO_AVANZAMENTO)
+}
+
+/// I pixel logici della linea dell'avanzamento larga `frazione` della pillola d'attività (−1 per
+/// nessuna linea): si riscrive solo se cambiano.
+#[cfg(any(windows, test))]
+pub fn pixel_avanzamento(frazione: f32) -> i32 {
+    if frazione < 0.0 {
+        return -1;
+    }
+    (frazione.min(1.0) * crate::finestre::LARGHEZZA_ATTIVITA).round() as i32
 }
 
 /// L'icona di chi chiama.
@@ -422,6 +468,9 @@ pub fn imposta(ui: &Pillola, v: &VistaPillola) {
         scrivi_se_cambia(ui.get_icona_modulo(), pannello::icona(v.modulo), |x| ui.set_icona_modulo(x));
     }
     scrivi_se_cambia(ui.get_fatto_visto(), v.fatto_visto, |x| ui.set_fatto_visto(x));
+    // La copertina della Musica (G1.5): se c'è e il nome per Narrator della sua zona di clic.
+    scrivi_se_cambia(ui.get_con_copertina(), v.copertina, |x| ui.set_con_copertina(x));
+    scrivi_se_cambia(ui.get_nome_copertina(), testo(&v.nome_copertina), |x| ui.set_nome_copertina(x));
     scrivi_se_cambia(ui.get_non_disturbare(), v.non_disturbare, |x| ui.set_non_disturbare(x));
     scrivi_pulsanti(ui, &v.pulsanti);
     // Con i pulsanti della voce la riga sa se il testo ci sta (misura sulle larghezze finali, non
@@ -637,7 +686,42 @@ mod test {
     }
 
     fn attivita(id: &str, nome: &str, dal: Instant) -> Attivita {
-        Attivita { modulo: "agenti", id: id.into(), nome: nome.into(), resto: "Modifica".into(), dal: Some(dal), iniziata: dal }
+        Attivita { modulo: "agenti", id: id.into(), nome: nome.into(), resto: "Modifica".into(), dal: Some(dal), iniziata: dal, copertina: false }
+    }
+
+    /// G1.5: l'avanzamento della pillola vale solo per l'attività della Musica mostrata (altrimenti
+    /// −1, nessuna linea); il ridisegno al passo di `PASSO_AVANZAMENTO` serve solo se la musica
+    /// scorre (suona e ha una durata) e la pillola si vede; altrimenti nessun timer. La copertina
+    /// della vista viene dall'attività.
+    #[test]
+    fn avanzamento_solo_se_visibile() {
+        let t = Instant::now();
+        let musica = Attivita { modulo: "musica", id: "musica".into(), nome: "Yellow".into(), resto: "Queen".into(), dal: None, iniziata: t, copertina: true };
+        let m = Arbitro::default().scegli(&Attese::default(), std::slice::from_ref(&musica), &[], &["agenti", "musica"], false, t);
+        let v = da_mostra(Umore::Tranquillo, &m, &Attese::default(), std::slice::from_ref(&musica), &[]);
+        assert!(v.copertina, "la copertina viene dall'attività");
+        assert_eq!(avanzamento(&v, Some(0.25)), 0.25);
+        assert_eq!(avanzamento(&v, None), -1.0, "senza durata nessuna linea (assenza ≠ zero)");
+        assert_eq!(prossimo_ridisegno(&v, true, true), Some(PASSO_AVANZAMENTO));
+        assert_eq!(prossimo_ridisegno(&v, true, false), None, "ritirata o nascosta: fermo");
+        assert_eq!(prossimo_ridisegno(&v, false, true), None, "in pausa o senza durata: fermo");
+        assert_eq!(PASSO_AVANZAMENTO, Duration::from_secs(2));
+
+        // Un'altra attività (Claude) o il riposo: niente avanzamento, niente ridisegno.
+        let at = [attivita("x", "my-shop", t)];
+        let m = Arbitro::default().scegli(&Attese::default(), &at, &[], &["agenti"], false, t);
+        let claude = da_mostra(Umore::Tranquillo, &m, &Attese::default(), &at, &[]);
+        assert!(!claude.copertina);
+        assert_eq!(avanzamento(&claude, Some(0.25)), -1.0);
+        assert_eq!(prossimo_ridisegno(&claude, true, true), None);
+        let riposo = VistaPillola::riposo(Umore::Tranquillo);
+        assert_eq!(avanzamento(&riposo, Some(0.25)), -1.0);
+        assert_eq!(prossimo_ridisegno(&riposo, true, true), None);
+        // Il fatto di un modulo che si chiamasse «musica» non è l'attività: nessuna linea.
+        let mut fatto = v.clone();
+        fatto.mostra = Mostra::Fatto { id: "musica".into(), visto_alle: None };
+        assert_eq!(avanzamento(&fatto, Some(0.25)), -1.0);
+        assert_eq!(prossimo_ridisegno(&fatto, true, true), None);
     }
 
     fn fatto(id: &str, nome: &str, finito: Instant, visto_alle: Option<Instant>) -> Fatto {

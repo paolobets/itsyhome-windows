@@ -1323,20 +1323,28 @@ impl Ponte {
     }
 
     /// Dopo ogni scelta dell'arbitro e a ogni giro di `timer_attivita`: il timer da un secondo
-    /// (acceso solo se serve: `attivita_serve`), la vista Claude aperta, il colore degli occhi, il
+    /// (acceso solo se serve: `attivita_serve`; altrimenti da 2 s per l'avanzamento della Musica,
+    /// G1.5), la vista Claude aperta, il colore degli occhi, il
     /// cronometro e il nome per Narrator. Ogni proprietà si riscrive solo se cambia. La pillola
     /// nascosta non si tocca (riprende da sé quando ricompare: `ridisegna_pillola` passa di qui).
     pub(super) fn segui_attivita(&self, ora: Instant) {
-        if self.attivita_serve() {
-            if !self.timer_attivita.running() {
-                self.timer_attivita.start(slint::TimerMode::Repeated, Duration::from_secs(1), || {
+        // Il passo: un secondo per il cronometro; altrimenti quello dell'avanzamento della Musica
+        // (G1.5, solo se scorre e la pillola si vede); se nessuno serve, fermo. Un passo diverso da
+        // quello in corso riparte (dal cronometro di Claude alla Musica e ritorno).
+        let passo = self.attivita_serve().then_some(Duration::from_secs(1));
+        #[cfg(any(windows, test))]
+        let passo = passo.or_else(|| self.passo_avanzamento());
+        match passo {
+            Some(p) if !self.timer_attivita.running() || self.timer_attivita.interval() != p => {
+                self.timer_attivita.start(slint::TimerMode::Repeated, p, || {
                     if let Some(p) = ponte() {
                         p.segui_attivita(Instant::now());
                     }
                 });
             }
-        } else if self.timer_attivita.running() {
-            self.timer_attivita.stop();
+            Some(_) => {}
+            None if self.timer_attivita.running() => self.timer_attivita.stop(),
+            None => {}
         }
         // La vista Claude (se aperta) segue le sessioni: a pannello aperto la pillola è nascosta e
         // più sotto si esce, ma la vista deve scorrere comunque.
@@ -1353,6 +1361,8 @@ impl Ponte {
         if let Some(v) = self.mostrato.borrow().as_ref() {
             pillola::scrivi_tempo(&ui, v, ora);
         }
+        #[cfg(any(windows, test))]
+        self.scrivi_avanzamento_pillola(&ui, ora);
     }
 
     /// La pillola mostra un'attività (scelta dall'arbitro).

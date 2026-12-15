@@ -30,6 +30,9 @@ pub struct Attivita {
     pub resto: String,
     pub dal: Option<Instant>,
     pub iniziata: Instant,
+    /// La pillola mostra la copertina al posto dell'icona del modulo (G1.5: la Musica con un brano
+    /// che ce l'ha); falso per tutti gli altri.
+    pub copertina: bool,
 }
 
 /// Un lavoro finito. `visto_alle` è l'istante in cui l'utente ha finito di guardarlo (pannello
@@ -188,7 +191,7 @@ mod test {
     }
 
     fn attivita(modulo: &'static str, id: &str, iniziata: Instant) -> Attivita {
-        Attivita { modulo, id: id.into(), nome: format!("Nome {id}"), resto: String::new(), dal: None, iniziata }
+        Attivita { modulo, id: id.into(), nome: format!("Nome {id}"), resto: String::new(), dal: None, iniziata, copertina: false }
     }
 
     fn fatto(modulo: &'static str, id: &str, finito: Instant, visto_alle: Option<Instant>) -> Fatto {

@@ -349,6 +349,7 @@ pub fn attivita_di_agenti(s: &Sessioni, ora: Instant) -> Vec<crate::arbitro::Att
             resto: strumento_italiano(x.strumento.as_deref()),
             dal: x.lavora_da,
             iniziata: x.lavora_da.unwrap_or(x.ultimo),
+            copertina: false,
         })
         .collect()
 }
@@ -2039,6 +2040,7 @@ mod test {
                 resto: "Modifica".into(),
                 dal: Some(t),
                 iniziata: t,
+                copertina: false,
             }]
         );
         let fatti = fatti_di_agenti(&s, ora);

@@ -1024,6 +1024,11 @@ pub struct Ponte {
     /// (che dorme; c'è solo con l'interruttore acceso).
     #[cfg(windows)]
     sorveglia_bt: RefCell<Option<batterie_bt::SorveglianzaBt>>,
+    /// Quando l'avanzamento della Musica è stato scritto nella pillola l'ultima volta (G1.5, D5: le
+    /// sole letture del tempo al più ogni `PASSO_AVANZAMENTO`); `None` = la prossima scrittura
+    /// passa subito (vista cambiata, pillola ricomparsa). Vedi `con_musica`.
+    #[cfg(any(windows, test))]
+    avanzamento_alle: Cell<Option<Instant>>,
     /// `ITSYHOME_TRACCIA_TOCCO=1`: tempi del tocco sullo stderr (icona cambiata nel modello,
     /// conferma di Home Assistant). Il fotogramma si misura da fuori, sulle foto della zona: il
     /// renderer software di Skia non chiama il notificatore di rendering.
@@ -1195,6 +1200,8 @@ pub fn collega(
         vista_pc: Cell::new(false),
         #[cfg(windows)]
         sorveglia_bt: RefCell::new(None),
+        #[cfg(any(windows, test))]
+        avanzamento_alle: Cell::new(None),
     });
     PONTE.with(|p| *p.borrow_mut() = Some(ponte.clone()));
     // I pulsanti della pillola allargata agiscono sulla voce che sta chiamando; «Apri» (un
@@ -1231,6 +1238,14 @@ pub fn collega(
     // I lati della pillola scelti nelle Impostazioni › Isola (niente / niente: nessuna sorgente).
     let (sinistro, destro) = ponte.casa.con_config(|c| (Lato::da_str(&c.lato_sinistro), Lato::da_str(&c.lato_destro)));
     sorgenti_lati::collega(pillola, sinistro, destro);
+    // La copertina della Musica nella pillola (G1.5): avvia o mette in pausa, come il bottone
+    // della carta (solo Windows; nei test col servizio media finto).
+    #[cfg(any(windows, test))]
+    pillola.on_copertina_premuta(|| {
+        if let Some(p) = self::ponte() {
+            p.copertina_premuta();
+        }
+    });
     // La rotella sulla pillola cambia il volume del PC (M2, Task 7, solo Windows), se accesa.
     #[cfg(windows)]
     {
@@ -1456,7 +1471,14 @@ impl Ponte {
                 p.set_umore(pillola::umore_ui(nuova.umore));
             }
             *self.mostrato.borrow_mut() = Some(nuova);
+            // Vista cambiata (brano, pausa, un'altra scelta): l'avanzamento si riscrive subito.
+            #[cfg(any(windows, test))]
+            self.avanzamento_alle.set(None);
         }
+        // La copertina può cambiare anche a vista uguale (un altro brano con lo stesso titolo):
+        // si riscrive se cambia, a ogni passaggio.
+        #[cfg(any(windows, test))]
+        self.scrivi_copertina_pillola();
         self.aggiorna_lati();
         self.segui_attivita(ora);
         match scadenza {
@@ -1498,6 +1520,11 @@ impl Ponte {
         let tra = arbitro.prossimo_cambio(&attese, &fatti, ora);
         let mut vista = pillola::da_mostra(umore, &m, &attese, &attivita, &fatti);
         vista.non_disturbare = self.non_disturbare.get();
+        // G1.5: la copertina della Musica è un pulsante, col nome per Narrator.
+        #[cfg(any(windows, test))]
+        if pillola::mostra_musica(&vista) {
+            vista.nome_copertina = self.musica_nome_copertina();
+        }
         (vista, tra)
     }
 
@@ -1544,6 +1571,9 @@ impl Ponte {
         if self.pillola_mostrata.replace(si) != si {
             if si {
                 self.claude_superficie_compare(Instant::now());
+                // Ricomparsa: l'avanzamento della Musica si riscrive subito.
+                #[cfg(any(windows, test))]
+                self.avanzamento_alle.set(None);
             }
             self.aggiorna_lati();
             self.aggiorna_claude_pillola();

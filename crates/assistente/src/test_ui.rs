@@ -9781,6 +9781,7 @@ mod accessibilita {
                 resto: "Modifica".into(),
                 dal: Some(t),
                 iniziata: t + std::time::Duration::from_secs(i as u64),
+                copertina: false,
             })
             .collect();
         let a = crate::attenzione::Attese::default();
@@ -9886,6 +9887,148 @@ mod accessibilita {
         let (b, v) = (tinti(&p, blu), tinti(&p, verde));
         assert!(b == 0 && v == 0, "ridotto, visto: luce spenta subito ({b} blu, {v} verdi)");
         assert!(p.get_occhi_ad_arco(), "ridotto, visto: il fatto resta (occhi ad arco) fino alla fine dei 2,8 s");
+    }
+
+    /// La pillola nell'attività della Musica com'è scritta da Rust (G1.5): «Yellow» di Queen, che
+    /// suona, con la copertina se `copertina` (l'immagine la scrive il ponte, qui a mano).
+    fn musica_nella_pillola(p: &Pillola, copertina: bool) {
+        use crate::arbitro::{Arbitro, Attivita};
+        let t = std::time::Instant::now();
+        let at = [Attivita { modulo: "musica", id: "musica".into(), nome: "Yellow".into(), resto: "Queen".into(), dal: None, iniziata: t, copertina }];
+        let a = crate::attenzione::Attese::default();
+        let m = Arbitro::default().scegli(&a, &at, &[], &["agenti", "musica"], false, t);
+        let mut vista = crate::pillola::da_mostra(crate::umore::Umore::Tranquillo, &m, &a, &at, &[]);
+        vista.nome_copertina = "Pausa, Yellow".into();
+        crate::pillola::imposta(p, &vista);
+        crate::pillola::scrivi_tempo(p, &vista, t);
+    }
+
+    /// Una copertina 64 × 64 tutta di un colore (rosso pieno: nella pillola nera non c'è altro rosso).
+    fn copertina_rossa() -> slint::Image {
+        let mut b = slint::SharedPixelBuffer::<slint::Rgba8Pixel>::new(64, 64);
+        for q in b.make_mut_slice() {
+            *q = slint::Rgba8Pixel { r: 255, g: 0, b: 0, a: 255 };
+        }
+        slint::Image::from_rgba8(b)
+    }
+
+    /// G1.5 (spec Focus + Musica §5.3): nell'attività della Musica la copertina prende il posto
+    /// dell'icona del modulo, 16 × 16 con gli angoli di raggio 4 (l'angolo resta nero, il centro è
+    /// la copertina); senza copertina l'icona `music`, come ogni attività.
+    #[test]
+    fn pillola_musica_copertina() {
+        super::piattaforma_che_disegna();
+        let p = Pillola::new().expect("pillola");
+        p.show().expect("pillola mostrata nel backend di prova");
+        p.set_icona_modulo(crate::pannello::icona("musica"));
+        p.set_copertina(copertina_rossa());
+        musica_nella_pillola(&p, true);
+        assert!(p.get_con_copertina(), "Rust scrive che c'è la copertina");
+        fine_luce();
+        let riquadro = ElementHandle::find_by_element_id(&p, "Pillola::riquadro-copertina").next().expect("il riquadro della copertina");
+        assert_eq!((riquadro.size().width, riquadro.size().height), (16.0, 16.0), "copertina 16 × 16");
+        assert!(ElementHandle::find_by_element_id(&p, "Pillola::icona-attivita").next().is_none(), "niente icona del modulo");
+        let (foto, scala) = foto_pillola(&p);
+        let pos = riquadro.absolute_position();
+        let rosso = |q: slint::Rgba8Pixel| q.r > 200 && q.g < 40 && q.b < 40;
+        assert!(rosso(punto(&foto, scala, pos.x + 8.0, pos.y + 8.0)), "il centro è la copertina");
+        assert!(rosso(punto(&foto, scala, pos.x + 8.0, pos.y + 0.5)), "il bordo alto al centro è la copertina");
+        for (dx, dy) in [(0.5, 0.5), (15.5, 0.5), (0.5, 15.5), (15.5, 15.5)] {
+            let q = punto(&foto, scala, pos.x + dx, pos.y + dy);
+            assert!(!rosso(q), "angolo ({dx}, {dy}) tondo, di raggio 4: {q:?}");
+        }
+
+        // Senza copertina: l'icona del modulo (`music`), nessun rosso.
+        musica_nella_pillola(&p, false);
+        assert!(!p.get_con_copertina());
+        assert!(ElementHandle::find_by_element_id(&p, "Pillola::riquadro-copertina").next().is_none(), "niente copertina");
+        let icona = ElementHandle::find_by_element_id(&p, "Pillola::icona-attivita").next().expect("l'icona del modulo");
+        assert_eq!((icona.size().width, icona.size().height), (16.0, 16.0));
+        let (foto, scala) = foto_pillola(&p);
+        let pos = icona.absolute_position();
+        for y in 0..16 {
+            for x in 0..16 {
+                let q = punto(&foto, scala, pos.x + x as f32 + 0.5, pos.y + y as f32 + 0.5);
+                assert!(!rosso(q), "nessuna copertina vecchia a ({x}, {y}): {q:?}");
+            }
+        }
+    }
+
+    /// G1.5 (spec §5.3, approvato da Paolo): nell'attività della Musica il clic si divide in due
+    /// zone. La copertina (bersaglio di 32 px attorno ai 16 dell'immagine, fra gli occhi e il nome)
+    /// è un pulsante per Narrator col nome composto in Rust («Pausa, Yellow») e manda
+    /// `copertina-premuta`; il resto (il nome) apre il pannello come oggi (`cliccata`). Fuori dalla
+    /// Musica la zona non c'è e il punto della copertina apre il pannello.
+    #[test]
+    fn clic_sulla_copertina_avvia_pausa() {
+        piattaforma_di_prova();
+        let p = Pillola::new().expect("pillola");
+        p.show().expect("pillola mostrata nel backend di prova");
+        let eventi = std::rc::Rc::new(std::cell::RefCell::new(Vec::<&str>::new()));
+        let e = eventi.clone();
+        p.on_cliccata(move || e.borrow_mut().push("cliccata"));
+        let e = eventi.clone();
+        p.on_copertina_premuta(move || e.borrow_mut().push("copertina"));
+        musica_nella_pillola(&p, true);
+
+        let zona = elemento(&p, "Pausa, Yellow");
+        assert_eq!(zona.accessible_role(), Some(AccessibleRole::Button), "la copertina è un pulsante per Narrator");
+        let (pos, lato) = (zona.absolute_position(), zona.size());
+        assert!(lato.width >= 32.0 && lato.height >= 32.0, "bersaglio di almeno 32 px: {lato:?}");
+        let sinistra = (p.get_larghezza_finestra() - p.get_larghezza_pillola()) / 2.0;
+        let riquadro = ElementHandle::find_by_element_id(&p, "Pillola::riquadro-copertina").next().expect("la copertina");
+        let r = riquadro.absolute_position();
+        assert!(pos.x <= r.x && pos.x + lato.width >= r.x + 16.0, "la zona contiene la copertina");
+        assert!(pos.x >= sinistra + 14.0 + 28.0, "la zona non copre gli occhi: {}", pos.x - sinistra);
+        let nome = ElementHandle::find_by_element_id(&p, "Pillola::nome-testo").next().expect("il nome");
+        assert!(pos.x + lato.width <= nome.absolute_position().x, "la zona finisce prima del nome");
+
+        clic_sulla_pillola(&p, pos.x + lato.width / 2.0, pos.y + lato.height / 2.0, true);
+        assert_eq!(*eventi.borrow(), ["copertina"], "clic sulla copertina: avvia/pausa, non il pannello");
+        let n = nome.absolute_position();
+        clic_sulla_pillola(&p, n.x + 4.0, n.y + nome.size().height / 2.0, true);
+        assert_eq!(*eventi.borrow(), ["copertina", "cliccata"], "clic sul nome: il pannello come oggi");
+        zona.invoke_accessible_default_action();
+        assert_eq!(*eventi.borrow(), ["copertina", "cliccata", "copertina"], "Narrator: l'azione predefinita della copertina");
+
+        // Un'attività di Claude: nessuna zona, il punto della copertina apre il pannello.
+        eventi.borrow_mut().clear();
+        let t = std::time::Instant::now();
+        let at = [crate::arbitro::Attivita { modulo: "agenti", id: "x".into(), nome: "my-shop".into(), resto: "Modifica".into(), dal: Some(t), iniziata: t, copertina: false }];
+        let a = crate::attenzione::Attese::default();
+        let m = crate::arbitro::Arbitro::default().scegli(&a, &at, &[], &["agenti"], false, t);
+        crate::pillola::imposta(&p, &crate::pillola::da_mostra(crate::umore::Umore::Tranquillo, &m, &a, &at, &[]));
+        assert_eq!(p.get_nome_copertina(), "", "fuori dalla Musica nessun nome per la copertina");
+        assert!(ElementHandle::find_by_accessible_label(&p, "Pausa, Yellow").next().is_none());
+        clic_sulla_pillola(&p, pos.x + lato.width / 2.0, pos.y + lato.height / 2.0, true);
+        assert_eq!(*eventi.borrow(), ["cliccata"]);
+    }
+
+    /// G1.5 (spec §5.3, D5): l'avanzamento è una linea alta 2 in fondo alla pillola d'attività,
+    /// larga quanto la frazione (0.25: un quarto della pillola), nel colore del tono; con −1
+    /// nessuna linea (assenza ≠ zero).
+    #[test]
+    fn avanzamento_in_pillola() {
+        use crate::finestre::LARGHEZZA_ATTIVITA;
+        piattaforma_di_prova();
+        let p = Pillola::new().expect("pillola");
+        p.show().expect("pillola mostrata nel backend di prova");
+        musica_nella_pillola(&p, false);
+        assert_eq!(p.get_avanzamento(), -1.0, "di partenza nessuna linea");
+        assert!(ElementHandle::find_by_element_id(&p, "Pillola::linea-avanzamento").next().is_none(), "−1: nessuna linea");
+        p.set_avanzamento(0.25);
+        let linea = ElementHandle::find_by_element_id(&p, "Pillola::linea-avanzamento").next().expect("la linea");
+        assert_eq!((linea.size().width, linea.size().height), (LARGHEZZA_ATTIVITA / 4.0, 2.0), "un quarto, alta 2");
+        let sinistra = (p.get_larghezza_finestra() - p.get_larghezza_pillola()) / 2.0;
+        let pos = linea.absolute_position();
+        assert_eq!(pos.x, sinistra, "parte dal bordo sinistro della pillola");
+        assert_eq!(pos.y + 2.0, p.get_margine_aura() + p.get_altezza_pillola(), "in fondo alla pillola");
+        p.set_avanzamento(-1.0);
+        assert!(ElementHandle::find_by_element_id(&p, "Pillola::linea-avanzamento").next().is_none(), "−1: nessuna linea");
+        // Fuori dall'attività (a riposo) nessuna linea, anche con un valore rimasto.
+        p.set_avanzamento(0.5);
+        crate::pillola::imposta(&p, &crate::pillola::VistaPillola::riposo(crate::umore::Umore::Tranquillo));
+        assert!(ElementHandle::find_by_element_id(&p, "Pillola::linea-avanzamento").next().is_none(), "a riposo nessuna linea");
     }
 
     /// Un permesso di Claude Code nella pillola, come lo scrive Rust (la scelta dell'arbitro,
