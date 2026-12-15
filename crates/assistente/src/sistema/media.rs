@@ -63,6 +63,10 @@
 //! lettura si consegna solo se diversa dall'ultima. La chiusura aspetta il thread al più
 //! `ATTESA_CHIUSURA`.
 
+// Fuori da Windows il modulo c'è solo per i test, che ne usano la parte pura: costanti, tipi e
+// varianti usati solo da `mod winrt` resterebbero codice morto (clippy `-D warnings` in CI).
+#![cfg_attr(not(windows), allow(dead_code))]
+
 use crate::moduli::musica::Riproduzione;
 use std::time::Duration;
 
@@ -195,11 +199,16 @@ pub fn chiudi_con_limite(finito: &std::sync::mpsc::Receiver<()>, thread: std::th
     }
 }
 
-/// Le proprietà del brano quando rileggerle fallisce (errore o scadenza): quelle lette prima
-/// (`precedenti`, della stessa sessione: al cambio di sessione si azzerano) restano, così titolo,
-/// chiave e copertina non sfarfallano; senza una lettura precedente valgono vuote.
-pub fn proprieta_dopo_errore<P: Default>(precedenti: Option<P>) -> P {
-    precedenti.unwrap_or_default()
+/// Le proprietà del brano quando rileggerle fallisce (errore o scadenza): (quelle da usare per
+/// questa lettura, quelle da tenere in memoria). Con una lettura precedente (`precedenti`, della
+/// stessa sessione: al cambio di sessione si azzerano) restano quelle, così titolo, chiave e
+/// copertina non sfarfallano; senza una lettura precedente valgono vuote solo per questa lettura e
+/// in memoria non resta nulla, così il primo evento dopo (anche solo `Stato`) riprova (M3).
+pub fn proprieta_dopo_errore<P: Default + Clone>(precedenti: Option<P>) -> (P, Option<P>) {
+    match precedenti {
+        Some(p) => (p.clone(), Some(p)),
+        None => (P::default(), None),
+    }
 }
 
 /// La lettura `letta` va consegnata? Sì se diversa dall'ultima consegnata (`ultima`, aggiornata);
@@ -508,25 +517,33 @@ mod winrt {
         let app_id = sessione.SourceAppUserModelId().map(|s| s.to_string_lossy()).unwrap_or_default();
         // Vero solo con le proprietà appena lette davvero: la miniatura è quella di adesso.
         let mut riletta = false;
-        if rileggi_proprieta || memoria.proprieta.is_none() {
+        let proprieta = if rileggi_proprieta || memoria.proprieta.is_none() {
             match sessione.TryGetMediaPropertiesAsync().and_then(attendi) {
                 Ok(p) => {
-                    memoria.proprieta = Some((
+                    let lette = (
                         p.Title().map(|s| s.to_string_lossy()).unwrap_or_default(),
                         p.Artist().map(|s| s.to_string_lossy()).unwrap_or_default(),
                         p.Thumbnail().ok(),
-                    ));
+                    );
+                    memoria.proprieta = Some(lette.clone());
                     riletta = true;
+                    Some(lette)
                 }
                 Err(e) => {
                     eprintln!("media: proprietà del brano non lette: {e}");
                     // Stessa sessione: restano quelle di prima (niente sfarfallio); la lettura
                     // cambia solo se cambia lo stato o il tempo.
-                    memoria.proprieta = Some(proprieta_dopo_errore(memoria.proprieta.take()));
+                    let (usa, tieni) = proprieta_dopo_errore(memoria.proprieta.take());
+                    memoria.proprieta = tieni;
+                    // Senza una lettura di prima le vuote valgono solo per questa consegna: la
+                    // memoria resta vuota e il primo evento dopo riprova (M3).
+                    Some(usa)
                 }
             }
-        }
-        let (titolo, artista, miniatura) = memoria.proprieta.clone()?;
+        } else {
+            memoria.proprieta.clone()
+        };
+        let (titolo, artista, miniatura) = proprieta?;
         let stato = sessione.GetPlaybackInfo().and_then(|i| i.PlaybackStatus()).map(|s| s.0);
         let riproduzione = match stato {
             Ok(s) => riproduzione_da(s),
@@ -755,12 +772,15 @@ mod test {
     }
 
     /// Un errore nel rileggere le proprietà tiene quelle di prima (stessa sessione): niente titolo
-    /// vuoto per un attimo, niente copertina azzerata. Senza una lettura di prima: vuote.
+    /// vuoto per un attimo, niente copertina azzerata. Senza una lettura di prima (revisione
+    /// finale, M3): vuote solo per questa lettura, e in memoria niente, così il primo evento dopo
+    /// (anche solo `Stato`) riprova a leggerle.
     #[test]
     fn proprieta_tenute_se_la_lettura_fallisce() {
         let prima = ("Bohemian Rhapsody".to_string(), "Queen".to_string());
-        assert_eq!(proprieta_dopo_errore(Some(prima.clone())), prima);
-        assert_eq!(proprieta_dopo_errore::<(String, String)>(None), (String::new(), String::new()));
+        assert_eq!(proprieta_dopo_errore(Some(prima.clone())), (prima.clone(), Some(prima)));
+        let vuote = (String::new(), String::new());
+        assert_eq!(proprieta_dopo_errore::<(String, String)>(None), (vuote, None), "nessuna lettura da tenere: si riprova");
     }
 
     #[test]
