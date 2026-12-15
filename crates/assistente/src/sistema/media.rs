@@ -57,7 +57,8 @@
 //!   registrazione dà un token `i64` e `Remove…(token)` li toglie.
 //!
 //! Leggerezza (spec §9): nessun timer; il thread `media` dorme su `recv()` finché Windows non
-//! segnala un cambio. Le proprietà del brano (`TryGetMediaPropertiesAsync`, fuori processo) si
+//! segnala un cambio (unica eccezione: dopo un cambio di brano con la linea del tempo ancora del
+//! brano di prima, una rilettura singola alla fine di `LINEA_ASSESTA`). Le proprietà del brano (`TryGetMediaPropertiesAsync`, fuori processo) si
 //! rileggono solo al cambio di sessione o di proprietà; la copertina solo con le proprietà appena
 //! rilette e secondo `rileggi_copertina` (brano nuovo, primi 5 s dopo, o copertina mancante); ogni
 //! lettura si consegna solo se diversa dall'ultima. La chiusura aspetta il thread al più
@@ -189,6 +190,45 @@ pub fn rileggi_copertina(chiave_cambiata: bool, da_cambio: Duration, ho_copertin
     windows_ne_ha && (chiave_cambiata || da_cambio < COPERTINA_ASSESTA || !ho_copertina)
 }
 
+/// Per quanto, dopo un cambio di brano, una linea del tempo rimasta quella del brano di prima si
+/// scarta (`LineeViste::vale`); poi vale quello che Windows dice.
+pub const LINEA_ASSESTA: Duration = Duration::from_secs(5);
+
+/// Gli aggiornamenti della linea del tempo visti (`LastUpdatedTime`, tick UTC di Windows): il più
+/// recente del brano attuale e quello del brano di prima. La prova automatica ha visto Windows dare
+/// per ~1,5 s dopo il cambio di brano le proprietà nuove con la linea del brano di prima (fine 300 e
+/// posizione 242 invece di 360 e ~0): la si riconosce perché non è stata aggiornata dopo l'ultima
+/// vista col brano di prima.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct LineeViste {
+    attuale: Option<i64>,
+    prima: Option<i64>,
+}
+
+impl LineeViste {
+    /// Un'altra sessione (un'altra app): le sue linee non si confrontano con quelle di prima.
+    pub fn cambio_di_sessione(&mut self) {
+        *self = LineeViste::default();
+    }
+
+    /// Un brano nuovo (titolo, artista o app diversi): quelle viste finora sono del brano di prima.
+    pub fn cambio_di_brano(&mut self) {
+        self.prima = self.attuale.take();
+    }
+
+    /// La linea letta, aggiornata alle `aggiornata`, vale per il brano attuale? No solo se entro
+    /// `LINEA_ASSESTA` dal cambio di brano (`da_cambio`) non è più recente dell'ultima vista col
+    /// brano di prima; senza un brano di prima (la prima lettura, un'altra sessione) o senza
+    /// `LastUpdatedTime` (zero) vale sempre.
+    pub fn vale(&mut self, aggiornata: i64, da_cambio: Duration) -> bool {
+        let del_brano_prima = aggiornata > 0 && da_cambio < LINEA_ASSESTA && self.prima.is_some_and(|p| aggiornata <= p);
+        if !del_brano_prima {
+            self.attuale = Some(self.attuale.map_or(aggiornata, |a| a.max(aggiornata)));
+        }
+        !del_brano_prima
+    }
+}
+
 /// Aspetta la fine di `thread` per al più `limite`: il segnale su `finito` arriva alla fine del
 /// thread (o il canale si chiude se il thread cade). Finito: lo raccoglie (`join`) e dà vero;
 /// scaduto: il `JoinHandle` si lascia cadere (thread staccato, finirà da sé) e dà falso.
@@ -235,10 +275,10 @@ mod winrt {
     use super::{
         chiudi_con_limite, da_consegnare, durata_da_tick, posizione_ora, proprieta_dopo_errore, riproduzione_da,
         rileggi_copertina, ritaglio,
-        tempo_da, Chiave, ComandoMedia, Copertina, LetturaMedia, ATTESA_CHIUSURA, LATO_COPERTINA,
+        tempo_da, Chiave, ComandoMedia, Copertina, LetturaMedia, LineeViste, ATTESA_CHIUSURA, LATO_COPERTINA, LINEA_ASSESTA,
     };
     use crate::moduli::musica::Riproduzione;
-    use std::sync::mpsc::{self, Receiver, Sender};
+    use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
     use std::thread::JoinHandle;
     use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
     use windows::core::{Error, Interface, Result, HRESULT};
@@ -434,7 +474,23 @@ mod winrt {
         chiave: Option<(Chiave, Instant)>,
         /// La copertina del brano attuale (azzerata a ogni cambio di brano).
         copertina: Option<Copertina>,
+        /// Gli aggiornamenti della linea del tempo visti (brano attuale e brano di prima).
+        linee: LineeViste,
+        /// Una linea del tempo scartata perché del brano di prima: a quest'ora (fine di
+        /// `LINEA_ASSESTA`) si rilegge una volta, anche se Windows non segnala nulla.
+        ricontrolla: Option<Instant>,
         ultima: Option<Option<LetturaMedia>>,
+    }
+
+    /// Il prossimo segnale (`None`: canale chiuso). Con una linea da ricontrollare si aspetta al più
+    /// fino a quell'ora, poi vale un `Stato`: una rilettura sola, poi di nuovo solo gli eventi.
+    fn prossimo(ricevi: &Receiver<Messaggio>, ricontrolla: Option<Instant>) -> Option<Messaggio> {
+        let Some(quando) = ricontrolla else { return ricevi.recv().ok() };
+        match ricevi.recv_timeout(quando.saturating_duration_since(Instant::now())) {
+            Ok(m) => Some(m),
+            Err(RecvTimeoutError::Timeout) => Some(Messaggio::Stato),
+            Err(RecvTimeoutError::Disconnected) => None,
+        }
     }
 
     fn lavora(consegna: Consegna, invia: Sender<Messaggio>, ricevi: &Receiver<Messaggio>) {
@@ -460,8 +516,9 @@ mod winrt {
         let mut collegata = gestore.GetCurrentSession().ok().map(|s| Collegata::nuova(s, &invia));
         rileggi(collegata.as_ref(), true, &mut memoria, consegna);
 
-        // Fermo qui finché Windows non segnala qualcosa: nessun sondaggio.
-        'segnali: while let Ok(primo) = ricevi.recv() {
+        // Fermo qui finché Windows non segnala qualcosa: nessun sondaggio (al più una rilettura
+        // singola dopo un cambio di brano, `ricontrolla`).
+        'segnali: while let Some(primo) = prossimo(ricevi, memoria.ricontrolla) {
             let (mut sessione, mut proprieta, mut stato) = (false, false, false);
             let mut avvia_pausa_chiesti = 0_usize;
             // I segnali arrivati insieme fanno una lettura sola.
@@ -479,6 +536,7 @@ mod winrt {
                 // sessione vecchia non valgono per la nuova (`proprieta_dopo_errore`).
                 drop(collegata.take());
                 memoria.proprieta = None;
+                memoria.linee.cambio_di_sessione();
                 collegata = gestore.GetCurrentSession().ok().map(|s| Collegata::nuova(s, &invia));
             }
             // Dopo il ricollegamento: il comando va alla sessione di adesso, non a quella vecchia.
@@ -511,6 +569,7 @@ mod winrt {
         let letta = collegata.and_then(|c| leggi(&c.sessione, proprieta, memoria));
         if letta.is_none() {
             memoria.proprieta = None;
+            memoria.ricontrolla = None;
         }
         if da_consegnare(&mut memoria.ultima, &letta) {
             consegna(letta);
@@ -556,16 +615,27 @@ mod winrt {
                 return None;
             }
         };
-        let tempo = leggi_tempo(sessione, riproduzione == Some(Riproduzione::Suona));
-
         let chiave = Chiave { titolo: titolo.clone(), artista: artista.clone(), app_id: app_id.clone() };
         let chiave_cambiata = memoria.chiave.as_ref().map(|(k, _)| k) != Some(&chiave);
         if chiave_cambiata {
-            // Brano nuovo: la copertina vecchia non si mostra mai sotto il titolo nuovo.
+            // Brano nuovo: la copertina vecchia non si mostra mai sotto il titolo nuovo, né la linea
+            // del tempo vecchia sotto il brano nuovo (`LineeViste`).
             memoria.copertina = None;
             memoria.chiave = Some((chiave, Instant::now()));
+            memoria.linee.cambio_di_brano();
         }
         let da_cambio = memoria.chiave.as_ref().map_or(Duration::ZERO, |(_, dal)| dal.elapsed());
+        memoria.ricontrolla = None;
+        let tempo = match leggi_linea(sessione) {
+            Some(linea) if memoria.linee.vale(linea.aggiornata, da_cambio) => linea.tempo(riproduzione == Some(Riproduzione::Suona)),
+            // Ancora la linea del brano di prima: niente avanzamento (assenza, non uno sbagliato)
+            // finché Windows non manda quella nuova, o finché non passa `LINEA_ASSESTA`.
+            Some(_) => {
+                memoria.ricontrolla = memoria.chiave.as_ref().map(|(_, dal)| *dal + LINEA_ASSESTA);
+                None
+            }
+            None => None,
+        };
         // Solo con le proprietà appena rilette: la miniatura è quella di adesso.
         if riletta && rileggi_copertina(chiave_cambiata, da_cambio, memoria.copertina.is_some(), miniatura.is_some()) {
             if let Some(m) = &miniatura {
@@ -579,13 +649,29 @@ mod winrt {
         Some(LetturaMedia { titolo, artista, app_id, riproduzione, tempo, copertina })
     }
 
-    fn leggi_tempo(sessione: &Sessione, suona: bool) -> Option<(std::time::Duration, std::time::Duration)> {
+    /// La linea del tempo come la dà Windows; `aggiornata` è `LastUpdatedTime` (0 se manca).
+    struct Linea {
+        inizio: Duration,
+        fine: Duration,
+        posizione: Duration,
+        aggiornata: i64,
+    }
+
+    impl Linea {
+        /// Posizione e durata adesso (`tempo_da`), con la posizione portata avanti se suona.
+        fn tempo(&self, suona: bool) -> Option<(Duration, Duration)> {
+            tempo_da(self.inizio, self.fine, posizione_ora(self.posizione, self.aggiornata, ora_in_tick(), suona))
+        }
+    }
+
+    fn leggi_linea(sessione: &Sessione) -> Option<Linea> {
         let t = sessione.GetTimelineProperties().ok()?;
-        let inizio = durata_da_tick(t.StartTime().ok()?.Duration);
-        let fine = durata_da_tick(t.EndTime().ok()?.Duration);
-        let posizione = durata_da_tick(t.Position().ok()?.Duration);
-        let aggiornata = t.LastUpdatedTime().map(|d| d.UniversalTime).unwrap_or(0);
-        tempo_da(inizio, fine, posizione_ora(posizione, aggiornata, ora_in_tick(), suona))
+        Some(Linea {
+            inizio: durata_da_tick(t.StartTime().ok()?.Duration),
+            fine: durata_da_tick(t.EndTime().ok()?.Duration),
+            posizione: durata_da_tick(t.Position().ok()?.Duration),
+            aggiornata: t.LastUpdatedTime().map(|d| d.UniversalTime).unwrap_or(0),
+        })
     }
 
     /// L'ora UTC in tick da 100 ns dal 1° gennaio 1601 (il `DateTime` di Windows).
@@ -740,6 +826,37 @@ mod test {
         // (c) Senza copertina in memoria e Windows ora ne ha una: sì, anche dopo 5 s.
         assert!(rileggi_copertina(false, s(60), false, true));
         assert!(!rileggi_copertina(false, s(60), false, false));
+    }
+
+    /// Prova automatica, punto 4: dopo un cambio di brano la linea del tempo del brano di prima
+    /// (non aggiornata da allora) non vale; quella nuova sì. Al primo brano e dopo un cambio di
+    /// sessione vale ogni linea, anche aggiornata molto prima (ci si collega a brano iniziato).
+    #[test]
+    fn linea_del_brano_prima_scartata() {
+        let ms = Duration::from_millis;
+        let mut l = LineeViste::default();
+        l.cambio_di_brano();
+        assert!(l.vale(1_000, ms(0)), "primo brano: vale");
+        assert!(l.vale(2_000, ms(10)));
+        l.cambio_di_brano();
+        assert!(!l.vale(2_000, ms(100)), "brano nuovo, la stessa linea di prima: no");
+        assert!(!l.vale(1_500, ms(200)), "più vecchia ancora: no");
+        assert!(l.vale(2_001, ms(1_500)), "aggiornata dopo: è quella nuova");
+        assert!(l.vale(2_001, ms(1_600)), "e resta buona");
+        // Windows non aggiorna mai la linea: passato `LINEA_ASSESTA` vale quello che dice.
+        l.cambio_di_brano();
+        assert!(!l.vale(2_001, LINEA_ASSESTA - ms(1)));
+        assert!(l.vale(2_001, LINEA_ASSESTA));
+        // Senza LastUpdatedTime non si può dire: vale.
+        l.cambio_di_brano();
+        assert!(l.vale(0, ms(0)));
+        // Un'altra sessione: una linea più vecchia di quelle viste prima vale lo stesso.
+        let mut l = LineeViste::default();
+        l.cambio_di_brano();
+        assert!(l.vale(5_000, ms(0)));
+        l.cambio_di_sessione();
+        l.cambio_di_brano();
+        assert!(l.vale(1_000, ms(0)), "un'altra app: vale");
     }
 
     #[test]
