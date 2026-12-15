@@ -82,6 +82,12 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 - **Costo di G0 + G1 senza il thread `media`: +0,06 MB, soglia +0,2 rispettata** (per giro da −0,08 a +0,19, vicino alla risoluzione di 0,1 MB dello strumento). CPU sotto lo 0,05 %.
 - **Costo della Musica accesa (thread `media` e dintorni): +0,54 MB** (per giro da +0,42 a +0,66), riportato a parte come chiede il piano: 4 thread in più, le DLL del servizio media di Windows (`Windows.Media.MediaControl.dll` e altre due), la carta e la scheda della Musica. In CPU non si distingue dal rumore. La misura con una musica che suona (o con una sessione in pausa) si fa nella prova dal vivo.
 
+### Changed (G2, chiusura: misure a riposo)
+
+- **A riposo** (pannello chiuso; 4 corse da 60 s per variante, alternate, medie dal secondo 10): RAM privata partenza `750b211` **9,02 MB**, G2 col Focus acceso e fermo **9,05 MB**, G2 col Focus spento **9,03 MB**. CPU 0,011 %, 0,013 %, 0,010 %; picchi di 1 s al più 0,43 %.
+- **Costo di G2: +0,03 MB col Focus acceso, +0,02 MB spento — soglia +0,2 rispettata**; CPU sotto lo 0,05 %.
+- **Dato a parte, Focus in corsa** (Lavoro 60 min, senza blocca né pausa della musica), con la pillola che mostra il conto alla rovescia: **10,29 MB (+1,25 MB, fisso, non cresce)**, CPU 0,013 %. Da decidere con Paolo nel test finale.
+
 ### Fixed (G0 + G1, correzioni della revisione finale)
 - **Clippy su Linux e macOS** (I1): `sistema::media` fuori da Windows si compila solo per i test, e costanti, tipi e varianti usati solo dal thread `media` (`LATO_COPERTINA`, `ATTESA_CHIUSURA`, `ComandoMedia::Ferma`, `Chiave`) erano codice morto per `-D warnings`; ora il modulo ha `#![cfg_attr(not(windows), allow(dead_code))]`, come `batterie_bt`.
 - **Proprietà del brano alla prima lettura** (M3): se la prima lettura di titolo e artista fallisce o scade, le proprietà vuote valgono solo per quella consegna e la memoria resta vuota, così il primo evento dopo (anche solo un cambio di stato) riprova; prima «Brano senza titolo» restava fino al brano dopo. Con una lettura precedente non cambia nulla. Test `proprieta_tenute_se_la_lettura_fallisce` esteso.

@@ -21,7 +21,7 @@ Dal 15/12/2026 Paolo fa **un solo test dal vivo alla fine** di tutto lo sviluppo
 - [ ] Musica spenta in Impostazioni › Isola › MODULI: sparisce da Panoramica, ricerca e pillola; riaccesa torna.
 - [ ] Claude al lavoro insieme alla musica: la pillola mostra Claude con «+1».
 - [ ] Permesso di Claude con 5 moduli: la voce copre la prima riga, nessuna carta si sposta, la carta coperta dice «Aspetta».
-- [ ] Orologio con 5 moduli: compatti nella fascia, «Tutte le app».
+- [ ] Orologio con 6 moduli (con il Focus): compatti nella fascia, «Tutte le app».
 - [ ] Firefox (se usato): la riga della carta non mostra un codice tipo «308046B0AF4A39CB» come nome dell'app.
 - [ ] Narrator: copertina letta come pulsante «Pausa, <titolo>»; a pillola a riposo la zona non viene letta.
 - [ ] (15/12, prova automatica con sessione muta: lettura di titolo, artista, app, stato, avanzamento, avvia/pausa dalla carta e chiusura del lettore OK; NON viste perché il PC era bloccato: copertina nella pillola, nome Narrator della copertina, clic sulla copertina, sfarfallio della pillola.)
@@ -75,7 +75,7 @@ Le decisioni D1–D9 del piano (`docs/superpowers/plans/2026-12-11-assistente-g0
 
 ---
 
-## G2 — Focus (in costruzione)
+## G2 — Focus (codice fino a f988b22)
 
 ### Da provare
 - [ ] Ogni modalità: Avvia, carta, pillola con il conto alla rovescia, Pausa/Riprendi, +5 min, Ferma, «Focus finito» alla fine naturale.
@@ -84,15 +84,26 @@ Le decisioni D1–D9 del piano (`docs/superpowers/plans/2026-12-11-assistente-g0
 - [ ] Modalità con pausa della musica: la musica si ferma all'avvio se suonava, NON riparte allo Stop.
 - [ ] Riavvio di isola durante una corsa: riprende senza rimettere in pausa la musica.
 - [ ] Pagina Focus: elenco delle modalità e dettaglio, tastiera (Tab, frecce, ←/Backspace per tornare all'elenco, Esc chiude), rotella sul tempo, Narrator.
+- [ ] Gioco: un permesso di Claude fa uscire la pillola dalla ritirata; poi torna ritirata.
+- [ ] Focus spento in Impostazioni con una corsa in corso: la corsa si ferma senza «Focus finito» e gli effetti si tolgono.
+- [ ] Sospensione del PC durante una corsa: al risveglio il conto alla rovescia è giusto (tempo di muro) e la fine arriva al momento giusto.
+- [ ] Uscita da isola con una corsa in corso: gli effetti si tolgono; alla riapertura la corsa riprende.
+- [ ] Riavvio durante un Gioco: la pillola parte ritirata e un clic sulla linea in alto passa all'app sotto (correzione I1); può esserci un lampo della pillola prima che si ritiri.
+- [ ] Uscita durante un Gioco: guardare se la pillola lampeggia un attimo.
 - [ ] Riavvio durante un Gioco: la pillola si ritira appena la sua finestra esiste (dalla revisione finale di G2, I1, il Focus si installa dopo: al più un lampo della pillola all'avvio), il passaggio del mouse la richiama (al più un giro di ritardo) e **un clic sulla linea passa all'app sotto** (barra delle schede o titolo di una finestra massimizzata).
 
+### Da decidere
+- [ ] **RAM del Focus in corsa con il conto alla rovescia visibile: +1,25 MB** (fisso). A riposo il Focus costa +0,03 MB.
+
 ### Decisioni prese a nome di Paolo (da confermare)
-- Le decisioni D1–D28 del piano `docs/superpowers/plans/2026-12-15-assistente-g2-g3-focus.md` («Decisioni del coordinatore»).
+- Le decisioni D1–D14 e D26–D28 del piano (D15 e D25 già confermate da Paolo; D16–D24 sono di G3) `docs/superpowers/plans/2026-12-15-assistente-g2-g3-focus.md` («Decisioni del coordinatore»).
 - In pausa, oltre 1000 minuti, il testo passa alle ore («In pausa · 24 h»): succede anche normalmente col Sonno messo in pausa di giorno.
 - Il conto alla rovescia arrotonda i secondi per eccesso (mai «0:00» mentre corre).
 - Un Sonno avviato a ridosso della sua ora di fine (es. 6:59:59 con fine alle 7:00) dura meno di un secondo e dà subito «Focus finito».
 - La notte del passaggio all'ora legale, un'ora di fine inesistente (2:00–2:59) fa finire il Sonno un'ora dopo il testo della carta.
 - «+5 min» non fa ripartire una corsa già finita.
+- Dopo «Ferma», da tastiera, il fuoco va sulla riga della modalità (un secondo Invio non fa ripartire la corsa).
+- Se un file di configurazione ha la sezione Focus rovinata, si azzera solo quella sezione; una corsa salvata assurda (oltre 34 h, valori incoerenti) si scarta.
 - «Ferma» premuto nei millisecondi fra la fine e la sveglia dà comunque «Focus finito».
 - Una corsa che finisce a pannello aperto è segnata come vista alla chiusura: con Non disturbare «Focus finito» non compare nella pillola.
 - Nella pagina Focus, con tempi lunghi (es. «10:00:00»), il valore scende da 40 a 26 px per stare accanto ai pulsanti.
