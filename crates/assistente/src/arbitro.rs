@@ -108,7 +108,7 @@ impl Arbitro {
 
     /// La scelta di sempre, senza nessun modulo che passa il Non disturbare (C10: gli helper dei
     /// test dei permessi la chiamano così com'è; il ponte usa `scegli_con`).
-    #[cfg_attr(not(test), allow(dead_code))] // usata dai test (C10)
+    #[cfg(test)]
     pub fn scegli(
         &mut self,
         attese: &Attese,

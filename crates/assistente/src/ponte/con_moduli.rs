@@ -604,7 +604,7 @@ impl Ponte {
             }
             ("collegamenti", collegamenti::AGGIUNGI) => apri_al_punto(PUNTO_COLLEGAMENTI, || self.chiedi_impostazioni()),
             // Il Focus (G2.3): l'azione, poi effetti, salvataggio, carta e pillola fuori dal prestito.
-            ("focus", _) => self.focus_esegui(azione, ""),
+            ("focus", _) => self.focus_esegui(azione, "", ora),
             // Le azioni dei moduli vivi le esegue il modulo (la Musica: avvia/pausa, solo con una
             // sessione).
             _ => {
@@ -657,7 +657,7 @@ impl Ponte {
                 apri_al_punto(PUNTO_COLLEGAMENTI, || self.chiedi_impostazioni());
             }
             // La pagina del Focus (G2.5): la riga dice la modalità o l'interruttore.
-            ("focus", _) => self.focus_esegui(azione, riga),
+            ("focus", _) => self.focus_esegui(azione, riga, ora),
             _ => eprintln!("azione di pagina sconosciuta: {modulo} {azione}"),
         }
     }

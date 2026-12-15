@@ -175,9 +175,10 @@ impl ModuloFocus {
     /// il tempo di muro dice finita si chiude (col suo fatto): «+5 min», la pausa o l'avvio non la
     /// fanno mai ripartire (Ruling 10: finita = fine). Gli interruttori valgono per la modalità
     /// scelta e non si cambiano mentre corre (spec §7.2); fuori da Windows «blocca» e «musica» non
-    /// esistono (D11) e si ignorano.
-    pub fn esegui(&mut self, azione: &str, riga: &str) -> bool {
-        self.controlla_fine(Instant::now());
+    /// esistono (D11) e si ignorano. `ora`: l'istante del chiamante (per il fatto di una corsa
+    /// finita).
+    pub fn esegui(&mut self, azione: &str, riga: &str, ora: Instant) -> bool {
+        self.controlla_fine(ora);
         let adesso = (self.orologio)();
         let ms = adesso.unix_ms;
         match azione {
@@ -223,17 +224,18 @@ impl ModuloFocus {
 
     /// La rotella sul tempo (D8): solo da fermo, sulla modalità scelta.
     #[allow(dead_code)] // tolto in G2.5 (la pagina)
-    pub fn ruota(&mut self, scatti: i32) {
-        self.controlla_fine(Instant::now());
+    pub fn ruota(&mut self, scatti: i32, ora: Instant) {
+        self.controlla_fine(ora);
         if self.corsa.is_none() {
             let i = indice(self.scelta);
             self.regole[i] = focus::ruota(self.regole[i], scatti);
         }
     }
 
-    /// C7: scrive solo scelta, regole e corsa.
-    pub fn in_config(&self, c: &mut ConfigFocus) {
-        focus::in_config(self.scelta, &self.regole, self.corsa.as_ref(), c);
+    /// C7: ciò che si salva, cioè solo scelta, regole e corsa, copiato: il ponte lo scrive fuori dal
+    /// prestito di `moduli_vivi` (D26).
+    pub fn da_salvare(&self) -> (Modalita, [Regole; 4], Option<Corsa>) {
+        (self.scelta, self.regole, self.corsa)
     }
 
     /// Il tempo di muro e l'istante della fine mostrata dalla pillola si sono discostati (la
@@ -284,8 +286,10 @@ impl Modulo for ModuloFocus {
         focus::riassunto(self.scelta, &self.regole[i], self.corsa.as_ref(), (self.orologio)())
     }
 
+    /// Il contratto `Modulo::azione` non porta l'istante: qui si prende adesso. Il ponte non passa
+    /// di qui (le azioni del Focus vanno a `focus_esegui`, con l'ora del chiamante).
     fn azione(&mut self, id: &str) -> bool {
-        self.esegui(id, "")
+        self.esegui(id, "", Instant::now())
     }
 
     /// L'attività della corsa, col conto alla rovescia ancorato (`TOLLERANZA_FINE`): la fine
@@ -377,23 +381,23 @@ impl Ponte {
     }
 
     /// Scelta, regole e corsa del Focus nella configurazione (C7), se cambiano.
+    /// Lo stato si copia dentro il prestito di `moduli_vivi` e si scrive fuori (D26).
     pub(super) fn focus_salva(&self) {
-        if let Some(m) = self.focus() {
-            self.casa.aggiorna_config(|c| m.in_config(&mut c.focus));
-        }
+        let Some((scelta, regole, corsa)) = self.focus().map(|m| m.da_salvare()) else { return };
+        self.casa.aggiorna_config(|c| focus::in_config(scelta, &regole, corsa.as_ref(), &mut c.focus));
     }
 
     /// Un'azione del Focus dalla carta (riga vuota) o dalla pagina; salva se qualcosa cambia. Col
     /// Focus spento non fa nulla (non c'è carta, ma un'azione arrivata tardi non deve avviarlo).
-    pub fn focus_esegui(&self, azione: &str, riga: &str) {
+    pub fn focus_esegui(&self, azione: &str, riga: &str, ora: Instant) {
         if !self.casa.con_config(|c| attivo(&c.moduli, FOCUS.id)) {
             return;
         }
-        let eseguita = self.focus().is_some_and(|mut m| m.esegui(azione, riga));
+        let eseguita = self.focus().is_some_and(|mut m| m.esegui(azione, riga, ora));
         if !eseguita {
             eprintln!("azione del Focus sconosciuta: {azione}");
         }
-        self.focus_dopo_il_cambio(Instant::now());
+        self.focus_dopo_il_cambio(ora);
     }
 
     /// La rotella sul tempo della pagina (D8); col Focus spento nulla.
@@ -402,10 +406,11 @@ impl Ponte {
         if !self.casa.con_config(|c| attivo(&c.moduli, FOCUS.id)) {
             return;
         }
+        let ora = Instant::now();
         if let Some(mut m) = self.focus() {
-            m.ruota(scatti);
+            m.ruota(scatti, ora);
         }
-        self.focus_dopo_il_cambio(Instant::now());
+        self.focus_dopo_il_cambio(ora);
     }
 
     /// Dal controllo da 5 s dei servizi (D27): senza corsa nulla. Una corsa che il tempo di muro dice
@@ -771,7 +776,7 @@ pub(crate) mod test {
         assert_eq!(mostra(&p), Some(Mostra::Riposo { puntino: None }));
         assert!(!p.sveglia_moduli.running());
         // Spento, un'azione (dalla pagina, G2.5) non fa partire nulla.
-        p.focus_esegui(AVVIA, "");
+        p.focus_esegui(AVVIA, "", Instant::now());
         assert!(annotati(&effetti).is_empty() && corsa_salvata(&p).is_none());
         assert!(p.focus().is_some_and(|m| m.corsa().is_none()));
         // Riacceso: pronto, senza effetti.
@@ -845,7 +850,7 @@ pub(crate) mod test {
     fn claude_prima_del_focus() {
         let (_s, p, _pillola, _d) = ponte_di_prova();
         let _effetti = p.con_focus(orologio(alle(14, 52)));
-        p.focus_esegui(INTERRUTTORE, "solo_claude");
+        p.focus_esegui(INTERRUTTORE, "solo_claude", Instant::now());
         assert!(!p.focus().expect("il Focus").regole(Modalita::Lavoro).solo_claude);
         p.azione_modulo("focus", AVVIA);
         evento_claude(&p);
@@ -906,6 +911,31 @@ pub(crate) mod test {
         assert!(p.attivita_serve());
     }
 
+    /// Minor 6 di G2.3: il timer da un secondo della pillola non resta acceso dopo la fine
+    /// naturale, lo Stop e lo spegnimento del Focus.
+    #[test]
+    fn timer_fermo_dopo_ogni_uscita() {
+        let (_s, p, _pillola, _d) = ponte_di_prova();
+        let ora = orologio(alle(14, 52));
+        let _effetti = p.con_focus(ora.clone());
+        // Fine naturale.
+        p.azione_modulo("focus", AVVIA);
+        assert!(p.timer_attivita.running());
+        avanza(&ora, 50 * MIN);
+        p.sveglia_moduli_scattata_alle(Instant::now());
+        assert!(!p.timer_attivita.running(), "dopo la fine");
+        // Stop.
+        p.azione_modulo("focus", AVVIA);
+        assert!(p.timer_attivita.running());
+        p.azione_modulo("focus", FERMA);
+        assert!(!p.timer_attivita.running(), "dopo lo Stop");
+        // Spegnimento.
+        p.azione_modulo("focus", AVVIA);
+        assert!(p.timer_attivita.running());
+        p.cambia_modulo_attivo("focus", false);
+        assert!(!p.timer_attivita.running(), "dopo lo spegnimento");
+    }
+
     /// Ruling 10: «+5 min» su una corsa già finita (la sveglia non è ancora scattata) non la fa
     /// ripartire: la corsa si chiude col suo fatto.
     #[test]
@@ -931,52 +961,54 @@ pub(crate) mod test {
     #[test]
     fn modulo_coda_interruttori_e_salvataggio() {
         let adesso = alle(14, 52);
+        let t = Instant::now();
         let nuovo = |windows| ModuloFocus::nuovo(&ConfigFocus::default(), Box::new(move || adesso), windows);
         let mut m = nuovo(true);
         assert_eq!((m.scelta(), m.corsa()), (Modalita::Lavoro, None));
-        assert!(m.esegui(AVVIA, ""));
+        assert!(m.esegui(AVVIA, "", t));
         assert_eq!(m.prendi_effetti(), [CambioEffetto::NonDisturbare(true), CambioEffetto::Guardiano(true)]);
         assert!(m.prendi_effetti().is_empty(), "la coda si svuota");
         // Mentre corre interruttori e rotella non cambiano nulla.
-        m.esegui(INTERRUTTORE, "solo_claude");
-        m.ruota(3);
+        m.esegui(INTERRUTTORE, "solo_claude", t);
+        m.ruota(3, t);
         assert_eq!(m.regole(Modalita::Lavoro), predefinite(Modalita::Lavoro));
-        m.esegui(FERMA, "");
+        m.esegui(FERMA, "", t);
         assert_eq!(m.prendi_effetti(), [CambioEffetto::NonDisturbare(false), CambioEffetto::Guardiano(false)]);
         // Il Sonno su Windows mette in pausa la musica all'avvio, e allo Stop non c'è nulla da
         // «rimettere» per la musica.
-        assert!(m.esegui(SCEGLI, "sonno"));
-        m.esegui(AVVIA, "");
+        assert!(m.esegui(SCEGLI, "sonno", t));
+        m.esegui(AVVIA, "", t);
         assert_eq!(m.prendi_effetti(), [CambioEffetto::NonDisturbare(true), CambioEffetto::PausaMusica]);
-        m.esegui(FERMA, "");
+        m.esegui(FERMA, "", t);
         assert_eq!(m.prendi_effetti(), [CambioEffetto::NonDisturbare(false)]);
         // Il Gioco: la ritirata.
-        m.esegui(SCEGLI, "gioco");
-        m.esegui(AVVIA, "");
+        m.esegui(SCEGLI, "gioco", t);
+        m.esegui(AVVIA, "", t);
         assert_eq!(m.prendi_effetti(), [CambioEffetto::NonDisturbare(true), CambioEffetto::Ritirata(true)]);
         m.ferma();
         assert_eq!(m.prendi_effetti(), [CambioEffetto::NonDisturbare(false), CambioEffetto::Ritirata(false)]);
         // Da fermo interruttori e rotella cambiano le regole della modalità scelta.
-        m.esegui(SCEGLI, "lavoro");
-        m.esegui(INTERRUTTORE, "blocca");
-        m.ruota(2);
+        m.esegui(SCEGLI, "lavoro", t);
+        m.esegui(INTERRUTTORE, "blocca", t);
+        m.ruota(2, t);
         assert_eq!(m.regole(Modalita::Lavoro), focus::Regole { blocca: false, durata: focus::Durata::Minuti(60), ..predefinite(Modalita::Lavoro) });
-        m.esegui(SCEGLI, "boh");
+        m.esegui(SCEGLI, "boh", t);
         assert_eq!(m.scelta(), Modalita::Lavoro, "una modalità sconosciuta non cambia la scelta");
-        assert!(!m.esegui("musica.avvia_pausa", ""), "un'azione d'altri");
+        assert!(!m.esegui("musica.avvia_pausa", "", t), "un'azione d'altri");
         // Il salvataggio: la scelta, le regole cambiate, la corsa.
-        m.esegui(AVVIA, "");
+        m.esegui(AVVIA, "", t);
         let mut c = ConfigFocus::default();
-        m.in_config(&mut c);
+        let (scelta, regole, corsa) = m.da_salvare();
+        focus::in_config(scelta, &regole, corsa.as_ref(), &mut c);
         assert_eq!(c.scelta, "lavoro");
         assert_eq!(c.modalita.len(), 1);
         assert_eq!(c.corsa.as_ref().map(|k| k.fine_ms), Some(Some(adesso.unix_ms + 60 * MIN)));
         // Fuori da Windows: niente guardiano, e «blocca» e «musica» non esistono.
         let mut fuori = nuovo(false);
-        fuori.esegui(INTERRUTTORE, "blocca");
-        fuori.esegui(INTERRUTTORE, "musica");
+        fuori.esegui(INTERRUTTORE, "blocca", t);
+        fuori.esegui(INTERRUTTORE, "musica", t);
         assert_eq!(fuori.regole(Modalita::Lavoro), predefinite(Modalita::Lavoro));
-        fuori.esegui(AVVIA, "");
+        fuori.esegui(AVVIA, "", t);
         assert_eq!(fuori.prendi_effetti(), [CambioEffetto::NonDisturbare(true)]);
     }
 }
