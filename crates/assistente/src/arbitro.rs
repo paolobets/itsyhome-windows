@@ -444,22 +444,34 @@ mod test {
         assert_eq!(m, Mostra::Riposo { puntino: None });
     }
 
-    /// C10: `scegli` è `scegli_con(…, None, …)`: stessa scelta sugli stessi ingressi, col Non
-    /// disturbare acceso e spento.
+    /// C10 (revisione finale G2, M8): con `passa: None`, `scegli_con` fa la scelta di sempre, anche
+    /// col Focus fra le attività e i fatti. I valori attesi sono scritti qui, non confrontati con
+    /// `scegli` (che è la stessa chiamata, e il confronto non potrebbe mai fallire).
     #[test]
-    fn scegli_resta_quella_di_oggi() {
+    fn senza_passa_la_scelta_di_sempre() {
         let t = Instant::now();
         let a = attese(vec![di(Fonte::Casa, "a", Livello::Attenzione, t), di(Fonte::Pc, "i", Livello::Informazione, t)]);
         let at = [attivita("focus", "focus", t), attivita("agenti", "x", t + S(1))];
         let f = [fatto("focus", "focus", t, None), fatto("agenti", "g", t, Some(t))];
-        for nd in [false, true] {
-            for ora in [t, t + S(1), t + S(25)] {
-                for (at, f) in [(&at[..], &f[..]), (&at[..0], &f[..]), (&at[..], &f[..0]), (&at[..0], &f[..0])] {
-                    let (mut uno, mut due) = (Arbitro::default(), Arbitro::default());
-                    assert_eq!(uno.scegli(&a, at, f, &ORDINE, nd, ora), due.scegli_con(&a, at, f, &ORDINE, nd, None, ora), "nd {nd}");
-                }
+        let scegli = |nd: bool, at: &[Attivita], f: &[Fatto], ora: Instant| {
+            Arbitro::default().scegli_con(&a, at, f, &ORDINE, nd, None, ora)
+        };
+        let puntino = Mostra::Riposo { puntino: Some(Livello::Attenzione) };
+        // Col Non disturbare nessuna eccezione: riposo col puntino, qualunque cosa ci sia.
+        for ora in [t, t + S(1), t + S(25)] {
+            for (at, f) in [(&at[..], &f[..]), (&at[..0], &f[..]), (&at[..], &f[..0]), (&at[..0], &f[..0])] {
+                assert_eq!(scegli(true, at, f, ora), puntino, "{ora:?}");
             }
         }
+        // Senza: l'attenzione nuova, poi (passati i 20 s) il fatto non visto del Focus, poi
+        // l'attività di Agenti (prima nell'ordine, col Focus nel «+1»), infine il riposo.
+        assert_eq!(scegli(false, &at, &f, t), Mostra::Attenzione { voce_id: "a".into() });
+        assert_eq!(scegli(false, &at, &f, t + S(25)), Mostra::Fatto { id: "focus".into(), visto_alle: None });
+        assert_eq!(
+            scegli(false, &at, &[], t + S(25)),
+            Mostra::Attivita { id: "x".into(), altre: vec!["Nome focus".into()] }
+        );
+        assert_eq!(scegli(false, &[], &[], t + S(25)), puntino);
     }
 
     #[test]
