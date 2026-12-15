@@ -83,6 +83,7 @@ Le decisioni D1–D9 del piano (`docs/superpowers/plans/2026-12-11-assistente-g0
 - [ ] Sonno con il Non disturbare manuale già acceso: allo Stop resta acceso (si spegne solo la parte del Focus).
 - [ ] Modalità con pausa della musica: la musica si ferma all'avvio se suonava, NON riparte allo Stop.
 - [ ] Riavvio di isola durante una corsa: riprende senza rimettere in pausa la musica.
+- [ ] Pagina Focus: elenco delle modalità e dettaglio, tastiera (Tab, frecce, ←/Backspace per tornare all'elenco, Esc chiude), rotella sul tempo, Narrator.
 - [ ] Riavvio durante un Gioco: la pillola parte già ritirata e il passaggio del mouse la richiama (al più un giro di ritardo).
 
 ### Decisioni prese a nome di Paolo (da confermare)
@@ -94,4 +95,7 @@ Le decisioni D1–D9 del piano (`docs/superpowers/plans/2026-12-11-assistente-g0
 - «+5 min» non fa ripartire una corsa già finita.
 - «Ferma» premuto nei millisecondi fra la fine e la sveglia dà comunque «Focus finito».
 - Una corsa che finisce a pannello aperto è segnata come vista alla chiusura: con Non disturbare «Focus finito» non compare nella pillola.
+- Nella pagina Focus, con tempi lunghi (es. «10:00:00»), il valore scende da 40 a 26 px per stare accanto ai pulsanti.
+- Se il Focus si spegne con la sua pagina aperta, il pannello torna alla Panoramica.
+- Durante una corsa, scegliere un'altra modalità nell'elenco non cambia nulla.
 - Interruttori delle regole e rotella del tempo agiscono solo a Focus fermo (spec §7.2); col Focus spento le azioni non fanno nulla.
