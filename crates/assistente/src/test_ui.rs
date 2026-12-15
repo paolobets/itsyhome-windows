@@ -9927,6 +9927,7 @@ mod accessibilita {
         fine_luce();
         let riquadro = ElementHandle::find_by_element_id(&p, "Pillola::riquadro-copertina").next().expect("il riquadro della copertina");
         assert_eq!((riquadro.size().width, riquadro.size().height), (16.0, 16.0), "copertina 16 × 16");
+        assert_eq!(super::lunghezza_del_token(&super::tema_slint(), "raggio-copertina"), 4.0, "angoli di raggio 4");
         assert!(ElementHandle::find_by_element_id(&p, "Pillola::icona-attivita").next().is_none(), "niente icona del modulo");
         let (foto, scala) = foto_pillola(&p);
         let pos = riquadro.absolute_position();
@@ -9990,6 +9991,13 @@ mod accessibilita {
         assert_eq!(*eventi.borrow(), ["copertina", "cliccata"], "clic sul nome: il pannello come oggi");
         zona.invoke_accessible_default_action();
         assert_eq!(*eventi.borrow(), ["copertina", "cliccata", "copertina"], "Narrator: l'azione predefinita della copertina");
+        // La rotella sopra la copertina resta il volume del PC (spec §5.3): la zona non la prende.
+        let volume = std::rc::Rc::new(std::cell::RefCell::new(Vec::<f32>::new()));
+        let v = volume.clone();
+        p.on_rotella(move |d| v.borrow_mut().push(d));
+        p.set_rotella_attiva(true);
+        zona.scroll(0.0, 60.0);
+        assert_eq!(*volume.borrow(), [60.0], "la rotella sulla copertina cambia il volume");
 
         // Un'attività di Claude: nessuna zona, il punto della copertina apre il pannello.
         eventi.borrow_mut().clear();
