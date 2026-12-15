@@ -84,7 +84,7 @@ Le decisioni D1–D9 del piano (`docs/superpowers/plans/2026-12-11-assistente-g0
 - [ ] Modalità con pausa della musica: la musica si ferma all'avvio se suonava, NON riparte allo Stop.
 - [ ] Riavvio di isola durante una corsa: riprende senza rimettere in pausa la musica.
 - [ ] Pagina Focus: elenco delle modalità e dettaglio, tastiera (Tab, frecce, ←/Backspace per tornare all'elenco, Esc chiude), rotella sul tempo, Narrator.
-- [ ] Riavvio durante un Gioco: la pillola parte già ritirata e il passaggio del mouse la richiama (al più un giro di ritardo).
+- [ ] Riavvio durante un Gioco: la pillola si ritira appena la sua finestra esiste (dalla revisione finale di G2, I1, il Focus si installa dopo: al più un lampo della pillola all'avvio), il passaggio del mouse la richiama (al più un giro di ritardo) e **un clic sulla linea passa all'app sotto** (barra delle schede o titolo di una finestra massimizzata).
 
 ### Decisioni prese a nome di Paolo (da confermare)
 - Le decisioni D1–D28 del piano `docs/superpowers/plans/2026-12-15-assistente-g2-g3-focus.md` («Decisioni del coordinatore»).

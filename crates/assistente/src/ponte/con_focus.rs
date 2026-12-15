@@ -386,8 +386,20 @@ fn scarto_locale(l: chrono::NaiveDateTime) -> i32 {
     Local.offset_from_local_datetime(&l).earliest().map_or_else(|| Local::now().offset().local_minus_utc() / 60, |o| o.local_minus_utc() / 60)
 }
 
+/// All'avvio (revisione finale G2, I1): `poi` (l'installazione del Focus) dopo `attesa`, la
+/// finestra winit della pillola. In Slint 1.18 nasce pigra, al primo giro del ciclo eventi dopo
+/// `show`: prima, la ritirata di un Gioco ripreso segnerebbe la linea senza darle i clic passanti
+/// (`clic_passanti` su una finestra che non c'è non fa nulla) e la fascia 300 × 5 prenderebbe i
+/// clic per tutto il Gioco. `poi` parte qualunque sia l'esito dell'attesa: un errore non deve
+/// lasciare la carta in attesa e la corsa salvata né ripresa né tolta.
+pub async fn dopo<T>(attesa: impl std::future::Future<Output = T>, poi: impl FnOnce()) {
+    let _ = attesa.await;
+    poi();
+}
+
 impl Ponte {
-    /// All'avvio, da `main`, dopo i servizi (gli effetti di una corsa ripresa li trovano): il Focus
+    /// All'avvio, da `main`, dopo i servizi (gli effetti di una corsa ripresa li trovano) e dopo
+    /// che la finestra della pillola esiste (`dopo`, revisione finale G2, I1): il Focus
     /// entra fra i moduli vivi con l'orologio vero e gli effetti veri (`EffettiIsola`, che il ponte
     /// ha già dalla nascita).
     pub fn avvia_focus(&self) {
@@ -958,6 +970,47 @@ pub(crate) mod test {
         assert_eq!(carta(&pn), Some(("Sonno".into(), "fino alle 7:00".into())));
         assert!(matches!(mostra(&p), Some(Mostra::Attivita { ref id, .. }) if id == "focus"), "{:?}", mostra(&p));
         assert!(corsa_salvata(&p).is_some(), "la corsa resta salvata");
+    }
+
+    /// Revisione finale G2, I1: all'avvio il Focus si installa solo dopo l'attesa della finestra
+    /// della pillola (`dopo`): un Gioco ripreso chiede la ritirata (e con lei i clic passanti)
+    /// quando c'è una finestra vera a cui darla, non prima. Un'attesa finita male non lo ferma.
+    #[test]
+    fn focus_all_avvio_dopo_la_finestra() {
+        use std::future::Future;
+        use std::pin::{pin, Pin};
+        use std::task::{Context, Poll, Waker};
+        /// La finestra che «nasce» al secondo giro, con un errore: l'esito non conta.
+        struct Finestra(bool);
+        impl Future for Finestra {
+            type Output = Result<(), ()>;
+            fn poll(mut self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<Self::Output> {
+                if self.0 {
+                    Poll::Ready(Err(()))
+                } else {
+                    self.0 = true;
+                    Poll::Pending
+                }
+            }
+        }
+        let adesso = alle(14, 52);
+        let gioco = Corsa {
+            modalita: Modalita::Gioco,
+            regole: predefinite(Modalita::Gioco),
+            tempo: Tempo::Corre { fine_ms: adesso.unix_ms + 60 * MIN },
+            durata_ms: 120 * MIN,
+        };
+        let (_s, p, _pillola, _d) = ponte_di_prova_con(Some(&config_con(gioco)));
+        let effetti = Rc::new(RefCell::new(Vec::new()));
+        let (q, e) = (p.clone(), effetti.clone());
+        let mut avvio = pin!(dopo(Finestra(false), move || q.con_focus_con(orologio(adesso), true, Box::new(Annota(e)))));
+        let mut cx = Context::from_waker(Waker::noop());
+        assert!(avvio.as_mut().poll(&mut cx).is_pending());
+        assert!(p.focus().is_none(), "il Focus non c'è finché la finestra non esiste");
+        assert!(annotati(&effetti).is_empty(), "nessun effetto prima della finestra");
+        assert!(avvio.as_mut().poll(&mut cx).is_ready());
+        assert!(p.focus().is_some(), "installato anche se l'attesa è finita con un errore");
+        assert!(annotati(&effetti).contains(&"ritirata true".to_owned()), "il Gioco ripreso si ritira ora");
     }
 
     /// D7: una corsa finita mentre isola era chiusa torna «Pronto», senza fatto né effetti.

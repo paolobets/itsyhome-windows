@@ -181,8 +181,26 @@ fn main() -> Result<(), slint::PlatformError> {
     let apertura = pannello::Apertura::collega(&pillola, ponte);
     finestre::segui_schermo(&pillola, pillola::al_cambio_schermo);
     sistema::servizi::avvia(&pillola, apertura.clone(), ponte_servizi);
-    // Il Focus (G2.3) dopo i servizi: gli effetti di una corsa ripresa li trovano accesi.
-    ponte_focus.avvia_focus();
+    // Il Focus (G2.3) dopo i servizi (gli effetti di una corsa ripresa li trovano accesi) e dopo
+    // che la finestra della pillola esiste (revisione finale G2, I1): la ritirata di un Gioco
+    // ripreso deve trovare una finestra vera a cui dare i clic passanti. Parte in ogni caso, anche
+    // se l'attesa fallisce; se non si riesce nemmeno ad aspettare, subito.
+    {
+        let debole = pillola.as_weak();
+        let ponte_avvio = ponte_focus.clone();
+        let avvio = async move {
+            let pillola = debole.upgrade();
+            let finestra = async {
+                if let Some(p) = &pillola {
+                    let _ = p.window().winit_window().await;
+                }
+            };
+            ponte::con_focus::dopo(finestra, || ponte_avvio.avvia_focus()).await;
+        };
+        if slint::spawn_local(avvio).is_err() {
+            ponte_focus.avvia_focus();
+        }
+    }
     // Un secondo avvio suona il campanello: qui si apre il pannello.
     istanza.su_richiamo(|| {
         let _ = slint::invoke_from_event_loop(sistema::servizi::apri);
