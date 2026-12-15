@@ -212,8 +212,11 @@ impl LineeViste {
     }
 
     /// Un brano nuovo (titolo, artista o app diversi): quelle viste finora sono del brano di prima.
+    /// Senza una linea vista nel mezzo (due cambi di fila) resta l'ultima vista prima.
     pub fn cambio_di_brano(&mut self) {
-        self.prima = self.attuale.take();
+        if let Some(a) = self.attuale.take() {
+            self.prima = Some(a);
+        }
     }
 
     /// La linea letta, aggiornata alle `aggiornata`, vale per il brano attuale? No solo se entro
@@ -222,7 +225,8 @@ impl LineeViste {
     /// `LastUpdatedTime` (zero) vale sempre.
     pub fn vale(&mut self, aggiornata: i64, da_cambio: Duration) -> bool {
         let del_brano_prima = aggiornata > 0 && da_cambio < LINEA_ASSESTA && self.prima.is_some_and(|p| aggiornata <= p);
-        if !del_brano_prima {
+        // Una linea senza `LastUpdatedTime` non dice quando è stata vista: non si ricorda.
+        if !del_brano_prima && aggiornata > 0 {
             self.attuale = Some(self.attuale.map_or(aggiornata, |a| a.max(aggiornata)));
         }
         !del_brano_prima
@@ -857,6 +861,25 @@ mod test {
         l.cambio_di_sessione();
         l.cambio_di_brano();
         assert!(l.vale(1_000, ms(0)), "un'altra app: vale");
+    }
+
+    /// Due cambi di brano di fila (doppio salto, o un'app che manda titolo e artista in due tempi)
+    /// senza una linea nuova nel mezzo: la linea vecchia resta del brano di prima. Una lettura senza
+    /// `LastUpdatedTime` non conta come linea vista.
+    #[test]
+    fn linea_vecchia_anche_dopo_due_cambi() {
+        let ms = Duration::from_millis;
+        let mut l = LineeViste::default();
+        l.cambio_di_brano();
+        assert!(l.vale(2_000, ms(0)));
+        l.cambio_di_brano();
+        l.cambio_di_brano();
+        assert!(!l.vale(2_000, ms(100)), "due cambi senza linea nuova: ancora quella vecchia");
+        assert!(l.vale(2_001, ms(200)));
+        l.cambio_di_brano();
+        assert!(l.vale(0, ms(0)), "senza LastUpdatedTime vale");
+        l.cambio_di_brano();
+        assert!(!l.vale(2_001, ms(100)), "lo zero non ha preso il posto dell'ultima vista");
     }
 
     #[test]
