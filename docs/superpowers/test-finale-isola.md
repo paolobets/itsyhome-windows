@@ -77,6 +77,13 @@ Le decisioni D1–D9 del piano (`docs/superpowers/plans/2026-12-11-assistente-g0
 
 ## G2 — Focus (in costruzione)
 
+### Da provare
+- [ ] Ogni modalità: Avvia, carta, pillola con il conto alla rovescia, Pausa/Riprendi, +5 min, Ferma, «Focus finito» alla fine naturale.
+- [ ] Gioco: la pillola si ritira (a pannello aperto e chiuso) e torna allo Stop.
+- [ ] Sonno con il Non disturbare manuale già acceso: allo Stop resta acceso (si spegne solo la parte del Focus).
+- [ ] Modalità con pausa della musica: la musica si ferma all'avvio se suonava, NON riparte allo Stop.
+- [ ] Riavvio di isola durante una corsa: riprende senza rimettere in pausa la musica.
+
 ### Decisioni prese a nome di Paolo (da confermare)
 - Le decisioni D1–D28 del piano `docs/superpowers/plans/2026-12-15-assistente-g2-g3-focus.md` («Decisioni del coordinatore»).
 - In pausa, oltre 1000 minuti, il testo passa alle ore («In pausa · 24 h»): succede anche normalmente col Sonno messo in pausa di giorno.
