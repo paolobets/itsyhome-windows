@@ -81,6 +81,7 @@ fn fisso(tono: Tono, titolo: String, testo: &str, azione: Option<Azione>) -> Ria
     Riassunto {
         tono,
         titolo,
+        titolo_intero: None,
         titolo_numerico: false,
         sec: riga(testo, azione_sul_testo(tono, azione.is_some())),
         sec_intera: testo.into(),
@@ -96,7 +97,7 @@ fn con_nome(tono: Tono, titolo: &str, (prima, nome, dopo): (&str, &str, &str), s
     let azione = azione_terminale();
     let intera = format!("{prima}{nome}{dopo}");
     let sec = riga_con_nome(prima, nome, dopo, true).unwrap_or_else(|| riga(senza_nome, true));
-    Riassunto { tono, titolo: titolo.into(), titolo_numerico: false, sec, sec_intera: intera, azione, r1: R1::default(), misura: None }
+    Riassunto { tono, titolo: titolo.into(), titolo_intero: None, titolo_numerico: false, sec, sec_intera: intera, azione, r1: R1::default(), misura: None }
 }
 
 /// La carta con un permesso in attesa, come la pagina (una riga per sessione col permesso): con uno
@@ -108,6 +109,7 @@ fn col_permesso(s: &Sessioni, permessi: &[PermessoInAttesa]) -> Riassunto {
     let carta = |titolo: String, sec: String, sec_intera: String| Riassunto {
         tono: Tono::Aspetta,
         titolo,
+        titolo_intero: None,
         titolo_numerico: false,
         sec,
         sec_intera,

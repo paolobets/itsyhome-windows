@@ -23,7 +23,7 @@ fn azione(id: &'static str, testo: &str, icona: &'static str) -> Option<Azione> 
 }
 
 fn carta(tono: Tono, titolo: String, sec: String, sec_intera: String, azione: Option<Azione>) -> Riassunto {
-    Riassunto { tono, titolo, titolo_numerico: false, sec, sec_intera, azione, r1: R1::default(), misura: None }
+    Riassunto { tono, titolo, titolo_intero: None, titolo_numerico: false, sec, sec_intera, azione, r1: R1::default(), misura: None }
 }
 
 /// Riassunto con la riga già pronta (uguale per la carta e per Narrator).

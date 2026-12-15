@@ -259,10 +259,12 @@ impl Registro {
         super::panoramica::coperta(posizione, self.posti.len().min(super::panoramica::POSTI), self.voce)
     }
 
-    /// Il nome per Narrator della carta in `posizione` (da 0): «{nome}, {titolo}, {riga intera}
-    /// [, {tono}], modulo {i} di {n}[, azione: {azione}]». Il «—» dell'assenza non si legge (il
-    /// motivo accanto basta, spec §13.10). Una carta coperta dalla voce dice solo «{nome},
-    /// Aspetta, modulo {i} di {n}»: non si legge e non si raggiunge finché la voce è lì.
+    /// Il nome per Narrator della carta in `posizione` (da 0): «{nome}, {titolo intero}, {riga
+    /// intera} [, {tono}], modulo {i} di {n}[, azione: {azione}]». Il titolo è quello intero
+    /// (`titolo_intero`) se la carta l'ha accorciato: una volta sola, mai con l'ellissi. Il «—»
+    /// dell'assenza non si legge (il motivo accanto basta, spec §13.10). Una carta coperta dalla
+    /// voce dice solo «{nome}, Aspetta, modulo {i} di {n}»: non si legge e non si raggiunge finché
+    /// la voce è lì.
     pub fn nome_narrator(&self, posizione: usize) -> String {
         let Some(posto) = self.posti.get(posizione) else { return String::new() };
         if self.coperta(posizione) {
@@ -270,7 +272,7 @@ impl Registro {
         }
         let r = &posto.riassunto;
         let mut parti = vec![posto.identita.nome];
-        for testo in [&r.titolo, &r.sec_intera] {
+        for testo in [r.titolo_intero.as_ref().unwrap_or(&r.titolo), &r.sec_intera] {
             if !testo.is_empty() && testo != "—" {
                 parti.push(testo);
             }
@@ -432,6 +434,7 @@ mod test {
         Riassunto {
             tono: Tono::Calmo,
             titolo: titolo.into(),
+            titolo_intero: None,
             titolo_numerico: false,
             sec: sec.into(),
             sec_intera: sec.into(),

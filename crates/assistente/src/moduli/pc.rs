@@ -16,6 +16,7 @@ fn carta(tono: Tono, titolo: String, testo: &str) -> Riassunto {
     Riassunto {
         tono,
         titolo,
+        titolo_intero: None,
         titolo_numerico: false,
         sec: riga(testo, false),
         sec_intera: testo.into(),

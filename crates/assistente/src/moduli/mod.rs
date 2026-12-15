@@ -184,7 +184,9 @@ pub struct R1 {
 }
 
 /// Quello che una carta mostra. `sec` è la riga (già accorciata), `sec_intera` la stessa per
-/// Narrator; `titolo_numerico`: il titolo è un numero (mono 26); `r1`: il titolo della testata
+/// Narrator; `titolo_intero`: il titolo intero per Narrator se `titolo` è stato accorciato (`None`:
+/// Narrator legge `titolo` così com'è), così il nome della carta lo dice una volta sola e mai con
+/// l'ellissi (prova automatica della musica, punto 3); `titolo_numerico`: il titolo è un numero (mono 26); `r1`: il titolo della testata
 /// della pagina del modulo; `misura`: l'avanzamento da 0 a 1 (la linea in fondo alla carta, G1),
 /// `None` se il modulo non ne ha uno (assenza ≠ zero). Niente cronometro: la misura cambia al più
 /// ogni pochi secondi e la carta non ha testi che contano il tempo.
@@ -192,6 +194,7 @@ pub struct R1 {
 pub struct Riassunto {
     pub tono: Tono,
     pub titolo: String,
+    pub titolo_intero: Option<String>,
     pub titolo_numerico: bool,
     pub sec: String,
     pub sec_intera: String,
@@ -207,6 +210,7 @@ impl Riassunto {
         Riassunto {
             tono: Tono::Vuoto,
             titolo: "—".into(),
+            titolo_intero: None,
             titolo_numerico: false,
             sec: motivo.into(),
             sec_intera: motivo.into(),
@@ -290,7 +294,12 @@ pub fn per_tessera(mut r: Riassunto) -> Riassunto {
         r.titolo = Tono::Fermo.parola().into();
     }
     let stile_titolo = if r.titolo_numerico { Stile::TitoloNumerico } else { Stile::Titolo };
-    r.titolo = accorcia(&r.titolo, stile_titolo, spazio);
+    let corto = accorcia(&r.titolo, stile_titolo, spazio);
+    if corto != r.titolo {
+        // Narrator legge il titolo intero, non quello accorciato per la tessera.
+        let intero = std::mem::replace(&mut r.titolo, corto);
+        r.titolo_intero.get_or_insert(intero);
+    }
     r.sec = accorcia(&r.sec, Stile::Riga, spazio);
     r
 }

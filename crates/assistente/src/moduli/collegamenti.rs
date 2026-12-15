@@ -27,6 +27,7 @@ pub fn riassunto(c: &[Collegamento]) -> Riassunto {
         return Riassunto {
             tono: Tono::Vuoto,
             titolo: "Nessuno".into(),
+            titolo_intero: None,
             titolo_numerico: false,
             sec: "Aggiungi un collegamento ›".into(),
             sec_intera: "Aggiungi un collegamento".into(),
@@ -37,14 +38,15 @@ pub fn riassunto(c: &[Collegamento]) -> Riassunto {
     };
     let riga = if c.len() == 1 { "unico collegamento".to_owned() } else { format!("il più usato di {}", c.len()) };
     let titolo = accorcia(&primo.nome, Stile::Titolo, SPAZIO_PIENO - MARGINE);
-    // Se il nome è stato accorciato Narrator lo legge intero (nella riga), non l'ellissi.
-    let intera = if titolo == primo.nome { riga.clone() } else { format!("{}, {riga}", primo.nome) };
+    // Se il nome è stato accorciato Narrator lo legge intero, non l'ellissi.
+    let titolo_intero = (titolo != primo.nome).then(|| primo.nome.clone());
     Riassunto {
         tono: Tono::Calmo,
         titolo,
+        titolo_intero,
         titolo_numerico: false,
-        sec: riga,
-        sec_intera: intera,
+        sec: riga.clone(),
+        sec_intera: riga,
         azione: Some(Azione { id: APRI, testo: format!("Apri {}", primo.nome), icona: "collegamenti", delicata: false }),
         r1: R1 { fatto: if c.len() == 1 { "1 collegamento".into() } else { format!("{} collegamenti", c.len()) }, valore: String::new() },
         misura: None,
@@ -145,11 +147,44 @@ mod test {
         assert!(r.titolo.ends_with('…') && r.titolo.starts_with('W'), "ellissi nel valore: {}", r.titolo);
         assert!(larghezza(&r.titolo, Stile::Titolo) <= SPAZIO_PIENO - MARGINE, "{}", r.titolo);
         assert_eq!(r.sec, "il più usato di 2");
-        assert_eq!(r.sec_intera, format!("{nome}, il più usato di 2"), "Narrator legge il nome intero");
+        assert_eq!(r.sec_intera, "il più usato di 2");
+        assert_eq!(r.titolo_intero.as_deref(), Some(nome.as_str()), "Narrator legge il nome intero");
         assert_eq!(r.azione.map(|a| a.testo), Some(format!("Apri {nome}")), "intero nel bottone, per Narrator");
         // Il registro accetta il riassunto.
         let mut reg = crate::moduli::registro::Registro::nuovo(&[]);
         assert_eq!(reg.aggiorna("collegamenti", riassunto(&[col("a", &nome, 4, 1)])), Ok(true));
+    }
+
+    /// Prova automatica della musica, punto 3 (contratto comune delle carte): Narrator legge il nome
+    /// tagliato una volta sola e intero, mai prima con l'ellissi e poi intero; prima dell'azione il
+    /// nome compare una volta.
+    #[test]
+    fn narrator_legge_il_nome_una_volta() {
+        use crate::moduli::registro::Registro;
+        let nome = "W".repeat(40);
+        let mut reg = Registro::con_moduli(&[], &crate::moduli::di_f1());
+        reg.aggiorna("collegamenti", riassunto(&[col("a", &nome, 4, 1), col("b", "Altro", 1, 1)])).unwrap();
+        let n = reg.nome_narrator(3);
+        let (prima, azione) = n.split_once(", azione: ").expect("l'azione");
+        assert_eq!(prima, format!("Collegamenti, {nome}, il più usato di 2, modulo 4 di 4"));
+        assert_eq!(azione, format!("Apri {nome}"));
+    }
+
+    /// Lo stesso nella tessera dell'Orologio, dove `per_tessera` accorcia il titolo col bottone in
+    /// vista: Narrator legge il nome intero, non quello tagliato per la tessera.
+    #[test]
+    fn narrator_nella_tessera_legge_il_nome_intero() {
+        use crate::moduli::{per_tessera, registro::Registro};
+        let nome = "Home Assistant";
+        let r = riassunto(&[col("a", nome, 4, 1), col("b", "Altro", 1, 1)]);
+        assert_eq!(r.titolo, nome, "nella carta della Griglia ci sta");
+        let t = per_tessera(r);
+        assert!(t.titolo.ends_with('…'), "nella tessera no: {}", t.titolo);
+        let mut reg = Registro::con_moduli(&[], &crate::moduli::di_f1());
+        reg.aggiorna("collegamenti", t).unwrap();
+        let n = reg.nome_narrator(3);
+        assert!(n.starts_with(&format!("Collegamenti, {nome}, il più usato di 2, ")), "{n}");
+        assert!(!n.contains('…'), "{n}");
     }
 
     /// Senza collegamenti: carta vuota con il motivo e «Aggiungi», mai «0».

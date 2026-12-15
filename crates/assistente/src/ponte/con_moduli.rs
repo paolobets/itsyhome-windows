@@ -67,6 +67,7 @@ impl Ponte {
         let r = Riassunto {
             tono,
             titolo: "Prova".into(),
+            titolo_intero: None,
             titolo_numerico: false,
             sec: "Riga".into(),
             sec_intera: "Riga".into(),
@@ -1453,6 +1454,7 @@ mod test {
         crate::moduli::Riassunto {
             tono: Tono::Calmo,
             titolo: "Garage".into(),
+            titolo_intero: None,
             titolo_numerico: false,
             sec: String::new(),
             sec_intera: String::new(),

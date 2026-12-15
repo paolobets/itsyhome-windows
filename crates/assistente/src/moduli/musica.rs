@@ -164,13 +164,8 @@ pub fn riassunto(brano: Option<&Brano>, ora: Instant) -> Riassunto {
     let titolo = accorcia(intero, Stile::Titolo, massimo(true));
     let riga_testo = riga_intera(b);
     let sec = riga(&riga_testo, true);
-    // Per Narrator il titolo e la riga interi, se la carta li ha tagliati (senza virgola in coda se
-    // la riga è vuota).
-    let sec_intera = match (titolo == intero, riga_testo.is_empty()) {
-        (true, _) => riga_testo.clone(),
-        (false, true) => intero.to_owned(),
-        (false, false) => format!("{intero}, {riga_testo}"),
-    };
+    // Per Narrator il titolo e la riga interi, se la carta li ha tagliati.
+    let titolo_intero = (titolo != intero).then(|| intero.to_owned());
     let fatto = al_piu_caratteri(&accorcia(intero, Stile::Titolo, SPAZIO_R1 - MARGINE), 32);
     let azione = if suona {
         Azione { id: AVVIA_PAUSA, testo: "Pausa".into(), icona: "pause", delicata: false }
@@ -180,9 +175,10 @@ pub fn riassunto(brano: Option<&Brano>, ora: Instant) -> Riassunto {
     Riassunto {
         tono: if suona { Tono::Attivo } else { Tono::Calmo },
         titolo,
+        titolo_intero,
         titolo_numerico: false,
         sec,
-        sec_intera,
+        sec_intera: riga_testo,
         azione: Some(azione),
         r1: R1 { fatto, valore: String::new() },
         misura: b.tempo.as_ref().and_then(|t| avanzamento(t, suona, ora)),
@@ -370,7 +366,8 @@ mod test {
         let r = riassunto(Some(&b), t);
         assert_eq!(r.r1.fatto, "Brano senza titolo");
         assert!(r.titolo.starts_with("Brano"), "{}", r.titolo);
-        assert!(r.sec_intera.starts_with("Brano senza titolo, "), "Narrator legge il titolo intero: {}", r.sec_intera);
+        assert_eq!(r.titolo_intero.as_deref(), Some("Brano senza titolo"), "Narrator legge il titolo intero: {}", r.titolo);
+        assert_eq!(r.sec_intera, "Queen · Spotify");
         assert_eq!(attivita(Some(&b), t).unwrap().nome, "Brano senza titolo");
         b.artista.clear();
         let r = riassunto(Some(&b), t);
@@ -387,7 +384,7 @@ mod test {
             assert!(r.titolo.ends_with('…'), "{}", r.titolo);
             assert!(r.r1.fatto.chars().count() <= 32, "{}", r.r1.fatto);
             assert!(r.sec_intera.contains("lunghissimo"), "Narrator legge la riga intera");
-            assert!(r.sec_intera.starts_with("🎵"), "e il titolo intero");
+            assert_eq!(r.titolo_intero.as_deref(), Some(b.titolo.trim()), "e il titolo intero");
             let nome = attivita(Some(&b), t).unwrap().nome;
             assert!(nome.chars().count() <= 24 && nome.ends_with('…'), "{nome}");
         }
@@ -471,19 +468,46 @@ mod test {
     }
 
     /// Revisione finale, punto 7: titolo tagliato senza artista né app → Narrator legge il titolo
-    /// intero, senza una virgola in coda.
+    /// intero, senza una virgola in coda (la riga vuota non si legge).
     #[test]
     fn narrator_senza_virgola_in_coda() {
+        use crate::moduli::{registro::Registro, AGENTI, CASA, COLLEGAMENTI, MUSICA, PC};
         let t = Instant::now();
         let mut b = brano(Riproduzione::Suona, t);
         b.titolo = "Una canzone dal titolo davvero troppo lungo per la carta".into();
         b.artista.clear();
         b.app_id.clear();
+        let mut reg = Registro::con_moduli(&[], &[&AGENTI, &MUSICA, &CASA, &PC, &COLLEGAMENTI]);
+        for app_id in ["", "308046B0AF4A39CB"] {
+            b.app_id = app_id.into();
+            let r = riassunto(Some(&b), t);
+            assert!(r.titolo.ends_with('…'), "{}", r.titolo);
+            assert_eq!((r.titolo_intero.as_deref(), r.sec_intera.as_str()), (Some(b.titolo.as_str()), ""), "«{app_id}»");
+            reg.aggiorna("musica", r).unwrap();
+            assert_eq!(reg.nome_narrator(1), format!("Musica, {}, al lavoro, modulo 2 di 5, azione: Pausa", b.titolo), "«{app_id}»");
+        }
+    }
+
+    /// Prova automatica, punto 3: Narrator leggeva il titolo due volte, prima tagliato e poi intero
+    /// («Musica, Brano di pr…, Brano di prova A, …»). Ora una volta sola, intero, nel nome composto
+    /// in Rust.
+    #[test]
+    fn narrator_legge_il_titolo_una_volta() {
+        use crate::moduli::{registro::Registro, AGENTI, CASA, COLLEGAMENTI, MUSICA, PC};
+        let t = Instant::now();
+        let mut b = brano(Riproduzione::Suona, t);
+        b.titolo = "Brano di prova A".into();
+        b.artista = "Artista Prova".into();
+        b.app_id = "powershell.exe".into();
         let r = riassunto(Some(&b), t);
-        assert!(r.titolo.ends_with('…'), "{}", r.titolo);
-        assert_eq!(r.sec_intera, b.titolo);
-        b.app_id = "308046B0AF4A39CB".into();
-        assert_eq!(riassunto(Some(&b), t).sec_intera, b.titolo, "anche con l'id di Firefox");
+        assert!(r.titolo.ends_with('…'), "nella carta si taglia: {}", r.titolo);
+        let mut reg = Registro::con_moduli(&[], &[&AGENTI, &MUSICA, &CASA, &PC, &COLLEGAMENTI]);
+        reg.aggiorna("musica", r).unwrap();
+        let nome = reg.nome_narrator(1);
+        assert!(nome.starts_with("Musica, Brano di prova A, Artista Prova · Powershell, "), "{nome}");
+        assert!(nome.ends_with("modulo 2 di 5, azione: Pausa"), "{nome}");
+        assert_eq!(nome.matches("Brano di").count(), 1, "{nome}");
+        assert!(!nome.contains('…'), "{nome}");
     }
 
     /// Un id che arriva da altre app non fa mai panic: il minuscolo di «İ» e del Kelvin cambia la

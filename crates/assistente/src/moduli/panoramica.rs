@@ -617,6 +617,7 @@ mod test {
             let riassunto = crate::moduli::Riassunto {
                 tono,
                 titolo: "Prova".into(),
+                titolo_intero: None,
                 titolo_numerico: false,
                 sec: "Riga".into(),
                 sec_intera: "Riga".into(),
