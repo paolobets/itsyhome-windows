@@ -83,6 +83,7 @@ Le decisioni D1–D9 del piano (`docs/superpowers/plans/2026-12-11-assistente-g0
 - [ ] Sonno con il Non disturbare manuale già acceso: allo Stop resta acceso (si spegne solo la parte del Focus).
 - [ ] Modalità con pausa della musica: la musica si ferma all'avvio se suonava, NON riparte allo Stop.
 - [ ] Riavvio di isola durante una corsa: riprende senza rimettere in pausa la musica.
+- [ ] Riavvio durante un Gioco: la pillola parte già ritirata e il passaggio del mouse la richiama (al più un giro di ritardo).
 
 ### Decisioni prese a nome di Paolo (da confermare)
 - Le decisioni D1–D28 del piano `docs/superpowers/plans/2026-12-15-assistente-g2-g3-focus.md` («Decisioni del coordinatore»).
