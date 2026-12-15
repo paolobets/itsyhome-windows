@@ -84,3 +84,6 @@ Le decisioni D1–D9 del piano (`docs/superpowers/plans/2026-12-11-assistente-g0
 - Un Sonno avviato a ridosso della sua ora di fine (es. 6:59:59 con fine alle 7:00) dura meno di un secondo e dà subito «Focus finito».
 - La notte del passaggio all'ora legale, un'ora di fine inesistente (2:00–2:59) fa finire il Sonno un'ora dopo il testo della carta.
 - «+5 min» non fa ripartire una corsa già finita.
+- «Ferma» premuto nei millisecondi fra la fine e la sveglia dà comunque «Focus finito».
+- Una corsa che finisce a pannello aperto è segnata come vista alla chiusura: con Non disturbare «Focus finito» non compare nella pillola.
+- Interruttori delle regole e rotella del tempo agiscono solo a Focus fermo (spec §7.2); col Focus spento le azioni non fanno nulla.
