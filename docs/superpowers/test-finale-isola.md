@@ -25,6 +25,7 @@ Dal 15/12/2026 Paolo fa **un solo test dal vivo alla fine** di tutto lo sviluppo
 - [ ] Firefox (se usato): la riga della carta non mostra un codice tipo «308046B0AF4A39CB» come nome dell'app.
 - [ ] Narrator: copertina letta come pulsante «Pausa, <titolo>»; a pillola a riposo la zona non viene letta.
 - [ ] (15/12, prova automatica con sessione muta: lettura di titolo, artista, app, stato, avanzamento, avvia/pausa dalla carta e chiusura del lettore OK; NON viste perché il PC era bloccato: copertina nella pillola, nome Narrator della copertina, clic sulla copertina, sfarfallio della pillola.)
+- [ ] Prova automatica muta da RIFARE a PC sbloccato (un agente, ok di Paolo): pillola, copertina, clic sulla copertina, Narrator vero, e registrare `LastUpdatedTime` della linea del tempo al cambio di brano (se Windows non lascia la data vecchia alla linea vecchia, la correzione «linea del brano di prima» va tolta).
 - [ ] Misura RAM/CPU con una musica che suona e con una sessione in pausa (a riposo, nessuna sessione: fatto, vedi CHANGELOG).
 
 ### Da decidere
