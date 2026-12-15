@@ -9,6 +9,7 @@
 use super::misura::{accorcia, Stile, MARGINE, SPAZIO_R1};
 use super::{massimo, riga, Azione, Riassunto, Tono, R1};
 use crate::arbitro::Attivita;
+use gestione_protocollo::testo_pulito;
 use std::time::{Duration, Instant};
 
 /// L'azione unica della carta: avvia o mette in pausa (il tasto multimediale del PC).
@@ -49,24 +50,54 @@ pub struct Tempo {
     pub letto_alle: Instant,
 }
 
-/// Il nome dell'app dall'id di Windows (D8), in ordine: la parte dopo l'ultimo «!» (l'app di un
-/// AUMID, non il pacchetto); via «.exe»; via il suffisso «_<hash>» dei pacchetti; l'ultimo segmento
-/// dopo il «.»; i nomi noti hanno la loro scrittura (`msedge` → «Edge»); gli altri iniziano con la
-/// maiuscola. Il minuscolo serve solo al confronto con la tabella: i tagli lavorano sul testo
-/// originale (il minuscolo di alcuni caratteri cambia la lunghezza in byte).
+/// Il tetto in caratteri di titolo e artista (vengono da altre app e da qualunque sito).
+pub const LUNGHEZZA_TESTO: usize = 200;
+/// Il tetto in caratteri del nome dell'app.
+pub const LUNGHEZZA_APP: usize = 40;
+
+/// Un titolo o un artista come arriva da Windows (cioè da un'altra app o da un sito, con
+/// `navigator.mediaSession`): su una riga, senza caratteri di controllo né invisibili (direzione
+/// del testo, larghezza zero: `gestione_protocollo::testo_pulito`) e al più `LUNGHEZZA_TESTO`
+/// caratteri, prima di carta, pillola e nomi per Narrator (revisione finale, I2).
+pub fn testo_del_brano(testo: &str) -> String {
+    al_piu_caratteri(&testo_pulito(testo), LUNGHEZZA_TESTO)
+}
+
+/// L'id di Firefox: un hash del percorso d'installazione di 16 cifre esadecimali, non un nome.
+fn id_esadecimale(id: &str) -> bool {
+    id.len() == 16 && id.chars().all(|c| c.is_ascii_hexdigit())
+}
+
+/// Il suffisso «_<hash>» dei pacchetti: esattamente 13 caratteri `[a-z0-9]`.
+fn suffisso_pacchetto(s: &str) -> bool {
+    s.len() == 13 && s.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit())
+}
+
+/// Il nome dell'app dall'id di Windows (D8), in ordine: un id di 16 cifre esadecimali (Firefox) non
+/// ha nome (vuoto: la riga mostra solo l'artista); la parte dopo l'ultimo «!» (l'app di un AUMID,
+/// non il pacchetto); via «.exe»; via il suffisso «_<hash>» dei pacchetti (solo 13 caratteri
+/// `[a-z0-9]`: `my_player` resta intero); l'ultimo segmento dopo il «.»; ripulito come un testo non
+/// fidato e al più `LUNGHEZZA_APP` caratteri; i nomi noti hanno la loro scrittura (`msedge` →
+/// «Edge»); gli altri iniziano con la maiuscola. Il minuscolo serve solo al confronto con la
+/// tabella: i tagli lavorano sul testo originale (il minuscolo di alcuni caratteri cambia la
+/// lunghezza in byte).
 pub fn nome_app(app_id: &str) -> String {
+    if id_esadecimale(app_id.trim()) {
+        return String::new();
+    }
     let mut nome = app_id.rsplit('!').next().unwrap_or(app_id).trim();
     if let Some(i) = nome.len().checked_sub(4).filter(|&i| nome.is_char_boundary(i)) {
         if nome[i..].eq_ignore_ascii_case(".exe") {
             nome = &nome[..i];
         }
     }
-    if let Some((prima, _)) = nome.rsplit_once('_').filter(|(prima, _)| !prima.is_empty()) {
+    if let Some((prima, _)) = nome.rsplit_once('_').filter(|(prima, dopo)| !prima.is_empty() && suffisso_pacchetto(dopo)) {
         nome = prima;
     }
     if let Some((_, ultimo)) = nome.rsplit_once('.').filter(|(_, ultimo)| !ultimo.is_empty()) {
         nome = ultimo;
     }
+    let nome = al_piu_caratteri(&testo_pulito(nome), LUNGHEZZA_APP);
     match nome.to_lowercase().as_str() {
         "msedge" => "Edge".into(),
         "chrome" => "Chrome".into(),
@@ -133,8 +164,13 @@ pub fn riassunto(brano: Option<&Brano>, ora: Instant) -> Riassunto {
     let titolo = accorcia(intero, Stile::Titolo, massimo(true));
     let riga_testo = riga_intera(b);
     let sec = riga(&riga_testo, true);
-    // Per Narrator il titolo e la riga interi, se la carta li ha tagliati.
-    let sec_intera = if titolo == intero { riga_testo.clone() } else { format!("{intero}, {riga_testo}") };
+    // Per Narrator il titolo e la riga interi, se la carta li ha tagliati (senza virgola in coda se
+    // la riga è vuota).
+    let sec_intera = match (titolo == intero, riga_testo.is_empty()) {
+        (true, _) => riga_testo.clone(),
+        (false, true) => intero.to_owned(),
+        (false, false) => format!("{intero}, {riga_testo}"),
+    };
     let fatto = al_piu_caratteri(&accorcia(intero, Stile::Titolo, SPAZIO_R1 - MARGINE), 32);
     let azione = if suona {
         Azione { id: AVVIA_PAUSA, testo: "Pausa".into(), icona: "pause", delicata: false }
@@ -356,6 +392,80 @@ mod test {
         ] {
             assert_eq!(nome_app(id), nome, "{id}");
         }
+    }
+
+    /// Revisione finale, triage: «_» toglie solo il suffisso dei pacchetti (esattamente 13
+    /// caratteri `[a-z0-9]` dopo l'ultimo «_»), non taglia i nomi che hanno un «_» loro.
+    #[test]
+    fn trattino_basso_solo_per_il_suffisso_dei_pacchetti() {
+        for (id, nome) in [
+            ("my_player.exe", "My_player"),
+            ("Mio_Lettore_v2.exe", "Mio_Lettore_v2"),
+            ("Pacchetto_ABCDEFGHIJKLM", "Pacchetto_ABCDEFGHIJKLM"),
+            ("lettore_abcdefghijkl", "Lettore_abcdefghijkl"),
+            ("lettore_abcdefghijklmn", "Lettore_abcdefghijklmn"),
+            ("Ditta.Lettore_abcdefghijk12", "Lettore"),
+            ("Ditta.Lettore_abcdefghijk12!App", "App"),
+        ] {
+            assert_eq!(nome_app(id), nome, "{id}");
+        }
+    }
+
+    /// Revisione finale, M2: Firefox dà come id un hash di 16 cifre esadecimali; non è un nome,
+    /// quindi la riga mostra solo l'artista (o nulla), mai «Queen · 308046B0AF4A39CB».
+    #[test]
+    fn id_esadecimale_senza_nome() {
+        assert_eq!(nome_app("308046B0AF4A39CB"), "");
+        assert_eq!(nome_app("308046b0af4a39cb"), "");
+        assert_eq!(nome_app("308046B0AF4A39C"), "308046B0AF4A39C", "15 cifre: un nome qualsiasi");
+        assert_eq!(nome_app("308046B0AF4A39CBX"), "308046B0AF4A39CBX");
+        let t = Instant::now();
+        let mut b = brano(Riproduzione::Suona, t);
+        b.app_id = "308046B0AF4A39CB".into();
+        let r = riassunto(Some(&b), t);
+        assert_eq!((r.sec.as_str(), r.sec_intera.as_str()), ("Queen", "Queen"));
+        assert_eq!(attivita(Some(&b), t).unwrap().resto, "Queen");
+        b.artista.clear();
+        let r = riassunto(Some(&b), t);
+        assert_eq!((r.sec.as_str(), r.sec_intera.as_str()), ("", ""));
+        assert_eq!(controlla("musica", &r), Ok(()));
+        assert_eq!(attivita(Some(&b), t).unwrap().resto, "");
+    }
+
+    /// Revisione finale, I2: anche il nome dell'app viene da fuori (`app_id`): ripulito e corto.
+    #[test]
+    fn nome_app_ripulito_e_corto() {
+        assert_eq!(nome_app("a\u{0}b\u{202E}c\nd.exe"), "A bc d");
+        assert_eq!(nome_app("\u{200B}\u{202E}"), "");
+        let lungo = nome_app(&"z".repeat(10_000));
+        assert!(lungo.chars().count() <= LUNGHEZZA_APP, "{}", lungo.chars().count());
+    }
+
+    /// Revisione finale, I2: titolo e artista ripuliti (niente a capo, direzione, larghezza zero) e
+    /// tagliati a `LUNGHEZZA_TESTO`.
+    #[test]
+    fn testo_del_brano_ripulito_e_corto() {
+        assert_eq!(testo_del_brano("A\nB\u{202E}C"), "A BC");
+        assert_eq!(testo_del_brano("  Qu\u{200B}een\r\n"), "Queen");
+        let lungo = testo_del_brano(&"x".repeat(10_000));
+        assert_eq!(lungo.chars().count(), LUNGHEZZA_TESTO);
+        assert!(lungo.ends_with('…'));
+    }
+
+    /// Revisione finale, punto 7: titolo tagliato senza artista né app → Narrator legge il titolo
+    /// intero, senza una virgola in coda.
+    #[test]
+    fn narrator_senza_virgola_in_coda() {
+        let t = Instant::now();
+        let mut b = brano(Riproduzione::Suona, t);
+        b.titolo = "Una canzone dal titolo davvero troppo lungo per la carta".into();
+        b.artista.clear();
+        b.app_id.clear();
+        let r = riassunto(Some(&b), t);
+        assert!(r.titolo.ends_with('…'), "{}", r.titolo);
+        assert_eq!(r.sec_intera, b.titolo);
+        b.app_id = "308046B0AF4A39CB".into();
+        assert_eq!(riassunto(Some(&b), t).sec_intera, b.titolo, "anche con l'id di Firefox");
     }
 
     /// Un id che arriva da altre app non fa mai panic: il minuscolo di «İ» e del Kelvin cambia la

@@ -72,7 +72,8 @@ impl ModuloMusica {
         self.servizio.is_some()
     }
 
-    /// Una lettura del servizio media all'istante `ora`. Il brano prende titolo, artista, app,
+    /// Una lettura del servizio media all'istante `ora`. Il brano prende titolo e artista (ripuliti
+    /// e corti, `musica::testo_del_brano`), l'id dell'app così com'è (D7 lo controlla da sé),
     /// riproduzione e tempo; `dal` cambia solo se cambia la riproduzione (o se prima non c'era
     /// nulla). Una copertina nuova si converte una volta; un brano senza copertina non tiene quella
     /// di prima.
@@ -96,8 +97,9 @@ impl ModuloMusica {
             None => None,
         };
         self.brano = Some(Brano {
-            titolo: l.titolo,
-            artista: l.artista,
+            // Testi di altre app (e di qualunque sito): ripuliti e corti prima di ogni uso (I2).
+            titolo: musica::testo_del_brano(&l.titolo),
+            artista: musica::testo_del_brano(&l.artista),
             app_id: l.app_id,
             riproduzione: l.riproduzione,
             dal,
@@ -537,6 +539,34 @@ pub(crate) mod test {
         assert_eq!((v.modulo, v.nome.as_str(), v.dettaglio.as_str()), ("musica", "Yellow", "Queen"));
         // La Musica non ha pagina: il clic sulla pillola apre la Panoramica, dove sta la sua carta.
         assert_eq!(p.apertura_dalla_pillola(true), crate::ponte::DallaPillola::Panoramica);
+    }
+
+    /// Revisione finale, I2: titolo e artista vengono da altre app e da qualunque sito
+    /// (`navigator.mediaSession`): a capo, direzione del testo e larghezza zero non arrivano né alla
+    /// carta né alla pillola né ai nomi per Narrator, e un titolo enorme si taglia.
+    #[test]
+    fn titolo_e_artista_ripuliti_e_corti() {
+        let (_s, p, pillola, _d) = ponte_di_prova();
+        let _fatti = con_musica(&p);
+        let pn = pannello(&p);
+        let carta = |pn: &Pannello| pn.get_moduli().iter().find(|m| m.id == "musica").map(|m| (m.titolo.to_string(), m.sec.to_string(), m.narratore.to_string())).expect("la carta");
+        let sporco = |t: &str| t.chars().any(|c| c.is_control() || matches!(c, '\u{202E}' | '\u{200B}'));
+        p.musica_letta(Some(LetturaMedia { artista: "Qu\u{200B}een\r\n".into(), ..lettura("A\nB\u{202E}C", Riproduzione::Suona) }));
+        let (titolo, sec, narratore) = carta(&pn);
+        assert_eq!((titolo.as_str(), sec.as_str()), ("A BC", "Queen · Spotify"));
+        assert!(!sporco(&narratore) && narratore.contains("A BC"), "{narratore:?}");
+        let v = p.mostrato.borrow().clone().expect("vista");
+        assert_eq!((v.nome.as_str(), v.dettaglio.as_str()), ("A BC", "Queen"));
+        assert_eq!(pillola.get_nome_copertina(), "Pausa, A BC");
+
+        p.musica_letta(Some(LetturaMedia { artista: "y".repeat(10_000), ..lettura(&"x".repeat(10_000), Riproduzione::Suona) }));
+        let (_, _, narratore) = carta(&pn);
+        assert!(narratore.chars().count() < 600, "nome per Narrator corto: {}", narratore.chars().count());
+        assert!(pillola.get_nome_copertina().chars().count() <= "Pausa, ".len() + crate::moduli::musica::LUNGHEZZA_TESTO);
+
+        // Un titolo di soli caratteri invisibili è un titolo che manca.
+        p.musica_letta(Some(lettura("\u{200B}\u{202E}\n", Riproduzione::Suona)));
+        assert_eq!(pillola.get_nome_copertina(), "Pausa, Brano senza titolo");
     }
 
     /// Ordine predefinito (Agenti prima della Musica): Claude al lavoro e la Musica che suona → la
