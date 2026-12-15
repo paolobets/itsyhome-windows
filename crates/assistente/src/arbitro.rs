@@ -4,7 +4,9 @@
 //! Precedenza, senza rotazione: bloccante di qualunque modulo (il più vecchio) → attenzione nuova
 //! → fatto non visto → attività del primo modulo nell'ordine dell'utente (a parità la più
 //! recente) → riposo. Con «Non
-//! disturbare» passa solo il bloccante; il resto lascia la pillola a riposo, con il puntino.
+//! disturbare» passa solo il bloccante; il resto lascia la pillola a riposo, con il puntino. Unica
+//! eccezione (G2, D25): il modulo `passa` di `scegli_con` (il Focus) mostra il suo fatto e la sua
+//! attività anche col Non disturbare.
 //!
 //! Un'attenzione allarga la pillola per `ALLARGATA_PER`; lo stesso **modulo** non la riallarga
 //! prima di `RIALLARGA_DOPO` (il limite è per modulo, non globale).
@@ -104,6 +106,9 @@ impl Arbitro {
             && ora.saturating_duration_since(v.creata) < ALLARGATA_PER
     }
 
+    /// La scelta di sempre, senza nessun modulo che passa il Non disturbare (C10: gli helper dei
+    /// test dei permessi la chiamano così com'è; il ponte usa `scegli_con`).
+    #[cfg_attr(not(test), allow(dead_code))] // usata dai test (C10)
     pub fn scegli(
         &mut self,
         attese: &Attese,
@@ -111,6 +116,23 @@ impl Arbitro {
         fatti: &[Fatto],
         ordine: &[&'static str],
         non_disturbare: bool,
+        ora: Instant,
+    ) -> Mostra {
+        self.scegli_con(attese, attivita, fatti, ordine, non_disturbare, None, ora)
+    }
+
+    /// Come `scegli`, con `passa`: il modulo che passa il suo stesso Non disturbare (D25, il Focus
+    /// con una corsa o col fatto «Focus finito» non visto). Gli argomenti sono quelli di `scegli` più
+    /// `passa` (D25), nello stesso ordine.
+    #[allow(clippy::too_many_arguments)]
+    pub fn scegli_con(
+        &mut self,
+        attese: &Attese,
+        attivita: &[Attivita],
+        fatti: &[Fatto],
+        ordine: &[&'static str],
+        non_disturbare: bool,
+        passa: Option<&str>,
         ora: Instant,
     ) -> Mostra {
         let ordinate = attese.ordinate();
@@ -121,17 +143,24 @@ impl Arbitro {
             return Mostra::Bloccante { voce_id: b.id.clone(), altri: bloccanti.count() - 1 };
         }
 
+        // Col Non disturbare passa solo il modulo `passa` (D25), ai passi 3 e 4; senza, tutti.
+        let passa_qui = |modulo: &str| !non_disturbare || passa == Some(modulo);
+
         if !non_disturbare {
             // 2. Un'attenzione nuova: si ricorda l'allargamento del suo modulo.
             if let Some(a) = ordinate.iter().find(|v| self.e_nuova(attese, v, ora)) {
                 self.allargate.insert(a.fonte.modulo(), a.creata);
                 return Mostra::Attenzione { voce_id: a.id.clone() };
             }
+        }
 
+        if !non_disturbare || passa.is_some() {
             // 3. Un fatto: prima i non visti, poi quelli che sfumano; i più recenti prima. Una
-            //    attività nuova dello stesso modulo lo sostituisce.
+            //    attività nuova dello stesso modulo lo sostituisce. Col Non disturbare solo i fatti
+            //    del modulo che passa (C9).
             let fatto = fatti
                 .iter()
+                .filter(|f| passa_qui(f.modulo))
                 .filter(|f| f.visto_alle.is_none_or(|v| ora.saturating_duration_since(v) < SFUMA_FATTO))
                 .filter(|f| !attivita.iter().any(|a| a.modulo == f.modulo && a.iniziata > f.finito))
                 .min_by_key(|f| (f.visto_alle.is_some(), Reverse(f.finito)));
@@ -140,9 +169,10 @@ impl Arbitro {
             }
 
             // 4. Un'attività: il primo modulo nell'ordine dell'utente (uno fuori dall'ordine perde
-            //    contro tutti), a parità la più recente.
+            //    contro tutti), a parità la più recente. Col Non disturbare solo quella del modulo
+            //    che passa, ma «+N» conta tutte le altre.
             let posto = |a: &Attivita| ordine.iter().position(|&m| m == a.modulo).unwrap_or(ordine.len());
-            if let Some(scelta) = attivita.iter().min_by_key(|a| (posto(a), Reverse(a.iniziata))) {
+            if let Some(scelta) = attivita.iter().filter(|a| passa_qui(a.modulo)).min_by_key(|a| (posto(a), Reverse(a.iniziata))) {
                 let mut altre: Vec<&Attivita> = attivita.iter().filter(|a| a.id != scelta.id).collect();
                 altre.sort_by_key(|a| Reverse(a.iniziata));
                 return Mostra::Attivita {
@@ -355,6 +385,81 @@ mod test {
 
         let b = attese(vec![di(Fonte::Claude, "b", Livello::Bloccante, t), di(Fonte::Casa, "a", Livello::Attenzione, t)]);
         assert_eq!(arb.scegli(&b, &at, &[], &["agenti"], true, t + S(3)), Mostra::Bloccante { voce_id: "b".into(), altri: 0 });
+    }
+
+    /// L'ordine predefinito coi moduli nuovi (G2).
+    const ORDINE: [&str; 4] = ["agenti", "focus", "musica", "casa"];
+
+    /// D25: col Non disturbare e `passa: Some("focus")` la pillola mostra l'attività del Focus, con
+    /// «+N» delle altre (i **nomi**); un'attenzione nuova o un fatto di Agenti non si allargano;
+    /// con `passa: None` riposo come oggi; un bloccante vince sempre.
+    #[test]
+    fn focus_passa_col_non_disturbare() {
+        let t = Instant::now();
+        let focus = Attivita { nome: "Lavoro".into(), ..attivita("focus", "focus", t) };
+        let musica = Attivita { nome: "Musica".into(), ..attivita("musica", "musica", t + S(1)) };
+        let at = [musica.clone(), focus.clone()];
+        let vuote = Attese::default();
+        let m = Arbitro::default().scegli_con(&vuote, &at, &[], &ORDINE, true, Some("focus"), t + S(2));
+        assert_eq!(m, Mostra::Attivita { id: "focus".into(), altre: vec!["Musica".into()] });
+        // Un'attenzione nuova e un fatto di Agenti non passano: resta il Focus.
+        let a = attese(vec![di(Fonte::Casa, "a", Livello::Attenzione, t + S(2))]);
+        let f = [fatto("agenti", "f", t + S(2), None)];
+        let mut arb = Arbitro::default();
+        assert_eq!(
+            arb.scegli_con(&a, &at, &f, &ORDINE, true, Some("focus"), t + S(3)),
+            Mostra::Attivita { id: "focus".into(), altre: vec!["Musica".into()] }
+        );
+        // L'attenzione non ha consumato l'allargamento di Casa: fuori dal Non disturbare allarga.
+        assert_eq!(arb.scegli_con(&a, &at, &f, &ORDINE, false, None, t + S(4)), Mostra::Attenzione { voce_id: "a".into() });
+        // Senza `passa`: riposo come oggi, col puntino.
+        assert_eq!(
+            Arbitro::default().scegli_con(&a, &at, &f, &ORDINE, true, None, t + S(3)),
+            Mostra::Riposo { puntino: Some(Livello::Attenzione) }
+        );
+        // Senza l'attività del Focus, `passa` non fa passare quella della Musica.
+        assert_eq!(
+            Arbitro::default().scegli_con(&vuote, std::slice::from_ref(&musica), &[], &ORDINE, true, Some("focus"), t + S(3)),
+            Mostra::Riposo { puntino: None }
+        );
+        // Il bloccante vince sempre.
+        let b = attese(vec![di(Fonte::Claude, "b", Livello::Bloccante, t)]);
+        assert_eq!(
+            Arbitro::default().scegli_con(&b, &at, &[], &ORDINE, true, Some("focus"), t + S(3)),
+            Mostra::Bloccante { voce_id: "b".into(), altri: 0 }
+        );
+    }
+
+    /// C9: col Non disturbare e `passa: Some("focus")`, senza attività del Focus, il fatto «Focus
+    /// finito» non visto passa; un fatto di Agenti nella stessa lista no.
+    #[test]
+    fn focus_finito_passa_col_non_disturbare() {
+        let t = Instant::now();
+        let finito = Fatto { nome: "Focus finito".into(), ..fatto("focus", "focus", t, None) };
+        let f = [fatto("agenti", "ag", t + S(1), None), finito];
+        let m = Arbitro::default().scegli_con(&Attese::default(), &[], &f, &ORDINE, true, Some("focus"), t + S(2));
+        assert_eq!(m, Mostra::Fatto { id: "focus".into(), visto_alle: None });
+        // Solo il fatto di Agenti: non passa.
+        let m = Arbitro::default().scegli_con(&Attese::default(), &[], &f[..1], &ORDINE, true, Some("focus"), t + S(2));
+        assert_eq!(m, Mostra::Riposo { puntino: None });
+    }
+
+    /// C10: `scegli` è `scegli_con(…, None, …)`: stessa scelta sugli stessi ingressi, col Non
+    /// disturbare acceso e spento.
+    #[test]
+    fn scegli_resta_quella_di_oggi() {
+        let t = Instant::now();
+        let a = attese(vec![di(Fonte::Casa, "a", Livello::Attenzione, t), di(Fonte::Pc, "i", Livello::Informazione, t)]);
+        let at = [attivita("focus", "focus", t), attivita("agenti", "x", t + S(1))];
+        let f = [fatto("focus", "focus", t, None), fatto("agenti", "g", t, Some(t))];
+        for nd in [false, true] {
+            for ora in [t, t + S(1), t + S(25)] {
+                for (at, f) in [(&at[..], &f[..]), (&at[..0], &f[..]), (&at[..], &f[..0]), (&at[..0], &f[..0])] {
+                    let (mut uno, mut due) = (Arbitro::default(), Arbitro::default());
+                    assert_eq!(uno.scegli(&a, at, f, &ORDINE, nd, ora), due.scegli_con(&a, at, f, &ORDINE, nd, None, ora), "nd {nd}");
+                }
+            }
+        }
     }
 
     #[test]

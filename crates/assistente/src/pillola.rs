@@ -5,7 +5,7 @@
 //! rubare clic, la finestra è ritagliata alla pillola con le orecchie (pulsanti compresi): il
 //! ritaglio cresce subito quando la pillola cresce e cala solo a fine animazione.
 
-use crate::arbitro::{Attivita, Fatto, Mostra};
+use crate::arbitro::{Attivita, Fatto, Mostra, Rovescia};
 use crate::attenzione::{livello_massimo, pixel_riempiti, Attese, AspettoPillola, Fonte, Livello, Pulsante, Voce, PULSANTE_APRI};
 use crate::claude::{durata_breve, durata_parlata};
 use crate::ponte::scrivi_se_cambia;
@@ -79,6 +79,9 @@ pub struct VistaPillola {
     /// «Non disturbare» acceso (giro grafico, Task 4, tavola 11A): a riposo gli occhi sono
     /// socchiusi e senza bagliore, fermi. Lo scrive chi sceglie la vista (`Ponte::scegli_pillola`).
     pub non_disturbare: bool,
+    /// G2 (D4, C2): il conto alla rovescia dell'attività (il Focus), copiato dall'attività: il
+    /// cronometro mostra il tempo che resta invece di quello trascorso. `None` per tutto il resto.
+    pub rovescia: Option<Rovescia>,
 }
 
 impl VistaPillola {
@@ -107,6 +110,7 @@ impl VistaPillola {
             altre: String::new(),
             nome_altre: String::new(),
             non_disturbare: false,
+            rovescia: None,
         }
     }
 
@@ -197,6 +201,7 @@ pub fn da_mostra(umore: Umore, m: &Mostra, attese: &Attese, attivita: &[Attivita
                 v.dettaglio = a.resto.clone();
                 v.dal = a.dal;
                 v.copertina = a.copertina;
+                v.rovescia = a.rovescia;
                 if !altre.is_empty() {
                     v.altre = format!("+{}", altre.len());
                     v.nome_altre = nome_altre(altre);
@@ -226,20 +231,47 @@ pub fn nome_altre(altre: &[String]) -> String {
     }
 }
 
-/// Il cronometro dell'attività («3:12», da `dal` a `ora`) e nient'altro negli altri stati: la
-/// durata del fatto è nel suo testo («ha finito in 3:12»).
+/// Quanto resta di un conto alla rovescia all'istante `ora`, coi secondi **per eccesso** (Ruling 8:
+/// mentre corre mai «0:00»); dopo la fine zero.
+fn rimasto(r: Rovescia, ora: Instant) -> Duration {
+    let d = match r {
+        Rovescia::Fino(fine) => fine.saturating_duration_since(ora),
+        Rovescia::Fermo(d) => d,
+    };
+    Duration::from_secs(d.as_secs() + u64::from(d.subsec_nanos() > 0))
+}
+
+/// Il cronometro dell'attività («3:12», da `dal` a `ora`; col conto alla rovescia del Focus il tempo
+/// che resta, «42:10», fermo in pausa) e nient'altro negli altri stati: la durata del fatto è nel
+/// suo testo («ha finito in 3:12»).
 pub fn cronometro(v: &VistaPillola, ora: Instant) -> String {
     match v.mostra {
-        Mostra::Attivita { .. } => v.dal.map(|d| durata_breve(ora.saturating_duration_since(d))).unwrap_or_default(),
+        Mostra::Attivita { .. } => match v.rovescia {
+            Some(r) => durata_breve(rimasto(r, ora)),
+            None => v.dal.map(|d| durata_breve(ora.saturating_duration_since(d))).unwrap_or_default(),
+        },
         // La durata del fatto sta nel suo testo («ha finito in 3:12»), non da sola a destra.
         _ => String::new(),
     }
 }
 
+/// Il cronometro va ridisegnato al secondo (C2): la vista mostra un'attività che conta alla
+/// rovescia e scorre (`Rovescia::Fino`) e la pillola si vede (`visibile`: né ritirata né nascosta).
+/// Su tutti i sistemi (il Focus c'è ovunque); il passo della Musica resta `prossimo_ridisegno`.
+pub fn al_secondo(v: &VistaPillola, visibile: bool) -> bool {
+    visibile && matches!(v.mostra, Mostra::Attivita { .. }) && matches!(v.rovescia, Some(Rovescia::Fino(_)))
+}
+
 /// Il nome di attività e fatto per Narrator: «my-shop, Modifica, 3 minuti», «blog, ha finito»
-/// (con la durata se il fatto la sa). Cambia una volta al minuto, non a ogni secondo; vuoto negli
-/// altri stati.
+/// (con la durata se il fatto la sa). Col conto alla rovescia (C3, composto solo qui): il nome del
+/// modulo, la modalità, «in pausa» se è ferma e quanto manca, «Focus, Lavoro, mancano 42 minuti».
+/// Cambia una volta al minuto, non a ogni secondo; vuoto negli altri stati.
 pub fn nome_parlato(v: &VistaPillola, ora: Instant) -> String {
+    if let (Mostra::Attivita { .. }, Some(r)) = (&v.mostra, v.rovescia) {
+        let modulo = crate::moduli::disponibili().iter().find(|m| m.id == v.modulo).map_or(v.modulo, |m| m.nome);
+        let resto = if v.dettaglio.is_empty() { String::new() } else { format!("{}, ", v.dettaglio) };
+        return format!("{modulo}, {}, {resto}mancano {}", v.nome, durata_parlata(rimasto(r, ora)));
+    }
     let durata = match v.mostra {
         Mostra::Attivita { .. } => v.dal.map(|d| ora.saturating_duration_since(d)),
         Mostra::Fatto { .. } => v.durata,
@@ -583,7 +615,7 @@ pub fn al_cambio_schermo(ui: &Pillola) {
 mod test {
     use super::*;
 
-    use crate::arbitro::Arbitro;
+    use crate::arbitro::{Arbitro, Rovescia};
     use crate::attenzione::test::voce;
 
     /// La vista della pillola per queste voci (senza attività né fatti), dalla scelta dell'arbitro
@@ -722,6 +754,71 @@ mod test {
         fatto.mostra = Mostra::Fatto { id: "musica".into(), visto_alle: None };
         assert_eq!(avanzamento(&fatto, Some(0.25)), -1.0);
         assert_eq!(prossimo_ridisegno(&fatto, true, true), None);
+    }
+
+    /// L'attività del Focus come la dà `moduli::focus::attivita`: nome = modalità, resto vuoto in
+    /// corsa e «in pausa» in pausa, il conto alla rovescia in `rovescia`.
+    fn vista_focus(rovescia: Rovescia, t: Instant) -> VistaPillola {
+        let resto = if matches!(rovescia, Rovescia::Fermo(_)) { "in pausa" } else { "" };
+        let a = Attivita {
+            modulo: "focus",
+            id: "focus".into(),
+            nome: "Lavoro".into(),
+            resto: resto.into(),
+            dal: None,
+            iniziata: t,
+            copertina: false,
+            rovescia: Some(rovescia),
+        };
+        let m = Arbitro::default().scegli(&Attese::default(), std::slice::from_ref(&a), &[], &["agenti", "focus"], false, t);
+        da_mostra(Umore::Tranquillo, &m, &Attese::default(), std::slice::from_ref(&a), &[])
+    }
+
+    /// C2 e Ruling 8: col conto alla rovescia il cronometro mostra il tempo che resta, coi secondi
+    /// per eccesso (mai «0:00» mentre corre); fermo in pausa. Il ridisegno al secondo serve solo con
+    /// la corsa che scorre mostrata e la pillola visibile; `prossimo_ridisegno` non cambia.
+    #[test]
+    fn rovescia_nel_cronometro() {
+        let t = Instant::now();
+        let s = Duration::from_secs;
+        let corre = vista_focus(Rovescia::Fino(t + s(42 * 60 + 10)), t);
+        assert_eq!(corre.rovescia, Some(Rovescia::Fino(t + s(42 * 60 + 10))), "copiato da `da_mostra`");
+        assert_eq!(cronometro(&corre, t), "42:10");
+        assert_eq!(cronometro(&corre, t + Duration::from_millis(500)), "42:10", "per eccesso");
+        assert_eq!(cronometro(&corre, t + s(42 * 60 + 10) - Duration::from_millis(300)), "0:01", "mai «0:00» mentre corre");
+        assert_eq!(cronometro(&corre, t + s(43 * 60)), "0:00", "dopo la fine nulla di negativo");
+        assert!(al_secondo(&corre, true));
+        assert!(!al_secondo(&corre, false), "ritirata o nascosta: fermo");
+        let ferma = vista_focus(Rovescia::Fermo(s(42 * 60)), t);
+        assert_eq!(cronometro(&ferma, t + s(30)), "42:00");
+        assert!(!al_secondo(&ferma, true), "in pausa non scorre");
+        // Le altre viste non hanno conto alla rovescia: il cronometro di Claude resta com'era.
+        let claude = {
+            let at = [attivita("x", "my-shop", t)];
+            let m = Arbitro::default().scegli(&Attese::default(), &at, &[], &["agenti"], false, t);
+            da_mostra(Umore::Tranquillo, &m, &Attese::default(), &at, &[])
+        };
+        assert_eq!((claude.rovescia, cronometro(&claude, t + s(5))), (None, "0:05".to_owned()));
+        assert!(!al_secondo(&claude, true));
+        assert!(!al_secondo(&VistaPillola::riposo(Umore::Tranquillo), true));
+        // Un fatto con `rovescia` scritto a mano non conta: solo l'attività.
+        let mut fatto = corre.clone();
+        fatto.mostra = Mostra::Fatto { id: "focus".into(), visto_alle: None };
+        assert!(!al_secondo(&fatto, true));
+        assert_eq!(cronometro(&fatto, t), "");
+        // Il passo della linea della Musica non cambia.
+        assert_eq!(prossimo_ridisegno(&corre, true, true), None);
+    }
+
+    /// C3: il nome per Narrator del Focus si compone qui: «Focus, Lavoro, mancano 42 minuti»; in
+    /// pausa «Focus, Lavoro, in pausa, mancano 42 minuti».
+    #[test]
+    fn nome_parlato_del_focus() {
+        let t = Instant::now();
+        let s = Duration::from_secs;
+        assert_eq!(nome_parlato(&vista_focus(Rovescia::Fino(t + s(42 * 60)), t), t), "Focus, Lavoro, mancano 42 minuti");
+        assert_eq!(nome_parlato(&vista_focus(Rovescia::Fermo(s(42 * 60)), t), t), "Focus, Lavoro, in pausa, mancano 42 minuti");
+        assert_eq!(nome_parlato(&vista_focus(Rovescia::Fino(t + s(30)), t), t), "Focus, Lavoro, mancano meno di un minuto");
     }
 
     fn fatto(id: &str, nome: &str, finito: Instant, visto_alle: Option<Instant>) -> Fatto {

@@ -15,7 +15,7 @@ use crate::finestra_impostazioni::{apri_al_punto, PUNTO_CASA, PUNTO_CHIAVE, PUNT
 use crate::moduli::panoramica::ModoPanoramica;
 use crate::moduli::modulo::{attivo, interruttori, spegnibile};
 use crate::moduli::registro::{con_attivo, tono_ui};
-use crate::moduli::{agenti, casa, collegamenti, pagina_agenti, pagina_casa, pagina_collegamenti, pc, Riassunto, Tono};
+use crate::moduli::{agenti, casa, collegamenti, pagina_agenti, pagina_casa, pagina_collegamenti, pc, Riassunto, Tono, FOCUS};
 use crate::orologio::adesso_unix;
 use crate::pannello::schede_ui;
 use crate::{Pannello, TonoModuloUi};
@@ -94,6 +94,13 @@ impl Ponte {
             let config = self.casa.con_config(|c| c.moduli.clone());
             self.registro.borrow_mut().ricostruisci(&config);
             self.avvia_o_ferma(id, acceso);
+            // Fuori dal prestito (D26): gli effetti che il Focus spento ha messo in coda (D14), la
+            // corsa tolta dal disco e, riacceso, la sua carta («Pronto»: non aspetta dati).
+            if id == FOCUS.id {
+                self.focus_applica_effetti();
+                self.focus_salva();
+                self.moduli_aggiorna(FOCUS.id);
+            }
             // Spento, le sue attività spariscono dalla pillola e la sua sveglia non serve più.
             let ora = Instant::now();
             self.aggiorna_umore_a(ora);
@@ -144,6 +151,8 @@ impl Ponte {
 
     /// La sveglia dei moduli vivi è scattata (`ora`): le loro carte, la pillola e la sveglia dopo.
     pub(crate) fn sveglia_moduli_scattata_alle(&self, ora: Instant) {
+        // La fine del Focus (fatto, effetti tolti, corsa tolta dal disco), prima di carte e pillola.
+        self.focus_alla_sveglia(ora);
         // La sveglia d'oblio della Musica: il brano vecchio si dimentica davvero (revisione di G1.4).
         #[cfg(any(windows, test))]
         self.musica_dimentica_alle(ora);
@@ -594,6 +603,8 @@ impl Ponte {
                 }
             }
             ("collegamenti", collegamenti::AGGIUNGI) => apri_al_punto(PUNTO_COLLEGAMENTI, || self.chiedi_impostazioni()),
+            // Il Focus (G2.3): l'azione, poi effetti, salvataggio, carta e pillola fuori dal prestito.
+            ("focus", _) => self.focus_esegui(azione, ""),
             // Le azioni dei moduli vivi le esegue il modulo (la Musica: avvia/pausa, solo con una
             // sessione).
             _ => {
@@ -645,6 +656,8 @@ impl Ponte {
             ("collegamenti", pagina_collegamenti::MODIFICA | collegamenti::AGGIUNGI) => {
                 apri_al_punto(PUNTO_COLLEGAMENTI, || self.chiedi_impostazioni());
             }
+            // La pagina del Focus (G2.5): la riga dice la modalità o l'interruttore.
+            ("focus", _) => self.focus_esegui(azione, riga),
             _ => eprintln!("azione di pagina sconosciuta: {modulo} {azione}"),
         }
     }
@@ -1408,14 +1421,18 @@ mod test {
         let config = r#"{ "moduli": [ { "id": "collegamenti" }, { "id": "claude", "fissato": false } ] }"#;
         let (_spegni, ponte, _pillola, _cartella) = ponte_di_prova_con(Some(config));
         let ordine: Vec<&str> = ponte.registro().ordine().iter().map(|m| m.id).collect();
-        // G1: su Windows la Musica, che il file di prima non nomina, entra subito dopo Agenti.
-        let atteso: &[&str] =
-            if cfg!(windows) { &["collegamenti", "agenti", "musica", "casa", "pc"] } else { &["collegamenti", "agenti", "casa", "pc"] };
+        // G1 e G2.3: il Focus (ovunque) e su Windows la Musica, che il file di prima non nomina,
+        // entrano subito dopo Agenti.
+        let atteso: &[&str] = if cfg!(windows) {
+            &["collegamenti", "agenti", "focus", "musica", "casa", "pc"]
+        } else {
+            &["collegamenti", "agenti", "focus", "casa", "pc"]
+        };
         assert_eq!(ordine, atteso);
         let p = Pannello::new().expect("pannello");
         ponte.moduli_nel_pannello(&p);
         let schede: Vec<String> = p.get_schede().iter().map(|v| v.id.to_string()).collect();
-        // Le schede sono dei moduli con una pagina: la Musica no.
+        // Le schede sono dei moduli con una pagina: la Musica no, il Focus non ancora (C8).
         assert_eq!(schede, ["panoramica", "collegamenti", "agenti", "casa", "pc"]);
         let carte: Vec<String> = p.get_moduli().iter().map(|m| m.id.to_string()).collect();
         assert_eq!(carte, atteso);

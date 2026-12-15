@@ -463,7 +463,7 @@ pub(crate) mod test {
     use super::*;
     use crate::arbitro::Mostra;
     use crate::moduli::musica::{Riproduzione, PAUSA_SPARISCE};
-    use crate::moduli::{AGENTI, CASA, COLLEGAMENTI, PC};
+    use crate::moduli::{AGENTI, CASA, COLLEGAMENTI, FOCUS, PC};
     use crate::ponte::test::ponte_di_prova;
     use crate::Pannello;
     use slint::Model;
@@ -483,9 +483,9 @@ pub(crate) mod test {
         }
     }
 
-    /// I moduli di Windows, uguali su ogni sistema.
+    /// I moduli di Windows, uguali su ogni sistema (C4: il Focus dopo Agenti).
     fn registro_con_musica() -> crate::moduli::registro::Registro {
-        crate::moduli::registro::Registro::con_moduli(&[], &[&AGENTI, &MUSICA, &CASA, &PC, &COLLEGAMENTI])
+        crate::moduli::registro::Registro::con_moduli(&[], &[&AGENTI, &FOCUS, &MUSICA, &CASA, &PC, &COLLEGAMENTI])
     }
 
     /// La Musica accesa nel ponte di prova col finto servizio; dà il registro di ciò che il finto
@@ -546,13 +546,14 @@ pub(crate) mod test {
         let (_s, p, _pillola, _d) = ponte_di_prova();
         let _fatti = con_musica(&p);
         let pn = pannello(&p);
-        assert_eq!(p.registro().in_attesa_di_dati(), 1, "la Musica non ha ancora letto");
+        // Nel registro c'è anche il Focus (C4), che qui non è installato e aspetta.
+        assert_eq!(p.registro().in_attesa_di_dati(), 2, "la Musica non ha ancora letto");
         p.musica_letta(None);
-        assert_eq!(p.registro().in_attesa_di_dati(), 0, "una lettura senza sessione è un dato");
+        assert_eq!(p.registro().in_attesa_di_dati(), 1, "una lettura senza sessione è un dato");
         assert_eq!(pn.get_moduli().iter().find(|m| m.id == "musica").map(|m| m.sec.to_string()).as_deref(), Some("Niente in riproduzione"));
         p.musica_letta(Some(lettura("Yellow", Riproduzione::Suona)));
         assert_eq!(titolo_carta(&pn, "musica").as_deref(), Some("Yellow"));
-        assert_eq!(p.registro().ordine_id()[..2], ["agenti", "musica"]);
+        assert_eq!(p.registro().ordine_id()[..3], ["agenti", "focus", "musica"]);
         assert!(matches!(mostra(&p), Some(Mostra::Attivita { ref id, .. }) if id == "musica"), "{:?}", mostra(&p));
         let v = p.mostrato.borrow().clone().expect("vista");
         assert_eq!((v.modulo, v.nome.as_str(), v.dettaglio.as_str()), ("musica", "Yellow", "Queen"));

@@ -46,6 +46,7 @@ use std::time::{Duration, Instant};
 
 pub(crate) mod con_claude;
 mod con_coda;
+pub(crate) mod con_focus;
 mod con_moduli;
 // La Musica (G1, Task 4): solo su Windows; nei test si compila ovunque, col servizio media finto.
 #[cfg(any(windows, test))]
@@ -854,6 +855,10 @@ pub struct Ponte {
     /// l'interruttore. Oggi solo la Musica, su Windows (G1.4, `con_musica`); i quattro di F1 sono
     /// funzioni pure.
     moduli_vivi: RefCell<Vec<Box<dyn crate::moduli::modulo::Modulo>>>,
+    /// Chi esegue gli effetti di una modalità del Focus (G2.3, D26): il ponte svuota la coda di
+    /// `ModuloFocus` e li passa qui, fuori da ogni prestito di `moduli_vivi`. Nei test un finto che
+    /// annota (`con_focus`).
+    effetti_focus: RefCell<Box<dyn con_focus::EffettiFocus>>,
     /// La sveglia singola dei moduli vivi, al più vicino dei loro `prossimo_cambio` (G1.4: la
     /// pausa della Musica che sparisce dalla pillola, la carta che dimentica il brano).
     sveglia_moduli: slint::Timer,
@@ -1114,6 +1119,7 @@ pub fn collega(
         modello_schede: Rc::new(VecModel::default()),
         interruttori_moduli: Rc::new(VecModel::default()),
         moduli_vivi: RefCell::new(Vec::new()),
+        effetti_focus: RefCell::new(Box::new(con_focus::EffettiNulli)),
         sveglia_moduli: slint::Timer::default(),
         sveglia_misura: slint::Timer::default(),
         misura_alle: RefCell::new(HashMap::new()),
@@ -1516,7 +1522,10 @@ impl Ponte {
         let attese = self.attese.borrow();
         let mut arbitro = self.arbitro.borrow_mut();
         let ordine = self.registro.borrow().ordine_id();
-        let m = arbitro.scegli(&attese, &attivita, &fatti, &ordine, self.non_disturbare.get(), ora);
+        // D25, C9: il Focus passa il suo stesso Non disturbare con una corsa o col «Focus finito»
+        // non ancora visto.
+        let passa = Self::focus_passa(&attivita, &fatti);
+        let m = arbitro.scegli_con(&attese, &attivita, &fatti, &ordine, self.non_disturbare.get(), passa, ora);
         let tra = arbitro.prossimo_cambio(&attese, &fatti, ora);
         let mut vista = pillola::da_mostra(umore, &m, &attese, &attivita, &fatti);
         vista.non_disturbare = self.non_disturbare.get();

@@ -6,11 +6,11 @@
 //!
 //! I quattro moduli di F1 (Agenti, Casa, PC, Collegamenti) **non** lo implementano: restano funzioni
 //! pure sopra il `Ponte` e sono sempre accesi (D4). Il primo a implementarlo è la Musica (G1.4,
-//! `ponte::con_musica::ModuloMusica`): il ponte ne chiede riassunto, attività e prossimo cambio
-//! attraverso questo contratto.
+//! `ponte::con_musica::ModuloMusica`), il secondo il Focus (G2.3, `ponte::con_focus::ModuloFocus`):
+//! il ponte ne chiede riassunto, attività, fatti e prossimo cambio attraverso questo contratto.
 
 use super::{Identita, Riassunto};
-use crate::arbitro::Attivita;
+use crate::arbitro::{Attivita, Fatto};
 use crate::InterruttoreModuloUi;
 use casa_core::config::ConfigModulo;
 use std::any::Any;
@@ -34,12 +34,20 @@ pub trait Modulo: Any {
     fn prossimo_cambio(&self, _ora: Instant) -> Option<Duration> {
         None
     }
+    /// I lavori finiti per la pillola (D3: il Focus finito); il modulo li tiene finché il ponte non
+    /// li segna visti (`fatti_visti`). La sfumatura dopo è del ponte.
+    fn fatti(&self, _ora: Instant) -> Vec<Fatto> {
+        Vec::new()
+    }
+    /// L'utente ha guardato i fatti (pannello chiuso): il modulo li lascia.
+    fn fatti_visti(&mut self) {}
 }
 
-/// I moduli che si possono spegnere (D4): solo i nuovi. Agenti, Casa, PC e Collegamenti restano
-/// sempre accesi (spegnere Agenti spegnerebbe i permessi di Claude; la loro gestione è di F6).
+/// I moduli che si possono spegnere (D4): solo i nuovi, Focus e Musica. Agenti, Casa, PC e
+/// Collegamenti restano sempre accesi (spegnere Agenti spegnerebbe i permessi di Claude; la loro
+/// gestione è di F6).
 pub fn spegnibile(id: &str) -> bool {
-    matches!(id, "musica")
+    matches!(id, "focus" | "musica")
 }
 
 /// Il modulo è acceso secondo la configurazione: quelli che non si spengono sempre; gli altri
@@ -50,7 +58,7 @@ pub fn attivo(config: &[ConfigModulo], id: &str) -> bool {
 
 /// Gli interruttori di Impostazioni › Isola › Moduli: un modulo spegnibile fra quelli dati (per il
 /// ponte quelli del registro, cioè `disponibili()`), nell'ordine predefinito, acceso o no. Vuoto
-/// dove non ce n'è nessuno (oggi fuori da Windows: il gruppo «MODULI» non c'è).
+/// dove non ce n'è nessuno (allora il gruppo «MODULI» non c'è); dal Focus (G2.3) c'è ovunque.
 pub fn interruttori(config: &[ConfigModulo], moduli: &[&'static Identita]) -> Vec<InterruttoreModuloUi> {
     moduli
         .iter()
@@ -67,6 +75,7 @@ pub fn interruttori(config: &[ConfigModulo], moduli: &[&'static Identita]) -> Ve
 /// La riga sotto il nome dell'interruttore: che cosa fa il modulo e dove si vede.
 fn descrizione(id: &str) -> &'static str {
     match id {
+        "focus" => "Timer e modalità per concentrarti.",
         "musica" => "Cosa suona sul PC, nella Panoramica e nella pillola.",
         _ => "",
     }
@@ -80,6 +89,7 @@ mod test {
     #[test]
     fn spegnibili_solo_i_nuovi() {
         assert!(spegnibile("musica"));
+        assert!(spegnibile("focus"));
         for id in ["agenti", "casa", "pc", "collegamenti", "claude", "", "prova1"] {
             assert!(!spegnibile(id), "«{id}» resta sempre acceso");
         }
@@ -95,20 +105,25 @@ mod test {
         assert!(attivo(&[voce("agenti", false), voce("casa", false)], "agenti"), "Agenti non si spegne");
     }
 
-    /// Gli interruttori esistono solo per i moduli spegnibili disponibili: la Musica su Windows,
-    /// nessuno altrove.
+    /// Gli interruttori esistono solo per i moduli spegnibili disponibili, nell'ordine predefinito:
+    /// Focus e Musica su Windows, il solo Focus altrove (D1).
     #[test]
     fn interruttori_dei_moduli_spegnibili() {
         let tutti = interruttori(&[], disponibili());
         let spento = interruttori(&[ConfigModulo { id: "musica".into(), fissato: true, attivo: false }], disponibili());
+        let ids: Vec<&str> = tutti.iter().map(|i| i.id.as_str()).collect();
+        assert_eq!(ids, if cfg!(windows) { vec!["focus", "musica"] } else { vec!["focus"] });
+        assert_eq!((tutti[0].nome.as_str(), tutti[0].acceso), ("Focus", true));
+        assert_eq!(tutti[0].descrizione, "Timer e modalità per concentrarti.");
         if cfg!(windows) {
-            assert_eq!(tutti.len(), 1);
-            assert_eq!((tutti[0].id.as_str(), tutti[0].nome.as_str(), tutti[0].acceso), ("musica", "Musica", true));
-            assert_eq!(tutti[0].descrizione, "Cosa suona sul PC, nella Panoramica e nella pillola.");
-            assert!(!spento[0].acceso);
+            assert_eq!((tutti[1].nome.as_str(), tutti[1].acceso), ("Musica", true));
+            assert_eq!(tutti[1].descrizione, "Cosa suona sul PC, nella Panoramica e nella pillola.");
+            assert!(spento[0].acceso && !spento[1].acceso, "spenta solo la Musica");
         } else {
-            assert!(tutti.is_empty() && spento.is_empty());
+            assert!(spento[0].acceso);
         }
+        let focus_spento = interruttori(&[ConfigModulo { id: "focus".into(), fissato: true, attivo: false }], disponibili());
+        assert!(!focus_spento[0].acceso);
     }
 
     /// Un modulo di prova col contratto: i metodi facoltativi dicono «nulla» di serie.
@@ -145,6 +160,10 @@ mod test {
         assert!(m.azione("prova") && !m.azione("altro"));
         assert!(m.attivita(ora).is_empty());
         assert_eq!(m.prossimo_cambio(ora), None);
+        // D3: niente fatti di serie, e segnarli visti non fa nulla.
+        assert!(m.fatti(ora).is_empty());
+        m.fatti_visti();
+        assert!(m.fatti(ora).is_empty());
         assert_eq!(m.identita().id, "prova1");
     }
 }

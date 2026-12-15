@@ -1034,10 +1034,13 @@ impl Ponte {
     /// Il timer da un secondo serve solo se almeno una sessione lavora **e** qualcosa mostra la
     /// durata: la pillola (si vede e mostra l'attività: non da allargata, né da addormentata, né col
     /// fatto) oppure la vista Claude aperta (a pannello aperto la pillola è nascosta, e la vista
-    /// deve scorrere lo stesso). Una condizione sola, qui.
+    /// deve scorrere lo stesso); oppure la pillola visibile mostra il conto alla rovescia del Focus
+    /// che scorre (G2.3, `pillola::al_secondo`). Una condizione sola, qui.
     pub(super) fn attivita_serve(&self) -> bool {
-        self.claude_sessioni.borrow().lavorano() > 0
-            && (self.vista_claude.get() || (self.pillola_mostrata.get() && self.mostra_attivita()))
+        let claude = self.claude_sessioni.borrow().lavorano() > 0
+            && (self.vista_claude.get() || (self.pillola_mostrata.get() && self.mostra_attivita()));
+        // C2: anche il conto alla rovescia del Focus che scorre, mostrato e visibile.
+        claude || self.mostrato.borrow().as_ref().is_some_and(|v| pillola::al_secondo(v, self.pillola_mostrata.get()))
     }
 
     /// La vista Claude si apre o si chiude (il pannello cambia vista o si chiude). Aperta scrive i
@@ -1391,6 +1394,10 @@ impl Ponte {
                 f.finito = *finiti.entry(f.id.clone()).or_insert(f.finito);
             }
         }
+        // I fatti dei moduli vivi (D3: «Focus finito», id fisso «focus»), dopo `fatti_finiti`, che
+        // ha per chiave il solo id: la loro fine la tiene il modulo. Prima dei visti, così il ponte
+        // ne fa la sfumatura come per quelli di Agenti.
+        fatti.extend(self.moduli_vivi.borrow().iter().flat_map(|m| m.fatti(ora)));
         let stesso = |a: &crate::arbitro::Fatto, b: &crate::arbitro::Fatto| a.id == b.id && a.finito == b.finito;
         {
             let mut visti = self.fatti_visti.borrow_mut();
@@ -1419,10 +1426,16 @@ impl Ponte {
     /// pillola sparisce). Un fatto già segnato tiene il suo istante; uno sostituito non sfuma.
     pub(super) fn segna_visti_i_fatti(&self, ora: Instant) {
         let (_, fatti) = self.attivita_e_fatti(ora);
-        let mut visti = self.fatti_visti.borrow_mut();
-        for mut f in fatti.into_iter().filter(|f| f.visto_alle.is_none()) {
-            f.visto_alle = Some(ora);
-            visti.push(f);
+        {
+            let mut visti = self.fatti_visti.borrow_mut();
+            for mut f in fatti.into_iter().filter(|f| f.visto_alle.is_none()) {
+                f.visto_alle = Some(ora);
+                visti.push(f);
+            }
+        }
+        // D3: i moduli vivi lasciano i loro fatti (la sfumatura resta qui, nei visti).
+        for m in self.moduli_vivi.borrow_mut().iter_mut() {
+            m.fatti_visti();
         }
     }
 }

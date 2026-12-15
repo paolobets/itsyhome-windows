@@ -142,6 +142,7 @@ fn main() -> Result<(), slint::PlatformError> {
     let cervello = Rc::new(RefCell::new(Cervello::new(Instant::now())));
     let ponte = ponte::collega(casa.clone(), segreti, &pillola, cervello, forzato, errore_import);
     let ponte_servizi = ponte.clone();
+    let ponte_focus = ponte.clone();
     // La Musica (G1.4, solo Windows): il servizio media parte ora se è accesa nelle Impostazioni.
     #[cfg(windows)]
     ponte.avvia_musica();
@@ -180,6 +181,8 @@ fn main() -> Result<(), slint::PlatformError> {
     let apertura = pannello::Apertura::collega(&pillola, ponte);
     finestre::segui_schermo(&pillola, pillola::al_cambio_schermo);
     sistema::servizi::avvia(&pillola, apertura.clone(), ponte_servizi);
+    // Il Focus (G2.3) dopo i servizi: gli effetti di una corsa ripresa li trovano accesi.
+    ponte_focus.avvia_focus();
     // Un secondo avvio suona il campanello: qui si apre il pannello.
     istanza.su_richiamo(|| {
         let _ = slint::invoke_from_event_loop(sistema::servizi::apri);
@@ -220,6 +223,9 @@ fn main() -> Result<(), slint::PlatformError> {
     // Sempre, anche se mostrare la pillola o il ciclo eventi non sono riusciti. In ordine:
     // servizi (tray, scorciatoie), finestra di gestione (processo raccolto), ponte, pannello; il `CasaService` si chiude qui, con il suo
     // thread ancora vivo, quando `casa` esce di scena.
+    // Gli effetti del Focus si tolgono prima di spegnere i servizi (T4); la corsa resta sul disco.
+    ponte_focus.focus_all_uscita();
+    drop(ponte_focus);
     sistema::servizi::spegni();
     gestione::spegni();
     ponte::con_claude::spegni();

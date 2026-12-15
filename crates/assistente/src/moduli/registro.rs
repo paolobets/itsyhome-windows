@@ -449,21 +449,22 @@ mod test {
         Registro::con_moduli(c, &crate::moduli::di_f1())
     }
 
-    /// L'ordine predefinito: su Windows la Musica subito dopo Agenti (G1, decisione di Paolo
-    /// dell'11/12); altrove i quattro di F1. Una configurazione salvata con i quattro di prima
-    /// riceve la Musica dopo Agenti.
+    /// L'ordine predefinito: Agenti, poi il Focus (G2, ovunque) e su Windows la Musica (G1,
+    /// decisione di Paolo dell'11/12), poi Casa, PC e Collegamenti. Una configurazione salvata con i
+    /// quattro di prima riceve Focus e Musica dopo Agenti.
     #[test]
     fn ordine_predefinito() {
         let r = Registro::nuovo(&[]);
         let nomi: Vec<_> = r.ordine().iter().map(|m| m.nome).collect();
+        let di_prima = Registro::nuovo(&config(&["casa", "agenti", "pc", "collegamenti"]));
         if cfg!(windows) {
-            assert_eq!(ids(&r), ["agenti", "musica", "casa", "pc", "collegamenti"]);
-            assert_eq!(nomi, ["Agenti", "Musica", "Casa", "PC", "Collegamenti"]);
-            let di_prima = Registro::nuovo(&config(&["casa", "agenti", "pc", "collegamenti"]));
-            assert_eq!(ids(&di_prima), ["casa", "agenti", "musica", "pc", "collegamenti"]);
+            assert_eq!(ids(&r), ["agenti", "focus", "musica", "casa", "pc", "collegamenti"]);
+            assert_eq!(nomi, ["Agenti", "Focus", "Musica", "Casa", "PC", "Collegamenti"]);
+            assert_eq!(ids(&di_prima), ["casa", "agenti", "focus", "musica", "pc", "collegamenti"]);
         } else {
-            assert_eq!(ids(&r), ["agenti", "casa", "pc", "collegamenti"]);
-            assert_eq!(nomi, ["Agenti", "Casa", "PC", "Collegamenti"]);
+            assert_eq!(ids(&r), ["agenti", "focus", "casa", "pc", "collegamenti"]);
+            assert_eq!(nomi, ["Agenti", "Focus", "Casa", "PC", "Collegamenti"]);
+            assert_eq!(ids(&di_prima), ["casa", "agenti", "focus", "pc", "collegamenti"]);
         }
         // Le Impostazioni e la Panoramica non sono moduli.
         assert!(r.ordine().iter().all(|m| m.id != "impostazioni" && m.id != "panoramica"));
@@ -500,6 +501,33 @@ mod test {
         assert_eq!(ids(&r), ["prova1", "pc"]);
         assert_eq!(r.identita("pc").map(|m| m.nome), Some("PC"));
         assert_eq!(r.ordine_id(), ["prova1", "pc"]);
+    }
+
+    /// I moduli di Windows col Focus (G2.3, C4), uguali su ogni sistema.
+    fn con_focus() -> [&'static Identita; 6] {
+        use crate::moduli::{AGENTI, CASA, COLLEGAMENTI, FOCUS, MUSICA, PC};
+        [&AGENTI, &FOCUS, &MUSICA, &CASA, &PC, &COLLEGAMENTI]
+    }
+
+    /// G2.3 (D1, spec §6): una configurazione salvata senza il Focus lo riceve subito dopo Agenti,
+    /// anche con l'id `claude` di prima e con Agenti non in testa.
+    #[test]
+    fn focus_entra_dopo_agenti() {
+        let r = Registro::con_moduli(&config(&["agenti", "musica", "casa", "pc", "collegamenti"]), &con_focus());
+        assert_eq!(ids(&r), ["agenti", "focus", "musica", "casa", "pc", "collegamenti"]);
+        let r = Registro::con_moduli(&config(&["collegamenti", "claude", "casa", "pc"]), &con_focus());
+        assert_eq!(ids(&r), ["collegamenti", "agenti", "focus", "musica", "casa", "pc"]);
+        // L'ordine predefinito di questo sistema: il Focus dopo Agenti, ovunque.
+        assert_eq!(Registro::nuovo(&[]).ordine_id()[..2], ["agenti", "focus"]);
+    }
+
+    /// C8: finché la pagina del Focus non esiste (G2.5) il Focus non ha scheda nel dock: coi moduli
+    /// di Windows le schede restano Panoramica, Agenti, Casa, PC e Collegamenti.
+    #[test]
+    fn dock_senza_focus_fino_alla_pagina() {
+        let r = Registro::con_moduli(&[], &con_focus());
+        let schede: Vec<String> = crate::pannello::schede_ui(&r, "panoramica").iter().map(|s| s.id.to_string()).collect();
+        assert_eq!(schede, ["panoramica", "agenti", "casa", "pc", "collegamenti"]);
     }
 
     #[test]

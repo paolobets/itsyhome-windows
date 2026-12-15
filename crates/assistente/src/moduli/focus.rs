@@ -5,10 +5,6 @@
 //! sopravvive al riavvio e alla sospensione del PC; l'ora locale serve per «fino alle 7:00» e per
 //! i testi. L'orologio entra sempre come argomento (`Adesso`): nessuna funzione lo legge.
 
-// Provvisorio (C12): queste funzioni le usano i task successivi; si restringe in G2.3 e si toglie
-// in G2.5.
-#![allow(dead_code)]
-
 use super::misura::{accorcia, Stile, MARGINE, SPAZIO_R1};
 use super::{riga, Azione, Riassunto, Tono, R1};
 use crate::arbitro::{Attivita, Fatto, Rovescia};
@@ -78,6 +74,7 @@ impl Modalita {
     }
 
     /// Il nome dell'icona in `pannello::icona` (Lucide: briefcase, book-open, moon, gamepad-2).
+    #[allow(dead_code)] // tolto in G2.5
     pub fn icona(self) -> &'static str {
         self.id()
     }
@@ -149,6 +146,7 @@ pub struct Sito {
 }
 
 /// I siti e le app di spec §8.1: l'**unico** elenco, che il guardiano riusa in G3.1 (C19).
+#[allow(dead_code)] // tolto in G2.5
 pub const SITI: [Sito; 9] = [
     Sito { id: "youtube", nome: "YouTube" },
     Sito { id: "tiktok", nome: "TikTok" },
@@ -248,6 +246,7 @@ pub fn ruota(r: Regole, scatti: i32) -> Regole {
 
 /// Il tempo che resta come lo scrive la pillola e la pagina («42:10», «1:05:00»): lo stesso testo
 /// di `claude::durata_breve` (C3).
+#[allow(dead_code)] // tolto in G2.5
 pub fn tempo_testo(ms: i64) -> String {
     crate::claude::durata_breve(Duration::from_millis(ms.max(0) as u64))
 }
@@ -334,11 +333,14 @@ pub fn riassunto(scelta: Modalita, regole: &Regole, corsa: Option<&Corsa>, adess
             }
         }
     };
+    // Testi brevi e fissi: ci stanno già (lo provano i test); `accorcia` e `riga` sono la rete. Se
+    // il titolo si accorciasse, Narrator lo legge intero.
+    let corto = accorcia(&titolo, Stile::Titolo, super::massimo(true));
+    let titolo_intero = (corto != titolo).then_some(titolo);
     Riassunto {
         tono,
-        // Testi brevi e fissi: ci stanno già (lo provano i test); `accorcia` e `riga` sono la rete.
-        titolo: accorcia(&titolo, Stile::Titolo, super::massimo(true)),
-        titolo_intero: None,
+        titolo: corto,
+        titolo_intero,
         titolo_numerico: false,
         sec: riga(&sec, true),
         sec_intera: sec,
@@ -390,6 +392,7 @@ pub fn fatto(c: &Corsa, finito: Instant) -> Fatto {
 
 /// La riga «Blocca…» (D9): i primi due nomi della lista accesa e «+N» per gli altri; con la lista
 /// vuota «Blocca le distrazioni».
+#[allow(dead_code)] // tolto in G2.5
 pub fn sito_riassunto(nomi: &[&str]) -> String {
     match nomi {
         [] => "Blocca le distrazioni".into(),
@@ -772,6 +775,7 @@ mod test {
                         ("in pausa al tetto", riassunto(m, &r, Some(&piena), a)),
                     ] {
                         assert_eq!(controlla("focus", &x), Ok(()), "{m:?} {durata:?} {stato}: {x:?}");
+                        assert_eq!(x.titolo_intero, None, "il titolo non si accorcia: Narrator lo legge così");
                         for testo in [&x.titolo, &x.sec, &x.sec_intera, &x.r1.fatto] {
                             assert!(!testo.contains('…'), "{m:?} {durata:?} {stato}: «{testo}»");
                         }

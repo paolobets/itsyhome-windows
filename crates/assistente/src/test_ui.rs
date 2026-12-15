@@ -10794,35 +10794,29 @@ mod accessibilita {
         assert_eq!(i.accessible_checked(), Some(false));
     }
 
-    /// G1, Task 1 (D4): Impostazioni › Isola ha il gruppo «MODULI» con l'interruttore «Musica»
-    /// (Narrator «Musica»), acceso di serie; il commutatore chiede a Rust di spegnerla. Su Linux e
-    /// macOS la Musica non esiste e il gruppo non c'è.
+    /// G1, Task 1 (D4) e G2.3 (D1): Impostazioni › Isola ha il gruppo «MODULI» su tutti i sistemi,
+    /// con l'interruttore «Focus» e, solo su Windows, «Musica» (Narrator col nome), accesi di serie;
+    /// il commutatore chiede a Rust di spegnere il modulo.
     #[test]
-    fn interruttore_musica_in_isola() {
+    fn interruttori_in_isola() {
         let (f, _) = scheda_isola();
         f.window().set_size(slint::LogicalSize::new(720.0, 1400.0));
         // «MODULI» c'è già una volta: l'etichetta del gruppo di sezioni nella colonna a sinistra.
         let gruppi = |f: &FinestraImpostazioni| ElementHandle::find_by_accessible_label(f, "MODULI").count();
         assert_eq!(gruppi(&f), 1, "senza moduli spegnibili nessun gruppo nella sezione");
         f.set_moduli_spegnibili(ModelRc::new(VecModel::from(crate::moduli::modulo::interruttori(&[], crate::moduli::disponibili()))));
-        let interruttore = |f: &FinestraImpostazioni| {
-            ElementHandle::find_by_accessible_label(f, "Musica").find(|e| e.accessible_role() == Some(AccessibleRole::Switch))
+        let interruttore = |f: &FinestraImpostazioni, nome: &str| {
+            ElementHandle::find_by_accessible_label(f, nome).find(|e| e.accessible_role() == Some(AccessibleRole::Switch))
         };
-        if cfg!(not(windows)) {
-            assert_eq!(gruppi(&f), 1, "fuori da Windows il gruppo non c'è");
-            assert!(interruttore(&f).is_none());
-            return;
-        }
-        assert_eq!(gruppi(&f), 2, "il gruppo «MODULI» della sezione Isola");
-        let i = interruttore(&f).expect("l'interruttore «Musica»");
-        assert_eq!(i.accessible_checked(), Some(true), "accesa di serie");
-        let descrizione = "Cosa suona sul PC, nella Panoramica e nella pillola.";
-        assert!(ElementHandle::find_by_accessible_label(&f, descrizione).next().is_some(), "la riga sotto il nome");
+        assert_eq!(gruppi(&f), 2, "il gruppo «MODULI» della sezione Isola, su ogni sistema");
+        let focus = interruttore(&f, "Focus").expect("l'interruttore «Focus»");
+        assert_eq!(focus.accessible_checked(), Some(true), "acceso di serie");
+        assert!(ElementHandle::find_by_accessible_label(&f, "Timer e modalità per concentrarti.").next().is_some(), "la riga sotto il nome");
         let cambi = std::rc::Rc::new(std::cell::RefCell::new(Vec::<(String, bool)>::new()));
         let c = cambi.clone();
         f.on_cambia_modulo_attivo(move |id, acceso| c.borrow_mut().push((id.to_string(), acceso)));
-        i.invoke_accessible_default_action();
-        assert_eq!(*cambi.borrow(), [("musica".to_owned(), false)]);
+        focus.invoke_accessible_default_action();
+        assert_eq!(*cambi.borrow(), [("focus".to_owned(), false)]);
         // Agenti, Casa, PC e Collegamenti non hanno un interruttore.
         for nome in ["Agenti", "Casa", "PC", "Collegamenti"] {
             assert!(
@@ -10830,6 +10824,16 @@ mod accessibilita {
                 "«{nome}» resta sempre acceso"
             );
         }
+        if cfg!(not(windows)) {
+            assert!(interruttore(&f, "Musica").is_none(), "fuori da Windows la Musica non c'è");
+            return;
+        }
+        let musica = interruttore(&f, "Musica").expect("l'interruttore «Musica»");
+        assert_eq!(musica.accessible_checked(), Some(true), "accesa di serie");
+        let descrizione = "Cosa suona sul PC, nella Panoramica e nella pillola.";
+        assert!(ElementHandle::find_by_accessible_label(&f, descrizione).next().is_some(), "la riga sotto il nome");
+        musica.invoke_accessible_default_action();
+        assert_eq!(*cambi.borrow(), [("focus".to_owned(), false), ("musica".to_owned(), false)]);
     }
 
     /// Impostazioni › Isola: «Avvisa quando le cuffie Bluetooth sono scariche» solo su Windows,

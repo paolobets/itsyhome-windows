@@ -128,17 +128,21 @@ pub const COLLEGAMENTI: Identita =
 #[cfg(any(windows, test))]
 pub const MUSICA: Identita = Identita { id: "musica", nome: "Musica", nome_breve: "Musica", icona: "musica", pagina: false };
 
-/// I moduli che esistono su questo sistema, nell'ordine predefinito (Agenti → Musica → Casa…,
-/// decisione di Paolo dell'11/12; il Focus arriva in G2 fra Agenti e Musica).
+/// Il Focus (G2, D1): su tutti i sistemi. `pagina` è falso finché la vista «focus» non esiste
+/// (G2.5 la accende, C8): fino ad allora niente scheda nel dock.
+pub const FOCUS: Identita = Identita { id: "focus", nome: "Focus", nome_breve: "Focus", icona: "focus", pagina: false };
+
+/// I moduli che esistono su questo sistema, nell'ordine predefinito (Agenti → Focus → Musica →
+/// Casa…, decisione di Paolo dell'11/12).
 pub fn disponibili() -> &'static [&'static Identita] {
     #[cfg(windows)]
-    return &[&AGENTI, &MUSICA, &CASA, &PC, &COLLEGAMENTI];
+    return &[&AGENTI, &FOCUS, &MUSICA, &CASA, &PC, &COLLEGAMENTI];
     #[cfg(not(windows))]
-    return &[&AGENTI, &CASA, &PC, &COLLEGAMENTI];
+    return &[&AGENTI, &FOCUS, &CASA, &PC, &COLLEGAMENTI];
 }
 
 /// Solo nei test: i quattro moduli di F1, gli stessi su ogni sistema (i test che parlano di
-/// Agenti, Casa, PC e Collegamenti e non della Musica).
+/// Agenti, Casa, PC e Collegamenti e non di Focus e Musica).
 #[cfg(test)]
 pub fn di_f1() -> [&'static Identita; 4] {
     [&AGENTI, &CASA, &PC, &COLLEGAMENTI]

@@ -465,6 +465,9 @@ impl Servizi {
         if let Some(d) = inattivita::durata() {
             self.ponte.inattivo(d);
         }
+        // D27: la fine del Focus anche se la sveglia singola non è scattata (risveglio dalla
+        // sospensione); senza corsa non fa nulla.
+        self.ponte.focus_controlla_fine();
     }
 
     fn controlla_schermo_intero(&self) {
