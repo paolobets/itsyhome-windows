@@ -250,6 +250,40 @@ fn focus_assente_vale_vuoto() {
     assert_eq!(st.leggi(), c, "riletto uguale");
 }
 
+/// T11: una sezione `focus` illeggibile non fa perdere il resto della configurazione.
+#[test]
+fn focus_rotto_non_cancella_il_resto() {
+    let rotti = [
+        r#""focus": "boh""#,
+        r#""focus": { "scelta": 5, "modalita": [ { "id": "lavoro", "minuti": -1 } ], "corsa": { "id": "lavoro", "fineMs": "x" } }"#,
+        r#""focus": { "corsa": { "id": "lavoro", "fineMs": 1.5e12, "durataMs": 5 } }"#,
+        r#""focus": { "modalita": [ { "id": "sonno", "filoAlle": 1, "minuti": 99999999999 } ], "corsa": 7 }"#,
+        r#""focus": { "modalita": "no", "scelta": null }"#,
+    ];
+    for rotto in rotti {
+        let d = tempfile::tempdir().unwrap();
+        let json = format!(r#"{{ "favorites": ["light.a"], "latoSinistro": "cpu", {rotto} }}"#);
+        std::fs::write(d.path().join("assistente.json"), json).unwrap();
+        let c = ConfigStore::apri(d.path()).leggi();
+        assert_eq!(c.favorites, vec!["light.a"], "{rotto}");
+        assert_eq!(c.lato_sinistro, "cpu", "{rotto}");
+        assert!(c.focus.corsa.is_none() && c.focus.modalita.is_empty(), "{rotto}: {:?}", c.focus);
+    }
+    // Parziale: la parte buona si tiene, quella rotta no.
+    let d = tempfile::tempdir().unwrap();
+    std::fs::write(
+        d.path().join("assistente.json"),
+        r#"{ "favorites": ["x"], "focus": { "scelta": "gioco", "modalita": [ { "id": "studio", "minuti": 30 }, { "id": "lavoro", "minuti": -1 } ], "corsa": { "fineMs": "x" } } }"#,
+    )
+    .unwrap();
+    let c = ConfigStore::apri(d.path()).leggi();
+    assert_eq!(c.favorites, vec!["x"]);
+    assert_eq!(c.focus.scelta, "gioco");
+    assert_eq!(c.focus.modalita.len(), 1);
+    assert_eq!(c.focus.modalita[0].id, "studio");
+    assert!(c.focus.corsa.is_none());
+}
+
 /// M2 Task 4: i lati salvati e riletti; i sensori scelti sono quelli col prefisso.
 #[test]
 fn lati_salvati_e_sensori_scelti() {

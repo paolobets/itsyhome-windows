@@ -225,7 +225,7 @@ pub fn riprendi(c: Corsa, adesso_ms: i64) -> Corsa {
 /// corsa cresce di quanto si è aggiunto davvero.
 pub fn piu_cinque(c: Corsa, adesso_ms: i64) -> Corsa {
     let prima = rimasto_ms(&c, adesso_ms);
-    let dopo = (prima + PASSO_MINUTI as i64 * MIN_MS).min(TETTO_MS).max(prima);
+    let dopo = prima.saturating_add(PASSO_MINUTI as i64 * MIN_MS).min(TETTO_MS).max(prima);
     let tempo = match c.tempo {
         Tempo::Corre { .. } => Tempo::Corre { fine_ms: adesso_ms.saturating_add(dopo) },
         Tempo::Pausa { .. } => Tempo::Pausa { rimasto_ms: dopo },
@@ -622,6 +622,9 @@ mod test {
             c = piu_cinque(c, t.unix_ms);
         }
         assert_eq!(rimasto_ms(&c, t.unix_ms), TETTO_MS);
+        // Un rimasto assurdo (i64::MAX) non va in overflow.
+        let enorme = Corsa { tempo: Tempo::Pausa { rimasto_ms: i64::MAX }, ..c };
+        let _ = piu_cinque(enorme, t.unix_ms);
         assert_eq!(c.durata_ms, TETTO_MS, "la durata cresce solo di quanto si è aggiunto davvero");
         let mut p = pausa(avvia(Modalita::Studio, predefinite(Modalita::Studio), t), t.unix_ms);
         for _ in 0..1000 {

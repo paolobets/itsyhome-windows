@@ -75,7 +75,7 @@ pub struct Config {
     pub panoramica: String,
     /// Il Focus (G2.2): la modalità scelta, le regole cambiate e la corsa in corso. Un file di
     /// prima, senza la chiave, si legge vuoto (tutto di serie, nessuna corsa).
-    #[serde(default)]
+    #[serde(default, deserialize_with = "focus_tollerante")]
     pub focus: ConfigFocus,
 }
 
@@ -91,6 +91,23 @@ pub struct ConfigFocus {
     pub modalita: Vec<ConfigModalita>,
     /// La corsa in corso (che corre o in pausa), per riprenderla dopo un riavvio.
     pub corsa: Option<ConfigCorsa>,
+}
+
+/// Legge la sezione `focus` senza mai far fallire il resto della configurazione (T11): un valore
+/// illeggibile (tipo sbagliato, fuori intervallo, `"focus": "boh"`) ripiega sul default di quella
+/// sola parte: la sezione, `scelta`, la `corsa` o la singola voce di `modalita`.
+fn focus_tollerante<'de, D: serde::Deserializer<'de>>(d: D) -> Result<ConfigFocus, D::Error> {
+    let v = Value::deserialize(d)?;
+    let Some(o) = v.as_object() else { return Ok(ConfigFocus::default()) };
+    Ok(ConfigFocus {
+        scelta: o.get("scelta").and_then(Value::as_str).unwrap_or_default().to_owned(),
+        modalita: o
+            .get("modalita")
+            .and_then(Value::as_array)
+            .map(|a| a.iter().filter_map(|x| serde_json::from_value(x.clone()).ok()).collect())
+            .unwrap_or_default(),
+        corsa: o.get("corsa").and_then(|c| serde_json::from_value(c.clone()).ok()),
+    })
 }
 
 /// Le regole salvate di una modalità: `minuti` oppure `fino_alle` (minuti da 0:00, il Sonno).
