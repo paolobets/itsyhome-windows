@@ -12,6 +12,7 @@
 use super::misura::{accorcia, Stile, MARGINE, SPAZIO_R1};
 use super::{riga, Azione, Riassunto, Tono, R1};
 use crate::arbitro::{Attivita, Fatto, Rovescia};
+use casa_core::config::{ConfigCorsa, ConfigFocus, ConfigModalita};
 use chrono::{NaiveDateTime, NaiveTime, TimeDelta, Timelike};
 use std::time::{Duration, Instant};
 
@@ -260,9 +261,11 @@ fn ora_testo(minuti: u32) -> String {
 /// suo scarto, stimato all'ora locale `adesso + rimasto`: così anche la notte del cambio d'ora il
 /// Sonno dice «7:00» (C33), e il testo non dipende dai secondi di adesso.
 pub fn ora_di_fine(c: &Corsa, adesso: Adesso) -> String {
-    let rimasto = rimasto_ms(c, adesso.unix_ms);
+    // Mai oltre il tetto e mai con un'addizione che può uscire dall'intervallo di chrono (che
+    // andrebbe in panico): una fine assurda da un file manomesso (T11) ripiega su «adesso».
+    let rimasto = rimasto_ms(c, adesso.unix_ms).min(TETTO_MS);
     let fine_ms = adesso.unix_ms.saturating_add(rimasto);
-    let stima = adesso.locale + TimeDelta::milliseconds(rimasto);
+    let stima = TimeDelta::try_milliseconds(rimasto).and_then(|d| adesso.locale.checked_add_signed(d)).unwrap_or(adesso.locale);
     let locale_ms = fine_ms.saturating_add((adesso.scarto)(stima) as i64 * MIN_MS);
     let fine = chrono::DateTime::from_timestamp_millis(locale_ms).map_or(stima, |d| d.naive_utc());
     ora_testo(fine.hour() * 60 + fine.minute())
@@ -288,7 +291,7 @@ pub fn effetti(r: &Regole, windows: bool) -> Effetti {
 /// minuti in su (solo dopo molti «+5 min», fino al tetto di 34 h) le ore, «17 h», perché «2040 min»
 /// non sta nella riga.
 fn rimasto_testo(ms: i64) -> String {
-    let minuti = (ms.max(0) + MIN_MS - 1) / MIN_MS;
+    let minuti = (ms.clamp(0, TETTO_MS) + MIN_MS - 1) / MIN_MS;
     if minuti < 1000 { format!("{minuti} min") } else { format!("{} h", (minuti + 59) / 60) }
 }
 
@@ -353,7 +356,8 @@ pub fn attivita(corsa: Option<&Corsa>, adesso: Adesso, ora: Instant) -> Option<A
     if finita(c, adesso.unix_ms) {
         return None;
     }
-    let rimasto = Duration::from_millis(rimasto_ms(c, adesso.unix_ms) as u64);
+    // Mai oltre il tetto: `Instant + Duration` va in panico se esce dall'intervallo (T11).
+    let rimasto = Duration::from_millis(rimasto_ms(c, adesso.unix_ms).min(TETTO_MS) as u64);
     let trascorso = Duration::from_millis(c.durata_ms.max(0) as u64).saturating_sub(rimasto);
     let (resto, rovescia) = match c.tempo {
         Tempo::Corre { .. } => (String::new(), Rovescia::Fino(ora + rimasto)),
@@ -393,6 +397,116 @@ pub fn sito_riassunto(nomi: &[&str]) -> String {
         [a, b] => format!("Blocca {a}, {b}"),
         [a, b, altri @ ..] => format!("Blocca {a}, {b} +{}", altri.len()),
     }
+}
+
+/// I minuti o l'ora di fine salvati → una durata, riportata nei limiti (T11). Se mancano tutti e
+/// due vale `base`.
+fn durata_da_config(minuti: Option<u32>, fino_alle: Option<u32>, base: Durata) -> Durata {
+    match (minuti, fino_alle) {
+        (Some(n), _) => Durata::Minuti(minuti_nei_limiti(n)),
+        (None, Some(m)) => Durata::FinoAlle(m.min(FINE_MAX)),
+        (None, None) => base,
+    }
+}
+
+fn durata_in_config(d: Durata) -> (Option<u32>, Option<u32>) {
+    match d {
+        Durata::Minuti(n) => (Some(n), None),
+        Durata::FinoAlle(m) => (None, Some(m)),
+    }
+}
+
+/// Le regole salvate per `m`; assente o strano → quelle di serie, i valori fuori misura nei limiti
+/// (minuti 5–600, ora di fine 0:00–23:30). `nascondi` non si salva: viene dalla modalità.
+pub fn regole_da_config(c: &ConfigFocus, m: Modalita) -> Regole {
+    let base = predefinite(m);
+    match c.modalita.iter().find(|x| x.id == m.id()) {
+        None => base,
+        Some(x) => Regole {
+            durata: durata_da_config(x.minuti, x.fino_alle, base.durata),
+            blocca: x.blocca,
+            solo_claude: x.solo_claude,
+            musica: x.musica,
+            nascondi: base.nascondi,
+        },
+    }
+}
+
+/// La modalità scelta da fermo; vuota o sconosciuta → Lavoro.
+pub fn scelta_da_config(c: &ConfigFocus) -> Modalita {
+    Modalita::da_id(&c.scelta).unwrap_or(Modalita::Lavoro)
+}
+
+/// La corsa salvata, se ha ancora senso (D7, T11): `None` se è finita, se non dice né `fine_ms` né
+/// `rimasto_ms` (o li dice entrambi), se dura oltre il tetto di 34 h (con un minuto di tolleranza),
+/// se i numeri sono incoerenti (durata fuori da 1 ms–34 h, rimasto più lungo della durata, fine
+/// prima dell'inizio) o se l'id è sconosciuto. Nessuna aritmetica può andare in overflow.
+pub fn corsa_da_config(c: &ConfigFocus, adesso_ms: i64) -> Option<Corsa> {
+    let s = c.corsa.as_ref()?;
+    let modalita = Modalita::da_id(&s.id)?;
+    if s.durata_ms <= 0 || s.durata_ms > TETTO_MS {
+        return None;
+    }
+    let tempo = match (s.fine_ms, s.rimasto_ms) {
+        (Some(fine_ms), None) => {
+            let rimasto = fine_ms.checked_sub(adesso_ms)?;
+            // Finita, oltre il tetto (orologio spostato, file manomesso) o con l'inizio nel futuro.
+            if rimasto <= 0 || rimasto > TETTO_MS + MIN_MS || rimasto > s.durata_ms.saturating_add(MIN_MS) {
+                return None;
+            }
+            Tempo::Corre { fine_ms }
+        }
+        (None, Some(rimasto_ms)) => {
+            if rimasto_ms <= 0 || rimasto_ms > TETTO_MS || rimasto_ms > s.durata_ms {
+                return None;
+            }
+            Tempo::Pausa { rimasto_ms }
+        }
+        _ => return None,
+    };
+    let base = predefinite(modalita);
+    let regole = Regole {
+        durata: durata_da_config(s.minuti, s.fino_alle, base.durata),
+        blocca: s.blocca,
+        solo_claude: s.solo_claude,
+        musica: s.musica,
+        nascondi: base.nascondi,
+    };
+    Some(Corsa { modalita, regole, tempo, durata_ms: s.durata_ms })
+}
+
+/// Scrive **solo** `scelta`, `modalita` e `corsa`: ciò che G3 aggiunge a `ConfigFocus`
+/// (`guardiano`, `oggi`) resta com'è (C7). Si salvano solo le modalità diverse dalle predefinite;
+/// `regole` è nell'ordine di `Modalita::TUTTE`.
+pub fn in_config(scelta: Modalita, regole: &[Regole; 4], corsa: Option<&Corsa>, c: &mut ConfigFocus) {
+    c.scelta = scelta.id().to_owned();
+    c.modalita = Modalita::TUTTE
+        .iter()
+        .zip(regole)
+        .filter(|(m, r)| **r != predefinite(**m))
+        .map(|(m, r)| {
+            let (minuti, fino_alle) = durata_in_config(r.durata);
+            ConfigModalita { id: m.id().to_owned(), minuti, fino_alle, blocca: r.blocca, solo_claude: r.solo_claude, musica: r.musica }
+        })
+        .collect();
+    c.corsa = corsa.map(|k| {
+        let (minuti, fino_alle) = durata_in_config(k.regole.durata);
+        let (fine_ms, rimasto_ms) = match k.tempo {
+            Tempo::Corre { fine_ms } => (Some(fine_ms), None),
+            Tempo::Pausa { rimasto_ms } => (None, Some(rimasto_ms)),
+        };
+        ConfigCorsa {
+            id: k.modalita.id().to_owned(),
+            fine_ms,
+            rimasto_ms,
+            durata_ms: k.durata_ms,
+            blocca: k.regole.blocca,
+            solo_claude: k.regole.solo_claude,
+            musica: k.regole.musica,
+            minuti,
+            fino_alle,
+        }
+    });
 }
 
 #[cfg(test)]
@@ -726,5 +840,249 @@ mod test {
         for nome in nomi {
             assert!(crate::pannello::icona(nome).size().width > 0, "icona «{nome}»");
         }
+    }
+
+    /// T11: una corsa con una fine assurda (file manomesso) non manda in panico il testo dell'ora.
+    #[test]
+    fn ora_di_fine_non_va_in_panico() {
+        let t = t0();
+        let base = avvia(Modalita::Lavoro, predefinite(Modalita::Lavoro), t);
+        for fine_ms in [i64::MAX, i64::MAX - 1, t.unix_ms + 100_000 * 365 * 24 * ORA, i64::MIN, 0] {
+            let c = Corsa { tempo: Tempo::Corre { fine_ms }, ..base };
+            let testo = ora_di_fine(&c, t);
+            assert!(testo.contains(':'), "{fine_ms}: {testo}");
+        }
+        for rimasto_ms in [i64::MAX, i64::MIN, -1] {
+            let c = Corsa { tempo: Tempo::Pausa { rimasto_ms }, ..base };
+            assert!(ora_di_fine(&c, t).contains(':'), "{rimasto_ms}");
+            let _ = riassunto(Modalita::Lavoro, &c.regole, Some(&c), t);
+            let _ = attivita(Some(&c), t, Instant::now());
+        }
+        let lontano = Corsa { tempo: Tempo::Corre { fine_ms: i64::MAX }, ..base };
+        let _ = attivita(Some(&lontano), t, Instant::now());
+    }
+
+    fn quattro(f: impl Fn(Modalita) -> Regole) -> [Regole; 4] {
+        Modalita::TUTTE.map(f)
+    }
+
+    fn di_serie() -> [Regole; 4] {
+        quattro(predefinite)
+    }
+
+    /// Una corsa salvata da `fine_ms`/`rimasto_ms`, con le regole di Lavoro.
+    fn salvata(id: &str, fine_ms: Option<i64>, rimasto_ms: Option<i64>, durata_ms: i64) -> ConfigFocus {
+        ConfigFocus {
+            corsa: Some(ConfigCorsa {
+                id: id.into(),
+                fine_ms,
+                rimasto_ms,
+                durata_ms,
+                blocca: true,
+                solo_claude: true,
+                musica: true,
+                minuti: Some(50),
+                fino_alle: None,
+            }),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn andata_e_ritorno() {
+        let t = t0();
+        let mut regole = di_serie();
+        regole[0] = Regole { durata: Durata::Minuti(90), blocca: false, ..regole[0] };
+        regole[2] = Regole { durata: Durata::FinoAlle(6 * 60 + 30), musica: true, ..regole[2] };
+        let ascolta = |c: &Corsa| -> Corsa {
+            let mut cfg = ConfigFocus::default();
+            in_config(Modalita::Studio, &regole, Some(c), &mut cfg);
+            // Passa dal JSON, come sul disco.
+            let cfg: ConfigFocus = serde_json::from_str(&serde_json::to_string(&cfg).unwrap()).unwrap();
+            for (m, r) in Modalita::TUTTE.iter().zip(&regole) {
+                assert_eq!(regole_da_config(&cfg, *m), *r, "{m:?}");
+            }
+            assert_eq!(scelta_da_config(&cfg), Modalita::Studio);
+            corsa_da_config(&cfg, t.unix_ms).expect("la corsa torna")
+        };
+        // Lavoro che corre.
+        let lavoro = avvia(Modalita::Lavoro, regole[0], t);
+        assert_eq!(ascolta(&lavoro), lavoro);
+        // In pausa.
+        let in_pausa = pausa(lavoro, t.unix_ms + 10 * MIN);
+        assert_eq!(
+            corsa_da_config(
+                &{
+                    let mut cfg = ConfigFocus::default();
+                    in_config(Modalita::Lavoro, &regole, Some(&in_pausa), &mut cfg);
+                    cfg
+                },
+                t.unix_ms + 10 * MIN
+            ),
+            Some(in_pausa)
+        );
+        // Gioco: `nascondi` non si salva ma torna.
+        let gioco = avvia(Modalita::Gioco, regole[3], t);
+        assert!(gioco.regole.nascondi);
+        let tornata = ascolta(&gioco);
+        assert!(tornata.regole.nascondi, "il Gioco torna con la pillola che si ritira");
+        assert_eq!(tornata, gioco);
+        // Il Sonno (fino alle) con le regole cambiate.
+        let notte = adesso(alle(12, 15, 23, 0), scarto_fisso);
+        let sonno = avvia(Modalita::Sonno, regole[2], notte);
+        let mut cfg = ConfigFocus::default();
+        in_config(Modalita::Sonno, &regole, Some(&sonno), &mut cfg);
+        assert_eq!(corsa_da_config(&cfg, notte.unix_ms), Some(sonno));
+        // Senza corsa: nessuna corsa.
+        let mut cfg = ConfigFocus::default();
+        in_config(Modalita::Lavoro, &regole, None, &mut cfg);
+        assert_eq!(corsa_da_config(&cfg, t.unix_ms), None);
+        // Salvare di nuovo senza corsa toglie la precedente.
+        in_config(Modalita::Lavoro, &regole, Some(&lavoro), &mut cfg);
+        assert!(cfg.corsa.is_some());
+        in_config(Modalita::Lavoro, &regole, None, &mut cfg);
+        assert!(cfg.corsa.is_none());
+    }
+
+    #[test]
+    fn predefinite_non_si_salvano() {
+        let mut cfg = ConfigFocus::default();
+        in_config(Modalita::Lavoro, &di_serie(), None, &mut cfg);
+        assert!(cfg.modalita.is_empty());
+        assert_eq!(cfg.scelta, "lavoro");
+        // Una sola cambiata: solo quella si salva.
+        let mut regole = di_serie();
+        regole[1] = Regole { durata: Durata::Minuti(30), ..regole[1] };
+        in_config(Modalita::Lavoro, &regole, None, &mut cfg);
+        assert_eq!(cfg.modalita.len(), 1);
+        assert_eq!(cfg.modalita[0].id, "studio");
+        // Tornata di serie, sparisce.
+        in_config(Modalita::Lavoro, &di_serie(), None, &mut cfg);
+        assert!(cfg.modalita.is_empty());
+    }
+
+    /// C7: `in_config` scrive solo `scelta`, `modalita` e `corsa`; il resto del file non si tocca
+    /// (il JSON letto si rilegge con le chiavi che G3 aggiungerà: qui una chiave estranea si ignora).
+    #[test]
+    fn in_config_non_tocca_il_resto() {
+        let json = r#"{"scelta":"gioco","guardiano":{"x":1},"oggi":{"a":2},"modalita":[],"corsa":null}"#;
+        let mut cfg: ConfigFocus = serde_json::from_str(json).unwrap();
+        in_config(Modalita::Sonno, &di_serie(), None, &mut cfg);
+        assert_eq!(cfg, ConfigFocus { scelta: "sonno".into(), ..Default::default() });
+    }
+
+    #[test]
+    fn configurazione_strana_riportata_nei_limiti() {
+        let t = t0();
+        let con = |id: &str, minuti: Option<u32>, fino_alle: Option<u32>| ConfigFocus {
+            modalita: vec![ConfigModalita { id: id.into(), minuti, fino_alle, blocca: true, solo_claude: true, musica: true }],
+            ..Default::default()
+        };
+        assert_eq!(regole_da_config(&con("lavoro", Some(0), None), Modalita::Lavoro).durata, Durata::Minuti(5));
+        assert_eq!(regole_da_config(&con("lavoro", Some(100_000), None), Modalita::Lavoro).durata, Durata::Minuti(600));
+        assert_eq!(regole_da_config(&con("lavoro", Some(u32::MAX), None), Modalita::Lavoro).durata, Durata::Minuti(600));
+        assert_eq!(regole_da_config(&con("sonno", None, Some(2000)), Modalita::Sonno).durata, Durata::FinoAlle(1410));
+        assert_eq!(regole_da_config(&con("sonno", None, Some(u32::MAX)), Modalita::Sonno).durata, Durata::FinoAlle(1410));
+        // Senza minuti né ora di fine: la durata di serie.
+        assert_eq!(regole_da_config(&con("studio", None, None), Modalita::Studio).durata, Durata::Minuti(25));
+        // Un id sconosciuto si ignora; le altre modalità restano di serie.
+        let strana = con("boh", Some(10), None);
+        for m in Modalita::TUTTE {
+            assert_eq!(regole_da_config(&strana, m), predefinite(m));
+        }
+        // Il Gioco dalla configurazione si ritira comunque (non si salva).
+        assert!(regole_da_config(&con("gioco", Some(30), None), Modalita::Gioco).nascondi);
+        // Scelta sconosciuta o vuota: Lavoro.
+        for scelta in ["boh", "", "LAVORO", "sonno "] {
+            assert_eq!(scelta_da_config(&ConfigFocus { scelta: scelta.into(), ..Default::default() }), Modalita::Lavoro, "{scelta:?}");
+        }
+        assert_eq!(scelta_da_config(&ConfigFocus { scelta: "gioco".into(), ..Default::default() }), Modalita::Gioco);
+        // Corsa: né fine né rimasto, o tutti e due: nulla.
+        assert_eq!(corsa_da_config(&salvata("lavoro", None, None, 50 * MIN), t.unix_ms), None);
+        assert_eq!(corsa_da_config(&salvata("lavoro", Some(t.unix_ms + 10 * MIN), Some(10 * MIN), 50 * MIN), t.unix_ms), None);
+        // Id della corsa sconosciuto.
+        assert_eq!(corsa_da_config(&salvata("boh", Some(t.unix_ms + 10 * MIN), None, 50 * MIN), t.unix_ms), None);
+        // Fine oltre adesso + 34 h + 1 min: scartata; a 34 h + 1 min giusti ancora no.
+        let tetto = 34 * ORA;
+        assert_eq!(corsa_da_config(&salvata("lavoro", Some(t.unix_ms + tetto + MIN + 1), None, tetto), t.unix_ms), None);
+        assert!(corsa_da_config(&salvata("lavoro", Some(t.unix_ms + tetto + MIN), None, tetto), t.unix_ms).is_some());
+        // Un Sonno con 23 h 59 min rimasti: vale.
+        let sonno = ConfigFocus {
+            corsa: Some(ConfigCorsa {
+                id: "sonno".into(),
+                fine_ms: Some(t.unix_ms + 23 * ORA + 59 * MIN),
+                durata_ms: 24 * ORA,
+                blocca: false,
+                solo_claude: true,
+                musica: false,
+                fino_alle: Some(420),
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        let c = corsa_da_config(&sonno, t.unix_ms).expect("il Sonno vale");
+        assert_eq!(c.modalita, Modalita::Sonno);
+        assert_eq!(c.regole.durata, Durata::FinoAlle(420));
+        assert_eq!(rimasto_ms(&c, t.unix_ms), 23 * ORA + 59 * MIN);
+        // Corsa in pausa con valori fuori misura.
+        assert_eq!(corsa_da_config(&salvata("lavoro", None, Some(0), 50 * MIN), t.unix_ms), None);
+        assert_eq!(corsa_da_config(&salvata("lavoro", None, Some(tetto + 1), tetto), t.unix_ms), None);
+        assert!(corsa_da_config(&salvata("lavoro", None, Some(40 * MIN), 50 * MIN), t.unix_ms).is_some());
+        // Le regole della corsa salvata si riportano nei limiti come le altre.
+        let mut fuori = salvata("lavoro", Some(t.unix_ms + 10 * MIN), None, 50 * MIN);
+        fuori.corsa.as_mut().unwrap().minuti = Some(0);
+        assert_eq!(corsa_da_config(&fuori, t.unix_ms).unwrap().regole.durata, Durata::Minuti(5));
+    }
+
+    #[test]
+    fn corsa_finita_non_riprende() {
+        let t = t0().unix_ms;
+        let c = salvata("lavoro", Some(t - 1), None, 50 * MIN);
+        assert_eq!(corsa_da_config(&c, t), None, "finita da un millisecondo");
+        assert_eq!(corsa_da_config(&salvata("lavoro", Some(t), None, 50 * MIN), t), None, "finisce proprio adesso");
+        assert_eq!(corsa_da_config(&salvata("lavoro", Some(t - 5 * ORA), None, 50 * MIN), t), None);
+        assert!(corsa_da_config(&salvata("lavoro", Some(t + 1), None, 50 * MIN), t).is_some(), "manca un millisecondo");
+    }
+
+    /// T11: valori estremi (i64::MAX, i64::MIN, negativi, incoerenti) si scartano senza panico.
+    #[test]
+    fn corsa_estrema_si_scarta_senza_panico() {
+        let t = t0().unix_ms;
+        let estremi = [i64::MAX, i64::MAX - 1, i64::MIN, i64::MIN + 1, -1, 0, 1, -50 * MIN, TETTO_MS, TETTO_MS + 1];
+        for adesso_ms in [t, 0, -1, i64::MAX, i64::MIN] {
+            for &fine in &estremi {
+                for &durata in &estremi {
+                    let esiti = [
+                        corsa_da_config(&salvata("lavoro", Some(fine), None, durata), adesso_ms),
+                        corsa_da_config(&salvata("lavoro", None, Some(fine), durata), adesso_ms),
+                    ];
+                    for c in esiti.into_iter().flatten() {
+                        // Una corsa accettata è sempre sensata: dura al più il tetto più la tolleranza.
+                        assert!(rimasto_ms(&c, adesso_ms) <= TETTO_MS + MIN, "{adesso_ms} {fine} {durata}");
+                        assert!(c.durata_ms > 0 && c.durata_ms <= TETTO_MS);
+                        // E il testo si compone senza panico.
+                        let a = Adesso { unix_ms: adesso_ms, ..t0() };
+                        let _ = riassunto(c.modalita, &c.regole, Some(&c), a);
+                    }
+                }
+            }
+        }
+        // I casi chiari.
+        assert_eq!(corsa_da_config(&salvata("lavoro", Some(i64::MAX), None, 50 * MIN), t), None, "fine nel futuro lontanissimo");
+        assert_eq!(corsa_da_config(&salvata("lavoro", Some(i64::MIN), None, 50 * MIN), t), None, "fine nel passato lontanissimo");
+        assert_eq!(corsa_da_config(&salvata("lavoro", Some(t + 10 * MIN), None, i64::MAX), t), None, "durata oltre il tetto");
+        assert_eq!(corsa_da_config(&salvata("lavoro", Some(t + 10 * MIN), None, i64::MIN), t), None, "durata negativa");
+        assert_eq!(corsa_da_config(&salvata("lavoro", Some(t + 10 * MIN), None, -5), t), None);
+        assert_eq!(corsa_da_config(&salvata("lavoro", Some(t + 10 * MIN), None, 0), t), None, "durata zero");
+        assert_eq!(
+            corsa_da_config(&salvata("lavoro", Some(t + 30 * MIN), None, 5 * MIN), t),
+            None,
+            "fine prima dell'inizio: l'inizio sarebbe nel futuro"
+        );
+        assert_eq!(corsa_da_config(&salvata("lavoro", None, Some(i64::MAX), 50 * MIN), t), None);
+        assert_eq!(corsa_da_config(&salvata("lavoro", None, Some(i64::MIN), 50 * MIN), t), None);
+        assert_eq!(corsa_da_config(&salvata("lavoro", None, Some(-1), 50 * MIN), t), None);
+        assert_eq!(corsa_da_config(&salvata("lavoro", Some(i64::MIN), None, 50 * MIN), i64::MAX), None, "sottrazione in overflow");
+        assert_eq!(corsa_da_config(&salvata("lavoro", Some(i64::MAX), None, 50 * MIN), i64::MIN), None, "sottrazione in overflow");
     }
 }

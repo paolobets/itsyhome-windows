@@ -229,6 +229,27 @@ fn scelta_della_panoramica_salvata() {
     assert_eq!(st.leggi(), c, "riletto uguale");
 }
 
+/// G2.2: un file senza la chiave `focus` legge il Focus vuoto (tutto di serie, nessuna corsa); il
+/// Focus salvato si rilegge uguale, con le chiavi in camelCase.
+#[test]
+fn focus_assente_vale_vuoto() {
+    let d = tempfile::tempdir().unwrap();
+    std::fs::write(d.path().join("assistente.json"), r#"{ "favorites": ["light.a"] }"#).unwrap();
+    let st = ConfigStore::apri(d.path());
+    let mut c = st.leggi();
+    assert_eq!(c.favorites, vec!["light.a"], "letto davvero, non il predefinito");
+    assert_eq!(c.focus, ConfigFocus::default());
+    assert_eq!(Config::default().focus, ConfigFocus::default());
+    assert!(c.focus.scelta.is_empty() && c.focus.modalita.is_empty() && c.focus.corsa.is_none());
+    c.focus.scelta = "sonno".into();
+    c.focus.modalita.push(ConfigModalita { id: "lavoro".into(), minuti: Some(90), blocca: true, ..Default::default() });
+    c.focus.corsa = Some(ConfigCorsa { id: "lavoro".into(), fine_ms: Some(1_000), durata_ms: 500, ..Default::default() });
+    st.salva(&c).unwrap();
+    let testo = std::fs::read_to_string(d.path().join("assistente.json")).unwrap();
+    assert!(testo.contains(r#""fineMs": 1000"#) && testo.contains(r#""soloClaude""#), "{testo}");
+    assert_eq!(st.leggi(), c, "riletto uguale");
+}
+
 /// M2 Task 4: i lati salvati e riletti; i sensori scelti sono quelli col prefisso.
 #[test]
 fn lati_salvati_e_sensori_scelti() {

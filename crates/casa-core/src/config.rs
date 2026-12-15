@@ -73,6 +73,52 @@ pub struct Config {
     /// (`ModoPanoramica::da_config`).
     #[serde(default)]
     pub panoramica: String,
+    /// Il Focus (G2.2): la modalità scelta, le regole cambiate e la corsa in corso. Un file di
+    /// prima, senza la chiave, si legge vuoto (tutto di serie, nessuna corsa).
+    #[serde(default)]
+    pub focus: ConfigFocus,
+}
+
+/// La configurazione del Focus. `casa-core` legge e scrive e basta: i limiti dei valori li applica
+/// l'assistente (`moduli::focus::*_da_config`), perché il file si può scrivere anche a mano (T11).
+/// Ciò che G3 aggiunge (guardiano, conteggi del giorno) sta accanto e si legge con la sua chiave.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Default)]
+#[serde(rename_all = "camelCase", default)]
+pub struct ConfigFocus {
+    /// La modalità scelta da fermo: `lavoro`, `studio`, `sonno` o `gioco`; vuota o altro = Lavoro.
+    pub scelta: String,
+    /// Le sole modalità con regole diverse da quelle di serie.
+    pub modalita: Vec<ConfigModalita>,
+    /// La corsa in corso (che corre o in pausa), per riprenderla dopo un riavvio.
+    pub corsa: Option<ConfigCorsa>,
+}
+
+/// Le regole salvate di una modalità: `minuti` oppure `fino_alle` (minuti da 0:00, il Sonno).
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Default)]
+#[serde(rename_all = "camelCase", default)]
+pub struct ConfigModalita {
+    pub id: String,
+    pub minuti: Option<u32>,
+    pub fino_alle: Option<u32>,
+    pub blocca: bool,
+    pub solo_claude: bool,
+    pub musica: bool,
+}
+
+/// Una corsa salvata: o `fine_ms` (ms Unix, corre) o `rimasto_ms` (in pausa). Mai titoli né altro
+/// che dica cosa fa l'utente.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Default)]
+#[serde(rename_all = "camelCase", default)]
+pub struct ConfigCorsa {
+    pub id: String,
+    pub fine_ms: Option<i64>,
+    pub rimasto_ms: Option<i64>,
+    pub durata_ms: i64,
+    pub blocca: bool,
+    pub solo_claude: bool,
+    pub musica: bool,
+    pub minuti: Option<u32>,
+    pub fino_alle: Option<u32>,
 }
 
 /// Un modulo nell'ordine scelto dall'utente. Ogni campo ha un valore di serie: una voce scritta
@@ -183,6 +229,7 @@ impl Default for Config {
             claude: ConfigClaude::default(),
             moduli: Vec::new(),
             panoramica: String::new(),
+            focus: ConfigFocus::default(),
         }
     }
 }
@@ -371,5 +418,7 @@ pub fn importa_v2(v2: &Path, segreti: &dyn Segreti) -> Result<Option<Config>, St
         moduli: Vec::new(),
         // Né la scelta della Panoramica: la Griglia di serie.
         panoramica: String::new(),
+        // Né il Focus: tutto di serie.
+        focus: ConfigFocus::default(),
     }))
 }
