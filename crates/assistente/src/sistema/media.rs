@@ -57,8 +57,9 @@
 //!   registrazione dà un token `i64` e `Remove…(token)` li toglie.
 //!
 //! Leggerezza (spec §9): nessun timer; il thread `media` dorme su `recv()` finché Windows non
-//! segnala un cambio (unica eccezione: dopo un cambio di brano con la linea del tempo ancora del
-//! brano di prima, una rilettura singola alla fine di `LINEA_ASSESTA`). Le proprietà del brano (`TryGetMediaPropertiesAsync`, fuori processo) si
+//! segnala un cambio (due eccezioni, ciascuna una rilettura singola e limitata: dopo un cambio di
+//! brano con la linea del tempo ancora del brano di prima, alla fine di `LINEA_ASSESTA`; con la
+//! sessione in Changing, alla fine di `TETTO_PASSAGGIO`, dopo il quale vale ferma). Le proprietà del brano (`TryGetMediaPropertiesAsync`, fuori processo) si
 //! rileggono solo al cambio di sessione o di proprietà; la copertina solo con le proprietà appena
 //! rilette e secondo `rileggi_copertina` (brano nuovo, primi 5 s dopo, o copertina mancante); ogni
 //! lettura si consegna solo se diversa dall'ultima. La chiusura aspetta il thread al più
@@ -233,6 +234,37 @@ impl LineeViste {
     }
 }
 
+/// Per quanto una sessione può restare in Changing (stato di passaggio, `riproduzione_da`) prima di
+/// valere ferma: oltre, un'app che non carica la sorgente non resta «al lavoro» per sempre.
+pub const TETTO_PASSAGGIO: Duration = Duration::from_secs(5);
+
+/// Cosa fare di una lettura in Changing (`passaggio_con_tetto`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Passaggio {
+    /// Non è in passaggio.
+    No,
+    /// In passaggio da meno di `TETTO_PASSAGGIO`: si rilegge a quest'ora (una volta sola).
+    Entro(std::time::Instant),
+    /// In passaggio da `TETTO_PASSAGGIO` o più: vale fermo.
+    Scaduto,
+}
+
+/// `dal` è dall'ora in cui la sessione è in Changing (`None` se non lo è); `in_passaggio` dice se la
+/// lettura di `ora` è in Changing. Fuori dal passaggio `dal` si azzera.
+pub fn passaggio_con_tetto(dal: &mut Option<std::time::Instant>, in_passaggio: bool, ora: std::time::Instant) -> Passaggio {
+    if !in_passaggio {
+        *dal = None;
+        return Passaggio::No;
+    }
+    let inizio = *dal.get_or_insert(ora);
+    let scade = inizio + TETTO_PASSAGGIO;
+    if ora >= scade {
+        Passaggio::Scaduto
+    } else {
+        Passaggio::Entro(scade)
+    }
+}
+
 /// Aspetta la fine di `thread` per al più `limite`: il segnale su `finito` arriva alla fine del
 /// thread (o il canale si chiude se il thread cade). Finito: lo raccoglie (`join`) e dà vero;
 /// scaduto: il `JoinHandle` si lascia cadere (thread staccato, finirà da sé) e dà falso.
@@ -279,7 +311,8 @@ mod winrt {
     use super::{
         chiudi_con_limite, da_consegnare, durata_da_tick, posizione_ora, proprieta_dopo_errore, riproduzione_da,
         rileggi_copertina, ritaglio,
-        tempo_da, Chiave, ComandoMedia, Copertina, LetturaMedia, LineeViste, ATTESA_CHIUSURA, LATO_COPERTINA, LINEA_ASSESTA,
+        passaggio_con_tetto, tempo_da, Chiave, ComandoMedia, Copertina, LetturaMedia, LineeViste, Passaggio, ATTESA_CHIUSURA,
+        LATO_COPERTINA, LINEA_ASSESTA,
     };
     use crate::moduli::musica::Riproduzione;
     use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
@@ -483,6 +516,8 @@ mod winrt {
         /// Una linea del tempo scartata perché del brano di prima: a quest'ora (fine di
         /// `LINEA_ASSESTA`) si rilegge una volta, anche se Windows non segnala nulla.
         ricontrolla: Option<Instant>,
+        /// Da quando la sessione è in Changing (`passaggio_con_tetto`).
+        passaggio_dal: Option<Instant>,
         ultima: Option<Option<LetturaMedia>>,
     }
 
@@ -541,6 +576,7 @@ mod winrt {
                 drop(collegata.take());
                 memoria.proprieta = None;
                 memoria.linee.cambio_di_sessione();
+                memoria.passaggio_dal = None;
                 collegata = gestore.GetCurrentSession().ok().map(|s| Collegata::nuova(s, &invia));
             }
             // Dopo il ricollegamento: il comando va alla sessione di adesso, non a quella vecchia.
@@ -574,6 +610,7 @@ mod winrt {
         if letta.is_none() {
             memoria.proprieta = None;
             memoria.ricontrolla = None;
+            memoria.passaggio_dal = None;
         }
         if da_consegnare(&mut memoria.ultima, &letta) {
             consegna(letta);
@@ -612,7 +649,7 @@ mod winrt {
         };
         let (titolo, artista, miniatura) = proprieta?;
         let stato = sessione.GetPlaybackInfo().and_then(|i| i.PlaybackStatus()).map(|s| s.0);
-        let riproduzione = match stato {
+        let mut riproduzione = match stato {
             Ok(s) => riproduzione_da(s),
             Err(e) => {
                 eprintln!("media: stato della riproduzione non letto: {e}");
@@ -630,12 +667,22 @@ mod winrt {
         }
         let da_cambio = memoria.chiave.as_ref().map_or(Duration::ZERO, |(_, dal)| dal.elapsed());
         memoria.ricontrolla = None;
+        // Un Changing che non finisce vale fermo dopo `TETTO_PASSAGGIO`: una rilettura sola alla fine.
+        match passaggio_con_tetto(&mut memoria.passaggio_dal, riproduzione.is_none(), Instant::now()) {
+            Passaggio::No => {}
+            Passaggio::Entro(quando) => memoria.ricontrolla = Some(quando),
+            Passaggio::Scaduto => riproduzione = Some(Riproduzione::Ferma),
+        }
         let tempo = match leggi_linea(sessione) {
             Some(linea) if memoria.linee.vale(linea.aggiornata, da_cambio) => linea.tempo(riproduzione == Some(Riproduzione::Suona)),
             // Ancora la linea del brano di prima: niente avanzamento (assenza, non uno sbagliato)
             // finché Windows non manda quella nuova, o finché non passa `LINEA_ASSESTA`.
             Some(_) => {
-                memoria.ricontrolla = memoria.chiave.as_ref().map(|(_, dal)| *dal + LINEA_ASSESTA);
+                let linea = memoria.chiave.as_ref().map(|(_, dal)| *dal + LINEA_ASSESTA);
+                memoria.ricontrolla = match (memoria.ricontrolla, linea) {
+                    (Some(a), Some(b)) => Some(a.min(b)),
+                    (a, b) => a.or(b),
+                };
                 None
             }
             None => None,
@@ -721,9 +768,34 @@ mod winrt {
 
     #[cfg(test)]
     mod test {
-        use super::riduci;
+        use super::{prossimo, riduci, Messaggio};
+        use std::sync::mpsc;
+        use std::time::{Duration, Instant};
         use windows::Storage::Streams::{DataWriter, InMemoryRandomAccessStream};
         use windows::Win32::System::Com::{CoInitializeEx, COINIT_MULTITHREADED};
+
+        /// Revisione delle correzioni M6: senza rilettura da fare `prossimo` aspetta un segnale vero
+        /// (niente sondaggio); con una rilettura la scadenza vale un `Stato`; il canale chiuso finisce.
+        #[test]
+        fn prossimo_segnale_e_rilettura_unica() {
+            let (invia, ricevi) = mpsc::channel();
+            invia.send(Messaggio::Proprieta).expect("invio");
+            assert!(matches!(prossimo(&ricevi, None), Some(Messaggio::Proprieta)), "un messaggio in coda: lo dà");
+            // Con una rilettura da fare un messaggio in coda passa avanti alla scadenza.
+            invia.send(Messaggio::Sessione).expect("invio");
+            assert!(matches!(prossimo(&ricevi, Some(Instant::now() + Duration::from_secs(60))), Some(Messaggio::Sessione)));
+            // Coda vuota: alla scadenza (+20 ms) arriva `Stato`, e non prima.
+            let inizio = Instant::now();
+            let m = prossimo(&ricevi, Some(inizio + Duration::from_millis(20)));
+            assert!(matches!(m, Some(Messaggio::Stato)), "la scadenza vale uno Stato");
+            assert!(inizio.elapsed() >= Duration::from_millis(20), "non prima della scadenza");
+            // Scadenza già passata: subito.
+            assert!(matches!(prossimo(&ricevi, Some(Instant::now() - Duration::from_secs(1))), Some(Messaggio::Stato)));
+            // Mittente chiuso: `None`, con o senza rilettura.
+            drop(invia);
+            assert!(prossimo(&ricevi, None).is_none());
+            assert!(prossimo(&ricevi, Some(Instant::now() + Duration::from_secs(60))).is_none());
+        }
 
         /// D6 in questo processo non impacchettato: l'icona della tray (PNG 32 × 32) passa dal
         /// decodificatore di Windows e torna 64 × 64 BGRA, non tutta trasparente. Nessuna
@@ -880,6 +952,27 @@ mod test {
         assert!(l.vale(0, ms(0)), "senza LastUpdatedTime vale");
         l.cambio_di_brano();
         assert!(!l.vale(2_001, ms(100)), "lo zero non ha preso il posto dell'ultima vista");
+    }
+
+    /// Revisione delle correzioni M3: un Changing che dura oltre `TETTO_PASSAGGIO` vale fermo; prima
+    /// si rilegge una volta, alla fine del tetto; ogni altro stato azzera il conto.
+    #[test]
+    fn changing_con_tetto() {
+        use std::time::Instant;
+        let t = Instant::now();
+        let s = Duration::from_secs;
+        let mut dal = None;
+        assert_eq!(passaggio_con_tetto(&mut dal, false, t), Passaggio::No);
+        assert_eq!(dal, None);
+        assert_eq!(passaggio_con_tetto(&mut dal, true, t), Passaggio::Entro(t + TETTO_PASSAGGIO), "la rilettura è a +5 s dall'inizio");
+        let quasi = t + TETTO_PASSAGGIO - Duration::from_millis(1);
+        assert_eq!(passaggio_con_tetto(&mut dal, true, quasi), Passaggio::Entro(t + TETTO_PASSAGGIO), "l'inizio non si sposta");
+        assert_eq!(passaggio_con_tetto(&mut dal, true, t + TETTO_PASSAGGIO), Passaggio::Scaduto);
+        assert_eq!(passaggio_con_tetto(&mut dal, true, t + s(60)), Passaggio::Scaduto, "resta fermo");
+        // Un altro stato: il conto si azzera, e il Changing dopo riparte da capo.
+        assert_eq!(passaggio_con_tetto(&mut dal, false, t + s(61)), Passaggio::No);
+        assert_eq!(dal, None);
+        assert_eq!(passaggio_con_tetto(&mut dal, true, t + s(62)), Passaggio::Entro(t + s(62) + TETTO_PASSAGGIO));
     }
 
     #[test]

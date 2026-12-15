@@ -76,8 +76,8 @@ impl ModuloMusica {
     /// e corti, `musica::testo_del_brano`), l'id dell'app così com'è (D7 lo controlla da sé),
     /// riproduzione e tempo; `dal` cambia solo se cambia la riproduzione (o se prima non c'era
     /// nulla). Una lettura di passaggio (Windows cambia sorgente: `riproduzione` vale `None`) tiene
-    /// la riproduzione di prima (fermo se non c'era un brano) e, se il brano è lo stesso, anche il
-    /// tempo: la carta non passa a «Riproduci», la pillola non perde l'attività e l'avanzamento non
+    /// la riproduzione di prima solo se l'app è la stessa (fermo se non c'era un brano o se l'app è
+    /// un'altra) e, se il brano è lo stesso, anche il tempo: la carta non passa a «Riproduci», la pillola non perde l'attività e l'avanzamento non
     /// riparte (revisione finale M1). Una copertina nuova si converte una volta; un brano senza
     /// copertina non tiene quella di prima.
     pub fn leggi(&mut self, lettura: Option<LetturaMedia>, ora: Instant) {
@@ -92,11 +92,13 @@ impl ModuloMusica {
         let tempo = l.tempo.map(|(posizione, durata)| Tempo { posizione, durata, letto_alle: ora });
         let (riproduzione, tempo) = match (l.riproduzione, &self.brano) {
             (Some(r), _) => (r, tempo),
-            (None, Some(b)) => {
-                let stesso = b.titolo == titolo && b.artista == artista && b.app_id == l.app_id;
+            // Il passaggio vale solo per la stessa app (revisione delle correzioni M2): un'altra app
+            // non eredita la riproduzione di quella di prima.
+            (None, Some(b)) if b.app_id == l.app_id => {
+                let stesso = b.titolo == titolo && b.artista == artista;
                 (b.riproduzione, if stesso { b.tempo } else { tempo })
             }
-            (None, None) => (musica::Riproduzione::Ferma, tempo),
+            (None, _) => (musica::Riproduzione::Ferma, tempo),
         };
         let dal = match &self.brano {
             Some(b) if b.riproduzione == riproduzione => b.dal,
@@ -604,13 +606,18 @@ pub(crate) mod test {
         p.musica_letta_alle(Some(LetturaMedia { tempo: Some((s(60), s(240))), ..lettura("A", Riproduzione::Suona) }), t);
         let (prima, tempo_prima) = (dal(&p), tempo(&p));
         assert_eq!(azione(&pn).as_deref(), Some("Pausa"));
-        for (passo, l) in [(1, in_cambio("A")), (2, in_cambio("C"))] {
+        let nuovo = LetturaMedia { tempo: Some((s(0), s(360))), ..in_cambio("C") };
+        for (passo, l) in [(1, in_cambio("A")), (2, nuovo)] {
             p.musica_letta_alle(Some(l), t + Duration::from_millis(100 * passo));
             assert_eq!(azione(&pn).as_deref(), Some("Pausa"), "passo {passo}: mai «Riproduci»");
             assert!(matches!(mostra(&p), Some(Mostra::Attivita { ref id, .. }) if id == "musica"), "passo {passo}: {:?}", mostra(&p));
             assert_eq!(dal(&p), prima, "passo {passo}: suona dallo stesso istante");
             if passo == 1 {
                 assert_eq!(tempo(&p), tempo_prima, "stesso brano: l'avanzamento non riparte");
+            } else {
+                // Brano diverso: il tempo è quello della lettura, non quello del brano di prima.
+                let t = tempo(&p).expect("il tempo della lettura");
+                assert_eq!((t.posizione, t.durata), (s(0), s(360)), "passo {passo}: non il tempo di A");
             }
         }
         assert_eq!(titolo_carta(&pn, "musica").as_deref(), Some("C"), "il titolo nuovo arriva lo stesso");
@@ -621,6 +628,23 @@ pub(crate) mod test {
         p.musica_letta(Some(in_cambio("D")));
         assert_eq!(dal(&p).map(|(r, _)| r), Some(Riproduzione::Ferma));
         assert_eq!(azione(&pn).as_deref(), Some("Riproduci"));
+    }
+
+    /// Revisione delle correzioni M2: lo stato di passaggio di un'altra app non eredita la
+    /// riproduzione di quella di prima: vale fermo.
+    #[test]
+    fn changing_di_un_altra_app_vale_fermo() {
+        let (_s, p, _pillola, _d) = ponte_di_prova();
+        let _fatti = con_musica(&p);
+        let pn = pannello(&p);
+        let t = Instant::now();
+        p.musica_letta_alle(Some(lettura("A", Riproduzione::Suona)), t);
+        let altra = LetturaMedia { app_id: "Altra.exe".into(), ..in_cambio("A") };
+        p.musica_letta_alle(Some(altra), t + Duration::from_millis(100));
+        let b = p.musica().and_then(|m| m.brano.as_ref().map(|b| b.riproduzione));
+        assert_eq!(b, Some(Riproduzione::Ferma), "un'altra app: Changing non eredita «suona»");
+        let azione = pn.get_moduli().iter().find(|m| m.id == "musica").map(|m| m.azione_testo.to_string());
+        assert_eq!(azione.as_deref(), Some("Riproduci"));
     }
 
     /// Ordine predefinito (Agenti prima della Musica): Claude al lavoro e la Musica che suona → la
