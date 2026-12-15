@@ -119,6 +119,15 @@ impl ModuloMusica {
     pub fn app_id(&self) -> Option<&str> {
         self.brano.as_ref().map(|b| b.app_id.as_str())
     }
+
+    /// Passato `DIMENTICA_DOPO` senza nulla che suona (la carta dice «Niente in riproduzione») il
+    /// brano e la copertina si dimenticano davvero: niente app vecchia davanti, niente copertina.
+    pub fn dimentica_se_vecchio(&mut self, ora: Instant) {
+        if self.brano.is_some() && musica::presente(self.brano.as_ref(), ora).is_none() {
+            self.brano = None;
+            self.copertina = None;
+        }
+    }
 }
 
 /// La copertina 64 × 64 BGRA (alfa diritta) come immagine di Slint (RGBA, alfa diritta). `None`
@@ -194,14 +203,20 @@ pub enum PrimoPiano {
     Niente,
 }
 
-/// Parte pura di D7: dall'id di Windows a cosa portare davanti.
+/// Parte pura di D7: dall'id di Windows a cosa portare davanti. Solo alfabeti stretti: un AUMID
+/// (`browser::aumid_valido`) o un nome di processo di lettere e cifre ASCII, «.», «_», «-» e spazi;
+/// niente separatori di percorso, «:» o «%»: un id strano non porta davanti nulla.
 pub fn primo_piano(app_id: &str) -> PrimoPiano {
     let id = app_id.trim();
-    if id.is_empty() || id.chars().any(|c| c.is_control() || c.is_whitespace() || c == '"') {
-        return PrimoPiano::Niente;
-    }
     if id.contains('!') {
-        return PrimoPiano::App(format!("shell:AppsFolder\\{id}"));
+        return if crate::sistema::browser::aumid_valido(id) {
+            PrimoPiano::App(format!("shell:AppsFolder\\{id}"))
+        } else {
+            PrimoPiano::Niente
+        };
+    }
+    if id.is_empty() || !id.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-' | ' ')) {
+        return PrimoPiano::Niente;
     }
     let nome = match id.len().checked_sub(4).filter(|&i| id.is_char_boundary(i)) {
         Some(i) if id[i..].eq_ignore_ascii_case(".exe") => &id[..i],
@@ -309,21 +324,37 @@ impl Ponte {
             m.leggi(lettura, ora);
         }
         self.moduli_aggiorna(MUSICA.id);
-        self.aggiorna_umore();
+        self.aggiorna_umore_a(ora);
         self.arma_sveglia_moduli(ora);
+    }
+
+    /// Il brano della Musica si dimentica se è passato `DIMENTICA_DOPO` (alla sveglia d'oblio e
+    /// prima di usarlo).
+    pub(super) fn musica_dimentica_alle(&self, ora: Instant) {
+        if let Some(mut m) = self.musica() {
+            m.dimentica_se_vecchio(ora);
+        }
     }
 
     /// La copertina del brano di adesso (per la pillola, G1.5).
     // La pillola la usa da G1.5: fino ad allora solo i test. Si toglie in G1.5.
     #[cfg_attr(not(test), allow(dead_code))]
     pub fn musica_copertina(&self) -> Option<slint::Image> {
-        self.musica().and_then(|m| m.copertina())
+        let mut m = self.musica()?;
+        m.dimentica_se_vecchio(Instant::now());
+        m.copertina()
     }
 
     /// D7: il clic sul corpo della carta porta davanti l'app che suona; se è venuta, il pannello si
     /// chiude; se nulla corrisponde non succede niente e il pannello resta aperto. Va chiamata solo
     /// subito dopo il gesto dell'utente (`SetForegroundWindow`).
     pub fn musica_in_primo_piano(&self) {
+        self.musica_in_primo_piano_alle(Instant::now());
+    }
+
+    /// `musica_in_primo_piano` all'istante `ora`: un brano dimenticato non porta davanti nulla.
+    pub(crate) fn musica_in_primo_piano_alle(&self, ora: Instant) {
+        self.musica_dimentica_alle(ora);
         let cosa = match self.musica() {
             Some(m) if m.acceso() => m.app_id().map_or(PrimoPiano::Niente, primo_piano),
             _ => PrimoPiano::Niente,
@@ -520,6 +551,51 @@ pub(crate) mod test {
         p.cambia_modulo_attivo("musica", true);
         assert!(p.attivita_e_fatti(Instant::now()).0.is_empty());
         assert_eq!(p.registro().riassunto("musica").map(|r| r.sec.as_str()), Some("In attesa di dati"));
+        // Revisione di G1.4: lo dice anche il modulo stesso (`ferma` ha dimenticato la lettura), non
+        // solo il registro rifatto.
+        assert_eq!(p.riassunto_di("musica").map(|r| r.sec), Some("In attesa di dati".to_owned()));
+        // Una lettura vera, poi spenta e riaccesa: `ferma` deve azzerare `letto`, altrimenti la carta
+        // mostrerebbe «Niente in riproduzione» invece di aspettare i dati nuovi.
+        p.musica_letta(Some(lettura("Vera", Riproduzione::Suona)));
+        assert_ne!(p.riassunto_di("musica").map(|r| r.sec), Some("In attesa di dati".to_owned()));
+        p.cambia_modulo_attivo("musica", false);
+        p.cambia_modulo_attivo("musica", true);
+        assert_eq!(p.riassunto_di("musica").map(|r| r.sec), Some("In attesa di dati".to_owned()), "letto azzerato da ferma");
+    }
+
+    /// Revisione di G1.4: la pillola si calcola all'istante della lettura, non a quello del
+    /// calcolo. Una pausa letta 6 s fa, consegnata adesso con quell'istante, è ancora un'attività.
+    #[test]
+    fn lettura_all_istante_dato() {
+        let (_s, p, _pillola, _d) = ponte_di_prova();
+        let _fatti = con_musica(&p);
+        let t = Instant::now().checked_sub(Duration::from_secs(6)).expect("orologio");
+        p.musica_letta_alle(Some(lettura("Yellow", Riproduzione::Pausa)), t);
+        assert!(matches!(mostra(&p), Some(Mostra::Attivita { .. })), "{:?}", mostra(&p));
+    }
+
+    /// Revisione di G1.4: passato `DIMENTICA_DOPO` il brano si dimentica davvero: il clic sul corpo
+    /// non porta davanti un'app che non suona più e la copertina non resta. Sia allo scatto della
+    /// sveglia d'oblio, sia se il clic arriva prima della sveglia.
+    #[test]
+    fn brano_dimenticato_dopo_dieci_minuti() {
+        use crate::moduli::musica::DIMENTICA_DOPO;
+        let (_s, p, _pillola, _d) = ponte_di_prova();
+        let _fatti = con_musica(&p);
+        let chiesti = || PRIMO_PIANO_CHIESTO.with(|v| std::mem::take(&mut *v.borrow_mut()));
+        let t = Instant::now();
+        let in_pausa = || Some(LetturaMedia { copertina: Some(copertina()), ..lettura("Yellow", Riproduzione::Pausa) });
+        p.musica_letta_alle(in_pausa(), t);
+        p.sveglia_moduli_scattata_alle(t + DIMENTICA_DOPO);
+        assert!(p.musica_copertina().is_none(), "dimenticata alla sveglia");
+        p.corpo_carta("musica");
+        assert!(chiesti().is_empty(), "nessuna app davanti dopo l'oblio");
+
+        p.musica_letta_alle(Some(lettura("Altro", Riproduzione::Suona)), t);
+        p.musica_letta_alle(in_pausa(), t);
+        p.musica_in_primo_piano_alle(t + DIMENTICA_DOPO);
+        assert!(chiesti().is_empty(), "anche senza la sveglia: il brano è vecchio");
+        assert!(p.musica_copertina().is_none());
     }
 
     /// In pausa il ponte arma una sveglia singola a `PAUSA_SPARISCE`; allo scatto la pillola torna
@@ -641,7 +717,13 @@ pub(crate) mod test {
         for strano in ["", "  ", "a\"b", "a b!c", "a\u{0}b", ".exe", ".EXE"] {
             assert_eq!(primo_piano(strano), PrimoPiano::Niente, "«{strano}»");
         }
-        assert_eq!(primo_piano("İ.exe"), PrimoPiano::Finestra("İ.exe".into()), "nessun panic");
+        // Revisione di G1.4: solo l'alfabeto di un AUMID (con un solo «!») o di un nome di processo,
+        // niente separatori di percorso.
+        for strano in ["a!b\\..\\..\\x", "a!b:c", "%TEMP%!x", "a!!b", "..\\x.exe", "C:\\x.exe", "a/b.exe", "a:b", "%TEMP%.exe"] {
+            assert_eq!(primo_piano(strano), PrimoPiano::Niente, "«{strano}»");
+        }
+        assert_eq!(primo_piano("Mio Lettore.exe"), PrimoPiano::Finestra("Mio Lettore.exe".into()), "lo spazio in un nome di processo sì");
+        assert_eq!(primo_piano("İ.exe"), PrimoPiano::Niente, "nessun panic");
     }
 
     #[test]

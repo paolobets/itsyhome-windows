@@ -92,7 +92,7 @@ pub fn avanzamento(t: &Tempo, suona: bool, ora: Instant) -> Option<f32> {
 
 /// Il brano che la carta e la pillola devono ancora mostrare: uno che suona, oppure in pausa o
 /// fermo da meno di `DIMENTICA_DOPO`.
-fn presente(brano: Option<&Brano>, ora: Instant) -> Option<&Brano> {
+pub fn presente(brano: Option<&Brano>, ora: Instant) -> Option<&Brano> {
     brano.filter(|b| b.riproduzione == Riproduzione::Suona || ora.saturating_duration_since(b.dal) < DIMENTICA_DOPO)
 }
 

@@ -159,12 +159,20 @@ pub fn apri_app(uri: &str) -> Result<(), String> {
     shell_execute(uri)
 }
 
-/// L'unica forma che `apri_app` accetta: `shell:AppsFolder\` seguito da un id senza spazi,
-/// virgolette né caratteri di controllo.
+/// L'unica forma che `apri_app` accetta: `shell:AppsFolder\` seguito da un AUMID (`aumid_valido`).
 #[cfg_attr(not(windows), allow(dead_code))]
 pub fn ammesso_app(uri: &str) -> bool {
-    uri.strip_prefix("shell:AppsFolder\\")
-        .is_some_and(|id| !id.is_empty() && !id.chars().any(|c| c.is_whitespace() || c.is_control() || c == '"'))
+    uri.strip_prefix("shell:AppsFolder\\").is_some_and(aumid_valido)
+}
+
+/// Un AUMID e niente altro: «pacchetto!app», con esattamente un «!», le due parti non vuote e solo
+/// lettere e cifre ASCII, «.», «_» e «-» (niente separatori di percorso, «:», «%», spazi).
+#[cfg_attr(not(windows), allow(dead_code))]
+pub fn aumid_valido(id: &str) -> bool {
+    let ammesso = |c: char| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-');
+    id.split_once('!').is_some_and(|(pacchetto, app)| {
+        !pacchetto.is_empty() && !app.is_empty() && pacchetto.chars().all(ammesso) && app.chars().all(ammesso)
+    })
 }
 
 /// Ultima difesa se in futuro qualcuno chiamasse `apri` senza passare da
@@ -182,8 +190,13 @@ mod test {
     #[test]
     fn solo_app_impacchettate() {
         assert!(ammesso_app("shell:AppsFolder\\SpotifyAB.SpotifyMusic_zpdnekdrzrea0!Spotify"));
+        assert!(ammesso_app("shell:AppsFolder\\Microsoft.ZuneMusic_8wekyb3d8bbwe!Microsoft.ZuneMusic"));
         for no in ["shell:AppsFolder\\", "shell:AppsFolder\\a b", "shell:AppsFolder\\a\"b", "shell:AppsFolder\\a\nb", "https://x", "Spotify.exe", "shell:Startup"] {
             assert!(!ammesso_app(no), "«{no}»");
+        }
+        // Revisione di G1.4: solo l'alfabeto di un AUMID, con esattamente un «!».
+        for no in ["a!b\\..\\..\\x", "a!b:c", "%TEMP%!x", "a!!b", "a/b!c", "ab", "!b", "a!", "é!b"] {
+            assert!(!ammesso_app(&format!("shell:AppsFolder\\{no}")), "«{no}»");
         }
     }
 

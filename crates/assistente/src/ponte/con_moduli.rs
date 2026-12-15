@@ -143,6 +143,9 @@ impl Ponte {
 
     /// La sveglia dei moduli vivi è scattata (`ora`): le loro carte, la pillola e la sveglia dopo.
     pub(crate) fn sveglia_moduli_scattata_alle(&self, ora: Instant) {
+        // La sveglia d'oblio della Musica: il brano vecchio si dimentica davvero (revisione di G1.4).
+        #[cfg(any(windows, test))]
+        self.musica_dimentica_alle(ora);
         for id in self.ids_vivi() {
             self.moduli_aggiorna(id);
         }
@@ -266,7 +269,7 @@ impl Ponte {
 
     /// Il riassunto di un modulo dai dati che il ponte tiene (il PC no: i suoi campioni arrivano
     /// dal thread del pannello, `moduli_aggiorna_con`); per un modulo vivo, il suo (`Modulo`).
-    fn riassunto_di(&self, id: &str) -> Option<Riassunto> {
+    pub(super) fn riassunto_di(&self, id: &str) -> Option<Riassunto> {
         match id {
             "agenti" => {
                 let pagina = self.permessi_della_pagina();
