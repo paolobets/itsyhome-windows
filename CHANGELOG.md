@@ -9,6 +9,12 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 > **Nota sul trasporto di M3.** Le sezioni «Task 1», «Task 2», «Task 4», «Task 6» e «Task 7» qui sotto raccontano il primo giro, con hook HTTP su `127.0.0.1`, porta, codice segreto, variabile `ISOLA_HOOK_TOKEN`, `assistente --barra-stato` e «Rigenera il codice». **Nulla di tutto ciò è mai stato rilasciato**: i Task 7A/7B (18/11) lo hanno sostituito con l'aiutante `isola-hook.exe` e un tubo con nome riservato all'utente (spec M3 §10). Le sezioni restano come storia.
 
+### Changed (G0 + G1, chiusura: misure a riposo)
+
+- **A riposo** (Musica accesa, nulla che suona e nessuna sessione media aperta, pannello chiuso; 4 corse da 60 s per variante, alternate, medie dal secondo 10, schermo sbloccato): RAM privata partenza `41658fa` **8,43 MB**, G1 con la Musica spenta **8,49 MB**, G1 con la Musica accesa **9,03 MB**. CPU 0,011 %, 0,014 %, 0,011 %; nessun picco di 1 s oltre lo 0,54 %.
+- **Costo di G0 + G1 senza il thread `media`: +0,06 MB, soglia +0,2 rispettata** (per giro da −0,08 a +0,19, vicino alla risoluzione di 0,1 MB dello strumento). CPU sotto lo 0,05 %.
+- **Costo della Musica accesa (thread `media` e dintorni): +0,54 MB** (per giro da +0,42 a +0,66), riportato a parte come chiede il piano: 4 thread in più, le DLL del servizio media di Windows (`Windows.Media.MediaControl.dll` e altre due), la carta e la scheda della Musica. In CPU non si distingue dal rumore. La misura con una musica che suona (o con una sessione in pausa) si fa nella prova dal vivo.
+
 ### Fixed (G0 + G1, correzioni della revisione finale)
 - **Clippy su Linux e macOS** (I1): `sistema::media` fuori da Windows si compila solo per i test, e costanti, tipi e varianti usati solo dal thread `media` (`LATO_COPERTINA`, `ATTESA_CHIUSURA`, `ComandoMedia::Ferma`, `Chiave`) erano codice morto per `-D warnings`; ora il modulo ha `#![cfg_attr(not(windows), allow(dead_code))]`, come `batterie_bt`.
 - **Proprietà del brano alla prima lettura** (M3): se la prima lettura di titolo e artista fallisce o scade, le proprietà vuote valgono solo per quella consegna e la memoria resta vuota, così il primo evento dopo (anche solo un cambio di stato) riprova; prima «Brano senza titolo» restava fino al brano dopo. Con una lettura precedente non cambia nulla. Test `proprieta_tenute_se_la_lettura_fallisce` esteso.
