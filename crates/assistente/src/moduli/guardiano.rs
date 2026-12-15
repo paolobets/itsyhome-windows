@@ -1,0 +1,638 @@
+// Provvisorio (C12): il ponte (G3.3) e le Impostazioni (G3.5) usano queste voci; si toglie in G3.5.
+#![allow(dead_code)]
+//! Il guardiano del Focus (G3, spec §8.1): una **pausa gentile**, mai un blocco vero. Tutto puro:
+//! le liste, la corrispondenza fra la finestra davanti e un sito o un'app, lo stato del velo
+//! («Torna indietro», «Apri comunque» dopo il respiro, chiusura senza scelta), l'anti-ripetizione
+//! di 2,5 s e i conteggi del giorno. Gli effetti (velo, riduzione a icona) li fa il ponte (G3.3).
+//!
+//! Titolo ed eseguibile della finestra vivono **solo in memoria** (T10): nessuna voce qui si salva,
+//! e `Finestra` non li mostra nemmeno in `Debug`.
+
+use casa_core::config::{ConfigGuardiano, ConfigOggi};
+use std::collections::HashMap;
+use std::time::{Duration, Instant};
+
+pub use super::focus::{Sito, SITI};
+
+/// Non si richiede la stessa voce prima di 2,5 s dall'ultima richiesta (`Apri`) di quella voce
+/// (C18): la finestra sfarfalla mentre si apre.
+pub const NON_RICHIEDERE: Duration = Duration::from_millis(2500);
+/// Un velo senza scelta si chiude da solo dopo 120 s, senza contare nulla (D18, T1).
+pub const VELO_MASSIMO: Duration = Duration::from_secs(120);
+/// I secondi del respiro ammessi.
+pub const RESPIRI: [u32; 3] = [3, 5, 10];
+/// I minuti di «Apri comunque» ammessi.
+pub const PERMESSI_MIN: [u32; 3] = [5, 15, 30];
+
+/// La finestra davanti, come la legge `sistema::primo_piano` (G3.2). Solo in memoria.
+#[derive(Clone, PartialEq, Eq)]
+pub struct Finestra {
+    pub hwnd: isize,
+    pub pid: u32,
+    pub exe: String,
+    pub titolo: String,
+}
+
+/// Il `Debug` non mostra titolo né eseguibile (T10): un messaggio di errore o un `eprintln!` non
+/// li porta mai fuori dalla memoria.
+impl std::fmt::Debug for Finestra {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Finestra").field("hwnd", &self.hwnd).field("pid", &self.pid).finish_non_exhaustive()
+    }
+}
+
+/// Ciò che ha fatto scattare il guardiano: un sito o un'app della lista («youtube»/«YouTube») o
+/// una parola dell'utente («parola:serie»/«Serie»). Il nome è quello che il velo mostra (T5).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Voce {
+    pub id: String,
+    pub nome: String,
+}
+
+/// Che cosa fare della finestra appena arrivata davanti.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Decisione {
+    Niente,
+    Apri { voce: Voce, finestra: Finestra },
+}
+
+/// Che cosa contare nei conteggi del giorno (D20).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Conteggio {
+    Fermata,
+    Indietro,
+    Comunque,
+}
+
+/// I programmi dei browser (D19), senza cartella né «.exe», in minuscolo.
+const BROWSER: [&str; 14] = [
+    "chrome", "msedge", "firefox", "brave", "opera", "opera_gx", "vivaldi", "arc", "librewolf", "waterfox", "thorium",
+    "floorp", "zen", "iexplore",
+];
+
+/// Il nome che i browser scrivono in coda al titolo della scheda, dopo uno dei `SEPARATORI`.
+/// Edge scrive «Microsoft​ Edge» con uno spazio a larghezza zero (U+200B) in mezzo.
+const NOMI_BROWSER: [&str; 16] = [
+    "Google Chrome",
+    "Microsoft Edge",
+    "Microsoft\u{200b} Edge",
+    "Mozilla Firefox",
+    "Firefox",
+    "Brave",
+    "Opera",
+    "Vivaldi",
+    "Arc",
+    "LibreWolf",
+    "Waterfox",
+    "Thorium",
+    "Floorp",
+    "Zen Browser",
+    "Zen",
+    "Internet Explorer",
+];
+const SEPARATORI: [&str; 3] = [" - ", " — ", " – "];
+
+/// Le sole voci della lista che si riconoscono anche dal programma (D19).
+const APP: [&str; 2] = ["netflix", "discord"];
+
+/// Le parole proprie: al più 20, di almeno 2 caratteri, su al più 300 caratteri in tutto (D21).
+pub const PAROLE_MAX: usize = 20;
+pub const PAROLA_MIN: usize = 2;
+pub const CARATTERI_MAX: usize = 300;
+
+/// Il nome del programma senza cartella né «.exe», in minuscolo.
+fn programma(exe: &str) -> String {
+    let nome = exe.rsplit(['\\', '/']).next().unwrap_or(exe).to_lowercase();
+    match nome.strip_suffix(".exe") {
+        Some(senza) => senza.to_owned(),
+        None => nome,
+    }
+}
+
+/// Il programma è un browser della lista (D19).
+pub fn e_browser(exe: &str) -> bool {
+    BROWSER.contains(&programma(exe).as_str())
+}
+
+/// Il titolo senza il nome del browser in coda (« - Google Chrome», « — Mozilla Firefox»…). Si
+/// confronta la coda del titolo **originale** (mai indici presi da una copia in minuscolo, che può
+/// avere un'altra lunghezza: T6), solo su confini di carattere.
+pub fn titolo_senza_browser(titolo: &str) -> &str {
+    let t = titolo.trim_end();
+    for nome in NOMI_BROWSER {
+        for sep in SEPARATORI {
+            let Some(inizio) = t.len().checked_sub(sep.len() + nome.len()) else { continue };
+            let Some(coda) = t.get(inizio..) else { continue };
+            let (Some(s), Some(n)) = (coda.get(..sep.len()), coda.get(sep.len()..)) else { continue };
+            if s == sep && n.eq_ignore_ascii_case(nome) {
+                return t[..inizio].trim_end();
+            }
+        }
+    }
+    t
+}
+
+/// Un sito della lista nel titolo (già senza browser, in minuscolo). X solo da « / X» in fondo o
+/// da «twitter» (D19), perché «x» compare ovunque.
+fn sito_nel_titolo(s: &Sito, titolo: &str) -> bool {
+    if s.id == "x" {
+        titolo.ends_with(" / x") || titolo.contains("twitter")
+    } else {
+        titolo.contains(s.id)
+    }
+}
+
+fn voce_sito(s: &Sito) -> Voce {
+    Voce { id: s.id.to_owned(), nome: s.nome.to_owned() }
+}
+
+/// La voce di una parola: id «parola:serie», nome con l'iniziale maiuscola («Serie»).
+fn voce_parola(p: &str) -> Voce {
+    let mut c = p.chars();
+    let nome = c.next().map(|prima| prima.to_uppercase().chain(c).collect()).unwrap_or_default();
+    Voce { id: format!("parola:{p}"), nome }
+}
+
+/// La voce che la finestra fa scattare, se c'è. Un **sito** conta solo dentro un browser, dal
+/// titolo senza il nome del browser; un'**app** (Netflix, Discord) dal programma. Le parole
+/// dell'utente cercano nel titolo dentro un browser e nel programma fuori (spec §8.1): mai nel
+/// programma del browser, o una parola come «edge» fermerebbe ogni finestra di Edge. La lista viene
+/// prima delle parole. `siti` sono gli id accesi.
+pub fn corrisponde(f: &Finestra, siti: &[&str], parole: &[String]) -> Option<Voce> {
+    let accesi = || SITI.iter().filter(|s| siti.contains(&s.id));
+    let parole = parole.iter().map(|p| p.trim().to_lowercase()).filter(|p| !p.is_empty());
+    if e_browser(&f.exe) {
+        let titolo = titolo_senza_browser(&f.titolo).to_lowercase();
+        if let Some(s) = accesi().find(|s| sito_nel_titolo(s, &titolo)) {
+            return Some(voce_sito(s));
+        }
+        parole.into_iter().find(|p| titolo.contains(p.as_str())).map(|p| voce_parola(&p))
+    } else {
+        let prog = programma(&f.exe);
+        if let Some(s) = accesi().find(|s| APP.contains(&s.id) && prog.starts_with(s.id)) {
+            return Some(voce_sito(s));
+        }
+        parole.into_iter().find(|p| prog.contains(p.as_str())).map(|p| voce_parola(&p))
+    }
+}
+
+/// Le parole proprie dal testo dell'utente (separate da virgola), in minuscolo e senza doppioni,
+/// e se qualcuna è stata ignorata (troppo corta, oltre la ventesima, oltre i 300 caratteri: D21).
+pub fn parole(testo: &str) -> (Vec<String>, bool) {
+    let mut ignorate = testo.chars().count() > CARATTERI_MAX;
+    let testo: String = testo.chars().take(CARATTERI_MAX).collect();
+    let mut fuori: Vec<String> = Vec::new();
+    for pezzo in testo.split(',') {
+        let p = pezzo.trim().to_lowercase();
+        if p.is_empty() || fuori.contains(&p) {
+            continue;
+        }
+        if p.chars().count() < PAROLA_MIN || fuori.len() == PAROLE_MAX {
+            ignorate = true;
+            continue;
+        }
+        fuori.push(p);
+    }
+    (fuori, ignorate)
+}
+
+/// Lo stato del guardiano: se guarda, che cosa, e il velo aperto.
+pub struct Guardiano {
+    acceso_sempre: bool,
+    acceso_focus: bool,
+    modulo: bool,
+    siti: Vec<&'static str>,
+    parole: Vec<String>,
+    respiro: Duration,
+    permesso: Duration,
+    aperta: Option<(Voce, Finestra, Instant)>,
+    chiesto: HashMap<String, Instant>,
+    permessi: HashMap<String, Instant>,
+}
+
+/// Il valore di serie del respiro e dei minuti di «Apri comunque» quando la configurazione ne ha
+/// uno fuori da quelli ammessi (C17, T11).
+const RIPIEGO: u32 = 5;
+
+impl Guardiano {
+    /// Dalla configurazione, coi limiti (C17): respiro fuori da `RESPIRI` e minuti fuori da
+    /// `PERMESSI_MIN` → 5; `siti: None` = tutti, gli id sconosciuti si ignorano; le parole come
+    /// `parole()`. Il modulo vale acceso, il Focus spento: li dice il ponte.
+    pub fn da_config(c: &ConfigGuardiano) -> Guardiano {
+        let siti = SITI
+            .iter()
+            .map(|s| s.id)
+            .filter(|id| c.siti.as_ref().is_none_or(|l| l.iter().any(|x| x.eq_ignore_ascii_case(id))))
+            .collect();
+        let respiro = if RESPIRI.contains(&c.respiro) { c.respiro } else { RIPIEGO };
+        let permesso = if PERMESSI_MIN.contains(&c.permesso_min) { c.permesso_min } else { RIPIEGO };
+        Guardiano {
+            acceso_sempre: c.sempre,
+            acceso_focus: false,
+            modulo: true,
+            siti,
+            parole: parole(&c.parole).0,
+            respiro: Duration::from_secs(u64::from(respiro)),
+            permesso: Duration::from_secs(u64::from(permesso) * 60),
+            aperta: None,
+            chiesto: HashMap::new(),
+            permessi: HashMap::new(),
+        }
+    }
+
+    /// Guarda solo col Focus acceso in MODULI, e o «sempre» o una modalità con «Blocca» (D22, C16).
+    pub fn acceso(&self) -> bool {
+        self.modulo && (self.acceso_sempre || self.acceso_focus)
+    }
+
+    /// Una modalità con «Blocca» è partita (vero) o finita (falso).
+    pub fn imposta_focus(&mut self, acceso: bool) {
+        self.acceso_focus = acceso;
+    }
+
+    /// Il Focus acceso o spento in Impostazioni › Isola › MODULI (C16).
+    pub fn imposta_modulo(&mut self, attivo: bool) {
+        self.modulo = attivo;
+    }
+
+    /// La finestra `f` è arrivata davanti (o ha cambiato titolo). `Apri` solo se il guardiano è
+    /// acceso, nessun permesso bloccante aspetta, nessun velo è già aperto (T1), la finestra
+    /// corrisponde, la voce non ha un «apri comunque» in corso e non è stata richiesta negli ultimi
+    /// 2,5 s (C18, T12). Solo un `Apri` segna la richiesta: un `Niente` non sposta l'attesa.
+    pub fn davanti(&mut self, f: Finestra, bloccante: bool, ora: Instant) -> Decisione {
+        if !self.acceso() || bloccante || self.aperta.is_some() {
+            return Decisione::Niente;
+        }
+        let Some(voce) = corrisponde(&f, &self.siti, &self.parole) else { return Decisione::Niente };
+        if self.permessi.get(&voce.id).is_some_and(|&fine| ora <= fine) {
+            return Decisione::Niente;
+        }
+        if self.chiesto.get(&voce.id).is_some_and(|&t| ora.saturating_duration_since(t) < NON_RICHIEDERE) {
+            return Decisione::Niente;
+        }
+        self.permessi.retain(|_, fine| ora <= *fine);
+        self.chiesto.insert(voce.id.clone(), ora);
+        self.aperta = Some((voce.clone(), f.clone(), ora));
+        Decisione::Apri { voce, finestra: f }
+    }
+
+    /// «Torna indietro»: chiude il velo e dà la finestra da ridurre a icona (D23 la controlla).
+    pub fn indietro(&mut self) -> Option<Finestra> {
+        self.aperta.take().map(|(_, f, _)| f)
+    }
+
+    /// «Apri comunque»: vale solo a respiro finito; chiude il velo e lascia stare quella voce per i
+    /// minuti scelti (solo in memoria: il riavvio lo dimentica, D19). Prima del respiro non fa nulla
+    /// e il velo resta aperto.
+    pub fn comunque(&mut self, ora: Instant) -> bool {
+        if !self.respiro_finito(ora) {
+            return false;
+        }
+        let Some((voce, _, _)) = self.aperta.take() else { return false };
+        self.permessi.insert(voce.id, ora.checked_add(self.permesso).unwrap_or(ora));
+        true
+    }
+
+    /// Chiude il velo senza scelta (permesso bloccante, `VELO_MASSIMO`): la voce si può richiedere
+    /// subito, la prossima volta che la finestra torna davanti.
+    pub fn chiudi_senza_scelta(&mut self) {
+        if let Some((voce, _, _)) = self.aperta.take() {
+            self.chiesto.remove(&voce.id);
+        }
+    }
+
+    /// Il respiro del velo aperto è finito («Apri comunque» abilitato). Senza velo: falso.
+    pub fn respiro_finito(&self, ora: Instant) -> bool {
+        self.aperta.as_ref().is_some_and(|(_, _, t)| ora.saturating_duration_since(*t) >= self.respiro)
+    }
+
+    /// Fra quanto il ponte deve richiamare: la fine del respiro, poi `VELO_MASSIMO` dall'apertura.
+    /// Senza velo nessuna sveglia.
+    pub fn scadenza(&self, ora: Instant) -> Option<Duration> {
+        self.aperta.as_ref().map(|(_, _, t)| {
+            let passato = ora.saturating_duration_since(*t);
+            if passato < self.respiro {
+                self.respiro - passato
+            } else {
+                VELO_MASSIMO.saturating_sub(passato)
+            }
+        })
+    }
+}
+
+/// Conta una fermata, un «Torna indietro» o un «Apri comunque» del giorno `data` (locale,
+/// «AAAA-MM-GG»): un giorno nuovo azzera i conteggi prima di contare (D20).
+pub fn conta(oggi: &mut ConfigOggi, data: &str, cosa: Conteggio) {
+    if oggi.data != data {
+        *oggi = ConfigOggi { data: data.to_owned(), ..ConfigOggi::default() };
+    }
+    let n = match cosa {
+        Conteggio::Fermata => &mut oggi.fermate,
+        Conteggio::Indietro => &mut oggi.indietro,
+        Conteggio::Comunque => &mut oggi.comunque,
+    };
+    *n = n.saturating_add(1);
+}
+
+/// I conteggi (fermate, indietro, comunque) del giorno `data`: di un altro giorno valgono zero.
+pub fn conteggi_di(oggi: &ConfigOggi, data: &str) -> (u32, u32, u32) {
+    if oggi.data == data {
+        (oggi.fermate, oggi.indietro, oggi.comunque)
+    } else {
+        (0, 0, 0)
+    }
+}
+
+/// La riga in fondo al dettaglio del Focus (D20): «Oggi: 3 fermate · 2 volte indietro», con
+/// « · 1 aperta comunque» solo se ce n'è; nessuna riga senza fermate.
+pub fn riga_conteggi(fermate: u32, indietro: u32, comunque: u32) -> Option<String> {
+    if fermate == 0 {
+        return None;
+    }
+    let fermata = if fermate == 1 { "fermata" } else { "fermate" };
+    let volta = if indietro == 1 { "volta" } else { "volte" };
+    let mut riga = format!("Oggi: {fermate} {fermata} · {indietro} {volta} indietro");
+    if comunque > 0 {
+        let aperta = if comunque == 1 { "aperta" } else { "aperte" };
+        riga.push_str(&format!(" · {comunque} {aperta} comunque"));
+    }
+    Some(riga)
+}
+
+#[cfg(test)]
+mod test {
+    use super::*;
+
+    fn fin(exe: &str, titolo: &str) -> Finestra {
+        Finestra { hwnd: 10, pid: 20, exe: exe.into(), titolo: titolo.into() }
+    }
+
+    fn tutti() -> Vec<&'static str> {
+        SITI.iter().map(|s| s.id).collect()
+    }
+
+    fn voce(id: &str, nome: &str) -> Option<Voce> {
+        Some(Voce { id: id.into(), nome: nome.into() })
+    }
+
+    fn acceso() -> Guardiano {
+        Guardiano::da_config(&ConfigGuardiano { sempre: true, ..Default::default() })
+    }
+
+    fn youtube() -> Finestra {
+        fin("chrome.exe", "YouTube - Google Chrome")
+    }
+
+    fn apre(d: &Decisione) -> bool {
+        matches!(d, Decisione::Apri { .. })
+    }
+
+    #[test]
+    fn sito_solo_nel_browser() {
+        let siti = tutti();
+        assert_eq!(corrisponde(&youtube(), &siti, &[]), voce("youtube", "YouTube"));
+        assert_eq!(corrisponde(&fin("notepad.exe", "youtube.txt - Blocco note"), &siti, &[]), None);
+        // Un sito spento non scatta.
+        assert_eq!(corrisponde(&youtube(), &["reddit"], &[]), None);
+        // Titoli non ASCII (T6: il titolo è dato non fidato): nessun panico, e il confronto in
+        // minuscolo regge le lettere che cambiano lunghezza.
+        assert_eq!(corrisponde(&fin("chrome.exe", "İstanbul ✓ YouTube — straße - Google Chrome"), &siti, &[]), voce("youtube", "YouTube"));
+        assert_eq!(corrisponde(&fin("chrome.exe", "Ünïcødé ✓ — straße - Google Chrome"), &siti, &[]), None);
+        assert_eq!(titolo_senza_browser("İİİ - Google Chrome"), "İİİ");
+        assert_eq!(titolo_senza_browser("é"), "é");
+        assert_eq!(titolo_senza_browser(""), "");
+        // Il programma col percorso e in maiuscolo è lo stesso browser.
+        assert!(e_browser("C:\\Program Files\\Google\\Chrome\\Application\\CHROME.EXE"));
+        assert!(e_browser("opera_gx.exe") && e_browser("msedge") && e_browser("zen.exe"));
+        assert!(!e_browser("notepad.exe") && !e_browser("") && !e_browser("chromium-updater.exe"));
+    }
+
+    #[test]
+    fn app_dal_programma() {
+        let siti = tutti();
+        assert_eq!(corrisponde(&fin("Discord.exe", "#generale | Amici"), &siti, &[]), voce("discord", "Discord"));
+        assert_eq!(corrisponde(&fin("netflix.exe", ""), &siti, &[]), voce("netflix", "Netflix"));
+        assert_eq!(corrisponde(&fin("C:\\Users\\a\\AppData\\Local\\Discord\\app-1.0\\Discord.exe", "x"), &siti, &[]), voce("discord", "Discord"));
+        // Le altre app della lista non si riconoscono dal programma (D19): solo dal browser.
+        assert_eq!(corrisponde(&fin("youtube.exe", "YouTube"), &siti, &[]), None);
+        // L'app spenta non scatta.
+        assert_eq!(corrisponde(&fin("Discord.exe", "x"), &["youtube"], &[]), None);
+    }
+
+    #[test]
+    fn x_solo_dal_suffisso() {
+        let siti = tutti();
+        let x = voce("x", "X");
+        assert_eq!(corrisponde(&fin("msedge.exe", "Home / X - Microsoft Edge"), &siti, &[]), x);
+        // Edge scrive «Microsoft​ Edge» con uno spazio a larghezza zero.
+        assert_eq!(corrisponde(&fin("msedge.exe", "(3) Home / X - Microsoft\u{200b} Edge"), &siti, &[]), x);
+        assert_eq!(corrisponde(&fin("msedge.exe", "Xbox - Microsoft Edge"), &siti, &[]), None);
+        assert_eq!(corrisponde(&fin("chrome.exe", "Max / Xavier - Google Chrome"), &siti, &[]), None);
+        assert_eq!(corrisponde(&fin("chrome.exe", "Che cosa dice Twitter oggi - Google Chrome"), &siti, &[]), x);
+    }
+
+    #[test]
+    fn nome_del_browser_tolto() {
+        assert_eq!(titolo_senza_browser("Reddit — Mozilla Firefox"), "Reddit");
+        assert_eq!(titolo_senza_browser("YouTube - Google Chrome"), "YouTube");
+        assert_eq!(titolo_senza_browser("Home / X - Microsoft\u{200b} Edge"), "Home / X");
+        assert_eq!(titolo_senza_browser("Nota senza browser"), "Nota senza browser");
+        let siti = tutti();
+        assert_eq!(corrisponde(&fin("firefox.exe", "Reddit — Mozilla Firefox"), &siti, &[]), voce("reddit", "Reddit"));
+        // Una parola che si chiama come il browser non scatta dal suffisso.
+        let firefox = vec!["firefox".to_owned()];
+        assert_eq!(corrisponde(&fin("firefox.exe", "Notizie — Mozilla Firefox"), &siti, &firefox), None);
+        let chrome = vec!["chrome".to_owned()];
+        assert_eq!(corrisponde(&fin("chrome.exe", "Notizie - Google Chrome"), &siti, &chrome), None);
+        // …e nemmeno dal programma del browser: nel browser le parole guardano solo il titolo.
+        let edge = vec!["msedge".to_owned()];
+        assert_eq!(corrisponde(&fin("msedge.exe", "Notizie - Microsoft Edge"), &siti, &edge), None);
+    }
+
+    #[test]
+    fn parole_dell_utente() {
+        assert_eq!(parole("serie, a, ,tv "), (vec!["serie".to_owned(), "tv".to_owned()], true));
+        assert_eq!(parole("Serie, TV"), (vec!["serie".to_owned(), "tv".to_owned()], false));
+        assert_eq!(parole(""), (vec![], false));
+        assert_eq!(parole("tv, TV,"), (vec!["tv".to_owned()], false), "doppioni e virgola in fondo");
+        let tante: Vec<String> = (1..=25).map(|n| format!("p{n:02}")).collect();
+        let (p, ignorate) = parole(&tante.join(","));
+        assert_eq!(p.len(), 20);
+        assert!(ignorate);
+        assert_eq!(p[19], "p20");
+        // Al più 300 caratteri (caratteri, non byte).
+        let (p, ignorate) = parole(&"é".repeat(301));
+        assert_eq!(p, vec!["é".repeat(300)]);
+        assert!(ignorate);
+
+        let serie = parole("serie").0;
+        let siti = tutti();
+        assert_eq!(corrisponde(&fin("chrome.exe", "Serie A - Google Chrome"), &siti, &serie), voce("parola:serie", "Serie"));
+        assert_eq!(corrisponde(&fin("serie.exe", "qualunque"), &siti, &serie), voce("parola:serie", "Serie"));
+        // Fuori dal browser la parola non si cerca nel titolo.
+        assert_eq!(corrisponde(&fin("notepad.exe", "serie.txt - Blocco note"), &siti, &serie), None);
+        // La lista viene prima delle parole.
+        let you = parole("you").0;
+        assert_eq!(corrisponde(&youtube(), &siti, &you), voce("youtube", "YouTube"));
+        assert_eq!(corrisponde(&youtube(), &[], &you), voce("parola:you", "You"));
+        // Il nome di una parola che inizia con una lettera non ASCII.
+        let ele = parole("èlite").0;
+        assert_eq!(corrisponde(&fin("chrome.exe", "Èlite - Google Chrome"), &[], &ele), voce("parola:èlite", "Èlite"));
+    }
+
+    #[test]
+    fn non_chiede_due_volte_entro_due_secondi_e_mezzo() {
+        let mut g = acceso();
+        let t = Instant::now();
+        assert_eq!(g.davanti(youtube(), false, t), Decisione::Apri { voce: voce("youtube", "YouTube").unwrap(), finestra: youtube() });
+        assert_eq!(g.indietro(), Some(youtube()), "velo chiuso: il Niente che segue non viene dal velo");
+        assert_eq!(g.indietro(), None);
+        assert_eq!(g.davanti(youtube(), false, t + Duration::from_secs(1)), Decisione::Niente);
+        // Un'altra voce non aspetta.
+        assert!(apre(&g.davanti(fin("Discord.exe", "x"), false, t + Duration::from_secs(1))));
+        g.indietro();
+        // Il Niente di t + 1 s non ha spostato l'attesa: si conta dall'ultima richiesta (C18).
+        assert!(apre(&g.davanti(youtube(), false, t + Duration::from_millis(2600))));
+    }
+
+    #[test]
+    fn un_velo_alla_volta() {
+        let mut g = acceso();
+        let t = Instant::now();
+        assert!(apre(&g.davanti(youtube(), false, t)));
+        assert_eq!(g.davanti(fin("Discord.exe", "x"), false, t + Duration::from_secs(3)), Decisione::Niente);
+        assert_eq!(g.davanti(youtube(), false, t + Duration::from_secs(3)), Decisione::Niente);
+        assert_eq!(g.indietro(), Some(youtube()), "il velo è ancora quello di YouTube");
+        // Una finestra che non corrisponde non apre nulla.
+        assert_eq!(g.davanti(fin("notepad.exe", "Nota"), false, t + Duration::from_secs(4)), Decisione::Niente);
+    }
+
+    #[test]
+    fn apri_comunque_vale_per_minuti() {
+        let mut g = acceso();
+        let t = Instant::now();
+        assert!(!g.comunque(t), "nessun velo aperto");
+        assert!(apre(&g.davanti(youtube(), false, t)));
+        assert!(!g.comunque(t + Duration::from_secs(4)), "prima della fine del respiro");
+        assert!(!g.respiro_finito(t + Duration::from_secs(4)));
+        assert!(g.respiro_finito(t + Duration::from_secs(5)), "il velo è rimasto aperto");
+        let tc = t + Duration::from_secs(5);
+        assert!(g.comunque(tc));
+        assert!(!g.comunque(tc), "il velo è chiuso");
+        let cinque = Duration::from_secs(5 * 60);
+        assert_eq!(g.davanti(youtube(), false, tc + Duration::from_secs(3)), Decisione::Niente);
+        assert_eq!(g.davanti(youtube(), false, tc + cinque), Decisione::Niente);
+        // Le altre voci si fermano lo stesso.
+        assert!(apre(&g.davanti(fin("Discord.exe", "x"), false, tc + Duration::from_secs(10))));
+        g.indietro();
+        assert!(apre(&g.davanti(youtube(), false, tc + cinque + Duration::from_secs(1))));
+    }
+
+    #[test]
+    fn mai_col_permesso() {
+        let mut g = acceso();
+        let t = Instant::now();
+        assert_eq!(g.davanti(youtube(), true, t), Decisione::Niente);
+        // Il Niente del permesso non conta come richiesta.
+        assert!(apre(&g.davanti(youtube(), false, t)));
+        g.chiudi_senza_scelta();
+        assert_eq!(g.indietro(), None, "velo chiuso");
+        assert!(!g.comunque(t + Duration::from_secs(60)));
+        // La voce si può richiedere subito.
+        assert!(apre(&g.davanti(youtube(), false, t + Duration::from_millis(100))));
+    }
+
+    #[test]
+    fn spento_non_guarda() {
+        let t = Instant::now();
+        let mut g = Guardiano::da_config(&ConfigGuardiano::default());
+        assert!(!g.acceso());
+        for f in [youtube(), fin("Discord.exe", "x"), fin("msedge.exe", "Home / X - Microsoft Edge")] {
+            assert_eq!(g.davanti(f, false, t), Decisione::Niente);
+        }
+        g.imposta_focus(true);
+        assert!(g.acceso());
+        g.imposta_focus(false);
+        assert!(!g.acceso());
+
+        let mut g = acceso();
+        assert!(g.acceso());
+        g.imposta_modulo(false);
+        assert!(!g.acceso(), "Focus spento in MODULI: guardiano spento anche se «sempre» (D22, C16)");
+        g.imposta_focus(true);
+        assert!(!g.acceso());
+        assert_eq!(g.davanti(youtube(), false, t), Decisione::Niente);
+        g.imposta_modulo(true);
+        assert!(g.acceso());
+        assert!(apre(&g.davanti(youtube(), false, t)));
+    }
+
+    #[test]
+    fn limiti_della_configurazione() {
+        let con = |respiro, permesso_min| {
+            Guardiano::da_config(&ConfigGuardiano { sempre: true, respiro, permesso_min, ..Default::default() })
+        };
+        let g = con(7, 12);
+        assert_eq!((g.respiro, g.permesso), (Duration::from_secs(5), Duration::from_secs(5 * 60)));
+        let g = con(0, u32::MAX);
+        assert_eq!((g.respiro, g.permesso), (Duration::from_secs(5), Duration::from_secs(5 * 60)));
+        let g = con(3, 15);
+        assert_eq!((g.respiro, g.permesso), (Duration::from_secs(3), Duration::from_secs(15 * 60)));
+        let g = con(10, 30);
+        assert_eq!((g.respiro, g.permesso), (Duration::from_secs(10), Duration::from_secs(30 * 60)));
+        // Siti: `None` = tutti; un id sconosciuto si ignora; parole come `parole()`.
+        let g = Guardiano::da_config(&ConfigGuardiano::default());
+        assert_eq!(g.siti, tutti());
+        assert!(g.modulo && !g.acceso_focus && !g.acceso_sempre);
+        let g = Guardiano::da_config(&ConfigGuardiano {
+            siti: Some(vec!["discord".into(), "boh".into(), "youtube".into()]),
+            parole: "Serie, a".into(),
+            ..Default::default()
+        });
+        assert_eq!(g.siti, vec!["youtube", "discord"]);
+        assert_eq!(g.parole, vec!["serie"]);
+        let g = Guardiano::da_config(&ConfigGuardiano { siti: Some(vec![]), ..Default::default() });
+        assert!(g.siti.is_empty(), "lista vuota = nessun sito");
+    }
+
+    #[test]
+    fn respiro_e_scadenza() {
+        let mut g = acceso();
+        let t = Instant::now();
+        assert_eq!(g.scadenza(t), None, "nessun velo, nessuna sveglia");
+        assert!(!g.respiro_finito(t));
+        assert!(apre(&g.davanti(youtube(), false, t)));
+        assert_eq!(g.scadenza(t + Duration::from_secs(1)), Some(Duration::from_secs(4)), "la fine del respiro");
+        assert_eq!(g.scadenza(t + Duration::from_secs(5)), Some(Duration::from_secs(115)), "poi VELO_MASSIMO");
+        assert_eq!(g.scadenza(t + Duration::from_secs(200)), Some(Duration::ZERO));
+        g.chiudi_senza_scelta();
+        assert_eq!(g.scadenza(t + Duration::from_secs(200)), None);
+    }
+
+    #[test]
+    fn conteggi_azzerati_al_cambio_di_giorno() {
+        let mut oggi = ConfigOggi::default();
+        assert_eq!(conteggi_di(&oggi, "2026-12-15"), (0, 0, 0));
+        conta(&mut oggi, "2026-12-15", Conteggio::Fermata);
+        conta(&mut oggi, "2026-12-15", Conteggio::Indietro);
+        conta(&mut oggi, "2026-12-15", Conteggio::Comunque);
+        assert_eq!(conteggi_di(&oggi, "2026-12-15"), (1, 1, 1));
+        conta(&mut oggi, "2026-12-16", Conteggio::Fermata);
+        assert_eq!(conteggi_di(&oggi, "2026-12-16"), (1, 0, 0));
+        assert_eq!(oggi.data, "2026-12-16");
+        assert_eq!(conteggi_di(&oggi, "2026-12-17"), (0, 0, 0), "letti un altro giorno");
+        let mut ieri = ConfigOggi { data: "2026-12-15".into(), fermate: 4, indietro: 2, comunque: 1 };
+        assert_eq!(conteggi_di(&ieri, "2026-12-16"), (0, 0, 0));
+        conta(&mut ieri, "2026-12-15", Conteggio::Indietro);
+        assert_eq!(conteggi_di(&ieri, "2026-12-15"), (4, 3, 1));
+        let mut pieno = ConfigOggi { data: "2026-12-15".into(), fermate: u32::MAX, ..Default::default() };
+        conta(&mut pieno, "2026-12-15", Conteggio::Fermata);
+        assert_eq!(pieno.fermate, u32::MAX, "nessun traboccamento");
+
+        assert_eq!(riga_conteggi(3, 2, 0).as_deref(), Some("Oggi: 3 fermate · 2 volte indietro"));
+        assert_eq!(riga_conteggi(1, 1, 1).as_deref(), Some("Oggi: 1 fermata · 1 volta indietro · 1 aperta comunque"));
+        assert_eq!(riga_conteggi(5, 0, 2).as_deref(), Some("Oggi: 5 fermate · 0 volte indietro · 2 aperte comunque"));
+        assert_eq!(riga_conteggi(0, 0, 0), None);
+        assert_eq!(riga_conteggi(0, 3, 1), None);
+    }
+}

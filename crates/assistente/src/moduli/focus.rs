@@ -1225,14 +1225,31 @@ mod test {
         assert!(cfg.modalita.is_empty());
     }
 
-    /// C7: `in_config` scrive solo `scelta`, `modalita` e `corsa`; il resto del file non si tocca
-    /// (il JSON letto si rilegge con le chiavi che G3 aggiungerà: qui una chiave estranea si ignora).
+    /// C7: `in_config` scrive solo `scelta`, `modalita` e `corsa`; guardiano e conteggi del giorno
+    /// (G3.1), che non scrive, restano identici a prima.
     #[test]
-    fn in_config_non_tocca_il_resto() {
-        let json = r#"{"scelta":"gioco","guardiano":{"x":1},"oggi":{"a":2},"modalita":[],"corsa":null}"#;
-        let mut cfg: ConfigFocus = serde_json::from_str(json).unwrap();
-        in_config(Modalita::Sonno, &di_serie(), None, &mut cfg);
-        assert_eq!(cfg, ConfigFocus { scelta: "sonno".into(), ..Default::default() });
+    fn salvare_il_focus_non_tocca_il_guardiano() {
+        use casa_core::config::{ConfigGuardiano, ConfigOggi};
+        let guardiano = ConfigGuardiano {
+            sempre: true,
+            siti: Some(vec!["youtube".into(), "x".into()]),
+            parole: "serie, tv".into(),
+            respiro: 10,
+            permesso_min: 30,
+        };
+        let oggi = ConfigOggi { data: "2026-12-15".into(), fermate: 3, indietro: 2, comunque: 1 };
+        let mut cfg = ConfigFocus {
+            scelta: "gioco".into(),
+            guardiano: guardiano.clone(),
+            oggi: oggi.clone(),
+            ..Default::default()
+        };
+        let regole = di_serie().map(|r| Regole { blocca: !r.blocca, ..r });
+        in_config(Modalita::Sonno, &regole, None, &mut cfg);
+        assert_eq!(cfg.scelta, "sonno", "in_config ha scritto davvero");
+        assert_eq!(cfg.modalita.len(), 4, "e anche le regole");
+        assert_eq!(cfg.guardiano, guardiano);
+        assert_eq!(cfg.oggi, oggi);
     }
 
     #[test]

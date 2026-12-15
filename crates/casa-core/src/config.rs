@@ -91,11 +91,52 @@ pub struct ConfigFocus {
     pub modalita: Vec<ConfigModalita>,
     /// La corsa in corso (che corre o in pausa), per riprenderla dopo un riavvio.
     pub corsa: Option<ConfigCorsa>,
+    /// Il guardiano (G3.1): liste, parole, respiro e «apri comunque». `in_config` del Focus non
+    /// lo scrive (C7).
+    pub guardiano: ConfigGuardiano,
+    /// I conteggi del giorno del guardiano (G3.1, D20). Mai titoli, siti o app aperti.
+    pub oggi: ConfigOggi,
+}
+
+/// Le scelte del guardiano. `casa-core` legge e basta: `respiro` fuori da 3/5/10 e `permesso_min`
+/// fuori da 5/15/30 li riporta a 5 `Guardiano::da_config` dell'assistente (C17, T11).
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(rename_all = "camelCase", default)]
+pub struct ConfigGuardiano {
+    /// «Guardiano sempre acceso», anche fuori dalle modalità con «Blocca».
+    pub sempre: bool,
+    /// Gli id dei siti e delle app accesi; `None` = tutti quelli della lista (di serie).
+    pub siti: Option<Vec<String>>,
+    /// Le parole proprie dell'utente, come le ha scritte (separate da virgola).
+    pub parole: String,
+    /// Secondi del respiro prima di «Apri comunque».
+    pub respiro: u32,
+    /// Minuti per cui «Apri comunque» vale.
+    pub permesso_min: u32,
+}
+
+impl Default for ConfigGuardiano {
+    fn default() -> ConfigGuardiano {
+        ConfigGuardiano { sempre: false, siti: None, parole: String::new(), respiro: 5, permesso_min: 5 }
+    }
+}
+
+/// I conteggi di un giorno (data locale «AAAA-MM-GG»): fermate, volte tornato indietro, aperture
+/// comunque. Un giorno diverso da oggi vale zero (lo decide l'assistente).
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq, Default)]
+#[serde(rename_all = "camelCase", default)]
+pub struct ConfigOggi {
+    pub data: String,
+    pub fermate: u32,
+    pub indietro: u32,
+    pub comunque: u32,
 }
 
 /// Legge la sezione `focus` senza mai far fallire il resto della configurazione (T11): un valore
 /// illeggibile (tipo sbagliato, fuori intervallo, `"focus": "boh"`) ripiega sul default di quella
-/// sola parte: la sezione, `scelta`, la `corsa` o la singola voce di `modalita`.
+/// sola parte: la sezione, `scelta`, la `corsa`, la singola voce di `modalita`, il `guardiano` o i
+/// conteggi di `oggi` (G3.1). Ogni chiave nuova di `ConfigFocus` va letta anche qui, o si
+/// perderebbe a ogni lettura.
 fn focus_tollerante<'de, D: serde::Deserializer<'de>>(d: D) -> Result<ConfigFocus, D::Error> {
     let v = Value::deserialize(d)?;
     let Some(o) = v.as_object() else { return Ok(ConfigFocus::default()) };
@@ -107,6 +148,8 @@ fn focus_tollerante<'de, D: serde::Deserializer<'de>>(d: D) -> Result<ConfigFocu
             .map(|a| a.iter().filter_map(|x| serde_json::from_value(x.clone()).ok()).collect())
             .unwrap_or_default(),
         corsa: o.get("corsa").and_then(|c| serde_json::from_value(c.clone()).ok()),
+        guardiano: o.get("guardiano").and_then(|g| serde_json::from_value(g.clone()).ok()).unwrap_or_default(),
+        oggi: o.get("oggi").and_then(|g| serde_json::from_value(g.clone()).ok()).unwrap_or_default(),
     })
 }
 

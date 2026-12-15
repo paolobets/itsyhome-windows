@@ -14,6 +14,9 @@ pub mod casa;
 pub mod collegamenti;
 pub mod focus;
 pub mod fuori_servizio;
+// Il guardiano del Focus esiste solo su Windows (G3, C13); nei test si compila ovunque.
+#[cfg(any(windows, test))]
+pub mod guardiano;
 pub mod misura;
 pub mod modulo;
 // La Musica esiste solo su Windows (G1); nei test si compila ovunque.

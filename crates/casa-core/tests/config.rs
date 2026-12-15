@@ -284,6 +284,82 @@ fn focus_rotto_non_cancella_il_resto() {
     assert!(c.focus.corsa.is_none());
 }
 
+fn leggi_json(json: &str) -> Config {
+    let d = tempfile::tempdir().unwrap();
+    std::fs::write(d.path().join("assistente.json"), json).unwrap();
+    ConfigStore::apri(d.path()).leggi()
+}
+
+/// G3.1: senza `guardiano` il guardiano vale il predefinito (spento, tutti i siti, respiro 5,
+/// «apri comunque» 5 min); `respiro: 7` si legge 7: i limiti sono di `Guardiano::da_config` (C17).
+#[test]
+fn guardiano_assente_vale_predefinito() {
+    let c = leggi_json(r#"{ "favorites": ["a"], "focus": { "scelta": "studio" } }"#);
+    assert_eq!(c.favorites, vec!["a"]);
+    assert_eq!(c.focus.scelta, "studio");
+    let g = &c.focus.guardiano;
+    assert!(!g.sempre && g.siti.is_none() && g.parole.is_empty(), "{g:?}");
+    assert_eq!((g.respiro, g.permesso_min), (5, 5));
+    assert_eq!(c.focus.oggi, ConfigOggi::default());
+    assert_eq!(ConfigGuardiano::default(), *g);
+    let c = leggi_json(r#"{ "focus": { "guardiano": { "respiro": 7 } } }"#);
+    assert_eq!(c.focus.guardiano.respiro, 7);
+    assert_eq!(c.focus.guardiano.permesso_min, 5);
+}
+
+/// G3.1 (M2 della revisione di G2): la lettura tollerante del Focus legge anche guardiano e
+/// conteggi, altrimenti si perderebbero a ogni lettura; salvati e riletti uguali.
+#[test]
+fn guardiano_e_conteggi_conservati() {
+    let c = leggi_json(
+        r#"{ "focus": { "scelta": "gioco",
+            "guardiano": { "sempre": true, "siti": ["youtube", "x"], "parole": "serie, tv", "respiro": 10, "permessoMin": 30 },
+            "oggi": { "data": "2026-12-15", "fermate": 3, "indietro": 2, "comunque": 1 } } }"#,
+    );
+    let atteso = ConfigGuardiano {
+        sempre: true,
+        siti: Some(vec!["youtube".into(), "x".into()]),
+        parole: "serie, tv".into(),
+        respiro: 10,
+        permesso_min: 30,
+    };
+    assert_eq!(c.focus.scelta, "gioco");
+    assert_eq!(c.focus.guardiano, atteso);
+    assert_eq!(c.focus.oggi, ConfigOggi { data: "2026-12-15".into(), fermate: 3, indietro: 2, comunque: 1 });
+    // Salvati e riletti dal file vero.
+    let d = tempfile::tempdir().unwrap();
+    let st = ConfigStore::apri(d.path());
+    st.salva(&c).unwrap();
+    let testo = std::fs::read_to_string(d.path().join("assistente.json")).unwrap();
+    assert!(testo.contains(r#""permessoMin": 30"#), "{testo}");
+    assert_eq!(st.leggi(), c, "riletto uguale");
+}
+
+/// G3.1, T11: una parte rotta (guardiano o conteggi) torna al predefinito da sola; il resto del
+/// Focus e della configurazione resta.
+#[test]
+fn guardiano_o_conteggi_rotti_solo_loro_al_predefinito() {
+    let oggi_buono = r#""oggi": { "data": "2026-12-15", "fermate": 4 }"#;
+    let guardiano_buono = r#""guardiano": { "sempre": true, "parole": "serie" }"#;
+    // Guardiano rotto, conteggi buoni.
+    for rotto in [r#""guardiano": "boh""#, r#""guardiano": { "respiro": "x" }"#, r#""guardiano": { "respiro": -1 }"#, r#""guardiano": 7"#] {
+        let c = leggi_json(&format!(r#"{{ "favorites": ["a"], "focus": {{ "scelta": "sonno", {rotto}, {oggi_buono} }} }}"#));
+        assert_eq!(c.favorites, vec!["a"], "{rotto}");
+        assert_eq!(c.focus.scelta, "sonno", "{rotto}");
+        assert_eq!(c.focus.guardiano, ConfigGuardiano::default(), "{rotto}");
+        assert_eq!(c.focus.oggi.fermate, 4, "{rotto}");
+        assert_eq!(c.focus.oggi.data, "2026-12-15", "{rotto}");
+    }
+    // Conteggi rotti, guardiano buono.
+    for rotto in [r#""oggi": "boh""#, r#""oggi": { "fermate": -3 }"#, r#""oggi": { "data": 5 }"#] {
+        let c = leggi_json(&format!(r#"{{ "focus": {{ "scelta": "sonno", {guardiano_buono}, {rotto} }} }}"#));
+        assert_eq!(c.focus.scelta, "sonno", "{rotto}");
+        assert_eq!(c.focus.oggi, ConfigOggi::default(), "{rotto}");
+        assert!(c.focus.guardiano.sempre, "{rotto}");
+        assert_eq!(c.focus.guardiano.parole, "serie", "{rotto}");
+    }
+}
+
 /// M2 Task 4: i lati salvati e riletti; i sensori scelti sono quelli col prefisso.
 #[test]
 fn lati_salvati_e_sensori_scelti() {
