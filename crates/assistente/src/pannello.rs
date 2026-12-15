@@ -73,7 +73,7 @@ thread_local! {
 }
 
 /// Le icone che Rust passa all'interfaccia: un solo elenco, nome e SVG insieme.
-const ICONE_SVG: [(&str, &[u8]); 33] = [
+const ICONE_SVG: [(&str, &[u8]); 29] = [
     ("panoramica", include_bytes!("../assets/icone/panoramica.svg")),
     // Il modulo Agenti (ridisegno F1): il terminale di Lucide (ISC).
     ("agenti", include_bytes!("../assets/icone/lucide/terminal.svg")),
@@ -86,15 +86,11 @@ const ICONE_SVG: [(&str, &[u8]); 33] = [
     // Le azioni della carta Musica (G1, Task 2; Lucide «play» e «pause», ISC).
     ("play", include_bytes!("../assets/icone/lucide/play.svg")),
     ("pause", include_bytes!("../assets/icone/lucide/pause.svg")),
-    // Il modulo Focus (G2, Task 1; Lucide, ISC): il timer per il modulo, il quadrato di «Ferma»,
-    // le quattro modalità (`focus::Modalita::icona`: briefcase, book-open, moon, gamepad-2) e le
-    // righe-interruttore della pagina (lo scudo di «Blocca…», il campanello di «Solo Claude»).
+    // Il modulo Focus (G2; Lucide, ISC): il timer per il modulo, il quadrato di «Ferma» e le
+    // righe-interruttore della pagina (lo scudo di «Blocca…», il campanello di «Solo Claude»; la
+    // musica è la nota qui sopra). Le righe dell'elenco delle modalità non hanno icona.
     ("focus", include_bytes!("../assets/icone/lucide/timer.svg")),
     ("square", include_bytes!("../assets/icone/lucide/square.svg")),
-    ("lavoro", include_bytes!("../assets/icone/lucide/briefcase.svg")),
-    ("studio", include_bytes!("../assets/icone/lucide/book-open.svg")),
-    ("sonno", include_bytes!("../assets/icone/lucide/moon.svg")),
-    ("gioco", include_bytes!("../assets/icone/lucide/gamepad-2.svg")),
     ("scudo", include_bytes!("../assets/icone/lucide/shield.svg")),
     ("campanello", include_bytes!("../assets/icone/lucide/bell.svg")),
     // Fonte «prova» delle voci in attesa (un campanello).
@@ -964,8 +960,8 @@ mod test {
         });
         assert!(r.moduli_ui().iter().any(|m| m.id == "musica"), "la carta resta");
         assert_eq!(r.ordine_id()[1], "musica", "e l'ordine dell'utente (pillola, ricerca)");
-        // Il registro vero: su Windows c'è la Musica, ma le schede restano cinque.
-        assert_eq!(schede_ui(&Registro::nuovo(&[]), "panoramica").len(), 5);
+        // Il registro vero: su Windows c'è la Musica, ma le schede restano sei (col Focus, G2.5).
+        assert_eq!(schede_ui(&Registro::nuovo(&[]), "panoramica").len(), 6);
     }
 
     #[test]
@@ -975,10 +971,10 @@ mod test {
         // Sulla scheda il nome breve maiuscolo, per Narrator il nome intero.
         let nomi: Vec<String> = voci.iter().map(|v| v.nome.to_string()).collect();
         // Su ogni sistema le stesse schede: la Musica di Windows non ha una pagina, quindi nemmeno
-        // una scheda (`modulo_senza_pagina_senza_scheda`).
-        assert_eq!(ids, ["panoramica", "agenti", "casa", "pc", "collegamenti"]);
-        assert_eq!(nomi, ["PANORAMICA", "AGENTI", "CASA", "PC", "COLLEG."]);
-        assert_eq!(voci[4].narratore, "Collegamenti, scheda 5 di 5");
+        // una scheda (`modulo_senza_pagina_senza_scheda`); il Focus sì (G2.5).
+        assert_eq!(ids, ["panoramica", "agenti", "focus", "casa", "pc", "collegamenti"]);
+        assert_eq!(nomi, ["PANORAMICA", "AGENTI", "FOCUS", "CASA", "PC", "COLLEG."]);
+        assert_eq!(voci[5].narratore, "Collegamenti, scheda 6 di 6");
         for app in voci.iter() {
             let dimensioni = app.icona.size();
             assert!(dimensioni.width > 0 && dimensioni.height > 0, "icona di {}", app.id);

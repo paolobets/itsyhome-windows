@@ -1,9 +1,8 @@
 //! La ritirata: la pillola diventa una linea 300 × 5 al bordo alto, con clic passanti. Entra e
-//! esce dal menu «⋯» del pannello (o dell'icona nella barra, se accesa) o con
-//! Ctrl+Alt+Maiusc+I; esce anche tenendo il mouse sulla linea per 450 ms (TwoCode) e da sola
-//! all'arrivo di un bloccante. Il Gioco del Focus la accende come fonte a sé (`per_focus`, G2.4).
-//! Non si ricorda al riavvio. Logica pura: il tempo e la posizione del
-//! mouse arrivano dal chiamante.
+//! esce dal menu «⋯» del pannello (o dell'icona nella barra, se accesa) o con Ctrl+Alt+Maiusc+I;
+//! esce anche tenendo il mouse sulla linea per 450 ms (TwoCode) e da sola all'arrivo di un
+//! bloccante. Il Gioco del Focus la accende come fonte a sé (`per_focus`, G2.4). Non si ricorda al
+//! riavvio. Logica pura: il tempo e la posizione del mouse arrivano dal chiamante.
 
 use crate::attenzione::Livello;
 use crate::finestre::RettangoloFisico;

@@ -77,12 +77,17 @@ impl Ponte {
             "casa" => Some("casa"),
             "collegamenti" => Some("collegamenti"),
             "pc" => Some("pc"),
+            "focus" => Some("focus"),
             _ => None,
         };
         if self.pagina_aperta.get() == nuova {
             return;
         }
-        self.pagina_aperta.set(nuova);
+        // La pagina Focus lasciata toglie prima le sue righe (se sono ancora sue: Agenti che si apre
+        // ha già scritto le sue), poi l'entrante si scrive (C10 di D10).
+        if self.pagina_aperta.replace(nuova) == Some("focus") {
+            self.chiudi_pagina_focus();
+        }
         if self.misure_valori.row_count() + self.misure_righe.row_count() > 0 {
             self.misure_valori.set_vec(Vec::new());
             self.misure_righe.set_vec(Vec::new());
@@ -112,6 +117,7 @@ impl Ponte {
         }
         self.scrivi_pagina_casa();
         self.scrivi_pagina_collegamenti();
+        self.segui_pagina_focus();
     }
 
     /// Un dato della casa è cambiato (stato, dati, un tocco, un esito, un'attesa scaduta, la

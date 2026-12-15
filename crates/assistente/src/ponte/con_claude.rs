@@ -85,6 +85,13 @@ pub(super) struct Pendente {
     sequenza: u64,
 }
 
+/// Le righe dell'impianto Elenco + dettaglio sono di Agenti (G2.5, C10 di D10): `elenco-modulo`
+/// «agenti» e il nome dell'elenco «Sessioni», prima delle righe. Solo a vista Agenti aperta.
+fn scrivi_elenco_di_agenti(p: &crate::Pannello) {
+    scrivi_se_cambia(p.get_elenco_modulo(), "agenti".into(), |v| p.set_elenco_modulo(v));
+    scrivi_se_cambia(p.get_nome_elenco(), "Sessioni".into(), |v| p.set_nome_elenco(v));
+}
+
 /// L'unico cliente che il tubo accetta: `isola-hook.exe` nella cartella di `exe`; in prova, se
 /// data, la variabile `ITSYHOME_AIUTANTE_ATTESO` (passata: i test non leggono l'ambiente).
 fn cliente_atteso(exe: &Path, in_prova: bool, variabile: Option<OsString>) -> PathBuf {
@@ -1058,6 +1065,9 @@ impl Ponte {
         if si {
             self.elenco_righe.set_vec(Vec::new());
             if let Some(p) = self.pannello.borrow().upgrade() {
+                // Le righe (vuote, poi le sessioni) sono di Agenti (G2.5, C10 di D10: il modello è
+                // condiviso col Focus).
+                scrivi_elenco_di_agenti(&p);
                 // La prima riga scelta, il fuoco sull'elenco.
                 p.set_elenco_fuoco(0);
                 p.set_elenco_lato(0);
@@ -1285,6 +1295,7 @@ impl Ponte {
             esito_alle: self.riprova_claude_alle.borrow().clone(),
         });
         let stato = pagina_agenti::stato_con_aggiornamento(collegato, voci.len(), da_aggiornare.as_ref());
+        scrivi_elenco_di_agenti(&p);
         let n = super::aggiorna_modello(&self.elenco_righe, voci);
         self.casa.diagnosi().conta_n(Contatore::ui_righe, n);
         scrivi_se_cambia(p.get_elenco_fuoco(), nuovo_fuoco as i32, |v| p.set_elenco_fuoco(v));

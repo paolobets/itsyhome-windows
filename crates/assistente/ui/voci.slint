@@ -266,6 +266,42 @@ export struct ContenutoLatoUi {
 // Tutto già pronto da `moduli::pagina_agenti`. Niente array nelle strutture (si confrontano prima
 // di scriverle): il dettaglio ha tre posti fissi, la sintesi due posti di limite.
 
+// ─── Il dettaglio con un valore (G2.5, D10: la pagina Focus) ──────────────────────────────────
+// Qui sì due array, ma sono sempre gli stessi due modelli del ponte (riscritti riga per riga): la
+// struttura si confronta per puntatore sui modelli e per valore sul resto, quindi si scrive solo se
+// cambia un testo.
+
+// Un pulsante del dettaglio: `id` dell'azione, `primario` = bianco (uno solo, il primo).
+export struct PulsanteDettaglioUi {
+    id: string,
+    testo: string,
+    primario: bool,
+}
+
+// Una riga-interruttore del dettaglio (alta 40, come le righe della pagina PC): la riga intera è
+// l'interruttore; `testo` è anche il nome per Narrator; `attivo` falso = si vede ma non si aziona.
+export struct InterruttoreDettaglioUi {
+    id: string,
+    icona: image,
+    testo: string,
+    acceso: bool,
+    attivo: bool,
+}
+
+// Il dettaglio con un valore (`moduli::focus::dettaglio`): il valore grande in mono e il suo nome
+// per Narrator, la riga sotto, `ruotabile` (rotella e ↑/↓ lo cambiano: è uno spinbox), fino a tre
+// pulsanti, fino a tre righe-interruttore, la nota e il piede (vuoto = non c'è).
+export struct DettaglioValoreUi {
+    valore: string,
+    narratore-valore: string,
+    sotto: string,
+    ruotabile: bool,
+    pulsanti: [PulsanteDettaglioUi],
+    interruttori: [InterruttoreDettaglioUi],
+    nota: string,
+    piede: string,
+}
+
 // Un campo del dettaglio di una riga: «Contesto» «42 %»; `caldo`: il valore nel colore del tono
 // attivo. Etichetta vuota = posto vuoto.
 export struct CampoDettaglioUi {

@@ -60,7 +60,7 @@ import { Tema, Movimento, Moto } from "tema.slint";
 import { Occhi } from "faccia.slint";
 import { Anello, Fuoco, Fuochi, Inerzia } from "componenti.slint";
 import { ContornoIsola, RigaAlta, Barra } from "guscio/cornice.slint";
-import { SchedaBarraUi, PulsanteUi, VoceAttesaUi, RigaCodaUi, RisultatoUi, UmoreUi, VoceMenuUi, SchermoMenuUi, ModuloUi, CompattoUi, TonoModuloUi, LivelloUi, RigaModuloUi, SintesiUi, StatoPaginaUi, TipoStatoPaginaUi, CardUi, FiltroUi, MisuraUi, RigaMisuraUi, TipoRigaMisuraUi } from "voci.slint";
+import { SchedaBarraUi, PulsanteUi, VoceAttesaUi, RigaCodaUi, RisultatoUi, UmoreUi, VoceMenuUi, SchermoMenuUi, ModuloUi, CompattoUi, TonoModuloUi, LivelloUi, RigaModuloUi, DettaglioValoreUi, SintesiUi, StatoPaginaUi, TipoStatoPaginaUi, CardUi, FiltroUi, MisuraUi, RigaMisuraUi, TipoRigaMisuraUi } from "voci.slint";
 import { ImpiantoElenco } from "impianti/elenco.slint";
 import { ImpiantoElencoDettaglio, GeometriaElencoDettaglio } from "impianti/elenco_dettaglio.slint";
 import { ImpiantoComandi } from "impianti/comandi.slint";
@@ -188,6 +188,20 @@ export component Pannello inherits Window {
     // Dove sta il fuoco da tastiera nella pagina: -1 l'azione della testata, 0 l'elenco (o il
     // pulsante dello stato), 1 il pulsante del dettaglio. Si legge sempre in `elenco-lato-valido`.
     in-out property <int> elenco-lato: 0;
+    // G2.5 (C10 di D10): l'impianto Elenco + dettaglio ha un solo modello di righe, condiviso fra
+    // Agenti e Focus: `elenco-modulo` dice di chi sono le righe scritte («agenti» o «focus»; Rust lo
+    // scrive prima delle righe), e ogni pagina mostra solo le sue. `nome-elenco` è il nome
+    // dell'elenco per Narrator («Sessioni», «Modalità»).
+    in property <string> elenco-modulo: "agenti";
+    in property <string> nome-elenco: "Sessioni";
+    // La pagina Focus (G2.5, D10): il dettaglio con un valore, l'ordine di Tab nel dettaglio
+    // (`focus::ordine_dettaglio`: 0 il valore, 10 + i i pulsanti, 20 + i gli interruttori) e il
+    // bersaglio del dettaglio col fuoco (uno di quei numeri; non più presente vale il primo).
+    in property <DettaglioValoreUi> focus-dettaglio;
+    in property <[int]> focus-ordine;
+    in-out property <int> dettaglio-fuoco: -1;
+    // La rotella o ↑/↓ sul valore di una pagina (modulo, scatti: + in su).
+    callback ruota-valore(string, int);
     // Il volume del PC nella pagina PC (M2, Task 7) e nella barra (ridisegno F1):
     // `volume-disponibile` solo su Windows con un'uscita audio (altrimenti la riga e il pulsante
     // non ci sono); `volume` 0..1 lo scrive Rust (stato letto) e il cursore o la rotella (subito,
@@ -771,7 +785,9 @@ export component Pannello inherits Window {
     // stessa sessione o sulla più vicina). Il lato col fuoco vale solo se il suo elemento c'è:
     // «Dettagli» sparito (la chiave tolta) o un dettaglio senza pulsante riportano all'elenco;
     // senza elenco il fuoco sta sul pulsante dello stato, o su quello della testata.
-    property <bool> elenco-pieno: elenco-stato.tipo == TipoStatoPaginaUi.pieno && elenco-righe.length > 0;
+    // Le righe del Focus (`elenco-modulo`) non sono mai di Agenti: con quelle, niente elenco qui.
+    property <bool> elenco-pieno: elenco-modulo == "agenti" && elenco-stato.tipo == TipoStatoPaginaUi.pieno
+        && elenco-righe.length > 0;
     property <bool> elenco-testata: elenco-sintesi.azione-testo != "";
     property <bool> elenco-stato-azione: !elenco-pieno && elenco-stato.azione-testo != "";
     // Fuori servizio anche in Agenti («Claude Code da aggiornare»): la seconda azione grigia
@@ -835,6 +851,34 @@ export component Pannello inherits Window {
         zona = Zona.contenuto;
         permesso-chiesto = voce;
         entra-agenti-permesso();
+    }
+    // ─── Focus (G2.5, D10) ───
+    // Le righe sono del Focus solo con `elenco-modulo` «focus». La riga scelta è la modalità (la
+    // scrive Rust; ↑/↓ e il clic la chiedono con `focus.scegli`). Nel dettaglio il bersaglio col
+    // fuoco è un numero di `focus-ordine` (Rust); uno non più presente (il pulsante premuto ha
+    // cambiato i pulsanti) passa al primo pulsante, o al primo bersaglio.
+    property <bool> focus-pieno: elenco-modulo == "focus" && elenco-righe.length > 0;
+    property <int> focus-n: min(7, focus-ordine.length);
+    pure function focus-posto(b: int) -> int {
+        return focus-n > 0 && focus-ordine[0] == b ? 0 : focus-n > 1 && focus-ordine[1] == b ? 1
+            : focus-n > 2 && focus-ordine[2] == b ? 2 : focus-n > 3 && focus-ordine[3] == b ? 3
+            : focus-n > 4 && focus-ordine[4] == b ? 4 : focus-n > 5 && focus-ordine[5] == b ? 5
+            : focus-n > 6 && focus-ordine[6] == b ? 6 : -1;
+    }
+    property <int> focus-bersaglio: focus-n == 0 ? -1 : focus-posto(dettaglio-fuoco) >= 0 ? dettaglio-fuoco
+        : focus-posto(10) >= 0 ? 10 : focus-ordine[0];
+    // Il lato col fuoco: 1 (il dettaglio) solo se il dettaglio ha un bersaglio.
+    property <int> focus-lato: elenco-lato == 1 && focus-n > 0 ? 1 : 0;
+    // La riga scelta col clic o con ↑/↓: la modalità si chiede a Rust.
+    function focus-scegli(i: int) {
+        elenco-fuoco = i;
+        elenco-lato = 0;
+        root.azione-pagina("focus", "focus.scegli", elenco-righe[i].id);
+    }
+    // Il bersaglio del dettaglio nel posto `k` dell'ordine (dentro i limiti).
+    function focus-vai(k: int) {
+        elenco-lato = 1;
+        dettaglio-fuoco = focus-ordine[max(0, min(k, focus-n - 1))];
     }
     // ─── Misure (pagina PC) ───
     // Le righe valgono solo con la pagina piena (le misure scritte da Rust); l'azione della testata
@@ -944,9 +988,11 @@ export component Pannello inherits Window {
             // («Aggiungi un collegamento» se non ce ne sono) o quello della testata («Modifica»).
             // PC: l'azione della testata e i comandi delle righe, se ci sono.
             // Agenti: le righe, il pulsante dello stato («Collega») o quello della testata.
+            // Focus: le quattro modalità e il dettaglio (sempre, anche nell'istante prima che Rust
+            // scriva le righe).
             // Coda: le righe, o «Torna alla Panoramica» se è vuota.
             // HIRIS: «Torna alla Panoramica».
-            return vista == "panoramica" || vista == "coda" || vista == "hiris"
+            return vista == "panoramica" || vista == "coda" || vista == "hiris" || vista == "focus"
                 // (Comandi coi dati non ancora scritti da Rust, nell'istante in cui la vista cambia:
                 // il contenuto c'è, il fuoco non va alle schede.)
                 || (pagina-comandi && (!comandi-qui || n-filtri > 0 || n-card > 0 || n-scene > 0 || comandi-stato-azione || comandi-testata))
@@ -1060,6 +1106,27 @@ export component Pannello inherits Window {
                 return;
             }
         }
+        // Focus: Tab passa dalla riga scelta ai bersagli del dettaglio nell'ordine di Rust
+        // (`focus-ordine`), poi lascia il contenuto (Maiusc+Tab al contrario).
+        if (zona == Zona.contenuto && vista == "focus" && focus-pieno) {
+            let k = focus-posto(focus-bersaglio);
+            if (avanti && focus-lato == 0 && focus-n > 0) {
+                focus-vai(0);
+                return;
+            }
+            if (avanti && focus-lato == 1 && k + 1 < focus-n) {
+                focus-vai(k + 1);
+                return;
+            }
+            if (!avanti && focus-lato == 1 && k > 0) {
+                focus-vai(k - 1);
+                return;
+            }
+            if (!avanti && focus-lato == 1) {
+                elenco-lato = 0;
+                return;
+            }
+        }
         // Coda: Tab passa dai filtri alla riga col fuoco, poi ai suoi pulsanti, poi lascia il
         // contenuto (Maiusc+Tab al contrario: dai pulsanti alla riga, ai filtri).
         if (zona == Zona.contenuto && vista == "coda" && !coda-aperta-valida) {
@@ -1101,6 +1168,14 @@ export component Pannello inherits Window {
         }
         if (zona == Zona.contenuto && vista == "agenti" && !elenco-pieno) {
             fuoco-stato = !avanti && elenco-stato-azione2 ? 1 : 0;
+        }
+        // Focus: avanti dalla riga scelta, indietro dall'ultimo bersaglio del dettaglio.
+        if (zona == Zona.contenuto && vista == "focus") {
+            if (avanti || focus-n == 0) {
+                elenco-lato = 0;
+            } else {
+                focus-vai(focus-n - 1);
+            }
         }
         if (zona == Zona.contenuto && vista == "pc") {
             let n = avanti ? misure-dopo(-1) : misure-prima(8);
@@ -1687,6 +1762,7 @@ export component Pannello inherits Window {
         coda-lato = 1;
         fuoco-filtro-coda = filtro-coda;
         elenco-lato = 0;
+        dettaglio-fuoco = -1;
         chiudi-permesso();
         if (!ha-zona(zona)) {
             zona = ha-zona(Zona.contenuto) ? Zona.contenuto : Zona.dock;
@@ -1700,6 +1776,8 @@ export component Pannello inherits Window {
             chiudi-permesso();
         } else if (vista == "agenti" && elenco-lato-valido == 1) {
             // Dal dettaglio all'elenco, sulla sua riga.
+            elenco-lato = 0;
+        } else if (vista == "focus" && focus-lato == 1) {
             elenco-lato = 0;
         } else if (puo-tornare-al-filtro) {
             torna-al-filtro-iniziale();
@@ -1827,6 +1905,53 @@ export component Pannello inherits Window {
         }
     }
 
+    // Frecce nella pagina Focus. Nell'elenco ↑/↓ scelgono la modalità, → entra nel dettaglio. Nel
+    // dettaglio, sul valore ↑/↓ lo cambiano (`ruota-valore`, ±1 scatto); sugli altri bersagli
+    // passano al precedente o al seguente; ← torna all'elenco.
+    function freccia-focus(k: string) {
+        if (!focus-pieno) {
+            return;
+        }
+        let riga = max(0, min(elenco-fuoco, elenco-righe.length - 1));
+        if (focus-lato == 0) {
+            if (k == Key.UpArrow && riga > 0) {
+                focus-scegli(riga - 1);
+            } else if (k == Key.DownArrow && riga + 1 < elenco-righe.length) {
+                focus-scegli(riga + 1);
+            } else if (k == Key.RightArrow && focus-n > 0) {
+                focus-vai(0);
+            }
+            return;
+        }
+        let posto = focus-posto(focus-bersaglio);
+        if (k == Key.LeftArrow) {
+            elenco-lato = 0;
+        } else if (focus-bersaglio == 0 && (k == Key.UpArrow || k == Key.DownArrow)) {
+            root.ruota-valore("focus", k == Key.UpArrow ? 1 : -1);
+        } else if (k == Key.UpArrow && posto > 0) {
+            focus-vai(posto - 1);
+        } else if (k == Key.DownArrow && posto + 1 < focus-n) {
+            focus-vai(posto + 1);
+        }
+    }
+
+    // Invio / Spazio nella pagina Focus: sulla riga la sceglie, su un pulsante lo preme, su una
+    // riga-interruttore la commuta (solo se si aziona: in corsa non è nell'ordine). Sul valore
+    // nulla (si cambia con ↑/↓).
+    function attiva-focus() {
+        if (!focus-pieno) {
+            return;
+        }
+        let b = focus-bersaglio;
+        if (focus-lato == 0) {
+            focus-scegli(max(0, min(elenco-fuoco, elenco-righe.length - 1)));
+        } else if (b >= 10 && b < 20) {
+            root.azione-pagina("focus", focus-dettaglio.pulsanti[b - 10].id, "");
+        } else if (b >= 20 && focus-dettaglio.interruttori[b - 20].attivo) {
+            root.azione-pagina("focus", "focus.interruttore", focus-dettaglio.interruttori[b - 20].id);
+        }
+    }
+
     function freccia(k: string) {
         if (zona == Zona.dock) {
             dal-dock = false;
@@ -1884,6 +2009,8 @@ export component Pannello inherits Window {
             freccia-misure(k);
         } else if (zona == Zona.contenuto && vista == "agenti") {
             freccia-agenti(k);
+        } else if (zona == Zona.contenuto && vista == "focus") {
+            freccia-focus(k);
         }
     }
 
@@ -1921,6 +2048,8 @@ export component Pannello inherits Window {
             attiva-panoramica(false);
         } else if (vista == "agenti") {
             attiva-agenti();
+        } else if (vista == "focus") {
+            attiva-focus();
         } else if (vista == "coda") {
             // Vuota: «Torna alla Panoramica». Sulla riga Invio entra nei pulsanti (su «Nega»), su un
             // pulsante lo preme, mai se è un consenso.
@@ -2409,6 +2538,7 @@ export component Pannello inherits Window {
                         width: parent.width;
                         height: parent.height;
                         righe: root.elenco-righe;
+                        nome-elenco: root.nome-elenco;
                         dettaglio-permesso: root.agenti-con-permesso;
                         fuoco: root.elenco-riga;
                         lato: root.elenco-lato-valido;
@@ -2441,6 +2571,53 @@ export component Pannello inherits Window {
                         azione2 => {
                             da-tastiera = false;
                             root.azione-pagina("agenti", root.elenco-stato.azione2-id, "");
+                        }
+                    }
+                }
+
+                // La pagina Focus (G2.5, D10): Elenco + dettaglio con le righe delle quattro
+                // modalità (solo con `elenco-modulo` «focus») e il dettaglio con un valore. La testata
+                // dice il fatto del Focus («Focus pronto», «Lavoro fino alle 15:42»).
+                if vista == "focus": Rectangle {
+                    width: parent.width;
+                    height: parent.height;
+
+                    TestataPagina {
+                        x: 0;
+                        y: 0;
+                        width: parent.width;
+                        titolo: root.elenco-modulo == "focus" ? root.elenco-sintesi.titolo : "";
+                        tono: root.elenco-modulo == "focus" ? root.elenco-sintesi.tono : TonoModuloUi.calmo;
+                    }
+
+                    if root.focus-pieno: ImpiantoElencoDettaglio {
+                        x: 0;
+                        y: 0;
+                        width: parent.width;
+                        height: parent.height;
+                        righe: root.elenco-righe;
+                        nome-elenco: root.nome-elenco;
+                        fuoco: max(0, min(root.elenco-fuoco, root.elenco-righe.length - 1));
+                        lato: root.focus-lato;
+                        con-fuoco: da-tastiera && zona == Zona.contenuto && vista == "focus";
+                        dettaglio-valore: true;
+                        valore: root.focus-dettaglio;
+                        bersaglio-valore: root.focus-bersaglio;
+                        scelta(i) => {
+                            da-tastiera = false;
+                            zona = Zona.contenuto;
+                            root.focus-scegli(i);
+                        }
+                        ruota(n) => {
+                            root.ruota-valore("focus", n);
+                        }
+                        pulsante(id) => {
+                            da-tastiera = false;
+                            root.azione-pagina("focus", id, "");
+                        }
+                        interruttore(id) => {
+                            da-tastiera = false;
+                            root.azione-pagina("focus", "focus.interruttore", id);
                         }
                     }
                 }
@@ -2774,7 +2951,7 @@ export component Pannello inherits Window {
     property <bool> bersaglio: zona == Zona.silenzio ? ha-zona(Zona.silenzio)
         : zona == Zona.attesa ? ha-zona(Zona.attesa)
         : zona == Zona.contenuto ? ha-zona(Zona.contenuto) && (vista == "panoramica" || vista == "agenti" || vista == "pc" || vista == "coda"
-            || pagina-comandi)
+            || pagina-comandi || (vista == "focus" && focus-pieno))
         : zona == Zona.volume ? volume-disponibile
         : true;
     property <bool> fuoco-su-elemento: da-tastiera && bersaglio;

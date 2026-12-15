@@ -11,12 +11,13 @@
 //! **fuori** da ogni prestito di `moduli_vivi` (D26), passandoli a `EffettiFocus` (finto nei test,
 //! vincolo a; quello vero è `EffettiIsola`, G2.4).
 
-use super::Ponte;
+use super::{scrivi_se_cambia, Ponte};
 use crate::arbitro::{Attivita, Fatto, Rovescia};
 use crate::moduli::focus::{self, Adesso, Corsa, Effetti, Modalita, Regole, Tempo};
 use crate::moduli::modulo::{attivo, Modulo};
 use crate::moduli::{Identita, Riassunto, FOCUS};
 use casa_core::config::ConfigFocus;
+use slint::Model;
 use std::any::Any;
 use std::cell::{Cell, RefMut};
 use std::time::{Duration, Instant};
@@ -90,6 +91,16 @@ pub struct ModuloFocus {
     fine_mostrata: Cell<Option<Instant>>,
 }
 
+/// Ciò che la pagina Focus mostra, calcolato dentro il prestito di `moduli_vivi` e scritto fuori
+/// (D26). `corre`: c'è una corsa che scorre (il timer della pagina serve).
+pub struct PaginaFocus {
+    pub righe: Vec<crate::RigaModuloUi>,
+    pub dettaglio: focus::DettaglioFocus,
+    pub fuoco: usize,
+    pub riassunto: Riassunto,
+    pub corre: bool,
+}
+
 fn indice(m: Modalita) -> usize {
     Modalita::TUTTE.iter().position(|x| *x == m).unwrap_or(0)
 }
@@ -119,15 +130,32 @@ impl ModuloFocus {
     }
 
     /// La modalità scelta da fermo.
-    #[allow(dead_code)] // tolto in G2.5 (la pagina)
     pub fn scelta(&self) -> Modalita {
         self.scelta
     }
 
     /// Le regole di una modalità.
-    #[allow(dead_code)] // tolto in G2.5 (la pagina)
     pub fn regole(&self, m: Modalita) -> Regole {
         self.regole[indice(m)]
+    }
+
+    /// La pagina (G2.5): le quattro righe, il dettaglio, la riga scelta (la modalità che corre, o
+    /// quella scelta da fermo) e il riassunto della carta (la testata dice il suo `r1.fatto`).
+    /// Fuori da Windows «Blocca…» e la musica non ci sono (D11); i siti sono tutti quelli di
+    /// `focus::SITI` (la lista da scegliere arriva in G3).
+    pub fn pagina(&self) -> PaginaFocus {
+        let adesso = (self.orologio)();
+        let scelta = self.scelta();
+        let regole = self.regole(scelta);
+        let corsa = self.corsa.as_ref();
+        let siti: Vec<&str> = focus::SITI.iter().map(|s| s.nome).collect();
+        PaginaFocus {
+            righe: focus::righe_pagina(corsa),
+            dettaglio: focus::dettaglio(scelta, &regole, corsa, adesso, self.windows, &siti, None),
+            fuoco: indice(corsa.map_or(scelta, |c| c.modalita)),
+            riassunto: focus::riassunto(scelta, &regole, corsa, adesso),
+            corre: corsa.is_some_and(|c| matches!(c.tempo, Tempo::Corre { .. })),
+        }
     }
 
     /// Accende gli effetti dovuti per `regole` (`focus::effetti`) e li annota in `accesi`. La pausa
@@ -240,7 +268,6 @@ impl ModuloFocus {
     }
 
     /// La rotella sul tempo (D8): solo da fermo, sulla modalità scelta.
-    #[allow(dead_code)] // tolto in G2.5 (la pagina)
     pub fn ruota(&mut self, scatti: i32, ora: Instant) {
         self.controlla_fine(ora);
         if self.corsa.is_none() {
@@ -394,8 +421,120 @@ impl Ponte {
         self.focus_applica_effetti();
         self.focus_salva();
         self.moduli_aggiorna(FOCUS.id);
+        self.segui_pagina_focus();
         self.aggiorna_umore_a(ora);
         self.arma_sveglia_moduli(ora);
+    }
+
+    /// Il pannello nuovo (`riempi`): i tre modelli fissi del dettaglio e la rotella sul valore.
+    pub(super) fn focus_nel_pannello(&self, p: &crate::Pannello) {
+        p.set_focus_ordine(slint::ModelRc::from(self.focus_ordine.clone()));
+        p.set_focus_dettaglio(self.dettaglio_ui(&focus::DettaglioFocus::default()));
+        p.on_ruota_valore(|modulo, scatti| {
+            if let Some(ponte) = super::ponte() {
+                if modulo == FOCUS.id {
+                    ponte.focus_ruota(scatti);
+                }
+            }
+        });
+    }
+
+    /// Il dettaglio per Slint: i due modelli fissi riscritti riga per riga (solo quelle cambiate)
+    /// e la struttura che li porta, sempre gli stessi (si confronta per puntatore).
+    fn dettaglio_ui(&self, d: &focus::DettaglioFocus) -> crate::DettaglioValoreUi {
+        use crate::{InterruttoreDettaglioUi, PulsanteDettaglioUi};
+        let pulsanti = d
+            .pulsanti
+            .iter()
+            .map(|(id, testo, primario)| PulsanteDettaglioUi { id: (*id).into(), testo: testo.into(), primario: *primario })
+            .collect();
+        let interruttori = d
+            .interruttori
+            .iter()
+            .map(|(id, icona, testo, acceso, attivo)| InterruttoreDettaglioUi {
+                id: (*id).into(),
+                icona: crate::pannello::icona(icona),
+                testo: testo.into(),
+                acceso: *acceso,
+                attivo: *attivo,
+            })
+            .collect();
+        let n = super::aggiorna_modello(&self.focus_pulsanti, pulsanti) + super::aggiorna_modello(&self.focus_interruttori, interruttori);
+        self.casa.diagnosi().conta_n(casa_core::diagnosi::Contatore::ui_righe, n);
+        crate::DettaglioValoreUi {
+            valore: d.valore.as_str().into(),
+            narratore_valore: d.narratore_valore.as_str().into(),
+            sotto: d.sotto.as_str().into(),
+            ruotabile: d.ruotabile,
+            pulsanti: slint::ModelRc::from(self.focus_pulsanti.clone()),
+            interruttori: slint::ModelRc::from(self.focus_interruttori.clone()),
+            nota: d.nota.as_str().into(),
+            piede: d.piede.as_str().into(),
+        }
+    }
+
+    /// La pagina Focus si scrive (se aperta) e il suo timer segue (D13). Da ogni punto in cui può
+    /// cambiare: un'azione, la rotella, la fine, la vista, il Focus acceso o spento.
+    pub(super) fn segui_pagina_focus(&self) {
+        let corre = self.scrivi_pagina_focus();
+        match corre {
+            true if !self.timer_pagina_focus.running() => {
+                self.timer_pagina_focus.start(slint::TimerMode::Repeated, Duration::from_secs(1), || {
+                    if let Some(p) = super::ponte() {
+                        p.pagina_focus_al_secondo();
+                    }
+                });
+            }
+            false if self.timer_pagina_focus.running() => self.timer_pagina_focus.stop(),
+            _ => {}
+        }
+    }
+
+    /// Il giro del timer della pagina: prima la fine (se il muro dice finita: fatto, effetti, e da
+    /// lì la pagina e il timer seguono), poi il valore che corre.
+    fn pagina_focus_al_secondo(&self) {
+        self.focus_controlla_fine();
+        self.segui_pagina_focus();
+    }
+
+    /// Scrive la pagina Focus, solo se aperta e solo ciò che cambia: prima di chi sono le righe
+    /// (`elenco-modulo` «focus») e il nome dell'elenco, poi le righe, la riga scelta, la testata (il
+    /// `r1.fatto` della carta) e il dettaglio. Vero se la pagina è aperta con una corsa che scorre
+    /// (il timer della pagina serve); col Focus spento la pagina resta com'è e il timer no.
+    fn scrivi_pagina_focus(&self) -> bool {
+        if self.pagina_aperta.get() != Some(FOCUS.id) {
+            return false;
+        }
+        let Some(p) = self.pannello.borrow().upgrade() else { return false };
+        let Some(pagina) = self.focus().map(|m| m.pagina()) else { return false };
+        scrivi_se_cambia(p.get_elenco_modulo(), FOCUS.id.into(), |v| p.set_elenco_modulo(v));
+        scrivi_se_cambia(p.get_nome_elenco(), "Modalità".into(), |v| p.set_nome_elenco(v));
+        let n = super::aggiorna_modello(&self.elenco_righe, pagina.righe);
+        self.casa.diagnosi().conta_n(casa_core::diagnosi::Contatore::ui_righe, n);
+        scrivi_se_cambia(p.get_elenco_fuoco(), pagina.fuoco as i32, |v| p.set_elenco_fuoco(v));
+        let sintesi = crate::SintesiUi {
+            tono: crate::moduli::registro::tono_ui(pagina.riassunto.tono),
+            titolo: pagina.riassunto.r1.fatto.as_str().into(),
+            azione_icona: crate::pannello::icona("nessuna"),
+            ..Default::default()
+        };
+        scrivi_se_cambia(p.get_elenco_sintesi(), sintesi, |v| p.set_elenco_sintesi(v));
+        let ordine = focus::ordine_dettaglio(&pagina.dettaglio);
+        let dettaglio = self.dettaglio_ui(&pagina.dettaglio);
+        scrivi_se_cambia(p.get_focus_dettaglio(), dettaglio, |v| p.set_focus_dettaglio(v));
+        super::aggiorna_modello(&self.focus_ordine, ordine);
+        pagina.corre && self.casa.con_config(|c| attivo(&c.moduli, FOCUS.id))
+    }
+
+    /// La pagina Focus si chiude (altra vista, pannello chiuso): le sue righe, se sono ancora sue,
+    /// si tolgono (quelle di Agenti, già scritte da `vista_claude`, restano), e il timer si ferma.
+    pub(super) fn chiudi_pagina_focus(&self) {
+        if let Some(p) = self.pannello.borrow().upgrade() {
+            if p.get_elenco_modulo() == FOCUS.id && self.elenco_righe.row_count() > 0 {
+                self.elenco_righe.set_vec(Vec::new());
+            }
+        }
+        self.timer_pagina_focus.stop();
     }
 
     /// Scelta, regole e corsa del Focus nella configurazione (C7), se cambiano.
@@ -419,7 +558,6 @@ impl Ponte {
     }
 
     /// La rotella sul tempo della pagina (D8); col Focus spento nulla.
-    #[allow(dead_code)] // tolto in G2.5 (la pagina)
     pub fn focus_ruota(&self, scatti: i32) {
         if !self.casa.con_config(|c| attivo(&c.moduli, FOCUS.id)) {
             return;
@@ -461,6 +599,7 @@ impl Ponte {
         if finita {
             self.focus_applica_effetti();
             self.focus_salva();
+            self.segui_pagina_focus();
         }
     }
 
@@ -696,8 +835,8 @@ pub(crate) mod test {
         let v = p.mostrato.borrow().clone().expect("vista");
         assert_eq!((v.modulo, v.nome.as_str()), ("focus", "Lavoro"));
         assert_eq!(annotati(&effetti), lavoro_acceso(true));
-        // C8: il Focus non ha ancora la pagina: il clic sulla pillola apre la Panoramica.
-        assert_eq!(p.apertura_dalla_pillola(true), crate::ponte::DallaPillola::Panoramica);
+        // C8, G2.5: il Focus ha la sua pagina: il clic sulla pillola la apre.
+        assert_eq!(p.apertura_dalla_pillola(true), crate::ponte::DallaPillola::Vista("focus"));
         let salvata = corsa_salvata(&p).expect("la corsa salvata");
         assert_eq!((salvata.id.as_str(), salvata.fine_ms), ("lavoro", Some(alle(14, 52).unix_ms + 50 * MIN)));
         // Un secondo «Avvia» non fa una corsa nuova né accende di nuovo.
@@ -739,7 +878,7 @@ pub(crate) mod test {
         assert!(matches!(mostra(&p), Some(Mostra::Fatto { ref id, visto_alle: None }) if id == "focus"), "{:?}", mostra(&p));
         let v = p.mostrato.borrow().clone().expect("vista");
         assert_eq!((v.nome.as_str(), v.dettaglio.as_str()), ("Focus finito", "Lavoro in 50:00"));
-        assert_eq!(p.apertura_dalla_pillola(true), crate::ponte::DallaPillola::Panoramica, "C8: niente pagina");
+        assert_eq!(p.apertura_dalla_pillola(true), crate::ponte::DallaPillola::Vista("focus"), "C8: il fatto apre la pagina");
         assert_eq!(annotati(&effetti), lavoro_acceso(false));
         assert_eq!(carta(&pn), Some(("Pronto".into(), "Lavoro · 50 min".into())));
         assert_eq!(corsa_salvata(&p), None);
@@ -1175,5 +1314,127 @@ pub(crate) mod test {
         assert_eq!(fuori.regole(Modalita::Lavoro), predefinite(Modalita::Lavoro));
         fuori.esegui(AVVIA, "", t);
         assert_eq!(fuori.prendi_effetti(), [CambioEffetto::NonDisturbare(true)]);
+    }
+
+    /// Il pannello passa alla vista `vista` come fa il clic su una scheda.
+    fn vai(p: &Ponte, pn: &Pannello, vista: &str) {
+        pn.set_vista(vista.into());
+        p.vista_cambiata(pn);
+    }
+
+    fn valore(pn: &Pannello) -> String {
+        pn.get_focus_dettaglio().valore.to_string()
+    }
+
+    /// D13: il timer da un secondo della pagina gira solo a pagina aperta con la corsa che scorre,
+    /// e al suo giro il valore che corre si riscrive. In pausa, con la pagina lasciata o col
+    /// pannello chiuso è fermo; a riposo non c'è.
+    #[test]
+    fn timer_della_pagina_solo_se_serve() {
+        let (_s, p, _pillola, _d) = ponte_di_prova();
+        let ora = orologio(alle(14, 52));
+        let _effetti = p.con_focus(ora.clone());
+        let pn = pannello(&p);
+        assert!(!p.timer_pagina_focus.running(), "a riposo nessun timer");
+        // «Avvia» dalla carta, a pagina chiusa: la carta non ha cronometro, nessun timer.
+        p.azione_modulo("focus", AVVIA);
+        assert!(!p.timer_pagina_focus.running(), "pagina chiusa");
+        vai(&p, &pn, "focus");
+        assert!(p.timer_pagina_focus.running(), "pagina aperta, corsa che scorre");
+        assert_eq!(p.timer_pagina_focus.interval(), Duration::from_secs(1));
+        assert_eq!(valore(&pn), "50:00");
+        avanza(&ora, 10_000);
+        p.pagina_focus_al_secondo();
+        assert_eq!(valore(&pn), "49:50", "il giro del timer riscrive il valore");
+        p.azione_pagina("focus", PAUSA, "");
+        assert!(!p.timer_pagina_focus.running(), "in pausa");
+        p.azione_pagina("focus", RIPRENDI, "");
+        assert!(p.timer_pagina_focus.running());
+        vai(&p, &pn, "agenti");
+        assert!(!p.timer_pagina_focus.running(), "pagina lasciata");
+        vai(&p, &pn, "focus");
+        assert!(p.timer_pagina_focus.running());
+        p.pannello_chiuso();
+        assert!(!p.timer_pagina_focus.running(), "pannello chiuso");
+        // Riaperto sulla pagina: riparte; la fine naturale lo ferma.
+        p.chiedi_vista("focus");
+        p.pannello_aperto(&pn);
+        assert!(p.timer_pagina_focus.running());
+        avanza(&ora, 50 * MIN);
+        p.pagina_focus_al_secondo();
+        assert!(!p.timer_pagina_focus.running(), "finita");
+        assert_eq!(valore(&pn), "50:00", "la pagina torna «Pronto»");
+        assert_eq!(pn.get_focus_dettaglio().pulsanti.row_data(0).map(|b| b.testo.to_string()), Some("Avvia".into()));
+    }
+
+    /// G2.5 (D8): «focus.scegli studio» e la rotella (+2) dalla pagina si salvano: la scelta è
+    /// Studio e Studio dura 35 minuti. In corsa la rotella non cambia nulla.
+    #[test]
+    fn scegli_e_ruota_si_salvano() {
+        let (_s, p, _pillola, _d) = ponte_di_prova();
+        let _effetti = p.con_focus(orologio(alle(14, 52)));
+        let pn = pannello(&p);
+        vai(&p, &pn, "focus");
+        pn.invoke_azione_pagina("focus".into(), SCEGLI.into(), "studio".into());
+        pn.invoke_ruota_valore("focus".into(), 2);
+        let salvata = p.casa.con_config(|c| c.focus.clone());
+        assert_eq!(salvata.scelta, "studio");
+        assert_eq!(salvata.modalita.iter().find(|m| m.id == "studio").and_then(|m| m.minuti), Some(35));
+        assert_eq!((valore(&pn), pn.get_elenco_fuoco()), ("35:00".into(), 1), "la pagina segue");
+        // Un'altra pagina non muove il Focus.
+        pn.invoke_ruota_valore("casa".into(), 2);
+        assert_eq!(valore(&pn), "35:00");
+        // In corsa la rotella non cambia nulla.
+        pn.invoke_azione_pagina("focus".into(), AVVIA.into(), "".into());
+        pn.invoke_ruota_valore("focus".into(), 3);
+        let salvata = p.casa.con_config(|c| c.focus.clone());
+        assert_eq!(salvata.modalita.iter().find(|m| m.id == "studio").and_then(|m| m.minuti), Some(35));
+        assert_eq!(salvata.corsa.as_ref().map(|c| c.durata_ms), Some(35 * MIN));
+        assert_eq!(valore(&pn), "35:00");
+    }
+
+    /// C10 di D10: Agenti → Focus → Agenti. A ogni passo `elenco-modulo`, il nome dell'elenco e
+    /// le righe sono quelli della vista aperta; un evento delle sessioni di Claude a pagina Focus
+    /// aperta non tocca le righe. Per i percorsi veri: il cambio di vista e il pannello che si apre
+    /// su una vista chiesta.
+    #[test]
+    fn agenti_poi_focus_poi_agenti() {
+        let (_s, p, _pillola, _d) = ponte_di_prova();
+        let _effetti = p.con_focus(orologio(alle(14, 52)));
+        p.casa.aggiorna_config(|c| c.claude.collegato = true);
+        evento_claude(&p);
+        let pn = pannello(&p);
+        let ids = |pn: &Pannello| pn.get_elenco_righe().iter().map(|r| r.id.to_string()).collect::<Vec<_>>();
+        let quadro = |pn: &Pannello| (pn.get_elenco_modulo().to_string(), pn.get_nome_elenco().to_string());
+        let sessioni = vec![crate::claude::id_sessione("a")];
+        let modalita: Vec<String> = Modalita::TUTTE.iter().map(|m| m.id().to_owned()).collect();
+        vai(&p, &pn, "agenti");
+        assert_eq!(quadro(&pn), ("agenti".into(), "Sessioni".into()));
+        assert_eq!(ids(&pn), sessioni);
+        vai(&p, &pn, "focus");
+        assert_eq!(quadro(&pn), ("focus".into(), "Modalità".into()));
+        assert_eq!(ids(&pn), modalita);
+        assert_eq!(pn.get_elenco_sintesi().titolo, "Focus pronto");
+        // Un evento delle sessioni a pagina Focus aperta: le righe restano quelle del Focus.
+        evento_claude(&p);
+        assert_eq!(ids(&pn), modalita);
+        assert_eq!(quadro(&pn), ("focus".into(), "Modalità".into()));
+        vai(&p, &pn, "agenti");
+        assert_eq!(quadro(&pn), ("agenti".into(), "Sessioni".into()));
+        assert_eq!(ids(&pn), sessioni);
+        assert_eq!(pn.get_elenco_sintesi().titolo, "1 al lavoro", "la testata è di nuovo di Agenti");
+        // Il pannello chiuso sulla pagina Focus e riaperto su Agenti (e viceversa).
+        vai(&p, &pn, "focus");
+        p.pannello_chiuso();
+        p.chiedi_vista("agenti");
+        p.pannello_aperto(&pn);
+        assert_eq!((quadro(&pn), ids(&pn)), (("agenti".into(), "Sessioni".into()), sessioni));
+        p.pannello_chiuso();
+        p.chiedi_vista("focus");
+        p.pannello_aperto(&pn);
+        assert_eq!((quadro(&pn), ids(&pn)), (("focus".into(), "Modalità".into()), modalita));
+        // Da Focus a Casa: le righe del Focus si tolgono.
+        vai(&p, &pn, "casa");
+        assert!(ids(&pn).is_empty());
     }
 }

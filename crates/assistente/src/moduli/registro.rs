@@ -521,13 +521,14 @@ mod test {
         assert_eq!(Registro::nuovo(&[]).ordine_id()[..2], ["agenti", "focus"]);
     }
 
-    /// C8: finché la pagina del Focus non esiste (G2.5) il Focus non ha scheda nel dock: coi moduli
-    /// di Windows le schede restano Panoramica, Agenti, Casa, PC e Collegamenti.
+    /// C8, G2.5: la pagina del Focus esiste e il Focus ha la sua scheda dopo Agenti; coi moduli di
+    /// Windows le schede dei moduli sono Agenti, Focus, Casa, PC e Collegamenti (la Musica non ha
+    /// pagina), dopo la Panoramica.
     #[test]
-    fn dock_senza_focus_fino_alla_pagina() {
+    fn dock_con_focus() {
         let r = Registro::con_moduli(&[], &con_focus());
         let schede: Vec<String> = crate::pannello::schede_ui(&r, "panoramica").iter().map(|s| s.id.to_string()).collect();
-        assert_eq!(schede, ["panoramica", "agenti", "casa", "pc", "collegamenti"]);
+        assert_eq!(schede, ["panoramica", "agenti", "focus", "casa", "pc", "collegamenti"]);
     }
 
     #[test]

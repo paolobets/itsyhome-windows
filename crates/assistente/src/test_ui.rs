@@ -7227,6 +7227,248 @@ mod accessibilita {
         })
     }
 
+    // ─── La pagina Focus (G2.5, D10) ───
+
+    /// Il 15/12/2026 alle 14:52 locali, un'ora a est del tempo universale.
+    fn adesso_focus() -> crate::moduli::focus::Adesso {
+        fn scarto(_: chrono::NaiveDateTime) -> i32 {
+            60
+        }
+        let locale = chrono::NaiveDate::from_ymd_opt(2026, 12, 15).unwrap().and_hms_opt(14, 52, 0).unwrap();
+        crate::moduli::focus::Adesso { unix_ms: locale.and_utc().timestamp_millis() - 3_600_000, locale, scarto }
+    }
+
+    /// Il dettaglio per Slint, come lo scrive il ponte (`Ponte::dettaglio_ui`).
+    fn dettaglio_ui(d: &crate::moduli::focus::DettaglioFocus) -> crate::DettaglioValoreUi {
+        let pulsanti: Vec<crate::PulsanteDettaglioUi> = d
+            .pulsanti
+            .iter()
+            .map(|(id, testo, primario)| crate::PulsanteDettaglioUi { id: (*id).into(), testo: testo.into(), primario: *primario })
+            .collect();
+        let interruttori: Vec<crate::InterruttoreDettaglioUi> = d
+            .interruttori
+            .iter()
+            .map(|(id, icona, testo, acceso, attivo)| crate::InterruttoreDettaglioUi {
+                id: (*id).into(),
+                icona: crate::pannello::icona(icona),
+                testo: testo.into(),
+                acceso: *acceso,
+                attivo: *attivo,
+            })
+            .collect();
+        crate::DettaglioValoreUi {
+            valore: d.valore.as_str().into(),
+            narratore_valore: d.narratore_valore.as_str().into(),
+            sotto: d.sotto.as_str().into(),
+            ruotabile: d.ruotabile,
+            pulsanti: ModelRc::new(VecModel::from(pulsanti)),
+            interruttori: ModelRc::new(VecModel::from(interruttori)),
+            nota: d.nota.as_str().into(),
+            piede: d.piede.as_str().into(),
+        }
+    }
+
+    /// I nomi dei siti di `focus::SITI`.
+    fn siti() -> Vec<&'static str> {
+        crate::moduli::focus::SITI.iter().map(|s| s.nome).collect()
+    }
+
+    /// Un pannello sulla pagina Focus con le righe e il dettaglio di `scelta` e `corsa` (su
+    /// Windows), a fine arrivo; restituisce le azioni della pagina e la rotella («focus
+    /// focus.scegli studio», «ruota focus 1»).
+    fn pannello_focus(
+        scelta: crate::moduli::focus::Modalita,
+        corsa: Option<&crate::moduli::focus::Corsa>,
+    ) -> (Pannello, std::rc::Rc<std::cell::RefCell<Vec<String>>>) {
+        use crate::moduli::focus;
+        piattaforma_di_prova();
+        let p = pannello();
+        p.set_schede(schede());
+        p.window().dispatch_event(slint::platform::WindowEvent::WindowActiveChanged(true));
+        p.global::<crate::Fuochi>().set_pronti(true);
+        let d = focus::dettaglio(scelta, &focus::predefinite(scelta), corsa, adesso_focus(), true, &siti(), None);
+        p.set_elenco_modulo("focus".into());
+        p.set_nome_elenco("Modalità".into());
+        p.set_elenco_righe(ModelRc::new(VecModel::from(focus::righe_pagina(corsa))));
+        let posto = focus::Modalita::TUTTE.iter().position(|m| *m == corsa.map_or(scelta, |c| c.modalita)).unwrap_or(0);
+        p.set_elenco_fuoco(posto as i32);
+        p.set_focus_ordine(ModelRc::new(VecModel::from(focus::ordine_dettaglio(&d))));
+        p.set_focus_dettaglio(dettaglio_ui(&d));
+        let eventi = std::rc::Rc::new(std::cell::RefCell::new(Vec::<String>::new()));
+        let e = eventi.clone();
+        p.on_azione_pagina(move |modulo, azione, riga| e.borrow_mut().push(format!("{modulo} {azione} {riga}").trim_end().to_owned()));
+        let e = eventi.clone();
+        p.on_ruota_valore(move |modulo, scatti| e.borrow_mut().push(format!("ruota {modulo} {scatti}")));
+        p.set_vista("focus".into());
+        fine_arrivo();
+        (p, eventi)
+    }
+
+    /// G2.5 (D10): la vista «focus» ha quattro righe (Lavoro scelta), il valore in mono che per
+    /// Narrator è uno spinbox col suo nome, «Avvia» e tre righe-interruttore (ruolo `switch`,
+    /// accese); tutto nella colonna del dettaglio, e ogni gesto va a Rust con l'id giusto.
+    #[test]
+    fn pagina_focus_elenco_e_dettaglio() {
+        use crate::moduli::focus::Modalita;
+        let (p, eventi) = pannello_focus(Modalita::Lavoro, None);
+        let elenco = elemento(&p, "Modalità");
+        assert_eq!(elenco.accessible_role(), Some(AccessibleRole::List));
+        for (i, nome) in ["Lavoro", "Studio", "Sonno", "Gioco"].iter().enumerate() {
+            let riga = elemento(&p, nome);
+            assert_eq!(riga.accessible_role(), Some(AccessibleRole::ListItem), "{nome}");
+            assert_eq!((riga.accessible_item_index(), riga.accessible_item_count()), (Some(i), Some(4)));
+            assert_eq!(riga.accessible_item_selected(), Some(i == 0), "{nome}");
+        }
+        let valore = elemento(&p, "Lavoro, 50 minuti, usa su e giù per cambiare");
+        assert_eq!(valore.accessible_role(), Some(AccessibleRole::Spinbox));
+        assert_eq!(valore.accessible_value().map(|v| v.to_string()), Some("50:00".into()));
+        assert!(nel_dettaglio(&p, "Lavoro, 50 minuti, usa su e giù per cambiare"));
+        // Il valore è largo quanto il suo testo in mono al corpo grande (40): «50:00» ben oltre i
+        // 26 del valore mono delle carte.
+        assert!(valore.size().width >= 5.0 * 40.0 * 0.5, "{:?}", valore.size());
+        assert_eq!(elemento(&p, "Avvia").accessible_role(), Some(AccessibleRole::Button));
+        assert!(nel_dettaglio(&p, "Avvia"));
+        for nome in ["Blocca YouTube, TikTok +7", "Solo Claude ti disturba", "La musica resta accesa"] {
+            let r = ElementHandle::find_by_accessible_label(&p, nome)
+                .find(|e| e.accessible_role() == Some(AccessibleRole::Switch))
+                .unwrap_or_else(|| panic!("riga-interruttore «{nome}»"));
+            assert_eq!(r.accessible_checked(), Some(true), "{nome}");
+            assert!(nel_dettaglio(&p, nome), "{nome}");
+        }
+        // In corsa non ci sono: né «Pausa» né «Ferma» da fermo.
+        assert!(!c_e(&p, "Pausa") && !c_e(&p, "Ferma"));
+        // I gesti di Narrator: Avvia, un interruttore, il valore (su e giù).
+        elemento(&p, "Avvia").invoke_accessible_default_action();
+        ElementHandle::find_by_accessible_label(&p, "Solo Claude ti disturba")
+            .find(|e| e.accessible_role() == Some(AccessibleRole::Switch))
+            .unwrap()
+            .invoke_accessible_default_action();
+        valore.invoke_accessible_increment_action();
+        valore.invoke_accessible_decrement_action();
+        assert_eq!(
+            *eventi.borrow(),
+            ["focus focus.avvia", "focus focus.interruttore solo_claude", "ruota focus 1", "ruota focus -1"]
+        );
+    }
+
+    /// G2.5: in corsa, in pausa, col Gioco e un tempo lungo («2:00:00») i pulsanti vanno sotto il
+    /// valore, e il dettaglio (valore, tre pulsanti, tre righe, la nota) sta tutto nella colonna e
+    /// nei 224 della pagina (y da 44 a 268). Gli interruttori si vedono ma non si azionano.
+    #[test]
+    fn dettaglio_valore_sta_nella_pagina() {
+        use crate::moduli::focus::{self, Modalita};
+        let a = adesso_focus();
+        let gioco = focus::pausa(focus::avvia(Modalita::Gioco, focus::predefinite(Modalita::Gioco), a), a.unix_ms);
+        let lavoro = focus::avvia(Modalita::Lavoro, focus::predefinite(Modalita::Lavoro), a);
+        for (corsa, valore) in [(Some(&gioco), "2:00:00"), (Some(&lavoro), "50:00"), (None, "50:00")] {
+            let (p, _) = pannello_focus(Modalita::Lavoro, corsa);
+            assert_eq!(p.get_focus_dettaglio().valore, valore);
+            let mut nomi = vec![p.get_focus_dettaglio().narratore_valore.to_string()];
+            nomi.extend(p.get_focus_dettaglio().pulsanti.iter().map(|b| b.testo.to_string()));
+            nomi.extend(p.get_focus_dettaglio().interruttori.iter().map(|r| r.testo.to_string()));
+            if corsa == Some(&gioco) {
+                nomi.push("La pillola si ritira finché dura".into());
+                assert!(c_e(&p, "Riprendi"));
+            }
+            for nome in &nomi {
+                let e = ElementHandle::find_by_accessible_label(&p, nome).next().unwrap_or_else(|| panic!("«{nome}»"));
+                let (x0, y0, x1, y1) = rettangolo(&e);
+                assert!(x0 >= 34.0 + 346.0 - 0.5 && x1 <= 34.0 + 752.0 + 0.5, "«{nome}» fuori dalla colonna: {x0}–{x1}");
+                assert!(y0 >= 44.0 - 0.5 && y1 <= 44.0 + 224.0 + 0.5, "«{nome}» fuori dalla pagina: {y0}–{y1}");
+            }
+            if corsa.is_some() {
+                let r = ElementHandle::find_by_accessible_label(&p, "Solo Claude ti disturba")
+                    .find(|e| e.accessible_role() == Some(AccessibleRole::Switch))
+                    .unwrap();
+                assert_eq!(r.accessible_enabled(), Some(false), "in corsa non si aziona");
+            }
+        }
+    }
+
+    /// G2.5 (ridisegno §5.9): Tab dalla riga scelta va al valore, a «Avvia», poi ai tre
+    /// interruttori (l'ordine di `focus::ordine_dettaglio`); ↑ sul valore lo cambia di uno
+    /// scatto; Maiusc+Tab torna indietro; Invio su un interruttore lo commuta; il clic su una riga
+    /// sceglie la sua modalità.
+    #[test]
+    fn tab_nella_pagina_focus() {
+        use crate::moduli::focus::Modalita;
+        use slint::platform::Key;
+        let (p, eventi) = pannello_focus(Modalita::Lavoro, None);
+        let mut nomi = Vec::new();
+        for _ in 0..16 {
+            tasto(&p, Key::Tab);
+            // I `changed` girano al giro seguente del ciclo d'eventi.
+            slint::platform::update_timers_and_animations();
+            nomi.push(etichetta_col_fuoco(&p));
+        }
+        let i = nomi.iter().position(|n| n == "Lavoro").unwrap_or_else(|| panic!("Tab arriva alla riga scelta: {nomi:?}"));
+        assert_eq!(
+            nomi[i + 1..i + 6],
+            [
+                "Lavoro, 50 minuti, usa su e giù per cambiare",
+                "Avvia",
+                "Blocca YouTube, TikTok +7",
+                "Solo Claude ti disturba",
+                "La musica resta accesa"
+            ],
+            "{nomi:?}"
+        );
+        // Di nuovo alla riga, poi al valore: ↑ e ↓ lo cambiano.
+        while etichetta_col_fuoco(&p) != "Lavoro, 50 minuti, usa su e giù per cambiare" {
+            tasto(&p, Key::Tab);
+        }
+        eventi.borrow_mut().clear();
+        tasto(&p, Key::UpArrow);
+        tasto(&p, Key::DownArrow);
+        assert_eq!(*eventi.borrow(), ["ruota focus 1", "ruota focus -1"]);
+        // Maiusc+Tab dal valore torna alla riga; ↓ sceglie la modalità dopo.
+        con_modificatori_pannello(&p, &[Key::Shift], Key::Tab);
+        assert_eq!(etichetta_col_fuoco(&p), "Lavoro");
+        eventi.borrow_mut().clear();
+        tasto(&p, Key::DownArrow);
+        assert_eq!(*eventi.borrow(), ["focus focus.scegli studio"]);
+        // → nel dettaglio (sul valore), Tab a «Avvia», poi ↓ passa ai bersagli seguenti fino a
+        // «Solo Claude»; Invio lo commuta.
+        tasto(&p, Key::RightArrow);
+        slint::platform::update_timers_and_animations();
+        assert_eq!(etichetta_col_fuoco(&p), "Lavoro, 50 minuti, usa su e giù per cambiare");
+        tasto(&p, Key::Tab);
+        tasto(&p, Key::DownArrow);
+        tasto(&p, Key::DownArrow);
+        slint::platform::update_timers_and_animations();
+        assert_eq!(etichetta_col_fuoco(&p), "Solo Claude ti disturba");
+        eventi.borrow_mut().clear();
+        tasto(&p, Key::Return);
+        assert_eq!(*eventi.borrow(), ["focus focus.interruttore solo_claude"]);
+        // Il clic su una riga (o l'azione di Narrator) sceglie la sua modalità.
+        eventi.borrow_mut().clear();
+        elemento(&p, "Sonno").invoke_accessible_default_action();
+        assert_eq!(*eventi.borrow(), ["focus focus.scegli sonno"]);
+        assert_eq!(p.get_elenco_fuoco(), 2);
+    }
+
+    /// C10 di D10: le righe sono di chi le ha scritte (`elenco-modulo`). Con quelle del Focus e la
+    /// vista Agenti nessuna riga del Focus si vede (né un elenco di Agenti); con quelle di Agenti e
+    /// la vista Focus nessuna sessione.
+    #[test]
+    fn agenti_e_focus_non_si_mescolano() {
+        use crate::moduli::focus::Modalita;
+        let (p, _) = pannello_focus(Modalita::Lavoro, None);
+        p.set_elenco_stato(pagina_piena());
+        assert!(c_e(&p, "Lavoro"), "nella vista Focus le sue righe");
+        p.set_vista("agenti".into());
+        fine_arrivo();
+        for nome in ["Lavoro", "Studio", "Sonno", "Gioco", "Modalità", "Avvia"] {
+            assert!(!c_e(&p, nome), "«{nome}» nella vista Agenti");
+        }
+        // Le righe di Agenti nella vista Focus: nessuna sessione.
+        let (a, _) = pannello_agenti(pagina_piena(), tre_righe_agenti());
+        assert!(c_e(&a, "tre, Claude"));
+        a.set_vista("focus".into());
+        fine_arrivo();
+        assert!(!c_e(&a, "tre, Claude") && !c_e(&a, "Sessioni"), "nessuna sessione nella vista Focus");
+    }
+
     /// Scollegato: la frase, il sotto e «Collega» (col mouse, con Narrator e con Invio, verso
     /// `azione-pagina`); collegato ma senza sessioni: «Nessuna sessione aperta», senza pulsanti
     /// (pre-flight C19: non c'è un'azione vera).

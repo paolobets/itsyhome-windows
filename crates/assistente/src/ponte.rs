@@ -952,6 +952,14 @@ pub struct Ponte {
     /// La Coda si vede (pannello aperto su di lei): entrarci riarma «Consenti».
     vista_coda: Cell<bool>,
     elenco_righe: Rc<VecModel<RigaModuloUi>>,
+    /// La pagina Focus (G2.5, D10): i pulsanti, le righe-interruttore e l'ordine di Tab del
+    /// dettaglio, sempre questi tre modelli (riscritti riga per riga, a pagina aperta).
+    focus_pulsanti: Rc<VecModel<crate::PulsanteDettaglioUi>>,
+    focus_interruttori: Rc<VecModel<crate::InterruttoreDettaglioUi>>,
+    focus_ordine: Rc<VecModel<i32>>,
+    /// D13: il timer da un secondo della pagina Focus, acceso solo a pagina aperta con la corsa che
+    /// scorre (il valore che corre si riscrive al suo giro); fermo in ogni altro caso.
+    timer_pagina_focus: slint::Timer,
     /// L'ordine fermo delle righe (RC-53), per `session_id`: si decide all'apertura della vista e
     /// poi chi c'è tiene il suo posto, chi arriva va in fondo. Vuoto a vista chiusa.
     claude_ordine: RefCell<Vec<String>>,
@@ -1163,6 +1171,10 @@ pub fn collega(
         vista_claude: Cell::new(false),
         vista_coda: Cell::new(false),
         elenco_righe: Rc::new(VecModel::default()),
+        focus_pulsanti: Rc::new(VecModel::default()),
+        focus_interruttori: Rc::new(VecModel::default()),
+        focus_ordine: Rc::new(VecModel::default()),
+        timer_pagina_focus: slint::Timer::default(),
         claude_ordine: RefCell::new(Vec::new()),
         claude_permessi: RefCell::new(HashMap::new()),
         claude_armamento: RefCell::new(con_claude::Armamento::nuovo()),
@@ -2325,6 +2337,7 @@ impl Ponte {
         self.misure_nel_pannello(p);
         self.ricerca_nel_pannello(p);
         p.set_elenco_righe(ModelRc::from(self.elenco_righe.clone()));
+        self.focus_nel_pannello(p);
         p.set_attese(ModelRc::from(self.modello_attese.clone()));
         // La modalità della Panoramica (Impostazioni › Isola › Panoramica), prima delle voci.
         self.scrivi_panoramica(p);

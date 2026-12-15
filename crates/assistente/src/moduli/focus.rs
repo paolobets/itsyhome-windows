@@ -1,5 +1,6 @@
 //! Il Focus (G2, spec Focus + Musica §7): modalità, regole, tempo della corsa, testi ed effetti
-//! dovuti, come funzioni pure. Niente ponte, niente Slint, niente sistema: G2.3 lo collega.
+//! dovuti, come funzioni pure. Niente ponte e niente sistema (G2.3 lo collega); di Slint solo le
+//! righe dell'elenco della pagina (`RigaModuloUi`, come `pagina_agenti`).
 //!
 //! Il Focus conta col **tempo di muro** (D2): la fine è in millisecondi Unix, così la corsa
 //! sopravvive al riavvio e alla sospensione del PC; l'ora locale serve per «fino alle 7:00» e per
@@ -72,12 +73,6 @@ impl Modalita {
     pub fn da_id(id: &str) -> Option<Modalita> {
         Modalita::TUTTE.into_iter().find(|m| m.id() == id)
     }
-
-    /// Il nome dell'icona in `pannello::icona` (Lucide: briefcase, book-open, moon, gamepad-2).
-    #[allow(dead_code)] // tolto in G2.5
-    pub fn icona(self) -> &'static str {
-        self.id()
-    }
 }
 
 /// Quanto dura una corsa: minuti, oppure (il Sonno) fino a un'ora del giorno, in minuti da 0:00.
@@ -146,7 +141,6 @@ pub struct Sito {
 }
 
 /// I siti e le app di spec §8.1: l'**unico** elenco, che il guardiano riusa in G3.1 (C19).
-#[allow(dead_code)] // tolto in G2.5
 pub const SITI: [Sito; 9] = [
     Sito { id: "youtube", nome: "YouTube" },
     Sito { id: "tiktok", nome: "TikTok" },
@@ -246,7 +240,6 @@ pub fn ruota(r: Regole, scatti: i32) -> Regole {
 
 /// Il tempo che resta come lo scrive la pillola e la pagina («42:10», «1:05:00»): lo stesso testo
 /// di `claude::durata_breve` (C3).
-#[allow(dead_code)] // tolto in G2.5
 pub fn tempo_testo(ms: i64) -> String {
     crate::claude::durata_breve(Duration::from_millis(ms.max(0) as u64))
 }
@@ -392,7 +385,6 @@ pub fn fatto(c: &Corsa, finito: Instant) -> Fatto {
 
 /// La riga «Blocca…» (D9): i primi due nomi della lista accesa e «+N» per gli altri; con la lista
 /// vuota «Blocca le distrazioni».
-#[allow(dead_code)] // tolto in G2.5
 pub fn sito_riassunto(nomi: &[&str]) -> String {
     match nomi {
         [] => "Blocca le distrazioni".into(),
@@ -400,6 +392,122 @@ pub fn sito_riassunto(nomi: &[&str]) -> String {
         [a, b] => format!("Blocca {a}, {b}"),
         [a, b, altri @ ..] => format!("Blocca {a}, {b} +{}", altri.len()),
     }
+}
+
+/// Gli id delle righe-interruttore del dettaglio (`focus.interruttore <id>`).
+pub const BLOCCA: &str = "blocca";
+pub const SOLO_CLAUDE: &str = "solo_claude";
+pub const MUSICA: &str = "musica";
+
+/// Il dettaglio della pagina Focus (G2.5, D10): il tempo grande, la riga sotto, fino a tre
+/// pulsanti `(id, testo, primario)` e fino a tre righe-interruttore `(id, icona, testo, acceso,
+/// attivo)`, la nota e il piede (C20: vuoto in G2, la riga dei conteggi in G3.3).
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct DettaglioFocus {
+    pub valore: String,
+    pub narratore_valore: String,
+    pub sotto: String,
+    pub ruotabile: bool,
+    pub pulsanti: Vec<(&'static str, String, bool)>,
+    pub interruttori: Vec<(&'static str, &'static str, String, bool, bool)>,
+    pub nota: String,
+    pub piede: String,
+}
+
+/// Le quattro righe dell'elenco (id = `Modalita::id`), calme; la modalità che corre è al lavoro
+/// («In corso»), in pausa calma («In pausa»). Narrator: il nome e lo stato, mai i secondi.
+pub fn righe_pagina(corsa: Option<&Corsa>) -> Vec<crate::RigaModuloUi> {
+    Modalita::TUTTE
+        .iter()
+        .map(|&m| {
+            let (tono, cosa) = match corsa {
+                Some(c) if c.modalita == m => match c.tempo {
+                    Tempo::Corre { .. } => (Tono::Attivo, "In corso"),
+                    Tempo::Pausa { .. } => (Tono::Calmo, "In pausa"),
+                },
+                _ => (Tono::Calmo, ""),
+            };
+            let narratore = [m.nome().to_owned(), cosa.to_lowercase()].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join(", ");
+            crate::RigaModuloUi {
+                id: m.id().into(),
+                tono: super::registro::tono_ui(tono),
+                parola: tono.parola().into(),
+                nome: m.nome().into(),
+                cosa: cosa.into(),
+                narratore: narratore.into(),
+                attesa: -1,
+                ..Default::default()
+            }
+        })
+        .collect()
+}
+
+/// Il dettaglio (D8, D9, D10). Da fermo vale la modalità scelta con le sue regole: il tempo si
+/// cambia (spinbox), «Avvia», gli interruttori si azionano. In corsa valgono la corsa e le sue
+/// regole: quanto resta, «fino alle 15:42», «Pausa»/«Riprendi», «+5 min», «Ferma»; gli interruttori
+/// si vedono ma non si azionano. Fuori da Windows niente «Blocca…» né musica (D11). `siti`: i nomi
+/// della lista accesa; `conteggi` (G3.3) in G2 è sempre `None`.
+pub fn dettaglio(
+    scelta: Modalita,
+    r: &Regole,
+    corsa: Option<&Corsa>,
+    adesso: Adesso,
+    windows: bool,
+    siti: &[&str],
+    _conteggi: Option<(u32, u32, u32)>,
+) -> DettaglioFocus {
+    let (modalita, regole) = corsa.map_or((scelta, *r), |c| (c.modalita, c.regole));
+    let nome = modalita.nome();
+    let (valore, narratore_valore, sotto, pulsanti) = match corsa {
+        None => {
+            let (valore, detto, sotto) = match regole.durata {
+                Durata::Minuti(n) => {
+                    let n = minuti_nei_limiti(n);
+                    (tempo_testo(n as i64 * MIN_MS), format!("{n} minuti"), "durata")
+                }
+                Durata::FinoAlle(m) => {
+                    let ora = ora_testo(m.min(FINE_MAX));
+                    (ora.clone(), format!("fino alle {ora}"), "ora di fine")
+                }
+            };
+            (valore, format!("{nome}, {detto}, usa su e giù per cambiare"), sotto.to_owned(), vec![(AVVIA, "Avvia".to_owned(), true)])
+        }
+        Some(c) => {
+            let resto = rimasto_ms(c, adesso.unix_ms);
+            let (detto, sotto, primo) = match c.tempo {
+                Tempo::Corre { .. } => {
+                    let fine = ora_di_fine(c, adesso);
+                    (format!("fino alle {fine}"), format!("fino alle {fine}"), (PAUSA, "Pausa"))
+                }
+                Tempo::Pausa { rimasto_ms } => {
+                    (format!("in pausa, restano {}", rimasto_testo(rimasto_ms)), "In pausa".to_owned(), (RIPRENDI, "Riprendi"))
+                }
+            };
+            let pulsanti = vec![(primo.0, primo.1.to_owned(), true), (PIU_CINQUE, "+5 min".to_owned(), false), (FERMA, "Ferma".to_owned(), false)];
+            (tempo_testo(resto), format!("{nome}, {detto}"), sotto, pulsanti)
+        }
+    };
+    let attivo = corsa.is_none();
+    let mut interruttori = Vec::with_capacity(3);
+    if windows {
+        interruttori.push((BLOCCA, "scudo", sito_riassunto(siti), regole.blocca, attivo));
+    }
+    interruttori.push((SOLO_CLAUDE, "campanello", "Solo Claude ti disturba".to_owned(), regole.solo_claude, attivo));
+    if windows {
+        interruttori.push((MUSICA, "musica", "La musica resta accesa".to_owned(), regole.musica, attivo));
+    }
+    let nota = if regole.nascondi { "La pillola si ritira finché dura".to_owned() } else { String::new() };
+    // C20: la riga dei conteggi (`_conteggi`) arriva in G3.3; in G2 il piede resta vuoto.
+    DettaglioFocus { valore, narratore_valore, sotto, ruotabile: attivo, pulsanti, interruttori, nota, piede: String::new() }
+}
+
+/// L'ordine di Tab nel dettaglio (ridisegno §5.9): il tempo (se si cambia), i pulsanti, gli
+/// interruttori che si azionano. 0 = il tempo, 10 + i i pulsanti, 20 + i gli interruttori.
+pub fn ordine_dettaglio(d: &DettaglioFocus) -> Vec<i32> {
+    let tempo = d.ruotabile.then_some(0);
+    let pulsanti = (0..d.pulsanti.len() as i32).map(|i| 10 + i);
+    let interruttori = d.interruttori.iter().enumerate().filter(|(_, x)| x.4).map(|(i, _)| 20 + i as i32);
+    tempo.into_iter().chain(pulsanti).chain(interruttori).collect()
 }
 
 /// I minuti o l'ora di fine salvati → una durata, riportata nei limiti (T11). Se mancano tutti e
@@ -835,18 +943,167 @@ mod test {
         assert_eq!(unici.len(), SITI.len(), "nessun doppione");
     }
 
-    /// Le icone delle modalità e delle azioni della carta esistono in `pannello::icona` (un nome
-    /// sconosciuto darebbe un'immagine vuota in silenzio).
+    /// Le icone delle azioni della carta e degli interruttori della pagina esistono in
+    /// `pannello::icona` (un nome sconosciuto darebbe un'immagine vuota in silenzio).
     #[test]
     fn icone_esistono() {
         crate::test_ui::piattaforma_di_prova();
         let t = t0();
         let c = avvia(Modalita::Lavoro, predefinite(Modalita::Lavoro), t);
         let azioni = [riassunto(Modalita::Lavoro, &predefinite(Modalita::Lavoro), None, t), riassunto(Modalita::Lavoro, &c.regole, Some(&c), t)];
-        let nomi = Modalita::TUTTE.iter().map(|m| m.icona()).chain(azioni.iter().filter_map(|r| r.azione.as_ref().map(|a| a.icona))).chain(["focus"]);
+        let d = dettaglio(Modalita::Lavoro, &predefinite(Modalita::Lavoro), None, t, true, &nomi_dei_siti(), None);
+        let nomi = azioni
+            .iter()
+            .filter_map(|r| r.azione.as_ref().map(|a| a.icona))
+            .chain(d.interruttori.iter().map(|i| i.1))
+            .chain(["focus"]);
         for nome in nomi {
             assert!(crate::pannello::icona(nome).size().width > 0, "icona «{nome}»");
         }
+    }
+
+    fn nomi_dei_siti() -> Vec<&'static str> {
+        SITI.iter().map(|s| s.nome).collect()
+    }
+
+    /// (id, testo, primario) dei pulsanti del dettaglio, coi testi come `&str`.
+    fn pulsanti(d: &DettaglioFocus) -> Vec<(&str, &str, bool)> {
+        d.pulsanti.iter().map(|(id, testo, primario)| (*id, testo.as_str(), *primario)).collect()
+    }
+
+    /// (id, acceso, attivo) degli interruttori del dettaglio.
+    fn interruttori(d: &DettaglioFocus) -> Vec<(&str, bool, bool)> {
+        d.interruttori.iter().map(|(id, _, _, acceso, attivo)| (*id, *acceso, *attivo)).collect()
+    }
+
+    /// G2.5: Lavoro pronto su Windows: il tempo «50:00» che si cambia (spinbox), «Avvia» primario e
+    /// tre interruttori attivi coi testi di D9; fuori da Windows solo «Solo Claude».
+    #[test]
+    fn dettaglio_da_fermo() {
+        let t = t0();
+        let lavoro = predefinite(Modalita::Lavoro);
+        let d = dettaglio(Modalita::Lavoro, &lavoro, None, t, true, &nomi_dei_siti(), None);
+        assert_eq!((d.valore.as_str(), d.ruotabile), ("50:00", true));
+        assert_eq!(d.narratore_valore, "Lavoro, 50 minuti, usa su e giù per cambiare");
+        assert_eq!(pulsanti(&d), [(AVVIA, "Avvia", true)]);
+        assert_eq!(interruttori(&d), [("blocca", true, true), ("solo_claude", true, true), ("musica", true, true)]);
+        let testi: Vec<&str> = d.interruttori.iter().map(|i| i.2.as_str()).collect();
+        assert_eq!(testi, ["Blocca YouTube, TikTok +7", "Solo Claude ti disturba", "La musica resta accesa"]);
+        let icone: Vec<&str> = d.interruttori.iter().map(|i| i.1).collect();
+        assert_eq!(icone, ["scudo", "campanello", "musica"]);
+        assert_eq!((d.nota.as_str(), d.piede.as_str()), ("", ""));
+        // Le regole cambiate della modalità scelta: il tempo e gli interruttori le seguono.
+        let cambiate = Regole { durata: Durata::Minuti(65), blocca: false, ..lavoro };
+        let d = dettaglio(Modalita::Lavoro, &cambiate, None, t, true, &nomi_dei_siti(), None);
+        assert_eq!(d.valore, "1:05:00");
+        assert_eq!(interruttori(&d)[0], ("blocca", false, true));
+        // Con la lista dei siti vuota (G3: tutti spenti).
+        let d = dettaglio(Modalita::Lavoro, &lavoro, None, t, true, &[], None);
+        assert_eq!(d.interruttori[0].2, "Blocca le distrazioni");
+        // Fuori da Windows: né «Blocca…» né la musica (D11).
+        let d = dettaglio(Modalita::Lavoro, &lavoro, None, t, false, &nomi_dei_siti(), None);
+        assert_eq!(interruttori(&d), [("solo_claude", true, true)]);
+    }
+
+    /// G2.5: in corsa il valore è quanto resta e la riga sotto l'ora di fine; il tempo non si
+    /// cambia, gli interruttori si vedono ma non si azionano; «Pausa» (primario), «+5 min», «Ferma».
+    /// In pausa «Riprendi».
+    #[test]
+    fn dettaglio_in_corsa() {
+        let t = t0();
+        let lavoro = predefinite(Modalita::Lavoro);
+        let c = avvia(Modalita::Lavoro, lavoro, t);
+        let a = dopo(t, 8 * MIN - 10_000);
+        let d = dettaglio(Modalita::Lavoro, &lavoro, Some(&c), a, true, &nomi_dei_siti(), None);
+        assert_eq!((d.valore.as_str(), d.sotto.as_str(), d.ruotabile), ("42:10", "fino alle 15:42", false));
+        assert_eq!(pulsanti(&d), [(PAUSA, "Pausa", true), (PIU_CINQUE, "+5 min", false), (FERMA, "Ferma", false)]);
+        assert_eq!(interruttori(&d), [("blocca", true, false), ("solo_claude", true, false), ("musica", true, false)]);
+        // Narrator: niente secondi che corrono, il nome resta lo stesso da un secondo all'altro.
+        assert_eq!(d.narratore_valore, "Lavoro, fino alle 15:42");
+        let un_secondo_dopo = dettaglio(Modalita::Lavoro, &lavoro, Some(&c), dopo(a, 1000), true, &nomi_dei_siti(), None);
+        assert_eq!(un_secondo_dopo.narratore_valore, d.narratore_valore);
+        assert_eq!(un_secondo_dopo.valore, "42:09");
+        // La corsa vince sulla modalità scelta nell'elenco (anche per le regole).
+        let d = dettaglio(Modalita::Gioco, &predefinite(Modalita::Gioco), Some(&c), a, true, &nomi_dei_siti(), None);
+        assert_eq!((d.valore.as_str(), d.nota.as_str()), ("42:10", ""));
+        // In pausa: «Riprendi», il tempo fermo.
+        let p = pausa(c, t.unix_ms + 8 * MIN);
+        let d = dettaglio(Modalita::Lavoro, &lavoro, Some(&p), dopo(t, 30 * MIN), true, &nomi_dei_siti(), None);
+        assert_eq!((d.valore.as_str(), d.sotto.as_str(), d.ruotabile), ("42:00", "In pausa", false));
+        assert_eq!(pulsanti(&d), [(RIPRENDI, "Riprendi", true), (PIU_CINQUE, "+5 min", false), (FERMA, "Ferma", false)]);
+        assert_eq!(d.narratore_valore, "Lavoro, in pausa, restano 42 min");
+    }
+
+    /// G2.5: il Gioco ha la nota della ritirata; il Sonno dice l'ora di fine, anche a Narrator.
+    #[test]
+    fn dettaglio_di_gioco_e_sonno() {
+        let t = t0();
+        let d = dettaglio(Modalita::Gioco, &predefinite(Modalita::Gioco), None, t, true, &nomi_dei_siti(), None);
+        assert_eq!((d.valore.as_str(), d.nota.as_str()), ("2:00:00", "La pillola si ritira finché dura"));
+        let g = avvia(Modalita::Gioco, predefinite(Modalita::Gioco), t);
+        let d = dettaglio(Modalita::Lavoro, &predefinite(Modalita::Lavoro), Some(&g), t, true, &nomi_dei_siti(), None);
+        assert_eq!(d.nota, "La pillola si ritira finché dura", "anche in corsa");
+        let d = dettaglio(Modalita::Sonno, &predefinite(Modalita::Sonno), None, t, true, &nomi_dei_siti(), None);
+        assert_eq!((d.valore.as_str(), d.sotto.as_str(), d.ruotabile), ("7:00", "ora di fine", true));
+        assert_eq!(d.narratore_valore, "Sonno, fino alle 7:00, usa su e giù per cambiare");
+        assert_eq!(interruttori(&d), [("blocca", false, true), ("solo_claude", true, true), ("musica", false, true)]);
+        assert_eq!(d.nota, "");
+        let d = dettaglio(Modalita::Sonno, &Regole { durata: Durata::FinoAlle(1410), ..predefinite(Modalita::Sonno) }, None, t, true, &[], None);
+        assert_eq!(d.valore, "23:30");
+    }
+
+    /// G2.5, ridisegno §5.9: l'ordine di Tab nel dettaglio viene da qui. Fermo: il tempo, «Avvia»,
+    /// i tre interruttori; in corsa solo i tre pulsanti (il tempo e gli interruttori non si
+    /// azionano).
+    #[test]
+    fn ordine_di_tab_del_dettaglio() {
+        let t = t0();
+        let lavoro = predefinite(Modalita::Lavoro);
+        let fermo = dettaglio(Modalita::Lavoro, &lavoro, None, t, true, &nomi_dei_siti(), None);
+        assert_eq!(ordine_dettaglio(&fermo), [0, 10, 20, 21, 22]);
+        let c = avvia(Modalita::Lavoro, lavoro, t);
+        let corsa = dettaglio(Modalita::Lavoro, &lavoro, Some(&c), t, true, &nomi_dei_siti(), None);
+        assert_eq!(ordine_dettaglio(&corsa), [10, 11, 12]);
+        let fuori = dettaglio(Modalita::Lavoro, &lavoro, None, t, false, &nomi_dei_siti(), None);
+        assert_eq!(ordine_dettaglio(&fuori), [0, 10, 20]);
+    }
+
+    /// C20: senza conteggi (G2 passa sempre `None`) il piede è vuoto e la nota del Gioco resta.
+    #[test]
+    fn piede_vuoto_senza_conteggi() {
+        let t = t0();
+        for m in Modalita::TUTTE {
+            let d = dettaglio(m, &predefinite(m), None, t, true, &nomi_dei_siti(), None);
+            assert_eq!(d.piede, "", "{m:?}");
+        }
+        let d = dettaglio(Modalita::Gioco, &predefinite(Modalita::Gioco), None, t, true, &nomi_dei_siti(), None);
+        assert_eq!(d.nota, "La pillola si ritira finché dura");
+    }
+
+    /// G2.5: quattro righe, una per modalità (id = `Modalita::id`), calme; in corsa la modalità che corre è al lavoro («In corso»), in pausa calma
+    /// («In pausa»). Narrator: il nome e lo stato, mai i secondi.
+    #[test]
+    fn righe_della_pagina() {
+        use crate::TonoModuloUi as T;
+        let riga = |r: &crate::RigaModuloUi| (r.id.to_string(), r.nome.to_string(), r.tono, r.cosa.to_string(), r.narratore.to_string());
+        let ferme: Vec<_> = righe_pagina(None).iter().map(riga).collect();
+        assert_eq!(
+            ferme,
+            [
+                ("lavoro".into(), "Lavoro".into(), T::Calmo, String::new(), "Lavoro".into()),
+                ("studio".into(), "Studio".into(), T::Calmo, String::new(), "Studio".into()),
+                ("sonno".into(), "Sonno".into(), T::Calmo, String::new(), "Sonno".into()),
+                ("gioco".into(), "Gioco".into(), T::Calmo, String::new(), "Gioco".into()),
+            ]
+        );
+        let c = avvia(Modalita::Studio, predefinite(Modalita::Studio), t0());
+        let r = righe_pagina(Some(&c));
+        assert_eq!(riga(&r[1]), ("studio".into(), "Studio".into(), T::Attivo, "In corso".into(), "Studio, in corso".into()));
+        assert_eq!(r[0].tono, T::Calmo, "in corsa conta la modalità che corre");
+        let p = pausa(c, t0().unix_ms);
+        let r = righe_pagina(Some(&p));
+        assert_eq!(riga(&r[1]), ("studio".into(), "Studio".into(), T::Calmo, "In pausa".into(), "Studio, in pausa".into()));
+        assert!(r.iter().all(|x| x.valore.is_empty() && x.azione_id.is_empty() && x.voce.is_empty() && x.attesa == -1));
     }
 
     /// T11: una corsa con una fine assurda (file manomesso) non manda in panico il testo dell'ora.

@@ -1,6 +1,7 @@
 // L'impianto Elenco + dettaglio (ridisegno F2, Task 6; spec §5.7, bozza `tc-isola`, pagina
 // Agenti): a sinistra una colonna di righe uniformi (330, da y 48 sotto la testata della pagina),
-// a destra il dettaglio della riga scelta (da x 346 al bordo). Lo usa la pagina Agenti.
+// a destra il dettaglio della riga scelta (da x 346 al bordo). Lo usano la pagina Agenti e (G2.5,
+// col dettaglio con un valore, `DettaglioValore`) la pagina Focus.
 //
 // Decisioni di Paolo (23/11): il clic su una riga la sceglie e mostra il suo dettaglio (nessun
 // evento verso Rust); l'azione della riga (il terminale) sta nel pulsante del dettaglio, in alto a
@@ -13,8 +14,9 @@
 // un `if` non si raggiunge da fuori); qui, con `dettaglio-permesso`, resta solo il posto, alle
 // misure di `GeometriaElencoDettaglio` che il pannello usa per metterlo lì.
 import { Tema } from "../tema.slint";
-import { RigaModuloUi } from "../voci.slint";
-import { Fuoco, Pulsante, TipoPulsante, SfondoRiga, Cursore } from "../componenti.slint";
+import { RigaModuloUi, DettaglioValoreUi, InterruttoreDettaglioUi } from "../voci.slint";
+import { Anello, Fuoco, Pulsante, TipoPulsante, SfondoRiga, Cursore, Interruttore } from "../componenti.slint";
+import { Icona } from "../icone.slint";
 import { Occhietti } from "../guscio/occhietti.slint";
 import { Capsula } from "../guscio/carta.slint";
 
@@ -246,6 +248,274 @@ export component DettaglioRiga inherits Rectangle {
     }
 }
 
+// Una riga-interruttore del dettaglio con un valore: alta 40, col filo in alto come le righe della
+// pagina PC (`misure.slint`); la riga intera è l'interruttore (ruolo `switch`, bersaglio largo).
+// `presente` falso: non c'è (il posto resta nel pool fisso, ma senza disegno né ruolo né clic).
+component RigaInterruttore inherits Rectangle {
+    in property <InterruttoreDettaglioUi> voce;
+    in property <bool> presente;
+    in property <bool> fuoco;
+    callback commuta();
+
+    height: 40px;
+    visible: root.presente;
+
+    Rectangle {
+        y: 0;
+        height: Tema.filo-1;
+        background: Tema.filo;
+    }
+
+    Rectangle {
+        accessible-role: switch;
+        accessible-label: root.voce.testo;
+        accessible-checked: root.voce.acceso;
+        accessible-enabled: root.voce.attivo;
+        accessible-action-default => {
+            if (root.voce.attivo) {
+                root.commuta();
+            }
+        }
+        Fuoco { chiede: root.presente && root.fuoco; }
+    }
+
+    tocco := TouchArea {
+        enabled: root.presente && root.voce.attivo;
+        mouse-cursor: self.enabled ? pointer : default;
+        clicked => { root.commuta(); }
+    }
+
+    SfondoRiga {
+        sopra: tocco.has-hover;
+        fuoco: root.fuoco;
+    }
+
+    Icona {
+        x: 12px;
+        y: (parent.height - self.height) / 2;
+        width: 16px;
+        height: 16px;
+        source: root.voce.icona;
+        colorize: root.voce.attivo ? Tema.icona : Tema.icona-spenta;
+    }
+
+    Text {
+        x: 36px;
+        width: max(0px, interruttore-el.x - 12px - self.x);
+        height: parent.height;
+        text: root.voce.testo;
+        vertical-alignment: center;
+        overflow: elide;
+        font-weight: 500;
+        font-size: Tema.testo-corpo;
+        color: root.voce.attivo ? Tema.testo : Tema.testo-tenue;
+        accessible-role: none;
+    }
+
+    interruttore-el := Interruttore {
+        x: root.width - 12px - self.width;
+        y: (parent.height - self.height) / 2;
+        acceso: root.voce.acceso;
+        attivo: root.voce.attivo;
+    }
+}
+
+// Il dettaglio con un valore (G2.5, D10; la pagina Focus): in alto a sinistra il valore in mono
+// 40 (uno spinbox per Narrator se `ruotabile`: rotella e ↑/↓ lo cambiano), sotto la sua riga
+// tenue; a destra, alla stessa quota, fino a tre pulsanti (il primo primario); se non ci stanno
+// accanto al valore (un valore lungo, «1:05:00»), vanno sotto. Poi fino a tre righe-interruttore,
+// la nota (12 tenue) e il piede (vuoto = non c'è). Pool fisso: 1 + 3 + 3 bersagli, pulsanti e
+// righe mai in un `if` o in un `for` (lo spinbox sta in un `if` solo perché il ruolo è costante: il
+// fuoco ci arriva per proprietà, non per id). `bersaglio`: chi ha il fuoco da tastiera (0 il
+// valore, 10 + i i pulsanti, 20 + i gli interruttori, -1 nessuno); l'ordine lo decide Rust
+// (`focus::ordine_dettaglio`), la tastiera la governa il pannello.
+export component DettaglioValore inherits Rectangle {
+    in property <DettaglioValoreUi> dati;
+    in property <int> bersaglio: -1;
+    callback ruota(int);
+    callback pulsante(string);
+    callback interruttore(string);
+
+    property <int> n-pulsanti: min(3, root.dati.pulsanti.length);
+    property <int> n-interruttori: min(3, root.dati.interruttori.length);
+    property <length> spazio: 8px;
+    property <length> largo-pulsanti: (n-pulsanti > 0 ? p0.width : 0px) + (n-pulsanti > 1 ? p1.width + spazio : 0px)
+        + (n-pulsanti > 2 ? p2.width + spazio : 0px);
+    property <bool> in-riga: valore-testo.preferred-width + 16px + largo-pulsanti <= root.width;
+    property <length> alto-valore: 48px;
+    // Accanto al valore: la riga sotto sotto di lui (16), le righe da 68. Sotto il valore: la riga
+    // sotto accanto a lui, i pulsanti da 48, le righe da 88. In tutti e due i casi, con tre righe e
+    // la nota, il dettaglio sta nei 224 della pagina (test `dettaglio_valore_sta_nella_pagina`).
+    property <length> y-pulsanti: in-riga ? (alto-valore - Tema.pulsante-alto) / 2 : alto-valore;
+    property <length> y-righe: in-riga ? alto-valore + 20px : y-pulsanti + Tema.pulsante-alto + 8px;
+    property <length> y-nota: y-righe + n-interruttori * 40px + (n-interruttori > 0 ? 4px : 0px);
+    // I pulsanti da destra (accanto al valore) o da sinistra (sotto).
+    property <length> x-pulsanti: in-riga ? root.width - largo-pulsanti : 0px;
+
+    valore-el := Rectangle {
+        x: 0;
+        y: 0;
+        width: valore-testo.preferred-width;
+        height: root.alto-valore;
+
+        // Il ruolo accessibile è una costante in Slint: lo spinbox (da fermo) e il testo (in corsa)
+        // sono due elementi. Il fuoco va solo allo spinbox (il valore in corsa non è un bersaglio).
+        if root.dati.ruotabile: Rectangle {
+            accessible-role: spinbox;
+            accessible-label: root.dati.narratore-valore;
+            accessible-value: root.dati.valore;
+            accessible-action-increment => { root.ruota(1); }
+            accessible-action-decrement => { root.ruota(-1); }
+            Fuoco { chiede: root.bersaglio == 0; }
+        }
+        if !root.dati.ruotabile: Rectangle {
+            accessible-role: text;
+            accessible-label: root.dati.narratore-valore;
+        }
+
+        valore-testo := Text {
+            x: 0;
+            height: parent.height;
+            text: root.dati.valore;
+            vertical-alignment: center;
+            font-family: Tema.carattere-mono;
+            font-weight: 500;
+            font-size: Tema.testo-valore-grande;
+            letter-spacing: Tema.traccia-valore-mono;
+            color: Tema.testo;
+            accessible-role: none;
+        }
+
+        TouchArea {
+            enabled: root.dati.ruotabile;
+            mouse-cursor: self.enabled ? ns-resize : default;
+            scroll-event(e) => {
+                if (!root.dati.ruotabile || e.delta-y == 0) {
+                    return reject;
+                }
+                root.ruota(e.delta-y > 0 ? 1 : -1);
+                return accept;
+            }
+        }
+
+        if root.bersaglio == 0: Anello {
+            raggio: Tema.raggio-s;
+        }
+    }
+
+    Text {
+        x: root.in-riga ? 0px : valore-el.width + 12px;
+        y: root.in-riga ? root.alto-valore : 0px;
+        width: root.in-riga ? max(0px, root.x-pulsanti - 16px) : max(0px, root.width - self.x);
+        height: root.in-riga ? 16px : root.alto-valore;
+        text: root.dati.sotto;
+        vertical-alignment: center;
+        overflow: elide;
+        font-family: Tema.carattere-mono;
+        font-weight: 500;
+        font-size: Tema.testo-piccolo;
+        color: Tema.testo-tenue;
+    }
+
+    p0 := Pulsante {
+        visible: root.n-pulsanti > 0;
+        x: root.x-pulsanti;
+        y: root.y-pulsanti;
+        largo-min: 64px;
+        testo: root.dati.pulsanti[0].testo;
+        tipo: root.dati.pulsanti[0].primario ? TipoPulsante.azione : TipoPulsante.neutro;
+        anello: root.bersaglio == 10;
+        chiede-fuoco: root.n-pulsanti > 0 && root.bersaglio == 10;
+        tasti-propri: false;
+        focalizzabile: root.n-pulsanti > 0;
+        premuto => { root.pulsante(root.dati.pulsanti[0].id); }
+    }
+
+    p1 := Pulsante {
+        visible: root.n-pulsanti > 1;
+        x: p0.x + p0.width + root.spazio;
+        y: root.y-pulsanti;
+        largo-min: 64px;
+        testo: root.dati.pulsanti[1].testo;
+        tipo: root.dati.pulsanti[1].primario ? TipoPulsante.azione : TipoPulsante.neutro;
+        anello: root.bersaglio == 11;
+        chiede-fuoco: root.n-pulsanti > 1 && root.bersaglio == 11;
+        tasti-propri: false;
+        focalizzabile: root.n-pulsanti > 1;
+        premuto => { root.pulsante(root.dati.pulsanti[1].id); }
+    }
+
+    p2 := Pulsante {
+        visible: root.n-pulsanti > 2;
+        x: p1.x + p1.width + root.spazio;
+        y: root.y-pulsanti;
+        largo-min: 64px;
+        testo: root.dati.pulsanti[2].testo;
+        tipo: root.dati.pulsanti[2].primario ? TipoPulsante.azione : TipoPulsante.neutro;
+        anello: root.bersaglio == 12;
+        chiede-fuoco: root.n-pulsanti > 2 && root.bersaglio == 12;
+        tasti-propri: false;
+        focalizzabile: root.n-pulsanti > 2;
+        premuto => { root.pulsante(root.dati.pulsanti[2].id); }
+    }
+
+    RigaInterruttore {
+        x: 0;
+        y: root.y-righe;
+        width: root.width;
+        voce: root.dati.interruttori[0];
+        presente: root.n-interruttori > 0;
+        fuoco: root.bersaglio == 20;
+        commuta => { root.interruttore(root.dati.interruttori[0].id); }
+    }
+
+    RigaInterruttore {
+        x: 0;
+        y: root.y-righe + 40px;
+        width: root.width;
+        voce: root.dati.interruttori[1];
+        presente: root.n-interruttori > 1;
+        fuoco: root.bersaglio == 21;
+        commuta => { root.interruttore(root.dati.interruttori[1].id); }
+    }
+
+    RigaInterruttore {
+        x: 0;
+        y: root.y-righe + 80px;
+        width: root.width;
+        voce: root.dati.interruttori[2];
+        presente: root.n-interruttori > 2;
+        fuoco: root.bersaglio == 22;
+        commuta => { root.interruttore(root.dati.interruttori[2].id); }
+    }
+
+    nota-testo := Text {
+        x: 0;
+        y: root.y-nota;
+        width: root.width;
+        height: root.dati.nota != "" ? 16px : 0px;
+        visible: root.dati.nota != "";
+        text: root.dati.nota;
+        vertical-alignment: center;
+        overflow: elide;
+        font-size: Tema.testo-piccolo;
+        color: Tema.testo-tenue;
+    }
+
+    Text {
+        x: 0;
+        y: nota-testo.y + nota-testo.height + (root.dati.nota != "" ? 4px : 0px);
+        width: root.width;
+        height: 16px;
+        visible: root.dati.piede != "";
+        text: root.dati.piede;
+        vertical-alignment: center;
+        overflow: elide;
+        font-size: Tema.testo-piccolo;
+        color: Tema.testo-tenue;
+    }
+}
+
 export component ImpiantoElencoDettaglio inherits Rectangle {
     in property <[RigaModuloUi]> righe;
     // Il dettaglio della riga scelta è il suo permesso (lo mostra il pannello): qui resta il posto.
@@ -257,10 +527,19 @@ export component ImpiantoElencoDettaglio inherits Rectangle {
     in property <bool> con-fuoco;
     // Il nome dell'elenco per Narrator.
     in property <string> nome-elenco: "Sessioni";
+    // G2.5 (D10): il dettaglio è un valore (`DettaglioValore`, la pagina Focus) invece della riga.
+    in property <bool> dettaglio-valore;
+    in property <DettaglioValoreUi> valore;
+    // Il bersaglio col fuoco nel dettaglio con un valore (vedi `DettaglioValore.bersaglio`).
+    in property <int> bersaglio-valore: -1;
     // Una riga scelta col clic (o con Narrator).
     callback scelta(int);
     // Il pulsante del dettaglio: (id dell'azione, id della riga).
     callback azione(string, string);
+    // Il dettaglio con un valore: la rotella (scatti), un pulsante (id), un interruttore (id).
+    callback ruota(int);
+    callback pulsante(string);
+    callback interruttore(string);
 
     property <length> cima: GeometriaElencoDettaglio.cima;
     property <length> largo-elenco: GeometriaElencoDettaglio.largo-elenco;
@@ -314,7 +593,7 @@ export component ImpiantoElencoDettaglio inherits Rectangle {
         alto-contenuto: root.alto-elenco;
     }
 
-    if root.righe.length > 0 && !root.dettaglio-permesso: DettaglioRiga {
+    if root.righe.length > 0 && !root.dettaglio-permesso && !root.dettaglio-valore: DettaglioRiga {
         x: root.x-dettaglio;
         y: root.cima;
         width: root.width - root.x-dettaglio;
@@ -322,5 +601,20 @@ export component ImpiantoElencoDettaglio inherits Rectangle {
         riga: root.righe[root.fuoco];
         fuoco-azione: root.con-fuoco && root.lato == 1;
         azione => { root.azione(root.righe[root.fuoco].azione-id, root.righe[root.fuoco].id); }
+    }
+
+    // Il dettaglio con un valore parte dall'alto, accanto al titolo della testata (che non arriva
+    // alla colonna del dettaglio: `SPAZIO_R1` 320 < 346): così il valore, i pulsanti, tre righe e
+    // la nota stanno nei 224 della pagina.
+    if root.righe.length > 0 && root.dettaglio-valore: DettaglioValore {
+        x: root.x-dettaglio;
+        y: 0;
+        width: root.width - root.x-dettaglio;
+        height: root.height;
+        dati: root.valore;
+        bersaglio: root.con-fuoco && root.lato == 1 ? root.bersaglio-valore : -1;
+        ruota(n) => { root.ruota(n); }
+        pulsante(id) => { root.pulsante(id); }
+        interruttore(id) => { root.interruttore(id); }
     }
 }

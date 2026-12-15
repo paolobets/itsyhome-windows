@@ -100,6 +100,8 @@ impl Ponte {
                 self.focus_applica_effetti();
                 self.focus_salva();
                 self.moduli_aggiorna(FOCUS.id);
+                // La pagina aperta mostra la corsa tolta; il suo timer si ferma.
+                self.segui_pagina_focus();
             }
             // Spento, le sue attività spariscono dalla pillola e la sua sveglia non serve più.
             let ora = Instant::now();
@@ -1432,8 +1434,8 @@ mod test {
         let p = Pannello::new().expect("pannello");
         ponte.moduli_nel_pannello(&p);
         let schede: Vec<String> = p.get_schede().iter().map(|v| v.id.to_string()).collect();
-        // Le schede sono dei moduli con una pagina: la Musica no, il Focus non ancora (C8).
-        assert_eq!(schede, ["panoramica", "collegamenti", "agenti", "casa", "pc"]);
+        // Le schede sono dei moduli con una pagina: la Musica no, il Focus sì (C8, G2.5).
+        assert_eq!(schede, ["panoramica", "collegamenti", "agenti", "focus", "casa", "pc"]);
         let carte: Vec<String> = p.get_moduli().iter().map(|m| m.id.to_string()).collect();
         assert_eq!(carte, atteso);
     }

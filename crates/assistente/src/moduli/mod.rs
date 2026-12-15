@@ -128,9 +128,9 @@ pub const COLLEGAMENTI: Identita =
 #[cfg(any(windows, test))]
 pub const MUSICA: Identita = Identita { id: "musica", nome: "Musica", nome_breve: "Musica", icona: "musica", pagina: false };
 
-/// Il Focus (G2, D1): su tutti i sistemi. `pagina` è falso finché la vista «focus» non esiste
-/// (G2.5 la accende, C8): fino ad allora niente scheda nel dock.
-pub const FOCUS: Identita = Identita { id: "focus", nome: "Focus", nome_breve: "Focus", icona: "focus", pagina: false };
+/// Il Focus (G2, D1): su tutti i sistemi, con la sua pagina (la vista «focus», G2.5, C8) e quindi
+/// la sua scheda nel dock.
+pub const FOCUS: Identita = Identita { id: "focus", nome: "Focus", nome_breve: "Focus", icona: "focus", pagina: true };
 
 /// I moduli che esistono su questo sistema, nell'ordine predefinito (Agenti → Focus → Musica →
 /// Casa…, decisione di Paolo dell'11/12).
