@@ -817,7 +817,8 @@ mod test {
         let mut v = VistaPillola::riposo(Umore::Tranquillo);
         assert!(!v.non_disturbare);
         v.non_disturbare = true;
-        let ui = Pillola::new().expect("pillola");
+        crate::test_ui::piattaforma_di_prova();
+        let ui = Pillola::new().expect("pillola creata col backend di prova");
         imposta(&ui, &v);
         assert!(ui.get_non_disturbare());
         imposta(&ui, &VistaPillola::riposo(Umore::Tranquillo));
