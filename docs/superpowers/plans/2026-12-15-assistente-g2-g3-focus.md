@@ -29,7 +29,7 @@
 - **D4 · Conto alla rovescia nella pillola**: un campo nuovo `Attivita.rovescia: Option<Rovescia>`, con `enum Rovescia { Fino(Instant), Fermo(Duration) }`. Quando c'è, il cronometro mostra il tempo che resta: fermo in pausa, ridisegnato al secondo solo se mostrato e visibile (stesso `timer_attivita`). Tutti i costruttori ricevono `rovescia: None`, come per `copertina` in G1.5. *Costo*: un campo in ogni costruttore.
 - **D5 · Gli effetti come «fonti»**, così non serve ricordare com'era prima: `NonDisturbare` riceve la fonte `focus`, accanto a manuale, Windows e schermo intero (è lo stato **interno di isola**, non «Non disturbare» di Windows: nessun effetto sul sistema); `Ritirata` riceve `per_focus`; il guardiano riceve la fonte `focus` (G3). Lo Stop spegne solo la fonte del Focus. Se la ritirata del Gioco viene tolta da un bloccante o dal mouse, non torna più fino alla corsa successiva. *Costo*: un booleano per fonte.
 - **D6 · Pausa della musica**: comando nuovo `ComandoMedia::Pausa` (`TryPauseAsync`), mandato solo se il brano **suona** (`AvviaPausa` è un commutatore e farebbe partire una musica ferma). La musica non riparte mai da sola (spec §7.3). Mentre il timer è in pausa gli effetti restano accesi (come TwoCode: la pausa ferma solo il timer). *Costo*: una variante e un test.
-- **D7 · Riavvio di isola**: una corsa salvata e non finita riprende, con gli effetti rimessi tranne la pausa della musica (che non si ripete). Una corsa finita mentre isola era chiusa torna «pronto», senza «fatto» e senza effetti. Una corsa con l'ora di fine oltre adesso + 600 min + 1 h (orologio spostato, file manomesso) si scarta. *Costo*: un ramo.
+- **D7 · Riavvio di isola**: una corsa salvata e non finita riprende, con gli effetti rimessi tranne la pausa della musica (che non si ripete). Una corsa finita mentre isola era chiusa torna «pronto», senza «fatto» e senza effetti. Una corsa che dice di durare ancora più di `TETTO = 34 h` (24 h del Sonno più i 600 min massimi; orologio spostato, file manomesso) si scarta, e «+5 min» non supera mai il tetto. *Costo*: un ramo.
 - **D8 · Cambiare il tempo**: la rotella sul tempo vale ±5 min a scatto, entro 5–600 min (come TwoCode); per il Sonno sposta l'ora di fine di 30 min a scatto, da 0:00 a 23:30. Da tastiera si usano ↑/↓ sul tempo col fuoco, che ha `accessible-role: spinbox` con le azioni aumenta/diminuisci. Il tempo si cambia solo da fermo, e il valore si salva per modalità. *Costo*: due costanti.
 - **D9 · Testi** (titolo ≤ 15, `sec` ≤ 22, `r0` ≤ 24):
   - **fermo**: titolo «Focus pronto», `sec` «Lavoro · 50 min» o «Sonno · fino alle 7:00» (22 caratteri), tono Calmo, azione «Avvia» (icona `play`);
@@ -45,6 +45,9 @@
 - **D12 · «Focus finito»**: un fatto con `nome` «Focus finito», `resto` = modalità e `durata` = durata della corsa, solo alla fine naturale (mai allo Stop, allo spegnimento o al riavvio). Il modulo lo tiene finché il ponte non lo segna visto. *Costo*: un campo.
 - **D13 · Timer della pagina**: un `slint::Timer` da 1 s nel ponte, acceso solo con la pagina Focus aperta **e** la corsa che corre; la carta non ha timer (`carte_senza_ridisegno_al_secondo` si estende al Focus). La fine della corsa usa la sveglia singola dei moduli (`prossimo_cambio`). *Costo*: un timer.
 - **D14 · Focus spento mentre corre = Stop**: effetti tolti, corsa cancellata anche dal disco, niente «fatto». Uscire da isola toglie gli effetti ma tiene la corsa sul disco (D7). *Costo*: un ramo.
+- **D25 · Il Focus passa il suo stesso Non disturbare**: con Non disturbare acceso (qualunque fonte) e una corsa del Focus, la pillola mostra **l'attività del Focus**, col «+N» delle altre attività; nessun'altra attività, attenzione o fatto (tranne «Focus finito») si allarga, e il bloccante passa sempre. Senza questa regola il timer non si vedrebbe mai, perché «Solo Claude» è acceso in tutte le modalità predefinite (spec §7.4 e §6, «timer con +1 per la musica»). In codice: `arbitro::scegli` riceve `passa: Option<&str>`. *Costo*: un parametro; se Paolo vuole il silenzio vero, la pillola resta a riposo durante il Focus.
+- **D26 · Gli effetti si applicano fuori dai prestiti**: `ModuloFocus` non chiama il ponte, ma mette i cambi in una coda (`CambioEffetto`); il ponte la svuota con `focus_applica_effetti()` dopo aver lasciato `moduli_vivi.borrow_mut()`. Senza, la pausa della musica (che riprende `moduli_vivi`) e `non_disturbare` → `aggiorna_umore` → `attivita_e_fatti` andrebbero in panico per un `RefCell` già in prestito. *Costo*: una coda.
+- **D27 · La fine si controlla anche ogni 5 s**: la sveglia singola di Slint può non scattare al risveglio dalla sospensione, quindi il controllo da 5 s già esistente dei servizi chiama `focus_controlla_fine()` (nulla senza corsa: niente lavoro in più a riposo). *Costo*: una chiamata.
 
 **G3**
 - **D15 · Il guardiano sente anche i cambi di titolo** della finestra davanti. Cambiare scheda o navigare nel browser già davanti non fa scattare `EVENT_SYSTEM_FOREGROUND` (TwoCode, in `media-session.ps1`, rilegge titolo e programma ogni 400 ms a guardiano acceso). Qui si aggiunge un secondo gancio `EVENT_OBJECT_NAMECHANGE`, limitato al **processo** della finestra davanti (rimesso a ogni cambio di primo piano) e solo a guardiano acceso, e si tengono solo gli eventi `OBJID_WINDOW` della finestra davanti stessa. Senza, una scheda YouTube aperta nel browser già davanti non verrebbe mai fermata. *Costo*: un gancio; se Paolo non lo vuole, si toglie e il guardiano vede solo i cambi di finestra (spec alla lettera).
@@ -57,6 +60,7 @@
 - **D22 · Il guardiano è parte del Focus**: Focus spento → guardiano spento, anche con «Guardiano sempre acceso». *Costo*: un controllo.
 - **D23 · «Torna indietro» riduce a icona solo la finestra che ha fatto scattare il velo**, se `IsWindow` dice che esiste ancora **e** appartiene allo stesso processo con lo stesso eseguibile: un hwnd può essere stato riusato. Mai finestre di isola né della shell (`Progman`, `WorkerW`, `Shell_TrayWnd`, `Shell_SecondaryTrayWnd`). Una finestra elevata rifiuta in silenzio (UIPI) e va bene così. Il velo va sul monitor della finestra (`MonitorFromWindow`, `MONITOR_DEFAULTTONEAREST`). *Costo*: controlli.
 - **D24 · Movimento ridotto**: col sistema che lo chiede (`sistema::movimento::ridotto`) il cerchio del respiro resta fermo e cambia solo la parola («Inspira», poi «Espira» a metà). *Costo*: un ramo in Slint.
+- **D28 · Sorvegliante del velo** (T3): `VELO_MASSIMO` gira sul thread dell'interfaccia e non salva da un'interfaccia bloccata. Un thread `sorvegliante`, vivo **solo** a velo aperto, guarda un battito che il thread dell'interfaccia aggiorna ogni secondo; se il battito manca da `BLOCCO_MASSIMO = 10 s`, isola si chiude (il velo muore col processo) dopo una riga senza titoli in `diagnosi.log`. *Costo*: un thread a velo aperto; se Paolo preferisce l'uscita a mano (Ctrl+Alt+Canc), si toglie.
 
 ## Global Constraints
 
@@ -71,6 +75,7 @@
   - nei test sono tutti finti che annotano le chiamate; nessun test mette in pausa la musica vera, riduce una finestra vera o apre un velo vero;
   - mai cambiare lo stato vero del PC di Paolo, mai coprire il suo desktop, mai rubargli il primo piano;
   - prove solo sull'istanza di prova con `ITSYHOME_ASSISTENTE_DIR` su una cartella finta in scratchpad, input solo `PostMessage`/UIA al **proprio** PID, processi fermati per PID dopo aver controllato il percorso;
+  - un'istanza di prova ha la **Musica spenta** nella configurazione (`{"moduli":[{"id":"musica","fissato":true,"attivo":false}]}`): il servizio media è quello vero e un Sonno metterebbe in pausa la musica di Paolo;
   - un'istanza di prova col guardiano acceso ha **tutti i siti spenti** e una sola parola che non corrisponde a nulla (`zzprovaisola`), così non ferma e non riduce mai le finestre di Paolo;
   - mai l'Home Assistant vero.
 - **Prima la documentazione, poi il codice** (spec §3): ogni file che chiama API di Windows cita in testa le pagine di learn.microsoft.com lette, con la data, come `sistema::non_disturbare` e `sistema::media`.
@@ -93,8 +98,8 @@ Beni da proteggere: il desktop e il fuoco di Paolo, i titoli delle sue finestre 
 |---|---|---|
 | T1 | **Velo appeso** (errore di logica, stato perso) | `VELO_MASSIMO` 120 s → chiusura senza scelta (D18); Esc e «Torna indietro» attivi da subito; un solo velo alla volta (G3.1, G3.3) |
 | T2 | **isola crasha col velo aperto** | il velo è una finestra del processo: Windows la distrugge col processo; sul disco non resta nulla da rimettere (né velo né «apri comunque»); al riavvio solo la corsa del Focus riprende (D7) |
-| T3 | **Interfaccia bloccata col velo aperto** | il velo è `WS_EX_TOPMOST` normale, non al livello del salvaschermo: Ctrl+Alt+Canc → Gestione attività resta sempre raggiungibile (desktop sicuro); dopo 5 s di blocco Windows lo rende fantasma. Rischio residuo scritto nel test finale (G3.6) |
-| T4 | **Modalità non annullata allo Stop** | effetti come fonti (D5) spenti da una sola funzione `togli_effetti` chiamata da **ogni** uscita: Stop, fine, Focus spento, uscita da isola, `Drop` di `ModuloFocus`. Gli effetti sono interni a isola (muoiono col processo), tranne la pausa della musica, che è voluta e una tantum (G2.3, G2.4) |
+| T3 | **Interfaccia bloccata col velo aperto** | un **sorvegliante** su un altro thread, vivo solo a velo aperto (D28): se il thread dell'interfaccia non batte per `BLOCCO_MASSIMO` = 10 s chiude isola (il velo muore col processo, T2), con una riga senza titoli in `diagnosi.log`; in più il velo è `WS_EX_TOPMOST` normale, non al livello del salvaschermo, e Ctrl+Alt+Canc resta sempre raggiungibile (G3.4) |
+| T4 | **Modalità non annullata allo Stop** | effetti come fonti (D5) spenti da una sola funzione `togli_effetti` chiamata da **ogni** uscita: Stop, fine (sveglia o controllo da 5 s), Focus spento, uscita da isola (prima di spegnere i servizi). Gli effetti sono interni a isola (muoiono col processo), tranne la pausa della musica, che è voluta e una tantum (G2.3, G2.4) |
 | T5 | **Velo confuso con un attacco o usato per ingannare** | testo fisso con il nome dalla **lista** (mai il titolo grezzo); occhi dell'isola; nessun campo di testo, nessuna richiesta di dati; mai sopra un permesso di Claude (G3.1, G3.3, G3.4) |
 | T6 | **Pagina che si fa fermare apposta** (titolo con «youtube») | effetto massimo: una pausa e una riduzione a icona **di quella stessa finestra**; anti-ripetizione 2,5 s (G3.1) |
 | T7 | **Riduzione della finestra sbagliata** (hwnd riusato, shell, isola) | controllo di hwnd + processo + eseguibile prima di `ShowWindow(SW_MINIMIZE)`; shell e isola esclusi (D23, G3.2) |
@@ -107,7 +112,7 @@ Beni da proteggere: il desktop e il fuoco di Paolo, i titoli delle sue finestre 
 ## Review Focus
 
 1. **Riavvio o crash di isola col Focus in corsa, o finito mentre isola era chiusa**: la corsa riprende con l'ora di fine giusta e gli effetti rimessi (senza ripetere la pausa della musica); se è finita torna «Focus pronto», senza «fatto». → G2.3 `corsa_ripresa_dopo_il_riavvio`, `finita_a_isola_chiusa_senza_fatto`.
-2. **Orologio che salta** (sospensione del PC, cambio d'ora, mezzanotte nel Sonno): la fine resta ancorata all'ora di muro; il Sonno avviato alle 23:00 finisce alle 7:00 del giorno dopo e alle 6:59 vale un minuto; dopo la sospensione la sveglia scatta appena il PC torna. → G2.1 `sonno_oltre_la_mezzanotte`, G2.3 `sveglia_dopo_la_sospensione`.
+2. **Orologio che salta** (sospensione del PC, cambio d'ora, mezzanotte nel Sonno): la fine resta ancorata all'ora di muro; il Sonno avviato alle 23:00 finisce alle 7:00 del giorno dopo e alle 6:59 vale un minuto; dopo la sospensione la corsa finisce al più tardi al controllo da 5 s, anche se la sveglia di Slint non scatta. → G2.1 `sonno_oltre_la_mezzanotte`, G2.3 `sveglia_dopo_la_sospensione`.
 3. **Uscite a corsa in corso** (Ferma, Focus spento in MODULI, uscita da isola): gli effetti tornano come prima, il Non disturbare manuale e una ritirata manuale restano. → G2.4 `stop_rimette_com_era`, G2.3 `spegnere_il_focus_ferma_la_corsa`, G2.4 `uscita_toglie_gli_effetti`.
 4. **Permesso bloccante col velo aperto o in arrivo**: il velo si chiude senza scelta e non conta nulla; non si riapre finché il permesso aspetta; risolto il permesso, la finestra che è ancora davanti viene fermata di nuovo. → G3.3 `permesso_chiude_il_velo`, `velo_non_si_apre_col_permesso`, `dopo_il_permesso_si_ferma_di_nuovo`.
 5. **Titoli che sfarfallano o cambiano a raffica**, o velo già aperto: una sola richiesta entro 2,5 s, mai due veli, nessun velo per le finestre di isola o della shell. → G3.1 `non_chiede_due_volte_entro_due_secondi_e_mezzo`, G3.3 `mai_due_veli`, G3.2 `finestre_escluse`.
@@ -165,7 +170,8 @@ Beni da proteggere: il desktop e il fuoco di Paolo, i titoli delle sue finestre 
   pub fn rimasto_ms(c: &Corsa, adesso_ms: i64) -> i64;      // ≥ 0
   pub fn finita(c: &Corsa, adesso_ms: i64) -> bool;
   pub fn pausa(c: Corsa, adesso_ms: i64) -> Corsa; pub fn riprendi(c: Corsa, adesso_ms: i64) -> Corsa;
-  pub fn piu_cinque(c: Corsa) -> Corsa;                     // +5 min, anche in pausa
+  pub const TETTO_MS: i64 = 34 * 3_600_000;                // D7
+  pub fn piu_cinque(c: Corsa, adesso_ms: i64) -> Corsa;     // +5 min, anche in pausa, mai oltre TETTO_MS
   pub fn ruota(r: Regole, scatti: i32) -> Regole;           // D8
   pub fn tempo_testo(ms: i64) -> String;                    // "42:10", "1:05:00", "0:59"
   pub fn ora_di_fine(c: &Corsa, adesso: Adesso) -> String;  // "15:42"
@@ -178,7 +184,7 @@ Beni da proteggere: il desktop e il fuoco di Paolo, i titoli delle sue finestre 
   pub fn nome_parlato(corsa: &Corsa, adesso_ms: i64) -> String; // «Focus, Lavoro, mancano 42 minuti»
   pub fn sito_riassunto(nomi: &[&str]) -> String;           // «Blocca YouTube, TikTok +7» / «Blocca le distrazioni»
   ```
-  `Attivita.rovescia` nasce in G2.3: qui `attivita` lo usa già, quindi G2.1 aggiunge il campo e il tipo `Rovescia` in `arbitro.rs` con `rovescia: None` in tutti i costruttori esistenti (il disegno nella pillola resta a G2.3).
+  G2.1 aggiunge il tipo `Rovescia` e il campo `Attivita.rovescia` in `arbitro.rs`, con `rovescia: None` in tutti i costruttori esistenti; il disegno nella pillola è di G2.3.
 
 - [ ] **Step 1: test che falliscono** (`moduli::focus::test`)
   - `predefinite_come_la_spec`: Lavoro 50 min con blocca, solo_claude e musica; Studio 25; Sonno `FinoAlle(420)`, blocca e musica falsi; Gioco 120 con `nascondi`.
@@ -225,7 +231,7 @@ Beni da proteggere: il desktop e il fuoco di Paolo, i titoli delle sue finestre 
 - [ ] **Step 1: test che falliscono**
   - `config::test::focus_assente_vale_vuoto`: un JSON senza `focus` legge `ConfigFocus::default()`.
   - `focus::test::andata_e_ritorno`: `in_config` → `regole_da_config`/`scelta_da_config`/`corsa_da_config` restituiscono gli stessi valori (corsa che corre e corsa in pausa).
-  - `focus::test::configurazione_strana_riportata_nei_limiti`: `minuti: 0` → 5, `100000` → 600, `fino_alle: 2000` → 1410, id sconosciuto → ignorato, `scelta: "boh"` → Lavoro, corsa con `fine_ms` e `rimasto_ms` entrambi assenti → `None`, `fine_ms` oltre adesso + 601 min → `None`.
+  - `focus::test::configurazione_strana_riportata_nei_limiti`: `minuti: 0` → 5, `100000` → 600, `fino_alle: 2000` → 1410, id sconosciuto → ignorato, `scelta: "boh"` → Lavoro, corsa con `fine_ms` e `rimasto_ms` entrambi assenti → `None`, `fine_ms` oltre adesso + 34 h + 1 min → `None`, un Sonno con 23 h 59 min rimasti → `Some`.
   - `focus::test::corsa_finita_non_riprende`: `fine_ms` < adesso → `None`.
   - `focus::test::predefinite_non_si_salvano`: `in_config` con le quattro predefinite → `modalita` vuoto.
 - [ ] **Step 2: eseguirli e vederli fallire.**
@@ -239,9 +245,12 @@ Beni da proteggere: il desktop e il fuoco di Paolo, i titoli delle sue finestre 
 - Create: `crates/assistente/src/ponte/con_focus.rs`
 - Modify:
   - `crates/assistente/src/moduli/mod.rs` (`FOCUS`, `disponibili()`), `moduli/modulo.rs` (`spegnibile`, `descrizione`, D3: `fatti`, `fatti_visti`);
-  - `crates/assistente/src/ponte/con_claude.rs:1379-1427` (`attivita_e_fatti` e `segna_visti_i_fatti` coi moduli vivi), `ponte/con_moduli.rs` (azioni della carta `("focus", AVVIA | FERMA)`);
-  - `crates/assistente/src/pillola.rs` (`cronometro`, `nome_parlato`, `prossimo_ridisegno` con `rovescia`), `crates/assistente/src/ponte.rs` (stato), `crates/assistente/src/main.rs` (`ponte.avvia_focus()`; all'uscita `ponte.focus_all_uscita()` prima di `ponte::spegni()`).
-- Test: `mod test` di `con_focus.rs`, `modulo.rs`, `registro.rs`, `pillola.rs`; `test_ui.rs`
+  - `crates/assistente/src/arbitro.rs:93-140` (`scegli`: parametro `passa`, D25), `crates/assistente/src/ponte.rs:1510-1525` (`scegli_pillola` passa `Some("focus")` con una corsa);
+  - `crates/assistente/src/ponte/con_claude.rs:1379-1427` (`attivita_e_fatti` e `segna_visti_i_fatti` coi moduli vivi), `ponte/con_moduli.rs:88-154, 599` (azioni della carta `("focus", AVVIA | FERMA)`, `cambia_modulo_attivo`, sveglia: effetti applicati **dopo** il prestito, D26);
+  - `crates/assistente/src/pillola.rs` (`cronometro`, `nome_parlato`, `prossimo_ridisegno` con `rovescia`);
+  - `crates/assistente/src/sistema/servizi.rs:441` (`controlla` chiama `ponte.focus_controlla_fine()`, D27);
+  - `crates/assistente/src/main.rs`: `ponte.avvia_focus()` **dopo** `sistema::servizi::avvia` (riga 182, perché gli effetti di una corsa ripresa trovino i servizi); all'uscita `ponte.focus_all_uscita()` **prima** di `sistema::servizi::spegni()` (riga 223).
+- Test: `mod test` di `con_focus.rs`, `modulo.rs`, `registro.rs`, `arbitro.rs`, `pillola.rs`; `test_ui.rs`. I test che oggi usano `disponibili()` per dire «i quattro di F1» passano a `di_f1()`; quelli che contano i moduli di questo sistema si aggiornano (fuori da Windows ora sono 5, quindi due righe in Griglia).
 
 **Interfaces:**
 - Consumes: tutto G2.1–G2.2; `Modulo`, `attivo`, `con_attivo` (G1); `arma_sveglia_moduli`, `moduli_aggiorna`, `aggiorna_umore_a` (ponte).
@@ -250,53 +259,69 @@ Beni da proteggere: il desktop e il fuoco di Paolo, i titoli delle sue finestre 
   // moduli/modulo.rs (D3)
   fn fatti(&self, _ora: Instant) -> Vec<Fatto> { Vec::new() }
   fn fatti_visti(&mut self) {}
+  // arbitro.rs (D25)
+  pub fn scegli(&mut self, attese: &Attese, attivita: &[Attivita], fatti: &[Fatto], ordine: &[&'static str],
+                non_disturbare: bool, passa: Option<&str>, ora: Instant) -> Mostra;
   // ponte/con_focus.rs
   pub type Orologio = Box<dyn Fn() -> focus::Adesso>;
-  pub trait EffettiFocus {                         // vincolo a: nei test un finto che annota
+  #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+  pub enum CambioEffetto { NonDisturbare(bool), PausaMusica, Ritirata(bool), Guardiano(bool) }
+  pub trait EffettiFocus {                         // vincolo a: nei test un finto che annota; lo tiene il ponte
       fn non_disturbare(&self, acceso: bool);
       fn pausa_musica(&self);
       fn ritirata(&self, acceso: bool);
       fn guardiano(&self, acceso: bool);
   }
-  pub struct ModuloFocus { /* orologio, effetti, scelta, regole: [Regole; 4], corsa, accesi: Effetti, fatto */ }
+  pub struct ModuloFocus { /* orologio, scelta, regole: [Regole; 4], corsa, accesi: Effetti, coda: Vec<CambioEffetto>, fatto */ }
   impl ModuloFocus {
-      pub fn nuovo(config: &ConfigFocus, orologio: Orologio, effetti: Box<dyn EffettiFocus>) -> ModuloFocus;
+      pub fn nuovo(config: &ConfigFocus, orologio: Orologio) -> ModuloFocus;
       pub fn corsa(&self) -> Option<&Corsa>; pub fn scelta(&self) -> Modalita; pub fn regole(&self, m: Modalita) -> Regole;
       pub fn esegui(&mut self, azione: &str, riga: &str) -> bool;   // AVVIA, FERMA, PAUSA, RIPRENDI, PIU_CINQUE, SCEGLI, INTERRUTTORE
       pub fn ruota(&mut self, scatti: i32);                          // D8, solo da fermo
-      pub fn controlla_fine(&mut self, ora: Instant) -> bool;        // vero se è appena finita (fatto + effetti tolti)
+      pub fn controlla_fine(&mut self, ora: Instant) -> bool;        // vero se è appena finita (fatto + effetti in coda da togliere)
       pub fn in_config(&self) -> ConfigFocus;
-      fn togli_effetti(&mut self);                                   // T4: unica via per spegnere gli effetti
+      pub fn prendi_effetti(&mut self) -> Vec<CambioEffetto>;        // D26: la coda, svuotata
+      fn togli_effetti(&mut self);                                   // T4: mette in coda lo spegnimento di ciò che è acceso
   }
-  impl Modulo for ModuloFocus { /* avvia: rimette gli effetti di una corsa ripresa (D7, senza pausa musica);
+  impl Modulo for ModuloFocus { /* avvia: in coda gli effetti di una corsa ripresa (D7, senza pausa musica);
                                    ferma: D14; riassunto, azione (= esegui con riga ""), attivita, prossimo_cambio = fine, fatti, fatti_visti */ }
-  impl Drop for ModuloFocus { /* togli_effetti */ }
   impl Ponte {
       pub fn avvia_focus(&self);                                     // da main, con EffettiIsola (G2.4) e orologio vero
       pub fn focus_esegui(&self, azione: &str, riga: &str);          // carta e pagina; salva in config se cambia
       pub fn focus_ruota(&self, scatti: i32);
+      pub fn focus_controlla_fine(&self);                            // dal controllo da 5 s dei servizi; nulla senza corsa
       pub fn focus_all_uscita(&self);                                // effetti tolti, corsa tenuta su disco
+      pub(super) fn focus_applica_effetti(&self);                    // D26: svuota la coda fuori da ogni prestito di `moduli_vivi`
       #[cfg(test)] pub(crate) fn con_focus(&self, adesso: Rc<Cell<focus::Adesso>>) -> Rc<RefCell<Vec<String>>>;
   }
   ```
-  `sveglia_moduli_scattata_alle` chiama `controlla_fine` del Focus prima di aggiornare carte e pillola.
+  `sveglia_moduli_scattata_alle` chiama `controlla_fine` del Focus prima di aggiornare carte e pillola. Ogni percorso che tocca il Focus dentro `moduli_vivi.borrow_mut()` (azione della carta, `avvia_o_ferma`, sveglia, controllo da 5 s) chiama `focus_applica_effetti()` **dopo** aver lasciato il prestito.
 
 - [ ] **Step 1: test che falliscono**
   - `modulo::test::spegnibili_solo_i_nuovi` **aggiornato**: `spegnibile("focus")` e `spegnibile("musica")` veri; F1 falsi.
   - `modulo::test::interruttori_dei_moduli_spegnibili` **aggiornato**: su Windows [focus, musica] nell'ordine predefinito; altrove [focus]; descrizione del Focus «Timer e modalità per concentrarti.».
   - `test_ui::interruttore_musica_in_isola` **aggiornato** → `interruttori_in_isola`: il gruppo «MODULI» c'è su tutti i sistemi, con «Focus» (e «Musica» solo su Windows).
   - `registro::test::focus_entra_dopo_agenti`: config salvata `[agenti, musica, casa, pc, collegamenti]` → ordine con `focus` subito dopo `agenti`; config `[collegamenti, claude, casa, pc]` → `[collegamenti, agenti, focus, …]`.
+  - `registro::test::dock_con_focus` (spec §6, limite di 6): coi moduli di Windows le schede del dock sono Agenti, Focus, Casa, PC, Collegamenti (5: la Musica non ha pagina); F6 non serve ancora.
+  - `arbitro::test::focus_passa_col_non_disturbare` (D25): `non_disturbare: true`, `passa: Some("focus")`, attività di Focus e Musica → `Mostra::Attivita { id: focus, altre: [musica] }`; un'attenzione nuova o un fatto di Agenti → non si allargano; `passa: None` → riposo come oggi; un bloccante vince sempre.
   - `con_focus::test::avvio_dalla_carta`: `azione_modulo("focus", AVVIA)` → carta «Lavoro» / «fino alle HH:MM», pillola in attività Focus, finto effetti `["non_disturbare true", "guardiano true"]` (Lavoro su Windows; fuori solo il primo), corsa salvata in configurazione.
+  - `con_focus::test::timer_visibile_col_suo_non_disturbare` (D25): ponte di prova con `non_disturbare(true)` (la fonte del Focus accesa davvero) e Lavoro in corsa → la pillola mostra l'attività del Focus.
   - `con_focus::test::fine_naturale_col_fatto`: a fine corsa la sveglia singola scatta → pillola `Mostra::Fatto` con id «focus», effetti `… false`, carta «Focus pronto», `corsa` assente dalla configurazione.
   - `con_focus::test::ferma_senza_fatto`: `FERMA` → nessun fatto, effetti spenti.
   - `con_focus::test::corsa_ripresa_dopo_il_riavvio`: config con `fine_ms` fra 20 min (modalità Sonno) → `ModuloFocus::nuovo` + `avvia` → corsa con 20 min, effetti `non_disturbare true` **senza** `pausa_musica`.
   - `con_focus::test::finita_a_isola_chiusa_senza_fatto`: config con `fine_ms` passata → «Focus pronto», nessun fatto, nessun effetto.
   - `con_focus::test::spegnere_il_focus_ferma_la_corsa`: in corsa, `cambia_modulo_attivo("focus", false)` → effetti spenti, corsa tolta dalla configurazione, niente attività né carta.
-  - `con_focus::test::sveglia_dopo_la_sospensione`: orologio finto che salta di 2 h oltre la fine fra due sveglie → al primo scatto la corsa finisce (un fatto, uno solo).
+  - `con_focus::test::sveglia_dopo_la_sospensione` (D27): orologio finto oltre la fine di 2 h e **nessuna** sveglia scattata → `focus_controlla_fine()` (il percorso del controllo da 5 s) chiude la corsa con un fatto; una seconda chiamata non ne fa un altro.
   - `con_focus::test::claude_prima_del_focus` e `focus_prima_della_musica`: con l'ordine predefinito la pillola mostra Claude con «+1» sul Focus, e il Focus con «+1» sulla Musica che suona.
   - `pillola::test::rovescia_nel_cronometro`: `Rovescia::Fino(t + 42:10)` a `t` → «42:10»; `Fermo(42 min)` → «42:00» e `prossimo_ridisegno` = `None`; `Fino` e pillola visibile → 1 s; Narrator «Focus, Lavoro, mancano 42 minuti».
 - [ ] **Step 2: vederli fallire.**
-- [ ] **Step 3: implementare**: `FOCUS` in `disponibili()`; il contratto esteso; `ModuloFocus` con gli effetti accesi secondo `focus::effetti` e annotati in `accesi`, così `togli_effetti` spegne solo quelli; `pausa_musica` solo all'avvio vero (non in `avvia` dopo un riavvio); ogni cambio salva `in_config()` con `casa.aggiorna_config`; la sveglia singola alla fine via `prossimo_cambio`; la carta si riscrive solo ad avvio, pausa, +5, stop, fine e cambio di scelta o di regole. In produzione l'orologio è `chrono::Local::now()`; `EffettiIsola` arriva in G2.4 (qui `avvia_focus` usa un `EffettiNulli` provvisorio, tolto in G2.4).
+- [ ] **Step 3: implementare**:
+  - `FOCUS` in `disponibili()`, il contratto esteso, `passa` nell'arbitro (le chiamate esistenti ricevono `None` senza cambiare asserzioni).
+  - `ModuloFocus` accende gli effetti secondo `focus::effetti` e li annota in `accesi`, così `togli_effetti` mette in coda lo spegnimento solo di quelli. La pausa della musica entra in coda solo all'avvio vero (non in `avvia` dopo un riavvio).
+  - `ModuloFocus` non tocca mai il ponte: il ponte svuota la coda e chiama `EffettiFocus`.
+  - Ogni cambio salva `in_config()` con `casa.aggiorna_config`; la fine arriva con la sveglia singola via `prossimo_cambio` e, come riserva, col controllo da 5 s.
+  - La carta si riscrive solo ad avvio, pausa, +5, stop, fine e cambio di scelta o di regole.
+  - In produzione l'orologio è `chrono::Local::now()`; `EffettiIsola` arriva in G2.4 (qui il ponte usa un `EffettiNulli` provvisorio, tolto in G2.4).
 - [ ] **Step 4: suite e clippy verdi.**
 - [ ] **Step 5: CHANGELOG («G2, Task 3») e commit** `feat(focus): il Focus nel ponte, nella carta e nella pillola (G2.3)`.
 
@@ -314,7 +339,7 @@ Beni da proteggere: il desktop e il fuoco di Paolo, i titoli delle sue finestre 
 - Produces:
   ```rust
   impl NonDisturbare { pub fn da_focus(&mut self, acceso: bool); }      // attivo() = manuale || windows || schermo_intero || focus
-  impl Ritirata { pub fn per_focus(&mut self, acceso: bool); }          // attiva() = attiva || per_focus; esci() spegne entrambe
+  impl Ritirata { pub fn per_focus(&mut self, acceso: bool); }          // attiva() = attiva || per_focus; esci() e commuta() da attiva spengono entrambe
   pub fn focus_non_disturbare(acceso: bool);  pub fn focus_ritirata(acceso: bool);   // sistema::servizi
   pub enum ComandoMedia { AvviaPausa, Pausa, Ferma }
   impl Ponte { pub(crate) fn musica_pausa(&self); }                     // ComandoMedia::Pausa solo se il brano suona
@@ -324,9 +349,10 @@ Beni da proteggere: il desktop e il fuoco di Paolo, i titoli delle sue finestre 
 - [ ] **Step 1: leggere la documentazione** e citarla in `sistema/media.rs`: `GlobalSystemMediaTransportControlsSession.TryPauseAsync` (cosa restituisce se la sessione non accetta la pausa).
 - [ ] **Step 2: test che falliscono**
   - `non_disturbare::test::fonte_del_focus`: `da_focus(true)` → attivo; con manuale acceso, `da_focus(false)` lascia attivo e `manuale()` vero.
-  - `ritirata::test::ritirata_del_focus`: `per_focus(true)` → attiva; `per_focus(false)` dopo una `commuta()` manuale → resta attiva; un bloccante (`arriva(Bloccante)`) spegne anche `per_focus`; il mouse sulla linea 450 ms idem.
+  - `ritirata::test::ritirata_del_focus`: `per_focus(true)` → attiva; `per_focus(false)` dopo una `commuta()` manuale → resta attiva; un bloccante (`arriva(Bloccante)`) spegne anche `per_focus`; il mouse sulla linea 450 ms idem; «Mostra» del menu (`commuta()` a ritirata attiva solo per il Focus) fa tornare la pillola e spegne `per_focus`.
   - `con_musica::test::pausa_solo_se_suona`: lettura «suona» → `musica_pausa()` manda `Pausa` al finto; in pausa o senza sessione non manda nulla; Musica spenta → nulla.
   - `con_focus::test::stop_rimette_com_era`: Gioco avviato → finto `["non_disturbare true", "ritirata true"]`; Stop → `["non_disturbare false", "ritirata false"]` e nient'altro: si spegne solo la fonte del Focus. Che il manuale resti acceso lo provano `fonte_del_focus` e `ritirata_del_focus` sulle fonti stesse.
+  - `con_focus::test::effetti_fuori_dal_prestito` (D26): `EffettiIsola` vero (servizi assenti nei test: le loro funzioni non fanno nulla) e la Musica finta che suona; Sonno avviato da `azione_modulo`, fermato da `cambia_modulo_attivo("focus", false)` e una seconda corsa finita dalla sveglia → nessun panico per `RefCell` già in prestito, il finto media annota `Pausa` una volta.
   - `con_focus::test::uscita_toglie_gli_effetti`: in corsa, `focus_all_uscita()` → finto `["… false"]` per ogni effetto acceso, corsa ancora nella configurazione.
   - `con_focus::test::sonno_mette_in_pausa_la_musica`: Musica che suona (finto) + Sonno avviato → il finto media annota `Pausa`; Stop → nessun `AvviaPausa` (la musica non riparte).
 - [ ] **Step 3: vederli fallire, poi implementare.** `servizi::focus_*` aggiornano la fonte e chiamano gli stessi `ponte.non_disturbare(..)`/`applica` di oggi; la ritirata del Gioco usa lo stesso percorso del menu (linea in alto, uscita del bloccante già garantita da `Ritirata::arriva`).
@@ -381,7 +407,7 @@ Beni da proteggere: il desktop e il fuoco di Paolo, i titoli delle sue finestre 
   - G2 col Focus acceso e fermo `{}`;
   - G2 col Focus spento.
   Dato a parte, senza soglia: il Focus in corsa (corsa Lavoro scritta in `assistente.json`, senza blocca né pausa della musica), pannello chiuso, con la pillola che mostra il conto alla rovescia. Esiti nel CHANGELOG («G2, chiusura»).
-- [ ] **Step 3: test finale**: aggiungere a `docs/superpowers/test-finale-isola.md` la sezione «G2 — Focus», con «Da provare» (le quattro modalità; carta e pillola; pagina con rotella e tastiera; Narrator; Pausa, +5 min, Ferma; fine col «fatto»; riavvio a corsa in corso; Gioco con la ritirata e il permesso che la fa uscire; Sonno con la musica in pausa che non riparte; Focus spento a corsa in corso), «Da decidere» (numeri della corsa visibile) e «Decisioni prese a nome di Paolo» (D1–D14 più le decisioni dei task).
+- [ ] **Step 3: test finale**: aggiungere a `docs/superpowers/test-finale-isola.md` la sezione «G2 — Focus», con «Da provare» (le quattro modalità; carta e pillola; pagina con rotella e tastiera; Narrator; Pausa, +5 min, Ferma; fine col «fatto»; riavvio a corsa in corso; Gioco con la ritirata e il permesso che la fa uscire; Sonno con la musica in pausa che non riparte; Focus spento a corsa in corso), «Da decidere» (numeri della corsa visibile) e «Decisioni prese a nome di Paolo» (D1–D14 e D25–D27, più le decisioni dei task).
 - [ ] **Step 4: commit** `docs(g2): chiusura della fetta Focus` (CHANGELOG + test finale). Niente prova dal vivo, niente push.
 
 ---
@@ -398,11 +424,17 @@ Beni da proteggere: il desktop e il fuoco di Paolo, i titoli delle sue finestre 
 **Soglia (spec §8.2):** **ritorno** ≤ partenza + 0,2 MB entro 5 s dalla chiusura del velo, sia dopo la **prima** apertura sia dopo la **quarta** (per distinguere il costo del primo uso da una perdita; il velo della ricerca di F5 lasciò +1,69 MB al primo uso). Il **picco** e la CPU durante il velo **si riportano** con i numeri, senza soglia.
 
 - [ ] **Step 1: costruire lo spike**: una finestra «isola finta» a riposo (pillola 116 × 32) e il velo di spec §8.1 (fondo scuro, card 420 col cerchio del respiro animato e due pulsanti), creato su richiesta e distrutto alla chiusura (come sarà in G3.4). Variante **A** = velo Slint a schermo intero; variante **B** = finestra Win32 a tinta unita con alfa costante (`WS_EX_LAYERED`, `SetLayeredWindowAttributes`, nessuna resa Skia) + card Slint 420 × 440 al centro (D16). Entrambe invisibili e trasparenti ai clic (`WS_EX_TRANSPARENT | WS_EX_NOACTIVATE`, alfa 0) per la misura automatica: mai coprire il desktop né rubare il primo piano.
-- [ ] **Step 2: misurare** con `tools\misura.ps1` (memoria privata, CPU normalizzata), 4 corse per variante: riposo 20 s → velo aperto 10 s (respiro in corso) → chiuso → 10 s; ripetere quattro aperture nella stessa istanza; sul monitor vero e a 3840 × 2160 (finestra di quella misura anche se il monitor è più piccolo).
-- [ ] **Step 3 (solo col sì esplicito di Paolo, altrimenti si salta e va nel test finale):** un programma a parte con velo **visibile** che si chiude da solo dopo 5 s ed esce con Esc. Si apre un browser con una pagina vuota e si controlla se `GetForegroundWindow()` diventa il velo (D17).
-- [ ] **Step 4: esito nel CHANGELOG** («G3, Task 0: prova di misura del velo»), con la tabella di riposo, picco, CPU e ritorno dopo la 1ª e la 4ª apertura, per A e B, sul monitor vero e a 4K. Lo spike non entra nel repo. Commit `docs(g3): esito della prova di misura del velo`.
-- [ ] **Step 5: cancello.**
-  - Ritorno rispettato in A → si prosegue con G3.1.
+- [ ] **Step 2: validare il surrogato** prima di fidarsi dei numeri:
+  - con `GetClientRect` l'area client del velo invisibile è davvero quella chiesta (monitor vero e 3840 × 2160, anche se il monitor è più piccolo);
+  - con `Window::set_rendering_notifier` (`AfterRendering`) si contano i fotogrammi disegnati durante il respiro: devono essere > 0 e paragonabili a quelli di un velo di confronto alla stessa misura ma piccolo e visibile in un angolo dello schermo dell'agente (200 × 200, alfa pieno, 3 s).
+
+  Se i fotogrammi non si disegnano, o l'area è tagliata, l'esito è **«misura non valida»**: si porta a Paolo con la proposta di una corsa visibile (col suo sì), e G3 non prosegue.
+- [ ] **Step 3: misurare** con `tools\misura.ps1` (memoria privata, CPU normalizzata), 4 corse per variante: riposo 20 s → velo aperto 10 s (respiro in corso) → chiuso → 10 s; ripetere quattro aperture nella stessa istanza; sul monitor vero e a 3840 × 2160 (finestra di quella misura anche se il monitor è più piccolo).
+- [ ] **Step 4 (solo col sì esplicito di Paolo, altrimenti si salta e va nel test finale):** un programma a parte con velo **visibile** che si chiude da solo dopo 5 s ed esce con Esc. Si apre un browser con una pagina vuota e si controlla se `GetForegroundWindow()` diventa il velo (D17).
+- [ ] **Step 5: esito nel CHANGELOG** («G3, Task 0: prova di misura del velo»), con la tabella di riposo, picco, CPU e ritorno dopo la 1ª e la 4ª apertura, per A e B, sul monitor vero e a 4K. Lo spike non entra nel repo. Commit `docs(g3): esito della prova di misura del velo`.
+- [ ] **Step 6: cancello.**
+  - Surrogato valido e ritorno rispettato in A → si prosegue con G3.1.
+  - Misura non valida (Step 2) → **punto di arresto di Paolo**, come sotto.
   - **Ritorno NON rispettato in A → PUNTO DI ARRESTO DI PAOLO.** Non è una decisione del coordinatore: l'esecuzione di G3 si ferma e il coordinatore porta a Paolo i numeri e le tre strade:
     - (A) velo Slint a schermo intero comunque;
     - (B) velo Win32 a tinta unita + card Slint, misurato nello stesso giro;
@@ -563,7 +595,12 @@ Beni da proteggere: il desktop e il fuoco di Paolo, i titoli delle sue finestre 
   // sistema/velo.rs
   pub fn testi(nome: &str, secondi_rimasti: u32, permesso_min: u32) -> (String, String);   // titolo, «Apri comunque»
   pub fn rettangolo_del_monitor(finestra: isize) -> RettangoloFisico;   // MonitorFromWindow (D23)
-  #[cfg(windows)] pub struct VeloVero { /* Option<Velo> creato in apri, distrutto in chiudi */ }
+  #[cfg(windows)] pub struct VeloVero { /* Option<Velo> creato in apri, distrutto in chiudi; Option<Sorvegliante> */ }
+  pub const BLOCCO_MASSIMO: Duration = Duration::from_secs(10);   // D28
+  pub fn bloccata(ultimo_battito_ms: u64, adesso_ms: u64) -> bool; // parte pura del sorvegliante
+  pub struct Sorvegliante { /* thread «sorvegliante», battito: Arc<AtomicU64>, ferma: Arc<AtomicBool> */ }
+  impl Sorvegliante { pub fn avvia(alla_fine: fn()) -> Sorvegliante; pub fn batti(&self); }   // Drop: ferma + join
+  // il battito: uno slint::Timer da 1 s vivo solo a velo aperto
   ```
   Testi: titolo «Stai aprendo YouTube», sotto «Fai un respiro. Ti serve davvero adesso?», respiro «Inspira» / «Espira», pulsanti «Torna indietro» (primario, fuoco iniziale) e «Apri YouTube comunque · 4», poi «Apri YouTube comunque (5 min)». Narrator: il velo è `accessible-role: dialog` (o `groupbox` se Slint 1.18 non ha `dialog`) col titolo come nome.
 
@@ -574,7 +611,9 @@ Beni da proteggere: il desktop e il fuoco di Paolo, i titoli delle sue finestre 
   - `test_ui::comunque_solo_a_respiro_finito`: con `comunque-attivo: false` il clic su «Apri comunque» non chiama `comunque`; con `true` sì.
   - `test_ui::respiro_fermo_col_movimento_ridotto`: `movimento-ridotto: true` → il cerchio non ha animazione e la parola passa a «Espira» a metà di `respiro-ms`.
   - `test_ui::velo_per_narrator`: ruolo e nome del velo, «Apri YouTube comunque · 4» letto come pulsante non attivo.
-- [ ] **Step 3: vederli fallire, poi implementare**: `VeloVero::apri` crea `Velo` sul monitor della finestra, a tutto schermo, `HWND_TOPMOST`, `WS_EX_TOOLWINDOW`, prova `SetForegroundWindow` una volta e controlla di averlo (D17: `con-tastiera` falso altrimenti); `chiudi` mostra gli occhi contenti per 260 ms se `contento` e poi **distrugge** la finestra (nessuna finestra nascosta tenuta in memoria); nessun timer a velo chiuso; il respiro anima solo il cerchio. Nessun test apre il velo vero (vincolo a).
+  - `velo::test::sorvegliante_decide`: `bloccata(0, 9_999)` falso, `bloccata(0, 10_000)` vero.
+  - `velo::test::sorvegliante_chiama_alla_fine`: `Sorvegliante::avvia(finto)` senza battiti → `finto` chiamato una volta entro 11 s (con `BLOCCO_MASSIMO` ridotto nei test); con `batti()` ogni 100 ms → mai; il `Drop` chiude il thread entro 500 ms.
+- [ ] **Step 3: vederli fallire, poi implementare**: `VeloVero::apri` crea `Velo` sul monitor della finestra, a tutto schermo, `HWND_TOPMOST`, `WS_EX_TOOLWINDOW`, prova `SetForegroundWindow` una volta e controlla di averlo (D17: `con-tastiera` falso altrimenti); `chiudi` mostra gli occhi contenti per 260 ms se `contento` e poi **distrugge** la finestra (nessuna finestra nascosta tenuta in memoria); nessun timer né thread a velo chiuso; il respiro anima solo il cerchio. In produzione `alla_fine` scrive la riga in `diagnosi.log` (senza titoli) e chiama `std::process::exit(1)`. Nessun test apre il velo vero né chiude il processo (vincolo a).
 - [ ] **Step 4: suite e clippy verdi.**
 - [ ] **Step 5: CHANGELOG («G3, Task 4») e commit** `feat(guardiano): il velo a schermo intero (G3.4)`.
 
@@ -621,9 +660,8 @@ Beni da proteggere: il desktop e il fuoco di Paolo, i titoli delle sue finestre 
     - movimento ridotto;
     - conteggi nella pagina;
     - Impostazioni › Focus;
-    - Ctrl+Alt+Canc col velo aperto (T3, solo se Paolo vuole);
   - **Da decidere**:
     - picco di RAM e CPU del velo di G3.0;
     - costo dei ganci del guardiano acceso;
-  - **Decisioni prese a nome di Paolo**: D15–D24 più le decisioni dei task.
+  - **Decisioni prese a nome di Paolo**: D15–D24 e D28, più le decisioni dei task.
 - [ ] **Step 4: commit** `docs(g3): chiusura della fetta guardiano`. Niente prova dal vivo, niente push.
