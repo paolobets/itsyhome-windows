@@ -58,3 +58,11 @@ Le decisioni D1–D9 del piano (`docs/superpowers/plans/2026-12-11-assistente-g0
 ## Prove dal vivo rimandate da prima
 - [ ] **M2** (17/11): elenco nei `task-N-report.md` della cartella `.superpowers/sdd/` di M2.
 - [ ] Rimandati di F1/giro grafico: `docs/superpowers/plans/2026-11-20-assistente-ridisegno-f1-rimandati.md` (sezioni «Dopo F2», «Dopo il giro grafico»).
+
+---
+
+## Decisioni di Paolo (15/12/2026, domande in blocco)
+- Push del ramo `v3-assistente` per la sola CI a fine di ogni fetta: sì. Tag, rilasci e merge dopo il test finale.
+- Prova automatica della lettura media con una sessione muta dell'agente (mai la musica di Paolo): sì.
+- Mail: Gmail con OAuth in sola lettura; token cifrato con DPAPI, mai in chiaro; niente invio.
+- Riscrivi ovunque e Documenti: chiave API normale (non admin) di Paolo cifrata con DPAPI; ogni invio solo dopo un gesto esplicito, con anteprima del testo; nessun invio automatico.
