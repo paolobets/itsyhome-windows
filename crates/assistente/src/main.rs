@@ -143,6 +143,10 @@ fn main() -> Result<(), slint::PlatformError> {
     let ponte = ponte::collega(casa.clone(), segreti, &pillola, cervello, forzato, errore_import);
     let ponte_servizi = ponte.clone();
     let ponte_focus = ponte.clone();
+    // Il velo del guardiano (G3.4, solo Windows): fondo Win32 + card Slint, creati solo alla
+    // corrispondenza. Prima di questo il guardiano non ferma nulla.
+    #[cfg(windows)]
+    ponte.guardiano_usa_velo(Rc::new(sistema::velo::VeloVero::nuovo(&cartella)));
     // La Musica (G1.4, solo Windows): il servizio media parte ora se è accesa nelle Impostazioni.
     #[cfg(windows)]
     ponte.avvia_musica();
@@ -241,6 +245,11 @@ fn main() -> Result<(), slint::PlatformError> {
     // Sempre, anche se mostrare la pillola o il ciclo eventi non sono riusciti. In ordine:
     // servizi (tray, scorciatoie), finestra di gestione (processo raccolto), ponte, pannello; il `CasaService` si chiude qui, con il suo
     // thread ancora vivo, quando `casa` esce di scena.
+    // Prima il velo del guardiano, se è aperto: si distrugge (fondo e card) e il sorvegliante si
+    // ferma, senza contare nulla; così nessun velo resta aperto mentre si tolgono gli effetti e si
+    // spengono i servizi, e il sorvegliante non scatta durante l'uscita (G3.4).
+    #[cfg(windows)]
+    ponte_focus.guardiano_chiudi_senza_scelta();
     // Gli effetti del Focus si tolgono prima di spegnere i servizi (T4); la corsa resta sul disco.
     ponte_focus.focus_all_uscita();
     drop(ponte_focus);

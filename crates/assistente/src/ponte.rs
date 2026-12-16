@@ -49,7 +49,7 @@ mod con_coda;
 pub(crate) mod con_focus;
 // Il guardiano (G3, Task 3): solo su Windows; nei test si compila ovunque, coi finti (C13).
 #[cfg(any(windows, test))]
-mod con_guardiano;
+pub(crate) mod con_guardiano;
 mod con_moduli;
 // La Musica (G1, Task 4): solo su Windows; nei test si compila ovunque, col servizio media finto.
 #[cfg(any(windows, test))]

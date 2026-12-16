@@ -108,6 +108,12 @@ export global Tema {
     // (decisione del giro grafico, Paolo, tavola 7B).
     out property <float> velo-alfa: 0.94;
     out property <color> velo: nero.with-alpha(velo-alfa);
+    // Il velo del guardiano (G3.4, variante B): il fondo Win32 a tutto schermo ha il colore e
+    // l'alfa del velo qui sopra (`nero`, `velo-alfa`; lo controlla `sistema::velo`), la card del
+    // respiro sta sopra su `g1`. Il cerchio del respiro: la tinta blu di «guarda», piena nel filo e
+    // tenue dentro.
+    out property <color> respiro: guarda;
+    out property <color> respiro-fondo: guarda.with-alpha(0.18);
 
     // ─── Superfici dei componenti (derivano dai grigi: una sola regola per tutta l'app) ───
     out property <color> icona: testo-2;

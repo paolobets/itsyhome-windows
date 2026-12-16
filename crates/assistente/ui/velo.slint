@@ -1,0 +1,168 @@
+// Il velo del guardiano (G3.4, spec Focus §8.1; variante B scelta da Paolo il 16/12): questa è la
+// card 420 × 440 che sta al centro del monitor, sopra il fondo scuro a tutto schermo (una finestra
+// Win32 a tinta unita, in `sistema::velo`, senza Skia). Nasce alla corrispondenza e si distrugge
+// alla scelta: nessuna finestra nascosta resta in memoria.
+//
+// Gli occhi dell'isola, «Stai aprendo YouTube», il cerchio del respiro (inspira per metà del tempo,
+// espira per l'altra metà, poi fermo: niente animazione dopo il respiro) e due pulsanti:
+// - «Torna indietro»: primario, fuoco iniziale; Invio o Spazio sul pulsante, ed Esc ovunque;
+// - «Apri comunque»: si abilita solo quando Rust lo dice (`comunque-attivo`, alla fine del respiro)
+//   e solo col clic o con l'azione di Narrator, mai da tastiera, nemmeno abilitato (T8, C25): un
+//   Invio digitato nel browser che finisce qui sceglie sempre la via innocua.
+// I testi li compone Rust (`sistema::velo::testi`): il nome viene dalla lista, mai dal titolo (T5).
+import { Tema } from "tema.slint";
+import { Pulsante, TipoPulsante } from "componenti.slint";
+import { Faccia, Occhi } from "faccia.slint";
+
+export component Velo inherits Window {
+    // «Stai aprendo YouTube»: anche il nome del gruppo per Narrator.
+    in property <string> titolo;
+    // «Apri YouTube comunque · 4», poi «Apri YouTube comunque (5 min)».
+    in property <string> testo-comunque;
+    // Il respiro intero in millisecondi (3, 5 o 10 s).
+    in property <int> respiro-ms: 5000;
+    in property <bool> comunque-attivo;
+    // Gli occhi contenti (^ ^) del congedo dopo «Torna indietro».
+    in property <bool> contento;
+    // Movimento ridotto (D24): il cerchio resta fermo, cambia solo la parola.
+    in property <bool> movimento-ridotto;
+    // Il velo ha il fuoco della tastiera (D17): senza, niente anello (Invio ed Esc non arrivano).
+    in property <bool> con-tastiera: true;
+    callback indietro();
+    callback comunque();
+
+    title: "Pausa del Focus";
+    no-frame: true;
+    width: 420px;
+    height: 440px;
+    background: Tema.g1;
+    default-font-family: Tema.carattere;
+    default-font-weight: 500;
+
+    // Metà del respiro: l'inspiro, poi l'espiro. Un solo giro: il timer scatta una volta e si ferma.
+    property <duration> meta: root.respiro-ms * 1ms / 2;
+    property <bool> pieno: false;
+    property <bool> espira: false;
+    // L'inspiro parte al primo giro: assegnato in `init` il cerchio nascerebbe già grande, senza
+    // animazione (la sua larghezza non è ancora stata calcolata). Scatta una volta e si ferma.
+    Timer {
+        interval: 1ms;
+        running: !root.pieno && !root.espira;
+        triggered => {
+            root.pieno = true;
+        }
+    }
+    Timer {
+        interval: root.meta;
+        running: !root.espira;
+        triggered => {
+            root.espira = true;
+            root.pieno = false;
+        }
+    }
+
+    gruppo := FocusScope {
+        accessible-role: groupbox;
+        accessible-label: root.titolo;
+        key-pressed(evento) => {
+            if (evento.text == Key.Escape) {
+                root.indietro();
+                return accept;
+            }
+            return reject;
+        }
+
+        Rectangle {
+            border-width: Tema.filo-1;
+            border-color: Tema.filo;
+        }
+
+        Occhi {
+            x: (parent.width - self.width) / 2;
+            y: 28px;
+            width: self.ingombro;
+            height: Faccia.altezza-occhio-grande;
+            ad-arco: root.contento;
+            attivo: !root.movimento-ridotto;
+            larghezza-occhio: Faccia.larghezza-occhio-grande;
+            altezza-occhio: Faccia.altezza-occhio-grande;
+            raggio: Faccia.raggio-occhio-grande;
+            spazio: Faccia.spazio-occhi-grande;
+            accessible-role: none;
+        }
+
+        Text {
+            x: 24px;
+            y: 64px;
+            width: parent.width - 48px;
+            text: root.titolo;
+            horizontal-alignment: center;
+            overflow: elide;
+            font-size: Tema.testo-tessera;
+            font-weight: 700;
+            color: Tema.testo;
+            accessible-role: none;
+        }
+
+        Text {
+            x: 24px;
+            y: 96px;
+            width: parent.width - 48px;
+            text: "Fai un respiro. Ti serve davvero adesso?";
+            horizontal-alignment: center;
+            font-size: Tema.testo-medio;
+            color: Tema.testo-2;
+        }
+
+        cerchio := Rectangle {
+            width: root.movimento-ridotto ? 110px : root.pieno ? 150px : 72px;
+            height: self.width;
+            x: (parent.width - self.width) / 2;
+            y: 200px - self.height / 2;
+            border-radius: self.width / 2;
+            background: Tema.respiro-fondo;
+            border-width: Tema.filo-1;
+            border-color: Tema.respiro;
+            animate width { duration: root.movimento-ridotto ? 0ms : root.meta; easing: ease-in-out; }
+        }
+
+        Text {
+            x: 0px;
+            y: 200px - self.height / 2;
+            width: parent.width;
+            text: root.espira ? "Espira" : "Inspira";
+            horizontal-alignment: center;
+            font-size: Tema.testo-titolo;
+            color: Tema.testo;
+        }
+
+        Pulsante {
+            x: 24px;
+            y: 316px;
+            width: parent.width - 48px;
+            testo: "Torna indietro";
+            tipo: TipoPulsante.azione;
+            grande: true;
+            chiede-fuoco: true;
+            anello: self.has-focus && root.con-tastiera;
+            premuto => {
+                root.indietro();
+            }
+        }
+
+        Pulsante {
+            x: 24px;
+            y: 368px;
+            width: parent.width - 48px;
+            testo: root.testo-comunque;
+            grande: true;
+            // Mai da tastiera (T8, C25): solo il clic o l'azione di Narrator, e solo abilitato.
+            delicato: true;
+            inerte: !root.comunque-attivo;
+            anello: self.has-focus && root.con-tastiera;
+            premuto => {
+                root.comunque();
+            }
+        }
+    }
+}

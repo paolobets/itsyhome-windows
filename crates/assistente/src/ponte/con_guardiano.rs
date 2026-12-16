@@ -4,8 +4,8 @@
 //!
 //! **Due veli diversi** (C29). Nel ponte `velo_dal` e `dal_velo_inerte` sono il velo della
 //! ricerca di F5 (il pannello inerte sotto la ricerca). Qui «velo» è la pausa gentile del
-//! guardiano, a schermo intero, dietro il tratto `MostraVelo` (finto nei test, `VeloNullo` in
-//! produzione fino al velo vero di G3.4). Per non confonderli i metodi del ponte si chiamano tutti
+//! guardiano, a schermo intero, dietro il tratto `MostraVelo` (finto nei test, `VeloVero` di
+//! `sistema::velo` in produzione). Per non confonderli i metodi del ponte si chiamano tutti
 //! `guardiano_*`.
 //!
 //! Effetti fuori dai prestiti (come D26): la decisione si prende dentro il prestito del guardiano,
@@ -25,7 +25,8 @@ use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
-/// Chi mostra il velo del guardiano (vincolo a: nei test è un finto; il vero è di G3.4).
+/// Chi mostra il velo del guardiano (vincolo a: nei test è un finto; il vero è
+/// `sistema::velo::VeloVero`, collegato da `main.rs` con `guardiano_usa_velo`).
 pub trait MostraVelo {
     /// Apre il velo per la voce `nome` (dalla lista, mai il titolo grezzo: T5) sul monitor di
     /// `finestra`; «Apri comunque» si abilita dopo `respiro` e vale per `permesso` (C21).
@@ -34,15 +35,6 @@ pub trait MostraVelo {
     fn respiro_finito(&self);
     /// Chiude il velo; `contento` = gli occhi ^ ^ di «Torna indietro».
     fn chiudi(&self, contento: bool);
-}
-
-/// Il velo che non mostra nulla: quello di produzione finché G3.4 non porta il vero.
-pub struct VeloNullo;
-
-impl MostraVelo for VeloNullo {
-    fn apri(&self, _nome: &str, _finestra: &Finestra, _respiro: Duration, _permesso: Duration) {}
-    fn respiro_finito(&self) {}
-    fn chiudi(&self, _contento: bool) {}
 }
 
 /// N1: i cambi di titolo si raccolgono così (un titolo animato non legge la finestra a ogni passo).
@@ -56,7 +48,9 @@ pub(crate) struct StatoGuardiano {
     guardiano: RefCell<Guardiano>,
     davanti: RefCell<Rc<dyn FinestraDavanti>>,
     riduci: RefCell<Rc<dyn RiduciFinestra>>,
-    velo: RefCell<Rc<dyn MostraVelo>>,
+    /// Il velo, collegato da `main.rs` (`guardiano_usa_velo`). Finché manca (e in ogni test che non
+    /// mette il finto) il guardiano non ferma nulla e non conta fermate invisibili (D2 di G3.3).
+    velo: RefCell<Option<Rc<dyn MostraVelo>>>,
     /// La sveglia singola: fine del respiro, poi `VELO_MASSIMO`; a velo chiuso, il ricontrollo
     /// dopo «Torna indietro».
     sveglia: slint::Timer,
@@ -82,7 +76,7 @@ impl StatoGuardiano {
             guardiano: RefCell::new(guardiano),
             davanti: RefCell::new(davanti),
             riduci: RefCell::new(riduci),
-            velo: RefCell::new(Rc::new(VeloNullo)),
+            velo: RefCell::new(None),
             sveglia: slint::Timer::default(),
             dal_gancio: slint::Timer::default(),
             respiro_detto: Cell::new(false),
@@ -166,6 +160,8 @@ impl Ponte {
         if bloccante {
             return;
         }
+        // Senza velo collegato non si ferma nulla (nessuna fermata invisibile contata).
+        let Some(velo) = self.guardiano_velo() else { return };
         let davanti = g.davanti.borrow().clone();
         // `None` (nessuna finestra, esclusa o illeggibile) è un caso normale: nessun log (T10).
         let Some(f) = davanti.leggi() else { return };
@@ -186,7 +182,6 @@ impl Ponte {
         };
         let Some((voce, finestra, respiro, permesso)) = aperto else { return };
         g.respiro_detto.set(false);
-        let velo = g.velo.borrow().clone();
         velo.apri(&voce.nome, &finestra, respiro, permesso);
         self.guardiano_arma_sveglia(ora);
         self.guardiano_conta(Conteggio::Fermata);
@@ -196,7 +191,6 @@ impl Ponte {
     /// rifiuto è un caso normale), chiude il velo contento e conta. Poi ricontrolla dopo
     /// `NON_RICHIEDERE`, anche senza un evento nuovo (nota di G3.1): una finestra che la riduzione
     /// non ha tolto (UIPI) o che torna subito davanti si ferma di nuovo.
-    #[allow(dead_code)] // tolto in G3.4 (il velo vero lo collega)
     pub fn guardiano_indietro(&self) {
         self.guardiano_indietro_alle(Instant::now());
     }
@@ -211,14 +205,14 @@ impl Ponte {
         let riduci = g.riduci.borrow().clone();
         // `false` (finestra cambiata, sparita, elevata) è un caso normale: nessun errore né log.
         riduci.riduci(&f);
-        let velo = g.velo.borrow().clone();
-        velo.chiudi(true);
+        if let Some(velo) = self.guardiano_velo() {
+            velo.chiudi(true);
+        }
         g.sveglia.start(slint::TimerMode::SingleShot, NON_RICHIEDERE + MARGINE, alla_sveglia);
         self.guardiano_conta(Conteggio::Indietro);
     }
 
     /// «Apri comunque»: vale solo dopo che il respiro è finito (la sveglia l'ha abilitato).
-    #[allow(dead_code)] // tolto in G3.4 (il velo vero lo collega)
     pub fn guardiano_comunque(&self) {
         self.guardiano_comunque_alle(Instant::now());
     }
@@ -234,8 +228,9 @@ impl Ponte {
             return;
         }
         g.sveglia.stop();
-        let velo = g.velo.borrow().clone();
-        velo.chiudi(false);
+        if let Some(velo) = self.guardiano_velo() {
+            velo.chiudi(false);
+        }
         self.guardiano_conta(Conteggio::Comunque);
     }
 
@@ -252,8 +247,19 @@ impl Ponte {
             return;
         }
         g.sveglia.stop();
-        let velo = g.velo.borrow().clone();
-        velo.chiudi(false);
+        if let Some(velo) = self.guardiano_velo() {
+            velo.chiudi(false);
+        }
+    }
+
+    /// `main.rs` collega il velo vero (`sistema::velo::VeloVero`); i test il finto.
+    pub fn guardiano_usa_velo(&self, velo: Rc<dyn MostraVelo>) {
+        *self.guardiano.velo.borrow_mut() = Some(velo);
+    }
+
+    /// Il velo collegato, fuori dal prestito (chi lo chiama può far girare i messaggi).
+    fn guardiano_velo(&self) -> Option<Rc<dyn MostraVelo>> {
+        self.guardiano.velo.borrow().clone()
     }
 
     /// Una modalità con «Blocca» è partita o finita (C5, attraverso `EffettiIsola`).
@@ -364,8 +370,9 @@ impl Ponte {
             return;
         }
         if finito && !g.respiro_detto.replace(true) {
-            let velo = g.velo.borrow().clone();
-            velo.respiro_finito();
+            if let Some(velo) = self.guardiano_velo() {
+                velo.respiro_finito();
+            }
         }
         self.guardiano_arma_sveglia(ora);
     }
@@ -387,7 +394,7 @@ impl Ponte {
         let finto = Rc::new(test::Finto { davanti, note: note.clone() });
         *self.guardiano.davanti.borrow_mut() = finto.clone();
         *self.guardiano.riduci.borrow_mut() = finto.clone();
-        *self.guardiano.velo.borrow_mut() = finto;
+        self.guardiano_usa_velo(finto);
         note
     }
 }
@@ -541,6 +548,8 @@ mod test {
         let t = Instant::now();
         p.guardiano_davanti_alle(t);
         note(&n);
+        // Il callback della card (G3.4) appena aperto il velo: ignorato.
+        p.guardiano_comunque();
         p.guardiano_comunque_alle(t + secondi(1));
         assert!(note(&n).is_empty(), "prima del respiro: ignorato");
         p.guardiano_comunque_alle(t + secondi(6));
@@ -857,5 +866,38 @@ mod test {
         p.focus_all_uscita();
         assert_eq!(note(&n), ["chiudi"]);
         assert_eq!(conteggi(&p), (1, 0, 0));
+    }
+
+    /// G3.4: la sequenza d'uscita di `main.rs` (`guardiano_chiudi_senza_scelta`, poi
+    /// `focus_all_uscita`) chiude il velo **prima** di togliere gli effetti del Focus, e non conta
+    /// nulla. Velo e effetti annotano sullo stesso registro.
+    #[test]
+    fn uscita_chiude_il_velo_prima() {
+        let (_s, p, _pl, _d, _davanti, n) = con_sempre(Some(youtube()));
+        p.con_focus_con(adesso(), true, Box::new(crate::ponte::con_focus::test::Annota(n.clone())));
+        p.azione_modulo("focus", AVVIA);
+        p.guardiano_davanti_alle(Instant::now());
+        assert!(note(&n).contains(&"apri YouTube 5s 5min".to_string()), "velo aperto col Focus in corsa");
+        let prima = conteggi(&p);
+        p.guardiano_chiudi_senza_scelta();
+        p.focus_all_uscita();
+        let registro = note(&n);
+        let chiudi = registro.iter().position(|r| r == "chiudi").expect("il velo si chiude");
+        let effetti: Vec<usize> = registro.iter().enumerate().filter(|(_, r)| r.ends_with(" false")).map(|(i, _)| i).collect();
+        assert!(!effetti.is_empty(), "gli effetti si tolgono: {registro:?}");
+        assert!(effetti.iter().all(|&i| i > chiudi), "il velo prima degli effetti: {registro:?}");
+        assert_eq!(registro.iter().filter(|r| *r == "chiudi").count(), 1, "chiuso una volta sola: {registro:?}");
+        assert_eq!(conteggi(&p), prima, "nessun conteggio all'uscita");
+    }
+
+    /// D2 di G3.3: senza velo collegato il guardiano non ferma nulla e non conta fermate invisibili.
+    #[test]
+    fn senza_velo_nessuna_fermata() {
+        let (_s, p, _pl, _d) = ponte_di_prova_con(Some(&sempre()));
+        let note = Rc::new(RefCell::new(Vec::new()));
+        *p.guardiano.davanti.borrow_mut() = Rc::new(Finto { davanti: Rc::new(RefCell::new(Some(youtube()))), note });
+        p.guardiano_davanti_alle(Instant::now());
+        assert_eq!(conteggi(&p), (0, 0, 0));
+        assert!(!p.guardiano.guardiano.borrow().velo_aperto());
     }
 }

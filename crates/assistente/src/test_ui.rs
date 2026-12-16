@@ -32,19 +32,19 @@ pub fn piattaforma_che_disegna() {
     .expect("backend che disegna");
 }
 
-/// Un tasto premuto e rilasciato sulla finestra del pannello. Uno solo per tutti i test
-/// dell'interfaccia (anche quelli dei ponti): `testo` è una stringa o un `Key`.
-pub(crate) fn tasto(p: &Pannello, testo: impl Into<slint::SharedString> + Clone) {
-    use slint::{platform::WindowEvent, ComponentHandle};
+/// Un tasto premuto e rilasciato sulla finestra del pannello (o di un'altra finestra, come la card
+/// del velo). Uno solo per tutti i test dell'interfaccia (anche quelli dei ponti): `testo` è una
+/// stringa o un `Key`.
+pub(crate) fn tasto(p: &impl slint::ComponentHandle, testo: impl Into<slint::SharedString> + Clone) {
+    use slint::platform::WindowEvent;
     p.window().dispatch_event(WindowEvent::KeyPressed { text: testo.clone().into() });
     p.window().dispatch_event(WindowEvent::KeyReleased { text: testo.into() });
 }
 
 /// Il nome accessibile dell'elemento col fuoco, o del primo suo antenato che ne ha uno.
-pub(crate) fn etichetta_col_fuoco(p: &Pannello) -> String {
+pub(crate) fn etichetta_col_fuoco(p: &impl slint::ComponentHandle) -> String {
     use i_slint_core::accessibility::AccessibleStringProperty;
     use i_slint_core::item_tree::ParentItemTraversalMode;
-    use slint::ComponentHandle;
     let mut corrente = i_slint_core::window::WindowInner::from_pub(p.window()).focus_item.borrow().upgrade();
     while let Some(item) = corrente {
         if let Some(e) = item.accessible_string_property(AccessibleStringProperty::Label).filter(|e| !e.is_empty()) {
@@ -15378,5 +15378,166 @@ mod accessibilita {
             f.set_errori_registrati(1);
             assert!(testo(&f, "Dettagli tecnici · 1 errore registrato").is_some());
         }
+    }
+}
+
+/// G3.4: la card del velo del guardiano (variante B), creata col backend di prova: nessuna finestra
+/// vera, nessun fondo Win32, nessun velo aperto davvero (vincolo a).
+mod velo {
+    use super::{etichetta_col_fuoco, piattaforma_di_prova, tasto};
+    use crate::Velo;
+    use i_slint_backend_testing::{AccessibleRole, ElementHandle};
+    use slint::platform::{Key, PointerEventButton, WindowEvent};
+    use slint::ComponentHandle;
+    use std::cell::RefCell;
+    use std::rc::Rc;
+
+    type Eventi = Rc<RefCell<Vec<&'static str>>>;
+
+    /// La card di YouTube col respiro di 5 s: «Apri comunque» col conto («· 4») o, `attivo`, già
+    /// abilitato («(5 min)»). Restituisce le chiamate a `indietro` e `comunque`.
+    fn velo(attivo: bool) -> (Velo, Eventi) {
+        piattaforma_di_prova();
+        let v = Velo::new().expect("velo");
+        let (titolo, comunque) = crate::sistema::velo::testi("YouTube", if attivo { 0 } else { 4 }, 5);
+        v.set_titolo(titolo.into());
+        v.set_testo_comunque(comunque.into());
+        v.set_comunque_attivo(attivo);
+        v.set_respiro_ms(5000);
+        let eventi: Eventi = Rc::new(RefCell::new(Vec::new()));
+        let (e1, e2) = (eventi.clone(), eventi.clone());
+        v.on_indietro(move || e1.borrow_mut().push("indietro"));
+        v.on_comunque(move || e2.borrow_mut().push("comunque"));
+        v.show().expect("card mostrata nel backend di prova");
+        v.window().dispatch_event(WindowEvent::WindowActiveChanged(true));
+        (v, eventi)
+    }
+
+    fn elemento(v: &Velo, nome: &str) -> ElementHandle {
+        ElementHandle::find_by_accessible_label(v, nome).next().unwrap_or_else(|| panic!("nessun «{nome}»"))
+    }
+
+    fn prendi(e: &Eventi) -> Vec<&'static str> {
+        std::mem::take(&mut *e.borrow_mut())
+    }
+
+    /// Spec §8.1: il fuoco iniziale è su «Torna indietro»; Invio (e Spazio) lì ed Esc ovunque lo
+    /// scelgono. Invio su «Apri comunque» ancora spento non fa nulla.
+    #[test]
+    fn velo_fuoco_su_indietro() {
+        let (v, e) = velo(false);
+        assert_eq!(etichetta_col_fuoco(&v), "Torna indietro");
+        tasto(&v, Key::Return);
+        assert_eq!(prendi(&e), ["indietro"]);
+        tasto(&v, " ");
+        tasto(&v, Key::Escape);
+        assert_eq!(prendi(&e), ["indietro", "indietro"]);
+        tasto(&v, Key::Tab);
+        assert_eq!(etichetta_col_fuoco(&v), "Apri YouTube comunque · 4");
+        tasto(&v, Key::Return);
+        tasto(&v, " ");
+        assert!(prendi(&e).is_empty(), "Invio su «Apri comunque» spento: nulla");
+        // Esc vale anche da lì.
+        tasto(&v, Key::Escape);
+        assert_eq!(prendi(&e), ["indietro"]);
+    }
+
+    /// T8, C25: «Apri comunque» spento non risponde né al clic né a Narrator; acceso risponde al
+    /// clic e a Narrator, ma mai a Invio o Spazio, nemmeno col fuoco sopra.
+    #[test]
+    fn comunque_solo_a_respiro_finito() {
+        let (v, e) = velo(false);
+        let pulsante = elemento(&v, "Apri YouTube comunque · 4");
+        pulsante.mock_single_click(PointerEventButton::Left);
+        pulsante.invoke_accessible_default_action();
+        assert!(prendi(&e).is_empty(), "spento: né clic né Narrator");
+        let (titolo, comunque) = crate::sistema::velo::testi("YouTube", 0, 5);
+        assert_eq!(titolo, "Stai aprendo YouTube");
+        v.set_testo_comunque(comunque.into());
+        v.set_comunque_attivo(true);
+        let pulsante = elemento(&v, "Apri YouTube comunque (5 min)");
+        pulsante.mock_single_click(PointerEventButton::Left);
+        assert_eq!(prendi(&e), ["comunque"], "il clic");
+        pulsante.invoke_accessible_default_action();
+        assert_eq!(prendi(&e), ["comunque"], "l'azione di Narrator");
+        tasto(&v, Key::Tab);
+        assert_eq!(etichetta_col_fuoco(&v), "Apri YouTube comunque (5 min)");
+        tasto(&v, Key::Return);
+        tasto(&v, " ");
+        assert!(prendi(&e).is_empty(), "Invio e Spazio non aprono mai comunque");
+    }
+
+    fn avanza(ms: u64) {
+        i_slint_backend_testing::mock_elapsed_time(std::time::Duration::from_millis(ms));
+    }
+
+    fn cerchio(v: &Velo) -> f32 {
+        ElementHandle::find_by_element_id(v, "Velo::cerchio").next().expect("il cerchio").size().width
+    }
+
+    fn parola(v: &Velo) -> &'static str {
+        let visibile = |p: &str| ElementHandle::find_by_accessible_label(v, p).next().is_some();
+        match (visibile("Inspira"), visibile("Espira")) {
+            (true, false) => "Inspira",
+            (false, true) => "Espira",
+            altro => panic!("parola del respiro: {altro:?}"),
+        }
+    }
+
+    /// D24: col movimento ridotto il cerchio non si muove mai; la parola passa a «Espira» a metà del
+    /// respiro. Senza, il cerchio cresce mentre si inspira.
+    #[test]
+    fn respiro_fermo_col_movimento_ridotto() {
+        let (v, _e) = velo(false);
+        v.set_movimento_ridotto(true);
+        let fermo = cerchio(&v);
+        assert_eq!(parola(&v), "Inspira");
+        avanza(1000);
+        assert_eq!(cerchio(&v), fermo);
+        avanza(1400);
+        assert_eq!((cerchio(&v), parola(&v)), (fermo, "Inspira"), "a 2,4 s ancora l'inspiro");
+        avanza(200);
+        assert_eq!((cerchio(&v), parola(&v)), (fermo, "Espira"), "a metà di 5 s l'espiro");
+        avanza(3000);
+        assert_eq!((cerchio(&v), parola(&v)), (fermo, "Espira"), "dopo il respiro resta fermo");
+
+        // Senza movimento ridotto il cerchio cresce durante l'inspiro e cala nell'espiro.
+        let (v, _e) = velo(false);
+        let inizio = cerchio(&v);
+        // Il timer dell'inspiro scatta al primo giro; l'animazione parte da lì (come
+        // `fine_scorrimento`: in due passi).
+        avanza(20);
+        avanza(1000);
+        let meta_inspiro = cerchio(&v);
+        assert!(meta_inspiro > inizio, "il cerchio cresce: {inizio} → {meta_inspiro}");
+        avanza(1600);
+        assert_eq!(parola(&v), "Espira");
+        avanza(2000);
+        assert!(cerchio(&v) < meta_inspiro, "e poi cala");
+    }
+
+    /// Narrator: il velo è un gruppo col titolo come nome (Slint 1.18 non ha il ruolo «dialog»);
+    /// «Apri YouTube comunque · 4» è un pulsante non attivo, «Torna indietro» uno attivo.
+    #[test]
+    fn velo_per_narrator() {
+        let (v, _e) = velo(false);
+        let gruppo = elemento(&v, "Stai aprendo YouTube");
+        assert_eq!(gruppo.accessible_role(), Some(AccessibleRole::Groupbox));
+        let comunque = elemento(&v, "Apri YouTube comunque · 4");
+        assert_eq!(comunque.accessible_role(), Some(AccessibleRole::Button));
+        assert_eq!(comunque.accessible_enabled(), Some(false));
+        let indietro = elemento(&v, "Torna indietro");
+        assert_eq!(indietro.accessible_role(), Some(AccessibleRole::Button));
+        assert_eq!(indietro.accessible_enabled(), Some(true));
+        // Il titolo si legge una volta sola: come nome del gruppo, non anche come testo.
+        assert_eq!(ElementHandle::find_by_accessible_label(&v, "Stai aprendo YouTube").count(), 1);
+    }
+
+    /// La card è 420 × 440, come la variante B misurata in G3.0 (`sistema::velo` la centra).
+    #[test]
+    fn card_420_per_440() {
+        let (v, _e) = velo(false);
+        let s = v.window().size().to_logical(v.window().scale_factor());
+        assert_eq!((s.width, s.height), (crate::sistema::velo::LARGHEZZA_CARD as f32, crate::sistema::velo::ALTEZZA_CARD as f32));
     }
 }

@@ -37,6 +37,10 @@ pub mod tastiera;
 #[cfg_attr(not(windows), allow(dead_code))]
 pub mod terminale;
 pub mod tray;
+// Il velo del guardiano (G3.4): solo Windows, come il guardiano (C13); fuori da Windows solo nei
+// test, con le parti pure (testi, sorvegliante, fondo); il Win32 è tutto `#[cfg(windows)]`.
+#[cfg(any(windows, test))]
+pub mod velo;
 pub mod volume;
 
 use std::time::{Duration, Instant};

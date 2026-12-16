@@ -34,6 +34,9 @@ windows-sys = { version = "0.52", features = [
     "Win32_Graphics_Dwm",
     "Win32_UI_WindowsAndMessaging",
     "Win32_UI_Input_KeyboardAndMouse",
+    # Il fondo del velo del guardiano (G3.4): la classe di finestra vuole il modulo dell'exe
+    # (`GetModuleHandleW`).
+    "Win32_System_LibraryLoader",
     "Win32_UI_Shell",
     "Win32_System_SystemInformation",
     "Win32_System_Threading",
