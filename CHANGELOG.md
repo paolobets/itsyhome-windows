@@ -9,6 +9,11 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 > **Nota sul trasporto di M3.** Le sezioni «Task 1», «Task 2», «Task 4», «Task 6» e «Task 7» qui sotto raccontano il primo giro, con hook HTTP su `127.0.0.1`, porta, codice segreto, variabile `ISOLA_HOOK_TOKEN`, `assistente --barra-stato` e «Rigenera il codice». **Nulla di tutto ciò è mai stato rilasciato**: i Task 7A/7B (18/11) lo hanno sostituito con l'aiutante `isola-hook.exe` e un tubo con nome riservato all'utente (spec M3 §10). Le sezioni restano come storia.
 
+### Fixed (G3, Task 4: dalla revisione di G3.3)
+- **M1**: spegnere il Focus in MODULI (o finire una corsa con «Blocca») chiude anche il velo rimasto aperto dopo che le Impostazioni avevano spento «sempre» (`guardiano_cambia`: `chiudi && !dopo`). Test `modulo_spento_chiude_il_velo_rimasto`.
+- **M2**: i minuti di «Apri comunque» si fissano all'apertura del velo, come il respiro (`moduli::guardiano::Aperta`): le Impostazioni cambiate a velo aperto non fanno valere un permesso diverso da quello che il velo dice (T5).
+- **D1** (Ruling 28): dopo «Torna indietro» il ponte ricorda la finestra ridotta e la scarta fino a `NON_RICHIEDERE` dall'«indietro» (`guardiano_indietro_alle`); il ricontrollo armato resta l'unico che può riaprire il velo se la riduzione non è riuscita. Niente seconda fermata quando Windows riattiva il browser prima che la riduzione asincrona arrivi. Test `indietro_scarta_la_finestra_ridotta`.
+
 ### Added (G3, Task 3: il guardiano nel ponte e nel Focus)
 - **`ponte::con_guardiano`** (nuovo, `cfg(any(windows, test))`, C13): il guardiano nel ponte. Un commento in testa separa i due veli (C29): `velo_dal`/`dal_velo_inerte` restano il velo della ricerca di F5, i metodi del guardiano si chiamano tutti `guardiano_*`.
   - **`MostraVelo`** (`apri(nome, finestra, respiro, permesso)`, `respiro_finito`, `chiudi(contento)`): finto nei test, **`VeloNullo`** in produzione fino al velo vero di G3.4. Il velo riceve il nome della **lista** (mai il titolo, T5), il respiro e i minuti di «Apri comunque» (C21).

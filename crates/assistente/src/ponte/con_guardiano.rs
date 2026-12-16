@@ -68,6 +68,8 @@ pub(crate) struct StatoGuardiano {
     segue: Cell<Option<bool>>,
     /// C'era un permesso bloccante all'ultimo cambio delle voci.
     bloccante: Cell<bool>,
+    /// D1: la finestra ridotta da «Torna indietro» e fino a quando non riapre il velo.
+    ridotta: Cell<Option<(isize, Instant)>>,
 }
 
 impl StatoGuardiano {
@@ -86,6 +88,7 @@ impl StatoGuardiano {
             respiro_detto: Cell::new(false),
             segue: Cell::new(None),
             bloccante: Cell::new(false),
+            ridotta: Cell::new(None),
         }
     }
 }
@@ -166,6 +169,14 @@ impl Ponte {
         let davanti = g.davanti.borrow().clone();
         // `None` (nessuna finestra, esclusa o illeggibile) è un caso normale: nessun log (T10).
         let Some(f) = davanti.leggi() else { return };
+        // D1: la finestra appena ridotta da «Torna indietro» non riapre il velo prima del ricontrollo.
+        if let Some((hwnd, fino)) = g.ridotta.get() {
+            if ora >= fino {
+                g.ridotta.set(None);
+            } else if f.hwnd == hwnd {
+                return;
+            }
+        }
         let aperto = match g.guardiano.try_borrow_mut() {
             Ok(mut x) => match x.davanti(f, false, ora) {
                 Decisione::Apri { voce, finestra } => Some((voce, finestra, x.respiro(), x.permesso())),
@@ -187,8 +198,16 @@ impl Ponte {
     /// non ha tolto (UIPI) o che torna subito davanti si ferma di nuovo.
     #[allow(dead_code)] // tolto in G3.4 (il velo vero lo collega)
     pub fn guardiano_indietro(&self) {
+        self.guardiano_indietro_alle(Instant::now());
+    }
+
+    /// «Torna indietro» all'istante `ora`. D1 (Ruling 28): la finestra ridotta si scarta fino a
+    /// `ora + NON_RICHIEDERE` (Windows la riattiva subito, prima che la riduzione asincrona arrivi);
+    /// dopo, la guarda il ricontrollo.
+    pub(crate) fn guardiano_indietro_alle(&self, ora: Instant) {
         let g = &self.guardiano;
         let Some(f) = g.guardiano.try_borrow_mut().ok().and_then(|mut x| x.indietro()) else { return };
+        g.ridotta.set(Some((f.hwnd, ora + NON_RICHIEDERE)));
         let riduci = g.riduci.borrow().clone();
         // `false` (finestra cambiata, sparita, elevata) è un caso normale: nessun errore né log.
         riduci.riduci(&f);
@@ -289,7 +308,9 @@ impl Ponte {
         }) else {
             return;
         };
-        if chiudi && prima && !dopo {
+        // M1: anche se il guardiano era già spento (le Impostazioni hanno lasciato il velo, C23).
+        // Senza velo non fa nulla.
+        if chiudi && !dopo {
             self.guardiano_chiudi_senza_scelta();
         }
         if !dopo {
@@ -678,6 +699,45 @@ mod test {
         p.casa.aggiorna_config(|c| c.focus.guardiano.sempre = true);
         p.guardiano_config_cambiata();
         assert_eq!(note(&n), ["segui_titoli true", "apri Reddit 10s 5min"]);
+    }
+
+    /// M1 (revisione di G3.3): il velo rimasto aperto dopo che le Impostazioni hanno spento
+    /// «sempre» si chiude quando si spegne il Focus in MODULI (il guardiano era già spento).
+    #[test]
+    fn modulo_spento_chiude_il_velo_rimasto() {
+        let (_s, p, _pl, _d, _davanti, n) = con_sempre(Some(youtube()));
+        p.guardiano_davanti_alle(Instant::now());
+        p.casa.aggiorna_config(|c| c.focus.guardiano.sempre = false);
+        p.guardiano_config_cambiata();
+        assert_eq!(note(&n), ["apri YouTube 5s 5min", "segui_titoli false"], "il velo resta (C23)");
+        p.cambia_modulo_attivo("focus", false);
+        assert_eq!(note(&n), ["chiudi"]);
+        assert_eq!(conteggi(&p), (1, 0, 0), "senza contare");
+    }
+
+    /// D1 (revisione di G3.3, Ruling 28): dopo «Torna indietro» la stessa finestra che torna
+    /// davanti (Windows la riattiva prima che la riduzione asincrona arrivi) non riapre il velo fino
+    /// a `NON_RICHIEDERE` dall'«indietro»; il ricontrollo armato, dopo, sì (riduzione non riuscita).
+    #[test]
+    fn indietro_scarta_la_finestra_ridotta() {
+        let (_s, p, _pl, _d, davanti, n) = con_sempre(Some(youtube()));
+        let t = Instant::now();
+        p.guardiano_davanti_alle(t);
+        p.guardiano_indietro_alle(t + secondi(1));
+        note(&n);
+        p.guardiano_davanti_alle(t + secondi(3));
+        assert!(note(&n).is_empty(), "la finestra ridotta non riapre il velo");
+        assert_eq!(conteggi(&p), (1, 1, 0), "nessuna fermata in più");
+        // Un'altra distrazione nel frattempo si ferma.
+        *davanti.borrow_mut() = Some(reddit());
+        p.guardiano_davanti_alle(t + secondi(3));
+        assert_eq!(note(&n), ["apri Reddit 5s 5min"]);
+        p.guardiano_chiudi_senza_scelta();
+        *davanti.borrow_mut() = Some(youtube());
+        note(&n);
+        // Il ricontrollo dopo 2,5 s dall'«indietro»: YouTube è ancora lì, velo.
+        p.guardiano_sveglia_alle(t + secondi(1) + NON_RICHIEDERE + MARGINE);
+        assert_eq!(note(&n), ["apri YouTube 5s 5min"]);
     }
 
     /// T10: dopo una fermata la configurazione (in memoria e sul disco) ha i conteggi e non il

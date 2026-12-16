@@ -260,11 +260,21 @@ pub struct Guardiano {
     parole: Vec<String>,
     respiro: Duration,
     permesso: Duration,
-    /// Il velo aperto: la voce, la finestra, l'istante e il respiro con cui si è aperto (C23: le
-    /// Impostazioni cambiate a velo aperto non spostano «Apri comunque»).
-    aperta: Option<(Voce, Finestra, Instant, Duration)>,
+    /// Il velo aperto (C23, M2: le Impostazioni cambiate a velo aperto non spostano «Apri comunque»
+    /// né i minuti che il velo dice).
+    aperta: Option<Aperta>,
     chiesto: HashMap<String, Instant>,
     permessi: HashMap<String, Instant>,
+}
+
+/// Il velo aperto: la voce, la finestra, l'istante dell'apertura, e il respiro e i minuti di «Apri
+/// comunque» fissati in quell'istante.
+struct Aperta {
+    voce: Voce,
+    finestra: Finestra,
+    dal: Instant,
+    respiro: Duration,
+    permesso: Duration,
 }
 
 /// Il valore di serie del respiro e dei minuti di «Apri comunque» quando la configurazione ne ha
@@ -352,13 +362,13 @@ impl Guardiano {
         }
         self.permessi.retain(|_, fine| ora <= *fine);
         self.chiesto.insert(voce.id.clone(), ora);
-        self.aperta = Some((voce.clone(), f.clone(), ora, self.respiro));
+        self.aperta = Some(Aperta { voce: voce.clone(), finestra: f.clone(), dal: ora, respiro: self.respiro, permesso: self.permesso });
         Decisione::Apri { voce, finestra: f }
     }
 
     /// «Torna indietro»: chiude il velo e dà la finestra da ridurre a icona (D23 la controlla).
     pub fn indietro(&mut self) -> Option<Finestra> {
-        self.aperta.take().map(|(_, f, _, _)| f)
+        self.aperta.take().map(|a| a.finestra)
     }
 
     /// «Apri comunque»: vale solo a respiro finito; chiude il velo e lascia stare quella voce per i
@@ -368,31 +378,31 @@ impl Guardiano {
         if !self.respiro_finito(ora) {
             return false;
         }
-        let Some((voce, _, _, _)) = self.aperta.take() else { return false };
-        self.permessi.insert(voce.id, ora.checked_add(self.permesso).unwrap_or(ora));
+        let Some(a) = self.aperta.take() else { return false };
+        self.permessi.insert(a.voce.id, ora.checked_add(a.permesso).unwrap_or(ora));
         true
     }
 
     /// Chiude il velo senza scelta (permesso bloccante, `VELO_MASSIMO`): la voce si può richiedere
     /// subito, la prossima volta che la finestra torna davanti.
     pub fn chiudi_senza_scelta(&mut self) {
-        if let Some((voce, _, _, _)) = self.aperta.take() {
-            self.chiesto.remove(&voce.id);
+        if let Some(a) = self.aperta.take() {
+            self.chiesto.remove(&a.voce.id);
         }
     }
 
     /// Il respiro del velo aperto è finito («Apri comunque» abilitato). Senza velo: falso.
     pub fn respiro_finito(&self, ora: Instant) -> bool {
-        self.aperta.as_ref().is_some_and(|(_, _, t, respiro)| ora.saturating_duration_since(*t) >= *respiro)
+        self.aperta.as_ref().is_some_and(|a| ora.saturating_duration_since(a.dal) >= a.respiro)
     }
 
     /// Fra quanto il ponte deve richiamare: la fine del respiro (quello con cui il velo si è
     /// aperto), poi `VELO_MASSIMO` dall'apertura. Senza velo nessuna sveglia.
     pub fn scadenza(&self, ora: Instant) -> Option<Duration> {
-        self.aperta.as_ref().map(|(_, _, t, respiro)| {
-            let passato = ora.saturating_duration_since(*t);
-            if passato < *respiro {
-                *respiro - passato
+        self.aperta.as_ref().map(|a| {
+            let passato = ora.saturating_duration_since(a.dal);
+            if passato < a.respiro {
+                a.respiro - passato
             } else {
                 VELO_MASSIMO.saturating_sub(passato)
             }
@@ -794,6 +804,10 @@ mod test {
         assert!(g.comunque(t + Duration::from_secs(11)));
         g.aggiorna_da_config(&ConfigGuardiano { sempre: true, ..Default::default() });
         assert_eq!(g.davanti(fin("Discord.exe", "x"), false, t + Duration::from_secs(12)), Decisione::Niente, "il «comunque» resta");
+        // M2 (revisione di G3.3): YouTube vale i 5 minuti che il velo diceva all'apertura, non i
+        // 15 arrivati dopo.
+        assert!(apre(&g.davanti(youtube(), false, t + Duration::from_secs(11 + 5 * 60 + 1))), "«Apri comunque» vale 5 minuti");
+        g.chiudi_senza_scelta();
         // Un velo nuovo prende il respiro nuovo.
         g.aggiorna_da_config(&ConfigGuardiano { sempre: true, respiro: 3, ..Default::default() });
         assert!(apre(&g.davanti(fin("chrome.exe", "Reddit - Google Chrome"), false, t + Duration::from_secs(20))));
