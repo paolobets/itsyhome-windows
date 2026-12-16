@@ -514,6 +514,20 @@ mod test {
         matches!(d, Decisione::Apri { .. })
     }
 
+    /// T10 (M4 della revisione finale di G3): il `Debug` di `Finestra` (anche col `{:#?}` e dentro
+    /// una `Decisione`) non porta fuori titolo né eseguibile; hwnd e pid sì.
+    #[test]
+    fn debug_senza_titolo_ne_eseguibile() {
+        let f = Finestra { hwnd: 4242, pid: 77, exe: r"C:\Segreta\browsersegreto.exe".into(), titolo: "Titolo riservatissimo".into() };
+        let d = Decisione::Apri { voce: Voce { id: "youtube".into(), nome: "YouTube".into() }, finestra: f.clone() };
+        for testo in [format!("{f:?}"), format!("{f:#?}"), format!("{d:?}")] {
+            for vietato in ["riservatissimo", "Titolo", "browsersegreto", "Segreta", ".exe"] {
+                assert!(!testo.contains(vietato), "{vietato} in {testo}");
+            }
+            assert!(testo.contains("4242") && testo.contains("77"), "hwnd e pid restano: {testo}");
+        }
+    }
+
     /// M2 della revisione finale di G3: un velo che non è nato si annulla senza perdere
     /// l'anti-ripetizione (a differenza di `chiudi_senza_scelta`): la stessa voce non si richiede
     /// prima di `NON_RICHIEDERE` dalla richiesta, dopo sì.
