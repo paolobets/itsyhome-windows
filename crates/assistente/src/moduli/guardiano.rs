@@ -446,6 +446,8 @@ impl Guardiano {
 /// «AAAA-MM-GG»): un giorno nuovo azzera i conteggi prima di contare (D20).
 pub fn conta(oggi: &mut ConfigOggi, data: &str, cosa: Conteggio) {
     if oggi.data != data {
+        // Giorno nuovo: ripartono anche le chiavi sconosciute (`extra`). Sono conteggi del giorno
+        // di una versione più nuova, e valgono solo per quel giorno, come gli altri.
         *oggi = ConfigOggi { data: data.to_owned(), ..ConfigOggi::default() };
     }
     let n = match cosa {

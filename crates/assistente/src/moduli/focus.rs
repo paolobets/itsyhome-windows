@@ -9,7 +9,7 @@
 use super::misura::{accorcia, Stile, MARGINE, SPAZIO_R1};
 use super::{riga, Azione, Riassunto, Tono, R1};
 use crate::arbitro::{Attivita, Fatto, Rovescia};
-use casa_core::config::{ConfigCorsa, ConfigFocus, ConfigModalita, Extra};
+use casa_core::config::{conserva_sconosciute, ConfigCorsa, ConfigFocus, ConfigModalita};
 use chrono::{NaiveDateTime, NaiveTime, TimeDelta, Timelike};
 use std::time::{Duration, Instant};
 
@@ -605,17 +605,37 @@ pub fn corsa_da_config(c: &ConfigFocus, adesso_ms: i64) -> Option<Corsa> {
 /// Scrive **solo** `scelta`, `modalita` e `corsa`: ciò che G3 aggiunge a `ConfigFocus`
 /// (`guardiano`, `oggi`) resta com'è (C7). Si salvano solo le modalità diverse dalle predefinite;
 /// `regole` è nell'ordine di `Modalita::TUTTE`.
+///
+/// Spec §1.7 (H1, Task 1): ciò che una versione più nuova ha scritto resta. Ogni modalità tiene le
+/// chiavi sconosciute della sua voce salvata (una tornata di serie con chiavi sconosciute si scrive
+/// lo stesso, con le regole di serie), le modalità con un id sconosciuto restano tali e quali al
+/// loro posto, e la corsa tiene le sue se è la stessa modalità di quella salvata. La corsa di una
+/// modalità sconosciuta resta finché non ne parte una di qui.
 pub fn in_config(scelta: Modalita, regole: &[Regole; 4], corsa: Option<&Corsa>, c: &mut ConfigFocus) {
     c.scelta = scelta.id().to_owned();
+    let vecchie = std::mem::take(&mut c.modalita);
+    let extra_di = |id: &str| vecchie.iter().find(|x| x.id == id).map(|x| x.extra.clone()).unwrap_or_default();
     c.modalita = Modalita::TUTTE
         .iter()
         .zip(regole)
-        .filter(|(m, r)| **r != predefinite(**m))
-        .map(|(m, r)| {
+        .filter_map(|(m, r)| {
+            let extra = extra_di(m.id());
+            if *r == predefinite(*m) && extra.is_empty() {
+                return None;
+            }
             let (minuti, fino_alle) = durata_in_config(r.durata);
-            ConfigModalita { id: m.id().to_owned(), minuti, fino_alle, blocca: r.blocca, solo_claude: r.solo_claude, musica: r.musica, extra: Extra::new() }
+            Some(ConfigModalita { id: m.id().to_owned(), minuti, fino_alle, blocca: r.blocca, solo_claude: r.solo_claude, musica: r.musica, extra })
         })
         .collect();
+    let sconosciuta = |x: &ConfigModalita| !x.id.is_empty() && Modalita::da_id(&x.id).is_none();
+    conserva_sconosciute(&mut c.modalita, &vecchie, |x| x.id.as_str(), sconosciuta);
+    let extra_corsa = match (corsa, &c.corsa) {
+        (Some(k), Some(s)) if s.id == k.modalita.id() => s.extra.clone(),
+        _ => Default::default(),
+    };
+    // Senza una corsa di qui, quella di una modalità sconosciuta (che qui non si vede né corre)
+    // resta per la versione che la conosce; una corsa nota finita si toglie.
+    let sconosciuta_salvata = c.corsa.take().filter(|s| !s.id.is_empty() && Modalita::da_id(&s.id).is_none());
     c.corsa = corsa.map(|k| {
         let (minuti, fino_alle) = durata_in_config(k.regole.durata);
         let (fine_ms, rimasto_ms) = match k.tempo {
@@ -632,14 +652,16 @@ pub fn in_config(scelta: Modalita, regole: &[Regole; 4], corsa: Option<&Corsa>, 
             musica: k.regole.musica,
             minuti,
             fino_alle,
-            extra: Extra::new(),
+            extra: extra_corsa,
         }
-    });
+    })
+    .or(sconosciuta_salvata);
 }
 
 #[cfg(test)]
 mod test {
     use super::*;
+    use casa_core::config::Extra;
     use crate::moduli::{controlla, Tono};
     use chrono::{NaiveDate, NaiveDateTime, TimeDelta};
     use std::time::{Duration, Instant};
@@ -1266,6 +1288,54 @@ mod test {
         // Tornata di serie, sparisce.
         in_config(Modalita::Lavoro, &di_serie(), None, &mut cfg);
         assert!(cfg.modalita.is_empty());
+    }
+
+    /// H1, Task 1, giro 1 (spec §1.7): su un file scritto da una versione più nuova, cambiare il
+    /// Focus tiene le chiavi sconosciute delle modalità (anche di una tornata di serie) e della
+    /// corsa che continua, e le modalità che questa versione non conosce, al loro posto. Una corsa
+    /// nuova (altro id) riparte senza.
+    #[test]
+    fn cambiare_il_focus_conserva_chiavi_e_modalita_nuove() {
+        let t = t0();
+        let mut regole = di_serie();
+        regole[0] = Regole { durata: Durata::Minuti(90), ..regole[0] };
+        regole[1] = Regole { durata: Durata::Minuti(30), ..regole[1] };
+        let lavoro = avvia(Modalita::Lavoro, regole[0], t);
+        let mut cfg = ConfigFocus::default();
+        in_config(Modalita::Lavoro, &regole, Some(&lavoro), &mut cfg);
+        // Ciò che una versione più nuova ha scritto accanto.
+        let futuro = |n: i64| -> Extra { serde_json::json!({ "futuro": n }).as_object().unwrap().clone() };
+        assert_eq!(cfg.modalita.iter().map(|m| m.id.as_str()).collect::<Vec<_>>(), ["lavoro", "studio"]);
+        cfg.modalita[0].extra = futuro(1);
+        cfg.modalita[1].extra = futuro(2);
+        let nuova = ConfigModalita { id: "meditazione".into(), minuti: Some(20), extra: futuro(3), ..Default::default() };
+        cfg.modalita.insert(1, nuova.clone());
+        cfg.corsa.as_mut().unwrap().extra = futuro(4);
+
+        // Lo Studio torna di serie e la corsa va in pausa.
+        regole[1] = predefinite(Modalita::Studio);
+        in_config(Modalita::Studio, &regole, Some(&pausa(lavoro, t.unix_ms + MIN)), &mut cfg);
+        let ids: Vec<&str> = cfg.modalita.iter().map(|m| m.id.as_str()).collect();
+        assert_eq!(ids, ["lavoro", "meditazione", "studio"], "la nuova al suo posto, lo Studio tiene le sue chiavi");
+        assert_eq!(cfg.modalita[0].extra, futuro(1));
+        assert_eq!(cfg.modalita[1], nuova, "tale e quale");
+        assert_eq!(cfg.modalita[2].extra, futuro(2));
+        assert_eq!(regole_da_config(&cfg, Modalita::Studio), predefinite(Modalita::Studio), "ma con le regole di serie");
+        assert_eq!(cfg.corsa.as_ref().unwrap().extra, futuro(4), "la stessa corsa tiene le sue chiavi");
+
+        // Una corsa nuova di un'altra modalità parte senza.
+        let gioco = avvia(Modalita::Gioco, regole[3], t);
+        in_config(Modalita::Gioco, &regole, Some(&gioco), &mut cfg);
+        assert!(cfg.corsa.as_ref().unwrap().extra.is_empty());
+
+        // La corsa di una modalità sconosciuta (qui non si vede né corre) resta finché non ne parte
+        // una di qui.
+        let altrove = ConfigCorsa { id: "meditazione".into(), fine_ms: Some(1), durata_ms: 5, extra: futuro(5), ..Default::default() };
+        cfg.corsa = Some(altrove.clone());
+        in_config(Modalita::Lavoro, &regole, None, &mut cfg);
+        assert_eq!(cfg.corsa.as_ref(), Some(&altrove));
+        in_config(Modalita::Gioco, &regole, Some(&gioco), &mut cfg);
+        assert_eq!(cfg.corsa.as_ref().map(|s| s.id.as_str()), Some("gioco"));
     }
 
     /// C7: `in_config` scrive solo `scelta`, `modalita` e `corsa`; guardiano e conteggi del giorno

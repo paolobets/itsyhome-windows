@@ -31,6 +31,32 @@ const CHIAVI_DISMESSE: &[&str] = &["ultimoLayout", "quadranti", "massimiQuadrant
 /// Le chiavi di `claude` tolte nel tempo: `porta` (cfaf64a, M3 7A: il canale è il tubo).
 const CHIAVI_DISMESSE_CLAUDE: &[&str] = &["porta"];
 
+/// Le chiavi di un ambiente che non si conservano mai in `extra`: il token sta nel portachiavi
+/// (ASVS V8), anche se qualcuno lo scrive a mano o lo copia dalla v2.
+const CHIAVI_SCARTATE_AMBIENTE: &[&str] = &["haToken"];
+
+/// Le voci di un elenco ricostruito da capo (`nuove`) più quelle di `vecchie` che questa versione
+/// non conosce (`sconosciuta`), tali e quali e al loro posto: ognuna subito dopo l'ultima voce nota
+/// che la precedeva in `vecchie` e che c'è ancora in `nuove` (cercata per `chiave`), in testa se non
+/// ce n'è nessuna. Serve a chi riscrive un elenco salvato (spec §1.7: un modulo o una modalità
+/// di una versione più nuova non si perdono).
+pub fn conserva_sconosciute<T: Clone>(
+    nuove: &mut Vec<T>,
+    vecchie: &[T],
+    chiave: impl Fn(&T) -> &str,
+    sconosciuta: impl Fn(&T) -> bool,
+) {
+    let mut cursore = 0;
+    for v in vecchie {
+        if sconosciuta(v) {
+            nuove.insert(cursore, v.clone());
+            cursore += 1;
+        } else if let Some(i) = nuove.iter().position(|n| chiave(n) == chiave(v)) {
+            cursore = i + 1;
+        }
+    }
+}
+
 /// Il file della configurazione illeggibile messo da parte (D1). Finché c'è, la v2 non si
 /// reimporta (`assistente::avvio::importa_se_serve`).
 pub const FILE_ROTTO: &str = "assistente.json.rotto";
@@ -225,6 +251,12 @@ pub struct ConfigOggi {
     pub extra: Extra,
 }
 
+/// Le chiavi dei campi di `ConfigFocus`, lette da `focus_tollerante`: le altre vanno in `extra`.
+const CHIAVI_FOCUS: &[&str] = &["scelta", "modalita", "corsa", "guardiano", "oggi"];
+
+/// Le chiavi dei campi di `ConfigGuardiano`, lette da `guardiano_tollerante`.
+const CHIAVI_GUARDIANO: &[&str] = &["sempre", "siti", "parole", "respiro", "permessoMin"];
+
 /// Legge la sezione `focus` senza mai far fallire il resto della configurazione (T11): un valore
 /// illeggibile (tipo sbagliato, fuori intervallo, `"focus": "boh"`) ripiega sul default di quella
 /// sola parte: la sezione, `scelta`, la `corsa`, la singola voce di `modalita`, il singolo campo
@@ -232,7 +264,6 @@ pub struct ConfigOggi {
 /// qui e aggiunta a `CHIAVI_FOCUS`, o finirebbe in `extra` accanto al campo (chiave doppia).
 /// Le chiavi che non conosce le tiene in `extra` (H1.a).
 fn focus_tollerante<'de, D: Deserializer<'de>>(d: D) -> Result<ConfigFocus, D::Error> {
-    const CHIAVI_FOCUS: &[&str] = &["scelta", "modalita", "corsa", "guardiano", "oggi"];
     let v = Value::deserialize(d)?;
     let Some(o) = v.as_object() else { return Ok(ConfigFocus::default()) };
     Ok(ConfigFocus {
@@ -259,7 +290,6 @@ fn sconosciute(o: &Extra, note: &[&str]) -> Extra {
 /// salvataggio). In `siti` si scarta solo l'elemento che non è una stringa; un `siti` che non è
 /// una lista vale `None` (tutti). Le chiavi che non conosce le tiene in `extra` (H1.a).
 fn guardiano_tollerante(v: &Value) -> ConfigGuardiano {
-    const CHIAVI_GUARDIANO: &[&str] = &["sempre", "siti", "parole", "respiro", "permessoMin"];
     let di_serie = ConfigGuardiano::default();
     let Some(g) = v.as_object() else { return di_serie };
     let numero = |chiave: &str, ripiego: u32| {
@@ -511,7 +541,12 @@ impl ConfigStore {
             .and_then(|v| serde_json::from_value::<Config>(v).ok());
         let Some(mut config) = letta else {
             if let Some(dir) = self.file.parent() {
-                let _ = std::fs::rename(&self.file, dir.join(FILE_ROTTO));
+                let rotto = dir.join(FILE_ROTTO);
+                // Rinomina impedita (file aperto da un altro programma, permessi): almeno una copia,
+                // perché il primo salvataggio riscriverà `assistente.json`.
+                if std::fs::rename(&self.file, &rotto).is_err() {
+                    let _ = std::fs::copy(&self.file, &rotto);
+                }
             }
             return Config::default();
         };
@@ -520,6 +555,14 @@ impl ConfigStore {
         }
         for chiave in CHIAVI_DISMESSE_CLAUDE {
             config.claude.extra.remove(*chiave);
+        }
+        // Un ambiente senza id non si può usare (né avere un token): non si tiene. Un token scritto a
+        // mano non resta in chiaro in `extra` (sta nel portachiavi).
+        config.environments.retain(|e| !e.id.is_empty());
+        for e in &mut config.environments {
+            for chiave in CHIAVI_SCARTATE_AMBIENTE {
+                e.extra.remove(*chiave);
+            }
         }
         config
     }
@@ -864,6 +907,36 @@ mod test {
             assert_eq!(st.leggi(), c);
             assert_eq!(std::fs::read(&rotto).unwrap(), byte, "il salvataggio non tocca `.rotto`");
         }
+    }
+
+    /// Giro 1 (M3, M4): un ambiente senza `id` leggibile non si tiene (nessuna voce senza nome né
+    /// chiave vuota nel portachiavi) e un `haToken` scritto a mano in un ambiente non resta in
+    /// chiaro in `extra`; le altre chiavi sconosciute sì.
+    #[test]
+    fn ambienti_senza_id_o_col_token_ripuliti() {
+        let json = json!({ "environments": [
+            { "id": 5, "name": null },
+            { "id": "casa", "name": "Casa", "haUrl": "http://ha.lan:8123", "haToken": "tok-finto", "futuro": futuro() }
+        ] });
+        let d = tempfile::tempdir().unwrap();
+        std::fs::write(d.path().join("assistente.json"), json.to_string()).unwrap();
+        let st = ConfigStore::apri(d.path());
+        let c = st.leggi();
+        assert_eq!(c.environments.iter().map(|e| e.id.as_str()).collect::<Vec<_>>(), ["casa"]);
+        st.salva(&c).unwrap();
+        let testo = std::fs::read_to_string(d.path().join("assistente.json")).unwrap();
+        assert!(!testo.contains("haToken") && !testo.contains("tok-finto"), "{testo}");
+        let salvato: Value = serde_json::from_str(&testo).unwrap();
+        assert_eq!(salvato.pointer("/environments/0/futuro"), Some(&futuro()));
+    }
+
+    /// Giro 1 (M5): gli elenchi delle chiavi note di `focus_tollerante` e `guardiano_tollerante`
+    /// sono le chiavi dei campi: un campo nuovo dimenticato nell'elenco si scriverebbe due volte.
+    #[test]
+    fn chiavi_note_del_focus_allineate_ai_campi() {
+        let insieme = |s: &[&str]| s.iter().map(|k| (*k).to_owned()).collect::<BTreeSet<_>>();
+        assert_eq!(chiavi(&serde_json::to_value(ConfigFocus::default()).unwrap()), insieme(CHIAVI_FOCUS));
+        assert_eq!(chiavi(&serde_json::to_value(ConfigGuardiano::default()).unwrap()), insieme(CHIAVI_GUARDIANO));
     }
 
     /// H1-15 nel Focus: le chiavi sconosciute di `focus` e del guardiano si conservano anche con un

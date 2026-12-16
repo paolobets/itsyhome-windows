@@ -9,7 +9,7 @@
 use crate::attenzione::{DatiPermesso, Fonte, Livello, Pulsante, Voce};
 use claude_hook::evento::EventoHook;
 use api_claude::{Importo, Riepilogo};
-use casa_core::config::{Extra, LimiteVisto};
+use casa_core::config::LimiteVisto;
 use chrono::{DateTime, Datelike, Local, NaiveDate, TimeZone, Weekday};
 use claude_hook::sessioni::{Sessione, Sessioni, Stato};
 use claude_hook::Limite;
@@ -537,7 +537,7 @@ pub fn limite_da_salvare(
     if !fresco.percentuale.is_finite() || fresco.azzera_alle <= ora {
         return None;
     }
-    let cambiato = salvato.is_none_or(|v| {
+    let cambiato = salvato.as_ref().is_none_or(|v| {
         v.percentuale.round() != fresco.percentuale.round() || !stessa_finestra(v.azzera_alle, fresco.azzera_alle)
     });
     // Saturato e solo fra 0 e un minuto: con l'orologio tornato indietro (scrittura «nel futuro»)
@@ -547,7 +547,8 @@ pub fn limite_da_salvare(
         percentuale: fresco.percentuale,
         azzera_alle: fresco.azzera_alle,
         visto_alle: ora,
-        extra: Extra::new(),
+        // Le chiavi che una versione più nuova ha scritto nel valore salvato restano (spec §1.7).
+        extra: salvato.map(|v| v.extra).unwrap_or_default(),
     })
 }
 
@@ -1098,6 +1099,7 @@ where
 #[cfg(test)]
 mod test {
     use super::*;
+    use casa_core::config::Extra;
     use claude_hook::evento::{EventoHook, TipoEvento};
 
     fn ev(id: &str, tipo: TipoEvento) -> EventoHook {
@@ -1499,6 +1501,21 @@ mod test {
         // Un dato non valido non si salva mai.
         assert_eq!(limite_da_salvare(&lim(f32::NAN, fine), None, None, ora), None);
         assert_eq!(limite_da_salvare(&lim(50.0, ora), None, None, ora), None, "già azzerato");
+    }
+
+    /// H1, Task 1, giro 1 (spec §1.7): il limite aggiornato tiene le chiavi che una versione più
+    /// nuova ha scritto nel valore salvato, anche quando cambia la finestra.
+    #[test]
+    fn il_limite_aggiornato_tiene_le_chiavi_sconosciute() {
+        let ora = 1_800_000_000;
+        let fine = ora + 3600;
+        let futuro: Extra = serde_json::json!({ "futuro": [1, "x"] }).as_object().unwrap().clone();
+        let salvato = LimiteVisto { extra: futuro.clone(), ..visto(80.0, fine, ora - 1000) };
+        let nuovo = limite_da_salvare(&lim(88.0, fine), Some(salvato.clone()), Some(ora - 1000), ora).expect("cambiato");
+        assert_eq!(nuovo.extra, futuro);
+        let altra = limite_da_salvare(&lim(80.0, fine + 18_000), Some(salvato), Some(ora - 1000), ora).expect("altra finestra");
+        assert_eq!(altra.extra, futuro);
+        assert!(limite_da_salvare(&lim(88.0, fine), None, None, ora).unwrap().extra.is_empty());
     }
 
     /// Orologio tornato indietro (l'ultima scrittura «nel futuro») o valori estremi: niente

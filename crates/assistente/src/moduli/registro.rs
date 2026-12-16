@@ -6,7 +6,7 @@ use super::{controlla, disponibili, FuoriMisura, Identita, Riassunto, Tono};
 use crate::attenzione::Livello;
 use crate::pannello::icona;
 use crate::{ModuloUi, TonoModuloUi};
-use casa_core::config::{ConfigModulo, Extra};
+use casa_core::config::{conserva_sconosciute, ConfigModulo};
 
 /// L'id di Agenti nei file di prima del ridisegno (la vista si chiamava «Claude»).
 const ID_DI_PRIMA: &str = "claude";
@@ -63,7 +63,7 @@ fn urgenza(l: Livello) -> u8 {
 /// testa se nessuno c'è).
 fn ordine_completo(config: &[ConfigModulo], moduli: &[&'static Identita]) -> Vec<&'static Identita> {
     let mut ordine: Vec<&'static Identita> = Vec::with_capacity(moduli.len());
-    let scelti = config.iter().map(|c| if c.id == ID_DI_PRIMA { "agenti" } else { c.id.as_str() });
+    let scelti = config.iter().map(id_salvato);
     for id in scelti {
         if let Some(&m) = moduli.iter().find(|m| m.id == id) {
             if !ordine.iter().any(|o| o.id == m.id) {
@@ -86,25 +86,44 @@ fn ordine_completo(config: &[ConfigModulo], moduli: &[&'static Identita]) -> Vec
     ordine
 }
 
+/// L'id di una voce salvata, con `claude` letto come `agenti`.
+fn id_salvato(c: &ConfigModulo) -> &str {
+    if c.id == ID_DI_PRIMA {
+        "agenti"
+    } else {
+        c.id.as_str()
+    }
+}
+
+/// La prima voce dell'ordine salvato che nomina il modulo `id`.
+fn voce_in<'a>(config: &'a [ConfigModulo], id: &str) -> Option<&'a ConfigModulo> {
+    config.iter().find(|c| id_salvato(c) == id)
+}
+
 /// Fissato come dice la prima voce dell'ordine salvato che lo nomina; senza voce, fissato.
 fn fissato_in(config: &[ConfigModulo], id: &str) -> bool {
-    config.iter().find(|c| (if c.id == ID_DI_PRIMA { "agenti" } else { c.id.as_str() }) == id).is_none_or(|c| c.fissato)
+    voce_in(config, id).is_none_or(|c| c.fissato)
 }
 
 /// L'ordine salvato con il modulo `id` acceso o spento (G1, Impostazioni › Isola › Moduli): tutti i
 /// moduli dati, nell'ordine dell'utente (quello di `ordine_completo`, così un modulo spento ritrova
-/// il suo posto quando si riaccende), ognuno col suo `fissato` e il suo `attivo`. Gli id
-/// sconosciuti si perdono e `claude` diventa `agenti`, come promette `ordine_completo`.
+/// il suo posto quando si riaccende), ognuno col suo `fissato`, il suo `attivo` e le chiavi che
+/// questa versione non conosce (`extra`); `claude` diventa `agenti`, come promette
+/// `ordine_completo`. Le voci di moduli sconosciuti (di una versione più nuova, o di un altro
+/// sistema) restano tali e quali al loro posto (spec §1.7); quelle senza id si perdono.
 pub fn con_attivo(config: &[ConfigModulo], moduli: &[&'static Identita], id: &str, acceso: bool) -> Vec<ConfigModulo> {
-    ordine_completo(config, moduli)
+    let mut nuove: Vec<ConfigModulo> = ordine_completo(config, moduli)
         .into_iter()
         .map(|m| ConfigModulo {
             id: m.id.into(),
             fissato: fissato_in(config, m.id),
             attivo: if m.id == id { acceso } else { attivo(config, m.id) },
-            extra: Extra::new(),
+            extra: voce_in(config, m.id).map(|c| c.extra.clone()).unwrap_or_default(),
         })
-        .collect()
+        .collect();
+    let sconosciuta = |c: &ConfigModulo| !c.id.is_empty() && !moduli.iter().any(|m| m.id == id_salvato(c));
+    conserva_sconosciute(&mut nuove, config, id_salvato, sconosciuta);
+    nuove
 }
 
 impl Registro {
@@ -353,6 +372,7 @@ pub fn tono_ui(t: Tono) -> TonoModuloUi {
 #[cfg(test)]
 mod test {
     use super::*;
+    use casa_core::config::Extra;
     use crate::moduli::misura::{larghezza, Stile, MARGINE, SPAZIO_CON_AZIONE, SPAZIO_PIENO};
     use crate::moduli::{Azione, R1};
 
@@ -415,6 +435,40 @@ mod test {
         assert_eq!(r.ordine_id(), ["casa", "agenti", "musica", "pc", "collegamenti"]);
         assert_eq!(r.tono_effettivo("casa"), Tono::Guarda, "il livello resta");
         assert_eq!(r.in_attesa_di_dati(), 4, "solo la Casa ha un riassunto");
+    }
+
+    /// H1, Task 1, giro 1 (spec §1.7): su un file scritto da una versione più nuova, accendere o
+    /// spegnere un modulo tiene le chiavi sconosciute di ogni voce (anche di `claude` → `agenti`) e
+    /// le voci intere di moduli che questa versione non conosce, al loro posto, tali e quali.
+    #[test]
+    fn interruttore_conserva_le_chiavi_e_i_moduli_nuovi() {
+        let json = serde_json::json!({ "moduli": [
+            { "id": "casa", "futuro": 1 },
+            { "id": "agenda", "fissato": false, "attivo": false, "futuro": [2] },
+            { "id": "claude", "fissato": false, "futuro": "tre" },
+            { "id": "pc" }
+        ] });
+        let c: casa_core::config::Config = serde_json::from_value(json).unwrap();
+        let spenta = con_attivo(&c.moduli, &con_musica(), "musica", false);
+        let salvato = serde_json::to_value(&spenta).unwrap();
+        assert_eq!(
+            salvato,
+            serde_json::json!([
+                { "id": "casa", "fissato": true, "futuro": 1 },
+                { "id": "agenda", "fissato": false, "attivo": false, "futuro": [2] },
+                { "id": "agenti", "fissato": false, "futuro": "tre" },
+                { "id": "musica", "fissato": true, "attivo": false },
+                { "id": "pc", "fissato": true },
+                { "id": "collegamenti", "fissato": true }
+            ])
+        );
+        // Una voce nuova in testa resta in testa; una senza id (illeggibile) non si riscrive.
+        let c = [
+            ConfigModulo { id: "mail".into(), fissato: true, attivo: true, extra: Extra::new() },
+            ConfigModulo { id: String::new(), fissato: true, attivo: true, extra: Extra::new() },
+        ];
+        let ids: Vec<String> = con_attivo(&c, &con_musica(), "musica", true).into_iter().map(|m| m.id).collect();
+        assert_eq!(ids, ["mail", "agenti", "musica", "casa", "pc", "collegamenti"]);
     }
 
     /// G1, Task 1: la `misura` del riassunto arriva alla carta; senza, −1 (nessuna linea).
