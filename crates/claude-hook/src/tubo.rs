@@ -156,7 +156,8 @@ pub struct AttesaRisposta {
 
 /// Chi riceve ciò che il servitore ha accettato.
 pub trait Gestore: Send + Sync + 'static {
-    /// Un evento diverso da `PermissionRequest`: l'aiutante ha già avuto il «ricevuto».
+    /// Un evento diverso da `PermissionRequest`: l'aiutante ha già avuto il «ricevuto» (o
+    /// `Attendi`, per uno `Stop` con un'attesa aperta).
     fn evento(&self, a: Arrivo);
     /// Un `PermissionRequest`. `None` = rispondi subito «nessuna decisione».
     fn permesso(&self, a: Arrivo) -> Option<AttesaPermesso>;
@@ -1050,9 +1051,14 @@ mod server {
         dati: DatiEvento,
         attesa: AttesaRisposta,
     ) {
+        let AttesaRisposta {
+            id,
+            risposta: canale,
+            durata,
+        } = attesa;
         rispondi(h, ctx, Risposta::Attendi);
         ctx.gestore.evento_con_dati(arrivo, dati);
-        let durata = attesa.durata.min(ATTESA_RISPOSTA);
+        let durata = durata.min(ATTESA_RISPOSTA);
         let inizio = Instant::now();
         // Che cosa mandare quando il ciclo finisce; `None` = niente (aiutante sparito o fermo).
         let risposta: Option<RispostaUtente> = loop {
@@ -1063,7 +1069,7 @@ mod server {
             if resto.is_zero() {
                 break Some(RispostaUtente::Annulla);
             }
-            match attesa.risposta.recv_timeout(PASSO_ATTESA.min(resto)) {
+            match canale.recv_timeout(PASSO_ATTESA.min(resto)) {
                 Ok(r) => break Some(r),
                 Err(RecvTimeoutError::Disconnected) => break Some(RispostaUtente::Annulla),
                 Err(RecvTimeoutError::Timeout) => {}
@@ -1075,7 +1081,9 @@ mod server {
                 let _ = sys::scrivi(h, &b, TEMPO_LETTURA, Some(&ctx.fermo_ev));
             }
         }
-        ctx.gestore.attesa_finita(attesa.id);
+        // Prima il canale: dopo `attesa_finita` nessuno può più mandare una risposta.
+        drop(canale);
+        ctx.gestore.attesa_finita(id);
     }
 
     fn attendi_permesso(h: &Maniglia, ctx: &Contesto, arrivo: Arrivo) {
