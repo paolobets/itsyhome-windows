@@ -180,7 +180,7 @@ fn senza_invisibili(testo: &str) -> impl Iterator<Item = char> + '_ {
 }
 
 /// Come `testo_pulito`, ma per un testo su più righe: tiene `\n` e `\t`. Via i caratteri invisibili
-/// (`carattere_invisibile`) e gli altri controlli C0/C1; `\r\n` e `\r` diventano `\n`; spazi (e a
+/// (`carattere_invisibile`) e gli altri controlli C0/C1; `\r\n`, `\r`, U+2028 e U+2029 diventano `\n`; spazi (e a
 /// capo) ai lati tolti, quelli dentro restano. Nessun taglio: chi lo usa decide la lunghezza.
 pub fn testo_pulito_a_capo(testo: &str) -> String {
     let mut pulito = String::with_capacity(testo.len());
@@ -191,6 +191,8 @@ pub fn testo_pulito_a_capo(testo: &str) -> String {
                 caratteri.next_if_eq(&'\n');
                 pulito.push('\n');
             }
+            // Separatori di riga e di paragrafo: a capo che non tutti mostrano, si fanno veri.
+            '\u{2028}' | '\u{2029}' => pulito.push('\n'),
             '\n' | '\t' => pulito.push(c),
             c if c.is_control() => {}
             c => pulito.push(c),
@@ -266,6 +268,9 @@ mod test {
         assert_eq!(testo_pulito_a_capo("  c  "), "c");
         assert_eq!(testo_pulito_a_capo("\u{200B}\n "), "");
         assert_eq!(testo_pulito_a_capo("riga 1\n\n  riga 2"), "riga 1\n\n  riga 2", "gli spazi dentro restano");
+        // Separatori di riga e di paragrafo: a capo veri, non invisibili.
+        assert_eq!(testo_pulito_a_capo("a\u{2028}b\u{2029}c"), "a\nb\nc");
+        assert_eq!(testo_pulito_a_capo("\u{2029}a\u{2028}"), "a");
     }
 
     /// Il filtro condiviso non cambia `testo_pulito`.

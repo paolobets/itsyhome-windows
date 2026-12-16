@@ -225,8 +225,30 @@ fn file_di(strumento: &str, input: &RawValue) -> Option<String> {
     }
     let p: Percorsi = serde_json::from_str(input.get()).ok()?;
     let percorso = p.file_path.or(p.notebook_path)?;
-    let nome = taglia(ultimo_componente(&percorso), MASSIMO_FILE);
-    (!nome.is_empty()).then_some(nome)
+    // Il nome lo scrive Claude, non il file system: si ripulisce come ogni testo non fidato
+    // (direzione, larghezza zero, a capo, ESC), come il titolo della barra.
+    nome_pulito(ultimo_componente(&percorso))
+}
+
+/// Un nome di file non fidato: `testo_pulito`, al più `MASSIMO_FILE` caratteri, senza lo spazio
+/// che il taglio può lasciare in fondo; vuoto → `None`. Ripulire un nome già pulito non lo cambia:
+/// `DatiEvento::convalida` si appoggia a questo.
+fn nome_pulito(nome: &str) -> Option<String> {
+    let pulito = gestione_protocollo::testo_pulito(nome);
+    let corto = taglia(&pulito, MASSIMO_FILE).trim_end().to_owned();
+    (!corto.is_empty()).then_some(corto)
+}
+
+/// Una richiesta come la produce `testo_tagliato`: non vuota, senza caratteri invisibili né
+/// controlli tranne `\n` e `\t`, senza U+2028/U+2029. Non si confronta con `testo_pulito_a_capo`
+/// perché dopo il taglio a `MASSIMO_RICHIESTA` lo spazio in fondo resta (pre-flight P16).
+fn richiesta_pulita(r: &str) -> bool {
+    !r.is_empty()
+        && !r.chars().any(|c| {
+            gestione_protocollo::carattere_invisibile(c)
+                || matches!(c, '\u{2028}' | '\u{2029}')
+                || (c.is_control() && c != '\n' && c != '\t')
+        })
 }
 
 /// Il campo di `tool_input` che dice cosa farà lo strumento.
@@ -320,17 +342,20 @@ impl DatiEvento {
 
     /// Le regole di `evento_con_dati_da_json` applicate ai dati arrivati per il tubo, per l'evento
     /// di tipo `tipo`: `domanda` solo per `Stop`, `richiesta` solo per `UserPromptSubmit` (al più
-    /// `MASSIMO_RICHIESTA`), `file` solo per `PreToolUse` (al più `MASSIMO_FILE`, senza `/` né `\`).
+    /// `MASSIMO_RICHIESTA`, non vuota e già pulita: `richiesta_pulita`), `file` solo per
+    /// `PreToolUse` (senza `/` né `\`, già pulito e tagliato: `nome_pulito(f) == Some(f)`).
     /// Ciò che non le rispetta è rifiutato, non corretto.
     pub fn convalida(self, tipo: TipoEvento) -> Result<DatiEvento, ErroreEvento> {
         let ok = (!self.domanda || tipo == TipoEvento::Stop)
             && self.richiesta.as_ref().is_none_or(|r| {
-                tipo == TipoEvento::UserPromptSubmit && r.chars().count() <= MASSIMO_RICHIESTA
+                tipo == TipoEvento::UserPromptSubmit
+                    && r.chars().count() <= MASSIMO_RICHIESTA
+                    && richiesta_pulita(r)
             })
             && self.file.as_ref().is_none_or(|f| {
                 tipo == TipoEvento::PreToolUse
-                    && f.chars().count() <= MASSIMO_FILE
                     && !f.contains(['/', '\\'])
+                    && nome_pulito(f).as_ref() == Some(f)
             });
         if ok {
             Ok(self)
@@ -640,6 +665,15 @@ mod test {
             usa("Edit", serde_json::json!({"file_path": lungo})).1.file.unwrap().chars().count(),
             MASSIMO_FILE
         );
+        // Il nome lo scrive Claude: si ripulisce come un testo non fidato.
+        let nome = |p: &str| usa("Edit", serde_json::json!({"file_path": p})).1.file;
+        assert_eq!(nome("C:\\w\\a\u{202E}b\n.rs").as_deref(), Some("ab .rs"));
+        assert_eq!(nome("C:\\w\\fattura\u{202E}fdp.exe").as_deref(), Some("fatturafdp.exe"));
+        assert_eq!(nome("a\u{1b}[31mb.rs").as_deref(), Some("a [31mb.rs"));
+        assert_eq!(nome("C:\\w\\\u{200B}\n "), None);
+        // Il taglio non lascia uno spazio in fondo.
+        let spazio = format!("{} coda.rs", "n".repeat(MASSIMO_FILE - 1));
+        assert_eq!(nome(&spazio), Some("n".repeat(MASSIMO_FILE - 1)));
         // Fuori dal `PreToolUse` non si tiene.
         let j = r#"{"session_id":"s1","hook_event_name":"PermissionRequest","tool_name":"Edit","tool_input":{"file_path":"a.rs"}}"#;
         assert_eq!(con_dati(j).1.file, None);
@@ -676,7 +710,9 @@ mod test {
         let buoni = [
             (TipoEvento::Stop, d(true, None, None)),
             (TipoEvento::UserPromptSubmit, d(false, Some("r".repeat(400)), None)),
+            (TipoEvento::UserPromptSubmit, d(false, Some("riga 1\n\triga 2 ".into()), None)),
             (TipoEvento::PreToolUse, d(false, None, Some(&"f".repeat(80)))),
+            (TipoEvento::PreToolUse, d(false, None, Some("a b.rs"))),
         ];
         let cattivi = [
             (TipoEvento::PreToolUse, d(true, None, None)),
@@ -686,6 +722,19 @@ mod test {
             (TipoEvento::PreToolUse, d(false, None, Some("a/b.rs"))),
             (TipoEvento::PreToolUse, d(false, None, Some(&"f".repeat(81)))),
             (TipoEvento::Stop, d(false, None, Some("a.rs"))),
+            // Nome del file sporco o vuoto: un cliente che non è l'aiutante.
+            (TipoEvento::PreToolUse, d(false, None, Some("a\u{202E}b.rs"))),
+            (TipoEvento::PreToolUse, d(false, None, Some("a\nb.rs"))),
+            (TipoEvento::PreToolUse, d(false, None, Some("a\u{1b}b.rs"))),
+            (TipoEvento::PreToolUse, d(false, None, Some("a  b.rs"))),
+            (TipoEvento::PreToolUse, d(false, None, Some("a.rs "))),
+            (TipoEvento::PreToolUse, d(false, None, Some(""))),
+            // Richiesta vuota o sporca.
+            (TipoEvento::UserPromptSubmit, d(false, Some(String::new()), None)),
+            (TipoEvento::UserPromptSubmit, d(false, Some("a\u{202E}b".into()), None)),
+            (TipoEvento::UserPromptSubmit, d(false, Some("a\u{1b}[2Jb".into()), None)),
+            (TipoEvento::UserPromptSubmit, d(false, Some("a\r\nb".into()), None)),
+            (TipoEvento::UserPromptSubmit, d(false, Some("a\u{2028}b".into()), None)),
         ];
         let evento = |tipo| EventoHook {
             sessione: "s1".into(),

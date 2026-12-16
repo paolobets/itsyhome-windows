@@ -124,8 +124,12 @@ impl std::fmt::Debug for RispostaUtente {
 }
 
 impl RispostaUtente {
-    pub fn in_byte(&self) -> Vec<u8> {
-        serde_json::to_vec(self).unwrap_or_default()
+    /// Il messaggio da mandare; `None` se supererebbe `RISPOSTA_MASSIMA` (l'aiutante lo
+    /// scarterebbe: meglio non mandarlo e saperlo).
+    pub fn in_byte(&self) -> Option<Vec<u8>> {
+        serde_json::to_vec(self)
+            .ok()
+            .filter(|b| b.len() <= RISPOSTA_MASSIMA)
     }
 
     /// Una risposta dell'utente: al più `RISPOSTA_MASSIMA` byte; un testo solo se è già pulito,
@@ -304,11 +308,11 @@ mod test {
             RispostaUtente::Testo("x".into()),
             RispostaUtente::Testo("riga 1\nriga 2".into()),
         ] {
-            assert_eq!(RispostaUtente::da_byte_risposta(&r.in_byte()), Some(r));
+            assert_eq!(RispostaUtente::da_byte_risposta(&r.in_byte().unwrap()), Some(r));
         }
         // Il testo non è mai una `Risposta`, e una `Risposta` non è mai una risposta dell'utente.
         assert_eq!(
-            Risposta::da_byte(&RispostaUtente::Testo("x".into()).in_byte()),
+            Risposta::da_byte(&RispostaUtente::Testo("x".into()).in_byte().unwrap()),
             None
         );
         for r in [Risposta::Attendi, Risposta::Consenti, Risposta::Ricevuto] {
@@ -316,9 +320,11 @@ mod test {
         }
         // 5000 caratteri di 4 byte stanno nel limite e si rileggono uguali.
         let lungo = RispostaUtente::Testo("𝄞".repeat(MASSIMO_TESTO));
-        let b = lungo.in_byte();
+        let b = lungo.in_byte().unwrap();
         assert!(b.len() <= RISPOSTA_MASSIMA, "{}", b.len());
         assert_eq!(RispostaUtente::da_byte_risposta(&b), Some(lungo));
+        // Un testo costruito senza `testo_valido` e oltre il limite non parte (come `Richiesta`).
+        assert_eq!(RispostaUtente::Testo("a".repeat(RISPOSTA_MASSIMA)).in_byte(), None);
         // Troppo lungo, vuoto, sporco: mai.
         for t in [
             "a".repeat(MASSIMO_TESTO + 1),
