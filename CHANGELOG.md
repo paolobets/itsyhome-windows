@@ -16,6 +16,12 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
   - **Gancio dei titoli** (D15): un secondo `SetWinEventHook` su `EVENT_OBJECT_NAMECHANGE`, solo sul **processo** della finestra davanti (mai `idProcess = 0`, mai isola), solo mentre `segui_titoli(true)`; si rimette sul processo nuovo a ogni cambio di primo piano, uno solo alla volta. La callback tiene solo `OBJID_WINDOW`/`CHILDID_SELF` della finestra davanti e chiama lo stesso `al_cambio`. Spento da `segui_titoli(false)` e dal `Drop` del gancio di primo piano.
   - **Riduzione a icona** (D23, T7): solo se `IsWindow` dice che la finestra esiste ancora **e** ha lo stesso PID e lo stesso eseguibile (`ancora_lei`: un hwnd può essere stato riusato), mai shell né isola. Si chiede con `ShowWindowAsync(SW_MINIMIZE)` invece di `ShowWindow`, così un programma che non risponde non blocca il thread dell'interfaccia; una finestra elevata può rifiutare in silenzio (UIPI).
   - Le voci nuove hanno `#[allow(dead_code)] // tolto in G3.3` (C12). `servizi.rs` non cambia: la consegna al ponte è di G3.3.
+  - **Giro 1 dopo la revisione**:
+    - Il filtro della callback dei titoli è il predicato puro `titolo_da_tenere`, e la scelta del processo da seguire è `pid_da_seguire` (mai 0, mai isola). Entrambi sono provati su tutti i sistemi; un test su Windows controlla che i numeri del filtro coincidano con `OBJID_WINDOW`/`CHILDID_SELF`.
+    - Un test prova che lo spegnimento (drop del gancio di primo piano) toglie il gancio dei titoli.
+    - `segui_titoli(true)` non fa nulla senza il gancio di primo piano sul thread (`ascolta` fallito, già spento o un altro thread): niente gancio dei titoli orfano.
+    - Il titolo si legge con una sola `GetWindowTextW` e un buffer fisso, senza `GetWindowTextLengthW`.
+    - Il commento di `ancora_lei` dice che un hwnd riusato dentro lo stesso processo passa (effetto di T6).
 
 ### Added (G3, Task 1: il guardiano come funzione pura)
 - **`moduli::guardiano`** (nuovo, `cfg(any(windows, test))`, C13): la pausa gentile del Focus, tutta pura, ancora senza effetti (il ponte arriva in G3.3). Riusa `focus::SITI` (C19, nessun secondo elenco).
