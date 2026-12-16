@@ -425,16 +425,16 @@ impl Ponte {
     /// `claude::limite_da_salvare` nel momento in cui il dato arriva, senza timer.
     fn claude_ricorda_limiti(&self, ora: i64) {
         let (cinque, sette) = self.limiti_a(ora);
-        let (salvato_c, salvato_s) = self.casa.con_config(|c| (c.claude.ultimo_cinque_ore, c.claude.ultimo_sette_giorni));
-        let ultima = [salvato_c, salvato_s].into_iter().flatten().map(|v| v.visto_alle).max();
+        let (salvato_c, salvato_s) = self.casa.con_config(|c| (c.claude.ultimo_cinque_ore.clone(), c.claude.ultimo_sette_giorni.clone()));
+        let ultima = [&salvato_c, &salvato_s].into_iter().flatten().map(|v| v.visto_alle).max();
         let nuovo_c = cinque.and_then(|l| claude::limite_da_salvare(&l, salvato_c, ultima, ora));
         let nuovo_s = sette.and_then(|l| claude::limite_da_salvare(&l, salvato_s, ultima, ora));
         if nuovo_c.is_none() && nuovo_s.is_none() {
             return;
         }
         self.casa.aggiorna_config(|c| {
-            c.claude.ultimo_cinque_ore = nuovo_c.or(c.claude.ultimo_cinque_ore);
-            c.claude.ultimo_sette_giorni = nuovo_s.or(c.claude.ultimo_sette_giorni);
+            c.claude.ultimo_cinque_ore = nuovo_c.or(c.claude.ultimo_cinque_ore.take());
+            c.claude.ultimo_sette_giorni = nuovo_s.or(c.claude.ultimo_sette_giorni.take());
         });
     }
 
@@ -485,7 +485,7 @@ impl Ponte {
     /// arrivati in questa esecuzione: una finestra per volta, solo se in corso (RC-56).
     fn limiti_ricordati(&self, ora: i64) -> (Option<LimiteVisto>, Option<LimiteVisto>) {
         let (arrivato_c, arrivato_s) = self.claude_limiti.borrow().map_or((false, false), |(c, s)| (c.is_some(), s.is_some()));
-        let (salvato_c, salvato_s) = self.casa.con_config(|c| (c.claude.ultimo_cinque_ore, c.claude.ultimo_sette_giorni));
+        let (salvato_c, salvato_s) = self.casa.con_config(|c| (c.claude.ultimo_cinque_ore.clone(), c.claude.ultimo_sette_giorni.clone()));
         let ancora_buono = |v: &LimiteVisto| v.azzera_alle > ora && v.percentuale.is_finite();
         (salvato_c.filter(|v| !arrivato_c && ancora_buono(v)), salvato_s.filter(|v| !arrivato_s && ancora_buono(v)))
     }
@@ -1517,6 +1517,7 @@ pub(super) fn portati_davanti_prova() -> Vec<Vec<(u32, String)>> {
 #[cfg(test)]
 mod test {
     use super::*;
+    use casa_core::config::Extra;
     use crate::attenzione::Livello;
     use crate::ponte::test::ponte_di_prova;
     use claude_hook::evento::TipoEvento;
@@ -3414,7 +3415,7 @@ mod test {
     }
 
     fn visto(percentuale: f32, azzera_alle: i64, visto_alle: i64) -> casa_core::config::LimiteVisto {
-        casa_core::config::LimiteVisto { percentuale, azzera_alle, visto_alle }
+        casa_core::config::LimiteVisto { percentuale, azzera_alle, visto_alle, extra: Extra::new() }
     }
 
     /// RC-56: dopo un riavvio i limiti mostrano l'ultimo valore salvato, attenuato e con «visto
@@ -3426,7 +3427,7 @@ mod test {
         let ora = ora_adesso();
         let salvato = visto(87.0, ora + 3600, ora - 300);
         p.casa().aggiorna_config(|c| {
-            c.claude.ultimo_cinque_ore = Some(salvato);
+            c.claude.ultimo_cinque_ore = Some(salvato.clone());
             // Questo si è già azzerato: non si mostra.
             c.claude.ultimo_sette_giorni = Some(visto(50.0, ora - 10, ora - 4000));
         });

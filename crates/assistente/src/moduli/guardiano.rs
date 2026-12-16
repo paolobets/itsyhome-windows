@@ -489,6 +489,7 @@ pub fn riga_conteggi(fermate: u32, indietro: u32, comunque: u32) -> Option<Strin
 #[cfg(test)]
 mod test {
     use super::*;
+    use casa_core::config::Extra;
 
     fn fin(exe: &str, titolo: &str) -> Finestra {
         Finestra { hwnd: 10, pid: 20, exe: exe.into(), titolo: titolo.into() }
@@ -925,7 +926,7 @@ mod test {
         assert_eq!(conteggi_di(&oggi, "2026-12-16"), (1, 0, 0));
         assert_eq!(oggi.data, "2026-12-16");
         assert_eq!(conteggi_di(&oggi, "2026-12-17"), (0, 0, 0), "letti un altro giorno");
-        let mut ieri = ConfigOggi { data: "2026-12-15".into(), fermate: 4, indietro: 2, comunque: 1 };
+        let mut ieri = ConfigOggi { data: "2026-12-15".into(), fermate: 4, indietro: 2, comunque: 1, extra: Extra::new() };
         assert_eq!(conteggi_di(&ieri, "2026-12-16"), (0, 0, 0));
         conta(&mut ieri, "2026-12-15", Conteggio::Indietro);
         assert_eq!(conteggi_di(&ieri, "2026-12-15"), (4, 3, 1));

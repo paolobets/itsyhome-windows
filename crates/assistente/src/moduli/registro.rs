@@ -6,7 +6,7 @@ use super::{controlla, disponibili, FuoriMisura, Identita, Riassunto, Tono};
 use crate::attenzione::Livello;
 use crate::pannello::icona;
 use crate::{ModuloUi, TonoModuloUi};
-use casa_core::config::ConfigModulo;
+use casa_core::config::{ConfigModulo, Extra};
 
 /// L'id di Agenti nei file di prima del ridisegno (la vista si chiamava «Claude»).
 const ID_DI_PRIMA: &str = "claude";
@@ -102,6 +102,7 @@ pub fn con_attivo(config: &[ConfigModulo], moduli: &[&'static Identita], id: &st
             id: m.id.into(),
             fissato: fissato_in(config, m.id),
             attivo: if m.id == id { acceso } else { attivo(config, m.id) },
+            extra: Extra::new(),
         })
         .collect()
 }
@@ -356,7 +357,7 @@ mod test {
     use crate::moduli::{Azione, R1};
 
     fn config(ids: &[&str]) -> Vec<ConfigModulo> {
-        ids.iter().map(|id| ConfigModulo { id: (*id).into(), fissato: true, attivo: true }).collect()
+        ids.iter().map(|id| ConfigModulo { id: (*id).into(), fissato: true, attivo: true, extra: Extra::new() }).collect()
     }
 
     /// Agenti, Musica, Casa, PC, Collegamenti: i moduli di Windows, uguali su ogni sistema.
@@ -370,7 +371,7 @@ mod test {
     /// spegne neanche se la configurazione lo dice (D4).
     #[test]
     fn modulo_spento_assente_ovunque() {
-        let spenta = [ConfigModulo { id: "musica".into(), fissato: true, attivo: false }];
+        let spenta = [ConfigModulo { id: "musica".into(), fissato: true, attivo: false, extra: Extra::new() }];
         let r = Registro::con_moduli(&spenta, &con_musica());
         assert_eq!(r.ordine_id(), ["agenti", "casa", "pc", "collegamenti"]);
         let ui = r.moduli_ui();
@@ -384,7 +385,7 @@ mod test {
         assert_eq!(accesa.ordine_id(), ["agenti", "musica", "casa", "pc", "collegamenti"]);
         assert_eq!(accesa.moduli_ui()[1].nome, "Musica");
 
-        let agenti_spento = [ConfigModulo { id: "agenti".into(), fissato: true, attivo: false }];
+        let agenti_spento = [ConfigModulo { id: "agenti".into(), fissato: true, attivo: false, extra: Extra::new() }];
         assert_eq!(Registro::con_moduli(&agenti_spento, &con_musica()).ordine_id()[0], "agenti", "Agenti resta acceso");
     }
 

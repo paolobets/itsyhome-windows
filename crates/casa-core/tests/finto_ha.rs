@@ -4,7 +4,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use casa_core::config::{Config, ConfigStore};
+use casa_core::config::{Config, ConfigStore, Extra};
 use casa_core::eventi::{CasaEvento, StatoConnessione};
 use casa_core::segreti::{MemoriaSegreti, Segreti};
 use casa_core::servizio::CasaService;
@@ -475,7 +475,7 @@ struct Prova {
 
 fn prepara(url: &str, token: Option<&str>) -> Prova {
     let config = Config {
-        environments: vec![HaEnvironment { id: "casa".into(), name: "Casa".into(), ha_url: url.into() }],
+        environments: vec![HaEnvironment { id: "casa".into(), name: "Casa".into(), ha_url: url.into(), extra: Extra::new() }],
         active_env_id: Some("casa".into()),
         ..Config::default()
     };
@@ -1376,7 +1376,7 @@ async fn config_non_salvata_arriva_come_evento() {
 #[tokio::test]
 async fn connetti_rende_attivo_l_ambiente_e_lo_salva() {
     let ha = FintoHa::avvia().await;
-    let env = |id: &str| HaEnvironment { id: id.into(), name: id.into(), ha_url: ha.url.clone() };
+    let env = |id: &str| HaEnvironment { id: id.into(), name: id.into(), ha_url: ha.url.clone(), extra: Extra::new() };
     let config = Config {
         environments: vec![env("casa"), env("env2")],
         active_env_id: Some("casa".into()),
@@ -1493,7 +1493,7 @@ fn prepara_con_ritardi(url: &str, ritardi: Vec<Duration>, diagnosi: Arc<casa_cor
     let store = Arc::new(ConfigStore::apri(dir.path()));
     store
         .salva(&Config {
-            environments: vec![HaEnvironment { id: "casa".into(), name: "Casa".into(), ha_url: url.into() }],
+            environments: vec![HaEnvironment { id: "casa".into(), name: "Casa".into(), ha_url: url.into(), extra: Extra::new() }],
             active_env_id: Some("casa".into()),
             ..Config::default()
         })

@@ -9,7 +9,7 @@
 use crate::attenzione::{DatiPermesso, Fonte, Livello, Pulsante, Voce};
 use claude_hook::evento::EventoHook;
 use api_claude::{Importo, Riepilogo};
-use casa_core::config::LimiteVisto;
+use casa_core::config::{Extra, LimiteVisto};
 use chrono::{DateTime, Datelike, Local, NaiveDate, TimeZone, Weekday};
 use claude_hook::sessioni::{Sessione, Sessioni, Stato};
 use claude_hook::Limite;
@@ -547,6 +547,7 @@ pub fn limite_da_salvare(
         percentuale: fresco.percentuale,
         azzera_alle: fresco.azzera_alle,
         visto_alle: ora,
+        extra: Extra::new(),
     })
 }
 
@@ -1476,7 +1477,7 @@ mod test {
     }
 
     fn visto(percentuale: f32, azzera_alle: i64, visto_alle: i64) -> casa_core::config::LimiteVisto {
-        casa_core::config::LimiteVisto { percentuale, azzera_alle, visto_alle }
+        casa_core::config::LimiteVisto { percentuale, azzera_alle, visto_alle, extra: Extra::new() }
     }
 
     /// RC-56: si salva solo se il valore cambia (come si legge) e al massimo una volta al minuto.
@@ -1488,13 +1489,13 @@ mod test {
         assert_eq!(limite_da_salvare(&lim(87.0, fine), None, None, ora), Some(visto(87.0, fine, ora)));
         // Lo stesso valore (anche con decimali diversi) e la stessa finestra: niente.
         let salvato = visto(87.0, fine, ora - 1000);
-        assert_eq!(limite_da_salvare(&lim(87.3, fine), Some(salvato), Some(ora - 1000), ora), None);
-        assert_eq!(limite_da_salvare(&lim(87.0, fine + 200), Some(salvato), Some(ora - 1000), ora), None, "resets_at oscilla");
+        assert_eq!(limite_da_salvare(&lim(87.3, fine), Some(salvato.clone()), Some(ora - 1000), ora), None);
+        assert_eq!(limite_da_salvare(&lim(87.0, fine + 200), Some(salvato.clone()), Some(ora - 1000), ora), None, "resets_at oscilla");
         // Il valore cambia: si salva, ma non prima di un minuto dall'ultima scrittura.
-        assert_eq!(limite_da_salvare(&lim(88.0, fine), Some(salvato), Some(ora - 61), ora), Some(visto(88.0, fine, ora)));
-        assert_eq!(limite_da_salvare(&lim(88.0, fine), Some(salvato), Some(ora - 59), ora), None);
+        assert_eq!(limite_da_salvare(&lim(88.0, fine), Some(salvato.clone()), Some(ora - 61), ora), Some(visto(88.0, fine, ora)));
+        assert_eq!(limite_da_salvare(&lim(88.0, fine), Some(salvato.clone()), Some(ora - 59), ora), None);
         // Una finestra nuova (si è azzerata) è un valore cambiato anche a percentuale uguale.
-        assert_eq!(limite_da_salvare(&lim(87.0, fine + 18_000), Some(salvato), Some(ora - 1000), ora), Some(visto(87.0, fine + 18_000, ora)));
+        assert_eq!(limite_da_salvare(&lim(87.0, fine + 18_000), Some(salvato.clone()), Some(ora - 1000), ora), Some(visto(87.0, fine + 18_000, ora)));
         // Un dato non valido non si salva mai.
         assert_eq!(limite_da_salvare(&lim(f32::NAN, fine), None, None, ora), None);
         assert_eq!(limite_da_salvare(&lim(50.0, ora), None, None, ora), None, "già azzerato");

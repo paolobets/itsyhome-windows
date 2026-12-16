@@ -1,6 +1,6 @@
 //! Dove sta la configurazione e, al primo avvio, l'import dalla v2.
 
-use casa_core::config::{cartella_config, file_config_v2, importa_v2, ConfigStore};
+use casa_core::config::{cartella_config, file_config_v2, importa_v2, ConfigStore, FILE_ROTTO};
 use casa_core::segreti::Segreti;
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
@@ -20,9 +20,11 @@ pub fn cartelle(var: Option<OsString>) -> (PathBuf, Option<PathBuf>) {
 /// Importa la v2 solo se `assistente.json` non esiste ancora e il file v2 c'è; il risultato si
 /// salva subito. Restituisce l'errore da mostrare nelle Impostazioni: in quel caso non si scrive
 /// nulla e si parte con la configurazione vuota (al prossimo avvio l'import si ritenta).
+/// Con `assistente.json.rotto` (un file illeggibile messo da parte) non si importa: la v2
+/// riscriverebbe configurazione e token del portachiavi al posto di quelli buoni (pre-flight P13).
 pub fn importa_se_serve(dir: &Path, v2: Option<&Path>, segreti: &dyn Segreti) -> Option<String> {
     let v2 = v2?;
-    if dir.join("assistente.json").exists() {
+    if dir.join("assistente.json").exists() || dir.join(FILE_ROTTO).exists() {
         return None;
     }
     match importa_v2(v2, segreti) {
@@ -80,6 +82,20 @@ mod test {
         let errore = importa_se_serve(dir.path(), Some(&fixture("v2-corrotta.json")), &MemoriaSegreti::new());
         assert!(errore.unwrap().starts_with("import dalla versione precedente non riuscito"));
         assert!(!dir.path().join("assistente.json").exists());
+    }
+
+    /// H1, pre-flight P13: dopo un `assistente.json` illeggibile messo da parte come `.rotto`, il
+    /// file della configurazione manca; al riavvio la v2 non deve riscrivere configurazione e token.
+    #[test]
+    fn niente_import_dopo_un_file_rotto() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("assistente.json.rotto"), "{ rotto").unwrap();
+        let segreti = MemoriaSegreti::new();
+        assert_eq!(importa_se_serve(dir.path(), Some(&fixture("v2-completa.json")), &segreti), None);
+        assert!(!dir.path().join("assistente.json").exists());
+        assert_eq!(segreti.leggi("env1").unwrap(), None);
+        assert_eq!(segreti.leggi("env2").unwrap(), None);
+        assert_eq!(std::fs::read_to_string(dir.path().join("assistente.json.rotto")).unwrap(), "{ rotto");
     }
 
     #[test]

@@ -9,7 +9,7 @@
 use super::misura::{accorcia, Stile, MARGINE, SPAZIO_R1};
 use super::{riga, Azione, Riassunto, Tono, R1};
 use crate::arbitro::{Attivita, Fatto, Rovescia};
-use casa_core::config::{ConfigCorsa, ConfigFocus, ConfigModalita};
+use casa_core::config::{ConfigCorsa, ConfigFocus, ConfigModalita, Extra};
 use chrono::{NaiveDateTime, NaiveTime, TimeDelta, Timelike};
 use std::time::{Duration, Instant};
 
@@ -613,7 +613,7 @@ pub fn in_config(scelta: Modalita, regole: &[Regole; 4], corsa: Option<&Corsa>, 
         .filter(|(m, r)| **r != predefinite(**m))
         .map(|(m, r)| {
             let (minuti, fino_alle) = durata_in_config(r.durata);
-            ConfigModalita { id: m.id().to_owned(), minuti, fino_alle, blocca: r.blocca, solo_claude: r.solo_claude, musica: r.musica }
+            ConfigModalita { id: m.id().to_owned(), minuti, fino_alle, blocca: r.blocca, solo_claude: r.solo_claude, musica: r.musica, extra: Extra::new() }
         })
         .collect();
     c.corsa = corsa.map(|k| {
@@ -632,6 +632,7 @@ pub fn in_config(scelta: Modalita, regole: &[Regole; 4], corsa: Option<&Corsa>, 
             musica: k.regole.musica,
             minuti,
             fino_alle,
+            extra: Extra::new(),
         }
     });
 }
@@ -1188,6 +1189,7 @@ mod test {
                 musica: true,
                 minuti: Some(50),
                 fino_alle: None,
+                extra: Extra::new(),
             }),
             ..Default::default()
         }
@@ -1277,8 +1279,9 @@ mod test {
             parole: "serie, tv".into(),
             respiro: 10,
             permesso_min: 30,
+            extra: Extra::new(),
         };
-        let oggi = ConfigOggi { data: "2026-12-15".into(), fermate: 3, indietro: 2, comunque: 1 };
+        let oggi = ConfigOggi { data: "2026-12-15".into(), fermate: 3, indietro: 2, comunque: 1, extra: Extra::new() };
         let mut cfg = ConfigFocus {
             scelta: "gioco".into(),
             guardiano: guardiano.clone(),
@@ -1297,7 +1300,7 @@ mod test {
     fn configurazione_strana_riportata_nei_limiti() {
         let t = t0();
         let con = |id: &str, minuti: Option<u32>, fino_alle: Option<u32>| ConfigFocus {
-            modalita: vec![ConfigModalita { id: id.into(), minuti, fino_alle, blocca: true, solo_claude: true, musica: true }],
+            modalita: vec![ConfigModalita { id: id.into(), minuti, fino_alle, blocca: true, solo_claude: true, musica: true, extra: Extra::new() }],
             ..Default::default()
         };
         assert_eq!(regole_da_config(&con("lavoro", Some(0), None), Modalita::Lavoro).durata, Durata::Minuti(5));

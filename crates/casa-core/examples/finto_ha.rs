@@ -39,7 +39,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use casa_core::config::{Config, ConfigStore};
+use casa_core::config::{Config, ConfigStore, Extra};
 use casa_core::segreti::{KeyringSegreti, Segreti};
 use casa_core::types::HaEnvironment;
 use futures_util::{SinkExt, StreamExt};
@@ -632,6 +632,7 @@ fn prepara(cartella: &str, porta: u16, con_preferiti: bool) -> Result<(), String
             id: AMBIENTE.into(),
             name: "Casa finta".into(),
             ha_url: format!("http://127.0.0.1:{porta}"),
+            extra: Extra::new(),
         }],
         active_env_id: Some(AMBIENTE.into()),
         favorites: if con_preferiti {

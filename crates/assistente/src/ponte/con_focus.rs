@@ -725,7 +725,7 @@ pub(crate) mod test {
     use crate::moduli::focus::{predefinite, AVVIA, FERMA, INTERRUTTORE, PAUSA, PIU_CINQUE, RIPRENDI, SCEGLI};
     use crate::ponte::test::{ponte_di_prova, ponte_di_prova_con};
     use crate::Pannello;
-    use casa_core::config::Config;
+    use casa_core::config::{Config, Extra};
     use chrono::{NaiveDate, NaiveDateTime};
     use slint::Model;
     use std::cell::RefCell;
@@ -1107,7 +1107,7 @@ pub(crate) mod test {
             durata_ms: 50 * MIN,
         };
         let mut config: Config = serde_json::from_str(&config_con(corsa)).unwrap();
-        config.moduli = vec![casa_core::config::ConfigModulo { id: "focus".into(), fissato: true, attivo: false }];
+        config.moduli = vec![casa_core::config::ConfigModulo { id: "focus".into(), fissato: true, attivo: false, extra: Extra::new() }];
         let (_s2, p2, _pillola2, _d2) = ponte_di_prova_con(Some(&serde_json::to_string(&config).unwrap()));
         let effetti = p2.con_focus(orologio(adesso));
         assert!(annotati(&effetti).is_empty());

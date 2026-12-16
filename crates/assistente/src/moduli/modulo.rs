@@ -84,6 +84,7 @@ fn descrizione(id: &str) -> &'static str {
 #[cfg(test)]
 mod test {
     use super::*;
+    use casa_core::config::Extra;
     use crate::moduli::disponibili;
 
     #[test]
@@ -98,7 +99,7 @@ mod test {
     /// Acceso di serie; spento solo se la configurazione lo dice e il modulo si può spegnere.
     #[test]
     fn attivo_dalla_configurazione() {
-        let voce = |id: &str, attivo| ConfigModulo { id: id.into(), fissato: true, attivo };
+        let voce = |id: &str, attivo| ConfigModulo { id: id.into(), fissato: true, attivo, extra: Extra::new() };
         assert!(attivo(&[], "musica"));
         assert!(!attivo(&[voce("musica", false)], "musica"));
         assert!(attivo(&[voce("musica", true), voce("musica", false)], "musica"), "vale la prima voce");
@@ -110,7 +111,7 @@ mod test {
     #[test]
     fn interruttori_dei_moduli_spegnibili() {
         let tutti = interruttori(&[], disponibili());
-        let spento = interruttori(&[ConfigModulo { id: "musica".into(), fissato: true, attivo: false }], disponibili());
+        let spento = interruttori(&[ConfigModulo { id: "musica".into(), fissato: true, attivo: false, extra: Extra::new() }], disponibili());
         let ids: Vec<&str> = tutti.iter().map(|i| i.id.as_str()).collect();
         assert_eq!(ids, if cfg!(windows) { vec!["focus", "musica"] } else { vec!["focus"] });
         assert_eq!((tutti[0].nome.as_str(), tutti[0].acceso), ("Focus", true));
@@ -122,7 +123,7 @@ mod test {
         } else {
             assert!(spento[0].acceso);
         }
-        let focus_spento = interruttori(&[ConfigModulo { id: "focus".into(), fissato: true, attivo: false }], disponibili());
+        let focus_spento = interruttori(&[ConfigModulo { id: "focus".into(), fissato: true, attivo: false, extra: Extra::new() }], disponibili());
         assert!(!focus_spento[0].acceso);
     }
 

@@ -322,10 +322,11 @@ fn guardiano_e_conteggi_conservati() {
         parole: "serie, tv".into(),
         respiro: 10,
         permesso_min: 30,
+        extra: Extra::new(),
     };
     assert_eq!(c.focus.scelta, "gioco");
     assert_eq!(c.focus.guardiano, atteso);
-    assert_eq!(c.focus.oggi, ConfigOggi { data: "2026-12-15".into(), fermate: 3, indietro: 2, comunque: 1 });
+    assert_eq!(c.focus.oggi, ConfigOggi { data: "2026-12-15".into(), fermate: 3, indietro: 2, comunque: 1, extra: Extra::new() });
     // Salvati e riletti dal file vero.
     let d = tempfile::tempdir().unwrap();
     let st = ConfigStore::apri(d.path());
@@ -479,7 +480,7 @@ fn ultimi_limiti_visti_nel_file_di_configurazione() {
     assert_eq!(st.leggi().claude.ultimo_cinque_ore, None);
     assert_eq!(st.leggi().claude.ultimo_sette_giorni, None);
     let mut c = st.leggi();
-    c.claude.ultimo_cinque_ore = Some(LimiteVisto { percentuale: 87.0, azzera_alle: 1_700_000_000, visto_alle: 1_699_990_000 });
+    c.claude.ultimo_cinque_ore = Some(LimiteVisto { percentuale: 87.0, azzera_alle: 1_700_000_000, visto_alle: 1_699_990_000, extra: Extra::new() });
     st.salva(&c).unwrap();
     let riletto = st.leggi();
     assert_eq!(riletto.claude.ultimo_cinque_ore, c.claude.ultimo_cinque_ore);
@@ -498,8 +499,8 @@ fn moduli_salvati_e_file_di_prima() {
     assert!(c.moduli.is_empty(), "file di prima: l'ordine del registro");
     assert!(Config::default().moduli.is_empty());
     c.moduli = vec![
-        ConfigModulo { id: "collegamenti".into(), fissato: true, attivo: true },
-        ConfigModulo { id: "agenti".into(), fissato: false, attivo: true },
+        ConfigModulo { id: "collegamenti".into(), fissato: true, attivo: true, extra: Extra::new() },
+        ConfigModulo { id: "agenti".into(), fissato: false, attivo: true, extra: Extra::new() },
     ];
     st.salva(&c).unwrap();
     assert_eq!(st.leggi(), c);
@@ -516,8 +517,8 @@ fn moduli_salvati_e_file_di_prima() {
     assert_eq!(
         malformato.moduli,
         vec![
-            ConfigModulo { id: String::new(), fissato: false, attivo: true },
-            ConfigModulo { id: "casa".into(), fissato: true, attivo: true }
+            ConfigModulo { id: String::new(), fissato: false, attivo: true, extra: Extra::new() },
+            ConfigModulo { id: "casa".into(), fissato: true, attivo: true, extra: Extra::new() }
         ],
         "senza `fissato`: fissato"
     );
@@ -535,8 +536,8 @@ fn attivo_predefinito_vero() {
     assert_eq!(
         c.moduli,
         vec![
-            ConfigModulo { id: "musica".into(), fissato: true, attivo: true },
-            ConfigModulo { id: "casa".into(), fissato: true, attivo: false }
+            ConfigModulo { id: "musica".into(), fissato: true, attivo: true, extra: Extra::new() },
+            ConfigModulo { id: "casa".into(), fissato: true, attivo: false, extra: Extra::new() }
         ],
         "senza `attivo`: acceso"
     );

@@ -604,12 +604,12 @@ mod test {
     /// `n` moduli di prova coi fissati dati (`fissati[k]` per «prova{k+1}») e i toni dati
     /// (`toni[k]`, gli altri Calmo).
     fn registro_di_prova(n: usize, fissati: &[bool], toni: &[(usize, Tono)]) -> Registro {
-        use casa_core::config::ConfigModulo;
+        use casa_core::config::{ConfigModulo, Extra};
         let moduli = crate::moduli::prove(n);
         let config: Vec<ConfigModulo> = moduli
             .iter()
             .enumerate()
-            .map(|(k, m)| ConfigModulo { id: m.id.into(), fissato: fissati.get(k).copied().unwrap_or(true), attivo: true })
+            .map(|(k, m)| ConfigModulo { id: m.id.into(), fissato: fissati.get(k).copied().unwrap_or(true), attivo: true, extra: Extra::new() })
             .collect();
         let mut r = Registro::con_moduli(&config, &moduli);
         for (k, m) in moduli.iter().enumerate() {

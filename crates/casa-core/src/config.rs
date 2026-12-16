@@ -1,55 +1,128 @@
 //! Configurazione dell'assistente (`assistente.json`) e import dalla v2 Tauri.
+//!
+//! Regole della lettura (H1, Task 1; spec §1.7):
+//! - ogni struttura salvata ha come ultimo campo `extra` ([`Extra`], `#[serde(flatten)]`): le chiavi
+//!   che questa versione non conosce si rileggono e si riscrivono tali e quali, così tornare a una
+//!   versione precedente non cancella le impostazioni nuove;
+//! - ogni campo noto si legge da solo ([`o_predefinito`], [`o_vero`], [`lista_tollerante`]): un tipo
+//!   sbagliato vale il valore di serie di quel campo, mai di tutto il file (che al primo salvataggio
+//!   si perderebbe). Fanno eccezione le voci di `focus.modalita`, `focus.corsa` e `focus.oggi`, che
+//!   si scartano intere (regola di G2/G3, T11: una regola o una corsa a metà non vale);
+//! - un file che non è un oggetto JSON si mette da parte come `assistente.json.rotto`;
+//! - le chiavi tolte nel tempo ([`CHIAVI_DISMESSE`], [`CHIAVI_DISMESSE_CLAUDE`]) non entrano in `extra`.
 use crate::segreti::Segreti;
 use crate::types::HaEnvironment;
-use serde::{Deserialize, Serialize};
+use serde::de::DeserializeOwned;
+use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::Value;
 use std::collections::{BTreeSet, HashMap};
 use std::io;
 use std::path::{Path, PathBuf};
 
+/// Le chiavi di una struttura salvata che questa versione non conosce (scritte da una versione
+/// più nuova): si conservano e si riscrivono. L'ordine può cambiare (D3).
+pub type Extra = serde_json::Map<String, Value>;
+
+/// Le chiavi della radice tolte nel tempo, scartate da `extra` alla lettura. Elenco chiuso, da
+/// `git log -S` sui campi tolti da questo file: `ultimoLayout`, `quadranti`, `massimiQuadranti`
+/// (bf6e40a, ridisegno F1: via layout e quadranti).
+const CHIAVI_DISMESSE: &[&str] = &["ultimoLayout", "quadranti", "massimiQuadranti"];
+
+/// Le chiavi di `claude` tolte nel tempo: `porta` (cfaf64a, M3 7A: il canale è il tubo).
+const CHIAVI_DISMESSE_CLAUDE: &[&str] = &["porta"];
+
+/// Il file della configurazione illeggibile messo da parte (D1). Finché c'è, la v2 non si
+/// reimporta (`assistente::avvio::importa_se_serve`).
+pub const FILE_ROTTO: &str = "assistente.json.rotto";
+
+/// Legge un campo; se il valore non è del tipo giusto vale `T::default()` (il resto si legge).
+pub fn o_predefinito<'de, D: Deserializer<'de>, T: DeserializeOwned + Default>(d: D) -> Result<T, D::Error> {
+    let v = Value::deserialize(d)?;
+    Ok(serde_json::from_value(v).unwrap_or_default())
+}
+
+/// Come [`o_predefinito`] per un campo vero di serie.
+pub fn o_vero<'de, D: Deserializer<'de>>(d: D) -> Result<bool, D::Error> {
+    let v = Value::deserialize(d)?;
+    Ok(v.as_bool().unwrap_or(true))
+}
+
+/// Un elenco in cui si scarta solo l'elemento illeggibile; un valore che non è un elenco vale vuoto.
+pub fn lista_tollerante<'de, D: Deserializer<'de>, T: DeserializeOwned>(d: D) -> Result<Vec<T>, D::Error> {
+    let v = Value::deserialize(d)?;
+    Ok(match v {
+        Value::Array(a) => a.into_iter().filter_map(|x| serde_json::from_value(x).ok()).collect(),
+        _ => Vec::new(),
+    })
+}
+
+/// La soglia dei limiti di serie (80 %), anche quando il valore salvato è illeggibile.
+const SOGLIA_LIMITE: u8 = 80;
+
+fn soglia_limite() -> u8 {
+    SOGLIA_LIMITE
+}
+
+fn o_soglia_limite<'de, D: Deserializer<'de>>(d: D) -> Result<u8, D::Error> {
+    let v = Value::deserialize(d)?;
+    Ok(serde_json::from_value(v).unwrap_or(SOGLIA_LIMITE))
+}
+
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 #[serde(rename_all = "camelCase", default)]
 pub struct Config {
+    #[serde(deserialize_with = "lista_tollerante")]
     pub environments: Vec<HaEnvironment>,
+    #[serde(deserialize_with = "o_predefinito")]
     pub active_env_id: Option<String>,
+    #[serde(deserialize_with = "lista_tollerante")]
     pub favorites: Vec<String>,
+    #[serde(deserialize_with = "lista_tollerante")]
     pub hidden_entities: Vec<String>,
+    #[serde(deserialize_with = "lista_tollerante")]
     pub room_order: Vec<String>,
+    #[serde(deserialize_with = "o_predefinito")]
     pub device_order: HashMap<String, Vec<String>>,
+    #[serde(deserialize_with = "o_predefinito")]
     pub area_icons: HashMap<String, String>,
+    #[serde(deserialize_with = "o_predefinito")]
     pub cameras_enabled: bool,
+    #[serde(deserialize_with = "o_predefinito")]
     pub launch_at_login: bool,
     /// L'icona nell'area di notifica (spenta di serie: il menu sta nel «⋯» del pannello).
+    #[serde(deserialize_with = "o_predefinito")]
     pub mostra_icona_barra: bool,
     // `ultimoLayout`, `quadranti` e `massimiQuadranti` di un file di prima (layout Orologio e
-    // Quadranti, tolti col ridisegno F1) si ignorano leggendo e spariscono al primo salvataggio.
+    // Quadranti, tolti col ridisegno F1) si scartano leggendo (`CHIAVI_DISMESSE`) e spariscono al
+    // primo salvataggio.
+    #[serde(deserialize_with = "o_predefinito")]
     pub importata_da_v2: bool,
     /// I collegamenti veloci (Task 14f): pagine web delle gestioni, nell'ordine scelto. Un file di
     /// prima, senza la chiave, si legge con l'elenco vuoto.
-    #[serde(default)]
+    #[serde(deserialize_with = "lista_tollerante")]
     pub collegamenti: Vec<Collegamento>,
     /// L'entità `weather.*` scelta per il meteo; `None` = automatico (la prima disponibile).
-    #[serde(default)]
+    #[serde(deserialize_with = "o_predefinito")]
     pub meteo_entita: Option<String>,
     /// Che cosa mostra la pillola a sinistra e a destra degli occhi (M2, Task 4): le stringhe di
     /// `assistente::lati::Lato` («ora», «cpu», «sensore:<entity_id>»…); `""` = niente. Un file di
     /// prima, senza le chiavi, si legge con niente / niente.
-    #[serde(default)]
+    #[serde(deserialize_with = "o_predefinito")]
     pub lato_sinistro: String,
-    #[serde(default)]
+    #[serde(deserialize_with = "o_predefinito")]
     pub lato_destro: String,
     /// Il monitor su cui stanno pillola e pannello (M2, Task 6): il nome come lo dà winit
     /// (`MonitorHandle::name()`); `None` = il principale. Resta salvato anche mentre il monitor
     /// non c'è. Un file di prima, senza la chiave, si legge con `None`.
-    #[serde(default)]
+    #[serde(deserialize_with = "o_predefinito")]
     pub schermo: Option<String>,
     /// La rotella sulla pillola cambia il volume del PC (M2, Task 7, solo Windows): accesa di
     /// serie (D2), anche per un file di prima senza la chiave.
-    #[serde(default = "vero")]
+    #[serde(default = "vero", deserialize_with = "o_vero")]
     pub volume_rotella: bool,
     /// Avvisa quando le cuffie (o un altro dispositivo) Bluetooth sono scariche (M2, Task 9, solo
     /// Windows): acceso di serie, anche per un file di prima senza la chiave.
-    #[serde(default = "vero")]
+    #[serde(default = "vero", deserialize_with = "o_vero")]
     pub avvisi_bt: bool,
     /// I dispositivi Bluetooth già avvisati: impronta (FNV-1a 64 bit del contenitore
     /// del dispositivo fisico, o dell'id di istanza del nodo se il contenitore manca; mai
@@ -57,26 +130,29 @@ pub struct Config {
     /// anche dopo un riavvio dell'app. Le impronte più vecchie di 7 giorni si tolgono quando
     /// si salva un nuovo avviso (non a ogni salvataggio: il file resta limitato lo stesso, senza
     /// riscrivere la configurazione per questo). Un file di prima, senza la chiave, si legge vuoto.
-    #[serde(default)]
+    #[serde(deserialize_with = "o_predefinito")]
     pub bt_avvisati: HashMap<String, String>,
     /// Claude Code (M3): collegamento e soglie. Un file di M2, senza la chiave, si legge
     /// scollegato.
-    #[serde(default)]
+    #[serde(deserialize_with = "o_predefinito")]
     pub claude: ConfigClaude,
     /// L'ordine dei moduli del pannello (ridisegno F1) e quali sono fissati nella barra. Vuoto o
     /// mancante = l'ordine del registro, tutti fissati. L'id `claude` di prima si legge come
     /// `agenti` (lo fa il registro dell'assistente).
-    #[serde(default)]
+    #[serde(deserialize_with = "lista_tollerante")]
     pub moduli: Vec<ConfigModulo>,
     /// La modalità della Panoramica (ridisegno F1, Task 9): «griglia» o «orologio». Vuota (un
     /// file di prima, senza la chiave) o con un altro valore = Griglia; lo decide l'assistente
     /// (`ModoPanoramica::da_config`).
-    #[serde(default)]
+    #[serde(deserialize_with = "o_predefinito")]
     pub panoramica: String,
     /// Il Focus (G2.2): la modalità scelta, le regole cambiate e la corsa in corso. Un file di
     /// prima, senza la chiave, si legge vuoto (tutto di serie, nessuna corsa).
-    #[serde(default, deserialize_with = "focus_tollerante")]
+    #[serde(deserialize_with = "focus_tollerante")]
     pub focus: ConfigFocus,
+    /// Le chiavi della radice che questa versione non conosce (H1.a).
+    #[serde(flatten)]
+    pub extra: Extra,
 }
 
 /// La configurazione del Focus. `casa-core` legge e scrive e basta: i limiti dei valori li applica
@@ -96,6 +172,9 @@ pub struct ConfigFocus {
     pub guardiano: ConfigGuardiano,
     /// I conteggi del giorno del guardiano (G3.1, D20). Mai titoli, siti o app aperti.
     pub oggi: ConfigOggi,
+    /// Le chiavi di `focus` che questa versione non conosce (H1.a): le raccoglie `focus_tollerante`.
+    #[serde(flatten)]
+    pub extra: Extra,
 }
 
 /// Le scelte del guardiano. `casa-core` legge e basta: `respiro` fuori da 3/5/10 e `permesso_min`
@@ -113,11 +192,22 @@ pub struct ConfigGuardiano {
     pub respiro: u32,
     /// Minuti per cui «Apri comunque» vale.
     pub permesso_min: u32,
+    /// Le chiavi del guardiano che questa versione non conosce (H1.a): le raccoglie
+    /// `guardiano_tollerante`.
+    #[serde(flatten)]
+    pub extra: Extra,
 }
 
 impl Default for ConfigGuardiano {
     fn default() -> ConfigGuardiano {
-        ConfigGuardiano { sempre: false, siti: None, parole: String::new(), respiro: 5, permesso_min: 5 }
+        ConfigGuardiano {
+            sempre: false,
+            siti: None,
+            parole: String::new(),
+            respiro: 5,
+            permesso_min: 5,
+            extra: Extra::new(),
+        }
     }
 }
 
@@ -130,14 +220,19 @@ pub struct ConfigOggi {
     pub fermate: u32,
     pub indietro: u32,
     pub comunque: u32,
+    /// Le chiavi che questa versione non conosce (H1.a).
+    #[serde(flatten)]
+    pub extra: Extra,
 }
 
 /// Legge la sezione `focus` senza mai far fallire il resto della configurazione (T11): un valore
 /// illeggibile (tipo sbagliato, fuori intervallo, `"focus": "boh"`) ripiega sul default di quella
 /// sola parte: la sezione, `scelta`, la `corsa`, la singola voce di `modalita`, il singolo campo
-/// del `guardiano` o i conteggi di `oggi` (G3.1). Ogni chiave nuova di `ConfigFocus` va letta anche qui, o si
-/// perderebbe a ogni lettura.
-fn focus_tollerante<'de, D: serde::Deserializer<'de>>(d: D) -> Result<ConfigFocus, D::Error> {
+/// del `guardiano` o i conteggi di `oggi` (G3.1). Ogni chiave nuova di `ConfigFocus` va letta anche
+/// qui e aggiunta a `CHIAVI_FOCUS`, o finirebbe in `extra` accanto al campo (chiave doppia).
+/// Le chiavi che non conosce le tiene in `extra` (H1.a).
+fn focus_tollerante<'de, D: Deserializer<'de>>(d: D) -> Result<ConfigFocus, D::Error> {
+    const CHIAVI_FOCUS: &[&str] = &["scelta", "modalita", "corsa", "guardiano", "oggi"];
     let v = Value::deserialize(d)?;
     let Some(o) = v.as_object() else { return Ok(ConfigFocus::default()) };
     Ok(ConfigFocus {
@@ -150,14 +245,21 @@ fn focus_tollerante<'de, D: serde::Deserializer<'de>>(d: D) -> Result<ConfigFocu
         corsa: o.get("corsa").and_then(|c| serde_json::from_value(c.clone()).ok()),
         guardiano: o.get("guardiano").map(guardiano_tollerante).unwrap_or_default(),
         oggi: o.get("oggi").and_then(|g| serde_json::from_value(g.clone()).ok()).unwrap_or_default(),
+        extra: sconosciute(o, CHIAVI_FOCUS),
     })
+}
+
+/// Le chiavi di `o` fuori da `note`, con i loro valori.
+fn sconosciute(o: &Extra, note: &[&str]) -> Extra {
+    o.iter().filter(|(k, _)| !note.contains(&k.as_str())).map(|(k, v)| (k.clone(), v.clone())).collect()
 }
 
 /// Il guardiano campo per campo (T11): un campo illeggibile torna al suo predefinito da solo, così
 /// parole e siti scritti dall'utente non si perdono per un altro campo rotto (né al primo
 /// salvataggio). In `siti` si scarta solo l'elemento che non è una stringa; un `siti` che non è
-/// una lista vale `None` (tutti).
+/// una lista vale `None` (tutti). Le chiavi che non conosce le tiene in `extra` (H1.a).
 fn guardiano_tollerante(v: &Value) -> ConfigGuardiano {
+    const CHIAVI_GUARDIANO: &[&str] = &["sempre", "siti", "parole", "respiro", "permessoMin"];
     let di_serie = ConfigGuardiano::default();
     let Some(g) = v.as_object() else { return di_serie };
     let numero = |chiave: &str, ripiego: u32| {
@@ -172,6 +274,7 @@ fn guardiano_tollerante(v: &Value) -> ConfigGuardiano {
         parole: g.get("parole").and_then(Value::as_str).unwrap_or_default().to_owned(),
         respiro: numero("respiro", di_serie.respiro),
         permesso_min: numero("permessoMin", di_serie.permesso_min),
+        extra: sconosciute(g, CHIAVI_GUARDIANO),
     }
 }
 
@@ -185,6 +288,9 @@ pub struct ConfigModalita {
     pub blocca: bool,
     pub solo_claude: bool,
     pub musica: bool,
+    /// Le chiavi che questa versione non conosce (H1.a).
+    #[serde(flatten)]
+    pub extra: Extra,
 }
 
 /// Una corsa salvata: o `fine_ms` (ms Unix, corre) o `rimasto_ms` (in pausa). Mai titoli né altro
@@ -201,69 +307,94 @@ pub struct ConfigCorsa {
     pub musica: bool,
     pub minuti: Option<u32>,
     pub fino_alle: Option<u32>,
+    /// Le chiavi che questa versione non conosce (H1.a).
+    #[serde(flatten)]
+    pub extra: Extra,
 }
 
-/// Un modulo nell'ordine scelto dall'utente. Ogni campo ha un valore di serie: una voce scritta
-/// male si legge (e il registro scarta un id sconosciuto) invece di far rileggere tutta la
-/// configurazione come nuova.
+/// Un modulo nell'ordine scelto dall'utente. Ogni campo ha un valore di serie, anche quando è
+/// scritto male: una voce si legge (e il registro scarta un id sconosciuto) invece di far
+/// rileggere tutta la configurazione come nuova.
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct ConfigModulo {
-    #[serde(default)]
+    #[serde(default, deserialize_with = "o_predefinito")]
     pub id: String,
-    #[serde(default = "vero")]
+    #[serde(default = "vero", deserialize_with = "o_vero")]
     pub fissato: bool,
     /// Il modulo è acceso (G1, D4: si spengono solo i moduli nuovi, la Musica e poi il Focus; il
     /// registro ignora il campo per gli altri). Vero di serie, e si scrive solo se falso: un file di
     /// prima e uno con il modulo acceso dicono la stessa cosa.
-    #[serde(default = "vero", skip_serializing_if = "e_vero")]
+    #[serde(default = "vero", deserialize_with = "o_vero", skip_serializing_if = "e_vero")]
     pub attivo: bool,
+    /// Le chiavi che questa versione non conosce (H1.a).
+    #[serde(flatten)]
+    pub extra: Extra,
 }
 
 /// Le scelte su Claude Code (M3). Nessun segreto e nessuna porta: il canale è il tubo protetto.
-/// Un file di prima con la chiave `porta` si legge lo stesso (le chiavi sconosciute si ignorano).
+/// La chiave `porta` di un file di prima si scarta leggendo (`CHIAVI_DISMESSE_CLAUDE`).
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 #[serde(rename_all = "camelCase", default)]
 pub struct ConfigClaude {
     /// Gli hook sono collegati: l'assistente ascolta sul tubo.
+    #[serde(deserialize_with = "o_predefinito")]
     pub collegato: bool,
     /// Percentuale dei limiti dell'abbonamento oltre la quale si avvisa (predefinita 80).
+    #[serde(default = "soglia_limite", deserialize_with = "o_soglia_limite")]
     pub soglia_limite: u8,
     /// Spesa del mese (dollari) oltre la quale si avvisa; `None` = nessuna soglia.
+    #[serde(deserialize_with = "o_predefinito")]
     pub soglia_spesa: Option<f64>,
     /// Finestra di limite (chiave) → fine della finestra già avvisata (secondi Unix).
+    #[serde(deserialize_with = "o_predefinito")]
     pub limiti_avvisati: HashMap<String, i64>,
     /// Mese («2026-11») → ultima soglia di spesa già avvisata (percentuale).
+    #[serde(deserialize_with = "o_predefinito")]
     pub spesa_avvisata: HashMap<String, u8>,
     /// Il giorno («2026-11-17») dell'ultimo avviso di spesa insolita.
+    #[serde(deserialize_with = "o_predefinito")]
     pub insolita_avvisata: Option<String>,
     /// L'utente ha detto «Ho capito» alla voce «il collegamento va aggiornato»: all'avvio non si
     /// ripete finché non collega o scollega di nuovo (la sezione Claude lo dice comunque).
+    #[serde(deserialize_with = "o_predefinito")]
     pub aggiornamento_ignorato: bool,
     /// L'ultimo valore noto del limite delle 5 ore e di quello dei 7 giorni (RC-56): dopo un
     /// riavvio la vista Claude li mostra attenuati, con «dalle…», finché non arriva un dato
     /// nuovo. Scritti solo quando il valore cambia e al massimo una volta al minuto.
+    #[serde(deserialize_with = "o_predefinito")]
     pub ultimo_cinque_ore: Option<LimiteVisto>,
+    #[serde(deserialize_with = "o_predefinito")]
     pub ultimo_sette_giorni: Option<LimiteVisto>,
+    /// Le chiavi che questa versione non conosce (H1.a).
+    #[serde(flatten)]
+    pub extra: Extra,
 }
 
-/// Un limite dell'abbonamento com'era l'ultima volta che lo si è visto.
-#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq)]
+/// Un limite dell'abbonamento com'era l'ultima volta che lo si è visto. Non è `Copy`: `extra` non
+/// lo permette.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Default)]
 #[serde(rename_all = "camelCase")]
 pub struct LimiteVisto {
     /// Quanto era pieno (0..100).
+    #[serde(default, deserialize_with = "o_predefinito")]
     pub percentuale: f32,
     /// Quando si azzera (secondi Unix): passato, il valore non si mostra più.
+    #[serde(default, deserialize_with = "o_predefinito")]
     pub azzera_alle: i64,
     /// Quando è stato visto (secondi Unix).
+    #[serde(default, deserialize_with = "o_predefinito")]
     pub visto_alle: i64,
+    /// Le chiavi che questa versione non conosce (H1.a).
+    #[serde(flatten)]
+    pub extra: Extra,
 }
 
 impl Default for ConfigClaude {
     fn default() -> ConfigClaude {
         ConfigClaude {
             collegato: false,
-            soglia_limite: 80,
+            soglia_limite: SOGLIA_LIMITE,
             soglia_spesa: None,
             limiti_avvisati: HashMap::new(),
             spesa_avvisata: HashMap::new(),
@@ -271,6 +402,7 @@ impl Default for ConfigClaude {
             aggiornamento_ignorato: false,
             ultimo_cinque_ore: None,
             ultimo_sette_giorni: None,
+            extra: Extra::new(),
         }
     }
 }
@@ -312,6 +444,7 @@ impl Default for Config {
             moduli: Vec::new(),
             panoramica: String::new(),
             focus: ConfigFocus::default(),
+            extra: Extra::new(),
         }
     }
 }
@@ -342,13 +475,19 @@ impl Config {
 #[derive(Serialize, Deserialize, Default, Clone, Debug, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct Collegamento {
+    #[serde(default, deserialize_with = "o_predefinito")]
     pub id: String,
+    #[serde(default, deserialize_with = "o_predefinito")]
     pub nome: String,
+    #[serde(default, deserialize_with = "o_predefinito")]
     pub url: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "o_predefinito")]
     pub lanci: u32,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "o_predefinito")]
     pub ultimo_lancio: i64,
+    /// Le chiavi che questa versione non conosce (H1.a).
+    #[serde(flatten)]
+    pub extra: Extra,
 }
 
 pub struct ConfigStore {
@@ -360,12 +499,29 @@ impl ConfigStore {
         ConfigStore { file: dir.join("assistente.json") }
     }
 
-    /// File assente o illeggibile: configurazione di default.
+    /// File assente o non leggibile dal disco: configurazione di default. Un file che non è un
+    /// oggetto JSON si rinomina `assistente.json.rotto` (sovrascrivendo quello di prima) e si
+    /// riparte di serie (D1): il primo salvataggio non lo cancella. Le chiavi dismesse non
+    /// entrano in `extra` (D2).
     pub fn leggi(&self) -> Config {
-        std::fs::read_to_string(&self.file)
+        let Ok(byte) = std::fs::read(&self.file) else { return Config::default() };
+        let letta = serde_json::from_slice::<Value>(&byte)
             .ok()
-            .and_then(|s| serde_json::from_str(&s).ok())
-            .unwrap_or_default()
+            .filter(Value::is_object)
+            .and_then(|v| serde_json::from_value::<Config>(v).ok());
+        let Some(mut config) = letta else {
+            if let Some(dir) = self.file.parent() {
+                let _ = std::fs::rename(&self.file, dir.join(FILE_ROTTO));
+            }
+            return Config::default();
+        };
+        for chiave in CHIAVI_DISMESSE {
+            config.extra.remove(*chiave);
+        }
+        for chiave in CHIAVI_DISMESSE_CLAUDE {
+            config.claude.extra.remove(*chiave);
+        }
+        config
     }
 
     /// Scrittura atomica: `.tmp` poi rename.
@@ -433,7 +589,13 @@ pub fn importa_v2(v2: &Path, segreti: &dyn Segreti) -> Result<Option<Config>, St
             if id.is_empty() {
                 continue;
             }
-            envs.push(HaEnvironment { id: id.clone(), name: stringa(e, "name"), ha_url: stringa(e, "haUrl") });
+            // Campo per campo, mai con serde: `haToken` finirebbe in `extra`, in chiaro.
+            envs.push(HaEnvironment {
+                id: id.clone(),
+                name: stringa(e, "name"),
+                ha_url: stringa(e, "haUrl"),
+                extra: Extra::new(),
+            });
             let t = stringa(e, "haToken");
             if !t.is_empty() {
                 token.push((id, t));
@@ -446,7 +608,7 @@ pub fn importa_v2(v2: &Path, segreti: &dyn Segreti) -> Result<Option<Config>, St
     let (lurl, ltok) = (stringa(&v, "haUrl"), stringa(&v, "haToken"));
     if envs.is_empty() && (!lurl.is_empty() || !ltok.is_empty()) {
         let id = "home".to_owned();
-        envs.push(HaEnvironment { id: id.clone(), name: "Home".into(), ha_url: lurl });
+        envs.push(HaEnvironment { id: id.clone(), name: "Home".into(), ha_url: lurl, extra: Extra::new() });
         if !ltok.is_empty() {
             token.push((id.clone(), ltok));
         }
@@ -502,5 +664,232 @@ pub fn importa_v2(v2: &Path, segreti: &dyn Segreti) -> Result<Option<Config>, St
         panoramica: String::new(),
         // Né il Focus: tutto di serie.
         focus: ConfigFocus::default(),
+        // Nessuna chiave della v2 si porta in `assistente.json` (i token restano fuori).
+        extra: Extra::new(),
     }))
+}
+
+#[cfg(test)]
+mod test {
+    use super::*;
+    use serde_json::json;
+
+    /// La chiave in più di una versione futura, uguale a ogni livello.
+    fn futuro() -> Value {
+        json!({ "a": [1, "x"] })
+    }
+
+    /// Scrive `json` come `assistente.json`, lo legge, lo salva e lo rilegge come `Value`.
+    fn giro(json: &Value) -> (Config, Value) {
+        let d = tempfile::tempdir().unwrap();
+        std::fs::write(d.path().join("assistente.json"), json.to_string()).unwrap();
+        let st = ConfigStore::apri(d.path());
+        let c = st.leggi();
+        st.salva(&c).unwrap();
+        let testo = std::fs::read_to_string(d.path().join("assistente.json")).unwrap();
+        (c, serde_json::from_str(&testo).unwrap())
+    }
+
+    /// Ogni chiave di `a` c'è in `b` con lo stesso valore (gli oggetti si confrontano chiave per
+    /// chiave, gli elenchi voce per voce): `b` può avere in più i valori di serie.
+    fn contenuto(a: &Value, b: &Value, dove: &str) {
+        match (a, b) {
+            (Value::Object(a), Value::Object(b)) => {
+                for (k, v) in a {
+                    let dentro = b.get(k).unwrap_or_else(|| panic!("{dove}/{k} mancante in {b:?}"));
+                    contenuto(v, dentro, &format!("{dove}/{k}"));
+                }
+            }
+            (Value::Array(a), Value::Array(b)) => {
+                assert_eq!(a.len(), b.len(), "{dove}: {b:?}");
+                for (i, (x, y)) in a.iter().zip(b).enumerate() {
+                    contenuto(x, y, &format!("{dove}/{i}"));
+                }
+            }
+            _ => assert_eq!(a, b, "{dove}"),
+        }
+    }
+
+    fn chiavi(v: &Value) -> BTreeSet<String> {
+        v.as_object().unwrap().keys().cloned().collect()
+    }
+
+    const LIVELLI: [&str; 11] = [
+        "",
+        "/claude",
+        "/claude/ultimoCinqueOre",
+        "/moduli/0",
+        "/collegamenti/0",
+        "/environments/0",
+        "/focus",
+        "/focus/guardiano",
+        "/focus/oggi",
+        "/focus/corsa",
+        "/focus/modalita/0",
+    ];
+
+    /// H1-15: una versione più nuova ha scritto chiavi che questa non conosce; leggere e salvare
+    /// le riscrive tali e quali, a ogni livello, e i campi noti restano quelli di prima.
+    #[test]
+    fn versione_futura_conserva_i_campi_sconosciuti() {
+        let mut json = json!({
+            "favorites": ["light.a"],
+            "latoSinistro": "cpu",
+            "volumeRotella": false,
+            "claude": {
+                "collegato": true,
+                "sogliaLimite": 70,
+                "ultimoCinqueOre": { "percentuale": 87.0, "azzeraAlle": 1_700_000_000, "vistoAlle": 1_699_990_000 }
+            },
+            "moduli": [{ "id": "agenti", "fissato": false }],
+            "collegamenti": [{ "id": "nas", "nome": "NAS", "url": "https://nas.lan/", "lanci": 3, "ultimoLancio": 9 }],
+            "environments": [{ "id": "casa", "name": "Casa", "haUrl": "http://ha.lan:8123" }],
+            "focus": {
+                "scelta": "studio",
+                "guardiano": { "sempre": true, "parole": "serie", "respiro": 10 },
+                "oggi": { "data": "2026-12-16", "fermate": 2 },
+                "corsa": { "id": "studio", "fineMs": 1_000, "durataMs": 500 },
+                "modalita": [{ "id": "lavoro", "minuti": 90, "blocca": true }]
+            }
+        });
+        for livello in LIVELLI {
+            json.pointer_mut(livello).unwrap().as_object_mut().unwrap().insert("futuro".into(), futuro());
+        }
+        let (c, salvato) = giro(&json);
+        assert_eq!(c.favorites, ["light.a"], "letto davvero, non il predefinito");
+        for livello in LIVELLI {
+            assert_eq!(salvato.pointer(&format!("{livello}/futuro")), Some(&futuro()), "{livello}: {salvato:#}");
+        }
+        contenuto(&json, &salvato, "");
+    }
+
+    /// H1-16: un campo noto col tipo sbagliato vale il suo valore di serie, da solo: il resto del
+    /// file (e le chiavi sconosciute) restano.
+    #[test]
+    fn campo_noto_storto_vale_il_default_e_tiene_il_resto() {
+        let json = json!({
+            "favorites": ["light.a"],
+            "volumeRotella": "boh",
+            "avvisiBt": 3,
+            "environments": 5,
+            "claude": { "sogliaLimite": "x", "collegato": true, "futuro": futuro() },
+            "moduli": [{ "id": 3, "fissato": false }, { "id": "casa", "fissato": "x", "futuro": futuro() }],
+            "collegamenti": [
+                7,
+                { "id": "nas", "nome": "NAS", "url": "https://nas.lan/", "lanci": "x", "futuro": futuro() },
+                { "id": "pve", "nome": "Proxmox", "url": "https://pve.lan/", "lanci": 4 }
+            ],
+            "futuro": futuro()
+        });
+        let (c, salvato) = giro(&json);
+        assert_eq!(c.favorites, ["light.a"], "il resto si legge");
+        assert!(c.volume_rotella && c.avvisi_bt, "veri di serie");
+        assert!(c.environments.is_empty());
+        assert_eq!(c.claude.soglia_limite, 80);
+        assert!(c.claude.collegato);
+        assert_eq!(c.moduli.len(), 2);
+        assert_eq!((c.moduli[0].id.as_str(), c.moduli[0].fissato), ("", false));
+        assert_eq!((c.moduli[1].id.as_str(), c.moduli[1].fissato), ("casa", true));
+        let collegamenti: Vec<(&str, u32)> = c.collegamenti.iter().map(|x| (x.id.as_str(), x.lanci)).collect();
+        assert_eq!(collegamenti, [("nas", 0), ("pve", 4)], "solo l'elemento illeggibile si scarta");
+        for livello in ["", "/claude", "/moduli/1", "/collegamenti/0"] {
+            assert_eq!(salvato.pointer(&format!("{livello}/futuro")), Some(&futuro()), "{livello}: {salvato:#}");
+        }
+    }
+
+    /// D2: le chiavi tolte nel tempo (bf6e40a: layout e quadranti; cfaf64a: `porta`) non tornano
+    /// a vivere in `extra`.
+    #[test]
+    fn chiavi_dismesse_non_tornano() {
+        let json = json!({
+            "favorites": ["light.a"],
+            "ultimoLayout": "quadranti",
+            "quadranti": ["ram"],
+            "massimiQuadranti": { "sensore:sensor.fv": 4500.0 },
+            "claude": { "collegato": true, "porta": 51234 },
+            "futuro": futuro()
+        });
+        let (c, salvato) = giro(&json);
+        assert_eq!(c.favorites, ["light.a"]);
+        for chiave in ["/ultimoLayout", "/quadranti", "/massimiQuadranti", "/claude/porta"] {
+            assert_eq!(salvato.pointer(chiave), None, "{chiave}: {salvato:#}");
+        }
+        assert_eq!(salvato.pointer("/futuro"), Some(&futuro()), "le altre chiavi sconosciute restano");
+    }
+
+    /// Una configurazione nuova scrive le chiavi di sempre e nessuna in più. Il Task 5 aggiunge
+    /// `rispondi` e `storico` sotto `claude`.
+    #[test]
+    fn configurazione_nuova_senza_chiavi_in_piu() {
+        let v = serde_json::to_value(Config::default()).unwrap();
+        let attese = |elenco: &[&str]| elenco.iter().map(|s| (*s).to_owned()).collect::<BTreeSet<_>>();
+        assert_eq!(
+            chiavi(&v),
+            attese(&[
+                "environments", "activeEnvId", "favorites", "hiddenEntities", "roomOrder", "deviceOrder",
+                "areaIcons", "camerasEnabled", "launchAtLogin", "mostraIconaBarra", "importataDaV2",
+                "collegamenti", "meteoEntita", "latoSinistro", "latoDestro", "schermo", "volumeRotella",
+                "avvisiBt", "btAvvisati", "claude", "moduli", "panoramica", "focus",
+            ])
+        );
+        assert_eq!(
+            chiavi(&v["claude"]),
+            attese(&[
+                "collegato", "sogliaLimite", "sogliaSpesa", "limitiAvvisati", "spesaAvvisata",
+                "insolitaAvvisata", "aggiornamentoIgnorato", "ultimoCinqueOre", "ultimoSetteGiorni",
+            ])
+        );
+        assert_eq!(chiavi(&v["focus"]), attese(&["scelta", "modalita", "corsa", "guardiano", "oggi"]));
+        assert_eq!(chiavi(&v["focus"]["guardiano"]), attese(&["sempre", "siti", "parole", "respiro", "permessoMin"]));
+        assert_eq!(chiavi(&v["focus"]["oggi"]), attese(&["data", "fermate", "indietro", "comunque"]));
+    }
+
+    /// H1-16 (D1): un file che non è un oggetto JSON si mette da parte come `assistente.json.rotto`
+    /// (sovrascrivendo quello di prima) e si riparte di serie; il salvataggio dopo non lo tocca.
+    #[test]
+    fn file_illeggibile_messo_da_parte() {
+        let casi: [&[u8]; 3] = [b"{ rotto", b"[1]", &[0xff, 0xfe, b'{', 0x80]];
+        for byte in casi {
+            let d = tempfile::tempdir().unwrap();
+            let file = d.path().join("assistente.json");
+            let rotto = d.path().join("assistente.json.rotto");
+            std::fs::write(&rotto, "un rotto di prima").unwrap();
+            std::fs::write(&file, byte).unwrap();
+            let st = ConfigStore::apri(d.path());
+            assert_eq!(st.leggi(), Config::default(), "{byte:?}");
+            assert_eq!(std::fs::read(&rotto).unwrap(), byte, "i byte di prima, tali e quali");
+            assert!(!file.exists(), "{byte:?}");
+            let c = Config { favorites: vec!["light.a".into()], ..Config::default() };
+            st.salva(&c).unwrap();
+            assert_eq!(st.leggi(), c);
+            assert_eq!(std::fs::read(&rotto).unwrap(), byte, "il salvataggio non tocca `.rotto`");
+        }
+    }
+
+    /// H1-15 nel Focus: le chiavi sconosciute di `focus` e del guardiano si conservano anche con un
+    /// campo noto storto accanto, che torna al suo valore di serie.
+    #[test]
+    fn focus_conserva_i_campi_sconosciuti() {
+        let json = json!({
+            "focus": {
+                "scelta": "studio",
+                "futuroFocus": { "x": 1 },
+                "guardiano": { "parole": "serie", "respiro": "x", "futuroGuardiano": [true] }
+            }
+        });
+        let d = tempfile::tempdir().unwrap();
+        std::fs::write(d.path().join("assistente.json"), json.to_string()).unwrap();
+        let st = ConfigStore::apri(d.path());
+        let c = st.leggi();
+        assert_eq!(c.focus.scelta, "studio");
+        assert_eq!((c.focus.guardiano.parole.as_str(), c.focus.guardiano.respiro), ("serie", 5));
+        st.salva(&c).unwrap();
+        let testo = std::fs::read_to_string(d.path().join("assistente.json")).unwrap();
+        let salvato: Value = serde_json::from_str(&testo).unwrap();
+        assert_eq!(salvato.pointer("/focus/futuroFocus"), Some(&json!({ "x": 1 })), "{testo}");
+        assert_eq!(salvato.pointer("/focus/guardiano/futuroGuardiano"), Some(&json!([true])), "{testo}");
+        assert_eq!(salvato.pointer("/focus/guardiano/respiro"), Some(&json!(5)));
+        assert_eq!(testo.matches("\"respiro\"").count(), 1, "nessuna chiave doppia: {testo}");
+        assert_eq!(st.leggi(), c, "riletto uguale");
+    }
 }

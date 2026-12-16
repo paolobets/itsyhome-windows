@@ -860,10 +860,10 @@ mod test {
     #[test]
     fn orologio_scritto_dal_ponte() {
         use crate::moduli::Tono;
-        use casa_core::config::ConfigModulo;
+        use casa_core::config::{ConfigModulo, Extra};
         let (_spegni, ponte, _pillola, _cartella) = ponte_di_prova();
         let moduli = crate::moduli::prove(8);
-        let config = [ConfigModulo { id: "prova2".into(), fissato: false, attivo: true }];
+        let config = [ConfigModulo { id: "prova2".into(), fissato: false, attivo: true, extra: Extra::new() }];
         ponte.usa_registro(crate::moduli::registro::Registro::con_moduli(&config, &moduli));
         let p = Pannello::new().expect("pannello");
         ponte.riempi(&p);

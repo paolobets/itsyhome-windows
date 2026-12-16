@@ -4,7 +4,7 @@
 //! portachiavi (`Segreti`, nel `Ponte`): mai nella configurazione, mai nei log (il `Debug` di
 //! `Modulo` e `Ambiente` lo nasconde).
 
-use casa_core::config::Config;
+use casa_core::config::{Config, Extra};
 use casa_core::eventi::StatoConnessione;
 use casa_core::types::{HaEnvironment, TestConnectionResult};
 
@@ -136,7 +136,7 @@ pub fn applica(config: &mut Config, a: &Ambiente) -> bool {
             cambiato
         }
         None => {
-            config.environments.push(HaEnvironment { id: a.id.clone(), name: a.nome.clone(), ha_url: a.url.clone() });
+            config.environments.push(HaEnvironment { id: a.id.clone(), name: a.nome.clone(), ha_url: a.url.clone(), extra: Extra::new() });
             true
         }
     }
@@ -260,7 +260,7 @@ mod test {
         Config {
             environments: ids
                 .iter()
-                .map(|id| HaEnvironment { id: (*id).into(), name: format!("Nome {id}"), ha_url: "http://h:8123".into() })
+                .map(|id| HaEnvironment { id: (*id).into(), name: format!("Nome {id}"), ha_url: "http://h:8123".into(), extra: Extra::new() })
                 .collect(),
             active_env_id: attivo.map(str::to_owned),
             ..Config::default()

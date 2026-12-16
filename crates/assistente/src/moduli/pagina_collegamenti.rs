@@ -76,11 +76,12 @@ pub fn stato(n: usize) -> StatoPaginaUi {
 #[cfg(test)]
 mod test {
     use super::*;
+    use casa_core::config::Extra;
     use crate::moduli::collegamenti::riassunto;
     use crate::TonoModuloUi;
 
     fn col(id: &str, nome: &str, url: &str, lanci: u32, ultimo: i64) -> Collegamento {
-        Collegamento { id: id.into(), nome: nome.into(), url: url.into(), lanci, ultimo_lancio: ultimo }
+        Collegamento { id: id.into(), nome: nome.into(), url: url.into(), lanci, ultimo_lancio: ultimo, extra: Extra::new() }
     }
 
     fn due() -> Vec<Collegamento> {

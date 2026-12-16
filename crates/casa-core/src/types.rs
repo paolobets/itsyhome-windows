@@ -308,12 +308,21 @@ pub struct MenuData {
 
 // ─── Config / environment ─────────────────────────────────────────────────────
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+/// Un'installazione di Home Assistant salvata in `assistente.json`: si legge campo per campo e
+/// conserva le chiavi che questa versione non conosce (H1.a, regole in `config`). Il token non c'è:
+/// sta nel portachiavi.
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct HaEnvironment {
+    #[serde(default, deserialize_with = "crate::config::o_predefinito")]
     pub id: String,
+    #[serde(default, deserialize_with = "crate::config::o_predefinito")]
     pub name: String,
+    #[serde(default, deserialize_with = "crate::config::o_predefinito")]
     pub ha_url: String,
+    /// Le chiavi che questa versione non conosce (H1.a).
+    #[serde(flatten)]
+    pub extra: crate::config::Extra,
 }
 
 // ─── test_connection result ───────────────────────────────────────────────────

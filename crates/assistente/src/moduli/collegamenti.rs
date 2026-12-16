@@ -56,11 +56,12 @@ pub fn riassunto(c: &[Collegamento]) -> Riassunto {
 #[cfg(test)]
 mod test {
     use super::*;
+    use casa_core::config::Extra;
     use crate::moduli::controlla;
     use crate::moduli::misura::{larghezza, Stile, MARGINE, SPAZIO_PIENO, SPAZIO_R1};
 
     fn col(id: &str, nome: &str, lanci: u32, ultimo: i64) -> Collegamento {
-        Collegamento { id: id.into(), nome: nome.into(), url: format!("https://{id}.esempio.lan"), lanci, ultimo_lancio: ultimo }
+        Collegamento { id: id.into(), nome: nome.into(), url: format!("https://{id}.esempio.lan"), lanci, ultimo_lancio: ultimo, extra: Extra::new() }
     }
 
     fn id_piu_usato(c: &[Collegamento]) -> Option<&str> {

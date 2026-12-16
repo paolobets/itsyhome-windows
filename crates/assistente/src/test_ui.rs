@@ -4946,7 +4946,7 @@ mod accessibilita {
         let config: Vec<casa_core::config::ConfigModulo> = moduli
             .iter()
             .enumerate()
-            .map(|(k, m)| casa_core::config::ConfigModulo { id: m.id.into(), fissato: fissati.get(k).copied().unwrap_or(true), attivo: true })
+            .map(|(k, m)| casa_core::config::ConfigModulo { id: m.id.into(), fissato: fissati.get(k).copied().unwrap_or(true), attivo: true, extra: casa_core::config::Extra::new() })
             .collect();
         crate::moduli::registro::Registro::con_moduli(&config, &moduli)
     }
