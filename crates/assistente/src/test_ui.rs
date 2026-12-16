@@ -11223,6 +11223,26 @@ mod accessibilita {
         assert_eq!((voce.accessible_item_index(), voce.accessible_item_count()), (Some(1), Some(8)), "dopo Isola, otto sezioni");
         assert_eq!(voce.accessible_item_selected(), Some(true));
         assert_eq!(di_ruolo(&f, "Informazioni", AccessibleRole::Tab).and_then(|e| e.accessible_item_index()), Some(7));
+        // Giro 1, m2: ↑ e ↓ nella colonna seguono l'ordine a otto (`posto-sezione` è l'inverso).
+        {
+            use slint::platform::Key;
+            let g = scheda_focus(true);
+            g.set_sezione(3);
+            super::tasto(&g, Key::Tab);
+            assert_eq!(etichetta_col_fuoco(&g), "Isola");
+            let dopo: Vec<i32> = (0..8)
+                .map(|_| {
+                    super::tasto(&g, Key::DownArrow);
+                    g.get_sezione()
+                })
+                .collect();
+            assert_eq!(dopo, [7, 4, 0, 1, 2, 5, 6, 6], "↓ da Isola: Focus, Agenti, … fino a Informazioni, l'ultima");
+            for attesa in [5, 2, 1, 0, 4, 7, 3, 3] {
+                super::tasto(&g, Key::UpArrow);
+                assert_eq!(g.get_sezione(), attesa, "↑ all'indietro");
+            }
+            assert_eq!(etichetta_col_fuoco(&g), "Isola", "il fuoco segue");
+        }
 
         let cambi = std::rc::Rc::new(std::cell::RefCell::new(Vec::<String>::new()));
         let c = cambi.clone();
@@ -11358,6 +11378,9 @@ mod accessibilita {
         let (_s, ponte, _pl, _d) = crate::ponte::test::ponte_di_prova();
         let f = scheda_focus(true);
         ponte.collega_focus_di_prova(&f);
+        // Giro 1, I1: la sezione si prova su ogni sistema; `con-focus` vero lo scrive Rust solo su
+        // Windows (`collega_focus`), quindi qui si rimette a mano.
+        f.set_con_focus(true);
         let nota = "Valgono le prime 20 parole di almeno 2 caratteri.";
         assert!(ElementHandle::find_by_accessible_label(&f, nota).next().is_none(), "nessuna nota a campo vuoto");
         let scrivi = |testo: &str| {
@@ -11385,6 +11408,13 @@ mod accessibilita {
         let campo = di_ruolo(&f, "Parole tue", AccessibleRole::TextInput).expect("il campo");
         assert_eq!(campo.accessible_value().as_deref(), Some(salvato.as_str()), "il campo mostra ciò che vale");
         assert_eq!(f.get_parole_nota().as_str(), nota, "una parola ignorata");
+        // Giro 1, I2: uscendo dal campo (Tab) il testo già accorciato torna a Rust, ma la nota resta.
+        super::tasto(&f, Key::Tab);
+        assert_eq!(f.get_parole_nota().as_str(), nota, "la nota resta dopo l'uscita dal campo");
+        assert_eq!(ponte.casa().config().focus.guardiano.parole, salvato);
+        // Narrator sente aiuto e nota entrando nel campo (giro 1, m3).
+        let descrizione = di_ruolo(&f, "Parole tue", AccessibleRole::TextInput).and_then(|c| c.accessible_description()).unwrap_or_default();
+        assert!(descrizione.contains("anche dentro altre parole") && descrizione.contains(nota), "{descrizione}");
 
         // Poche parole valide: la nota sparisce; il guardiano le usa (lo prova `config_cambiata`).
         scrivi("serie, film");

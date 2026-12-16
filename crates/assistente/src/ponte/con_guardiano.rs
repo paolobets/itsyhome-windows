@@ -121,14 +121,17 @@ fn siti_ui(scelti: Option<&[String]>) -> Vec<SitoUi> {
     SITI.iter().map(|s| SitoUi { id: s.id.into(), nome: s.nome.into(), acceso: accesi.contains(&s.id) }).collect()
 }
 
-/// Il sito `id` acceso o spento nella scelta `scelti` (`None` = tutti): la scelta nuova, sempre
-/// esplicita e nell'ordine della lista. Un id che non è nella lista non cambia nulla (T11).
+/// Il sito `id` acceso o spento nella scelta `scelti` (`None` = tutti): la scelta nuova,
+/// nell'ordine della lista; con tutti accesi torna `None` (giro 1, m1: un sito che la lista
+/// guadagnerà in futuro arriva acceso a tutti). Un id che non è nella lista non cambia nulla (T11).
 fn con_sito(scelti: Option<&[String]>, id: &str, acceso: bool) -> Option<Vec<String>> {
     let gia: Vec<&str> = crate::moduli::focus::siti_accesi(scelti).map(|s| s.id).collect();
     if !SITI.iter().any(|s| s.id == id) {
         return scelti.map(<[String]>::to_vec);
     }
-    Some(SITI.iter().filter(|s| if s.id == id { acceso } else { gia.contains(&s.id) }).map(|s| s.id.to_owned()).collect())
+    let nuovi: Vec<String> =
+        SITI.iter().filter(|s| if s.id == id { acceso } else { gia.contains(&s.id) }).map(|s| s.id.to_owned()).collect();
+    (nuovi.len() < SITI.len()).then_some(nuovi)
 }
 
 /// La nota sotto «Parole tue» quando qualche parola non vale (D21; Ruling 22: «caratteri», come
@@ -342,9 +345,15 @@ impl Ponte {
         f.on_cambia_parole(|testo| {
             if let Some(p) = super::ponte() {
                 // Oltre i 300 caratteri si salva meno di quanto scritto: la nota lo dice anche se
-                // ciò che resta vale tutto.
-                p.guardiano.parole_tagliate.set(testo.chars().count() > CARATTERI_MAX);
-                p.cambia_guardiano(|g| g.parole = parole_da_salvare(&testo));
+                // ciò che resta vale tutto. Il flag cambia solo con un testo nuovo: uscendo dal
+                // campo torna il testo già accorciato (uguale a quello salvato), e la nota resta
+                // (giro 1, I2).
+                let da_salvare = parole_da_salvare(&testo);
+                let tagliato = testo.chars().count() > CARATTERI_MAX;
+                if tagliato || p.casa.con_config(|c| c.focus.guardiano.parole != da_salvare) {
+                    p.guardiano.parole_tagliate.set(tagliato);
+                }
+                p.cambia_guardiano(|g| g.parole = da_salvare);
             }
         });
         f.on_cambia_respiro(|s| {
@@ -1115,9 +1124,11 @@ mod test {
         f.invoke_cambia_guardiano_sempre(false);
         assert_eq!(note(&n), ["segui_titoli false"]);
         assert!(!f.get_guardiano_sempre());
-        // Riacceso il sito, la scelta resta esplicita e completa.
+        // Riacceso il sito, tutti accesi tornano «tutti» (`None`, giro 1 m1): un sito che la lista
+        // guadagnerà in futuro arriva acceso anche a chi ha toccato gli interruttori.
         f.invoke_cambia_sito("reddit".into(), true);
-        assert_eq!(p.casa.con_config(|c| c.focus.guardiano.siti.as_ref().map(Vec::len)), Some(9));
+        assert_eq!(p.casa.con_config(|c| c.focus.guardiano.siti.clone()), None);
+        assert_eq!(accesi(&f).len(), 9);
     }
 
     /// G3.5: le parti pure della sezione Focus.
@@ -1129,9 +1140,11 @@ mod test {
         assert_eq!(senza_x.len(), 8);
         assert!(!senza_x.contains(&"x".to_owned()));
         assert_eq!(senza_x[0], "youtube");
-        // Accenderlo lo rimette al suo posto; un id sconosciuto non cambia nulla.
-        let di_nuovo = ids(con_sito(Some(&senza_x), "x", true));
-        assert_eq!(di_nuovo, SITI.iter().map(|s| s.id.to_owned()).collect::<Vec<_>>());
+        // Riaccenderlo li accende tutti: torna «tutti» (`None`, giro 1 m1); un id sconosciuto non
+        // cambia nulla.
+        assert_eq!(con_sito(Some(&senza_x), "x", true), None);
+        let tutti: Vec<String> = SITI.iter().map(|s| s.id.to_owned()).collect();
+        assert_eq!(con_sito(Some(&tutti), "tiktok", true), None);
         assert_eq!(con_sito(None, "myspace", false), None);
         assert_eq!(con_sito(Some(&[]), "myspace", true), Some(vec![]));
         // Id con maiuscole o sconosciuti nella configurazione (T11): si leggono come `siti_accesi`.

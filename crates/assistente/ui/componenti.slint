@@ -727,6 +727,8 @@ export component CampoTesto inherits Rectangle {
     in property <bool> con-anello: true;
     // Falso (G3.5: il Focus spento): il campo non si scrive e non prende il fuoco.
     in property <bool> attivo: true;
+    // Ciò che Narrator legge col campo quando non c'è un errore (l'aiuto mostrato sotto, G3.5).
+    in property <string> descrizione;
     // Il fuoco è arrivato con Tab: deciso al momento in cui arriva, vale finché dura. Un
     // `changed` non scatta per il primo valore: il fuoco dato appena nato lo dice `fuoco-chiesto`.
     property <bool> fuoco-da-tastiera;
@@ -807,7 +809,7 @@ export component CampoTesto inherits Rectangle {
                 accessible-role: text-input;
                 accessible-label: root.nome-accessibile;
                 accessible-placeholder-text: root.suggerimento;
-                accessible-description: root.errore;
+                accessible-description: root.errore != "" ? root.errore : root.descrizione;
                 accessible-enabled: root.attivo;
                 edited => { root.modificato(); }
                 changed has-focus => {

@@ -9,6 +9,13 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 > **Nota sul trasporto di M3.** Le sezioni «Task 1», «Task 2», «Task 4», «Task 6» e «Task 7» qui sotto raccontano il primo giro, con hook HTTP su `127.0.0.1`, porta, codice segreto, variabile `ISOLA_HOOK_TOKEN`, `assistente --barra-stato` e «Rigenera il codice». **Nulla di tutto ciò è mai stato rilasciato**: i Task 7A/7B (18/11) lo hanno sostituito con l'aiutante `isola-hook.exe` e un tubo con nome riservato all'utente (spec M3 §10). Le sezioni restano come storia.
 
+### Fixed (G3, Task 5, giro 1: dalla revisione di Impostazioni › Focus)
+- **I1**: `parole_troppe_dice_perche` non dipende più dal sistema: dopo il collegamento di prova (che scrive `con-focus = cfg!(windows)`) rimette `con-focus` vero, così la sezione si prova anche su Linux e macOS.
+- **I2**: la nota del taglio a 300 caratteri non sparisce più uscendo dal campo: `parole_tagliate` cambia solo con un testo nuovo (tagliato, o diverso da quello salvato), non col testo già accorciato che `lasciato` rimanda. Test: Tab dopo il testo lungo.
+- **m1**: riaccesi tutti i siti, la scelta torna `None` («tutti»): un sito aggiunto in futuro alla lista arriva acceso anche a chi ha toccato gli interruttori.
+- **m2**: test di ↑/↓ nella colonna a otto sezioni (Isola → Focus → Agenti … e ritorno).
+- **m3**: `CampoTesto` ha `descrizione` (letta da Narrator quando non c'è un errore): «Parole tue» porta l'aiuto e la nota.
+
 ### Added (G3, Task 5: Impostazioni › Focus)
 - **Sezione 7 «Focus»** (`SEZIONE_FOCUS = 7`, D21) subito dopo Isola, solo su Windows: `con-focus` da Rust sceglie l'ordine delle sezioni in Slint (otto voci con Focus, le sette di sempre senza). Testata, «Guardiano sempre acceso», una card coi nove siti e app di `focus::SITI` (un interruttore ciascuno), il campo «Parole tue» con l'etichetta visibile e l'aiuto (separate da virgola, cercate anche dentro altre parole, almeno 2 caratteri, al più 20 parole e 300 caratteri: Ruling 22), la nota «Valgono le prime 20 parole di almeno 2 caratteri.» quando qualcuna non vale o il testo è stato tagliato, e le scelte «Respiro prima di «Apri comunque»» (3/5/10 s) e ««Apri comunque» vale» (5/15/30 min). Icona `timer` di Lucide.
 - **Focus spento in Isola › Moduli** (D22): «Il Focus è spento in Isola › Moduli» e controlli inattivi (né clic né tasti né Narrator, Tab li salta). `focus-acceso` si rilegge in `scrivi_interruttori`, lo stesso punto dell'interruttore del Focus in MODULI: spento a finestra aperta, la sezione lo sa subito. `Scelta` e `CampoTesto` (componenti comuni) hanno ora `attivo` (vero di serie, nessun cambio per gli altri usi).

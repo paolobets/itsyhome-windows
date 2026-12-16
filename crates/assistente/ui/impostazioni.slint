@@ -843,6 +843,8 @@ export component FinestraImpostazioni inherits Window {
     callback cambia-parole(string);
     callback cambia-respiro(int);
     callback cambia-permesso(int);
+    // L'aiuto sotto «Parole tue» (D21, Ruling 22), anche descrizione del campo per Narrator.
+    property <string> aiuto-parole: "Separate da virgola. Una parola si cerca anche dentro altre parole: «serie» ferma anche «miniserie». Ognuna di almeno 2 caratteri; al più 20 parole e 300 caratteri in tutto.";
 
     // Claude Code (M3, Task 7 e 7B). Il passo: 0 a riposo, 1 anteprima di ciò che si scrive in
     // settings.json, 2 conferma dello scollegamento. Nulla si scrive prima di «Scrivi in settings.json».
@@ -2471,6 +2473,8 @@ export component FinestraImpostazioni inherits Window {
                             suggerimento: "Per esempio serie, calcio";
                             testo: root.parole;
                             attivo: focus-acceso;
+                            // Narrator legge aiuto e nota col campo (giro 1, m3).
+                            descrizione: parole-nota != "" ? aiuto-parole + " " + parole-nota : aiuto-parole;
                             // Salvate come valgono (al più 300 caratteri): il campo mostra quelle.
                             invio => {
                                 root.cambia-parole(self.testo);
@@ -2485,7 +2489,7 @@ export component FinestraImpostazioni inherits Window {
                         }
 
                         Text {
-                            text: "Separate da virgola. Una parola si cerca anche dentro altre parole: «serie» ferma anche «miniserie». Ognuna di almeno 2 caratteri; al più 20 parole e 300 caratteri in tutto.";
+                            text: aiuto-parole;
                             wrap: word-wrap;
                             font-size: Tema.testo-piccolo;
                             color: Tema.testo-tenue;
