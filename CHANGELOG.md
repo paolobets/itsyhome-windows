@@ -9,6 +9,13 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 > **Nota sul trasporto di M3.** Le sezioni «Task 1», «Task 2», «Task 4», «Task 6» e «Task 7» qui sotto raccontano il primo giro, con hook HTTP su `127.0.0.1`, porta, codice segreto, variabile `ISOLA_HOOK_TOKEN`, `assistente --barra-stato` e «Rigenera il codice». **Nulla di tutto ciò è mai stato rilasciato**: i Task 7A/7B (18/11) lo hanno sostituito con l'aiutante `isola-hook.exe` e un tubo con nome riservato all'utente (spec M3 §10). Le sezioni restano come storia.
 
+### Changed (G3, chiusura: misure a riposo)
+
+- **A riposo** (pannello chiuso; 4 giri da 3 corse di 60 s, ordine che ruota, medie dal secondo 10): RAM privata partenza `750b211` **9,19 MB**, G3 col guardiano spento (di serie) **9,13 MB**, G3 col guardiano sempre acceso (app e siti spenti, sola parola di prova) **9,05 MB**. CPU 0,023 %, 0,025 %, 0,020 %; picco di 1 s al più 0,65 %.
+- **Costo di G3 col guardiano spento: −0,06 MB — soglia +0,2 rispettata**; CPU sotto lo 0,05 %.
+- **Costo dei ganci col guardiano acceso**: non si distingue dal rumore (−0,08 MB, −0,005 %). Da confermare nel test finale con il browser davanti e i cambi di titolo veri.
+- Velo (G3.0, variante B scelta da Paolo): a velo aperto +3,6 MB e 1,2 % di CPU; dopo la chiusura resta circa +1,5 MB (primo disegno del testo).
+
 ### Fixed (G3, correzioni della revisione finale)
 - **M1, il congedo sopra un permesso**: nei 260 ms degli occhi contenti dopo «Torna indietro» un permesso bloccante, l'uscita da isola o il Focus spento lasciavano fondo e card a schermo, perché `guardiano_chiudi_senza_scelta` usciva prima di chiamare il velo (il guardiano puro non ha più un velo aperto). Ora il ponte ricorda il congedo (`StatoGuardiano::congedo`) e una chiusura senza scelta lo toglie subito, una volta sola; il ricontrollo di «Torna indietro» resta armato. Test `senza_scelta_toglie_il_congedo` (permesso, uscita, Focus spento).
 - **M2, il velo che non nasce**: il fondo nasce nascosto e si mostra solo dopo `card.show()` riuscito (`Fondo::mostra`), così una card che non nasce non fa lampeggiare il monitor; e non si riprova a ogni evento: `Guardiano::annulla_apertura` toglie il velo ma tiene la richiesta, quindi la stessa voce si riprova solo dopo `NON_RICHIEDERE` (2,5 s). Test `apertura_annullata_tiene_l_attesa` e `velo_che_non_nasce_non_conta` esteso; l'ordine fondo/card vero va nel test finale.

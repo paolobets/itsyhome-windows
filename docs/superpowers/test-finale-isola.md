@@ -111,3 +111,44 @@ Le decisioni D1–D9 del piano (`docs/superpowers/plans/2026-12-11-assistente-g0
 - Se il Focus si spegne con la sua pagina aperta, il pannello torna alla Panoramica.
 - Durante una corsa, scegliere un'altra modalità nell'elenco non cambia nulla.
 - Interruttori delle regole e rotella del tempo agiscono solo a Focus fermo (spec §7.2); col Focus spento le azioni non fanno nulla.
+
+## G3 — guardiano del Focus (codice fino a 1cdc1e4)
+
+### Da provare
+- [ ] **Per primo:** col velo aperto isola resta viva (nessuna riga di blocco in `diagnosi.log`), anche col menu della tray aperto 20 s e con Alt+Spazio sulla card.
+- [ ] YouTube in Chrome/Edge da una finestra nuova **e** da una scheda nuova nel browser già davanti (D15).
+- [ ] Discord come app; X (anche con Edge su un profilo, con «e altre N pagine» e con Firefox in finestra privata).
+- [ ] Una parola propria; una parola uguale al nome del profilo di Edge (es. «lavoro») ferma ogni finestra di Edge: va bene così?
+- [ ] Nessun falso allarme: una pagina con «Redditi» o «discordia» nel titolo non apre il velo.
+- [ ] Titoli veri dei browser: Opera GX, Arc, Zen, Floorp (il nome del browser in fondo al titolo si toglie bene?).
+- [ ] App dello Store (Netflix da Microsoft Store, sotto `ApplicationFrameHost`): oggi **non** viene fermata; i siti nel browser sì.
+- [ ] «Torna indietro» con Invio, con Esc, col clic e con Alt+F4 sulla card: la finestra si riduce a icona e il velo non si riapre subito sulla stessa finestra.
+- [ ] «Apri comunque» dopo 3/5/10 s (si abilita solo a respiro finito, solo col clic; con Invio no); poi la finestra lasciata stare per 5/15/30 min.
+- [ ] «Apri comunque» si attiva anche con un clic senza muovere il mouse: va bene, o vuoi un gesto in più?
+- [ ] Fuoco della tastiera sopra un browser appena aperto (D17): Invio/Esc arrivano al velo?
+- [ ] I clic sul fondo scuro non fanno nulla e non arrivano all'app sotto; nessun lampo del fondo prima della card.
+- [ ] La card non si riduce a icona (Win+M, Win+Giù, menu di Alt+Spazio con «Riduci a icona» disabilitato) e resta fuori da Alt+Tab.
+- [ ] Un permesso di Claude col velo aperto (e nei 260 ms degli occhi contenti dopo «Torna indietro»): il velo si chiude e il permesso si vede.
+- [ ] Uscita da isola col velo aperto: il velo sparisce.
+- [ ] Due monitor, anche con scale diverse: velo sul monitor della finestra, card centrata.
+- [ ] Narrator sul velo (titolo, «Apri YouTube comunque · 4» come pulsante non attivo); movimento ridotto (cerchio fermo, parola che cambia).
+- [ ] Velo lasciato aperto 2 minuti: si chiude da solo; al primo evento dopo si riapre (va bene così?).
+- [ ] Sospensione del PC col velo aperto: al risveglio isola resta viva e il velo si chiude o resta usabile.
+- [ ] Conteggi nella pagina Focus («Oggi: N fermate · M volte indietro»).
+- [ ] Impostazioni › Focus: liste, parole proprie (oltre 20 parole o 300 caratteri: nota sotto il campo che resta), durate; Focus spento → sezione inattiva; cambiare qualcosa col velo aperto non lo chiude. Scrivere una parola e chiudere la finestra senza Invio: la parola si perde (come le soglie).
+- [ ] Finestra di gestione di ItsyHome mai fermata, nemmeno con una parola che la toccherebbe.
+
+### Da sapere
+- Velo B (G3.0): a velo aperto +3,6 MB e 1,2 % di CPU; dopo la chiusura circa +1,5 MB (primo disegno del testo), accettato il 16/12.
+- A riposo: guardiano spento −0,06 MB; guardiano acceso senza differenze misurabili.
+
+### Da decidere
+- [ ] Costo dei ganci col guardiano acceso con il browser davanti (misura a riposo: nessuna differenza).
+
+### Decisioni prese a nome di Paolo (da confermare)
+- D16–D24 e D28 del piano (D15 confermata il 15/12; velo B scelto il 16/12).
+- Il guardiano è una pausa gentile, non un blocco: la gestione di ItsyHome si esclude per nome del file.
+- «Torna indietro» riduce a icona con la chiamata che non aspetta l'app (un browser bloccato non blocca isola).
+- Il controllo del blocco (10 s) usa il timer di Windows, così menu e trascinamenti non chiudono isola; dopo la sospensione non scatta.
+- Una parola si cerca anche dentro altre parole; i siti di serie solo a parola intera. Minimo 2 caratteri per parola.
+- Un campo rovinato nella configurazione del guardiano torna al predefinito da solo, senza toccare gli altri.
