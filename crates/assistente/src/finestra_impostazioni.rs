@@ -40,9 +40,9 @@ pub const SEZIONE_CLAUDE: i32 = 4;
 #[cfg_attr(not(windows), allow(dead_code))]
 pub const SEZIONE_INFORMAZIONI: i32 = 6;
 /// Impostazioni › Focus (G3.5, D21): il guardiano, dopo Isola, solo su Windows (dove il guardiano
-/// esiste: fuori la voce non c'è, `con-focus` falso). Nessun punto la chiede ancora: confrontata
-/// con Slint (`sezione == 7`) nei test.
-#[cfg_attr(not(test), allow(dead_code))]
+/// esiste: fuori la voce non c'è, `con-focus` falso). Nessun punto la chiede ancora: esiste solo
+/// nei test, che la confrontano con Slint (`sezione == 7`).
+#[cfg(test)]
 pub const SEZIONE_FOCUS: i32 = 7;
 
 /// La versione di Slint che compare in «Informazioni»; il test la tiene uguale a quella del Cargo.toml.
