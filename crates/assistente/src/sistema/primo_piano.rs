@@ -1,5 +1,12 @@
-//! Il gancio sulla finestra in primo piano: lo schermo intero si coglie appena cambia, non al
-//! giro dei 5 s. Solo Windows (fuori da Windows il modulo non esiste: `servizi` non lo chiama).
+//! La finestra in primo piano. Due usi:
+//! - il gancio sul cambio di primo piano: lo schermo intero si coglie appena cambia, non al giro
+//!   dei 5 s (e il ripiego di «Apri il terminale», M3);
+//! - la finestra davanti per il guardiano del Focus (G3.2): titolo, programma e processo
+//!   (`FinestraDavanti`), il gancio dei cambi di titolo (D15) e la riduzione a icona di «Torna
+//!   indietro» (`RiduciFinestra`, D23).
+//!
+//! Il guardiano esiste solo su Windows: fuori da Windows il modulo c'è solo nei test, con le parti
+//! pure (`esclusa`, `ancora_lei`, i tratti e i loro finti). Tutto il Win32 è `#[cfg(windows)]`.
 //!
 //! Documentazione Microsoft letta prima di scrivere (learn.microsoft.com, 16/11/2026):
 //!
@@ -31,17 +38,113 @@
 //! dei processi di una sessione non porta a nessuna finestra. Il nome dell'eseguibile si legge con
 //! `OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION)` + `QueryFullProcessImageNameW` (basta il
 //! permesso limitato; fallisce per i processi protetti, che non sono terminali).
+//!
+//! ## G3.2 · la finestra davanti, i suoi titoli e la riduzione a icona
+//!
+//! Pagine rilette o lette il 16/12/2026 (learn.microsoft.com):
+//!
+//! - **`GetForegroundWindow`**: restituisce la finestra davanti; «può essere NULL in certi casi,
+//!   per esempio mentre una finestra perde l'attivazione» → `leggi` dà `None`.
+//! - **`GetWindowThreadProcessId`**: scrive il PID del processo che ha creato la finestra e
+//!   restituisce l'id del thread; zero con un handle non valido.
+//! - **`GetClassNameW`**: copia il nome della classe (troncato a `nMaxCount - 1` caratteri) e
+//!   restituisce i caratteri copiati, zero se fallisce. I nomi di classe stanno in 256 caratteri.
+//! - **`GetWindowTextLengthW`**: lunghezza del titolo; «in certi casi può essere maggiore» della
+//!   lunghezza vera, ma mai minore: serve solo a dimensionare il buffer. Con una finestra di
+//!   **questo** processo manda `WM_GETTEXTLENGTH`.
+//! - **`GetWindowTextW`**: con una finestra di un **altro** processo legge il titolo memorizzato
+//!   senza mandare messaggi (non si blocca se quel processo non risponde); con una finestra di
+//!   **questo** processo manda `WM_GETTEXT`. Restituisce i caratteri copiati senza il terminatore,
+//!   zero se il titolo è vuoto o l'handle non valido. Per questo `leggi` scarta le finestre di
+//!   isola (`esclusa`) **prima** di leggere il titolo.
+//! - **`IsWindow`**: dice se l'handle identifica una finestra esistente; «poiché gli handle delle
+//!   finestre vengono riciclati, l'handle potrebbe persino indicare un'altra finestra» → oltre a
+//!   `IsWindow` si confrontano processo ed eseguibile (`ancora_lei`, D23, T7).
+//! - **`ShowWindow`**: `SW_MINIMIZE` (6) «riduce a icona la finestra e attiva la successiva nell'ordine
+//!   Z»; il valore restituito dice se la finestra era visibile prima, **non** se il comando è
+//!   riuscito. La pagina non parla dei processi elevati né di finestre di altri thread.
+//! - **`ShowWindowAsync`**: «manda un evento di visualizzazione alla coda dei messaggi della
+//!   finestra», per non bloccarsi aspettando un'applicazione che non risponde; restituisce non zero
+//!   se l'operazione è stata avviata. Si usa questa al posto di `ShowWindow` (stesso `SW_MINIMIZE`):
+//!   la riduzione parte dal thread dell'interfaccia e un browser appeso non deve fermare isola
+//!   (né far scattare il sorvegliante del velo, D28).
+//! - **UIPI** (pagine «Mandatory Integrity Control» e `ChangeWindowMessageFilter`): un processo a
+//!   integrità più bassa non può mandare messaggi alle finestre di uno a integrità più alta (isola
+//!   gira a integrità media, una finestra «come amministratore» è alta). Nessuna pagina dice in
+//!   modo esplicito che cosa fa `ShowWindow`/`ShowWindowAsync` verso una finestra elevata: D23 dà
+//!   per buono che rifiuti **in silenzio**, e così si tratta (nessun ripiego, nessun errore).
+//! - **`EVENT_OBJECT_NAMECHANGE`** (0x800C, «Event Constants»): «è cambiata la proprietà Name di un
+//!   oggetto»; il sistema lo manda anche per l'oggetto finestra (il titolo). Lo mandano anche il
+//!   cursore e molti controlli: la callback tiene solo `idObject == OBJID_WINDOW` e
+//!   `idChild == CHILDID_SELF` della finestra davanti (D15). `EVENT_SYSTEM_FOREGROUND` ha sempre
+//!   `OBJID_WINDOW`/`CHILDID_SELF`.
+//! - **`SetWinEventHook` con `idProcess`**: «se `idProcess` non è zero e `idThread` è zero, la
+//!   funzione riceve gli eventi da tutti i thread di quel processo». Il gancio dei titoli si mette
+//!   così, sul **solo** processo della finestra davanti, e si rimette a ogni cambio di primo piano;
+//!   mai con `idProcess = 0` (sarebbero i titoli di tutto il desktop). Si possono avere più ganci
+//!   nello stesso thread («chiamare `SetWinEventHook` più volte»).
 
+#[cfg(windows)]
 use std::cell::Cell;
+#[cfg(windows)]
 use std::marker::PhantomData;
 use super::terminale::e_terminale;
+use crate::moduli::guardiano::Finestra;
+#[cfg(windows)]
 use windows_sys::Win32::Foundation::{CloseHandle, HWND};
+#[cfg(windows)]
 use windows_sys::Win32::System::Threading::{OpenProcess, QueryFullProcessImageNameW, PROCESS_QUERY_LIMITED_INFORMATION};
+#[cfg(windows)]
 use windows_sys::Win32::UI::Accessibility::{SetWinEventHook, UnhookWinEvent, HWINEVENTHOOK};
+#[cfg(windows)]
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    GetWindowThreadProcessId, IsWindow, EVENT_SYSTEM_FOREGROUND, WINEVENT_OUTOFCONTEXT, WINEVENT_SKIPOWNPROCESS,
+    GetClassNameW, GetForegroundWindow, GetWindowTextLengthW, GetWindowTextW, GetWindowThreadProcessId, IsWindow,
+    ShowWindowAsync, CHILDID_SELF, EVENT_OBJECT_NAMECHANGE, EVENT_SYSTEM_FOREGROUND, OBJID_WINDOW, SW_MINIMIZE,
+    WINEVENT_OUTOFCONTEXT, WINEVENT_SKIPOWNPROCESS,
 };
 
+/// Le classi delle finestre della shell (scrivania, barra delle applicazioni): mai guardate né
+/// ridotte (D23).
+const CLASSI_SHELL: [&str; 4] = ["Progman", "WorkerW", "Shell_TrayWnd", "Shell_SecondaryTrayWnd"];
+
+/// Il titolo si legge al più fino a tanti caratteri (un titolo lunghissimo non pesa in memoria).
+#[cfg(windows)]
+const TITOLO_MASSIMO: usize = 2048;
+
+/// Chi legge la finestra davanti (vincolo a: nei test è un finto).
+#[allow(dead_code)] // tolto in G3.3
+pub trait FinestraDavanti {
+    /// La finestra davanti, se c'è e non è esclusa (shell, isola). L'unico posto dove si legge un
+    /// titolo (T10): il titolo resta in memoria, nella `Finestra` restituita.
+    fn leggi(&self) -> Option<Finestra>;
+    /// Accende o spegne il gancio dei cambi di titolo (D15), solo a guardiano acceso.
+    fn segui_titoli(&self, acceso: bool);
+}
+
+/// Chi riduce a icona la finestra che ha fatto scattare il velo (vincolo a: nei test è un finto).
+#[allow(dead_code)] // tolto in G3.3
+pub trait RiduciFinestra {
+    /// `true` se la finestra è ancora lei (D23) e la riduzione è stata chiesta a Windows; una
+    /// finestra elevata può rifiutarla in silenzio (UIPI) e va bene così.
+    fn riduci(&self, f: &Finestra) -> bool;
+}
+
+/// Una finestra che il guardiano non guarda e non riduce mai: la shell e isola stessa (una parola
+/// dell'utente come «assistente» fermerebbe isola). Parte pura.
+#[allow(dead_code)] // tolto in G3.3
+pub fn esclusa(classe: &str, pid: u32, mio_pid: u32) -> bool {
+    pid == mio_pid || CLASSI_SHELL.contains(&classe)
+}
+
+/// La finestra che ha fatto scattare il velo è ancora lei (D23, T7): esiste (`pid_ora` non è
+/// `None`), è dello stesso processo e dello stesso eseguibile. Un hwnd riusato da un altro
+/// processo, o un PID riusato da un altro programma, non passa. Parte pura.
+#[allow(dead_code)] // tolto in G3.3
+pub fn ancora_lei(f: &Finestra, pid_ora: Option<u32>, exe_ora: Option<&str>) -> bool {
+    pid_ora == Some(f.pid) && exe_ora.is_some_and(|e| e.eq_ignore_ascii_case(&f.exe))
+}
+
+#[cfg(windows)]
 thread_local! {
     /// Chi avvisare: la callback di sistema non porta dati, ma arriva sul thread che ha messo il
     /// gancio, quindi basta un valore di questo thread.
@@ -51,10 +154,22 @@ thread_local! {
     /// Claude Code è collegato: solo allora si cerca il terminale a ogni cambio di finestra (chi
     /// non lo usa non paga `OpenProcess` a ogni cambio).
     static RICORDA_TERMINALI: Cell<bool> = const { Cell::new(false) };
+    /// Il guardiano vuole i cambi di titolo (D15): solo allora c'è il gancio dei titoli.
+    static SEGUI_TITOLI: Cell<bool> = const { Cell::new(false) };
+    /// Il gancio dei titoli (0 = nessuno) e il processo su cui è messo.
+    static GANCIO_TITOLI: Cell<HWINEVENTHOOK> = const { Cell::new(0) };
+    static PID_TITOLI: Cell<u32> = const { Cell::new(0) };
+}
+
+#[cfg(all(windows, test))]
+thread_local! {
+    /// Quante volte si è messo un gancio dei titoli (solo nei test: «due volte → un gancio»).
+    static GANCI_MESSI: Cell<u32> = const { Cell::new(0) };
 }
 
 /// Accende o spegne la memoria dell'ultimo terminale (sul thread del gancio): si accende quando
 /// Claude Code si collega, si spegne e dimentica quando si scollega.
+#[cfg(windows)]
 pub fn ricorda_terminali(si: bool) {
     RICORDA_TERMINALI.with(|c| c.set(si));
     if !si {
@@ -67,13 +182,20 @@ fn nome_file(percorso: &str) -> &str {
     percorso.rsplit(['\\', '/']).next().unwrap_or(percorso)
 }
 
-/// Il nome dell'eseguibile del processo che possiede la finestra, se si riesce a leggere.
-fn exe_della_finestra(hwnd: HWND) -> Option<String> {
+/// Il PID del processo che possiede la finestra, se si riesce a leggere.
+#[cfg(windows)]
+fn pid_della_finestra(hwnd: HWND) -> Option<u32> {
     let mut pid = 0u32;
     // SAFETY: lettura del PID di una finestra; con un handle non valido restituisce zero.
     if unsafe { GetWindowThreadProcessId(hwnd, &mut pid) } == 0 || pid == 0 {
         return None;
     }
+    Some(pid)
+}
+
+/// Il nome dell'eseguibile di un processo («chrome.exe»), se si riesce a leggere.
+#[cfg(windows)]
+fn exe_del_processo(pid: u32) -> Option<String> {
     // SAFETY: handle chiuso sempre; il buffer ha `n` caratteri e il sistema ne scrive al più tanti.
     unsafe {
         let h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
@@ -91,7 +213,43 @@ fn exe_della_finestra(hwnd: HWND) -> Option<String> {
     }
 }
 
+/// Il nome dell'eseguibile del processo che possiede la finestra, se si riesce a leggere.
+#[cfg(windows)]
+fn exe_della_finestra(hwnd: HWND) -> Option<String> {
+    exe_del_processo(pid_della_finestra(hwnd)?)
+}
+
+/// Il nome della classe della finestra, se si riesce a leggere.
+#[cfg(windows)]
+#[allow(dead_code)] // tolto in G3.3
+fn classe_della_finestra(hwnd: HWND) -> Option<String> {
+    let mut buf = [0u16; 256];
+    // SAFETY: il buffer ha 256 caratteri e il sistema ne scrive al più 255 più il terminatore.
+    let n = unsafe { GetClassNameW(hwnd, buf.as_mut_ptr(), buf.len() as i32) };
+    if n <= 0 {
+        return None;
+    }
+    Some(String::from_utf16_lossy(&buf[..n as usize]))
+}
+
+/// Il titolo della finestra (vuoto se non c'è). Chiamata solo da `DavantiVera::leggi`, dopo aver
+/// escluso le finestre di isola (che riceverebbero `WM_GETTEXT`).
+#[cfg(windows)]
+#[allow(dead_code)] // tolto in G3.3
+fn titolo_della_finestra(hwnd: HWND) -> String {
+    // SAFETY: con un handle non valido restituisce zero.
+    let n = unsafe { GetWindowTextLengthW(hwnd) };
+    if n <= 0 {
+        return String::new();
+    }
+    let mut buf = vec![0u16; (n as usize).min(TITOLO_MASSIMO) + 1];
+    // SAFETY: il buffer ha `buf.len()` caratteri, terminatore compreso; il sistema tronca.
+    let letti = unsafe { GetWindowTextW(hwnd, buf.as_mut_ptr(), buf.len() as i32) };
+    String::from_utf16_lossy(&buf[..(letti.max(0) as usize).min(buf.len())])
+}
+
 /// L'ultima finestra di un terminale che è stata in primo piano, se esiste ancora.
+#[cfg(windows)]
 #[cfg_attr(test, allow(dead_code))]
 pub fn ultimo_terminale() -> Option<isize> {
     let h = ULTIMO_TERMINALE.with(Cell::get)?;
@@ -103,16 +261,161 @@ pub fn ultimo_terminale() -> Option<isize> {
     exe_della_finestra(h).is_some_and(|e| e_terminale(&e)).then_some(h)
 }
 
+/// Toglie il gancio dei titoli, se c'è (sul thread che lo ha messo).
+#[cfg(windows)]
+fn togli_gancio_titoli() {
+    let g = GANCIO_TITOLI.with(|c| c.replace(0));
+    PID_TITOLI.with(|c| c.set(0));
+    if g != 0 {
+        // SAFETY: handle valido (non nullo, tolto una volta sola: la cella è già a zero), stesso thread.
+        unsafe {
+            UnhookWinEvent(g);
+        }
+    }
+}
+
+/// Mette il gancio dei titoli sul processo `pid`; se c'è già su quel processo non fa nulla (un
+/// solo gancio). Mai con `pid = 0`, che vorrebbe dire tutto il desktop.
+#[cfg(windows)]
+fn aggancia_titoli(pid: u32) {
+    if pid == 0 {
+        togli_gancio_titoli();
+        return;
+    }
+    if GANCIO_TITOLI.with(Cell::get) != 0 && PID_TITOLI.with(Cell::get) == pid {
+        return;
+    }
+    togli_gancio_titoli();
+    // SAFETY: come in `ascolta`; l'handle si toglie in `togli_gancio_titoli`, sullo stesso thread.
+    let g = unsafe {
+        SetWinEventHook(
+            EVENT_OBJECT_NAMECHANGE,
+            EVENT_OBJECT_NAMECHANGE,
+            0,
+            Some(callback_titoli),
+            pid,
+            0,
+            WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS,
+        )
+    };
+    if g != 0 {
+        GANCIO_TITOLI.with(|c| c.set(g));
+        PID_TITOLI.with(|c| c.set(pid));
+        #[cfg(test)]
+        GANCI_MESSI.with(|c| c.set(c.get() + 1));
+    }
+}
+
+/// Il gancio dei titoli segue la finestra davanti `hwnd`: sul suo processo, mai su isola.
+#[cfg(windows)]
+fn rimetti_gancio_titoli(hwnd: HWND) {
+    match pid_della_finestra(hwnd) {
+        Some(pid) if pid != std::process::id() => aggancia_titoli(pid),
+        _ => togli_gancio_titoli(),
+    }
+}
+
+/// D15: accende o spegne il gancio dei cambi di titolo sul processo della finestra davanti. Da
+/// chiamare sul thread dell'interfaccia (quello di `ascolta`). Acceso, il gancio si rimette sul
+/// processo nuovo a ogni cambio di primo piano (`callback`).
+#[cfg(windows)]
+fn segui_titoli(acceso: bool) {
+    SEGUI_TITOLI.with(|c| c.set(acceso));
+    if acceso {
+        // SAFETY: nessun argomento; può restituire zero, gestito da `rimetti_gancio_titoli`.
+        rimetti_gancio_titoli(unsafe { GetForegroundWindow() });
+    } else {
+        togli_gancio_titoli();
+    }
+}
+
+/// I cambi di titolo: solo il titolo (`OBJID_WINDOW`, `CHILDID_SELF`) della finestra davanti;
+/// il resto (cursore, controlli, finestre dietro) si scarta subito.
+#[cfg(windows)]
+unsafe extern "system" fn callback_titoli(_: HWINEVENTHOOK, _: u32, hwnd: HWND, id_oggetto: i32, id_figlio: i32, _: u32, _: u32) {
+    if id_oggetto != OBJID_WINDOW || id_figlio != CHILDID_SELF as i32 || hwnd == 0 {
+        return;
+    }
+    if !SEGUI_TITOLI.with(Cell::get) || hwnd != GetForegroundWindow() {
+        return;
+    }
+    if let Some(f) = AL_CAMBIO.with(Cell::get) {
+        f();
+    }
+}
+
+/// La finestra davanti vera.
+#[cfg(windows)]
+#[allow(dead_code)] // tolto in G3.3
+pub struct DavantiVera;
+
+#[cfg(windows)]
+impl FinestraDavanti for DavantiVera {
+    fn leggi(&self) -> Option<Finestra> {
+        // SAFETY: nessun argomento; zero se nessuna finestra è davanti.
+        let hwnd = unsafe { GetForegroundWindow() };
+        if hwnd == 0 {
+            return None;
+        }
+        let pid = pid_della_finestra(hwnd)?;
+        let classe = classe_della_finestra(hwnd)?;
+        // Prima di leggere il titolo: una finestra di isola riceverebbe `WM_GETTEXT`.
+        if esclusa(&classe, pid, std::process::id()) {
+            return None;
+        }
+        let exe = exe_del_processo(pid)?;
+        let titolo = titolo_della_finestra(hwnd);
+        Some(Finestra { hwnd, pid, exe, titolo })
+    }
+
+    fn segui_titoli(&self, acceso: bool) {
+        segui_titoli(acceso);
+    }
+}
+
+/// La riduzione a icona vera (D23).
+#[cfg(windows)]
+#[allow(dead_code)] // tolto in G3.3
+pub struct RiduciVera;
+
+#[cfg(windows)]
+impl RiduciFinestra for RiduciVera {
+    fn riduci(&self, f: &Finestra) -> bool {
+        // SAFETY: `IsWindow` accetta qualunque valore.
+        if f.hwnd == 0 || unsafe { IsWindow(f.hwnd) } == 0 {
+            return false;
+        }
+        let pid_ora = pid_della_finestra(f.hwnd);
+        let exe_ora = pid_ora.and_then(exe_del_processo);
+        if !ancora_lei(f, pid_ora, exe_ora.as_deref()) {
+            return false;
+        }
+        let Some(classe) = classe_della_finestra(f.hwnd) else { return false };
+        if esclusa(&classe, f.pid, std::process::id()) {
+            return false;
+        }
+        // SAFETY: handle controllato sopra; asincrona, non aspetta una finestra che non risponde.
+        unsafe { ShowWindowAsync(f.hwnd, SW_MINIMIZE) != 0 }
+    }
+}
+
 /// Il gancio installato: toglierlo (`Drop`) spetta al thread che lo ha messo, per questo non è
 /// `Send`.
+#[cfg(windows)]
 pub struct GanciPrimoPiano {
     gancio: HWINEVENTHOOK,
     _stesso_thread: PhantomData<*const ()>,
 }
 
+#[cfg(windows)]
 unsafe extern "system" fn callback(_: HWINEVENTHOOK, _: u32, hwnd: HWND, _: i32, _: i32, _: u32, _: u32) {
     if hwnd != 0 && RICORDA_TERMINALI.with(Cell::get) && exe_della_finestra(hwnd).is_some_and(|e| e_terminale(&e)) {
         ULTIMO_TERMINALE.with(|c| c.set(Some(hwnd)));
+    }
+    // D15: il gancio dei titoli segue il processo della finestra nuova (prima di avvisare, così
+    // chi ascolta trova già il gancio giusto).
+    if SEGUI_TITOLI.with(Cell::get) {
+        rimetti_gancio_titoli(hwnd);
     }
     if let Some(f) = AL_CAMBIO.with(Cell::get) {
         f();
@@ -121,6 +424,7 @@ unsafe extern "system" fn callback(_: HWINEVENTHOOK, _: u32, hwnd: HWND, _: i32,
 
 /// Chiama `al_cambio` (sul thread dell'interfaccia) a ogni cambio della finestra in primo piano.
 /// `None` se Windows rifiuta il gancio: resta il controllo da 5 s.
+#[cfg(windows)]
 pub fn ascolta(al_cambio: fn()) -> Option<GanciPrimoPiano> {
     AL_CAMBIO.with(|c| c.set(Some(al_cambio)));
     // SAFETY: la callback è una funzione `extern "system"` statica; out-of-context quindi nessun
@@ -143,14 +447,57 @@ pub fn ascolta(al_cambio: fn()) -> Option<GanciPrimoPiano> {
     Some(GanciPrimoPiano { gancio, _stesso_thread: PhantomData })
 }
 
+#[cfg(windows)]
 impl Drop for GanciPrimoPiano {
     fn drop(&mut self) {
         // SAFETY: handle valido (non nullo, tolto una volta sola), stesso thread dell'installazione.
         unsafe {
             UnhookWinEvent(self.gancio);
         }
+        SEGUI_TITOLI.with(|c| c.set(false));
+        togli_gancio_titoli();
         AL_CAMBIO.with(|c| c.set(None));
         ULTIMO_TERMINALE.with(|c| c.set(None));
+    }
+}
+
+/// I finti dei due tratti, per i test (qui e nel ponte, G3.3): annotano le chiamate e non toccano
+/// nessuna finestra vera (vincolo a).
+#[cfg(test)]
+#[allow(dead_code)] // tolto in G3.3
+pub mod finti {
+    use super::{FinestraDavanti, Finestra, RiduciFinestra};
+    use std::cell::RefCell;
+
+    /// Restituisce la finestra impostata e annota «segui_titoli true/false» (C15).
+    #[derive(Default)]
+    pub struct DavantiFinta {
+        pub finestra: RefCell<Option<Finestra>>,
+        pub note: RefCell<Vec<String>>,
+    }
+
+    impl FinestraDavanti for DavantiFinta {
+        fn leggi(&self) -> Option<Finestra> {
+            self.finestra.borrow().clone()
+        }
+
+        fn segui_titoli(&self, acceso: bool) {
+            self.note.borrow_mut().push(format!("segui_titoli {acceso}"));
+        }
+    }
+
+    /// Annota «riduci <hwnd>» e restituisce `esito`.
+    #[derive(Default)]
+    pub struct RiduciFinta {
+        pub esito: bool,
+        pub note: RefCell<Vec<String>>,
+    }
+
+    impl RiduciFinestra for RiduciFinta {
+        fn riduci(&self, f: &Finestra) -> bool {
+            self.note.borrow_mut().push(format!("riduci {}", f.hwnd));
+            self.esito
+        }
     }
 }
 
@@ -158,18 +505,97 @@ impl Drop for GanciPrimoPiano {
 mod test {
     use super::*;
 
+    fn fin(pid: u32, exe: &str) -> Finestra {
+        Finestra { hwnd: 10, pid, exe: exe.into(), titolo: "YouTube - Google Chrome".into() }
+    }
+
     #[test]
     fn il_nome_del_file_da_un_percorso() {
-        assert_eq!(nome_file(r"C:\Program Files\PowerShell\pwsh.exe"), "pwsh.exe");
+        assert_eq!(nome_file(r"C:\Program Files\PowerShell\pwsh.exe"), "pwsh.exe");
         assert_eq!(nome_file("cmd.exe"), "cmd.exe");
         assert!(e_terminale(nome_file(r"C:\Windows\System32\conhost.exe")));
     }
 
+    /// D23 e revisione di G3.1: la shell e isola stessa non arrivano mai al guardiano (con una
+    /// parola dell'utente come «assistente» isola fermerebbe se stessa).
+    #[test]
+    fn finestre_escluse() {
+        for classe in ["Shell_TrayWnd", "Progman", "WorkerW", "Shell_SecondaryTrayWnd"] {
+            assert!(esclusa(classe, 10, 99), "{classe}");
+        }
+        assert!(esclusa("Chrome_WidgetWin_1", 99, 99), "isola stessa, qualunque classe");
+        assert!(esclusa("Winit Thread Event Target", 99, 99));
+        assert!(!esclusa("Chrome_WidgetWin_1", 10, 99));
+        assert!(!esclusa("shell_traywnd", 10, 99), "le classi si confrontano esatte");
+    }
+
+    /// D23, T7: si riduce solo la finestra che ha fatto scattare il velo, se è ancora lei.
+    #[test]
+    fn riduce_solo_se_e_ancora_lei() {
+        let f = fin(20, "chrome.exe");
+        assert!(ancora_lei(&f, Some(20), Some("chrome.exe")));
+        assert!(ancora_lei(&f, Some(20), Some("Chrome.EXE")), "stesso eseguibile, maiuscole diverse");
+        assert!(!ancora_lei(&f, Some(21), Some("chrome.exe")), "pid diverso: hwnd riusato");
+        assert!(!ancora_lei(&f, Some(20), Some("notepad.exe")), "exe diverso: pid riusato");
+        assert!(!ancora_lei(&f, None, Some("chrome.exe")), "finestra sparita");
+        assert!(!ancora_lei(&f, Some(20), None), "eseguibile illeggibile");
+        assert!(!ancora_lei(&f, None, None));
+    }
+
+    #[test]
+    fn i_finti_annotano_le_chiamate() {
+        use finti::{DavantiFinta, RiduciFinta};
+        let d = DavantiFinta::default();
+        assert_eq!(d.leggi(), None);
+        *d.finestra.borrow_mut() = Some(fin(20, "chrome.exe"));
+        assert_eq!(d.leggi(), Some(fin(20, "chrome.exe")));
+        d.segui_titoli(true);
+        d.segui_titoli(false);
+        assert_eq!(*d.note.borrow(), ["segui_titoli true", "segui_titoli false"]);
+        let r = RiduciFinta { esito: true, ..RiduciFinta::default() };
+        assert!(r.riduci(&fin(20, "chrome.exe")));
+        assert_eq!(*r.note.borrow(), ["riduci 10"]);
+    }
+
+    #[cfg(windows)]
     #[test]
     fn il_gancio_si_installa_e_si_toglie() {
         let g = ascolta(|| {}).expect("gancio installato");
         assert!(AL_CAMBIO.with(|c| c.get().is_some()));
         drop(g);
         assert!(AL_CAMBIO.with(|c| c.get().is_none()));
+    }
+
+    /// D15: acceso due volte → un solo gancio; spento → nessun gancio. La finestra davanti può
+    /// mancare (CI senza desktop): allora nessun gancio, mai uno su tutto il desktop. Il caso
+    /// deterministico passa da `aggancia_titoli` con un processo sicuro (questo: con
+    /// `WINEVENT_SKIPOWNPROCESS` non arriva nulla).
+    #[cfg(windows)]
+    #[test]
+    fn il_gancio_dei_titoli_si_mette_e_si_toglie() {
+        let gancio = || GANCIO_TITOLI.with(Cell::get);
+        let messi = || GANCI_MESSI.with(Cell::get);
+        DavantiVera.segui_titoli(true);
+        assert!(SEGUI_TITOLI.with(Cell::get));
+        let primo = gancio();
+        DavantiVera.segui_titoli(true);
+        assert!(messi() <= 1, "due volte → al più un gancio");
+        assert_eq!(gancio(), primo);
+        assert_ne!(PID_TITOLI.with(Cell::get), std::process::id(), "mai sul processo di isola da segui_titoli");
+        DavantiVera.segui_titoli(false);
+        assert!(!SEGUI_TITOLI.with(Cell::get));
+        assert_eq!(gancio(), 0, "spento: nessun gancio");
+
+        let prima = messi();
+        aggancia_titoli(std::process::id());
+        aggancia_titoli(std::process::id());
+        assert_eq!(messi(), prima + 1, "stesso processo: un solo gancio");
+        assert_ne!(gancio(), 0);
+        aggancia_titoli(0);
+        assert_eq!(gancio(), 0, "processo 0 (tutto il desktop): nessun gancio");
+        aggancia_titoli(std::process::id());
+        DavantiVera.segui_titoli(false);
+        assert_eq!(gancio(), 0);
+        assert_eq!(PID_TITOLI.with(Cell::get), 0);
     }
 }

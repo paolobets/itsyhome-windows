@@ -23,7 +23,9 @@ pub mod menu;
 pub mod movimento;
 pub mod non_disturbare;
 pub mod notifiche;
-#[cfg(windows)]
+// Il guardiano esiste solo su Windows (C13): fuori da Windows il modulo c'è solo nei test, con le
+// parti pure (finestre escluse, «è ancora lei») e i finti; il Win32 è tutto `#[cfg(windows)]`.
+#[cfg(any(windows, test))]
 pub mod primo_piano;
 pub mod radio;
 pub mod ritirata;
