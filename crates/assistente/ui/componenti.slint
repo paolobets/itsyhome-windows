@@ -416,12 +416,14 @@ export component EtichettaMono inherits Text {
 // un `PopupWindow`. Invio, Spazio o ↓ lo aprono; nell'elenco ↑/↓ muovono, Invio o Spazio scelgono,
 // Esc chiude lasciando com'era; chiuso l'elenco, il fuoco torna al pulsante (lo riporta Slint).
 // Per Narrator è una casella combinata: nome = `etichetta`, valore = la voce scelta. Riusabile
-// (Impostazioni › Isola, e poi i Task 7 e 9).
+// (Impostazioni › Isola, e poi i Task 7 e 9). Con `attivo` falso (G3.5: il Focus spento) resta
+// visibile col valore tenue ma non si apre: né clic né tasti né Narrator, e Tab lo salta.
 export component Scelta inherits FocusScope {
     in property <string> etichetta;
     in property <[string]> voci;
     // La voce scelta adesso (-1 = nessuna): la cambia chi riceve `scelto`.
     in property <int> indice;
+    in property <bool> attivo: true;
     // Quante voci si vedono nell'elenco prima di scorrere.
     in property <int> visibili: 8;
     callback scelto(int);
@@ -435,9 +437,11 @@ export component Scelta inherits FocusScope {
 
     height: 32px;
     focus-on-click: false;
+    focus-on-tab-navigation: root.attivo;
     accessible-role: combobox;
     accessible-label: etichetta;
     accessible-value: valore;
+    accessible-enabled: root.attivo;
     accessible-expandable: true;
     accessible-expanded: aperto;
     accessible-action-default => { apri(); }
@@ -461,7 +465,7 @@ export component Scelta inherits FocusScope {
     }
 
     function apri() {
-        if (voci.length == 0) {
+        if (!root.attivo || voci.length == 0) {
             return;
         }
         evidenziata = max(0, min(indice, voci.length - 1));
@@ -485,7 +489,7 @@ export component Scelta inherits FocusScope {
 
     Rectangle {
         border-radius: Tema.raggio-m;
-        background: area.has-hover ? Tema.g4 : Tema.g3;
+        background: area.has-hover && root.attivo ? Tema.g4 : Tema.g3;
 
         Text {
             x: 12px;
@@ -496,7 +500,7 @@ export component Scelta inherits FocusScope {
             vertical-alignment: center;
             font-family: Tema.carattere;
             font-size: Tema.testo-corpo;
-            color: Tema.testo;
+            color: root.attivo ? Tema.testo : Tema.testo-tenue;
             accessible-role: none;
         }
 
@@ -515,7 +519,8 @@ export component Scelta inherits FocusScope {
     }
 
     area := TouchArea {
-        mouse-cursor: pointer;
+        enabled: root.attivo;
+        mouse-cursor: root.attivo ? pointer : default;
         clicked => {
             root.focus();
             apri();
@@ -720,6 +725,8 @@ export component CampoTesto inherits Rectangle {
     // dove il fuoco c'è (il cursore lampeggia) e l'anello no. Falso dove il fuoco sta sempre nel
     // campo (la ricerca, che disegna il suo).
     in property <bool> con-anello: true;
+    // Falso (G3.5: il Focus spento): il campo non si scrive e non prende il fuoco.
+    in property <bool> attivo: true;
     // Il fuoco è arrivato con Tab: deciso al momento in cui arriva, vale finché dura. Un
     // `changed` non scatta per il primo valore: il fuoco dato appena nato lo dice `fuoco-chiesto`.
     property <bool> fuoco-da-tastiera;
@@ -790,16 +797,18 @@ export component CampoTesto inherits Rectangle {
                 width: max(0px, parent.width - root.margine-sinistro - root.margine-destro);
                 height: parent.height;
                 single-line: true;
+                enabled: root.attivo;
                 vertical-alignment: center;
                 input-type: root.password ? InputType.password : InputType.text;
                 font-size: Tema.testo-titolo;
-                color: Tema.testo;
+                color: root.attivo ? Tema.testo : Tema.testo-tenue;
                 selection-background-color: Tema.selezione;
                 selection-foreground-color: Tema.testo;
                 accessible-role: text-input;
                 accessible-label: root.nome-accessibile;
                 accessible-placeholder-text: root.suggerimento;
                 accessible-description: root.errore;
+                accessible-enabled: root.attivo;
                 edited => { root.modificato(); }
                 changed has-focus => {
                     if (self.has-focus) {

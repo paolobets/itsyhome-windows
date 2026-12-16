@@ -31,7 +31,7 @@
 // Esc a livelli: prima la conferma o il campo, poi il modulo (ambienti o collegamenti), poi la
 // finestra.
 import { Tema, Movimento } from "tema.slint";
-import { AmbienteUi, TonoUi, RigaDispositivoUi, TipoRigaUi, CollegamentoUi, PersonaggioUi, InterruttoreModuloUi } from "voci.slint";
+import { AmbienteUi, TonoUi, RigaDispositivoUi, TipoRigaUi, CollegamentoUi, PersonaggioUi, InterruttoreModuloUi, SitoUi } from "voci.slint";
 import { AboutSlint, Palette } from "std-widgets.slint";
 // Solo componenti comuni: il campo del modulo è `CampoTesto` (alto 40, etichetta a sinistra,
 // casella a destra), le sezioni sono `Filtro`, gli interruttori `Interruttore` con la tastiera,
@@ -682,6 +682,8 @@ component RigaScelta inherits Rectangle {
     in property <string> titolo;
     in property <[string]> voci;
     in property <int> indice;
+    // Falso: il selettore non si apre (Impostazioni › Focus col Focus spento).
+    in property <bool> attivo: true;
     callback scelto(int);
     // Un controllo della riga ha preso il fuoco (Tab): chi la contiene la porta in vista.
     callback fuoco-preso();
@@ -718,6 +720,7 @@ component RigaScelta inherits Rectangle {
                 etichetta: titolo;
                 voci: root.voci;
                 indice: root.indice;
+                attivo: root.attivo;
                 scelto(i) => { root.scelto(i); }
                 fuoco-preso => { root.fuoco-preso(); }
             }
@@ -820,6 +823,27 @@ export component FinestraImpostazioni inherits Window {
     in property <bool> avvisi-bt-disponibile: false;
     callback cambia-avvisi-bt(bool);
 
+    // Impostazioni › Focus (G3.5, D21): il guardiano. La sezione c'è solo dove il guardiano esiste
+    // (`con-focus`, da Rust: Windows); col Focus spento in Isola › Moduli (`focus-acceso` falso,
+    // riletto a ogni cambio degli interruttori) i controlli sono inattivi. Rust salva, riporta nei
+    // limiti (T11) e riscrive: `respiro` in secondi (3, 5, 10), `permesso-min` in minuti (5, 15,
+    // 30), `parole` come salvate (al più 300 caratteri) e `parole-nota` se qualcuna non vale.
+    in property <bool> con-focus: false;
+    in property <bool> focus-acceso: true;
+    in property <bool> guardiano-sempre;
+    in property <[SitoUi]> siti;
+    in property <string> parole;
+    in property <string> parole-nota;
+    in property <int> respiro: 5;
+    in property <int> permesso-min: 5;
+    callback cambia-guardiano-sempre(bool);
+    // (id del sito, acceso).
+    callback cambia-sito(string, bool);
+    // Alla perdita del fuoco e a Invio.
+    callback cambia-parole(string);
+    callback cambia-respiro(int);
+    callback cambia-permesso(int);
+
     // Claude Code (M3, Task 7 e 7B). Il passo: 0 a riposo, 1 anteprima di ciò che si scrive in
     // settings.json, 2 conferma dello scollegamento. Nulla si scrive prima di «Scrivi in settings.json».
     in-out property <int> claude-passo: 0;
@@ -882,14 +906,16 @@ export component FinestraImpostazioni inherits Window {
     property <string> errore-soglia-spesa;
 
     // Gli identificativi delle sezioni (non cambiano): 0 Home Assistant, 1 Dispositivi, 2
-    // Collegamenti, 3 Isola, 4 Agenti (Claude Code e le chiavi), 5 Sistema, 6 Informazioni.
+    // Collegamenti, 3 Isola, 4 Agenti (Claude Code e le chiavi), 5 Sistema, 6 Informazioni, 7 Focus
+    // (G3.5, solo con `con-focus`).
     in-out property <int> sezione: 0;
-    property <[string]> nomi-sezioni: ["Casa", "Dispositivi", "Collegamenti", "Isola", "Agenti", "Sistema", "Informazioni"];
-    // L'ordine in cui si mostrano (Giro grafico, Task 11b, voce 8A: per frequenza): Isola; sotto
-    // «MODULI» Agenti, Casa, Dispositivi, Collegamenti; poi, dopo un filo, Sistema e Informazioni.
-    // `posto-sezione` è l'inverso: il posto di ogni identificativo.
-    property <[int]> ordine-sezioni: [3, 4, 0, 1, 2, 5, 6];
-    property <[int]> posto-sezione: [2, 3, 4, 0, 1, 5, 6];
+    property <[string]> nomi-sezioni: ["Casa", "Dispositivi", "Collegamenti", "Isola", "Agenti", "Sistema", "Informazioni", "Focus"];
+    // L'ordine in cui si mostrano (Giro grafico, Task 11b, voce 8A: per frequenza): Isola (e, dove
+    // c'è, subito dopo Focus: D21); sotto «MODULI» Agenti, Casa, Dispositivi, Collegamenti; poi,
+    // dopo un filo, Sistema e Informazioni. `posto-sezione` è l'inverso: il posto di ogni
+    // identificativo (senza Focus, il 7 non si mostra mai: il suo posto è quello di Isola).
+    property <[int]> ordine-sezioni: con-focus ? [3, 7, 4, 0, 1, 2, 5, 6] : [3, 4, 0, 1, 2, 5, 6];
+    property <[int]> posto-sezione: con-focus ? [3, 4, 5, 0, 2, 6, 7, 1] : [2, 3, 4, 0, 1, 5, 6, 0];
     // Sale a ogni ↑ o ↓ nella colonna delle sezioni: la sezione scelta prende il fuoco.
     property <int> richiesta-sezione;
     // Agenti, un bianco solo: l'azione di Claude Code (collegare, aggiornare, scrivere l'anteprima)
@@ -2339,6 +2365,161 @@ export component FinestraImpostazioni inherits Window {
                             fuoco-preso => { isola.porta-in-vista(self.y, self.height); }
                         }
 
+                    }
+                }
+
+                // ─── Focus (G3.5, D21): il guardiano, solo dove esiste ───
+                if sezione == 7 && con-focus: scheda-focus := Scorrevole {
+                    alto-contenuto: colonna-focus.preferred-height + 8px;
+
+                    colonna-focus := VerticalLayout {
+                        width: parent.width;
+                        alignment: start;
+                        spacing: 8px;
+
+                        Testata {
+                            titolo: "Focus";
+                            spiegazione: "Il guardiano: una pausa gentile quando arriva davanti una distrazione.";
+                        }
+
+                        // Il guardiano è parte del Focus (D22): spento il Focus, qui non si cambia nulla.
+                        if !focus-acceso: Text {
+                            text: "Il Focus è spento in Isola › Moduli";
+                            wrap: word-wrap;
+                            font-size: Tema.testo-corpo;
+                            color: Tema.testo-2;
+                        }
+
+                        EtichettaGruppo {
+                            height: 30px;
+                            text: "GUARDIANO";
+                        }
+
+                        card-sempre := CardRiga {
+                            titolo: "Guardiano sempre acceso";
+                            descrizione: "Anche fuori dalle modalità con «Blocca».";
+
+                            Interruttore {
+                                con-tastiera: true;
+                                nome: "Guardiano sempre acceso";
+                                acceso: guardiano-sempre;
+                                attivo: focus-acceso;
+                                commutato => { root.cambia-guardiano-sempre(!guardiano-sempre); }
+                                fuoco-preso => { scheda-focus.porta-in-vista(card-sempre.y, card-sempre.height); }
+                            }
+                        }
+
+                        // I siti e le app della lista (spec §8.1): una riga per voce, in una card sola.
+                        EtichettaGruppo {
+                            height: 30px;
+                            text: "SITI E APP";
+                        }
+
+                        card-siti := Rectangle {
+                            height: righe-siti.preferred-height;
+                            border-radius: Tema.raggio-xl;
+                            background: Tema.g1;
+                            border-width: Tema.filo-1;
+                            border-color: Tema.filo;
+
+                            righe-siti := VerticalLayout {
+                                padding-left: 16px;
+                                padding-right: 18px;
+                                padding-top: 4px;
+                                padding-bottom: 4px;
+
+                                for s in siti: riga-sito := HorizontalLayout {
+                                    height: 40px;
+                                    spacing: 12px;
+
+                                    Text {
+                                        horizontal-stretch: 1;
+                                        text: s.nome;
+                                        vertical-alignment: center;
+                                        overflow: elide;
+                                        font-size: Tema.testo-medio;
+                                        color: Tema.testo;
+                                        accessible-role: none;
+                                    }
+
+                                    VerticalLayout {
+                                        alignment: center;
+
+                                        Interruttore {
+                                            con-tastiera: true;
+                                            nome: s.nome;
+                                            acceso: s.acceso;
+                                            attivo: focus-acceso;
+                                            commutato => { root.cambia-sito(s.id, !s.acceso); }
+                                            fuoco-preso => { scheda-focus.porta-in-vista(card-siti.y + riga-sito.y, riga-sito.height); }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        // Le parole dell'utente (D21): si cercano nel titolo dentro un browser e nel
+                        // programma fuori, anche dentro altre parole (sottostringa, scelta dell'utente).
+                        EtichettaGruppo {
+                            height: 30px;
+                            text: "PAROLE TUE";
+                        }
+
+                        campo-parole := Campo {
+                            etichetta: "Parole tue";
+                            larghezza-etichetta: 110px;
+                            suggerimento: "Per esempio serie, calcio";
+                            testo: root.parole;
+                            attivo: focus-acceso;
+                            // Salvate come valgono (al più 300 caratteri): il campo mostra quelle.
+                            invio => {
+                                root.cambia-parole(self.testo);
+                                self.testo = root.parole;
+                            }
+                            lasciato => {
+                                root.cambia-parole(self.testo);
+                                self.testo = root.parole;
+                            }
+                            esci => { radice.focus(); }
+                            fuoco-preso => { scheda-focus.porta-in-vista(campo-parole.y, campo-parole.height); }
+                        }
+
+                        Text {
+                            text: "Separate da virgola. Una parola si cerca anche dentro altre parole: «serie» ferma anche «miniserie». Ognuna di almeno 2 caratteri; al più 20 parole e 300 caratteri in tutto.";
+                            wrap: word-wrap;
+                            font-size: Tema.testo-piccolo;
+                            color: Tema.testo-tenue;
+                        }
+
+                        if parole-nota != "": Text {
+                            text: parole-nota;
+                            wrap: word-wrap;
+                            font-size: Tema.testo-piccolo;
+                            color: Tema.testo-2;
+                        }
+
+                        EtichettaGruppo {
+                            height: 30px;
+                            text: "TEMPI";
+                        }
+
+                        RigaScelta {
+                            titolo: "Respiro prima di «Apri comunque»";
+                            voci: ["3 s", "5 s", "10 s"];
+                            indice: respiro == 3 ? 0 : respiro == 10 ? 2 : 1;
+                            attivo: focus-acceso;
+                            scelto(i) => { root.cambia-respiro(i == 0 ? 3 : i == 2 ? 10 : 5); }
+                            fuoco-preso => { scheda-focus.porta-in-vista(self.y, self.height); }
+                        }
+
+                        RigaScelta {
+                            titolo: "«Apri comunque» vale";
+                            voci: ["5 min", "15 min", "30 min"];
+                            indice: permesso-min == 15 ? 1 : permesso-min == 30 ? 2 : 0;
+                            attivo: focus-acceso;
+                            scelto(i) => { root.cambia-permesso(i == 1 ? 15 : i == 2 ? 30 : 5); }
+                            fuoco-preso => { scheda-focus.porta-in-vista(self.y, self.height); }
+                        }
                     }
                 }
 

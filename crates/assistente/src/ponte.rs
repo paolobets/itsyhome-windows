@@ -2127,6 +2127,10 @@ impl Ponte {
                 p.cambia_modulo_attivo(&id, acceso);
             }
         });
+        // Impostazioni › Focus (G3.5, D21): il guardiano, solo dove esiste (fuori da Windows la
+        // sezione non c'è: `con-focus` resta falso).
+        #[cfg(any(windows, test))]
+        self.collega_focus(f);
         // Impostazioni › Isola › Panoramica: Griglia o Orologio.
         f.on_scegli_panoramica(|i| {
             if let Some(p) = ponte() {

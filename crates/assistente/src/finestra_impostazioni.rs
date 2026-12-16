@@ -39,6 +39,11 @@ pub const SEZIONE_CLAUDE: i32 = 4;
 // Fuori da Windows non c'è il menu che la chiede: resta per i test.
 #[cfg_attr(not(windows), allow(dead_code))]
 pub const SEZIONE_INFORMAZIONI: i32 = 6;
+/// Impostazioni › Focus (G3.5, D21): il guardiano, dopo Isola, solo su Windows (dove il guardiano
+/// esiste: fuori la voce non c'è, `con-focus` falso). Nessun punto la chiede ancora: confrontata
+/// con Slint (`sezione == 7`) nei test.
+#[cfg_attr(not(test), allow(dead_code))]
+pub const SEZIONE_FOCUS: i32 = 7;
 
 /// La versione di Slint che compare in «Informazioni»; il test la tiene uguale a quella del Cargo.toml.
 pub const VERSIONE_SLINT: &str = "1.18.1";
@@ -284,6 +289,50 @@ mod test {
             true
         });
         SEZIONE.with(|s| s.set(None));
+    }
+
+    /// G3.5, D21: «Impostazioni › Focus» si chiede come le altre sezioni; la finestra che nasce la
+    /// mostra, con la voce «Focus» scelta (`sezione == 7` in Slint).
+    #[test]
+    fn sezione_focus_si_apre() {
+        use i_slint_backend_testing::{AccessibleRole, ElementHandle};
+        assert_eq!(SEZIONE_FOCUS, 7);
+        let mut vista = None;
+        apri_alla_sezione(SEZIONE_FOCUS, || {
+            vista = in_attesa();
+            true
+        });
+        assert_eq!(vista, Some(SEZIONE_FOCUS), "l'apertura la trova");
+        crate::test_ui::piattaforma_di_prova();
+        let f = FinestraImpostazioni::new().expect("impostazioni");
+        f.set_con_focus(true);
+        mostra_sezione_chiesta(&f);
+        assert_eq!((f.get_sezione(), in_attesa()), (SEZIONE_FOCUS, None), "presa dalla finestra");
+        f.show().expect("mostrata nel backend di prova");
+        let voce = ElementHandle::find_by_accessible_label(&f, "Focus")
+            .find(|e| e.accessible_role() == Some(AccessibleRole::Tab))
+            .expect("la voce «Focus»");
+        assert_eq!(voce.accessible_item_selected(), Some(true));
+        assert!(
+            ElementHandle::find_by_accessible_label(&f, "Guardiano sempre acceso").any(|e| e.accessible_role() == Some(AccessibleRole::Switch)),
+            "il contenuto della sezione Focus"
+        );
+    }
+
+    /// G3.5 (preflight 39): `focus-acceso` si rilegge a ogni `scrivi_interruttori`, lo stesso punto
+    /// che riscrive l'interruttore del Focus in Isola › MODULI: spento con la finestra aperta, la
+    /// sezione Focus lo sa subito; riacceso, anche.
+    #[test]
+    fn focus_acceso_segue_moduli() {
+        let (_s, p, _pl, _d) = crate::ponte::test::ponte_di_prova();
+        let f = FinestraImpostazioni::new().expect("impostazioni");
+        f.set_focus_acceso(false);
+        p.collega_focus_di_prova(&f);
+        assert!(f.get_focus_acceso(), "acceso di serie");
+        p.cambia_modulo_attivo("focus", false);
+        assert!(!f.get_focus_acceso(), "spento in Isola › MODULI");
+        p.cambia_modulo_attivo("focus", true);
+        assert!(f.get_focus_acceso(), "riacceso");
     }
 
     /// «Informazioni» mostra la data della costruzione (gg/mm/aaaa, da `build.rs`): ben formata e

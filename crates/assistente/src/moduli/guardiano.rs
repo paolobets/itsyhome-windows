@@ -1,5 +1,3 @@
-// Provvisorio (C12): il ponte (G3.3) e le Impostazioni (G3.5) usano queste voci; si toglie in G3.5.
-#![allow(dead_code)]
 //! Il guardiano del Focus (G3, spec §8.1): una **pausa gentile**, mai un blocco vero. Tutto puro:
 //! le liste, la corrispondenza fra la finestra davanti e un sito o un'app, lo stato del velo
 //! («Torna indietro», «Apri comunque» dopo il respiro, chiusura senza scelta), l'anti-ripetizione
@@ -228,13 +226,8 @@ pub fn corrisponde(f: &Finestra, siti: &[&str], parole: &[String]) -> Option<Voc
 /// i 300 caratteri: D21). Oltre i 300 caratteri la parola tagliata a metà si scarta: il suo
 /// moncone non diventa una parola che l'utente non ha mai scritto.
 pub fn parole(testo: &str) -> (Vec<String>, bool) {
-    // Il primo carattere oltre il limite: `None` se il testo ci sta tutto.
-    let dopo = testo.chars().nth(CARATTERI_MAX);
-    let mut ignorate = dopo.is_some();
-    let mut testo: String = testo.chars().take(CARATTERI_MAX).collect();
-    if dopo.is_some_and(|c| c != ',' && !c.is_whitespace()) {
-        testo.truncate(testo.rfind(',').unwrap_or(0));
-    }
+    let (testo, tagliato) = entro_il_limite(testo);
+    let mut ignorate = tagliato;
     let mut fuori: Vec<String> = Vec::new();
     for pezzo in testo.split(',') {
         let p = pezzo.trim().to_lowercase();
@@ -249,6 +242,38 @@ pub fn parole(testo: &str) -> (Vec<String>, bool) {
         fuori.push(p);
     }
     (fuori, ignorate)
+}
+
+/// Il testo dell'utente entro `CARATTERI_MAX` caratteri, e se è stato tagliato. Tagliato a metà di
+/// una parola, la parola si scarta fino alla virgola prima: il suo moncone non diventa una parola
+/// che l'utente non ha mai scritto (M2 di G3.1). Una sola regola per `parole()` e per ciò che le
+/// Impostazioni salvano (`parole_da_salvare`).
+fn entro_il_limite(testo: &str) -> (String, bool) {
+    // Il primo carattere oltre il limite: `None` se il testo ci sta tutto.
+    let dopo = testo.chars().nth(CARATTERI_MAX);
+    let mut dentro: String = testo.chars().take(CARATTERI_MAX).collect();
+    if dopo.is_some_and(|c| c != ',' && !c.is_whitespace()) {
+        dentro.truncate(dentro.rfind(',').unwrap_or(0));
+    }
+    (dentro, dopo.is_some())
+}
+
+/// Le parole come le Impostazioni le salvano (G3.5, D21): il testo dell'utente così com'è, ma
+/// entro 300 caratteri e senza il moncone dell'ultima parola tagliata; spazi e virgole in fondo
+/// tolti. Rileggendole, `parole()` dà le stesse parole del testo originale.
+pub fn parole_da_salvare(testo: &str) -> String {
+    let (dentro, _) = entro_il_limite(testo);
+    dentro.trim_end_matches(|c: char| c == ',' || c.is_whitespace()).to_owned()
+}
+
+/// Il respiro in secondi riportato fra quelli ammessi (`RESPIRI`): fuori → 5 (C17, T11).
+pub fn respiro_nei_limiti(secondi: u32) -> u32 {
+    if RESPIRI.contains(&secondi) { secondi } else { RIPIEGO }
+}
+
+/// I minuti di «Apri comunque» riportati fra quelli ammessi (`PERMESSI_MIN`): fuori → 5 (C17, T11).
+pub fn permesso_nei_limiti(minuti: u32) -> u32 {
+    if PERMESSI_MIN.contains(&minuti) { minuti } else { RIPIEGO }
 }
 
 /// Lo stato del guardiano: se guarda, che cosa, e il velo aperto.
@@ -287,8 +312,8 @@ impl Guardiano {
     /// `parole()`. Il modulo vale acceso, il Focus spento: li dice il ponte.
     pub fn da_config(c: &ConfigGuardiano) -> Guardiano {
         let siti = super::focus::siti_accesi(c.siti.as_deref()).map(|s| s.id).collect();
-        let respiro = if RESPIRI.contains(&c.respiro) { c.respiro } else { RIPIEGO };
-        let permesso = if PERMESSI_MIN.contains(&c.permesso_min) { c.permesso_min } else { RIPIEGO };
+        let respiro = respiro_nei_limiti(c.respiro);
+        let permesso = permesso_nei_limiti(c.permesso_min);
         Guardiano {
             acceso_sempre: c.sempre,
             acceso_focus: false,
@@ -594,6 +619,31 @@ mod test {
         assert_eq!(titolo_senza_browser("Firefox e Chrome a confronto - Google Chrome"), "Firefox e Chrome a confronto");
         let mozilla = vec!["mozilla".to_owned()];
         assert_eq!(corrisponde(&fin("firefox.exe", "Mozilla Firefox"), &siti, &mozilla), None, "scheda nuova");
+    }
+
+    /// G3.5, D21: le Impostazioni salvano il testo com'è, entro 300 caratteri e senza il moncone
+    /// dell'ultima parola: riletto, `parole()` dà le stesse parole dell'originale (M2 di G3.1).
+    #[test]
+    fn parole_salvate_entro_il_limite() {
+        assert_eq!(parole_da_salvare("Serie, TV"), "Serie, TV", "com'è scritto");
+        assert_eq!(parole_da_salvare("serie, tv, "), "serie, tv");
+        for originale in [
+            format!("{}, discorsi", "a".repeat(295)),
+            format!("serie, {}", "é".repeat(301)),
+            format!("{}, tv,zz", "b".repeat(296)),
+            format!("{}, tv", "b".repeat(296)),
+            (1..=80).map(|n| format!("p{n}")).collect::<Vec<_>>().join(", "),
+        ] {
+            let salvato = parole_da_salvare(&originale);
+            assert!(salvato.chars().count() <= CARATTERI_MAX, "{} caratteri", salvato.chars().count());
+            assert_eq!(parole(&salvato).0, parole(&originale).0, "stesse parole");
+        }
+        assert_eq!(parole_da_salvare(&format!("{}, discorsi", "a".repeat(295))), "a".repeat(295));
+        // Respiro e minuti nei limiti (C17, T11).
+        assert_eq!(RESPIRI.map(respiro_nei_limiti), RESPIRI);
+        assert_eq!((respiro_nei_limiti(0), respiro_nei_limiti(7), respiro_nei_limiti(u32::MAX)), (5, 5, 5));
+        assert_eq!(PERMESSI_MIN.map(permesso_nei_limiti), PERMESSI_MIN);
+        assert_eq!((permesso_nei_limiti(1), permesso_nei_limiti(60)), (5, 5));
     }
 
     #[test]

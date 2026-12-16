@@ -80,6 +80,14 @@ export struct InterruttoreModuloUi {
     acceso: bool,
 }
 
+// Un sito o un'app della lista del guardiano in Impostazioni › Focus (G3.5, `focus::SITI`): l'id
+// della lista, il nome che si mostra e se è acceso.
+export struct SitoUi {
+    id: string,
+    nome: string,
+    acceso: bool,
+}
+
 // Un compatto della fascia dell'Orologio (G0.3, `moduli::panoramica::Compatto`): un modulo senza
 // tessera che ha qualcosa da dire. Nome breve (≤ 8) e valore (la parola del tono, D3); il nome
 // per Narrator già composto in Rust («Prova 5, al lavoro, modulo 5 di 6»).

@@ -18,9 +18,14 @@
 
 use super::Ponte;
 use crate::attenzione::{livello_massimo, Livello};
-use crate::moduli::guardiano::{conta, Conteggio, Decisione, Finestra, Guardiano, NON_RICHIEDERE};
+use crate::moduli::guardiano::{
+    conta, parole, parole_da_salvare, permesso_nei_limiti, respiro_nei_limiti, Conteggio, Decisione, Finestra, Guardiano,
+    CARATTERI_MAX, NON_RICHIEDERE, PAROLA_MIN, PAROLE_MAX, PERMESSI_MIN, RESPIRI, SITI,
+};
 use crate::sistema::primo_piano::{FinestraDavanti, RiduciFinestra};
+use crate::{FinestraImpostazioni, SitoUi};
 use casa_core::config::ConfigGuardiano;
+use slint::{ModelRc, VecModel};
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::time::{Duration, Instant};
@@ -65,6 +70,11 @@ pub(crate) struct StatoGuardiano {
     bloccante: Cell<bool>,
     /// D1: la finestra ridotta da «Torna indietro» e fino a quando non riapre il velo.
     ridotta: Cell<Option<(isize, Instant)>>,
+    /// I siti di Impostazioni › Focus (G3.5): il modello sopravvive alla finestra e si riscrive
+    /// solo nelle righe cambiate (il fuoco sull'interruttore appena commutato resta).
+    siti_ui: Rc<VecModel<SitoUi>>,
+    /// L'ultimo testo di «Parole tue» superava i 300 caratteri (salvato più corto): la nota resta.
+    parole_tagliate: Cell<bool>,
 }
 
 impl StatoGuardiano {
@@ -84,6 +94,8 @@ impl StatoGuardiano {
             segue: Cell::new(None),
             bloccante: Cell::new(false),
             ridotta: Cell::new(None),
+            siti_ui: Rc::new(VecModel::default()),
+            parole_tagliate: Cell::new(false),
         }
     }
 }
@@ -101,6 +113,29 @@ fn di_serie() -> (Rc<dyn FinestraDavanti>, Rc<dyn RiduciFinestra>) {
 fn di_serie() -> (Rc<dyn FinestraDavanti>, Rc<dyn RiduciFinestra>) {
     use crate::sistema::primo_piano::finti::{DavantiFinta, RiduciFinta};
     (Rc::new(DavantiFinta::default()), Rc::new(RiduciFinta::default()))
+}
+
+/// Impostazioni › Focus: i nove siti della lista, accesi secondo `scelti` (`None` = tutti).
+fn siti_ui(scelti: Option<&[String]>) -> Vec<SitoUi> {
+    let accesi: Vec<&str> = crate::moduli::focus::siti_accesi(scelti).map(|s| s.id).collect();
+    SITI.iter().map(|s| SitoUi { id: s.id.into(), nome: s.nome.into(), acceso: accesi.contains(&s.id) }).collect()
+}
+
+/// Il sito `id` acceso o spento nella scelta `scelti` (`None` = tutti): la scelta nuova, sempre
+/// esplicita e nell'ordine della lista. Un id che non è nella lista non cambia nulla (T11).
+fn con_sito(scelti: Option<&[String]>, id: &str, acceso: bool) -> Option<Vec<String>> {
+    let gia: Vec<&str> = crate::moduli::focus::siti_accesi(scelti).map(|s| s.id).collect();
+    if !SITI.iter().any(|s| s.id == id) {
+        return scelti.map(<[String]>::to_vec);
+    }
+    Some(SITI.iter().filter(|s| if s.id == id { acceso } else { gia.contains(&s.id) }).map(|s| s.id.to_owned()).collect())
+}
+
+/// La nota sotto «Parole tue» quando qualche parola non vale (D21; Ruling 22: «caratteri», come
+/// la spec §8.1) o quando l'ultimo testo scritto è stato `tagliato` a 300 caratteri; vuota se
+/// valgono tutte.
+fn nota_parole(testo: &str, tagliato: bool) -> String {
+    if tagliato || parole(testo).1 { format!("Valgono le prime {PAROLE_MAX} parole di almeno {PAROLA_MIN} caratteri.") } else { String::new() }
 }
 
 /// N1: fra quanto leggere la finestra dopo un evento del gancio, `None` = non riarmare. Un titolo
@@ -277,14 +312,110 @@ impl Ponte {
         self.guardiano_cambia(true, |x| x.imposta_modulo(attivo));
     }
 
-    /// C23: le Impostazioni del guardiano cambiate (G3.5 la collega). Liste e durate si aggiornano
+    /// C23: le Impostazioni del guardiano cambiate (Impostazioni › Focus, G3.5). Liste e durate si aggiornano
     /// sul posto: il velo aperto resta, col suo respiro, anche se il guardiano si spegne.
-    #[allow(dead_code)] // tolto in G3.5
     pub fn guardiano_config_cambiata(&self) {
         let c = self.casa.con_config(|c| c.focus.guardiano.clone());
         self.guardiano_cambia(false, |x| x.aggiorna_da_config(&c));
         // «Blocca…» della pagina dice i siti accesi.
         self.segui_pagina_focus();
+    }
+
+    /// Impostazioni › Focus (G3.5, D21): i dati di adesso e i comandi della sezione 7. La sezione
+    /// si vede solo su Windows (`con-focus`); `focus-acceso` lo scrive `scrivi_interruttori`. Ogni
+    /// comando salva `ConfigGuardiano` nei limiti (T11) e lo dice al guardiano
+    /// (`guardiano_config_cambiata`: liste e durate sul posto, il velo aperto resta).
+    pub(crate) fn collega_focus(&self, f: &FinestraImpostazioni) {
+        f.set_con_focus(cfg!(windows));
+        f.set_siti(ModelRc::from(self.guardiano.siti_ui.clone()));
+        self.riempi_focus(f);
+        f.on_cambia_guardiano_sempre(|si| {
+            if let Some(p) = super::ponte() {
+                p.cambia_guardiano(|g| g.sempre = si);
+            }
+        });
+        f.on_cambia_sito(|id, si| {
+            if let Some(p) = super::ponte() {
+                p.cambia_guardiano(|g| g.siti = con_sito(g.siti.as_deref(), &id, si));
+            }
+        });
+        f.on_cambia_parole(|testo| {
+            if let Some(p) = super::ponte() {
+                // Oltre i 300 caratteri si salva meno di quanto scritto: la nota lo dice anche se
+                // ciò che resta vale tutto.
+                p.guardiano.parole_tagliate.set(testo.chars().count() > CARATTERI_MAX);
+                p.cambia_guardiano(|g| g.parole = parole_da_salvare(&testo));
+            }
+        });
+        f.on_cambia_respiro(|s| {
+            let Some(p) = super::ponte() else { return };
+            // Un valore che non è fra quelli ammessi non arriva dai comandi: si ignora.
+            match u32::try_from(s) {
+                Ok(s) if RESPIRI.contains(&s) => p.cambia_guardiano(|g| g.respiro = s),
+                _ => p.riempi_focus_aperta(),
+            }
+        });
+        f.on_cambia_permesso(|m| {
+            let Some(p) = super::ponte() else { return };
+            match u32::try_from(m) {
+                Ok(m) if PERMESSI_MIN.contains(&m) => p.cambia_guardiano(|g| g.permesso_min = m),
+                _ => p.riempi_focus_aperta(),
+            }
+        });
+    }
+
+    /// Cambia le scelte del guardiano con `f` dalle Impostazioni: salvate (solo se diverse), al
+    /// guardiano (C23) e di nuovo nella sezione, come valgono.
+    fn cambia_guardiano(&self, f: impl FnOnce(&mut ConfigGuardiano)) {
+        let mut nuova = self.casa.con_config(|c| c.focus.guardiano.clone());
+        f(&mut nuova);
+        if self.casa.con_config(|c| c.focus.guardiano != nuova) {
+            self.casa.aggiorna_config(|c| c.focus.guardiano = nuova);
+            self.guardiano_config_cambiata();
+        }
+        self.riempi_focus_aperta();
+    }
+
+    /// La sezione Focus della finestra delle Impostazioni aperta, se c'è.
+    fn riempi_focus_aperta(&self) {
+        if let Some(f) = self.finestra.borrow().upgrade() {
+            self.riempi_focus(&f);
+        }
+    }
+
+    /// Scrive la sezione Focus dalla configurazione, coi valori come il guardiano li usa (respiro e
+    /// minuti nei limiti, siti noti): solo ciò che è cambiato.
+    fn riempi_focus(&self, f: &FinestraImpostazioni) {
+        let g = self.casa.con_config(|c| c.focus.guardiano.clone());
+        if f.get_guardiano_sempre() != g.sempre {
+            f.set_guardiano_sempre(g.sempre);
+        }
+        super::aggiorna_modello(&self.guardiano.siti_ui, siti_ui(g.siti.as_deref()));
+        if f.get_parole().as_str() != g.parole {
+            f.set_parole(g.parole.as_str().into());
+        }
+        let nota = nota_parole(&g.parole, self.guardiano.parole_tagliate.get());
+        if f.get_parole_nota().as_str() != nota {
+            f.set_parole_nota(nota.into());
+        }
+        let respiro = respiro_nei_limiti(g.respiro) as i32;
+        if f.get_respiro() != respiro {
+            f.set_respiro(respiro);
+        }
+        let permesso = permesso_nei_limiti(g.permesso_min) as i32;
+        if f.get_permesso_min() != permesso {
+            f.set_permesso_min(permesso);
+        }
+    }
+
+    /// Solo nei test: la finestra delle Impostazioni collegata come fa `collega_finestra` per la
+    /// sezione Focus e per gli interruttori dei moduli (senza registro dell'avvio né Claude).
+    #[cfg(test)]
+    pub(crate) fn collega_focus_di_prova(&self, f: &crate::FinestraImpostazioni) {
+        use slint::ComponentHandle;
+        *self.finestra.borrow_mut() = f.as_weak();
+        self.collega_focus(f);
+        self.scrivi_interruttori();
     }
 
     /// Le voci in attesa sono cambiate: un bloccante chiude il velo; risolto l'ultimo, la finestra
@@ -932,5 +1063,86 @@ mod test {
         assert_eq!(conteggi(&p), (0, 0, 0), "nessuna fermata invisibile");
         assert!(!p.guardiano.guardiano.borrow().velo_aperto(), "il guardiano non resta col velo aperto");
         assert!(!p.guardiano.sveglia.running(), "nessuna sveglia per un velo che non c'è");
+    }
+
+    /// G3.5 (C23, nota di G3.1): i comandi di Impostazioni › Focus salvano nei limiti (T11) e
+    /// arrivano al guardiano senza ricostruirlo: il velo aperto resta col suo respiro, «Apri
+    /// comunque» di YouTube resta; la sezione mostra ciò che vale.
+    #[test]
+    fn impostazioni_focus_collegate() {
+        use slint::Model;
+        let (_s, p, _pl, _d, davanti, n) = con_sempre(Some(youtube()));
+        let f = FinestraImpostazioni::new().expect("impostazioni");
+        p.collega_focus_di_prova(&f);
+        assert!(f.get_guardiano_sempre());
+        assert_eq!(f.get_con_focus(), cfg!(windows));
+        let accesi = |f: &FinestraImpostazioni| f.get_siti().iter().filter(|s| s.acceso).map(|s| s.id.to_string()).collect::<Vec<_>>();
+        assert_eq!(accesi(&f).len(), 9, "di serie tutti");
+        let t = Instant::now();
+        p.guardiano_davanti_alle(t);
+        assert_eq!(note(&n), ["apri YouTube 5s 5min"]);
+        // Valori che i comandi non mandano: ignorati, nulla si salva.
+        let prima = p.casa.con_config(|c| c.focus.guardiano.clone());
+        f.invoke_cambia_respiro(7);
+        f.invoke_cambia_permesso(-5);
+        f.invoke_cambia_sito("myspace".into(), false);
+        assert_eq!(p.casa.con_config(|c| c.focus.guardiano.clone()), prima);
+        // Un sito spento, respiro e minuti nuovi.
+        f.invoke_cambia_sito("reddit".into(), false);
+        f.invoke_cambia_respiro(10);
+        f.invoke_cambia_permesso(30);
+        let g = p.casa.con_config(|c| c.focus.guardiano.clone());
+        assert_eq!(g.siti.as_ref().map(Vec::len), Some(8));
+        assert!(!g.siti.as_ref().is_some_and(|s| s.iter().any(|x| x == "reddit")));
+        assert_eq!((g.respiro, g.permesso_min), (10, 30));
+        assert!(!accesi(&f).contains(&"reddit".to_owned()), "la sezione mostra il sito spento");
+        assert_eq!((f.get_respiro(), f.get_permesso_min()), (10, 30));
+        assert!(p.guardiano.guardiano.borrow().velo_aperto(), "il velo aperto resta");
+        // (Il primo cambio dice il gancio dei titoli ancora mai detto: acceso, come già era.)
+        assert_eq!(note(&n), ["segui_titoli true"], "nessun velo chiuso o riaperto");
+        // Il velo aperto finisce il respiro dei suoi 5 s, non dei 10 nuovi.
+        p.guardiano_sveglia_alle(t + secondi(5));
+        assert_eq!(note(&n), ["respiro_finito"]);
+        p.guardiano_comunque_alle(t + secondi(5));
+        note(&n);
+        // Reddit spento non ferma più; YouTube ha il suo «Apri comunque».
+        *davanti.borrow_mut() = Some(reddit());
+        p.guardiano_davanti_alle(t + secondi(10));
+        *davanti.borrow_mut() = Some(youtube());
+        p.guardiano_davanti_alle(t + secondi(11));
+        assert!(note(&n).is_empty());
+        // «Sempre» spento dalla sezione: il guardiano smette di guardare.
+        f.invoke_cambia_guardiano_sempre(false);
+        assert_eq!(note(&n), ["segui_titoli false"]);
+        assert!(!f.get_guardiano_sempre());
+        // Riacceso il sito, la scelta resta esplicita e completa.
+        f.invoke_cambia_sito("reddit".into(), true);
+        assert_eq!(p.casa.con_config(|c| c.focus.guardiano.siti.as_ref().map(Vec::len)), Some(9));
+    }
+
+    /// G3.5: le parti pure della sezione Focus.
+    #[test]
+    fn siti_e_nota_della_sezione() {
+        let ids = |v: Option<Vec<String>>| v.unwrap_or_default();
+        // `None` = tutti: spegnerne uno rende esplicita la lista degli altri otto, in ordine.
+        let senza_x = ids(con_sito(None, "x", false));
+        assert_eq!(senza_x.len(), 8);
+        assert!(!senza_x.contains(&"x".to_owned()));
+        assert_eq!(senza_x[0], "youtube");
+        // Accenderlo lo rimette al suo posto; un id sconosciuto non cambia nulla.
+        let di_nuovo = ids(con_sito(Some(&senza_x), "x", true));
+        assert_eq!(di_nuovo, SITI.iter().map(|s| s.id.to_owned()).collect::<Vec<_>>());
+        assert_eq!(con_sito(None, "myspace", false), None);
+        assert_eq!(con_sito(Some(&[]), "myspace", true), Some(vec![]));
+        // Id con maiuscole o sconosciuti nella configurazione (T11): si leggono come `siti_accesi`.
+        let manomessi = vec!["YouTube".to_owned(), "boh".to_owned()];
+        let ui = siti_ui(Some(&manomessi));
+        assert_eq!(ui.len(), 9);
+        assert_eq!(ui.iter().filter(|s| s.acceso).map(|s| s.id.as_str()).collect::<Vec<_>>(), ["youtube"]);
+        assert_eq!(ids(con_sito(Some(&manomessi), "tiktok", true)), ["youtube", "tiktok"]);
+        // La nota.
+        assert_eq!(nota_parole("serie, film", false), "");
+        assert_eq!(nota_parole("serie, x", false), "Valgono le prime 20 parole di almeno 2 caratteri.");
+        assert_eq!(nota_parole("serie", true), "Valgono le prime 20 parole di almeno 2 caratteri.");
     }
 }

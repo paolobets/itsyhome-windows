@@ -55,7 +55,9 @@ export global Icone {
     out property <image> ingranaggio: @image-url("../assets/icone/lucide/settings.svg");
     out property <image> informazioni: @image-url("../assets/icone/lucide/info.svg");
     out property <image> panoramica: @image-url("../assets/icone/panoramica.svg");
-    out property <[image]> sezioni: [casa, luce, collegamento, panoramica, terminale, ingranaggio, informazioni];
+    // Focus (G3.5): il timer del modulo (Lucide «timer», ISC), lo stesso della sua scheda.
+    out property <image> timer: @image-url("../assets/icone/lucide/timer.svg");
+    out property <[image]> sezioni: [casa, luce, collegamento, panoramica, terminale, ingranaggio, informazioni, timer];
 
     // «⋯» in alto a destra del pannello: apre il menu dell'isola (Task 14i, Lucide, ISC).
     out property <image> altre-opzioni: @image-url("../assets/icone/lucide/ellipsis.svg");

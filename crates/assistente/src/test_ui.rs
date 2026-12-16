@@ -11186,6 +11186,212 @@ mod accessibilita {
         assert_eq!(i.accessible_checked(), Some(false));
     }
 
+    // ─── G3, Task 5: Impostazioni › Focus ───
+
+    /// Impostazioni › Focus come la riempie il ponte (nove siti accesi), alta abbastanza da vedere
+    /// tutte le righe; `con_focus` come Rust lo scrive (vero solo su Windows).
+    fn scheda_focus(con_focus: bool) -> FinestraImpostazioni {
+        piattaforma_di_prova();
+        let f = FinestraImpostazioni::new().expect("impostazioni");
+        let siti: Vec<crate::SitoUi> = crate::moduli::focus::SITI
+            .iter()
+            .map(|s| crate::SitoUi { id: s.id.into(), nome: s.nome.into(), acceso: true })
+            .collect();
+        f.set_siti(ModelRc::new(VecModel::from(siti)));
+        f.set_con_focus(con_focus);
+        f.set_sezione(crate::finestra_impostazioni::SEZIONE_FOCUS);
+        f.show().expect("impostazioni mostrate nel backend di prova");
+        f.window().set_size(slint::LogicalSize::new(720.0, 1800.0));
+        f.window().dispatch_event(slint::platform::WindowEvent::WindowActiveChanged(true));
+        f
+    }
+
+    fn di_ruolo(f: &FinestraImpostazioni, nome: &str, ruolo: AccessibleRole) -> Option<ElementHandle> {
+        ElementHandle::find_by_accessible_label(f, nome).find(|e| e.accessible_role() == Some(ruolo))
+    }
+
+    /// G3.5, D21: la voce «Focus» sta subito dopo «Isola» (otto sezioni) e contiene «Guardiano
+    /// sempre acceso», un interruttore per ognuno dei nove siti della lista, il campo «Parole tue»
+    /// con l'etichetta visibile e l'aiuto (sottostringa, 2 caratteri), le scelte 3/5/10 s e 5/15/30
+    /// min. Ogni comando lo dice a Rust. Fuori da Windows (`con-focus` falso) la voce non c'è.
+    #[test]
+    fn sezione_focus_su_windows() {
+        let f = scheda_focus(true);
+        let voce = di_ruolo(&f, "Focus", AccessibleRole::Tab).expect("la voce «Focus»");
+        let isola = di_ruolo(&f, "Isola", AccessibleRole::Tab).expect("la voce «Isola»");
+        assert_eq!(isola.accessible_item_index(), Some(0));
+        assert_eq!((voce.accessible_item_index(), voce.accessible_item_count()), (Some(1), Some(8)), "dopo Isola, otto sezioni");
+        assert_eq!(voce.accessible_item_selected(), Some(true));
+        assert_eq!(di_ruolo(&f, "Informazioni", AccessibleRole::Tab).and_then(|e| e.accessible_item_index()), Some(7));
+
+        let cambi = std::rc::Rc::new(std::cell::RefCell::new(Vec::<String>::new()));
+        let c = cambi.clone();
+        f.on_cambia_guardiano_sempre(move |si| c.borrow_mut().push(format!("sempre {si}")));
+        let c = cambi.clone();
+        f.on_cambia_sito(move |id, si| c.borrow_mut().push(format!("sito {id} {si}")));
+        let c = cambi.clone();
+        f.on_cambia_respiro(move |s| c.borrow_mut().push(format!("respiro {s}")));
+        let c = cambi.clone();
+        f.on_cambia_permesso(move |m| c.borrow_mut().push(format!("permesso {m}")));
+
+        let sempre = di_ruolo(&f, "Guardiano sempre acceso", AccessibleRole::Switch).expect("«Guardiano sempre acceso»");
+        assert_eq!(sempre.accessible_checked(), Some(false), "spento di serie");
+        assert_eq!(sempre.accessible_enabled(), Some(true));
+        sempre.invoke_accessible_default_action();
+        for s in crate::moduli::focus::SITI {
+            let e = di_ruolo(&f, s.nome, AccessibleRole::Switch).unwrap_or_else(|| panic!("l'interruttore «{}»", s.nome));
+            assert_eq!(e.accessible_checked(), Some(true), "{}", s.nome);
+        }
+        di_ruolo(&f, "TikTok", AccessibleRole::Switch).expect("TikTok").invoke_accessible_default_action();
+
+        let campo = di_ruolo(&f, "Parole tue", AccessibleRole::TextInput).expect("il campo «Parole tue»");
+        assert_eq!(campo.accessible_enabled(), Some(true));
+        assert!(di_ruolo(&f, "Parole tue", AccessibleRole::Text).is_some(), "l'etichetta visibile");
+        let aiuto = i_slint_backend_testing::ElementQuery::from_root(&f)
+            .match_descendants()
+            .match_accessible_role(AccessibleRole::Text)
+            .find_all()
+            .into_iter()
+            .filter_map(|e| e.accessible_label())
+            .find(|l| l.contains("anche dentro altre parole"))
+            .expect("l'aiuto delle parole");
+        assert!(aiuto.contains("almeno 2 caratteri"), "{aiuto}");
+
+        let respiro = di_ruolo(&f, "Respiro prima di «Apri comunque»", AccessibleRole::Combobox).expect("la scelta del respiro");
+        assert_eq!(respiro.accessible_value().as_deref(), Some("5 s"), "di serie");
+        f.set_respiro(10);
+        assert_eq!(respiro.accessible_value().as_deref(), Some("10 s"));
+        // Le voci dell'elenco aperto, una volta ciascuna (la ricerca può trovare la stessa più volte).
+        let voci_aperte = || {
+            let mut voci: Vec<String> = Vec::new();
+            for e in i_slint_backend_testing::ElementQuery::from_root(&f).match_descendants().match_accessible_role(AccessibleRole::ListItem).find_all() {
+                if let Some(l) = e.accessible_label().map(|l| l.to_string()).filter(|l| !voci.contains(l)) {
+                    voci.push(l);
+                }
+            }
+            voci
+        };
+        respiro.invoke_accessible_default_action();
+        assert_eq!(voci_aperte(), ["3 s", "5 s", "10 s"]);
+        di_ruolo(&f, "3 s", AccessibleRole::ListItem).expect("3 s").invoke_accessible_default_action();
+
+        let permesso = di_ruolo(&f, "«Apri comunque» vale", AccessibleRole::Combobox).expect("la scelta dei minuti");
+        assert_eq!(permesso.accessible_value().as_deref(), Some("5 min"), "di serie");
+        permesso.invoke_accessible_default_action();
+        assert_eq!(voci_aperte(), ["5 min", "15 min", "30 min"]);
+        di_ruolo(&f, "30 min", AccessibleRole::ListItem).expect("30 min").invoke_accessible_default_action();
+
+        assert_eq!(*cambi.borrow(), ["sempre true", "sito tiktok false", "respiro 3", "permesso 30"]);
+        assert!(ElementHandle::find_by_accessible_label(&f, "Il Focus è spento in Isola › Moduli").next().is_none(), "Focus acceso: nessuna nota");
+
+        // Fuori da Windows la voce non c'è: le sette di sempre.
+        let f = scheda_focus(false);
+        assert!(di_ruolo(&f, "Focus", AccessibleRole::Tab).is_none(), "fuori da Windows nessuna voce «Focus»");
+        assert_eq!(di_ruolo(&f, "Isola", AccessibleRole::Tab).and_then(|e| e.accessible_item_count()), Some(7));
+        assert!(di_ruolo(&f, "Guardiano sempre acceso", AccessibleRole::Switch).is_none(), "nessun contenuto");
+    }
+
+    /// G3.5, D21: col Focus spento in Isola › Moduli la sezione lo dice e nessun comando risponde:
+    /// né l'azione di Narrator né il clic né la tastiera; le scelte non si aprono, il campo non si scrive.
+    #[test]
+    fn focus_spento_controlli_inattivi() {
+        use slint::platform::{Key, PointerEventButton, WindowEvent};
+        let f = scheda_focus(true);
+        f.set_focus_acceso(false);
+        let nota = ElementHandle::find_by_accessible_label(&f, "Il Focus è spento in Isola › Moduli").next();
+        assert!(nota.is_some(), "la nota");
+        let cambi = std::rc::Rc::new(std::cell::RefCell::new(Vec::<String>::new()));
+        let c = cambi.clone();
+        f.on_cambia_guardiano_sempre(move |si| c.borrow_mut().push(format!("sempre {si}")));
+        let c = cambi.clone();
+        f.on_cambia_sito(move |id, si| c.borrow_mut().push(format!("sito {id} {si}")));
+        let c = cambi.clone();
+        f.on_cambia_parole(move |t| c.borrow_mut().push(format!("parole {t}")));
+        let c = cambi.clone();
+        f.on_cambia_respiro(move |s| c.borrow_mut().push(format!("respiro {s}")));
+        let c = cambi.clone();
+        f.on_cambia_permesso(move |m| c.borrow_mut().push(format!("permesso {m}")));
+        let clic = |e: &ElementHandle| {
+            let (pos, lato) = (e.absolute_position(), e.size());
+            let centro = slint::LogicalPosition::new(pos.x + lato.width / 2.0, pos.y + lato.height / 2.0);
+            f.window().dispatch_event(WindowEvent::PointerMoved { position: centro });
+            f.window().dispatch_event(WindowEvent::PointerPressed { position: centro, button: PointerEventButton::Left });
+            f.window().dispatch_event(WindowEvent::PointerReleased { position: centro, button: PointerEventButton::Left });
+        };
+        for nome in ["Guardiano sempre acceso", "YouTube", "Discord"] {
+            let e = di_ruolo(&f, nome, AccessibleRole::Switch).unwrap_or_else(|| panic!("«{nome}»"));
+            assert_eq!(e.accessible_enabled(), Some(false), "{nome}");
+            e.invoke_accessible_default_action();
+            clic(&e);
+        }
+        for nome in ["Respiro prima di «Apri comunque»", "«Apri comunque» vale"] {
+            let e = di_ruolo(&f, nome, AccessibleRole::Combobox).unwrap_or_else(|| panic!("«{nome}»"));
+            assert_eq!(e.accessible_enabled(), Some(false), "{nome}");
+            e.invoke_accessible_default_action();
+            clic(&e);
+            assert_eq!(e.accessible_expanded(), Some(false), "{nome}: l'elenco non si apre");
+        }
+        let campo = di_ruolo(&f, "Parole tue", AccessibleRole::TextInput).expect("il campo");
+        assert_eq!(campo.accessible_enabled(), Some(false));
+        clic(&campo);
+        super::tasto(&f, "a");
+        super::tasto(&f, Key::Return);
+        assert_eq!(campo.accessible_value().as_deref(), Some(""), "il campo non si scrive");
+        // Nemmeno con Tab: nessun comando della sezione prende il fuoco.
+        for _ in 0..16 {
+            super::tasto(&f, Key::Tab);
+            super::tasto(&f, Key::Space);
+        }
+        assert!(cambi.borrow().is_empty(), "nessun comando risponde: {:?}", cambi.borrow());
+        // Riacceso, rispondono.
+        f.set_focus_acceso(true);
+        di_ruolo(&f, "YouTube", AccessibleRole::Switch).expect("YouTube").invoke_accessible_default_action();
+        assert_eq!(*cambi.borrow(), ["sito youtube false"]);
+    }
+
+    /// G3.5, D21 (Ruling 22: «caratteri», come la spec §8.1): 25 parole → sotto il campo «Valgono le
+    /// prime 20 parole di almeno 2 caratteri»; il valore salvato ha al più 300 caratteri, e una
+    /// parola tagliata a metà non diventa una parola nuova.
+    #[test]
+    fn parole_troppe_dice_perche() {
+        use slint::platform::{Key, PointerEventButton, WindowEvent};
+        let (_s, ponte, _pl, _d) = crate::ponte::test::ponte_di_prova();
+        let f = scheda_focus(true);
+        ponte.collega_focus_di_prova(&f);
+        let nota = "Valgono le prime 20 parole di almeno 2 caratteri.";
+        assert!(ElementHandle::find_by_accessible_label(&f, nota).next().is_none(), "nessuna nota a campo vuoto");
+        let scrivi = |testo: &str| {
+            let c = di_ruolo(&f, "Parole tue", AccessibleRole::TextInput).expect("il campo");
+            let (pos, misura) = (c.absolute_position(), c.size());
+            let centro = slint::LogicalPosition::new(pos.x + misura.width / 2.0, pos.y + misura.height / 2.0);
+            f.window().dispatch_event(WindowEvent::PointerMoved { position: centro });
+            f.window().dispatch_event(WindowEvent::PointerPressed { position: centro, button: PointerEventButton::Left });
+            f.window().dispatch_event(WindowEvent::PointerReleased { position: centro, button: PointerEventButton::Left });
+            c.set_accessible_value(testo);
+            super::tasto(&f, Key::Return);
+        };
+        let venticinque: Vec<String> = (1..=25).map(|i| format!("serie{i}")).collect();
+        scrivi(&venticinque.join(", "));
+        assert_eq!(ponte.casa().config().focus.guardiano.parole, venticinque.join(", "), "salvate come scritte");
+        assert!(ElementHandle::find_by_accessible_label(&f, nota).next().is_some(), "la nota dice perché");
+        assert_eq!(f.get_parole_nota().as_str(), nota);
+
+        // Oltre 300 caratteri: si salva al più 300, senza il moncone dell'ultima parola.
+        let lungo = format!("{}, discorsi", "a".repeat(295));
+        scrivi(&lungo);
+        let salvato = ponte.casa().config().focus.guardiano.parole;
+        assert!(salvato.chars().count() <= 300, "{} caratteri", salvato.chars().count());
+        assert_eq!(salvato, "a".repeat(295));
+        let campo = di_ruolo(&f, "Parole tue", AccessibleRole::TextInput).expect("il campo");
+        assert_eq!(campo.accessible_value().as_deref(), Some(salvato.as_str()), "il campo mostra ciò che vale");
+        assert_eq!(f.get_parole_nota().as_str(), nota, "una parola ignorata");
+
+        // Poche parole valide: la nota sparisce; il guardiano le usa (lo prova `config_cambiata`).
+        scrivi("serie, film");
+        assert_eq!(ponte.casa().config().focus.guardiano.parole, "serie, film");
+        assert_eq!(f.get_parole_nota().as_str(), "");
+    }
+
     // ─── M2, Task 9: le cuffie Bluetooth nella vista PC ───
 
     fn lettura_bt(imp: &str, nome: &str, percentuale: u8) -> crate::sistema::batterie_bt::LetturaBt {
