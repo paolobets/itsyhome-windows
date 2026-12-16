@@ -350,6 +350,24 @@ fn guardiano_o_conteggi_rotti_solo_loro_al_predefinito() {
         assert_eq!(c.focus.oggi.fermate, 4, "{rotto}");
         assert_eq!(c.focus.oggi.data, "2026-12-15", "{rotto}");
     }
+    // Giro 1, M1: dentro il guardiano il ripiego è campo per campo, così parole e siti scritti
+    // dall'utente sopravvivono a un altro campo rotto (e al primo salvataggio).
+    let c = leggi_json(
+        r#"{ "focus": { "guardiano": { "sempre": true, "parole": "serie, tv", "siti": ["youtube", 5, "x"], "respiro": "x", "permessoMin": -1 } } }"#,
+    );
+    let g = &c.focus.guardiano;
+    assert!(g.sempre);
+    assert_eq!(g.parole, "serie, tv");
+    assert_eq!(g.siti, Some(vec!["youtube".to_owned(), "x".to_owned()]), "solo l'elemento non stringa si scarta");
+    assert_eq!((g.respiro, g.permesso_min), (5, 5));
+    let c = leggi_json(r#"{ "focus": { "guardiano": { "sempre": "sì", "parole": 3, "siti": "boh", "respiro": 10, "permessoMin": 99999999999 } } }"#);
+    let g = &c.focus.guardiano;
+    assert!(!g.sempre && g.parole.is_empty() && g.siti.is_none(), "{g:?}");
+    assert_eq!((g.respiro, g.permesso_min), (10, 5));
+    let c = leggi_json(r#"{ "focus": { "guardiano": { "siti": null, "parole": "a" } } }"#);
+    assert_eq!(c.focus.guardiano.siti, None);
+    assert_eq!(c.focus.guardiano.parole, "a");
+
     // Conteggi rotti, guardiano buono.
     for rotto in [r#""oggi": "boh""#, r#""oggi": { "fermate": -3 }"#, r#""oggi": { "data": 5 }"#] {
         let c = leggi_json(&format!(r#"{{ "focus": {{ "scelta": "sonno", {guardiano_buono}, {rotto} }} }}"#));

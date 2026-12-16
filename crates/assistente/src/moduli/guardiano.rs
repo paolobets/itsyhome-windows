@@ -114,31 +114,76 @@ pub fn e_browser(exe: &str) -> bool {
     BROWSER.contains(&programma(exe).as_str())
 }
 
+/// `testo` comincia col nome `nome` (maiuscole a parte) seguito dalla fine o da uno spazio.
+fn inizia_col_nome(testo: &str, nome: &str) -> bool {
+    testo.get(..nome.len()).is_some_and(|testa| testa.eq_ignore_ascii_case(nome))
+        && testo.get(nome.len()..).is_some_and(|resto| resto.is_empty() || resto.starts_with(' '))
+}
+
+/// `testo` finisce col nome `nome` (maiuscole a parte) preceduto dall'inizio o da uno spazio.
+fn finisce_col_nome(testo: &str, nome: &str) -> bool {
+    let Some(i) = testo.len().checked_sub(nome.len()) else { return false };
+    match (testo.get(..i), testo.get(i..)) {
+        (Some(prima), Some(coda)) => coda.eq_ignore_ascii_case(nome) && (prima.is_empty() || prima.ends_with(' ')),
+        _ => false,
+    }
+}
+
 /// Il titolo senza il nome del browser in coda (« - Google Chrome», « — Mozilla Firefox»…). Si
-/// confronta la coda del titolo **originale** (mai indici presi da una copia in minuscolo, che può
-/// avere un'altra lunghezza: T6), solo su confini di carattere.
+/// taglia all'**ultimo** separatore dopo il quale il resto del titolo comincia o finisce con un nome
+/// di browser: così si toglie anche ciò che sta in mezzo («Mozilla Firefox Private Browsing»,
+/// «Navigazione anonima di Mozilla Firefox»). Il profilo di Edge («- Personale -») e «e altre N
+/// pagine» restano, perché non si distinguono da un titolo con un trattino: li regge la regola di X.
+/// Un titolo fatto del solo nome del browser (la scheda nuova) diventa vuoto. Indici e confronti
+/// sempre sul titolo **originale** (mai su una copia in minuscolo, che può avere un'altra
+/// lunghezza: T6), solo su confini di carattere.
 pub fn titolo_senza_browser(titolo: &str) -> &str {
     let t = titolo.trim_end();
-    for nome in NOMI_BROWSER {
-        for sep in SEPARATORI {
-            let Some(inizio) = t.len().checked_sub(sep.len() + nome.len()) else { continue };
-            let Some(coda) = t.get(inizio..) else { continue };
-            let (Some(s), Some(n)) = (coda.get(..sep.len()), coda.get(sep.len()..)) else { continue };
-            if s == sep && n.eq_ignore_ascii_case(nome) {
-                return t[..inizio].trim_end();
-            }
+    if NOMI_BROWSER.iter().any(|n| t.eq_ignore_ascii_case(n)) {
+        return "";
+    }
+    let mut tagli: Vec<(usize, usize)> =
+        SEPARATORI.iter().flat_map(|sep| t.match_indices(sep).map(|(i, s)| (i, s.len()))).collect();
+    tagli.sort_unstable_by_key(|&(i, _)| std::cmp::Reverse(i));
+    for (i, lungo) in tagli {
+        let resto = &t[i + lungo..];
+        if NOMI_BROWSER.iter().any(|n| inizia_col_nome(resto, n) || finisce_col_nome(resto, n)) {
+            return t[..i].trim_end();
         }
     }
     t
 }
 
-/// Un sito della lista nel titolo (già senza browser, in minuscolo). X solo da « / X» in fondo o
-/// da «twitter» (D19), perché «x» compare ovunque.
+/// `id` compare in `testo` come parola intera: prima e dopo, l'inizio, la fine o un carattere che
+/// non è una lettera né una cifra (Unicode). «redditi» non è Reddit, «discordia» non è Discord;
+/// «reddit.com», «r/italy - reddit» e «(3) youtube» sì.
+fn parola_intera(testo: &str, id: &str) -> bool {
+    testo.match_indices(id).any(|(i, _)| {
+        let prima = testo[..i].chars().next_back();
+        let dopo = testo[i + id.len()..].chars().next();
+        !prima.is_some_and(char::is_alphanumeric) && !dopo.is_some_and(char::is_alphanumeric)
+    })
+}
+
+/// « / x» alla fine del titolo, o seguito da un separatore o da « e altre »/« and » (Edge con più
+/// schede o col profilo: «Home / X e altre 2 pagine - Personale»).
+fn x_in_coda(titolo: &str) -> bool {
+    titolo.match_indices(" / x").any(|(i, m)| {
+        let resto = &titolo[i + m.len()..];
+        resto.is_empty()
+            || SEPARATORI.iter().any(|s| resto.starts_with(s))
+            || resto.starts_with(" e altre ")
+            || resto.starts_with(" and ")
+    })
+}
+
+/// Un sito della lista nel titolo (già senza browser, in minuscolo), a parola intera. X solo da
+/// « / X» in coda o da «twitter» (D19), perché «x» compare ovunque.
 fn sito_nel_titolo(s: &Sito, titolo: &str) -> bool {
     if s.id == "x" {
-        titolo.ends_with(" / x") || titolo.contains("twitter")
+        x_in_coda(titolo) || parola_intera(titolo, "twitter")
     } else {
-        titolo.contains(s.id)
+        parola_intera(titolo, s.id)
     }
 }
 
@@ -157,37 +202,47 @@ fn voce_parola(p: &str) -> Voce {
 /// titolo senza il nome del browser; un'**app** (Netflix, Discord) dal programma. Le parole
 /// dell'utente cercano nel titolo dentro un browser e nel programma fuori (spec §8.1): mai nel
 /// programma del browser, o una parola come «edge» fermerebbe ogni finestra di Edge. La lista viene
-/// prima delle parole. `siti` sono gli id accesi.
+/// prima delle parole. `siti` sono gli id accesi; `parole` sono già normalizzate da `parole()`
+/// (minuscole, senza spazi ai lati): qui non si rifanno a ogni evento. Le parole cercano per
+/// sottostringa (scelta dell'utente, da dire nell'aiuto di G3.5), i siti a parola intera.
 pub fn corrisponde(f: &Finestra, siti: &[&str], parole: &[String]) -> Option<Voce> {
     let accesi = || SITI.iter().filter(|s| siti.contains(&s.id));
-    let parole = parole.iter().map(|p| p.trim().to_lowercase()).filter(|p| !p.is_empty());
+    let mut parole = parole.iter().map(String::as_str).filter(|p| !p.is_empty());
     if e_browser(&f.exe) {
         let titolo = titolo_senza_browser(&f.titolo).to_lowercase();
         if let Some(s) = accesi().find(|s| sito_nel_titolo(s, &titolo)) {
             return Some(voce_sito(s));
         }
-        parole.into_iter().find(|p| titolo.contains(p.as_str())).map(|p| voce_parola(&p))
+        parole.find(|p| titolo.contains(p)).map(voce_parola)
     } else {
         let prog = programma(&f.exe);
         if let Some(s) = accesi().find(|s| APP.contains(&s.id) && prog.starts_with(s.id)) {
             return Some(voce_sito(s));
         }
-        parole.into_iter().find(|p| prog.contains(p.as_str())).map(|p| voce_parola(&p))
+        parole.find(|p| prog.contains(p)).map(voce_parola)
     }
 }
 
 /// Le parole proprie dal testo dell'utente (separate da virgola), in minuscolo e senza doppioni,
-/// e se qualcuna è stata ignorata (troppo corta, oltre la ventesima, oltre i 300 caratteri: D21).
+/// e se qualcuna è stata ignorata (troppo corta, senza lettere né cifre, oltre la ventesima, oltre
+/// i 300 caratteri: D21). Oltre i 300 caratteri la parola tagliata a metà si scarta: il suo
+/// moncone non diventa una parola che l'utente non ha mai scritto.
 pub fn parole(testo: &str) -> (Vec<String>, bool) {
-    let mut ignorate = testo.chars().count() > CARATTERI_MAX;
-    let testo: String = testo.chars().take(CARATTERI_MAX).collect();
+    // Il primo carattere oltre il limite: `None` se il testo ci sta tutto.
+    let dopo = testo.chars().nth(CARATTERI_MAX);
+    let mut ignorate = dopo.is_some();
+    let mut testo: String = testo.chars().take(CARATTERI_MAX).collect();
+    if dopo.is_some_and(|c| c != ',' && !c.is_whitespace()) {
+        testo.truncate(testo.rfind(',').unwrap_or(0));
+    }
     let mut fuori: Vec<String> = Vec::new();
     for pezzo in testo.split(',') {
         let p = pezzo.trim().to_lowercase();
         if p.is_empty() || fuori.contains(&p) {
             continue;
         }
-        if p.chars().count() < PAROLA_MIN || fuori.len() == PAROLE_MAX {
+        let valida = p.chars().count() >= PAROLA_MIN && p.chars().any(char::is_alphanumeric);
+        if !valida || fuori.len() == PAROLE_MAX {
             ignorate = true;
             continue;
         }
@@ -343,12 +398,17 @@ pub fn conteggi_di(oggi: &ConfigOggi, data: &str) -> (u32, u32, u32) {
     }
 }
 
+/// Il numero più grande che la riga dei conteggi mostra.
+const MOSTRATI_MAX: u32 = 9999;
+
 /// La riga in fondo al dettaglio del Focus (D20): «Oggi: 3 fermate · 2 volte indietro», con
 /// « · 1 aperta comunque» solo se ce n'è; nessuna riga senza fermate.
 pub fn riga_conteggi(fermate: u32, indietro: u32, comunque: u32) -> Option<String> {
     if fermate == 0 {
         return None;
     }
+    // Un file manomesso non allunga la riga oltre il piede del dettaglio (T11).
+    let (fermate, indietro, comunque) = (fermate.min(MOSTRATI_MAX), indietro.min(MOSTRATI_MAX), comunque.min(MOSTRATI_MAX));
     let fermata = if fermate == 1 { "fermata" } else { "fermate" };
     let volta = if indietro == 1 { "volta" } else { "volte" };
     let mut riga = format!("Oggi: {fermate} {fermata} · {indietro} {volta} indietro");
@@ -429,6 +489,47 @@ mod test {
         assert_eq!(corrisponde(&fin("msedge.exe", "Xbox - Microsoft Edge"), &siti, &[]), None);
         assert_eq!(corrisponde(&fin("chrome.exe", "Max / Xavier - Google Chrome"), &siti, &[]), None);
         assert_eq!(corrisponde(&fin("chrome.exe", "Che cosa dice Twitter oggi - Google Chrome"), &siti, &[]), x);
+        // Giro 1, I1: testo fra il titolo e il nome del browser (profilo di Edge, più schede,
+        // finestra privata di Firefox).
+        for titolo in [
+            "Home / X - Personale - Microsoft\u{200b} Edge",
+            "Home / X e altre 2 pagine - Personale - Microsoft\u{200b} Edge",
+            "Home / X and 2 more pages - Work - Microsoft Edge",
+            "Home / X — Mozilla Firefox Private Browsing",
+            "Home / X — Navigazione anonima di Mozilla Firefox",
+        ] {
+            let exe = if titolo.contains("Firefox") { "firefox.exe" } else { "msedge.exe" };
+            assert_eq!(corrisponde(&fin(exe, titolo), &siti, &[]), x, "{titolo}");
+        }
+        assert_eq!(corrisponde(&fin("msedge.exe", "Xbox e altre 2 pagine - Personale - Microsoft Edge"), &siti, &[]), None);
+        assert_eq!(corrisponde(&fin("msedge.exe", "Home / Xenia - Microsoft Edge"), &siti, &[]), None);
+    }
+
+    /// Giro 1, I2: i siti si cercano a parola intera (confine Unicode), non come sottostringa.
+    #[test]
+    fn sito_a_parola_intera() {
+        let siti = tutti();
+        for titolo in [
+            "Modello Redditi PF 2026 - Agenzia delle Entrate - Google Chrome",
+            "Reddito di cittadinanza - INPS - Google Chrome",
+            "La discordia nella maggioranza - Corriere - Microsoft Edge",
+            "Discordanza dei dati - Google Chrome",
+            "Netflixiani è redditizio - Google Chrome",
+            "àyoutubeè - Google Chrome",
+        ] {
+            assert_eq!(corrisponde(&fin("chrome.exe", titolo), &siti, &[]), None, "{titolo}");
+        }
+        for (titolo, id, nome) in [
+            ("Reddit - Dive into anything - Google Chrome", "reddit", "Reddit"),
+            ("r/italy - Reddit - Google Chrome", "reddit", "Reddit"),
+            ("reddit.com - Google Chrome", "reddit", "Reddit"),
+            ("(3) YouTube - Google Chrome", "youtube", "YouTube"),
+            ("#generale | Amici - Discord - Google Chrome", "discord", "Discord"),
+            ("Chi segue @isola su Twitter? - Google Chrome", "x", "X"),
+        ] {
+            assert_eq!(corrisponde(&fin("chrome.exe", titolo), &siti, &[]), voce(id, nome), "{titolo}");
+        }
+        assert_eq!(corrisponde(&fin("chrome.exe", "Twitterati - Google Chrome"), &siti, &[]), None);
     }
 
     #[test]
@@ -447,6 +548,17 @@ mod test {
         // …e nemmeno dal programma del browser: nel browser le parole guardano solo il titolo.
         let edge = vec!["msedge".to_owned()];
         assert_eq!(corrisponde(&fin("msedge.exe", "Notizie - Microsoft Edge"), &siti, &edge), None);
+        // Giro 1: il trattino medio, la finestra privata, il nome da solo (M3), Opera GX.
+        assert_eq!(titolo_senza_browser("Reddit – Brave"), "Reddit");
+        assert_eq!(titolo_senza_browser("Reddit — Mozilla Firefox Private Browsing"), "Reddit");
+        assert_eq!(titolo_senza_browser("Reddit — Navigazione anonima di Mozilla Firefox"), "Reddit");
+        assert_eq!(titolo_senza_browser("Reddit - Opera GX"), "Reddit");
+        assert_eq!(titolo_senza_browser("Mozilla Firefox"), "");
+        assert_eq!(titolo_senza_browser("Google Chrome "), "");
+        // Si toglie solo l'ultimo nome di browser: il titolo che ne parla resta.
+        assert_eq!(titolo_senza_browser("Firefox e Chrome a confronto - Google Chrome"), "Firefox e Chrome a confronto");
+        let mozilla = vec!["mozilla".to_owned()];
+        assert_eq!(corrisponde(&fin("firefox.exe", "Mozilla Firefox"), &siti, &mozilla), None, "scheda nuova");
     }
 
     #[test]
@@ -460,10 +572,23 @@ mod test {
         assert_eq!(p.len(), 20);
         assert!(ignorate);
         assert_eq!(p[19], "p20");
-        // Al più 300 caratteri (caratteri, non byte).
-        let (p, ignorate) = parole(&"é".repeat(301));
-        assert_eq!(p, vec!["é".repeat(300)]);
+        // Al più 300 caratteri (caratteri, non byte): l'ultima parola tagliata non diventa una
+        // parola nuova (giro 1, M2).
+        let (p, ignorate) = parole(&format!("serie, {}", "é".repeat(301)));
+        assert_eq!(p, vec!["serie".to_owned()]);
         assert!(ignorate);
+        let (p, ignorate) = parole(&format!("{}, discorsi", "a".repeat(295)));
+        assert_eq!(p, vec!["a".repeat(295)], "niente moncone «di»");
+        assert!(ignorate);
+        // Il taglio cade esattamente dopo una parola intera: la parola resta.
+        let (p, ignorate) = parole(&format!("{}, tv", "b".repeat(296)));
+        assert_eq!(p, vec!["b".repeat(296), "tv".to_owned()]);
+        assert!(!ignorate);
+        let (p, ignorate) = parole(&format!("{}, tv,zz", "b".repeat(296)));
+        assert_eq!(p, vec!["b".repeat(296), "tv".to_owned()]);
+        assert!(ignorate);
+        // Senza alcuna lettera o cifra non è una parola (M6).
+        assert_eq!(parole("--, !!, ok"), (vec!["ok".to_owned()], true));
 
         let serie = parole("serie").0;
         let siti = tutti();
@@ -565,6 +690,17 @@ mod test {
         g.imposta_modulo(true);
         assert!(g.acceso());
         assert!(apre(&g.davanti(youtube(), false, t)));
+        // Contratto per G3.3 (giro 1, M7): spegnere non chiude il velo aperto; lo chiude il ponte
+        // con `chiudi_senza_scelta`.
+        g.imposta_modulo(false);
+        assert!(g.respiro_finito(t + Duration::from_secs(5)), "il velo è ancora aperto");
+        g.imposta_modulo(true);
+        g.imposta_focus(false);
+        let mut solo_focus = Guardiano::da_config(&ConfigGuardiano::default());
+        solo_focus.imposta_focus(true);
+        assert!(apre(&solo_focus.davanti(youtube(), false, t)));
+        solo_focus.imposta_focus(false);
+        assert_eq!(solo_focus.indietro(), Some(youtube()), "il velo è ancora aperto");
     }
 
     #[test]
@@ -634,5 +770,10 @@ mod test {
         assert_eq!(riga_conteggi(5, 0, 2).as_deref(), Some("Oggi: 5 fermate · 0 volte indietro · 2 aperte comunque"));
         assert_eq!(riga_conteggi(0, 0, 0), None);
         assert_eq!(riga_conteggi(0, 3, 1), None);
+        // Valori manomessi enormi: il testo resta corto (giro 1, M4).
+        assert_eq!(
+            riga_conteggi(u32::MAX, 10_000, 9_999).as_deref(),
+            Some("Oggi: 9999 fermate · 9999 volte indietro · 9999 aperte comunque")
+        );
     }
 }

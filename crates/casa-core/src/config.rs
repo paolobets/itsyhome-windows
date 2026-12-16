@@ -134,8 +134,8 @@ pub struct ConfigOggi {
 
 /// Legge la sezione `focus` senza mai far fallire il resto della configurazione (T11): un valore
 /// illeggibile (tipo sbagliato, fuori intervallo, `"focus": "boh"`) ripiega sul default di quella
-/// sola parte: la sezione, `scelta`, la `corsa`, la singola voce di `modalita`, il `guardiano` o i
-/// conteggi di `oggi` (G3.1). Ogni chiave nuova di `ConfigFocus` va letta anche qui, o si
+/// sola parte: la sezione, `scelta`, la `corsa`, la singola voce di `modalita`, il singolo campo
+/// del `guardiano` o i conteggi di `oggi` (G3.1). Ogni chiave nuova di `ConfigFocus` va letta anche qui, o si
 /// perderebbe a ogni lettura.
 fn focus_tollerante<'de, D: serde::Deserializer<'de>>(d: D) -> Result<ConfigFocus, D::Error> {
     let v = Value::deserialize(d)?;
@@ -148,9 +148,31 @@ fn focus_tollerante<'de, D: serde::Deserializer<'de>>(d: D) -> Result<ConfigFocu
             .map(|a| a.iter().filter_map(|x| serde_json::from_value(x.clone()).ok()).collect())
             .unwrap_or_default(),
         corsa: o.get("corsa").and_then(|c| serde_json::from_value(c.clone()).ok()),
-        guardiano: o.get("guardiano").and_then(|g| serde_json::from_value(g.clone()).ok()).unwrap_or_default(),
+        guardiano: o.get("guardiano").map(guardiano_tollerante).unwrap_or_default(),
         oggi: o.get("oggi").and_then(|g| serde_json::from_value(g.clone()).ok()).unwrap_or_default(),
     })
+}
+
+/// Il guardiano campo per campo (T11): un campo illeggibile torna al suo predefinito da solo, così
+/// parole e siti scritti dall'utente non si perdono per un altro campo rotto (né al primo
+/// salvataggio). In `siti` si scarta solo l'elemento che non è una stringa; un `siti` che non è
+/// una lista vale `None` (tutti).
+fn guardiano_tollerante(v: &Value) -> ConfigGuardiano {
+    let di_serie = ConfigGuardiano::default();
+    let Some(g) = v.as_object() else { return di_serie };
+    let numero = |chiave: &str, ripiego: u32| {
+        g.get(chiave).and_then(Value::as_u64).and_then(|n| u32::try_from(n).ok()).unwrap_or(ripiego)
+    };
+    ConfigGuardiano {
+        sempre: g.get("sempre").and_then(Value::as_bool).unwrap_or(di_serie.sempre),
+        siti: g
+            .get("siti")
+            .and_then(Value::as_array)
+            .map(|a| a.iter().filter_map(|x| x.as_str().map(str::to_owned)).collect()),
+        parole: g.get("parole").and_then(Value::as_str).unwrap_or_default().to_owned(),
+        respiro: numero("respiro", di_serie.respiro),
+        permesso_min: numero("permessoMin", di_serie.permesso_min),
+    }
 }
 
 /// Le regole salvate di una modalità: `minuti` oppure `fino_alle` (minuti da 0:00, il Sonno).
