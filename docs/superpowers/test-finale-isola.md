@@ -72,6 +72,7 @@ Le decisioni D1–D9 del piano (`docs/superpowers/plans/2026-12-11-assistente-g0
 - Durante il Focus con «Solo Claude ti disturba»: la pillola mostra il conto alla rovescia del Focus (con «+N»); passano comunque solo i permessi di Claude (D25 del piano G2-G3).
 - Il guardiano ferma anche al cambio di scheda nel browser davanti (gancio sui cambi di titolo, solo a guardiano acceso; D15).
 - Picco di RAM/CPU del velo aperto: solo da riportare; ci si ferma solo se a velo chiuso non torna ai valori di riposo.
+- **Velo B (16/12):** fondo Windows a tinta unita + card al centro. Misura di G3.0: a velo aperto +3,6 MB e 1,2 % di CPU; dopo la chiusura resta circa +1,5 MB (primo disegno del testo), accettato.
 
 ---
 
