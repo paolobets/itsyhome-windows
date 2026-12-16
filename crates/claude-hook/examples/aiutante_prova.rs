@@ -12,7 +12,7 @@ use claude_hook::tubo::Destinazione;
 
 fn main() {
     std::panic::set_hook(Box::new(|_| {}));
-    let _ = std::panic::catch_unwind(|| {
+    let codice = std::panic::catch_unwind(|| {
         let destinazione = match (
             std::env::var("ISOLA_PROVA_TUBO"),
             std::env::var_os("ISOLA_PROVA_SERVER"),
@@ -28,7 +28,11 @@ fn main() {
             comando.as_deref(),
             std::io::stdin().lock(),
             std::io::stdout().lock(),
+            std::io::stderr().lock(),
             destinazione.as_ref(),
-        );
-    });
+        )
+    })
+    .unwrap_or(0);
+    // Come `isola-hook.exe`: 2 solo per il risveglio (stdout e stderr già svuotati).
+    std::process::exit(codice);
 }

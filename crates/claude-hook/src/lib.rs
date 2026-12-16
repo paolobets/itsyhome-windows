@@ -16,6 +16,7 @@ pub mod verifica;
 
 pub use barra::{DatiBarra, Limite};
 pub use tubo::{
-    avvia, nome_tubo, Arrivo, AttesaPermesso, ConfigTubo, Contenuto, Decisione, ErroreAvvio,
-    Gestore, Servitore, ATTESA_MASSIMA,
+    avvia, nome_tubo, Arrivo, AttesaPermesso, AttesaRisposta, ConfigTubo, Contenuto, Decisione,
+    ErroreAvvio, Gestore, RispostaUtente, Servitore, ATTESA_MASSIMA, ATTESA_RISPOSTA,
+    ATTESE_MASSIME,
 };

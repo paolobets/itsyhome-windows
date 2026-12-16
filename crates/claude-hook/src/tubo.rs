@@ -2,7 +2,8 @@
 //! all'utente corrente. Isola è il server ([`avvia`]); l'aiutante `isola-hook.exe` è il cliente
 //! ([`collega`]).
 //!
-//! Chi serve non decide nulla: eventi, permessi e barre passano al [`Gestore`]. Le connessioni
+//! Chi serve non decide nulla: eventi, permessi, attese di risposta e barre passano al [`Gestore`]
+//! (anche il tetto `ATTESE_MASSIME` lo tiene lui). Le connessioni
 //! rifiutate non lo vedono mai; il servitore le conta (`rifiutate`) e lo avvisa (`rifiutata`).
 //!
 //! ## Fatti verificati sulla documentazione (18/11/2026, non da memoria)
@@ -17,7 +18,9 @@
 //! - `async: true` (solo `type: "command"`): Claude non aspetta; `decision`,
 //!   `permissionDecision`, `continue` non hanno effetto, **ma** `additionalContext` e
 //!   `systemMessage` dell'output arrivano a Claude al turno dopo. Per questo l'aiutante non stampa
-//!   mai nulla fuori dalla risposta a un `PermissionRequest`.
+//!   mai nulla su stdout fuori dalla risposta a un `PermissionRequest`. L'unica altra uscita è il
+//!   risveglio dopo uno `Stop` (H1): testo su stderr e codice 2 (voce `asyncRewake`, vedi
+//!   `installa`), solo dopo `Attendi` e il testo dell'utente arrivati da questo tubo.
 //! - `PermissionRequest`: `hookSpecificOutput.decision.behavior` `"allow"`/`"deny"`, `message` solo
 //!   con `"deny"`; un'uscita 2 non conta.
 //!
@@ -59,10 +62,20 @@ use std::sync::Mutex;
 use std::time::Duration;
 
 use crate::barra::DatiBarra;
-use crate::evento::EventoHook;
+use crate::evento::{DatiEvento, EventoHook};
+
+/// La risposta dell'utente a uno `Stop` in attesa: lo stesso tipo che l'aiutante legge (D11), un
+/// tipo solo per il canale del gestore e per il tubo.
+pub use crate::messaggio::RispostaUtente;
 
 /// Quanto si aspetta una decisione prima di rispondere «nessuna»: sotto i 120 s dell'hook.
 pub const ATTESA_MASSIMA: Duration = Duration::from_secs(115);
+/// Quanto al più resta aperta un'attesa di risposta a uno `Stop` (30 min): sotto il `timeout` della
+/// voce `Stop` (1810 s). Il servitore aspetta `AttesaRisposta::durata`, mai più di questo.
+pub const ATTESA_RISPOSTA: Duration = Duration::from_secs(1800);
+/// Attese di risposta aperte insieme al più. Il tetto lo tiene il gestore (spec §2.5, pre-flight
+/// P9): alla quinta annulla la più vecchia. Il servitore non le conta.
+pub const ATTESE_MASSIME: usize = 4;
 /// Tempo per ricevere il messaggio dopo l'accettazione.
 pub const TEMPO_LETTURA: Duration = Duration::from_secs(2);
 /// Connessioni servite insieme; la successiva si accetta, si conta come rifiutata e si chiude.
@@ -132,6 +145,15 @@ pub struct AttesaPermesso {
     pub decisione: Receiver<Decisione>,
 }
 
+/// Uno `Stop` a cui l'utente può rispondere dall'isola: l'aiutante ha avuto `Attendi` e il gestore
+/// manda sul canale il testo dell'utente o l'annullo. Il servitore aspetta al più
+/// `durata.min(ATTESA_RISPOSTA)`; scaduta, o caduto il canale, manda `Annulla`.
+pub struct AttesaRisposta {
+    pub id: u64,
+    pub risposta: Receiver<RispostaUtente>,
+    pub durata: Duration,
+}
+
 /// Chi riceve ciò che il servitore ha accettato.
 pub trait Gestore: Send + Sync + 'static {
     /// Un evento diverso da `PermissionRequest`: l'aiutante ha già avuto il «ricevuto».
@@ -148,6 +170,22 @@ pub trait Gestore: Send + Sync + 'static {
     /// Il servitore non riesce più a creare istanze del tubo e ha smesso: isola non riceve più
     /// nulla finché non riapre il canale. Arriva dal thread di ascolto, una volta.
     fn canale_perso(&self) {}
+    /// Uno `Stop` (con i suoi dati): `Some` apre un'attesa di risposta e l'aiutante riceve
+    /// `Attendi`; `None` = «ricevuto» come per ogni evento. Arriva sul thread della connessione
+    /// **prima** di `evento_con_dati` e deve decidere subito (l'aiutante aspetta la risposta al
+    /// più 300 ms). Di serie nessuna attesa.
+    fn attesa(&self, _a: &Arrivo, _d: &DatiEvento) -> Option<AttesaRisposta> {
+        None
+    }
+    /// L'attesa `id` è finita (risposta consegnata, annullata, scaduta, aiutante sparito o
+    /// servitore fermato): arriva una volta per ogni attesa aperta.
+    fn attesa_finita(&self, _id: u64) {}
+    /// Un evento diverso da `PermissionRequest` con i dati che l'aiutante ha mandato accanto
+    /// (`DatiEvento::default()` se non ne ha mandati). Di serie i dati si lasciano e l'evento va a
+    /// `evento`.
+    fn evento_con_dati(&self, a: Arrivo, _d: DatiEvento) {
+        self.evento(a)
+    }
 }
 
 /// Come servire.
@@ -228,6 +266,20 @@ impl Canale {
         #[cfg(windows)]
         {
             sys::leggi(&self.h, 4096, Some(tempo), None).ok()
+        }
+        #[cfg(not(windows))]
+        {
+            let _ = tempo;
+            None
+        }
+    }
+
+    /// La risposta dell'utente dopo `Attendi` (al più `RISPOSTA_MASSIMA` byte) entro `tempo`.
+    /// Server che chiude o tempo scaduto → `None`.
+    pub fn ricevi_risposta(&self, tempo: Duration) -> Option<Vec<u8>> {
+        #[cfg(windows)]
+        {
+            sys::leggi(&self.h, crate::messaggio::RISPOSTA_MASSIMA, Some(tempo), None).ok()
         }
         #[cfg(not(windows))]
         {
@@ -703,11 +755,11 @@ mod server {
 
     use super::sys::{self, Collegamento, Descrittore, EventoWin, Maniglia};
     use super::{
-        Arrivo, ConfigTubo, Contenuto, Decisione, ErroreAvvio, Gestore, SessioniViste,
-        CONNESSIONI_MASSIME, PASSO_ATTESA, TEMPO_LETTURA,
+        Arrivo, AttesaRisposta, ConfigTubo, Contenuto, Decisione, ErroreAvvio, Gestore,
+        SessioniViste, ATTESA_RISPOSTA, CONNESSIONI_MASSIME, PASSO_ATTESA, TEMPO_LETTURA,
     };
-    use crate::evento::TipoEvento;
-    use crate::messaggio::{Richiesta, Risposta, MESSAGGIO_MASSIMO};
+    use crate::evento::{DatiEvento, TipoEvento};
+    use crate::messaggio::{Richiesta, Risposta, RispostaUtente, MESSAGGIO_MASSIMO};
     use crate::verifica;
 
     /// Come si crea un'istanza del tubo (`prima`, descrittore). In produzione è `sys::crea_istanza`;
@@ -941,30 +993,89 @@ mod server {
                     catena_mittente: Vec::new(),
                 });
             }
-            // I dati accanto all'evento non arrivano ancora al gestore (H1, Task 3).
-            Richiesta::Evento(e) | Richiesta::EventoConDati(e, _) => {
-                // La catena si prende ora, prima della risposta: l'aiutante è ancora collegato.
-                let catena_mittente = if ctx.sessioni.nuova(&e.sessione) {
-                    verifica::catena_processi(pid)
-                } else {
-                    Vec::new()
-                };
-                let permesso = e.tipo == TipoEvento::PermissionRequest;
-                let arrivo = Arrivo {
-                    contenuto: Contenuto::Evento(e),
-                    sequenza,
-                    catena_mittente,
-                };
-                if permesso {
-                    attendi_permesso(h, ctx, arrivo);
-                } else {
-                    rispondi(h, ctx, Risposta::Ricevuto);
-                    ctx.gestore.evento(arrivo);
-                }
-            }
+            Richiesta::Evento(e) => evento(h, ctx, sequenza, pid, e, DatiEvento::default()),
+            Richiesta::EventoConDati(e, dati) => evento(h, ctx, sequenza, pid, e, dati),
         }
         aspetta_chiusura(h, ctx);
         Ok(())
+    }
+
+    /// Un evento accettato, con i suoi dati (vuoti se l'aiutante non ne ha mandati).
+    fn evento(
+        h: &Maniglia,
+        ctx: &Contesto,
+        sequenza: u64,
+        pid: u32,
+        e: crate::evento::EventoHook,
+        dati: DatiEvento,
+    ) {
+        // La catena si prende ora, prima della risposta: l'aiutante è ancora collegato.
+        let catena_mittente = if ctx.sessioni.nuova(&e.sessione) {
+            verifica::catena_processi(pid)
+        } else {
+            Vec::new()
+        };
+        let tipo = e.tipo;
+        let arrivo = Arrivo {
+            contenuto: Contenuto::Evento(e),
+            sequenza,
+            catena_mittente,
+        };
+        // Un permesso non ha dati (`DatiEvento::convalida`): il suo ramo resta quello di M3.
+        if tipo == TipoEvento::PermissionRequest {
+            return attendi_permesso(h, ctx, arrivo);
+        }
+        let attesa = if tipo == TipoEvento::Stop {
+            ctx.gestore.attesa(&arrivo, &dati)
+        } else {
+            None
+        };
+        match attesa {
+            Some(a) => attendi_risposta(h, ctx, arrivo, dati, a),
+            None => {
+                rispondi(h, ctx, Risposta::Ricevuto);
+                ctx.gestore.evento_con_dati(arrivo, dati);
+            }
+        }
+    }
+
+    /// Uno `Stop` con un'attesa aperta dal gestore: `Attendi` all'aiutante, poi a passi di
+    /// `PASSO_ATTESA` (D7) finché arriva una risposta sul canale, il canale cade, l'attesa scade
+    /// (`durata`, al più `ATTESA_RISPOSTA`), l'aiutante chiude o il servitore si ferma. In ogni
+    /// caso, alla fine, `attesa_finita`.
+    fn attendi_risposta(
+        h: &Maniglia,
+        ctx: &Contesto,
+        arrivo: Arrivo,
+        dati: DatiEvento,
+        attesa: AttesaRisposta,
+    ) {
+        rispondi(h, ctx, Risposta::Attendi);
+        ctx.gestore.evento_con_dati(arrivo, dati);
+        let durata = attesa.durata.min(ATTESA_RISPOSTA);
+        let inizio = Instant::now();
+        // Che cosa mandare quando il ciclo finisce; `None` = niente (aiutante sparito o fermo).
+        let risposta: Option<RispostaUtente> = loop {
+            if ctx.fermato() || sys::chiuso(h) {
+                break None;
+            }
+            let resto = durata.saturating_sub(inizio.elapsed());
+            if resto.is_zero() {
+                break Some(RispostaUtente::Annulla);
+            }
+            match attesa.risposta.recv_timeout(PASSO_ATTESA.min(resto)) {
+                Ok(r) => break Some(r),
+                Err(RecvTimeoutError::Disconnected) => break Some(RispostaUtente::Annulla),
+                Err(RecvTimeoutError::Timeout) => {}
+            }
+        };
+        if let Some(r) = risposta {
+            // Un testo oltre il limite l'aiutante lo scarterebbe: vale un annullo.
+            if let Some(b) = r.in_byte().or_else(|| RispostaUtente::Annulla.in_byte()) {
+                let _ = sys::scrivi(h, &b, TEMPO_LETTURA, Some(&ctx.fermo_ev));
+            }
+        }
+        ctx.gestore.attesa_finita(attesa.id);
     }
 
     fn attendi_permesso(h: &Maniglia, ctx: &Contesto, arrivo: Arrivo) {

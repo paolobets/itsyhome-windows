@@ -649,3 +649,327 @@ fn etichetta_d_integrita_del_tubo() {
         "un tubo a bassa integrità non è un server valido"
     );
 }
+
+// ---------------------------------------------------------------------------------------------
+// Attese di risposta a uno `Stop` (H1, Task 3). Gestore di prova nuovo, `ConAttese`: `Registro`,
+// `Modo`, `config`, `evento` e `invia` servono al test dei permessi e non cambiano (pre-flight P25).
+
+/// Apre un'attesa per ogni `Stop` (durata scelta dal test) e registra tutto; il test risponde dai
+/// mittenti. I permessi si consentono subito.
+struct ConAttese {
+    durata: Duration,
+    /// `(arrivo, dati)` di ogni `evento_con_dati`.
+    eventi: Mutex<Vec<(Arrivo, DatiEvento)>>,
+    /// `evento` chiamato direttamente (non deve succedere: `evento_con_dati` è scritto).
+    eventi_nudi: AtomicUsize,
+    /// `(id, domanda)` di ogni attesa aperta.
+    attese: Mutex<Vec<(u64, bool)>>,
+    mittenti: Mutex<Vec<(u64, Sender<RispostaUtente>)>>,
+    finite: Mutex<Vec<u64>>,
+    permessi: AtomicUsize,
+    prossimo_id: AtomicUsize,
+}
+
+impl ConAttese {
+    fn nuovo(durata: Duration) -> Arc<ConAttese> {
+        Arc::new(ConAttese {
+            durata,
+            eventi: Mutex::new(Vec::new()),
+            eventi_nudi: AtomicUsize::new(0),
+            attese: Mutex::new(Vec::new()),
+            mittenti: Mutex::new(Vec::new()),
+            finite: Mutex::new(Vec::new()),
+            permessi: AtomicUsize::new(0),
+            prossimo_id: AtomicUsize::new(1),
+        })
+    }
+    /// Manda `r` all'attesa `id` come farebbe isola.
+    fn rispondi(&self, id: u64, r: RispostaUtente) {
+        let m = self.mittenti.lock().unwrap();
+        let (_, tx) = m.iter().find(|(i, _)| *i == id).expect("attesa aperta");
+        tx.send(r).unwrap();
+    }
+    fn finite(&self) -> Vec<u64> {
+        let mut f = self.finite.lock().unwrap().clone();
+        f.sort_unstable();
+        f
+    }
+}
+
+impl Gestore for ConAttese {
+    fn evento(&self, _a: Arrivo) {
+        self.eventi_nudi.fetch_add(1, Ordering::SeqCst);
+    }
+    fn evento_con_dati(&self, a: Arrivo, d: DatiEvento) {
+        self.eventi.lock().unwrap().push((a, d));
+    }
+    fn permesso(&self, _a: Arrivo) -> Option<AttesaPermesso> {
+        self.permessi.fetch_add(1, Ordering::SeqCst);
+        let (tx, rx) = std::sync::mpsc::channel();
+        tx.send(Decisione::Consenti).unwrap();
+        Some(AttesaPermesso {
+            id: 1000,
+            decisione: rx,
+        })
+    }
+    fn abbandonato(&self, _id: u64) {}
+    fn barra(&self, _a: Arrivo) {}
+    fn attesa(&self, _a: &Arrivo, d: &DatiEvento) -> Option<AttesaRisposta> {
+        let id = self.prossimo_id.fetch_add(1, Ordering::SeqCst) as u64;
+        let (tx, rx) = std::sync::mpsc::channel();
+        self.attese.lock().unwrap().push((id, d.domanda));
+        self.mittenti.lock().unwrap().push((id, tx));
+        Some(AttesaRisposta {
+            id,
+            risposta: rx,
+            durata: self.durata,
+        })
+    }
+    fn attesa_finita(&self, id: u64) {
+        self.finite.lock().unwrap().push(id);
+    }
+}
+
+/// Un servitore con nome unico e il gestore `ConAttese`.
+fn avvia_con_attese(g: &Arc<ConAttese>) -> (Servitore, String) {
+    let nome = nome_di_prova();
+    let s = avvia(
+        config(&nome, exe(), ATTESA_MASSIMA),
+        g.clone() as Arc<dyn Gestore>,
+    )
+    .expect("avvio");
+    (s, nome)
+}
+
+/// Un evento con i dati accanto (come l'aiutante quando non sono vuoti).
+fn evento_con_dati(id: &str, tipo: TipoEvento, dati: DatiEvento) -> Vec<u8> {
+    let e = EventoHook {
+        sessione: id.into(),
+        tipo,
+        cartella: "progetto".into(),
+        strumento: None,
+        notifica: None,
+        errore: None,
+        riassunto: None,
+    };
+    Richiesta::EventoConDati(e, dati).in_byte().unwrap()
+}
+
+/// Un cliente che manda uno `Stop` e riceve la prima risposta (deve essere `Attendi`).
+fn stop_in_attesa(nome: &str, sessione: &str) -> Canale {
+    let c = cliente(nome);
+    assert!(c.manda(&evento(sessione, TipoEvento::Stop), Duration::from_secs(2)));
+    let prima = c.ricevi(Duration::from_secs(5)).and_then(|b| Risposta::da_byte(&b));
+    assert_eq!(prima, Some(Risposta::Attendi), "{sessione}");
+    c
+}
+
+/// La risposta dell'utente letta come la legge l'aiutante.
+fn risposta_utente(c: &Canale, secondi: u64) -> Option<RispostaUtente> {
+    c.ricevi_risposta(Duration::from_secs(secondi))
+        .and_then(|b| RispostaUtente::da_byte_risposta(&b))
+}
+
+#[test]
+fn attesa_aperta_e_testo_consegnato() {
+    let g = ConAttese::nuovo(ATTESA_RISPOSTA);
+    let (s, nome) = avvia_con_attese(&g);
+    let c = stop_in_attesa(&nome, "s1");
+    assert!(aspetta(|| g.eventi.lock().unwrap().len() == 1, 3));
+    assert!(g.finite().is_empty(), "l'attesa è ancora aperta");
+    g.rispondi(1, RispostaUtente::Testo("ciao".into()));
+    assert_eq!(
+        risposta_utente(&c, 5),
+        Some(RispostaUtente::Testo("ciao".into()))
+    );
+    drop(c);
+    assert!(aspetta(|| g.finite() == [1], 3), "{:?}", g.finite());
+    std::thread::sleep(Duration::from_millis(100));
+    assert_eq!(g.finite(), [1], "una volta sola");
+    assert_eq!(g.attese.lock().unwrap().len(), 1);
+    assert_eq!(g.eventi.lock().unwrap().len(), 1);
+    assert_eq!(g.eventi_nudi.load(Ordering::SeqCst), 0);
+    assert_eq!(s.rifiutate(), 0);
+}
+
+#[test]
+fn senza_attesa_risponde_ricevuto() {
+    // `Registro` non scrive `attesa` né `evento_con_dati`: «ricevuto», e lo `Stop` arriva a
+    // `evento` anche con i dati accanto.
+    let g = Registro::nuovo(Modo::Subito);
+    let (s, nome) = avvia_prova(&g, ATTESA_MASSIMA);
+    let con_domanda = DatiEvento {
+        domanda: true,
+        ..DatiEvento::default()
+    };
+    for messaggio in [
+        evento("s1", TipoEvento::Stop),
+        evento_con_dati("s2", TipoEvento::Stop, con_domanda),
+    ] {
+        assert_eq!(invia(&nome, &messaggio), Some(Risposta::Ricevuto));
+    }
+    assert!(aspetta(|| g.eventi.lock().unwrap().len() == 2, 3));
+    assert_eq!(s.rifiutate(), 0);
+    // `ConAttese` non apre attese fuori dallo `Stop`: «ricevuto» e i dati al gestore.
+    let g = ConAttese::nuovo(ATTESA_RISPOSTA);
+    let (_s, nome) = avvia_con_attese(&g);
+    let richiesta = DatiEvento {
+        richiesta: Some("fai i test".into()),
+        ..DatiEvento::default()
+    };
+    assert_eq!(
+        invia(
+            &nome,
+            &evento_con_dati("s1", TipoEvento::UserPromptSubmit, richiesta.clone())
+        ),
+        Some(Risposta::Ricevuto)
+    );
+    assert_eq!(
+        invia(&nome, &evento("s1", TipoEvento::PreToolUse)),
+        Some(Risposta::Ricevuto)
+    );
+    assert!(aspetta(|| g.eventi.lock().unwrap().len() == 2, 3));
+    let mut eventi = g.eventi.lock().unwrap().clone();
+    eventi.sort_by_key(|(a, _)| a.sequenza);
+    assert_eq!(eventi[0].1, richiesta);
+    assert!(eventi[1].1.vuoto());
+    assert!(g.attese.lock().unwrap().is_empty());
+}
+
+#[test]
+fn quattro_attese_aperte_e_il_permesso_passa() {
+    let g = ConAttese::nuovo(ATTESA_RISPOSTA);
+    let (s, nome) = avvia_con_attese(&g);
+    // Uno alla volta: l'attesa `i + 1` è del cliente `i`.
+    let aperte: Vec<Canale> = (0..ATTESE_MASSIME)
+        .map(|i| stop_in_attesa(&nome, &format!("s{i}")))
+        .collect();
+    assert_eq!(g.attese.lock().unwrap().len(), ATTESE_MASSIME);
+    // Il permesso passa con le quattro attese aperte.
+    assert_eq!(
+        invia(&nome, &evento("p", TipoEvento::PermissionRequest)),
+        Some(Risposta::Consenti)
+    );
+    assert_eq!(s.rifiutate(), 0);
+    assert!(g.finite().is_empty());
+    // L'annullo del gestore chiude subito la sua attesa (il tetto nel gestore manda questo).
+    let inizio = Instant::now();
+    g.rispondi(1, RispostaUtente::Annulla);
+    assert_eq!(risposta_utente(&aperte[0], 5), Some(RispostaUtente::Annulla));
+    assert!(inizio.elapsed() < Duration::from_secs(1), "{:?}", inizio.elapsed());
+    assert!(aspetta(|| g.finite() == [1], 3), "{:?}", g.finite());
+    // Le altre restano aperte e una nuova si apre ancora.
+    let quinta = stop_in_attesa(&nome, "s-nuova");
+    assert_eq!(g.finite(), [1]);
+    drop(quinta);
+    drop(aperte);
+    assert!(aspetta(|| g.finite() == [1, 2, 3, 4, 5], 3), "{:?}", g.finite());
+}
+
+#[test]
+fn attesa_scaduta_annulla() {
+    let g = ConAttese::nuovo(Duration::from_secs(1));
+    let (_s, nome) = avvia_con_attese(&g);
+    let inizio = Instant::now();
+    let c = stop_in_attesa(&nome, "s1");
+    assert_eq!(risposta_utente(&c, 5), Some(RispostaUtente::Annulla));
+    let passato = inizio.elapsed();
+    assert!(passato >= Duration::from_millis(900), "{passato:?}");
+    assert!(passato < Duration::from_secs(3), "{passato:?}");
+    assert!(aspetta(|| g.finite() == [1], 3), "{:?}", g.finite());
+}
+
+#[test]
+fn dati_dell_evento_al_gestore() {
+    let g = ConAttese::nuovo(ATTESA_RISPOSTA);
+    let (s, nome) = avvia_con_attese(&g);
+    let con_domanda = DatiEvento {
+        domanda: true,
+        ..DatiEvento::default()
+    };
+    let c = cliente(&nome);
+    assert!(c.manda(
+        &evento_con_dati("s1", TipoEvento::Stop, con_domanda.clone()),
+        Duration::from_secs(2)
+    ));
+    assert_eq!(
+        c.ricevi(Duration::from_secs(5)).and_then(|b| Risposta::da_byte(&b)),
+        Some(Risposta::Attendi)
+    );
+    assert_eq!(g.attese.lock().unwrap().as_slice(), [(1, true)]);
+    assert!(aspetta(|| g.eventi.lock().unwrap().len() == 1, 3));
+    assert_eq!(g.eventi.lock().unwrap()[0].1, con_domanda);
+    // Uno `Stop` senza dati: `domanda` falsa.
+    let c2 = stop_in_attesa(&nome, "s2");
+    assert_eq!(g.attese.lock().unwrap()[1], (2, false));
+    g.rispondi(1, RispostaUtente::Annulla);
+    g.rispondi(2, RispostaUtente::Annulla);
+    assert_eq!(risposta_utente(&c, 5), Some(RispostaUtente::Annulla));
+    assert_eq!(risposta_utente(&c2, 5), Some(RispostaUtente::Annulla));
+    // Dati storti (una richiesta su uno `Stop`): rifiutato come un messaggio malformato, il
+    // gestore non lo vede.
+    let storti = DatiEvento {
+        richiesta: Some("x".into()),
+        ..DatiEvento::default()
+    };
+    assert_eq!(
+        invia(&nome, &evento_con_dati("s3", TipoEvento::Stop, storti)),
+        None
+    );
+    assert!(aspetta(|| s.rifiutate() == 1, 3), "{}", s.rifiutate());
+    std::thread::sleep(Duration::from_millis(150));
+    assert_eq!(g.attese.lock().unwrap().len(), 2);
+    assert_eq!(g.eventi.lock().unwrap().len(), 2);
+}
+
+#[test]
+fn aiutante_morto_chiude_l_attesa() {
+    let g = ConAttese::nuovo(ATTESA_RISPOSTA);
+    let (_s, nome) = avvia_con_attese(&g);
+    let c = stop_in_attesa(&nome, "s1");
+    assert!(aspetta(|| g.eventi.lock().unwrap().len() == 1, 3));
+    assert!(g.finite().is_empty());
+    drop(c);
+    assert!(aspetta(|| g.finite() == [1], 1), "{:?}", g.finite());
+    // Nessuno può più rispondere a quell'attesa: il canale del gestore è caduto.
+    let m = g.mittenti.lock().unwrap();
+    assert!(m[0].1.send(RispostaUtente::Annulla).is_err());
+}
+
+#[test]
+fn drop_chiude_le_attese() {
+    let g = ConAttese::nuovo(ATTESA_RISPOSTA);
+    let (s, nome) = avvia_con_attese(&g);
+    let c1 = stop_in_attesa(&nome, "s1");
+    let c2 = stop_in_attesa(&nome, "s2");
+    let inizio = Instant::now();
+    drop(s);
+    assert!(
+        inizio.elapsed() < Duration::from_secs(1),
+        "{:?}",
+        inizio.elapsed()
+    );
+    assert!(aspetta(|| g.finite() == [1, 2], 1), "{:?}", g.finite());
+    // Gli aiutanti non ricevono nulla: il server ha chiuso.
+    assert_eq!(risposta_utente(&c1, 1), None);
+    assert_eq!(risposta_utente(&c2, 1), None);
+    drop((c1, c2));
+    assert!(
+        collega(
+            &Destinazione {
+                nome: nome.clone(),
+                server_atteso: exe()
+            },
+            ATTESA_CLIENTE
+        )
+        .is_none(),
+        "nessuno ascolta più"
+    );
+    // Il nome si riprende subito.
+    let g2 = Registro::nuovo(Modo::Subito);
+    let s2 = avvia(
+        config(&nome, exe(), ATTESA_MASSIMA),
+        g2.clone() as Arc<dyn Gestore>,
+    );
+    assert!(s2.is_ok(), "{:?}", s2.err());
+}
