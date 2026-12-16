@@ -1,0 +1,769 @@
+//! Il guardiano nel ponte (G3, Task 3; spec Focus §8): la finestra davanti arriva dal gancio dei
+//! servizi, il guardiano puro (`moduli::guardiano`) decide, e il ponte apre il velo, riduce a icona
+//! («Torna indietro»), lascia stare («Apri comunque») e conta le fermate del giorno.
+//!
+//! **Due veli diversi** (C29). Nel ponte `velo_dal` e `dal_velo_inerte` sono il velo della
+//! ricerca di F5 (il pannello inerte sotto la ricerca). Qui «velo» è la pausa gentile del
+//! guardiano, a schermo intero, dietro il tratto `MostraVelo` (finto nei test, `VeloNullo` in
+//! produzione fino al velo vero di G3.4). Per non confonderli i metodi del ponte si chiamano tutti
+//! `guardiano_*`.
+//!
+//! Effetti fuori dai prestiti (come D26): la decisione si prende dentro il prestito del guardiano,
+//! che si lascia prima di chiamare il velo, la riduzione, la configurazione o la pagina. Dal gancio
+//! (N1, N2 della revisione di G3.2) si passa solo da un timer: i titoli a raffica si raccolgono in
+//! una lettura ogni `RITARDO_TITOLI`, e la callback di sistema non tocca mai i `RefCell` del ponte.
+//!
+//! Titolo ed eseguibile della finestra restano in memoria (T10): su disco vanno solo i conteggi del
+//! giorno (`ConfigFocus.oggi`).
+
+use super::Ponte;
+use crate::attenzione::{livello_massimo, Livello};
+use crate::moduli::guardiano::{conta, Conteggio, Decisione, Finestra, Guardiano, NON_RICHIEDERE};
+use crate::sistema::primo_piano::{FinestraDavanti, RiduciFinestra};
+use casa_core::config::ConfigGuardiano;
+use std::cell::{Cell, RefCell};
+use std::rc::Rc;
+use std::time::{Duration, Instant};
+
+/// Chi mostra il velo del guardiano (vincolo a: nei test è un finto; il vero è di G3.4).
+pub trait MostraVelo {
+    /// Apre il velo per la voce `nome` (dalla lista, mai il titolo grezzo: T5) sul monitor di
+    /// `finestra`; «Apri comunque» si abilita dopo `respiro` e vale per `permesso` (C21).
+    fn apri(&self, nome: &str, finestra: &Finestra, respiro: Duration, permesso: Duration);
+    /// Il respiro è finito: «Apri comunque» si abilita.
+    fn respiro_finito(&self);
+    /// Chiude il velo; `contento` = gli occhi ^ ^ di «Torna indietro».
+    fn chiudi(&self, contento: bool);
+}
+
+/// Il velo che non mostra nulla: quello di produzione finché G3.4 non porta il vero.
+pub struct VeloNullo;
+
+impl MostraVelo for VeloNullo {
+    fn apri(&self, _nome: &str, _finestra: &Finestra, _respiro: Duration, _permesso: Duration) {}
+    fn respiro_finito(&self) {}
+    fn chiudi(&self, _contento: bool) {}
+}
+
+/// N1: i cambi di titolo si raccolgono così (un titolo animato non legge la finestra a ogni passo).
+pub const RITARDO_TITOLI: Duration = Duration::from_millis(250);
+
+/// La sveglia suona appena dopo la scadenza, mai un attimo prima (come `MARGINE_SVEGLIA`).
+const MARGINE: Duration = Duration::from_millis(20);
+
+/// Lo stato del guardiano nel ponte.
+pub(crate) struct StatoGuardiano {
+    guardiano: RefCell<Guardiano>,
+    davanti: RefCell<Rc<dyn FinestraDavanti>>,
+    riduci: RefCell<Rc<dyn RiduciFinestra>>,
+    velo: RefCell<Rc<dyn MostraVelo>>,
+    /// La sveglia singola: fine del respiro, poi `VELO_MASSIMO`; a velo chiuso, il ricontrollo
+    /// dopo «Torna indietro».
+    sveglia: slint::Timer,
+    /// La lettura dal gancio (N1): `RITARDO_TITOLI` per un titolo, subito per il primo piano.
+    dal_gancio: slint::Timer,
+    /// «Apri comunque» è già stato abilitato sul velo aperto.
+    respiro_detto: Cell<bool>,
+    /// L'ultimo `segui_titoli` detto (`None`: ancora nessuno).
+    segue: Cell<Option<bool>>,
+    /// C'era un permesso bloccante all'ultimo cambio delle voci.
+    bloccante: Cell<bool>,
+}
+
+impl StatoGuardiano {
+    /// Dalla configurazione all'avvio, col Focus acceso o spento in MODULI (D22, C16).
+    pub(crate) fn nuovo(c: &ConfigGuardiano, modulo: bool) -> StatoGuardiano {
+        let mut guardiano = Guardiano::da_config(c);
+        guardiano.imposta_modulo(modulo);
+        let (davanti, riduci) = di_serie();
+        StatoGuardiano {
+            guardiano: RefCell::new(guardiano),
+            davanti: RefCell::new(davanti),
+            riduci: RefCell::new(riduci),
+            velo: RefCell::new(Rc::new(VeloNullo)),
+            sveglia: slint::Timer::default(),
+            dal_gancio: slint::Timer::default(),
+            respiro_detto: Cell::new(false),
+            segue: Cell::new(None),
+            bloccante: Cell::new(false),
+        }
+    }
+}
+
+/// La finestra davanti e la riduzione vere (solo Windows: fuori dai test il modulo c'è solo lì).
+#[cfg(not(test))]
+fn di_serie() -> (Rc<dyn FinestraDavanti>, Rc<dyn RiduciFinestra>) {
+    use crate::sistema::primo_piano::{DavantiVera, RiduciVera};
+    (Rc::new(DavantiVera), Rc::new(RiduciVera))
+}
+
+/// Nei test i finti inerti (vincolo a): nessun test legge il desktop vero, nemmeno quelli del
+/// Focus che non mettono i finti del guardiano.
+#[cfg(test)]
+fn di_serie() -> (Rc<dyn FinestraDavanti>, Rc<dyn RiduciFinestra>) {
+    use crate::sistema::primo_piano::finti::{DavantiFinta, RiduciFinta};
+    (Rc::new(DavantiFinta::default()), Rc::new(RiduciFinta::default()))
+}
+
+/// La sveglia del guardiano è suonata (sul thread dell'interfaccia, dal ciclo eventi).
+fn alla_sveglia() {
+    if let Some(p) = super::ponte() {
+        p.guardiano_sveglia_alle(Instant::now());
+    }
+}
+
+impl Ponte {
+    /// Dal gancio dei servizi (N1, N2): `titolo` = un cambio di titolo (letto dopo
+    /// `RITARDO_TITOLI`, senza riarmare: l'ultimo titolo della raffica si legge comunque), altrimenti
+    /// un cambio di primo piano (letto al prossimo giro del ciclo eventi). Solo a guardiano acceso.
+    pub fn guardiano_dal_gancio(&self, titolo: bool) {
+        let g = &self.guardiano;
+        // Dentro la callback di sistema: solo `try_borrow`, una `Cell` e il timer (N2).
+        if !g.guardiano.try_borrow().is_ok_and(|x| x.acceso()) {
+            return;
+        }
+        if titolo && g.dal_gancio.running() {
+            return;
+        }
+        let tra = if titolo { RITARDO_TITOLI } else { Duration::ZERO };
+        g.dal_gancio.start(slint::TimerMode::SingleShot, tra, || {
+            if let Some(p) = super::ponte() {
+                p.guardiano_davanti();
+            }
+        });
+    }
+
+    /// La finestra davanti: se il guardiano è acceso, nessun permesso aspetta e nessun velo è
+    /// aperto, la legge e, se corrisponde, apre il velo e conta una fermata.
+    pub fn guardiano_davanti(&self) {
+        self.guardiano_davanti_alle(Instant::now());
+    }
+
+    pub(crate) fn guardiano_davanti_alle(&self, ora: Instant) {
+        let g = &self.guardiano;
+        g.dal_gancio.stop();
+        // Spento o col velo già aperto (T1) non si legge nemmeno il titolo.
+        if !g.guardiano.try_borrow().is_ok_and(|x| x.acceso() && !x.velo_aperto()) {
+            return;
+        }
+        // Spec §3, §8.1: mai col permesso che aspetta.
+        let bloccante = match self.attese.try_borrow() {
+            Ok(a) => livello_massimo(&a) == Some(Livello::Bloccante),
+            Err(_) => return,
+        };
+        if bloccante {
+            return;
+        }
+        let davanti = g.davanti.borrow().clone();
+        // `None` (nessuna finestra, esclusa o illeggibile) è un caso normale: nessun log (T10).
+        let Some(f) = davanti.leggi() else { return };
+        let aperto = match g.guardiano.try_borrow_mut() {
+            Ok(mut x) => match x.davanti(f, false, ora) {
+                Decisione::Apri { voce, finestra } => Some((voce, finestra, x.respiro(), x.permesso())),
+                Decisione::Niente => None,
+            },
+            Err(_) => return,
+        };
+        let Some((voce, finestra, respiro, permesso)) = aperto else { return };
+        g.respiro_detto.set(false);
+        let velo = g.velo.borrow().clone();
+        velo.apri(&voce.nome, &finestra, respiro, permesso);
+        self.guardiano_arma_sveglia(ora);
+        self.guardiano_conta(Conteggio::Fermata);
+    }
+
+    /// «Torna indietro»: riduce a icona la finestra del velo (D23 la ricontrolla in `riduci`; un
+    /// rifiuto è un caso normale), chiude il velo contento e conta. Poi ricontrolla dopo
+    /// `NON_RICHIEDERE`, anche senza un evento nuovo (nota di G3.1): una finestra che la riduzione
+    /// non ha tolto (UIPI) o che torna subito davanti si ferma di nuovo.
+    #[allow(dead_code)] // tolto in G3.4 (il velo vero lo collega)
+    pub fn guardiano_indietro(&self) {
+        let g = &self.guardiano;
+        let Some(f) = g.guardiano.try_borrow_mut().ok().and_then(|mut x| x.indietro()) else { return };
+        let riduci = g.riduci.borrow().clone();
+        // `false` (finestra cambiata, sparita, elevata) è un caso normale: nessun errore né log.
+        riduci.riduci(&f);
+        let velo = g.velo.borrow().clone();
+        velo.chiudi(true);
+        g.sveglia.start(slint::TimerMode::SingleShot, NON_RICHIEDERE + MARGINE, alla_sveglia);
+        self.guardiano_conta(Conteggio::Indietro);
+    }
+
+    /// «Apri comunque»: vale solo dopo che il respiro è finito (la sveglia l'ha abilitato).
+    #[allow(dead_code)] // tolto in G3.4 (il velo vero lo collega)
+    pub fn guardiano_comunque(&self) {
+        self.guardiano_comunque_alle(Instant::now());
+    }
+
+    /// «Apri comunque» all'istante `ora`: prima che la sveglia abbia abilitato il pulsante (T8) o
+    /// prima della fine del respiro non fa nulla e il velo resta aperto.
+    pub(crate) fn guardiano_comunque_alle(&self, ora: Instant) {
+        let g = &self.guardiano;
+        if !g.respiro_detto.get() {
+            return;
+        }
+        if !g.guardiano.try_borrow_mut().is_ok_and(|mut x| x.comunque(ora)) {
+            return;
+        }
+        g.sveglia.stop();
+        let velo = g.velo.borrow().clone();
+        velo.chiudi(false);
+        self.guardiano_conta(Conteggio::Comunque);
+    }
+
+    /// Chiude il velo senza scelta e senza contare: permesso bloccante, `VELO_MASSIMO`, Focus o
+    /// guardiano spento, uscita da isola. Senza velo nulla.
+    pub(crate) fn guardiano_chiudi_senza_scelta(&self) {
+        let g = &self.guardiano;
+        let chiuso = g.guardiano.try_borrow_mut().is_ok_and(|mut x| {
+            let aperto = x.velo_aperto();
+            x.chiudi_senza_scelta();
+            aperto
+        });
+        if !chiuso {
+            return;
+        }
+        g.sveglia.stop();
+        let velo = g.velo.borrow().clone();
+        velo.chiudi(false);
+    }
+
+    /// Una modalità con «Blocca» è partita o finita (C5, attraverso `EffettiIsola`).
+    pub(crate) fn guardiano_da_focus(&self, acceso: bool) {
+        self.guardiano_cambia(true, |x| x.imposta_focus(acceso));
+    }
+
+    /// Il Focus acceso o spento in MODULI (D22, C16).
+    pub(crate) fn guardiano_modulo(&self, attivo: bool) {
+        self.guardiano_cambia(true, |x| x.imposta_modulo(attivo));
+    }
+
+    /// C23: le Impostazioni del guardiano cambiate (G3.5 la collega). Liste e durate si aggiornano
+    /// sul posto: il velo aperto resta, col suo respiro, anche se il guardiano si spegne.
+    #[allow(dead_code)] // tolto in G3.5
+    pub fn guardiano_config_cambiata(&self) {
+        let c = self.casa.con_config(|c| c.focus.guardiano.clone());
+        self.guardiano_cambia(false, |x| x.aggiorna_da_config(&c));
+        // «Blocca…» della pagina dice i siti accesi.
+        self.segui_pagina_focus();
+    }
+
+    /// Le voci in attesa sono cambiate: un bloccante chiude il velo; risolto l'ultimo, la finestra
+    /// ancora davanti si ricontrolla (spec §8.1: «si aspetta che sia risolto»).
+    pub(crate) fn guardiano_voci_cambiate(&self) {
+        let bloccante = self.bloccante_in_attesa();
+        let prima = self.guardiano.bloccante.replace(bloccante);
+        if bloccante {
+            self.guardiano_chiudi_senza_scelta();
+        } else if prima {
+            self.guardiano_davanti();
+        }
+    }
+
+    /// N3: i servizi (ri)partiti hanno il gancio nuovo: il gancio dei titoli si ridice (prima, senza
+    /// gancio, `segui_titoli` non ha fatto nulla; `Drop` del gancio l'ha spento) e la finestra
+    /// davanti si guarda.
+    pub fn guardiano_risegui(&self) {
+        self.guardiano_segui(true);
+        self.guardiano_davanti();
+    }
+
+    /// Cambia il guardiano con `f`. Se si spegne, con `chiudi` il velo aperto si chiude senza
+    /// scelta (Focus fermato, Focus spento in MODULI: nota di G3.1); le Impostazioni (C23) lo
+    /// lasciano. Il gancio dei titoli segue `acceso()` (C15) e, appena acceso, la finestra davanti
+    /// si guarda subito (una scheda YouTube già davanti non aspetta un evento).
+    fn guardiano_cambia(&self, chiudi: bool, f: impl FnOnce(&mut Guardiano)) {
+        let Ok((prima, dopo)) = self.guardiano.guardiano.try_borrow_mut().map(|mut x| {
+            let prima = x.acceso();
+            f(&mut x);
+            (prima, x.acceso())
+        }) else {
+            return;
+        };
+        if chiudi && prima && !dopo {
+            self.guardiano_chiudi_senza_scelta();
+        }
+        if !dopo {
+            self.guardiano.dal_gancio.stop();
+        }
+        self.guardiano_segui(false);
+        if dopo && !prima {
+            self.guardiano_davanti();
+        }
+    }
+
+    /// C15: il gancio dei titoli segue `Guardiano::acceso()`; si dice solo quando cambia, o sempre
+    /// con `forza` (servizi ripartiti, N3).
+    fn guardiano_segui(&self, forza: bool) {
+        let g = &self.guardiano;
+        let Ok(acceso) = g.guardiano.try_borrow().map(|x| x.acceso()) else { return };
+        if forza || g.segue.get() != Some(acceso) {
+            g.segue.set(Some(acceso));
+            let davanti = g.davanti.borrow().clone();
+            davanti.segui_titoli(acceso);
+        }
+    }
+
+    /// La sveglia singola alla prossima scadenza del velo aperto (fine del respiro, poi
+    /// `VELO_MASSIMO`); senza velo ferma.
+    fn guardiano_arma_sveglia(&self, ora: Instant) {
+        let g = &self.guardiano;
+        let tra = g.guardiano.try_borrow().ok().and_then(|x| x.scadenza(ora));
+        match tra {
+            Some(t) => g.sveglia.start(slint::TimerMode::SingleShot, t + MARGINE, alla_sveglia),
+            None => g.sveglia.stop(),
+        }
+    }
+
+    /// La sveglia singola all'istante `ora`. A velo chiuso è il ricontrollo dopo «Torna indietro».
+    /// A velo aperto: dopo `VELO_MASSIMO` si chiude senza contare (D18, T1); a respiro finito
+    /// «Apri comunque» si abilita (una volta), e la sveglia si riarma.
+    pub(crate) fn guardiano_sveglia_alle(&self, ora: Instant) {
+        let g = &self.guardiano;
+        let Ok((aperto, finito, scaduto)) =
+            g.guardiano.try_borrow().map(|x| (x.velo_aperto(), x.respiro_finito(ora), x.scadenza(ora) == Some(Duration::ZERO)))
+        else {
+            return;
+        };
+        if !aperto {
+            self.guardiano_davanti_alle(ora);
+            return;
+        }
+        if scaduto {
+            self.guardiano_chiudi_senza_scelta();
+            return;
+        }
+        if finito && !g.respiro_detto.replace(true) {
+            let velo = g.velo.borrow().clone();
+            velo.respiro_finito();
+        }
+        self.guardiano_arma_sveglia(ora);
+    }
+
+    /// D20: conta nei conteggi del giorno (data locale dell'orologio del Focus) e la pagina segue.
+    /// Sul disco vanno solo data e numeri (T10).
+    fn guardiano_conta(&self, cosa: Conteggio) {
+        let data = self.focus_data_di_oggi();
+        self.casa.aggiorna_config(|c| conta(&mut c.focus.oggi, &data, cosa));
+        self.segui_pagina_focus();
+    }
+
+    /// I finti della finestra davanti, della riduzione e del velo, su un solo registro di chiamate
+    /// («segui_titoli true», «apri YouTube 5s 5min», «respiro_finito», «riduci 10», «chiudi
+    /// contento», «chiudi»), che restituisce. `davanti`: la finestra che il finto legge.
+    #[cfg(test)]
+    pub(crate) fn con_guardiano(&self, davanti: Rc<RefCell<Option<Finestra>>>) -> Rc<RefCell<Vec<String>>> {
+        let note = Rc::new(RefCell::new(Vec::new()));
+        let finto = Rc::new(test::Finto { davanti, note: note.clone() });
+        *self.guardiano.davanti.borrow_mut() = finto.clone();
+        *self.guardiano.riduci.borrow_mut() = finto.clone();
+        *self.guardiano.velo.borrow_mut() = finto;
+        note
+    }
+}
+
+#[cfg(test)]
+mod test {
+    use super::*;
+    use crate::arbitro::Mostra;
+    use crate::attenzione::voce_di_prova;
+    use crate::moduli::focus::{Adesso, AVVIA, FERMA};
+    use crate::ponte::con_focus::EffettiIsola;
+    use crate::ponte::test::{ponte_di_prova, ponte_di_prova_con};
+    use casa_core::config::{Config, ConfigFocus};
+    use chrono::{NaiveDate, NaiveDateTime};
+
+    /// Il finto unico: finestra davanti, riduzione e velo annotano sullo stesso registro.
+    pub(super) struct Finto {
+        pub(super) davanti: Rc<RefCell<Option<Finestra>>>,
+        pub(super) note: Rc<RefCell<Vec<String>>>,
+    }
+
+    impl FinestraDavanti for Finto {
+        fn leggi(&self) -> Option<Finestra> {
+            self.davanti.borrow().clone()
+        }
+        fn segui_titoli(&self, acceso: bool) {
+            self.note.borrow_mut().push(format!("segui_titoli {acceso}"));
+        }
+    }
+
+    impl RiduciFinestra for Finto {
+        fn riduci(&self, f: &Finestra) -> bool {
+            self.note.borrow_mut().push(format!("riduci {}", f.hwnd));
+            true
+        }
+    }
+
+    impl MostraVelo for Finto {
+        fn apri(&self, nome: &str, _finestra: &Finestra, respiro: Duration, permesso: Duration) {
+            self.note.borrow_mut().push(format!("apri {nome} {}s {}min", respiro.as_secs(), permesso.as_secs() / 60));
+        }
+        fn respiro_finito(&self) {
+            self.note.borrow_mut().push("respiro_finito".into());
+        }
+        fn chiudi(&self, contento: bool) {
+            self.note.borrow_mut().push(if contento { "chiudi contento".into() } else { "chiudi".into() });
+        }
+    }
+
+    fn finestra(hwnd: isize, exe: &str, titolo: &str) -> Finestra {
+        Finestra { hwnd, pid: 20, exe: exe.into(), titolo: titolo.into() }
+    }
+
+    fn youtube() -> Finestra {
+        finestra(10, "chrome.exe", "YouTube - Google Chrome")
+    }
+
+    fn reddit() -> Finestra {
+        finestra(11, "chrome.exe", "Reddit - Google Chrome")
+    }
+
+    fn note(n: &RefCell<Vec<String>>) -> Vec<String> {
+        std::mem::take(&mut *n.borrow_mut())
+    }
+
+    fn secondi(s: u64) -> Duration {
+        Duration::from_secs(s)
+    }
+
+    /// La configurazione con «Guardiano sempre acceso» (e il resto di serie).
+    fn sempre() -> String {
+        let mut focus = ConfigFocus::default();
+        focus.guardiano.sempre = true;
+        serde_json::to_string(&Config { focus, ..Config::default() }).unwrap()
+    }
+
+    /// Il ponte di prova (con ciò che deve vivere quanto lui), la finestra davanti del finto e il
+    /// registro delle chiamate.
+    type Prova = (crate::ponte::test::Spegni, Rc<Ponte>, crate::Pillola, tempfile::TempDir, Rc<RefCell<Option<Finestra>>>, Rc<RefCell<Vec<String>>>);
+
+    /// Un ponte di prova col guardiano «sempre» acceso, i finti e `f` davanti.
+    fn con_sempre(f: Option<Finestra>) -> Prova {
+        let (s, p, pillola, d) = ponte_di_prova_con(Some(&sempre()));
+        let davanti = Rc::new(RefCell::new(f));
+        let n = p.con_guardiano(davanti.clone());
+        (s, p, pillola, d, davanti, n)
+    }
+
+    /// I conteggi del giorno salvati: (fermate, indietro, comunque).
+    fn conteggi(p: &Ponte) -> (u32, u32, u32) {
+        p.casa.con_config(|c| (c.focus.oggi.fermate, c.focus.oggi.indietro, c.focus.oggi.comunque))
+    }
+
+    fn scarto_fisso(_: NaiveDateTime) -> i32 {
+        60
+    }
+
+    /// Il 15/12/2026 alle 14:52 locali.
+    fn adesso() -> Rc<Cell<Adesso>> {
+        let locale = NaiveDate::from_ymd_opt(2026, 12, 15).unwrap().and_hms_opt(14, 52, 0).unwrap();
+        Rc::new(Cell::new(Adesso { unix_ms: locale.and_utc().timestamp_millis() - 3_600_000, locale, scarto: scarto_fisso }))
+    }
+
+    /// Una fermata e «Torna indietro»: il velo dice YouTube, 5 s di respiro e 5 minuti di «Apri
+    /// comunque» (C21); «Torna indietro» riduce la stessa finestra e chiude contento.
+    #[test]
+    fn fermata_e_torna_indietro() {
+        let (_s, p, _pl, _d, _davanti, n) = con_sempre(Some(youtube()));
+        let t = Instant::now();
+        p.guardiano_davanti_alle(t);
+        assert_eq!(note(&n), ["apri YouTube 5s 5min"]);
+        assert_eq!(conteggi(&p), (1, 0, 0));
+        assert!(p.guardiano.sveglia.running(), "la sveglia del respiro");
+        p.guardiano_indietro();
+        assert_eq!(note(&n), ["riduci 10", "chiudi contento"]);
+        assert_eq!(conteggi(&p), (1, 1, 0));
+        // Un secondo «Torna indietro» a velo chiuso non fa nulla.
+        p.guardiano_indietro();
+        assert!(note(&n).is_empty());
+        assert_eq!(conteggi(&p), (1, 1, 0));
+    }
+
+    /// Nota di G3.1: dopo «Torna indietro» la finestra rimessa davanti entro 2,5 s (riduzione
+    /// rifiutata da UIPI o ripristinata subito) si ricontrolla senza un evento nuovo.
+    #[test]
+    fn indietro_ricontrolla_dopo_due_secondi_e_mezzo() {
+        let (_s, p, _pl, _d, davanti, n) = con_sempre(Some(youtube()));
+        let t = Instant::now();
+        p.guardiano_davanti_alle(t);
+        p.guardiano_indietro();
+        note(&n);
+        assert!(p.guardiano.sveglia.running(), "il ricontrollo è armato");
+        assert!(p.guardiano.sveglia.interval() > NON_RICHIEDERE);
+        // La finestra è ancora davanti al ricontrollo: velo di nuovo.
+        p.guardiano_sveglia_alle(t + Duration::from_millis(2600));
+        assert_eq!(note(&n), ["apri YouTube 5s 5min"]);
+        assert_eq!(conteggi(&p), (2, 1, 0));
+        // Ridotta davvero: al ricontrollo davanti c'è altro, nessun velo.
+        p.guardiano_indietro();
+        *davanti.borrow_mut() = Some(finestra(12, "notepad.exe", "Nota"));
+        note(&n);
+        p.guardiano_sveglia_alle(t + secondi(6));
+        assert!(note(&n).is_empty());
+    }
+
+    /// «Apri comunque» prima della sveglia del respiro non fa nulla; dopo chiude il velo, conta e
+    /// lascia stare YouTube per 5 minuti.
+    #[test]
+    fn apri_comunque_dopo_il_respiro() {
+        let (_s, p, _pl, _d, _davanti, n) = con_sempre(Some(youtube()));
+        let t = Instant::now();
+        p.guardiano_davanti_alle(t);
+        note(&n);
+        p.guardiano_comunque_alle(t + secondi(1));
+        assert!(note(&n).is_empty(), "prima del respiro: ignorato");
+        p.guardiano_comunque_alle(t + secondi(6));
+        assert!(note(&n).is_empty(), "senza la sveglia «Apri comunque» non è abilitato");
+        p.guardiano_sveglia_alle(t + secondi(5));
+        assert_eq!(note(&n), ["respiro_finito"]);
+        p.guardiano_sveglia_alle(t + secondi(6));
+        assert!(note(&n).is_empty(), "il respiro si dice una volta");
+        p.guardiano_comunque_alle(t + secondi(6));
+        assert_eq!(note(&n), ["chiudi"]);
+        assert_eq!(conteggi(&p), (1, 0, 1));
+        assert!(!p.guardiano.sveglia.running(), "nessuna sveglia a velo chiuso");
+        p.guardiano_davanti_alle(t + secondi(6 + 4 * 60));
+        assert!(note(&n).is_empty(), "YouTube lasciato stare per 5 minuti");
+        p.guardiano_davanti_alle(t + secondi(6 + 5 * 60 + 1));
+        assert_eq!(note(&n), ["apri YouTube 5s 5min"]);
+    }
+
+    /// Spec §3, §8.1: un permesso bloccante chiude il velo senza scelta e senza contare (C31), e la
+    /// pillola mostra il permesso.
+    #[test]
+    fn permesso_chiude_il_velo() {
+        let (_s, p, _pl, _d, _davanti, n) = con_sempre(Some(youtube()));
+        let t = Instant::now();
+        p.guardiano_davanti_alle(t);
+        note(&n);
+        let v = voce_di_prova(Livello::Bloccante, false, t);
+        let id = v.id.clone();
+        p.metti_voce(v, false);
+        assert_eq!(note(&n), ["chiudi"]);
+        assert_eq!(conteggi(&p), (1, 0, 0), "né «indietro» né «comunque»");
+        assert!(matches!(p.mostrato.borrow().as_ref().map(|v| v.mostra.clone()), Some(Mostra::Bloccante { ref voce_id, .. }) if *voce_id == id));
+        assert!(!p.guardiano.sveglia.running());
+    }
+
+    /// Con un permesso che aspetta il velo non si apre.
+    #[test]
+    fn velo_non_si_apre_col_permesso() {
+        let (_s, p, _pl, _d, _davanti, n) = con_sempre(Some(youtube()));
+        p.metti_voce(voce_di_prova(Livello::Bloccante, false, Instant::now()), false);
+        note(&n);
+        p.guardiano_davanti_alle(Instant::now());
+        p.guardiano_dal_gancio(false);
+        assert!(note(&n).is_empty());
+        assert_eq!(conteggi(&p), (0, 0, 0));
+    }
+
+    /// Spec §8.1 («si aspetta che sia risolto»): risolto il permesso con YouTube ancora davanti,
+    /// il ponte lo ferma di nuovo; la stessa finestra che torna davanti più tardi pure.
+    #[test]
+    fn dopo_il_permesso_si_ferma_di_nuovo() {
+        let (_s, p, _pl, _d, davanti, n) = con_sempre(Some(youtube()));
+        let v = voce_di_prova(Livello::Bloccante, false, Instant::now());
+        let id = v.id.clone();
+        p.metti_voce(v, false);
+        p.guardiano_davanti();
+        assert!(note(&n).is_empty());
+        p.togli_voce(&id);
+        assert_eq!(note(&n), ["apri YouTube 5s 5min"]);
+        p.guardiano_indietro();
+        *davanti.borrow_mut() = None;
+        note(&n);
+        *davanti.borrow_mut() = Some(youtube());
+        p.guardiano_davanti_alle(Instant::now() + secondi(3));
+        assert_eq!(note(&n), ["apri YouTube 5s 5min"]);
+    }
+
+    /// T1: con un velo aperto un'altra distrazione davanti non apre un secondo velo.
+    #[test]
+    fn mai_due_veli() {
+        let (_s, p, _pl, _d, davanti, n) = con_sempre(Some(youtube()));
+        let t = Instant::now();
+        p.guardiano_davanti_alle(t);
+        note(&n);
+        *davanti.borrow_mut() = Some(reddit());
+        p.guardiano_davanti_alle(t + secondi(3));
+        assert!(note(&n).is_empty());
+        assert_eq!(conteggi(&p), (1, 0, 0));
+    }
+
+    /// D18, T1: senza scelta per 120 s il velo si chiude da solo, senza contare.
+    #[test]
+    fn velo_massimo_chiude() {
+        let (_s, p, _pl, _d, _davanti, n) = con_sempre(Some(youtube()));
+        let t = Instant::now();
+        p.guardiano_davanti_alle(t);
+        p.guardiano_sveglia_alle(t + secondi(5));
+        assert_eq!(note(&n), ["apri YouTube 5s 5min", "respiro_finito"]);
+        assert!(p.guardiano.sveglia.running(), "riarmata per VELO_MASSIMO");
+        assert!(p.guardiano.sveglia.interval() >= secondi(115));
+        p.guardiano_sveglia_alle(t + secondi(120));
+        assert_eq!(note(&n), ["chiudi"]);
+        assert_eq!(conteggi(&p), (1, 0, 0));
+        assert!(!p.guardiano.sveglia.running());
+    }
+
+    /// C5, C15: la catena vera Focus → `EffettiIsola` → `guardiano_da_focus`. Lavoro avviato
+    /// accende il gancio dei titoli e ferma YouTube; lo Stop chiude il velo senza scelta e spegne
+    /// il gancio; dopo, nessun velo.
+    #[test]
+    fn blocca_del_focus_accende_e_spegne() {
+        let (_s, p, _pl, _d) = ponte_di_prova();
+        let davanti = Rc::new(RefCell::new(Some(youtube())));
+        let n = p.con_guardiano(davanti);
+        p.con_focus_con(adesso(), true, Box::new(EffettiIsola));
+        assert!(note(&n).is_empty(), "Focus fermo: guardiano spento");
+        p.azione_modulo("focus", AVVIA);
+        assert_eq!(note(&n), ["segui_titoli true", "apri YouTube 5s 5min"]);
+        p.azione_modulo("focus", FERMA);
+        assert_eq!(note(&n), ["chiudi", "segui_titoli false"]);
+        p.guardiano_davanti();
+        p.guardiano_dal_gancio(true);
+        assert!(note(&n).is_empty(), "nessun velo dopo lo Stop");
+        assert!(!p.guardiano.dal_gancio.running());
+    }
+
+    /// D22, C16, nota di G3.1: il Focus spento in MODULI spegne il guardiano anche «sempre», chiude
+    /// il velo aperto e il gancio dei titoli; riacceso, il guardiano torna a guardare.
+    #[test]
+    fn focus_spento_spegne_il_guardiano() {
+        let (_s, p, _pl, _d, _davanti, n) = con_sempre(Some(youtube()));
+        p.guardiano_davanti_alle(Instant::now());
+        note(&n);
+        p.cambia_modulo_attivo("focus", false);
+        assert_eq!(note(&n), ["chiudi", "segui_titoli false"]);
+        p.guardiano_davanti();
+        assert!(note(&n).is_empty(), "nessun velo a Focus spento");
+        p.cambia_modulo_attivo("focus", true);
+        assert_eq!(note(&n), ["segui_titoli true", "apri YouTube 5s 5min"]);
+    }
+
+    /// C23: «sempre» spento nelle Impostazioni senza Focus in corsa spegne il gancio dei titoli; il
+    /// velo già aperto resta e «Apri comunque» si abilita al respiro con cui si è aperto.
+    #[test]
+    fn config_cambiata_segue_le_impostazioni() {
+        let (_s, p, _pl, _d, davanti, n) = con_sempre(Some(youtube()));
+        let t = Instant::now();
+        p.guardiano_davanti_alle(t);
+        note(&n);
+        p.casa.aggiorna_config(|c| {
+            c.focus.guardiano.sempre = false;
+            c.focus.guardiano.respiro = 10;
+        });
+        p.guardiano_config_cambiata();
+        assert_eq!(note(&n), ["segui_titoli false"], "il velo resta aperto");
+        p.guardiano_sveglia_alle(t + secondi(5));
+        assert_eq!(note(&n), ["respiro_finito"]);
+        p.guardiano_comunque_alle(t + secondi(5));
+        assert_eq!(note(&n), ["chiudi"]);
+        // Spento, il guardiano non guarda più.
+        p.guardiano_davanti_alle(t + secondi(10 * 60));
+        assert!(note(&n).is_empty());
+        // Riacceso dalle Impostazioni, guarda subito col respiro nuovo (YouTube ha il suo «Apri
+        // comunque»: davanti c'è Reddit).
+        *davanti.borrow_mut() = Some(reddit());
+        p.casa.aggiorna_config(|c| c.focus.guardiano.sempre = true);
+        p.guardiano_config_cambiata();
+        assert_eq!(note(&n), ["segui_titoli true", "apri Reddit 10s 5min"]);
+    }
+
+    /// T10: dopo una fermata la configurazione (in memoria e sul disco) ha i conteggi e non il
+    /// titolo né l'eseguibile della finestra.
+    #[test]
+    fn titoli_mai_salvati() {
+        let segreto = finestra(10, r"C:\Programmi\Browser\chrome.exe", "Video segretissimo - YouTube - Google Chrome");
+        let (_s, p, _pl, d, _davanti, _n) = con_sempre(Some(segreto));
+        p.guardiano_davanti_alle(Instant::now());
+        assert_eq!(conteggi(&p), (1, 0, 0));
+        let json = p.casa.con_config(|c| serde_json::to_string(c).unwrap());
+        for vietato in ["segretissimo", "chrome", "Programmi", "Google"] {
+            assert!(!json.contains(vietato), "{vietato} nella configurazione");
+        }
+        if let Ok(su_disco) = std::fs::read_to_string(d.path().join("assistente.json")) {
+            assert!(su_disco.contains("fermate"));
+            for vietato in ["segretissimo", "chrome", "Programmi", "Google"] {
+                assert!(!su_disco.contains(vietato), "{vietato} sul disco");
+            }
+        }
+    }
+
+    /// C20, D20: due fermate e un «Torna indietro» → il piede del dettaglio del Focus dice «Oggi: 2
+    /// fermate · 1 volta indietro», e la nota non cambia. La riga segue i conteggi a pagina aperta.
+    #[test]
+    fn conteggi_nella_pagina() {
+        let (_s, p, _pl, _d, _davanti, _n) = con_sempre(Some(youtube()));
+        p.con_focus_con(adesso(), true, Box::new(EffettiIsola));
+        let pn = crate::Pannello::new().unwrap();
+        p.riempi(&pn);
+        p.pannello_aperto(&pn);
+        pn.set_vista("focus".into());
+        p.vista_cambiata(&pn);
+        let piede = |pn: &crate::Pannello| pn.get_focus_dettaglio().piede.to_string();
+        assert_eq!(piede(&pn), "", "nessuna fermata: nessuna riga");
+        let nota = pn.get_focus_dettaglio().nota.to_string();
+        let t = Instant::now();
+        p.guardiano_davanti_alle(t);
+        assert_eq!(piede(&pn), "Oggi: 1 fermata · 0 volte indietro");
+        p.guardiano_indietro();
+        p.guardiano_davanti_alle(t + secondi(3));
+        assert_eq!(piede(&pn), "Oggi: 2 fermate · 1 volta indietro");
+        assert_eq!(pn.get_focus_dettaglio().nota.to_string(), nota);
+        assert_eq!(p.casa.con_config(|c| c.focus.oggi.data.clone()), "2026-12-15", "la data del Focus");
+    }
+
+    /// N1, N2: dal gancio si legge solo da un timer. Un titolo arma `RITARDO_TITOLI` e una raffica
+    /// non lo riarma; un cambio di primo piano legge al giro dopo; a guardiano spento nulla.
+    #[test]
+    fn dal_gancio_con_ritardo() {
+        let (_s, p, _pl, _d) = ponte_di_prova();
+        let davanti = Rc::new(RefCell::new(Some(youtube())));
+        let n = p.con_guardiano(davanti.clone());
+        p.guardiano_dal_gancio(true);
+        p.guardiano_dal_gancio(false);
+        assert!(!p.guardiano.dal_gancio.running(), "guardiano spento");
+        assert!(note(&n).is_empty());
+        p.guardiano_modulo(true);
+        p.casa.aggiorna_config(|c| c.focus.guardiano.sempre = true);
+        p.guardiano_config_cambiata();
+        p.guardiano_indietro();
+        note(&n);
+        *davanti.borrow_mut() = Some(reddit());
+        p.guardiano_dal_gancio(true);
+        assert!(p.guardiano.dal_gancio.running());
+        assert_eq!(p.guardiano.dal_gancio.interval(), RITARDO_TITOLI);
+        p.guardiano_dal_gancio(true);
+        assert_eq!(p.guardiano.dal_gancio.interval(), RITARDO_TITOLI, "la raffica non riarma");
+        assert!(note(&n).is_empty(), "nessuna lettura dentro la callback");
+        p.guardiano_dal_gancio(false);
+        assert_eq!(p.guardiano.dal_gancio.interval(), Duration::ZERO, "il primo piano non aspetta i titoli");
+        // Il giro del timer: la lettura.
+        p.guardiano_davanti();
+        assert_eq!(note(&n), ["apri Reddit 5s 5min"]);
+        assert!(!p.guardiano.dal_gancio.running());
+    }
+
+    /// N3: i servizi ripartiti ridicono il gancio dei titoli e guardano la finestra davanti.
+    #[test]
+    fn servizi_ripartiti_riseguono() {
+        let (_s, p, _pl, _d, _davanti, n) = con_sempre(Some(youtube()));
+        p.guardiano_risegui();
+        assert_eq!(note(&n), ["segui_titoli true", "apri YouTube 5s 5min"]);
+        p.guardiano_risegui();
+        assert_eq!(note(&n), ["segui_titoli true"], "velo già aperto: solo il gancio");
+    }
+
+    /// All'uscita da isola il velo aperto si chiude senza scelta.
+    #[test]
+    fn uscita_chiude_il_velo() {
+        let (_s, p, _pl, _d, _davanti, n) = con_sempre(Some(youtube()));
+        p.guardiano_davanti_alle(Instant::now());
+        note(&n);
+        p.focus_all_uscita();
+        assert_eq!(note(&n), ["chiudi"]);
+        assert_eq!(conteggi(&p), (1, 0, 0));
+    }
+}

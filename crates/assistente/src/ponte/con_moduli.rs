@@ -110,6 +110,9 @@ impl Ponte {
             // corsa tolta dal disco e, riacceso, la sua carta («Pronto»: non aspetta dati).
             if id == FOCUS.id {
                 self.focus_applica_effetti();
+                // D22, C16: il guardiano è parte del Focus (spento → velo chiuso, gancio spento).
+                #[cfg(any(windows, test))]
+                self.guardiano_modulo(acceso);
                 self.focus_salva();
                 self.moduli_aggiorna(FOCUS.id);
                 // La pagina aperta mostra la corsa tolta; il suo timer si ferma.

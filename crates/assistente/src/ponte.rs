@@ -47,6 +47,9 @@ use std::time::{Duration, Instant};
 pub(crate) mod con_claude;
 mod con_coda;
 pub(crate) mod con_focus;
+// Il guardiano (G3, Task 3): solo su Windows; nei test si compila ovunque, coi finti (C13).
+#[cfg(any(windows, test))]
+mod con_guardiano;
 mod con_moduli;
 // La Musica (G1, Task 4): solo su Windows; nei test si compila ovunque, col servizio media finto.
 #[cfg(any(windows, test))]
@@ -1042,6 +1045,10 @@ pub struct Ponte {
     /// passa subito (vista cambiata, pillola ricomparsa). Vedi `con_musica`.
     #[cfg(any(windows, test))]
     avanzamento_alle: Cell<Option<Instant>>,
+    /// Il guardiano del Focus (G3.3): il guardiano puro, la finestra davanti, la riduzione, il
+    /// velo e le loro sveglie. Vedi `con_guardiano`.
+    #[cfg(any(windows, test))]
+    guardiano: con_guardiano::StatoGuardiano,
     /// `ITSYHOME_TRACCIA_TOCCO=1`: tempi del tocco sullo stderr (icona cambiata nel modello,
     /// conferma di Home Assistant). Il fotogramma si misura da fuori, sulle foto della zona: il
     /// renderer software di Skia non chiama il notificatore di rendering.
@@ -1058,6 +1065,11 @@ pub fn collega(
 ) -> Rc<Ponte> {
     // L'ordine dei moduli scelto dall'utente (vuoto: quello del registro).
     let registro = casa.con_config(|c| Registro::nuovo(&c.moduli));
+    // Il guardiano dalla configurazione, col Focus acceso o spento in MODULI (D22, C16).
+    #[cfg(any(windows, test))]
+    let guardiano = casa.con_config(|c| {
+        con_guardiano::StatoGuardiano::nuovo(&c.focus.guardiano, crate::moduli::modulo::attivo(&c.moduli, crate::moduli::FOCUS.id))
+    });
     let ponte = Rc::new(Ponte {
         casa,
         pillola: pillola.as_weak(),
@@ -1220,6 +1232,8 @@ pub fn collega(
         sorveglia_bt: RefCell::new(None),
         #[cfg(any(windows, test))]
         avanzamento_alle: Cell::new(None),
+        #[cfg(any(windows, test))]
+        guardiano,
     });
     PONTE.with(|p| *p.borrow_mut() = Some(ponte.clone()));
     // I pulsanti della pillola allargata agiscono sulla voce che sta chiamando; «Apri» (un
@@ -2831,6 +2845,9 @@ impl Ponte {
         // col permesso tiene giusto l'indice della sua voce (`attesa`) anche quando le voci cambiano
         // posto senza che le sessioni cambino (`la_riga_col_permesso_segue_il_posto_della_voce`).
         self.aggiorna_umore();
+        // Il guardiano (G3.3): un bloccante chiude il velo; risolto l'ultimo, si guarda di nuovo.
+        #[cfg(any(windows, test))]
+        self.guardiano_voci_cambiate();
     }
 
     /// Da quanti moduli vengono le voci in attesa (la testata della Coda) e il contatore della

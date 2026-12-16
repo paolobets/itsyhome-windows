@@ -16,7 +16,7 @@ use crate::arbitro::{Attivita, Fatto, Rovescia};
 use crate::moduli::focus::{self, Adesso, Corsa, Effetti, Modalita, Regole, Tempo};
 use crate::moduli::modulo::{attivo, Modulo};
 use crate::moduli::{Identita, Riassunto, FOCUS};
-use casa_core::config::ConfigFocus;
+use casa_core::config::{ConfigFocus, ConfigOggi};
 use slint::Model;
 use std::any::Any;
 use std::cell::{Cell, RefMut};
@@ -66,8 +66,16 @@ impl EffettiFocus for EffettiIsola {
         crate::sistema::servizi::focus_ritirata(acceso);
     }
 
-    /// D11: il guardiano arriva in G3; fino ad allora nulla.
-    fn guardiano(&self, _acceso: bool) {}
+    /// G3.3 (C5): «Blocca…» accende e spegne il guardiano del ponte. Il guardiano esiste solo su
+    /// Windows (C13); altrove nulla.
+    fn guardiano(&self, acceso: bool) {
+        #[cfg(any(windows, test))]
+        if let Some(p) = super::ponte() {
+            p.guardiano_da_focus(acceso);
+        }
+        #[cfg(not(any(windows, test)))]
+        let _ = acceso;
+    }
 }
 
 /// Il conto alla rovescia della pillola resta ancorato allo stesso istante finché il tempo di muro
@@ -141,17 +149,24 @@ impl ModuloFocus {
 
     /// La pagina (G2.5): le quattro righe, il dettaglio, la riga scelta (la modalità che corre, o
     /// quella scelta da fermo) e il riassunto della carta (la testata dice il suo `r1.fatto`).
-    /// Fuori da Windows «Blocca…» e la musica non ci sono (D11); i siti sono tutti quelli di
-    /// `focus::SITI` (la lista da scegliere arriva in G3).
-    pub fn pagina(&self) -> PaginaFocus {
+    /// Fuori da Windows «Blocca…» e la musica non ci sono (D11). G3.3: `siti` sono i nomi dei siti
+    /// accesi in «Blocca…» e `oggi` i conteggi salvati del guardiano: su Windows (dove il guardiano
+    /// esiste) il piede dice quelli di oggi (D20, C20), altrove niente.
+    pub fn pagina(&self, siti: &[&str], oggi: &ConfigOggi) -> PaginaFocus {
         let adesso = (self.orologio)();
         let scelta = self.scelta();
         let regole = self.regole(scelta);
         let corsa = self.corsa.as_ref();
-        let siti: Vec<&str> = focus::SITI.iter().map(|s| s.nome).collect();
+        #[cfg(any(windows, test))]
+        let conteggi = self.windows.then(|| crate::moduli::guardiano::conteggi_di(oggi, &data_locale(adesso.locale)));
+        #[cfg(not(any(windows, test)))]
+        let conteggi = {
+            let _ = oggi;
+            None
+        };
         PaginaFocus {
             righe: focus::righe_pagina(corsa),
-            dettaglio: focus::dettaglio(scelta, &regole, corsa, adesso, self.windows, &siti, None),
+            dettaglio: focus::dettaglio(scelta, &regole, corsa, adesso, self.windows, siti, conteggi),
             fuoco: indice(corsa.map_or(scelta, |c| c.modalita)),
             riassunto: focus::riassunto(scelta, &regole, corsa, adesso),
             corre: corsa.is_some_and(|c| matches!(c.tempo, Tempo::Corre { .. })),
@@ -386,6 +401,12 @@ fn scarto_locale(l: chrono::NaiveDateTime) -> i32 {
     Local.offset_from_local_datetime(&l).earliest().map_or_else(|| Local::now().offset().local_minus_utc() / 60, |o| o.local_minus_utc() / 60)
 }
 
+/// La data locale «AAAA-MM-GG» dei conteggi del guardiano (D20).
+#[cfg(any(windows, test))]
+fn data_locale(l: chrono::NaiveDateTime) -> String {
+    l.format("%Y-%m-%d").to_string()
+}
+
 /// All'avvio (revisione finale G2, I1): `poi` (l'installazione del Focus) dopo `attesa`, la
 /// finestra winit della pillola. In Slint 1.18 nasce pigra, al primo giro del ciclo eventi dopo
 /// `show`: prima, la ritirata di un Gioco ripreso segnerebbe la linea senza darle i clic passanti
@@ -526,7 +547,12 @@ impl Ponte {
             return false;
         }
         let Some(p) = self.pannello.borrow().upgrade() else { return false };
-        let Some(pagina) = self.focus().map(|m| m.pagina()) else { return false };
+        // I siti accesi in «Blocca…» e i conteggi del guardiano, letti fuori dal prestito (D26).
+        let (siti, oggi) = self.casa.con_config(|c| {
+            let siti: Vec<&'static str> = focus::siti_accesi(c.focus.guardiano.siti.as_deref()).map(|s| s.nome).collect();
+            (siti, c.focus.oggi.clone())
+        });
+        let Some(pagina) = self.focus().map(|m| m.pagina(&siti, &oggi)) else { return false };
         scrivi_se_cambia(p.get_elenco_modulo(), FOCUS.id.into(), |v| p.set_elenco_modulo(v));
         scrivi_se_cambia(p.get_nome_elenco(), "Modalità".into(), |v| p.set_nome_elenco(v));
         let n = super::aggiorna_modello(&self.elenco_righe, pagina.righe);
@@ -555,6 +581,17 @@ impl Ponte {
             }
         }
         self.timer_pagina_focus.stop();
+    }
+
+    /// G3.3: la data di oggi per i conteggi del guardiano, dallo stesso orologio del Focus che la
+    /// pagina usa per leggerli (fisso nei test); senza Focus (o col Focus in prestito) l'ora
+    /// locale vera.
+    #[cfg(any(windows, test))]
+    pub(super) fn focus_data_di_oggi(&self) -> String {
+        let dal_focus = self.moduli_vivi.try_borrow().ok().and_then(|vivi| {
+            vivi.iter().find_map(|m| (m.as_ref() as &dyn Any).downcast_ref::<ModuloFocus>().map(|f| (f.orologio)().locale))
+        });
+        data_locale(dal_focus.unwrap_or_else(|| chrono::Local::now().naive_local()))
     }
 
     /// Scelta, regole e corsa del Focus nella configurazione (C7), se cambiano.
@@ -626,6 +663,9 @@ impl Ponte {
     /// All'uscita da isola, prima di spegnere i servizi: effetti tolti (T4), la corsa resta sul
     /// disco e riprende al prossimo avvio (D7).
     pub fn focus_all_uscita(&self) {
+        // Il velo del guardiano aperto si chiude senza scelta (anche col guardiano «sempre»).
+        #[cfg(any(windows, test))]
+        self.guardiano_chiudi_senza_scelta();
         if let Some(mut m) = self.focus() {
             m.togli_effetti();
         }

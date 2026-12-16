@@ -132,8 +132,11 @@ pub fn avvia(pillola: &Pillola, apertura: Rc<Apertura>, ponte: Rc<Ponte>) {
         // Lo schermo intero si coglie appena cambia la finestra in primo piano, non al giro dei 5 s.
         #[cfg(windows)]
         {
-            *s.gancio.borrow_mut() = primo_piano::ascolta(primo_piano_cambiato);
+            *s.gancio.borrow_mut() = primo_piano::ascolta(primo_piano_cambiato, titolo_cambiato);
             *s.osserva_nd.borrow_mut() = Some(OsservaNonDisturbare::avvia(non_disturbare_di_windows));
+            // G3.3 (N3 della revisione di G3.2): col gancio nuovo il guardiano ridice se segue i
+            // titoli (detto prima, senza gancio, non è valso nulla) e guarda la finestra davanti.
+            s.ponte.guardiano_risegui();
         }
         let (gestore, non_attive) = scorciatoie::registra(al_tasto);
         *s.scorciatoie.borrow_mut() = gestore;
@@ -350,11 +353,23 @@ fn scegli_schermo(i: usize) {
 
 /// È cambiata la finestra in primo piano (gancio `EVENT_SYSTEM_FOREGROUND`): lo schermo intero si
 /// ricontrolla subito. L'isteresi (3 s / 1,5 s) resta quella di sempre; il controllo da 5 s resta
-/// per F11 in un browser, che non cambia la finestra in primo piano.
+/// per F11 in un browser, che non cambia la finestra in primo piano. G3.3 (C14): a guardiano
+/// acceso, la finestra nuova va al guardiano del ponte, che la legge al giro dopo del ciclo eventi
+/// (`guardiano_dal_gancio`: mai dentro la callback di sistema, N2).
 #[cfg(windows)]
 fn primo_piano_cambiato() {
     if let Some(s) = servizi() {
         s.controlla_schermo_intero();
+        s.ponte.guardiano_dal_gancio(false);
+    }
+}
+
+/// D15: è cambiato il titolo della finestra davanti (solo mentre il guardiano segue i titoli). Lo
+/// schermo intero non c'entra; il guardiano raccoglie la raffica (N1).
+#[cfg(windows)]
+fn titolo_cambiato() {
+    if let Some(s) = servizi() {
+        s.ponte.guardiano_dal_gancio(true);
     }
 }
 

@@ -131,7 +131,6 @@ fn pid_da_seguire(pid: Option<u32>, mio_pid: u32) -> Option<u32> {
 }
 
 /// Chi legge la finestra davanti (vincolo a: nei test è un finto).
-#[allow(dead_code)] // tolto in G3.3
 pub trait FinestraDavanti {
     /// La finestra davanti, se c'è e non è esclusa (shell, isola). L'unico posto dove si legge un
     /// titolo (T10): il titolo resta in memoria, nella `Finestra` restituita.
@@ -141,7 +140,6 @@ pub trait FinestraDavanti {
 }
 
 /// Chi riduce a icona la finestra che ha fatto scattare il velo (vincolo a: nei test è un finto).
-#[allow(dead_code)] // tolto in G3.3
 pub trait RiduciFinestra {
     /// `true` se la finestra è ancora lei (D23) e la riduzione è stata chiesta a Windows; una
     /// finestra elevata può rifiutarla in silenzio (UIPI) e va bene così.
@@ -150,9 +148,22 @@ pub trait RiduciFinestra {
 
 /// Una finestra che il guardiano non guarda e non riduce mai: la shell e isola stessa (una parola
 /// dell'utente come «assistente» fermerebbe isola). Parte pura.
-#[allow(dead_code)] // tolto in G3.3
 pub fn esclusa(classe: &str, pid: u32, mio_pid: u32) -> bool {
     pid == mio_pid || CLASSI_SHELL.contains(&classe)
+}
+
+/// L'eseguibile della finestra di gestione di ItsyHome (`itsyhome-gestione`, accanto a quello di
+/// isola): come isola, mai guardata né ridotta (ruling del coordinatore, G3.3). Si confronta il
+/// solo nome del file, senza cartella, «.exe» e maiuscole. Parte pura.
+pub fn exe_escluso(exe: &str) -> bool {
+    let senza = |s: &str| {
+        let nome = nome_file(s);
+        nome.get(nome.len().saturating_sub(4)..)
+            .filter(|coda| coda.eq_ignore_ascii_case(".exe"))
+            .map_or(nome, |_| &nome[..nome.len() - 4])
+            .to_owned()
+    };
+    senza(exe).eq_ignore_ascii_case(&senza(crate::gestione::NOME_ESEGUIBILE))
 }
 
 /// La finestra che ha fatto scattare il velo è ancora lei (D23, T7): esiste (`pid_ora` non è
@@ -162,7 +173,6 @@ pub fn esclusa(classe: &str, pid: u32, mio_pid: u32) -> bool {
 /// Un hwnd riusato **dentro lo stesso processo** (il browser chiude la finestra e ne apre un'altra
 /// con lo stesso numero) passa: si riduce un'altra finestra dello stesso programma, che è
 /// l'effetto massimo già accettato in T6.
-#[allow(dead_code)] // tolto in G3.3
 pub fn ancora_lei(f: &Finestra, pid_ora: Option<u32>, exe_ora: Option<&str>) -> bool {
     pid_ora == Some(f.pid) && exe_ora.is_some_and(|e| e.eq_ignore_ascii_case(&f.exe))
 }
@@ -172,6 +182,10 @@ thread_local! {
     /// Chi avvisare: la callback di sistema non porta dati, ma arriva sul thread che ha messo il
     /// gancio, quindi basta un valore di questo thread.
     static AL_CAMBIO: Cell<Option<fn()>> = const { Cell::new(None) };
+    /// Chi avvisare a un cambio di titolo della finestra davanti (D15). È un'altra funzione (G3.3,
+    /// N1 della revisione di G3.2): un titolo non cambia lo schermo intero, e i titoli a raffica il
+    /// ponte li raccoglie con un ritardo.
+    static AL_TITOLO: Cell<Option<fn()>> = const { Cell::new(None) };
     /// L'ultima finestra in primo piano il cui eseguibile è un terminale.
     static ULTIMO_TERMINALE: Cell<Option<isize>> = const { Cell::new(None) };
     /// Claude Code è collegato: solo allora si cerca il terminale a ogni cambio di finestra (chi
@@ -244,7 +258,6 @@ fn exe_della_finestra(hwnd: HWND) -> Option<String> {
 
 /// Il nome della classe della finestra, se si riesce a leggere.
 #[cfg(windows)]
-#[allow(dead_code)] // tolto in G3.3
 fn classe_della_finestra(hwnd: HWND) -> Option<String> {
     let mut buf = [0u16; 256];
     // SAFETY: il buffer ha 256 caratteri e il sistema ne scrive al più 255 più il terminatore.
@@ -258,7 +271,6 @@ fn classe_della_finestra(hwnd: HWND) -> Option<String> {
 /// Il titolo della finestra (vuoto se non c'è). Chiamata solo da `DavantiVera::leggi`, dopo aver
 /// escluso le finestre di isola (che riceverebbero `WM_GETTEXT`).
 #[cfg(windows)]
-#[allow(dead_code)] // tolto in G3.3
 fn titolo_della_finestra(hwnd: HWND) -> String {
     // Una sola lettura con un buffer fisso: niente `GetWindowTextLengthW` (una chiamata in meno e
     // nessuna corsa fra la lunghezza e la lettura).
@@ -363,14 +375,13 @@ unsafe extern "system" fn callback_titoli(_: HWINEVENTHOOK, _: u32, hwnd: HWND, 
     if !titolo_da_tenere(id_oggetto, id_figlio, hwnd, GetForegroundWindow(), SEGUI_TITOLI.with(Cell::get)) {
         return;
     }
-    if let Some(f) = AL_CAMBIO.with(Cell::get) {
+    if let Some(f) = AL_TITOLO.with(Cell::get) {
         f();
     }
 }
 
 /// La finestra davanti vera.
 #[cfg(windows)]
-#[allow(dead_code)] // tolto in G3.3
 pub struct DavantiVera;
 
 #[cfg(windows)]
@@ -388,6 +399,10 @@ impl FinestraDavanti for DavantiVera {
             return None;
         }
         let exe = exe_del_processo(pid)?;
+        // La finestra di gestione di ItsyHome, come isola (ruling del coordinatore, G3.3).
+        if exe_escluso(&exe) {
+            return None;
+        }
         let titolo = titolo_della_finestra(hwnd);
         Some(Finestra { hwnd, pid, exe, titolo })
     }
@@ -397,9 +412,10 @@ impl FinestraDavanti for DavantiVera {
     }
 }
 
-/// La riduzione a icona vera (D23).
+/// La riduzione a icona vera (D23). Nei test non si costruisce mai (vincolo a: il ponte di prova
+/// usa i finti), da qui l'`allow` solo nei test.
 #[cfg(windows)]
-#[allow(dead_code)] // tolto in G3.3
+#[cfg_attr(test, allow(dead_code))]
 pub struct RiduciVera;
 
 #[cfg(windows)]
@@ -411,7 +427,7 @@ impl RiduciFinestra for RiduciVera {
         }
         let pid_ora = pid_della_finestra(f.hwnd);
         let exe_ora = pid_ora.and_then(exe_del_processo);
-        if !ancora_lei(f, pid_ora, exe_ora.as_deref()) {
+        if !ancora_lei(f, pid_ora, exe_ora.as_deref()) || exe_escluso(&f.exe) {
             return false;
         }
         let Some(classe) = classe_della_finestra(f.hwnd) else { return false };
@@ -446,11 +462,13 @@ unsafe extern "system" fn callback(_: HWINEVENTHOOK, _: u32, hwnd: HWND, _: i32,
     }
 }
 
-/// Chiama `al_cambio` (sul thread dell'interfaccia) a ogni cambio della finestra in primo piano.
-/// `None` se Windows rifiuta il gancio: resta il controllo da 5 s.
+/// Chiama `al_cambio` (sul thread dell'interfaccia) a ogni cambio della finestra in primo piano, e
+/// `al_titolo` a ogni cambio di titolo della finestra davanti mentre il guardiano segue i titoli
+/// (D15). `None` se Windows rifiuta il gancio: resta il controllo da 5 s.
 #[cfg(windows)]
-pub fn ascolta(al_cambio: fn()) -> Option<GanciPrimoPiano> {
+pub fn ascolta(al_cambio: fn(), al_titolo: fn()) -> Option<GanciPrimoPiano> {
     AL_CAMBIO.with(|c| c.set(Some(al_cambio)));
+    AL_TITOLO.with(|c| c.set(Some(al_titolo)));
     // SAFETY: la callback è una funzione `extern "system"` statica; out-of-context quindi nessun
     // modulo da mappare (hmod = 0); l'handle restituito si toglie in `Drop`, sullo stesso thread.
     let gancio = unsafe {
@@ -466,6 +484,7 @@ pub fn ascolta(al_cambio: fn()) -> Option<GanciPrimoPiano> {
     };
     if gancio == 0 {
         AL_CAMBIO.with(|c| c.set(None));
+        AL_TITOLO.with(|c| c.set(None));
         return None;
     }
     Some(GanciPrimoPiano { gancio, _stesso_thread: PhantomData })
@@ -481,6 +500,7 @@ impl Drop for GanciPrimoPiano {
         SEGUI_TITOLI.with(|c| c.set(false));
         togli_gancio_titoli();
         AL_CAMBIO.with(|c| c.set(None));
+        AL_TITOLO.with(|c| c.set(None));
         ULTIMO_TERMINALE.with(|c| c.set(None));
     }
 }
@@ -488,7 +508,6 @@ impl Drop for GanciPrimoPiano {
 /// I finti dei due tratti, per i test (qui e nel ponte, G3.3): annotano le chiamate e non toccano
 /// nessuna finestra vera (vincolo a).
 #[cfg(test)]
-#[allow(dead_code)] // tolto in G3.3
 pub mod finti {
     use super::{FinestraDavanti, Finestra, RiduciFinestra};
     use std::cell::RefCell;
@@ -553,6 +572,24 @@ mod test {
         assert!(!esclusa("shell_traywnd", 10, 99), "le classi si confrontano esatte");
     }
 
+    /// Ruling del coordinatore (G3.3): anche la finestra di gestione di ItsyHome (l'eseguibile
+    /// `itsyhome-gestione`, accanto a quello di isola) non arriva mai al guardiano, come isola.
+    #[test]
+    fn la_gestione_e_esclusa() {
+        for exe in [
+            "itsyhome-gestione.exe",
+            "ITSYHOME-GESTIONE.EXE",
+            "itsyhome-gestione",
+            r"C:\Program Files\ItsyHome\itsyhome-gestione.exe",
+            crate::gestione::NOME_ESEGUIBILE,
+        ] {
+            assert!(exe_escluso(exe), "{exe}");
+        }
+        for exe in ["chrome.exe", "itsyhome-gestione-vecchia.exe", "gestione.exe", ""] {
+            assert!(!exe_escluso(exe), "{exe}");
+        }
+    }
+
     /// D23, T7: si riduce solo la finestra che ha fatto scattare il velo, se è ancora lei.
     #[test]
     fn riduce_solo_se_e_ancora_lei() {
@@ -584,10 +621,12 @@ mod test {
     #[cfg(windows)]
     #[test]
     fn il_gancio_si_installa_e_si_toglie() {
-        let g = ascolta(|| {}).expect("gancio installato");
+        let g = ascolta(|| {}, || {}).expect("gancio installato");
         assert!(AL_CAMBIO.with(|c| c.get().is_some()));
+        assert!(AL_TITOLO.with(|c| c.get().is_some()));
         drop(g);
         assert!(AL_CAMBIO.with(|c| c.get().is_none()));
+        assert!(AL_TITOLO.with(|c| c.get().is_none()));
     }
 
     /// D15: acceso due volte → un solo gancio; spento → nessun gancio. La finestra davanti può
@@ -599,7 +638,7 @@ mod test {
     fn il_gancio_dei_titoli_si_mette_e_si_toglie() {
         let gancio = || GANCIO_TITOLI.with(Cell::get);
         let messi = || GANCI_MESSI.with(Cell::get);
-        let _primo_piano = ascolta(|| {}).expect("gancio di primo piano");
+        let _primo_piano = ascolta(|| {}, || {}).expect("gancio di primo piano");
         DavantiVera.segui_titoli(true);
         assert!(SEGUI_TITOLI.with(Cell::get));
         let primo = gancio();
@@ -628,7 +667,7 @@ mod test {
     #[cfg(windows)]
     #[test]
     fn lo_spegnimento_toglie_il_gancio_dei_titoli() {
-        let g = ascolta(|| {}).expect("gancio di primo piano");
+        let g = ascolta(|| {}, || {}).expect("gancio di primo piano");
         SEGUI_TITOLI.with(|c| c.set(true));
         aggancia_titoli(std::process::id());
         assert_ne!(GANCIO_TITOLI.with(Cell::get), 0);

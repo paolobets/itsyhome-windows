@@ -153,6 +153,13 @@ pub const SITI: [Sito; 9] = [
     Sito { id: "discord", nome: "Discord" },
 ];
 
+/// I siti accesi in «Blocca…» dalla configurazione del guardiano, nell'ordine di `SITI`: `None` =
+/// tutti; gli id si confrontano senza badare alle maiuscole e quelli sconosciuti si ignorano
+/// (T11). Lo usano il guardiano (G3.1) e la pagina (G3.3).
+pub fn siti_accesi(scelti: Option<&[String]>) -> impl Iterator<Item = &'static Sito> + '_ {
+    SITI.iter().filter(move |s| scelti.is_none_or(|l| l.iter().any(|x| x.eq_ignore_ascii_case(s.id))))
+}
+
 /// Minuti di una regola riportati nei limiti (configurazione manomessa, T11).
 fn minuti_nei_limiti(n: u32) -> u32 {
     n.clamp(MINUTI_MIN, MINUTI_MAX)
@@ -446,7 +453,8 @@ pub fn righe_pagina(corsa: Option<&Corsa>) -> Vec<crate::RigaModuloUi> {
 /// cambia (spinbox), «Avvia», gli interruttori si azionano. In corsa valgono la corsa e le sue
 /// regole: quanto resta, «fino alle 15:42», «Pausa»/«Riprendi», «+5 min», «Ferma»; gli interruttori
 /// si vedono ma non si azionano. Fuori da Windows niente «Blocca…» né musica (D11). `siti`: i nomi
-/// della lista accesa; `conteggi` (G3.3) in G2 è sempre `None`.
+/// della lista accesa; `conteggi` (fermate, indietro, comunque di oggi, G3.3) danno il piede, e
+/// sono `None` fuori da Windows.
 pub fn dettaglio(
     scelta: Modalita,
     r: &Regole,
@@ -454,7 +462,7 @@ pub fn dettaglio(
     adesso: Adesso,
     windows: bool,
     siti: &[&str],
-    _conteggi: Option<(u32, u32, u32)>,
+    conteggi: Option<(u32, u32, u32)>,
 ) -> DettaglioFocus {
     let (modalita, regole) = corsa.map_or((scelta, *r), |c| (c.modalita, c.regole));
     let nome = modalita.nome();
@@ -497,8 +505,16 @@ pub fn dettaglio(
         interruttori.push((MUSICA, "musica", "La musica resta accesa".to_owned(), regole.musica, attivo));
     }
     let nota = if regole.nascondi { "La pillola si ritira finché dura".to_owned() } else { String::new() };
-    // C20: la riga dei conteggi (`_conteggi`) arriva in G3.3; in G2 il piede resta vuoto.
-    DettaglioFocus { valore, narratore_valore, sotto, ruotabile: attivo, pulsanti, interruttori, nota, piede: String::new() }
+    // C20, D20: la riga dei conteggi del guardiano, che esiste solo su Windows (C13): altrove il
+    // ponte passa sempre `None` e il piede resta vuoto.
+    #[cfg(any(windows, test))]
+    let piede = conteggi.and_then(|(fermate, indietro, comunque)| super::guardiano::riga_conteggi(fermate, indietro, comunque)).unwrap_or_default();
+    #[cfg(not(any(windows, test)))]
+    let piede = {
+        let _ = conteggi;
+        String::new()
+    };
+    DettaglioFocus { valore, narratore_valore, sotto, ruotabile: attivo, pulsanti, interruttori, nota, piede }
 }
 
 /// L'ordine di Tab nel dettaglio (ridisegno §5.9): il tempo (se si cambia), i pulsanti, gli
@@ -1078,6 +1094,31 @@ mod test {
         }
         let d = dettaglio(Modalita::Gioco, &predefinite(Modalita::Gioco), None, t, true, &nomi_dei_siti(), None);
         assert_eq!(d.nota, "La pillola si ritira finché dura");
+    }
+
+    /// C20, D20 (G3.3): coi conteggi del giorno il piede è la riga dei conteggi, e la nota non
+    /// cambia; senza fermate nessuna riga.
+    #[test]
+    fn piede_coi_conteggi() {
+        let t = t0();
+        let gioco = predefinite(Modalita::Gioco);
+        let d = dettaglio(Modalita::Gioco, &gioco, None, t, true, &nomi_dei_siti(), Some((2, 1, 0)));
+        assert_eq!(d.piede, "Oggi: 2 fermate · 1 volta indietro");
+        assert_eq!(d.nota, "La pillola si ritira finché dura");
+        let d = dettaglio(Modalita::Lavoro, &predefinite(Modalita::Lavoro), None, t, true, &nomi_dei_siti(), Some((3, 2, 1)));
+        assert_eq!(d.piede, "Oggi: 3 fermate · 2 volte indietro · 1 aperta comunque");
+        assert_eq!(d.nota, "");
+        let d = dettaglio(Modalita::Lavoro, &predefinite(Modalita::Lavoro), None, t, true, &nomi_dei_siti(), Some((0, 0, 0)));
+        assert_eq!(d.piede, "", "nessuna fermata: nessuna riga");
+    }
+
+    /// G3.3: i siti accesi in «Blocca…» dalla configurazione, nell'ordine della lista.
+    #[test]
+    fn siti_accesi_dalla_configurazione() {
+        let nomi = |s: Option<&[String]>| siti_accesi(s).map(|s| s.nome).collect::<Vec<_>>();
+        assert_eq!(nomi(None), nomi_dei_siti());
+        assert_eq!(nomi(Some(&["Discord".into(), "boh".into(), "youtube".into()])), ["YouTube", "Discord"]);
+        assert!(nomi(Some(&[])).is_empty(), "lista vuota = nessun sito");
     }
 
     /// G2.5: quattro righe, una per modalità (id = `Modalita::id`), calme; in corsa la modalità che corre è al lavoro («In corso»), in pausa calma

@@ -260,7 +260,9 @@ pub struct Guardiano {
     parole: Vec<String>,
     respiro: Duration,
     permesso: Duration,
-    aperta: Option<(Voce, Finestra, Instant)>,
+    /// Il velo aperto: la voce, la finestra, l'istante e il respiro con cui si è aperto (C23: le
+    /// Impostazioni cambiate a velo aperto non spostano «Apri comunque»).
+    aperta: Option<(Voce, Finestra, Instant, Duration)>,
     chiesto: HashMap<String, Instant>,
     permessi: HashMap<String, Instant>,
 }
@@ -274,11 +276,7 @@ impl Guardiano {
     /// `PERMESSI_MIN` → 5; `siti: None` = tutti, gli id sconosciuti si ignorano; le parole come
     /// `parole()`. Il modulo vale acceso, il Focus spento: li dice il ponte.
     pub fn da_config(c: &ConfigGuardiano) -> Guardiano {
-        let siti = SITI
-            .iter()
-            .map(|s| s.id)
-            .filter(|id| c.siti.as_ref().is_none_or(|l| l.iter().any(|x| x.eq_ignore_ascii_case(id))))
-            .collect();
+        let siti = super::focus::siti_accesi(c.siti.as_deref()).map(|s| s.id).collect();
         let respiro = if RESPIRI.contains(&c.respiro) { c.respiro } else { RIPIEGO };
         let permesso = if PERMESSI_MIN.contains(&c.permesso_min) { c.permesso_min } else { RIPIEGO };
         Guardiano {
@@ -293,6 +291,33 @@ impl Guardiano {
             chiesto: HashMap::new(),
             permessi: HashMap::new(),
         }
+    }
+
+    /// C23: le Impostazioni cambiate (G3.5). Si aggiornano sul posto «sempre», liste e durate, coi
+    /// limiti di `da_config`; il modulo, il Focus, il velo aperto (col suo respiro), i «comunque» in
+    /// corso e le attese restano (ricostruire con `da_config` li perderebbe).
+    pub fn aggiorna_da_config(&mut self, c: &ConfigGuardiano) {
+        let nuovo = Guardiano::da_config(c);
+        self.acceso_sempre = nuovo.acceso_sempre;
+        self.siti = nuovo.siti;
+        self.parole = nuovo.parole;
+        self.respiro = nuovo.respiro;
+        self.permesso = nuovo.permesso;
+    }
+
+    /// I secondi del respiro di un velo nuovo.
+    pub fn respiro(&self) -> Duration {
+        self.respiro
+    }
+
+    /// Quanto vale «Apri comunque» per un velo nuovo.
+    pub fn permesso(&self) -> Duration {
+        self.permesso
+    }
+
+    /// C'è un velo aperto.
+    pub fn velo_aperto(&self) -> bool {
+        self.aperta.is_some()
     }
 
     /// Guarda solo col Focus acceso in MODULI, e o «sempre» o una modalità con «Blocca» (D22, C16).
@@ -327,13 +352,13 @@ impl Guardiano {
         }
         self.permessi.retain(|_, fine| ora <= *fine);
         self.chiesto.insert(voce.id.clone(), ora);
-        self.aperta = Some((voce.clone(), f.clone(), ora));
+        self.aperta = Some((voce.clone(), f.clone(), ora, self.respiro));
         Decisione::Apri { voce, finestra: f }
     }
 
     /// «Torna indietro»: chiude il velo e dà la finestra da ridurre a icona (D23 la controlla).
     pub fn indietro(&mut self) -> Option<Finestra> {
-        self.aperta.take().map(|(_, f, _)| f)
+        self.aperta.take().map(|(_, f, _, _)| f)
     }
 
     /// «Apri comunque»: vale solo a respiro finito; chiude il velo e lascia stare quella voce per i
@@ -343,7 +368,7 @@ impl Guardiano {
         if !self.respiro_finito(ora) {
             return false;
         }
-        let Some((voce, _, _)) = self.aperta.take() else { return false };
+        let Some((voce, _, _, _)) = self.aperta.take() else { return false };
         self.permessi.insert(voce.id, ora.checked_add(self.permesso).unwrap_or(ora));
         true
     }
@@ -351,23 +376,23 @@ impl Guardiano {
     /// Chiude il velo senza scelta (permesso bloccante, `VELO_MASSIMO`): la voce si può richiedere
     /// subito, la prossima volta che la finestra torna davanti.
     pub fn chiudi_senza_scelta(&mut self) {
-        if let Some((voce, _, _)) = self.aperta.take() {
+        if let Some((voce, _, _, _)) = self.aperta.take() {
             self.chiesto.remove(&voce.id);
         }
     }
 
     /// Il respiro del velo aperto è finito («Apri comunque» abilitato). Senza velo: falso.
     pub fn respiro_finito(&self, ora: Instant) -> bool {
-        self.aperta.as_ref().is_some_and(|(_, _, t)| ora.saturating_duration_since(*t) >= self.respiro)
+        self.aperta.as_ref().is_some_and(|(_, _, t, respiro)| ora.saturating_duration_since(*t) >= *respiro)
     }
 
-    /// Fra quanto il ponte deve richiamare: la fine del respiro, poi `VELO_MASSIMO` dall'apertura.
-    /// Senza velo nessuna sveglia.
+    /// Fra quanto il ponte deve richiamare: la fine del respiro (quello con cui il velo si è
+    /// aperto), poi `VELO_MASSIMO` dall'apertura. Senza velo nessuna sveglia.
     pub fn scadenza(&self, ora: Instant) -> Option<Duration> {
-        self.aperta.as_ref().map(|(_, _, t)| {
+        self.aperta.as_ref().map(|(_, _, t, respiro)| {
             let passato = ora.saturating_duration_since(*t);
-            if passato < self.respiro {
-                self.respiro - passato
+            if passato < *respiro {
+                *respiro - passato
             } else {
                 VELO_MASSIMO.saturating_sub(passato)
             }
@@ -743,6 +768,45 @@ mod test {
         assert_eq!(g.scadenza(t + Duration::from_secs(200)), Some(Duration::ZERO));
         g.chiudi_senza_scelta();
         assert_eq!(g.scadenza(t + Duration::from_secs(200)), None);
+    }
+
+    /// C23 (G3.3) e nota di G3.1 per G3.5: le Impostazioni cambiate aggiornano liste e durate sul
+    /// posto. Il velo aperto resta, col respiro con cui si è aperto; i «comunque» in corso, le
+    /// attese, il modulo e il Focus restano.
+    #[test]
+    fn config_aggiornata_tiene_il_velo() {
+        let mut g = acceso();
+        g.imposta_focus(true);
+        let t = Instant::now();
+        assert!(apre(&g.davanti(fin("Discord.exe", "x"), false, t)));
+        assert!(g.comunque(t + Duration::from_secs(5)));
+        assert!(apre(&g.davanti(youtube(), false, t + Duration::from_secs(6))));
+        assert!(g.velo_aperto());
+        let nuova = ConfigGuardiano { sempre: false, respiro: 10, permesso_min: 15, ..Default::default() };
+        g.aggiorna_da_config(&nuova);
+        assert!(g.acceso(), "il Focus resta acceso: guarda ancora");
+        g.imposta_focus(false);
+        assert!(!g.acceso(), "«sempre» spento");
+        assert!(g.velo_aperto(), "il velo resta aperto");
+        assert_eq!((g.respiro(), g.permesso()), (Duration::from_secs(10), Duration::from_secs(15 * 60)));
+        assert!(g.respiro_finito(t + Duration::from_secs(11)), "il respiro del velo aperto resta 5 s");
+        assert_eq!(g.scadenza(t + Duration::from_secs(7)), Some(Duration::from_secs(4)));
+        assert!(g.comunque(t + Duration::from_secs(11)));
+        g.aggiorna_da_config(&ConfigGuardiano { sempre: true, ..Default::default() });
+        assert_eq!(g.davanti(fin("Discord.exe", "x"), false, t + Duration::from_secs(12)), Decisione::Niente, "il «comunque» resta");
+        // Un velo nuovo prende il respiro nuovo.
+        g.aggiorna_da_config(&ConfigGuardiano { sempre: true, respiro: 3, ..Default::default() });
+        assert!(apre(&g.davanti(fin("chrome.exe", "Reddit - Google Chrome"), false, t + Duration::from_secs(20))));
+        assert!(g.respiro_finito(t + Duration::from_secs(23)));
+        // Il modulo spento resta spento.
+        g.imposta_modulo(false);
+        g.aggiorna_da_config(&ConfigGuardiano { sempre: true, ..Default::default() });
+        assert!(!g.acceso());
+        // Siti e parole presi dalla configurazione nuova.
+        let mut g = acceso();
+        g.aggiorna_da_config(&ConfigGuardiano { sempre: true, siti: Some(vec![]), parole: "serie".into(), ..Default::default() });
+        assert_eq!(g.davanti(youtube(), false, t), Decisione::Niente);
+        assert!(apre(&g.davanti(fin("chrome.exe", "Serie A - Google Chrome"), false, t)));
     }
 
     #[test]
