@@ -15540,4 +15540,12 @@ mod velo {
         let s = v.window().size().to_logical(v.window().scale_factor());
         assert_eq!((s.width, s.height), (crate::sistema::velo::LARGHEZZA_CARD as f32, crate::sistema::velo::ALTEZZA_CARD as f32));
     }
+
+    /// m5 di G3.4: il gancio di `main.rs` riconosce la card dal titolo (e la mostra senza
+    /// attivarla): `TITOLO` dev'essere proprio il `title` di `velo.slint`.
+    #[test]
+    fn titolo_della_card() {
+        let sorgente = std::fs::read_to_string(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("ui/velo.slint")).expect("velo.slint");
+        assert!(sorgente.contains(&format!("title: \"{}\";", crate::sistema::velo::TITOLO)), "title di velo.slint = sistema::velo::TITOLO");
+    }
 }

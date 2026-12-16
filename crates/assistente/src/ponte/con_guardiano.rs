@@ -30,7 +30,8 @@ use std::time::{Duration, Instant};
 pub trait MostraVelo {
     /// Apre il velo per la voce `nome` (dalla lista, mai il titolo grezzo: T5) sul monitor di
     /// `finestra`; «Apri comunque» si abilita dopo `respiro` e vale per `permesso` (C21).
-    fn apri(&self, nome: &str, finestra: &Finestra, respiro: Duration, permesso: Duration);
+    /// `false`: il velo non è nato (fondo o card non creati); allora non c'è fermata da contare.
+    fn apri(&self, nome: &str, finestra: &Finestra, respiro: Duration, permesso: Duration) -> bool;
     /// Il respiro è finito: «Apri comunque» si abilita.
     fn respiro_finito(&self);
     /// Chiude il velo; `contento` = gli occhi ^ ^ di «Torna indietro».
@@ -182,7 +183,11 @@ impl Ponte {
         };
         let Some((voce, finestra, respiro, permesso)) = aperto else { return };
         g.respiro_detto.set(false);
-        velo.apri(&voce.nome, &finestra, respiro, permesso);
+        if !velo.apri(&voce.nome, &finestra, respiro, permesso) {
+            // Il velo non è nato: niente fermata contata, niente sveglia; il guardiano lo chiude.
+            self.guardiano_chiudi_senza_scelta();
+            return;
+        }
         self.guardiano_arma_sveglia(ora);
         self.guardiano_conta(Conteggio::Fermata);
     }
@@ -433,8 +438,9 @@ mod test {
     }
 
     impl MostraVelo for Finto {
-        fn apri(&self, nome: &str, _finestra: &Finestra, respiro: Duration, permesso: Duration) {
+        fn apri(&self, nome: &str, _finestra: &Finestra, respiro: Duration, permesso: Duration) -> bool {
             self.note.borrow_mut().push(format!("apri {nome} {}s {}min", respiro.as_secs(), permesso.as_secs() / 60));
+            true
         }
         fn respiro_finito(&self) {
             self.note.borrow_mut().push("respiro_finito".into());
@@ -899,5 +905,32 @@ mod test {
         p.guardiano_davanti_alle(Instant::now());
         assert_eq!(conteggi(&p), (0, 0, 0));
         assert!(!p.guardiano.guardiano.borrow().velo_aperto());
+    }
+
+    /// Il velo che non nasce (fondo o card non creati).
+    struct VeloRotto(Rc<RefCell<Vec<String>>>);
+
+    impl MostraVelo for VeloRotto {
+        fn apri(&self, _nome: &str, _finestra: &Finestra, _respiro: Duration, _permesso: Duration) -> bool {
+            self.0.borrow_mut().push("apri fallito".into());
+            false
+        }
+        fn respiro_finito(&self) {}
+        fn chiudi(&self, _contento: bool) {
+            self.0.borrow_mut().push("chiudi".into());
+        }
+    }
+
+    /// m1 di G3.4: un velo che non nasce non conta una fermata e il guardiano non resta col velo
+    /// «aperto» (né la sveglia armata) fino a `VELO_MASSIMO`.
+    #[test]
+    fn velo_che_non_nasce_non_conta() {
+        let (_s, p, _pl, _d, _davanti, n) = con_sempre(Some(youtube()));
+        p.guardiano_usa_velo(Rc::new(VeloRotto(n.clone())));
+        p.guardiano_davanti_alle(Instant::now());
+        assert_eq!(note(&n), ["apri fallito", "chiudi"]);
+        assert_eq!(conteggi(&p), (0, 0, 0), "nessuna fermata invisibile");
+        assert!(!p.guardiano.guardiano.borrow().velo_aperto(), "il guardiano non resta col velo aperto");
+        assert!(!p.guardiano.sveglia.running(), "nessuna sveglia per un velo che non c'è");
     }
 }

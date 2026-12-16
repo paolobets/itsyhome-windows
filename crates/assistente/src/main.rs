@@ -86,8 +86,12 @@ fn main() -> Result<(), slint::PlatformError> {
                 attributi.with_skip_taskbar(skip)
             };
             // La pillola ricompare quando il pannello si chiude (spesso per un clic su un'altra
-            // finestra): non deve rubare il fuoco a quella finestra.
-            if attributi.title == TITOLO_PILLOLA {
+            // finestra): non deve rubare il fuoco a quella finestra. La card del velo del guardiano
+            // nemmeno: il primo piano lo prova una volta sola `sistema::velo` (D17).
+            let senza_fuoco = attributi.title == TITOLO_PILLOLA;
+            #[cfg(windows)]
+            let senza_fuoco = senza_fuoco || attributi.title == sistema::velo::TITOLO;
+            if senza_fuoco {
                 attributi.with_active(false)
             } else {
                 attributi

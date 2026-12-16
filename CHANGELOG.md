@@ -9,6 +9,15 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 > **Nota sul trasporto di M3.** Le sezioni «Task 1», «Task 2», «Task 4», «Task 6» e «Task 7» qui sotto raccontano il primo giro, con hook HTTP su `127.0.0.1`, porta, codice segreto, variabile `ISOLA_HOOK_TOKEN`, `assistente --barra-stato` e «Rigenera il codice». **Nulla di tutto ciò è mai stato rilasciato**: i Task 7A/7B (18/11) lo hanno sostituito con l'aiutante `isola-hook.exe` e un tubo con nome riservato all'utente (spec M3 §10). Le sezioni restano come storia.
 
+### Fixed (G3, Task 4, giro 1: dalla revisione del velo)
+- **I1, il sorvegliante e i cicli modali**: il battito non viene più da un timer di Slint (che dentro un ciclo modale di Windows non scatta: menu della tray, menu di sistema, trascinamento) ma dalla pompa dei messaggi: `SetTimer` sul fondo e `WM_TIMER` in `procedura_fondo` fanno salire un contatore atomico che il sorvegliante guarda. Un menu tenuto aperto più di 10 s a velo aperto non chiude più isola; un'interfaccia bloccata davvero sì. Senza timer il fondo non nasce. La decisione della procedura è la funzione pura `al_messaggio_fondo` (test `il_fondo_batte_al_timer`); `Sorvegliante::avvia_con` prende il contatore da fuori. Il timer di Slint resta solo per il conto «· N».
+- **I2, niente fondo orfano**: la card non si riduce a icona né si ingrandisce (`set_enabled_buttons(CLOSE)` di winit, prima di `WS_EX_TOOLWINDOW` perché winit riscrive gli stili estesi); se viene ridotta comunque (`Resized` a 0 × 0, `card_ridotta`) tutto il velo si chiude senza scelta.
+- **m1**: `MostraVelo::apri` restituisce `bool`; un velo che non nasce non conta una fermata e il guardiano lo chiude subito (test `velo_che_non_nasce_non_conta`). Il pennello del fondo si cancella se la classe non si registra.
+- **m2**: una chiusura senza scelta lascia anche il congedo in corso (mai sopra un permesso, nemmeno per 260 ms).
+- **m4**: `sorvegliante_chiama_alla_fine` con limite 600 ms e attese in proporzione (margine per la CI carica).
+- **m5**: la card nasce senza attivarsi (`with_active(false)` nel gancio di winit, riconosciuta da `sistema::velo::TITOLO`): il primo piano si prova una volta sola (D17).
+- **m7**: dopo il respiro si ferma il cerchio; gli occhi continuano a sbattere (salvo movimento ridotto) finché la card è aperta.
+
 ### Added (G3, Task 4: il velo a schermo intero)
 - **Variante B** (scelta di Paolo il 16/12, dopo l'arresto di G3.0): **`sistema::velo`** (nuovo, `cfg(any(windows, test))`, Win32 tutto `#[cfg(windows)]`).
   - **Fondo** Win32 a tinta unita su tutto il monitor della finestra fermata (`MonitorFromWindow` + `rcMonitor`, D23): `WS_EX_LAYERED` con l'alfa costante del token `velo-alfa` (240) sul `nero` del tema, `WS_EX_NOACTIVATE`, `WS_EX_TOOLWINDOW`, `HWND_TOPMOST`, senza `WS_EX_TRANSPARENT` (ferma i clic sull'app sotto). Nessun disegno di Skia: il colore è il pennello della classe. `WM_MOUSEACTIVATE` → `MA_NOACTIVATEANDEAT` (un clic sul fondo non fa nulla e non lo porta sopra la card), `WM_CLOSE` ignorato.
