@@ -105,6 +105,18 @@ fn di_serie() -> (Rc<dyn FinestraDavanti>, Rc<dyn RiduciFinestra>) {
     (Rc::new(DavantiFinta::default()), Rc::new(RiduciFinta::default()))
 }
 
+/// N1: fra quanto leggere la finestra dopo un evento del gancio, `None` = non riarmare. Un titolo
+/// aspetta `RITARDO_TITOLI`, ma con una lettura già in attesa non la sposta (una raffica senza fine
+/// la rimanderebbe all'infinito); un cambio di primo piano legge al giro dopo, anche sopra una
+/// lettura in attesa. Parte pura.
+fn ritardo_dal_gancio(titolo: bool, in_attesa: bool) -> Option<Duration> {
+    match (titolo, in_attesa) {
+        (true, true) => None,
+        (true, false) => Some(RITARDO_TITOLI),
+        (false, _) => Some(Duration::ZERO),
+    }
+}
+
 /// La sveglia del guardiano è suonata (sul thread dell'interfaccia, dal ciclo eventi).
 fn alla_sveglia() {
     if let Some(p) = super::ponte() {
@@ -122,10 +134,7 @@ impl Ponte {
         if !g.guardiano.try_borrow().is_ok_and(|x| x.acceso()) {
             return;
         }
-        if titolo && g.dal_gancio.running() {
-            return;
-        }
-        let tra = if titolo { RITARDO_TITOLI } else { Duration::ZERO };
+        let Some(tra) = ritardo_dal_gancio(titolo, g.dal_gancio.running()) else { return };
         g.dal_gancio.start(slint::TimerMode::SingleShot, tra, || {
             if let Some(p) = super::ponte() {
                 p.guardiano_davanti();
@@ -683,11 +692,10 @@ mod test {
         for vietato in ["segretissimo", "chrome", "Programmi", "Google"] {
             assert!(!json.contains(vietato), "{vietato} nella configurazione");
         }
-        if let Ok(su_disco) = std::fs::read_to_string(d.path().join("assistente.json")) {
-            assert!(su_disco.contains("fermate"));
-            for vietato in ["segretissimo", "chrome", "Programmi", "Google"] {
-                assert!(!su_disco.contains(vietato), "{vietato} sul disco");
-            }
+        let su_disco = std::fs::read_to_string(d.path().join("assistente.json")).expect("configurazione sul disco");
+        assert!(su_disco.contains("fermate"));
+        for vietato in ["segretissimo", "chrome", "Programmi", "Google"] {
+            assert!(!su_disco.contains(vietato), "{vietato} sul disco");
         }
     }
 
@@ -735,8 +743,6 @@ mod test {
         p.guardiano_dal_gancio(true);
         assert!(p.guardiano.dal_gancio.running());
         assert_eq!(p.guardiano.dal_gancio.interval(), RITARDO_TITOLI);
-        p.guardiano_dal_gancio(true);
-        assert_eq!(p.guardiano.dal_gancio.interval(), RITARDO_TITOLI, "la raffica non riarma");
         assert!(note(&n).is_empty(), "nessuna lettura dentro la callback");
         p.guardiano_dal_gancio(false);
         assert_eq!(p.guardiano.dal_gancio.interval(), Duration::ZERO, "il primo piano non aspetta i titoli");
@@ -744,6 +750,32 @@ mod test {
         p.guardiano_davanti();
         assert_eq!(note(&n), ["apri Reddit 5s 5min"]);
         assert!(!p.guardiano.dal_gancio.running());
+    }
+
+    /// N1: la raffica di titoli non riarma la lettura in attesa; il primo piano legge sempre al
+    /// giro dopo.
+    #[test]
+    fn la_raffica_non_riarma() {
+        assert_eq!(ritardo_dal_gancio(true, false), Some(RITARDO_TITOLI));
+        assert_eq!(ritardo_dal_gancio(true, true), None, "una lettura aspetta già: non si sposta");
+        assert_eq!(ritardo_dal_gancio(false, false), Some(Duration::ZERO));
+        assert_eq!(ritardo_dal_gancio(false, true), Some(Duration::ZERO), "il primo piano non aspetta i titoli");
+    }
+
+    /// C20: fuori da Windows (il Focus senza guardiano) il piede del dettaglio resta vuoto anche
+    /// con le fermate salvate.
+    #[test]
+    fn conteggi_fuori_da_windows() {
+        let (_s, p, _pl, _d, _davanti, _n) = con_sempre(Some(youtube()));
+        p.con_focus_con(adesso(), false, Box::new(EffettiIsola));
+        p.guardiano_davanti_alle(Instant::now());
+        assert_eq!(conteggi(&p), (1, 0, 0));
+        let pn = crate::Pannello::new().unwrap();
+        p.riempi(&pn);
+        p.pannello_aperto(&pn);
+        pn.set_vista("focus".into());
+        p.vista_cambiata(&pn);
+        assert_eq!(pn.get_focus_dettaglio().piede.to_string(), "");
     }
 
     /// N3: i servizi ripartiti ridicono il gancio dei titoli e guardano la finestra davanti.
