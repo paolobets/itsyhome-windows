@@ -941,7 +941,8 @@ mod server {
                     catena_mittente: Vec::new(),
                 });
             }
-            Richiesta::Evento(e) => {
+            // I dati accanto all'evento non arrivano ancora al gestore (H1, Task 3).
+            Richiesta::Evento(e) | Richiesta::EventoConDati(e, _) => {
                 // La catena si prende ora, prima della risposta: l'aiutante è ancora collegato.
                 let catena_mittente = if ctx.sessioni.nuova(&e.sessione) {
                     verifica::catena_processi(pid)

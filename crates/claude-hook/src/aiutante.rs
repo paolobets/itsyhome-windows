@@ -76,7 +76,7 @@ pub fn evento(ingresso: impl Read, destinazione: Option<&Destinazione>) -> Optio
     let decisione = match Risposta::da_byte(&canale.ricevi(ATTESA_MASSIMA)?)? {
         Risposta::Consenti => Decisione::Consenti,
         Risposta::Nega => Decisione::Nega,
-        Risposta::Nessuna | Risposta::Ricevuto => return None,
+        Risposta::Nessuna | Risposta::Ricevuto | Risposta::Attendi => return None,
     };
     decisione_json(decisione)
 }

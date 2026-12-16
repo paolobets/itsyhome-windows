@@ -167,12 +167,36 @@ pub fn carattere_invisibile(c: char) -> bool {
 /// controlli (a capo compresi) diventano spazi e gli spazi si comprimono. Nessun taglio: chi lo
 /// usa decide la lunghezza (`titolo_pulito` a 200, i nomi dei collegamenti a 60).
 pub fn testo_pulito(testo: &str) -> String {
-    let parole: String = testo
-        .chars()
-        .filter(|c| !carattere_invisibile(*c))
+    let parole: String = senza_invisibili(testo)
         .map(|c| if c.is_control() { ' ' } else { c })
         .collect();
     parole.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+/// Il filtro comune a `testo_pulito` e `testo_pulito_a_capo`: i caratteri del testo senza quelli
+/// invisibili (`carattere_invisibile`).
+fn senza_invisibili(testo: &str) -> impl Iterator<Item = char> + '_ {
+    testo.chars().filter(|c| !carattere_invisibile(*c))
+}
+
+/// Come `testo_pulito`, ma per un testo su più righe: tiene `\n` e `\t`. Via i caratteri invisibili
+/// (`carattere_invisibile`) e gli altri controlli C0/C1; `\r\n` e `\r` diventano `\n`; spazi (e a
+/// capo) ai lati tolti, quelli dentro restano. Nessun taglio: chi lo usa decide la lunghezza.
+pub fn testo_pulito_a_capo(testo: &str) -> String {
+    let mut pulito = String::with_capacity(testo.len());
+    let mut caratteri = senza_invisibili(testo).peekable();
+    while let Some(c) = caratteri.next() {
+        match c {
+            '\r' => {
+                caratteri.next_if_eq(&'\n');
+                pulito.push('\n');
+            }
+            '\n' | '\t' => pulito.push(c),
+            c if c.is_control() => {}
+            c => pulito.push(c),
+        }
+    }
+    pulito.trim().to_owned()
 }
 
 /// Il titolo non fidato pronto per la cornice e per il titolo della finestra di sistema (barra
@@ -229,6 +253,28 @@ mod test {
         assert!(pulito.ends_with('…'));
         assert_eq!(titolo_pulito("Riepilogo del tuo ordine"), "Riepilogo del tuo ordine");
         assert_eq!(titolo_pulito("\u{202E}\n "), "");
+    }
+
+    /// H1-5: il testo su più righe tiene `\n` e `\t`, il resto come `testo_pulito`.
+    #[test]
+    fn pulito_a_capo() {
+        assert_eq!(testo_pulito_a_capo("a\r\nb"), "a\nb");
+        assert_eq!(testo_pulito_a_capo("a\rb\n\rc"), "a\nb\n\nc");
+        assert_eq!(testo_pulito_a_capo("x\u{202E}y\u{200B}z"), "xyz");
+        assert_eq!(testo_pulito_a_capo("\u{7}a\tb"), "a\tb");
+        assert_eq!(testo_pulito_a_capo("a\u{85}b\u{9B}c"), "abc", "controlli C1 via");
+        assert_eq!(testo_pulito_a_capo("  c  "), "c");
+        assert_eq!(testo_pulito_a_capo("\u{200B}\n "), "");
+        assert_eq!(testo_pulito_a_capo("riga 1\n\n  riga 2"), "riga 1\n\n  riga 2", "gli spazi dentro restano");
+    }
+
+    /// Il filtro condiviso non cambia `testo_pulito`.
+    #[test]
+    fn pulito_resta_uguale() {
+        assert_eq!(testo_pulito("a\r\nb"), "a b");
+        assert_eq!(testo_pulito("x\u{202E}y"), "xy");
+        assert_eq!(testo_pulito("  a   b "), "a b");
+        assert_eq!(testo_pulito("\u{7}a\tb"), "a b");
     }
 
     #[test]

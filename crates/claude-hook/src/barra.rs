@@ -400,7 +400,7 @@ mod test {
         m.push(b'}');
         match Richiesta::da_byte(&m)? {
             Richiesta::Barra(d) => Ok(d),
-            Richiesta::Evento(_) => Err(ErroreEvento::NonValido),
+            Richiesta::Evento(_) | Richiesta::EventoConDati(..) => Err(ErroreEvento::NonValido),
         }
     }
 

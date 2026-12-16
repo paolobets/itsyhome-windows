@@ -1,11 +1,14 @@
 //! Un evento degli hook di Claude Code, ridotto ai soli campi che servono (spec M3 §6.3).
 //!
-//! Il corpo si legge in una struttura grezza con i soli campi ammessi: `prompt`,
-//! `transcript_path`, `last_assistant_message` e simili non vengono mai deserializzati, quindi non
-//! restano in memoria. Il solo contenuto di `tool_input` che si tiene è il riassunto di una
-//! `PermissionRequest` (comando, percorso, indirizzo o ricerca), tagliato.
+//! Il corpo si legge in una struttura grezza con i soli campi ammessi: `transcript_path` e simili
+//! non vengono mai deserializzati, quindi non restano in memoria. Dal 16/12 (H1.1) si leggono
+//! anche `prompt` e `last_assistant_message`, ma **solo** coi due visitatori `testo_tagliato` (la
+//! richiesta pulita e tagliata a `MASSIMO_RICHIESTA`) e `finisce_con_domanda` (un booleano: del
+//! testo non si tiene nulla); finiscono in `DatiEvento`, mai in `EventoHook`. Di `tool_input` si
+//! tengono il riassunto di una `PermissionRequest` (comando, percorso, indirizzo o ricerca),
+//! tagliato, e il solo nome del file di un `PreToolUse` che scrive (`file_di`).
 
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::value::RawValue;
 
 /// Lunghezza massima della cartella.
@@ -16,6 +19,10 @@ const MASSIMO_STRUMENTO: usize = 40;
 const ERRORE_MASSIMO: usize = 200;
 /// Lunghezza massima del riassunto.
 const MASSIMO_RIASSUNTO: usize = 2000;
+/// Lunghezza massima della richiesta dell'utente (`DatiEvento::richiesta`).
+pub const MASSIMO_RICHIESTA: usize = 400;
+/// Lunghezza massima del nome del file (`DatiEvento::file`).
+pub const MASSIMO_FILE: usize = 80;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum TipoEvento {
@@ -121,9 +128,66 @@ struct Grezzo {
     notification_type: Option<String>,
     #[serde(default, deserialize_with = "solo_testo")]
     error: Option<String>,
-    /// Si analizza solo per `PermissionRequest`.
+    /// Si analizza solo per `PermissionRequest` e per il `PreToolUse` di uno strumento che scrive.
     #[serde(default)]
     tool_input: Option<Box<RawValue>>,
+    /// Già pulito e tagliato; si tiene solo per `UserPromptSubmit`.
+    #[serde(default, deserialize_with = "testo_tagliato")]
+    prompt: Option<String>,
+    /// Solo il booleano; vale solo per `Stop`.
+    #[serde(default, deserialize_with = "finisce_con_domanda")]
+    last_assistant_message: bool,
+}
+
+/// Vero se il testo, tolti gli spazi in fondo, finisce con «?» o «？»; qualunque altro tipo JSON è
+/// falso. Il visitatore guarda il testo in prestito e restituisce solo il booleano: nessuna
+/// `String` resta (H1-12).
+fn finisce_con_domanda<'de, D: Deserializer<'de>>(d: D) -> Result<bool, D::Error> {
+    use serde::de::{Error, IgnoredAny, MapAccess, SeqAccess, Visitor};
+    struct V;
+    impl<'de> Visitor<'de> for V {
+        type Value = bool;
+        fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            f.write_str("un valore JSON")
+        }
+        fn visit_str<E: Error>(self, v: &str) -> Result<bool, E> {
+            Ok(v.trim_end().ends_with(['?', '？']))
+        }
+        fn visit_unit<E: Error>(self) -> Result<bool, E> {
+            Ok(false)
+        }
+        fn visit_bool<E: Error>(self, _: bool) -> Result<bool, E> {
+            Ok(false)
+        }
+        fn visit_i64<E: Error>(self, _: i64) -> Result<bool, E> {
+            Ok(false)
+        }
+        fn visit_u64<E: Error>(self, _: u64) -> Result<bool, E> {
+            Ok(false)
+        }
+        fn visit_f64<E: Error>(self, _: f64) -> Result<bool, E> {
+            Ok(false)
+        }
+        fn visit_seq<A: SeqAccess<'de>>(self, mut a: A) -> Result<bool, A::Error> {
+            while a.next_element::<IgnoredAny>()?.is_some() {}
+            Ok(false)
+        }
+        fn visit_map<A: MapAccess<'de>>(self, mut a: A) -> Result<bool, A::Error> {
+            while a.next_entry::<IgnoredAny, IgnoredAny>()?.is_some() {}
+            Ok(false)
+        }
+    }
+    d.deserialize_any(V)
+}
+
+/// Un testo pulito (`testo_pulito_a_capo`) e **poi** tagliato a `MASSIMO_RICHIESTA` caratteri
+/// (pre-flight P16: così chi lo riceve sa che è tagliato se ne ha esattamente 400). Vuoto dopo la
+/// pulizia o non testo → `None`.
+fn testo_tagliato<'de, D: Deserializer<'de>>(d: D) -> Result<Option<String>, D::Error> {
+    Ok(solo_testo(d)?.and_then(|t| {
+        let pulito = gestione_protocollo::testo_pulito_a_capo(&t);
+        (!pulito.is_empty()).then(|| taglia(&pulito, MASSIMO_RICHIESTA))
+    }))
 }
 
 /// Al più `n` caratteri.
@@ -131,12 +195,38 @@ fn taglia(s: &str, n: usize) -> String {
     s.chars().take(n).collect()
 }
 
-fn cartella_di(cwd: &str) -> String {
-    let ultimo = cwd
+/// L'ultimo componente non vuoto di un percorso, con `/` o `\`.
+fn ultimo_componente(percorso: &str) -> &str {
+    percorso
         .split(['/', '\\'])
         .rfind(|p| !p.is_empty())
-        .unwrap_or("");
-    taglia(ultimo, MASSIMO_CARTELLA)
+        .unwrap_or("")
+}
+
+fn cartella_di(cwd: &str) -> String {
+    taglia(ultimo_componente(cwd), MASSIMO_CARTELLA)
+}
+
+/// Il nome del file (senza cartelle, al più `MASSIMO_FILE` caratteri) che uno strumento che scrive
+/// sta per toccare: `file_path` o `notebook_path` per tutti e quattro (contesto D12, la doc non
+/// nomina i campi di `MultiEdit` e `NotebookEdit`). Gli altri strumenti → `None`. Funzione a parte:
+/// `riassunto` è dei permessi e non cambia (pre-flight P7).
+fn file_di(strumento: &str, input: &RawValue) -> Option<String> {
+    if !matches!(strumento, "Edit" | "Write" | "MultiEdit" | "NotebookEdit") {
+        return None;
+    }
+    // Gli altri campi (contenuti, modifiche) si saltano senza costruirli.
+    #[derive(Deserialize)]
+    struct Percorsi {
+        #[serde(default, deserialize_with = "solo_testo")]
+        file_path: Option<String>,
+        #[serde(default, deserialize_with = "solo_testo")]
+        notebook_path: Option<String>,
+    }
+    let p: Percorsi = serde_json::from_str(input.get()).ok()?;
+    let percorso = p.file_path.or(p.notebook_path)?;
+    let nome = taglia(ultimo_componente(&percorso), MASSIMO_FILE);
+    (!nome.is_empty()).then_some(nome)
 }
 
 /// Il campo di `tool_input` che dice cosa farà lo strumento.
@@ -187,8 +277,73 @@ impl EventoHook {
     }
 }
 
-/// Legge lo stdin di un hook di Claude Code (nell'aiutante) e lo riduce ai soli campi ammessi.
-pub fn evento_da_json(corpo: &[u8]) -> Result<EventoHook, ErroreEvento> {
+/// I dati che viaggiano accanto all'evento (H1.1), solo per tre tipi; tutti vuoti negli altri.
+/// Arrivano per il tubo come `Richiesta::EventoConDati`, solo quando non sono vuoti, e chi li
+/// riceve li riconvalida con `convalida`.
+#[derive(Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DatiEvento {
+    /// Solo `Stop`: la risposta di Claude finisce con una domanda. Del testo non resta altro.
+    #[serde(default)]
+    pub domanda: bool,
+    /// Solo `UserPromptSubmit`: la richiesta dell'utente, pulita e poi tagliata a
+    /// `MASSIMO_RICHIESTA` caratteri.
+    #[serde(default)]
+    pub richiesta: Option<String>,
+    /// Solo `PreToolUse` di `Edit`, `Write`, `MultiEdit`, `NotebookEdit`: il nome del file, senza
+    /// cartelle.
+    #[serde(default)]
+    pub file: Option<String>,
+}
+
+/// A mano: della richiesta solo la lunghezza, del file solo se c'è (§1.5, H1-9).
+impl std::fmt::Debug for DatiEvento {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let richiesta = match &self.richiesta {
+            Some(r) => format!("{} caratteri", r.chars().count()),
+            None => "nessuna".to_owned(),
+        };
+        let file = if self.file.is_some() { "sì" } else { "no" };
+        f.debug_struct("DatiEvento")
+            .field("domanda", &self.domanda)
+            .field("richiesta", &format_args!("{richiesta}"))
+            .field("file", &format_args!("{file}"))
+            .finish()
+    }
+}
+
+impl DatiEvento {
+    /// Nessun dato: l'aiutante manda `Richiesta::Evento` come prima.
+    pub fn vuoto(&self) -> bool {
+        *self == DatiEvento::default()
+    }
+
+    /// Le regole di `evento_con_dati_da_json` applicate ai dati arrivati per il tubo, per l'evento
+    /// di tipo `tipo`: `domanda` solo per `Stop`, `richiesta` solo per `UserPromptSubmit` (al più
+    /// `MASSIMO_RICHIESTA`), `file` solo per `PreToolUse` (al più `MASSIMO_FILE`, senza `/` né `\`).
+    /// Ciò che non le rispetta è rifiutato, non corretto.
+    pub fn convalida(self, tipo: TipoEvento) -> Result<DatiEvento, ErroreEvento> {
+        let ok = (!self.domanda || tipo == TipoEvento::Stop)
+            && self.richiesta.as_ref().is_none_or(|r| {
+                tipo == TipoEvento::UserPromptSubmit && r.chars().count() <= MASSIMO_RICHIESTA
+            })
+            && self.file.as_ref().is_none_or(|f| {
+                tipo == TipoEvento::PreToolUse
+                    && f.chars().count() <= MASSIMO_FILE
+                    && !f.contains(['/', '\\'])
+            });
+        if ok {
+            Ok(self)
+        } else {
+            Err(ErroreEvento::NonValido)
+        }
+    }
+}
+
+/// Legge lo stdin di un hook di Claude Code (nell'aiutante) e lo riduce ai soli campi ammessi:
+/// l'evento e, accanto, i suoi `DatiEvento` (vuoti fuori da `Stop`, `UserPromptSubmit` e
+/// `PreToolUse` di uno strumento che scrive).
+pub fn evento_con_dati_da_json(corpo: &[u8]) -> Result<(EventoHook, DatiEvento), ErroreEvento> {
     let g: Grezzo = serde_json::from_slice(corpo).map_err(|_| ErroreEvento::NonValido)?;
     let sessione = sessione_valida(g.session_id.as_deref())
         .ok_or(ErroreEvento::NonValido)?
@@ -211,7 +366,16 @@ pub fn evento_da_json(corpo: &[u8]) -> Result<EventoHook, ErroreEvento> {
         (TipoEvento::PermissionRequest, Some(s), Some(i)) => riassunto(s, i),
         _ => None,
     };
-    Ok(EventoHook {
+    let file = match (tipo, g.tool_name.as_deref(), g.tool_input.as_deref()) {
+        (TipoEvento::PreToolUse, Some(s), Some(i)) => file_di(s, i),
+        _ => None,
+    };
+    let dati = DatiEvento {
+        domanda: tipo == TipoEvento::Stop && g.last_assistant_message,
+        richiesta: g.prompt.filter(|_| tipo == TipoEvento::UserPromptSubmit),
+        file,
+    };
+    let evento = EventoHook {
         sessione,
         tipo,
         cartella: g.cwd.as_deref().map(cartella_di).unwrap_or_default(),
@@ -222,7 +386,14 @@ pub fn evento_da_json(corpo: &[u8]) -> Result<EventoHook, ErroreEvento> {
             .map(|s| taglia(s, ERRORE_MASSIMO)),
         errore: g.error.as_deref().map(|s| taglia(s, ERRORE_MASSIMO)),
         riassunto,
-    })
+    };
+    Ok((evento, dati))
+}
+
+/// Legge lo stdin di un hook di Claude Code (nell'aiutante) e lo riduce ai soli campi ammessi:
+/// l'evento di `evento_con_dati_da_json`, senza i dati accanto.
+pub fn evento_da_json(corpo: &[u8]) -> Result<EventoHook, ErroreEvento> {
+    evento_con_dati_da_json(corpo).map(|(e, _)| e)
 }
 
 #[cfg(test)]
@@ -361,6 +532,196 @@ mod test {
         for t in [e.errore.unwrap(), e.notifica.unwrap()] {
             assert_eq!(t.chars().count(), 200);
             assert!(t.chars().all(|c| c == 'è'));
+        }
+    }
+
+    fn con_dati(j: &str) -> (EventoHook, DatiEvento) {
+        evento_con_dati_da_json(j.as_bytes()).unwrap()
+    }
+
+    /// Un evento col campo `chiave` scritto come JSON (`valore`).
+    fn json(tipo: &str, chiave: &str, valore: &serde_json::Value) -> String {
+        serde_json::json!({
+            "session_id": "s1",
+            "hook_event_name": tipo,
+            "cwd": "C:\\x\\progetto",
+            chiave: valore,
+        })
+        .to_string()
+    }
+
+    /// Il record che l'aiutante manderebbe, in testo.
+    fn record(e: &EventoHook, d: &DatiEvento) -> String {
+        let r = crate::messaggio::Richiesta::EventoConDati(e.clone(), d.clone());
+        String::from_utf8(r.in_byte().unwrap()).unwrap()
+    }
+
+    #[test]
+    fn domanda_solo_booleano() {
+        let stop = |v: serde_json::Value| con_dati(&json("Stop", "last_assistant_message", &v));
+        let (e, d) = stop("Vuoi che proceda?  \n".into());
+        assert!(d.domanda);
+        let r = record(&e, &d);
+        for testo in [format!("{e:?}"), format!("{d:?}"), format!("{d:#?}"), r] {
+            assert!(!testo.contains("Vuoi"), "{testo}");
+        }
+        assert!(stop("Procedo？".into()).1.domanda, "punto di domanda largo");
+        assert!(!stop("Fatto.".into()).1.domanda);
+        assert!(!stop("Perché? Fatto.".into()).1.domanda);
+        assert!(!stop(serde_json::json!(42)).1.domanda);
+        assert!(!stop(serde_json::json!(["?"])).1.domanda);
+        assert!(!con_dati(r#"{"session_id":"s1","hook_event_name":"Stop"}"#).1.domanda);
+        // Fuori dallo `Stop` non vale.
+        let (_, d) = con_dati(&json("Notification", "last_assistant_message", &"Ok?".into()));
+        assert!(!d.domanda);
+    }
+
+    #[test]
+    fn richiesta_tagliata_a_400() {
+        let (_, d) = con_dati(&json("UserPromptSubmit", "prompt", &"a".repeat(1000).into()));
+        assert_eq!(d.richiesta.as_deref(), Some("a".repeat(MASSIMO_RICHIESTA).as_str()));
+        // Pulita prima del taglio: i caratteri invisibili in testa non rubano posto.
+        let sporco = format!("\u{200B}\r\n{}", "b".repeat(1000));
+        let (_, d) = con_dati(&json("UserPromptSubmit", "prompt", &sporco.clone().into()));
+        assert_eq!(d.richiesta.as_deref(), Some("b".repeat(MASSIMO_RICHIESTA).as_str()));
+        let (_, d) = con_dati(&json("UserPromptSubmit", "prompt", &"riga 1\r\nriga\u{202E} 2".into()));
+        assert_eq!(d.richiesta.as_deref(), Some("riga 1\nriga 2"));
+        // Lo stesso prompt su un altro evento non si tiene.
+        let (_, d) = con_dati(&json("PreToolUse", "prompt", &sporco.into()));
+        assert_eq!(d.richiesta, None);
+        // Vuoto dopo la pulizia o non testo: niente.
+        let (_, d) = con_dati(&json("UserPromptSubmit", "prompt", &"\u{200B} \n".into()));
+        assert_eq!(d.richiesta, None);
+        let (_, d) = con_dati(&json("UserPromptSubmit", "prompt", &serde_json::json!({"a": 1})));
+        assert_eq!(d.richiesta, None);
+    }
+
+    #[test]
+    fn solo_il_nome_del_file() {
+        let usa = |strumento: &str, input: serde_json::Value| {
+            let j = serde_json::json!({
+                "session_id": "s1",
+                "hook_event_name": "PreToolUse",
+                "cwd": "C:\\x\\progetto",
+                "tool_name": strumento,
+                "tool_input": input,
+            });
+            con_dati(&j.to_string())
+        };
+        let (e, d) = usa(
+            "Edit",
+            serde_json::json!({"file_path": "C:\\Users\\segreto\\src\\lista.rs", "old_string": "a"}),
+        );
+        assert_eq!(d.file.as_deref(), Some("lista.rs"));
+        let r = record(&e, &d);
+        for vietato in ["segreto", "Users", "old_string"] {
+            assert!(!r.contains(vietato), "{vietato} nel record: {r}");
+        }
+        assert_eq!(
+            usa("NotebookEdit", serde_json::json!({"notebook_path": "/home/x/quaderno.ipynb"}))
+                .1
+                .file
+                .as_deref(),
+            Some("quaderno.ipynb")
+        );
+        assert_eq!(
+            usa("Write", serde_json::json!({"file_path": "src/a.rs", "content": "x"})).1.file.as_deref(),
+            Some("a.rs")
+        );
+        assert_eq!(
+            usa("MultiEdit", serde_json::json!({"file_path": "C:/w/b.rs", "edits": []})).1.file.as_deref(),
+            Some("b.rs")
+        );
+        assert_eq!(usa("Bash", serde_json::json!({"command": "ls x.rs"})).1.file, None);
+        assert_eq!(usa("Read", serde_json::json!({"file_path": "a.rs"})).1.file, None);
+        assert_eq!(usa("Edit", serde_json::json!({"file_path": 3})).1.file, None);
+        let lungo = format!("C:\\w\\{}", "n".repeat(100));
+        assert_eq!(
+            usa("Edit", serde_json::json!({"file_path": lungo})).1.file.unwrap().chars().count(),
+            MASSIMO_FILE
+        );
+        // Fuori dal `PreToolUse` non si tiene.
+        let j = r#"{"session_id":"s1","hook_event_name":"PermissionRequest","tool_name":"Edit","tool_input":{"file_path":"a.rs"}}"#;
+        assert_eq!(con_dati(j).1.file, None);
+    }
+
+    #[test]
+    fn dati_vuoti_senza_campi_nuovi() {
+        let permesso = r#"{"session_id":"s1","hook_event_name":"PermissionRequest","cwd":"C:\\x\\a",
+            "tool_name":"Bash","tool_input":{"command":"ls"},"prompt":"P","last_assistant_message":"Ok?"}"#;
+        let bash = r#"{"session_id":"s1","hook_event_name":"PreToolUse","tool_name":"Bash",
+            "tool_input":{"command":"ls","file_path":"a.rs"}}"#;
+        for j in [permesso, bash] {
+            let (e, d) = con_dati(j);
+            assert_eq!(d, DatiEvento::default());
+            assert!(d.vuoto());
+            assert_eq!(evento_da_json(j.as_bytes()).unwrap(), e);
+        }
+        assert!(!DatiEvento { domanda: true, ..DatiEvento::default() }.vuoto());
+        assert!(!DatiEvento { file: Some("a".into()), ..DatiEvento::default() }.vuoto());
+        assert_eq!(
+            evento_con_dati_da_json(b"[").map(|_| ()),
+            Err(ErroreEvento::NonValido)
+        );
+    }
+
+    #[test]
+    fn convalida_dei_campi_nuovi() {
+        use crate::messaggio::Richiesta;
+        let d = |domanda: bool, richiesta: Option<String>, file: Option<&str>| DatiEvento {
+            domanda,
+            richiesta,
+            file: file.map(Into::into),
+        };
+        let buoni = [
+            (TipoEvento::Stop, d(true, None, None)),
+            (TipoEvento::UserPromptSubmit, d(false, Some("r".repeat(400)), None)),
+            (TipoEvento::PreToolUse, d(false, None, Some(&"f".repeat(80)))),
+        ];
+        let cattivi = [
+            (TipoEvento::PreToolUse, d(true, None, None)),
+            (TipoEvento::UserPromptSubmit, d(false, Some("r".repeat(401)), None)),
+            (TipoEvento::Stop, d(false, Some("r".into()), None)),
+            (TipoEvento::PreToolUse, d(false, None, Some("a\\b.rs"))),
+            (TipoEvento::PreToolUse, d(false, None, Some("a/b.rs"))),
+            (TipoEvento::PreToolUse, d(false, None, Some(&"f".repeat(81)))),
+            (TipoEvento::Stop, d(false, None, Some("a.rs"))),
+        ];
+        let evento = |tipo| EventoHook {
+            sessione: "s1".into(),
+            tipo,
+            cartella: "a".into(),
+            strumento: None,
+            notifica: None,
+            errore: None,
+            riassunto: None,
+        };
+        for (tipo, dati) in buoni {
+            assert_eq!(dati.clone().convalida(tipo), Ok(dati.clone()));
+            let b = Richiesta::EventoConDati(evento(tipo), dati).in_byte().unwrap();
+            assert!(Richiesta::da_byte(&b).is_ok(), "{tipo:?}");
+        }
+        for (tipo, dati) in cattivi {
+            assert_eq!(dati.clone().convalida(tipo), Err(ErroreEvento::NonValido), "{tipo:?} {dati:?}");
+            let b = Richiesta::EventoConDati(evento(tipo), dati).in_byte().unwrap();
+            assert!(Richiesta::da_byte(&b).is_err(), "{tipo:?}");
+        }
+        // Una chiave estranea nei dati.
+        let estranea = r#"{"EventoConDati":[{"sessione":"s1","tipo":"Stop","cartella":"a","strumento":null,"notifica":null,"errore":null,"riassunto":null},{"domanda":true,"prompt":"x"}]}"#;
+        assert!(Richiesta::da_byte(estranea.as_bytes()).is_err());
+        assert!(Richiesta::da_byte(estranea.replace(",\"prompt\":\"x\"", "").as_bytes()).is_ok());
+    }
+
+    #[test]
+    fn debug_senza_contenuti() {
+        let d = DatiEvento {
+            domanda: true,
+            richiesta: Some("SEGRETO nella richiesta".into()),
+            file: Some("SEGRETO.rs".into()),
+        };
+        for testo in [format!("{d:?}"), format!("{d:#?}")] {
+            assert!(!testo.contains("SEGRETO"), "{testo}");
+            assert!(testo.contains("23 caratteri") && testo.contains("sì"), "{testo}");
         }
     }
 
