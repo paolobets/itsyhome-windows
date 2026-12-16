@@ -426,8 +426,18 @@ mod vero {
                     return None;
                 }
                 SetLayeredWindowAttributes(hwnd, 0, ALFA_FONDO, LWA_ALPHA);
-                ShowWindow(hwnd, SW_SHOWNOACTIVATE);
+                // Nasce nascosto: lo mostra `mostra`, solo dopo che la card è nata (M2 della
+                // revisione finale: una card che non nasce non fa lampeggiare il monitor).
                 Some(Fondo(hwnd))
+            }
+        }
+
+        /// Mostra il fondo senza attivarlo. Sotto la card: `centra` (in `quando_pronta`) porta poi
+        /// la card in cima ai topmost.
+        fn mostra(&self) {
+            // SAFETY: finestra nostra, viva, di questo thread.
+            unsafe {
+                ShowWindow(self.0, SW_SHOWNOACTIVATE);
             }
         }
 
@@ -594,9 +604,10 @@ mod vero {
         fn apri(&self, nome: &str, finestra: &Finestra, respiro: Duration, permesso: Duration) -> bool {
             self.lascia();
             let monitor = rettangolo_del_monitor(finestra.hwnd);
-            // Prima il fondo, poi la card sopra. Senza l'uno o l'altra niente velo: nulla copre il
-            // desktop (il fondo locale si distrugge) e `false` dice al ponte di non contare e di
-            // chiudere subito (m1 di G3.4).
+            // Prima il fondo (nascosto), poi la card; il fondo si mostra solo a card nata (M2 della
+            // revisione finale). Senza l'uno o l'altra niente velo: nulla copre il desktop, nemmeno
+            // per un lampo (il fondo locale, mai mostrato, si distrugge) e `false` dice al ponte di
+            // non contare e di non riprovare subito (m1 di G3.4).
             let Some(fondo) = Fondo::crea(monitor) else {
                 eprintln!("velo: fondo non creato");
                 return false;
@@ -628,6 +639,7 @@ mod vero {
                 eprintln!("velo: card non mostrata: {e}");
                 return false;
             }
+            fondo.mostra();
             let sorvegliante = Sorvegliante::avvia_con(BLOCCO_MASSIMO, battito_fondo().clone(), interfaccia_bloccata);
             let conto = slint::Timer::default();
             let (c, dal, voce) = (card.as_weak(), Instant::now(), nome.to_owned());

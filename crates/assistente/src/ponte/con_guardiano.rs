@@ -229,8 +229,14 @@ impl Ponte {
         // Il velo nuovo lascia il congedo di prima (`VeloVero::apri` comincia con `lascia`).
         g.congedo.set(false);
         if !velo.apri(&voce.nome, &finestra, respiro, permesso) {
-            // Il velo non è nato: niente fermata contata, niente sveglia; il guardiano lo chiude.
-            self.guardiano_chiudi_senza_scelta();
+            // Il velo non è nato: niente fermata contata, niente sveglia. Il guardiano lo annulla
+            // ma tiene la richiesta (M2 della revisione finale): la stessa voce non si riprova
+            // prima di `NON_RICHIEDERE`, non a ogni cambio di titolo o di primo piano.
+            if let Ok(mut x) = g.guardiano.try_borrow_mut() {
+                x.annulla_apertura();
+            }
+            g.sveglia.stop();
+            velo.chiudi(false);
             return;
         }
         self.guardiano_arma_sveglia(ora);
@@ -1115,16 +1121,23 @@ mod test {
     }
 
     /// m1 di G3.4: un velo che non nasce non conta una fermata e il guardiano non resta col velo
-    /// «aperto» (né la sveglia armata) fino a `VELO_MASSIMO`.
+    /// «aperto» (né la sveglia armata) fino a `VELO_MASSIMO`. M2 della revisione finale: non si
+    /// riprova a ogni evento (cambio di titolo, primo piano) ma solo dopo `NON_RICHIEDERE`.
     #[test]
     fn velo_che_non_nasce_non_conta() {
         let (_s, p, _pl, _d, _davanti, n) = con_sempre(Some(youtube()));
         p.guardiano_usa_velo(Rc::new(VeloRotto(n.clone())));
-        p.guardiano_davanti_alle(Instant::now());
+        let t = Instant::now();
+        p.guardiano_davanti_alle(t);
         assert_eq!(note(&n), ["apri fallito", "chiudi"]);
         assert_eq!(conteggi(&p), (0, 0, 0), "nessuna fermata invisibile");
         assert!(!p.guardiano.guardiano.borrow().velo_aperto(), "il guardiano non resta col velo aperto");
         assert!(!p.guardiano.sveglia.running(), "nessuna sveglia per un velo che non c'è");
+        p.guardiano_davanti_alle(t + secondi(1));
+        assert!(note(&n).is_empty(), "entro 2,5 s non si riprova");
+        p.guardiano_davanti_alle(t + NON_RICHIEDERE);
+        assert_eq!(note(&n), ["apri fallito", "chiudi"], "dopo 2,5 s sì, una volta");
+        assert_eq!(conteggi(&p), (0, 0, 0));
     }
 
     /// G3.5 (C23, nota di G3.1): i comandi di Impostazioni › Focus salvano nei limiti (T11) e

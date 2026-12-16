@@ -416,6 +416,13 @@ impl Guardiano {
         }
     }
 
+    /// Il velo deciso non è nato (fondo o card non creati: M2 della revisione finale): niente velo
+    /// aperto, ma la richiesta resta segnata, così la stessa voce non si riprova a ogni evento
+    /// prima di `NON_RICHIEDERE` (un velo che fallisce non lampeggia di continuo).
+    pub fn annulla_apertura(&mut self) {
+        self.aperta = None;
+    }
+
     /// Il respiro del velo aperto è finito («Apri comunque» abilitato). Senza velo: falso.
     pub fn respiro_finito(&self, ora: Instant) -> bool {
         self.aperta.as_ref().is_some_and(|a| ora.saturating_duration_since(a.dal) >= a.respiro)
@@ -505,6 +512,25 @@ mod test {
 
     fn apre(d: &Decisione) -> bool {
         matches!(d, Decisione::Apri { .. })
+    }
+
+    /// M2 della revisione finale di G3: un velo che non è nato si annulla senza perdere
+    /// l'anti-ripetizione (a differenza di `chiudi_senza_scelta`): la stessa voce non si richiede
+    /// prima di `NON_RICHIEDERE` dalla richiesta, dopo sì.
+    #[test]
+    fn apertura_annullata_tiene_l_attesa() {
+        let mut g = acceso();
+        let t = Instant::now();
+        assert!(apre(&g.davanti(youtube(), false, t)));
+        g.annulla_apertura();
+        assert!(!g.velo_aperto());
+        assert_eq!(g.scadenza(t), None, "nessuna sveglia");
+        assert!(!apre(&g.davanti(youtube(), false, t + Duration::from_secs(1))), "entro 2,5 s non si riprova");
+        assert!(apre(&g.davanti(youtube(), false, t + NON_RICHIEDERE)));
+        // Senza velo aperto non fa nulla.
+        g.annulla_apertura();
+        g.annulla_apertura();
+        assert!(!g.velo_aperto());
     }
 
     #[test]
