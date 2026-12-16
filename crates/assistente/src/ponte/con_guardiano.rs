@@ -64,6 +64,10 @@ pub(crate) struct StatoGuardiano {
     dal_gancio: slint::Timer,
     /// «Apri comunque» è già stato abilitato sul velo aperto.
     respiro_detto: Cell<bool>,
+    /// M1 della revisione finale: dopo «Torna indietro» il velo vero può avere ancora a schermo il
+    /// congedo (occhi contenti), anche se il guardiano puro non ha più un velo aperto. Una chiusura
+    /// senza scelta lo toglie (`chiudi(false)` è idempotente: se il congedo è già finito non fa nulla).
+    congedo: Cell<bool>,
     /// L'ultimo `segui_titoli` detto (`None`: ancora nessuno).
     segue: Cell<Option<bool>>,
     /// C'era un permesso bloccante all'ultimo cambio delle voci.
@@ -91,6 +95,7 @@ impl StatoGuardiano {
             sveglia: slint::Timer::default(),
             dal_gancio: slint::Timer::default(),
             respiro_detto: Cell::new(false),
+            congedo: Cell::new(false),
             segue: Cell::new(None),
             bloccante: Cell::new(false),
             ridotta: Cell::new(None),
@@ -221,6 +226,8 @@ impl Ponte {
         };
         let Some((voce, finestra, respiro, permesso)) = aperto else { return };
         g.respiro_detto.set(false);
+        // Il velo nuovo lascia il congedo di prima (`VeloVero::apri` comincia con `lascia`).
+        g.congedo.set(false);
         if !velo.apri(&voce.nome, &finestra, respiro, permesso) {
             // Il velo non è nato: niente fermata contata, niente sveglia; il guardiano lo chiude.
             self.guardiano_chiudi_senza_scelta();
@@ -250,6 +257,7 @@ impl Ponte {
         riduci.riduci(&f);
         if let Some(velo) = self.guardiano_velo() {
             velo.chiudi(true);
+            g.congedo.set(true);
         }
         g.sveglia.start(slint::TimerMode::SingleShot, NON_RICHIEDERE + MARGINE, alla_sveglia);
         self.guardiano_conta(Conteggio::Indietro);
@@ -278,7 +286,9 @@ impl Ponte {
     }
 
     /// Chiude il velo senza scelta e senza contare: permesso bloccante, `VELO_MASSIMO`, Focus o
-    /// guardiano spento, uscita da isola. Senza velo nulla.
+    /// guardiano spento, uscita da isola. Toglie subito anche il congedo di «Torna indietro» ancora
+    /// a schermo (M1 della revisione finale: mai sopra un permesso, nemmeno per 260 ms; all'uscita
+    /// il timer del congedo non scatterebbe più). Senza velo né congedo nulla.
     pub(crate) fn guardiano_chiudi_senza_scelta(&self) {
         let g = &self.guardiano;
         let chiuso = g.guardiano.try_borrow_mut().is_ok_and(|mut x| {
@@ -286,10 +296,15 @@ impl Ponte {
             x.chiudi_senza_scelta();
             aperto
         });
-        if !chiuso {
+        let congedo = g.congedo.replace(false);
+        if !chiuso && !congedo {
             return;
         }
-        g.sveglia.stop();
+        // Solo col velo aperto: nel congedo la sveglia è il ricontrollo di «Torna indietro», che
+        // resta (col permesso che aspetta non apre nulla).
+        if chiuso {
+            g.sveglia.stop();
+        }
         if let Some(velo) = self.guardiano_velo() {
             velo.chiudi(false);
         }
@@ -1001,6 +1016,44 @@ mod test {
         assert_eq!(note(&n), ["segui_titoli true", "apri YouTube 5s 5min"]);
         p.guardiano_risegui();
         assert_eq!(note(&n), ["segui_titoli true"], "velo già aperto: solo il gancio");
+    }
+
+    /// M1 della revisione finale di G3: dopo «Torna indietro» il velo vero tiene fondo e card per
+    /// il congedo (260 ms di occhi contenti), mentre il guardiano puro non ha più un velo aperto.
+    /// Una chiusura senza scelta in quel momento (permesso bloccante, uscita da isola, Focus
+    /// spento) toglie subito anche il congedo: nel registro `chiudi` arriva dopo `chiudi contento`.
+    /// Una volta sola: un secondo permesso non richiude.
+    #[test]
+    fn senza_scelta_toglie_il_congedo() {
+        // Permesso bloccante.
+        let (_s, p, _pl, _d, _davanti, n) = con_sempre(Some(youtube()));
+        let t = Instant::now();
+        p.guardiano_davanti_alle(t);
+        p.guardiano_indietro_alle(t + secondi(1));
+        assert_eq!(note(&n), ["apri YouTube 5s 5min", "riduci 10", "chiudi contento"]);
+        p.metti_voce(voce_di_prova(Livello::Bloccante, false, t), false);
+        assert_eq!(note(&n), ["chiudi"], "il congedo non resta sopra il permesso");
+        assert!(p.guardiano.sveglia.running(), "il ricontrollo di «Torna indietro» resta armato");
+        p.metti_voce(voce_di_prova(Livello::Bloccante, false, t), false);
+        assert!(note(&n).is_empty(), "il congedo è già tolto");
+        assert_eq!(conteggi(&p), (1, 1, 0), "senza contare");
+
+        // Uscita da isola (la sequenza di `main.rs`).
+        let (_s, p, _pl, _d, _davanti, n) = con_sempre(Some(youtube()));
+        p.guardiano_davanti_alle(t);
+        p.guardiano_indietro_alle(t + secondi(1));
+        note(&n);
+        p.guardiano_chiudi_senza_scelta();
+        p.focus_all_uscita();
+        assert_eq!(note(&n), ["chiudi"]);
+
+        // Focus spento in MODULI.
+        let (_s, p, _pl, _d, _davanti, n) = con_sempre(Some(youtube()));
+        p.guardiano_davanti_alle(t);
+        p.guardiano_indietro_alle(t + secondi(1));
+        note(&n);
+        p.cambia_modulo_attivo("focus", false);
+        assert_eq!(note(&n), ["chiudi", "segui_titoli false"]);
     }
 
     /// All'uscita da isola il velo aperto si chiude senza scelta.
