@@ -910,8 +910,10 @@ export component Pannello inherits Window {
     }
     // Invio nella casella: parte solo un testo non vuoto e non troppo lungo, per l'attesa scritta da
     // Rust (impronta e numero da `agenti-risposta`, mai dalla riga).
+    // Nei 600 ms dopo che Rust ha dato il fuoco alla casella (`inerte`, lo stesso riarmo di
+    // «Consenti») l'Invio non parte.
     function invia-risposta() {
-        if (!agenti-casella-scrivibile || risposta-troppo-lunga || risposta-testo == "") {
+        if (!agenti-casella-scrivibile || risposta-troppo-lunga || risposta-testo == "" || root.inerte) {
             return;
         }
         root.rispondi(agenti-risposta.impronta, agenti-risposta.id, risposta-testo);

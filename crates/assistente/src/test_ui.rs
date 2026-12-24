@@ -9335,12 +9335,15 @@ mod accessibilita {
         use slint::platform::Key;
         let (_s, ponte, _pl, _d) = crate::ponte::test::ponte_di_prova();
         let p = agenti_dal_ponte(&ponte);
-        let _attesa = ponte.attesa_di_prova("s1", 7, 1);
+        let attesa = ponte.attesa_di_prova("s1", 7, 1);
         slint::platform::update_timers_and_animations();
         let casella = "Rispondi a Claude, progetto-a";
         let impronta = crate::claude::id_sessione("s1");
         let riga_scelta = |p: &Pannello| p.get_elenco_righe().row_data(p.get_elenco_fuoco() as usize).map(|r| r.id.to_string());
         assert_eq!(riga_scelta(&p), Some(impronta.clone()));
+        // L'inerzia dell'arrivo del pannello è passata.
+        avanza(700);
+        slint::platform::update_timers_and_animations();
         tasto(&p, Key::Tab);
         assert_eq!(etichetta_col_fuoco(&p), casella);
         for c in ["b", "o", "z", "z", "a"] {
@@ -9378,6 +9381,73 @@ mod accessibilita {
         assert_eq!(riga_scelta(&p), Some(impronta), "di nuovo la riga della casella");
         assert_eq!(p.get_risposta_testo(), "bozza", "il testo intatto");
         assert_eq!(etichetta_col_fuoco(&p), casella, "il fuoco nella casella");
+        // Giro 1 (I1): il fuoco l'ha dato Rust. Un Invio di troppo subito dopo il permesso non manda
+        // la bozza; passati i 600 ms (tempo finto) l'Invio parte.
+        tasto(&p, Key::Return);
+        assert_eq!(attesa.try_recv(), Err(std::sync::mpsc::TryRecvError::Empty), "nei 600 ms la bozza non parte");
+        assert_eq!(p.get_risposta_testo(), "bozza");
+        avanza(700);
+        slint::platform::update_timers_and_animations();
+        tasto(&p, Key::Return);
+        assert_eq!(attesa.try_recv(), Ok(claude_hook::RispostaUtente::Testo("bozza".into())), "passati, parte");
+    }
+
+    /// Giro 1 (I2): durante la sospensione l'utente sceglie la riga di un'altra sessione con la sua
+    /// casella e scrive; il permesso si risolve altrove. La sospensione è dimenticata: la riga resta
+    /// la sua, il testo resta e il fuoco resta nella sua casella (nessun salto sotto le dita).
+    #[test]
+    fn scegliere_un_altra_riga_dimentica_la_sospensione() {
+        use slint::platform::Key;
+        let (_s, ponte, _pl, _d) = crate::ponte::test::ponte_di_prova();
+        let p = agenti_dal_ponte(&ponte);
+        let _a1 = ponte.attesa_di_prova("s1", 7, 1);
+        let _a3 = ponte.attesa_di_prova("s3", 9, 3);
+        slint::platform::update_timers_and_animations();
+        let (uno, tre) = (crate::claude::id_sessione("s1"), crate::claude::id_sessione("s3"));
+        let indice = |id: &str| p.get_elenco_righe().iter().position(|r| r.id == id).expect("la riga") as i32;
+        let riga_scelta = |p: &Pannello| p.get_elenco_righe().row_data(p.get_elenco_fuoco() as usize).map(|r| r.id.to_string());
+        avanza(700);
+        slint::platform::update_timers_and_animations();
+        // La casella di s1 scelta, col fuoco dentro.
+        // ↑/↓ fino alla riga della sessione (al più 4 passi: le righe sono tre).
+        let vai = |p: &Pannello, id: &str| {
+            for _ in 0..4 {
+                let (dove, dove_va) = (p.get_elenco_fuoco(), indice(id));
+                if dove > dove_va {
+                    tasto(p, Key::UpArrow);
+                } else if dove < dove_va {
+                    tasto(p, Key::DownArrow);
+                }
+            }
+        };
+        vai(&p, &uno);
+        tasto(&p, Key::Tab);
+        tasto(&p, "a");
+        assert_eq!((riga_scelta(&p), p.get_risposta_testo().to_string()), (Some(uno.clone()), "a".to_owned()));
+        // Il permesso di s2 sospende la casella di s1.
+        let _rx = ponte.permesso_di_prova(1, "s2", 20);
+        lascia_girare(&p);
+        fine_arrivo();
+        assert_eq!(etichetta_col_fuoco(&p), "Nega");
+        // L'utente torna alla riga (←) e sceglie quella di s3, entra nella sua casella e scrive.
+        tasto(&p, Key::LeftArrow);
+        assert_eq!(p.get_elenco_lato(), 0);
+        vai(&p, &tre);
+        lascia_girare(&p);
+        assert_eq!(riga_scelta(&p), Some(tre.clone()));
+        tasto(&p, Key::Tab);
+        for c in ["p", "e", "r", " ", "b"] {
+            tasto(&p, c);
+        }
+        assert_eq!(p.get_risposta_testo(), "per b");
+        // Il permesso risolto nel terminale: nessun salto alla casella di s1.
+        ponte.permesso_finito_di_prova(1);
+        lascia_girare(&p);
+        fine_arrivo();
+        assert_eq!(riga_scelta(&p), Some(tre.clone()), "la riga resta quella scelta");
+        assert_eq!(p.get_risposta_testo(), "per b", "il testo resta");
+        assert_eq!((p.get_elenco_lato(), p.get_agenti_risposta().impronta.to_string()), (2, tre), "il fuoco resta nella sua casella");
+        assert_eq!(etichetta_col_fuoco(&p), "Rispondi a Claude, progetto-a");
     }
 
     /// D19 + spec §2.4: dalla pillola (pannello che si apre) e da «Rispondi» della Coda (pannello

@@ -1510,6 +1510,10 @@ impl Ponte {
         if let Some((_, voce)) = chiesta {
             p.invoke_entra_nel_permesso(voce.into());
         } else if in_casella {
+            // Il fuoco lo dà Rust, non un gesto nella casella: come per «Consenti», un riarmo di
+            // 600 ms (`inerte`) in cui l'Invio della casella non parte. Un Invio di troppo dopo
+            // «Nega»/«Consenti» (o dopo il clic sulla pillola) non manda la bozza.
+            self.sposta_armamento(Instant::now());
             p.invoke_entra_nella_casella();
         }
     }
@@ -1901,11 +1905,18 @@ impl Ponte {
     }
 
     /// La riga scelta di Agenti è cambiata in Slint (↑/↓, clic): la casella segue la sua sessione.
+    /// Scelta una riga senza permesso, la casella sospesa (D16) si dimentica: l'utente ha scelto
+    /// altro, e il ritorno non deve far saltare il fuoco sotto le sue dita. Sulla riga di un
+    /// permesso (quella scelta da Rust per la sospensione, o un altro permesso) resta.
     pub(super) fn claude_riga_scelta(&self) {
         if !self.vista_claude.get() {
             return;
         }
         if let Some(p) = self.pannello.borrow().upgrade() {
+            let scelta = self.elenco_righe.row_data(p.get_elenco_fuoco().max(0) as usize);
+            if scelta.is_some_and(|r| r.voce.is_empty()) {
+                self.claude_sospesa.borrow_mut().take();
+            }
             self.claude_scrivi_casella(&p);
         }
     }
@@ -2029,6 +2040,11 @@ impl Ponte {
         let (tx, rx) = channel();
         self.claude_permesso(id, e, Some(tx), sequenza, Instant::now());
         rx
+    }
+
+    /// Il permesso `id` risolto altrove (nel terminale, o scaduto), come lo dice il tubo.
+    pub(crate) fn permesso_finito_di_prova(&self, id: u64) {
+        self.claude_permesso_finito(id);
     }
 
     /// «Rispondi» della Coda (o della voce) col pannello aperto o chiuso.
