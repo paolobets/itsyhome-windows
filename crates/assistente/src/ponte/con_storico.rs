@@ -152,8 +152,9 @@ fn leggi_file(file: &Path) -> Option<Letto> {
 }
 
 /// Leggi → aggiungi → scrivi atomico (temporaneo + rinomina), sotto `STORICO_IN_SCRITTURA`. Un
-/// file rotto si rinomina `.rotto` (sovrascrivendo quello di prima) e si riparte; uno di una
-/// versione più nuova o illeggibile non si tocca.
+/// file rotto si rinomina `.rotto` (sovrascrivendo quello di prima; se la rinomina non riesce, una
+/// copia; se nemmeno quella, non si scrive) e si riparte; uno di una versione più nuova o
+/// illeggibile non si tocca.
 /// `generata`: la generazione della cartella quando il lavoro è stato accodato; se nel frattempo
 /// lo storico è stato cancellato (generazione nuova) il lavoro si scarta (SG3).
 fn scrivi_in_fila(cartella: &Path, l: Lavoro, generata: u64) {
@@ -166,7 +167,13 @@ fn scrivi_in_fila(cartella: &Path, l: Lavoro, generata: u64) {
         Some(Letto::Vuoto) => Storico::default(),
         Some(Letto::Pieno(s)) => s,
         Some(Letto::Rotto) => {
-            let _ = std::fs::rename(&file, file_rotto(&file));
+            // Rinomina impedita (file aperto da un altro programma, permessi): almeno una copia,
+            // come la configurazione; se nemmeno quella riesce non si scrive, perché la scrittura
+            // cancellerebbe la prova di H1-11 (revisione finale H1, m4).
+            let rotto = file_rotto(&file);
+            if std::fs::rename(&file, &rotto).is_err() && std::fs::copy(&file, &rotto).is_err() {
+                return;
+            }
             Storico::default()
         }
         Some(Letto::Futuro) | None => return,
@@ -760,6 +767,37 @@ mod test {
         let pannello = pannello_agenti(&p2);
         p2.storico_apri();
         assert_eq!(pannello.get_elenco_stato().frase, "Lo storico è di una versione più nuova di isola.");
+    }
+
+    /// Revisione finale H1, m4: se il file rotto non si può né rinominare né copiare in `.rotto`
+    /// (qui `.rotto` è una cartella) la scrittura non lo sovrascrive: la prova di H1-11 resta.
+    #[test]
+    fn file_rotto_non_si_perde_se_non_si_mette_da_parte() {
+        let d = tempfile::tempdir().unwrap();
+        let (_s, p, _pl, _c, _a) = con_storico(d.path());
+        let file = d.path().join(FILE_STORICO);
+        std::fs::write(&file, b"{ non json").unwrap();
+        std::fs::create_dir(d.path().join("storico-claude.json.rotto")).unwrap();
+        un_lavoro(&p, "s1", "non scritto", Instant::now());
+        assert_eq!(std::fs::read(&file).unwrap(), b"{ non json", "il file rotto resta com'era");
+    }
+
+    /// Revisione finale H1, m4: rinomina impedita (file aperto da un altro programma senza
+    /// condivisione per la cancellazione), copia possibile: come la configurazione, il `.rotto` è
+    /// almeno una copia.
+    #[cfg(windows)]
+    #[test]
+    fn file_rotto_copiato_se_non_si_rinomina() {
+        use std::os::windows::fs::OpenOptionsExt;
+        const FILE_SHARE_READ: u32 = 1;
+        let d = tempfile::tempdir().unwrap();
+        let (_s, p, _pl, _c, _a) = con_storico(d.path());
+        let file = d.path().join(FILE_STORICO);
+        std::fs::write(&file, b"{ non json").unwrap();
+        let aperto = std::fs::OpenOptions::new().read(true).share_mode(FILE_SHARE_READ).open(&file).unwrap();
+        un_lavoro(&p, "s1", "dopo il rotto", Instant::now());
+        drop(aperto);
+        assert_eq!(std::fs::read(d.path().join("storico-claude.json.rotto")).unwrap(), b"{ non json", "la copia");
     }
 
     /// D24: «Copia richiesta» copia esattamente la richiesta della riga scelta (dalla copia della
