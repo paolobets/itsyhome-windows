@@ -19,8 +19,9 @@
 //!   `permissionDecision`, `continue` non hanno effetto, **ma** `additionalContext` e
 //!   `systemMessage` dell'output arrivano a Claude al turno dopo. Per questo l'aiutante non stampa
 //!   mai nulla su stdout fuori dalla risposta a un `PermissionRequest`. L'unica altra uscita è il
-//!   risveglio dopo uno `Stop` (H1): testo su stderr e codice 2 (con la voce `Stop` asincrona che
-//!   installerà il Task 4, H1: finché non c'è, lo `Stop` installato non sveglia nessuno), solo dopo `Attendi` e il testo dell'utente arrivati da questo tubo.
+//!   risveglio dopo uno `Stop` (H1): testo su stderr e codice 2, che sveglia Claude grazie alla
+//!   voce `Stop` con `asyncRewake` (`installa::voce_stop`; una voce `Stop` di prima di H1 non
+//!   sveglia nessuno), solo dopo `Attendi` e il testo dell'utente arrivati da questo tubo.
 //! - `PermissionRequest`: `hookSpecificOutput.decision.behavior` `"allow"`/`"deny"`, `message` solo
 //!   con `"deny"`; un'uscita 2 non conta.
 //!

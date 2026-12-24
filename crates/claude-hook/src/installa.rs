@@ -5,14 +5,28 @@
 //! non entra nessun segreto né codice: gli hook lanciano l'aiutante `isola-hook.exe`, che parla con
 //! isola per il tubo protetto.
 //!
-//! Note dalla documentazione di Claude Code (letta il 18/11/2026 su code.claude.com/docs/en/hooks
-//! e /statusline; non da memoria):
+//! Note dalla documentazione di Claude Code (code.claude.com/docs/en/hooks riletta il 24/12/2026
+//! per H1; /statusline letta il 18/11/2026; non da memoria):
 //! - Hook `command` in **forma exec**: `{"type":"command","command":"<eseguibile>","args":[…]}`.
-//!   «Quando `args` c'è, `command` è l'eseguibile lanciato direttamente con `args` come vettore di
-//!   argomenti, senza shell.» Su Windows `command` deve essere un eseguibile vero (`.exe`); nessun
-//!   problema di virgolette o spazi nel percorso. `args: []` basta a farne una forma exec.
-//! - `async: true`: «gira in background senza bloccare»; `timeout` (secondi) «non è imposto» su un
-//!   hook `async`. Per i sincroni il default è 600 s; noi scriviamo sempre un `timeout` esplicito.
+//!   «When present, `command` is resolved as an executable and spawned directly with `args` as
+//!   the argument vector, with no shell involved.» «On Windows, exec form requires `command` to
+//!   resolve to a real executable such as a `.exe`»: nessun problema di virgolette o spazi.
+//! - **Forma shell** (senza `args`): «The `command` string is passed to a shell: `sh -c` on macOS
+//!   and Linux, Git Bash on Windows, or PowerShell when Git Bash isn't installed.» Per questo il
+//!   percorso va con `/` e senza spazi (`percorso_per_la_shell`).
+//! - `async: true`: «runs in the background without blocking»; «Once an async hook is running in
+//!   the background, Claude Code doesn't enforce `timeout` on it.» Il default è 600 s; noi
+//!   scriviamo sempre un `timeout` esplicito.
+//! - `asyncRewake: true` (H1, voce `Stop`): «If `true`, runs in the background and wakes Claude on
+//!   exit code 2. The hook's stderr, or stdout if stderr is empty, is shown to Claude as a system
+//!   reminder» (ignorato su `Interrupt`). «Claude Code still enforces `timeout` on a hook you run
+//!   with `asyncRewake`»: da qui `TIMEOUT_STOP` = 1810 s sopra i 1800 s di
+//!   `tubo::ATTESA_RISPOSTA`. «An `asyncRewake` hook that exits with code 2 wakes an idle session
+//!   immediately.» Con l'uscita 0 Claude non vede lo stderr.
+//! - D4: la pagina **non dice** se `asyncRewake` vuole anche `async`. Scriviamo tutte e due: se
+//!   `asyncRewake` non fosse riconosciuto resterebbe un hook asincrono che non sveglia (rischio
+//!   accettato); da solo, lo `Stop` diventerebbe sincrono e bloccherebbe Claude fino a 30 min.
+//!   `STOP_CON_ASYNC` permette di provare la voce senza `async` al test finale.
 //! - Mai `onFailure`, `headers`, `allowedEnvVars` (erano degli hook `http` del Task 7, che si
 //!   sostituiscono: gli hook `http` non hanno TLS né verifica del server, spec §10).
 //! - `statusLine`: oggetto `{"type":"command","command":"…"}` (+ `padding`, `refreshInterval`).
@@ -53,11 +67,11 @@ pub const EVENTI: [&str; 7] = [
 ];
 
 /// Gli eventi asincroni: Claude Code non aspetta l'aiutante e non ne legge l'output. `PreToolUse`
-/// e `PermissionRequest` restano sincroni (il primo deve arrivare prima del permesso).
-pub const ASINCRONI: [&str; 5] = [
+/// e `PermissionRequest` restano sincroni (il primo deve arrivare prima del permesso). Lo `Stop`
+/// non è qui: ha la sua voce (`voce_stop`), con `async` se `Piano::stop_async` (D4).
+pub const ASINCRONI: [&str; 4] = [
     "UserPromptSubmit",
     "Notification",
-    "Stop",
     "StopFailure",
     "SessionEnd",
 ];
@@ -74,7 +88,27 @@ pub struct Piano {
     /// Il comando della barra di stato; `None` se non si può scrivere in modo sicuro (nessun
     /// percorso corto per un percorso con spazi) o se non lo si vuole.
     pub comando_barra: Option<String>,
+    /// La forma della voce `Stop` (D5).
+    pub forma_stop: FormaStop,
+    /// Il comando della voce `Stop` in forma shell (`comando_stop_shell`); `None` → forma exec.
+    pub comando_stop_shell: Option<String>,
+    /// La voce `Stop` porta anche `async: true` (D4).
+    pub stop_async: bool,
 }
+
+/// Le due forme della voce `Stop` (D5).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FormaStop {
+    Exec,
+    Shell,
+}
+
+/// La forma della voce `Stop` scritta da isola: la sceglie il test finale (D5).
+pub const FORMA_STOP: FormaStop = FormaStop::Exec;
+/// La voce `Stop` porta `async: true` accanto ad `asyncRewake` (D4, deciso al test finale).
+pub const STOP_CON_ASYNC: bool = true;
+/// Il `timeout` della voce `Stop`, sopra i 30 min di `tubo::ATTESA_RISPOSTA`.
+pub const TIMEOUT_STOP: u32 = 1810;
 
 impl Piano {
     /// Il percorso dell'aiutante si può scrivere in `settings.json` (testo UTF-8, senza perdite).
@@ -184,7 +218,8 @@ pub fn leggi(file: &Path) -> Result<Value, ErroreInstalla> {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Genere {
-    /// `command` con `isola-hook.exe` e `args[0] == "evento"`.
+    /// `command` con `isola-hook.exe` e `args[0] == "evento"` (forma exec), oppure, senza `args`,
+    /// `command` = `<…isola-hook.exe> evento` (forma shell dello `Stop`, D5).
     Aiutante,
     /// Una vecchia voce `http` del Task 7 verso `127.0.0.1` sul percorso `/isola/v…`.
     VecchiaHttp,
@@ -195,13 +230,25 @@ fn nome_file(percorso: &str) -> &str {
     percorso.rsplit(['\\', '/']).next().unwrap_or(percorso)
 }
 
-/// Una voce di hook è nostra: l'aiutante in forma exec, o una vecchia voce HTTP.
+/// Una voce di hook è nostra: l'aiutante in forma exec o shell (le due forme dello `Stop`, D5:
+/// riconoscerle sempre tutte e due, o «Scollega» lascerebbe l'una e `unisci` la raddoppierebbe), o
+/// una vecchia voce HTTP.
 fn genere(e: &Value) -> Option<Genere> {
     match e.get("type")?.as_str()? {
         "command" => {
             let comando = e.get("command")?.as_str()?;
-            let primo = e.get("args")?.as_array()?.first()?.as_str()?;
-            (nome_file(comando).eq_ignore_ascii_case(NOME_AIUTANTE) && primo == ARGOMENTO_EVENTO)
+            let (eseguibile, primo) = match e.get("args") {
+                Some(args) => (comando, args.as_array()?.first()?.as_str()?),
+                None => {
+                    // Forma shell: esattamente `<percorso> evento`.
+                    let mut parti = comando.split_whitespace();
+                    match (parti.next(), parti.next(), parti.next()) {
+                        (Some(p), Some(a), None) => (p, a),
+                        _ => return None,
+                    }
+                }
+            };
+            (nome_file(eseguibile).eq_ignore_ascii_case(NOME_AIUTANTE) && primo == ARGOMENTO_EVENTO)
                 .then_some(Genere::Aiutante)
         }
         "http" => {
@@ -262,6 +309,9 @@ pub fn ha_nostre(v: &Value) -> bool {
 }
 
 fn voce(p: &Piano, evento: &str) -> Value {
+    if evento == "Stop" {
+        return voce_stop(p);
+    }
     let mut m = Map::new();
     m.insert("type".into(), json!("command"));
     // Un percorso non UTF-8 non arriva qui: chi chiama lo rifiuta (`Piano::percorso_valido`).
@@ -281,6 +331,37 @@ fn voce(p: &Piano, evento: &str) -> Value {
             TIMEOUT_EVENTO
         }),
     );
+    Value::Object(m)
+}
+
+/// La voce `Stop` (H1.1): forma exec o shell (D5; shell solo con un comando sicuro, altrimenti
+/// exec), `async` se `stop_async` (D4), sempre `asyncRewake` e `TIMEOUT_STOP`.
+fn voce_stop(p: &Piano) -> Value {
+    let mut m = Map::new();
+    m.insert("type".into(), json!("command"));
+    let shell = match p.forma_stop {
+        FormaStop::Shell => p.comando_stop_shell.as_deref(),
+        FormaStop::Exec => None,
+    };
+    match shell {
+        Some(c) => {
+            m.insert("command".into(), json!(c));
+        }
+        None => {
+            // Un percorso non UTF-8 non arriva qui: lo rifiuta chi chiama
+            // (`Piano::percorso_valido`).
+            m.insert(
+                "command".into(),
+                json!(p.aiutante.to_str().unwrap_or_default()),
+            );
+            m.insert("args".into(), json!([ARGOMENTO_EVENTO]));
+        }
+    }
+    if p.stop_async {
+        m.insert("async".into(), json!(true));
+    }
+    m.insert("asyncRewake".into(), json!(true));
+    m.insert("timeout".into(), json!(TIMEOUT_STOP));
     Value::Object(m)
 }
 
@@ -432,7 +513,8 @@ pub fn anteprima(v: &Value, p: &Piano) -> Anteprima {
                 format!("{evento}: voce HTTP di una versione precedente di isola (verrà tolta)")
             }
             Genere::Aiutante => format!(
-                "{evento}: voce di isola con un altro percorso o duplicata (verrà sostituita)"
+                "{evento}: voce di isola con un altro percorso, di una forma precedente o \
+                 duplicata (verrà sostituita)"
             ),
         });
     }
@@ -574,19 +656,35 @@ fn percorso_sicuro(p: &str) -> bool {
         })
 }
 
-/// Il comando della barra di stato: il percorso dell'aiutante con `/` al posto di `\` (Claude Code
-/// lo passa a una shell), e se non è «pulito» (spazi, apici…) il suo percorso corto 8.3 (`corto`);
-/// se nemmeno quello lo è, `None`: meglio nessuna barra che un comando rotto.
-pub fn comando_barra(aiutante: &Path, corto: impl Fn(&Path) -> Option<PathBuf>) -> Option<String> {
+/// Il percorso dell'aiutante da scrivere in un comando che Claude Code passa a una shell: con `/`
+/// al posto di `\`, e se non è «pulito» (spazi, apici…) il suo percorso corto 8.3 (`corto`); se
+/// nemmeno quello lo è, `None`.
+fn percorso_per_la_shell(
+    aiutante: &Path,
+    corto: impl Fn(&Path) -> Option<PathBuf>,
+) -> Option<String> {
     let a_barre = |p: &Path| p.to_str().map(|s| s.replace('\\', "/"));
-    let direttamente = a_barre(aiutante).filter(|s| percorso_sicuro(s));
-    let percorso = match direttamente {
-        Some(s) => s,
+    match a_barre(aiutante).filter(|s| percorso_sicuro(s)) {
+        Some(s) => Some(s),
         None => corto(aiutante)
             .and_then(|c| a_barre(&c))
-            .filter(|s| percorso_sicuro(s))?,
-    };
-    Some(format!("{percorso} {ARGOMENTO_BARRA}"))
+            .filter(|s| percorso_sicuro(s)),
+    }
+}
+
+/// Il comando della barra di stato (`percorso_per_la_shell` + ` barra`); `None` se il percorso non
+/// si può scrivere in modo sicuro: meglio nessuna barra che un comando rotto.
+pub fn comando_barra(aiutante: &Path, corto: impl Fn(&Path) -> Option<PathBuf>) -> Option<String> {
+    percorso_per_la_shell(aiutante, corto).map(|p| format!("{p} {ARGOMENTO_BARRA}"))
+}
+
+/// Il comando della voce `Stop` in forma shell (`percorso_per_la_shell` + ` evento`, D5); `None`
+/// se il percorso non si può scrivere in modo sicuro: allora lo `Stop` si scrive in forma exec.
+pub fn comando_stop_shell(
+    aiutante: &Path,
+    corto: impl Fn(&Path) -> Option<PathBuf>,
+) -> Option<String> {
+    percorso_per_la_shell(aiutante, corto).map(|p| format!("{p} {ARGOMENTO_EVENTO}"))
 }
 
 #[cfg(test)]
@@ -598,6 +696,9 @@ mod test {
         Piano {
             aiutante: PathBuf::from(r"C:\Users\u\isola\isola-hook.exe"),
             comando_barra: Some("C:/Users/u/isola/isola-hook.exe barra".into()),
+            forma_stop: FormaStop::Exec,
+            comando_stop_shell: None,
+            stop_async: true,
         }
     }
 
@@ -763,6 +864,7 @@ mod test {
         let altro = Piano {
             aiutante: PathBuf::from(r"D:\vecchio\isola-hook.exe"),
             comando_barra: Some("D:/vecchio/isola-hook.exe barra".into()),
+            ..piano()
         };
         let a = anteprima(&unisci(fixture(), &altro), &piano());
         assert_eq!(a.sostituite.len(), 8, "{:?}", a.sostituite);
@@ -1299,5 +1401,253 @@ mod test {
             }
             .percorso_valido());
         }
+    }
+
+    /// Il comando shell dello `Stop` nei test (percorso col nome intero dell'aiutante).
+    const STOP_SHELL: &str = "C:/Users/u/isola/isola-hook.exe evento";
+
+    fn piano_shell() -> Piano {
+        Piano {
+            forma_stop: FormaStop::Shell,
+            comando_stop_shell: Some(STOP_SHELL.into()),
+            ..piano()
+        }
+    }
+
+    fn senza_async(p: Piano) -> Piano {
+        Piano {
+            stop_async: false,
+            ..p
+        }
+    }
+
+    fn voce_di(v: &Value, evento: &str) -> Value {
+        v["hooks"][evento][0]["hooks"][0].clone()
+    }
+
+    /// Il file come lo scriveva isola prima di H1: lo `Stop` è `async` con 5 s. Scritto a mano, non
+    /// generato dal codice di oggi.
+    fn file_di_oggi() -> Value {
+        let exe = r"C:\Users\u\isola\isola-hook.exe";
+        let v = |async_: bool, timeout: u32| {
+            let mut m = json!({ "type": "command", "command": exe, "args": ["evento"] });
+            if async_ {
+                m["async"] = json!(true);
+            }
+            m["timeout"] = json!(timeout);
+            json!([{ "hooks": [m] }])
+        };
+        json!({
+            "hooks": {
+                "UserPromptSubmit": v(true, 5),
+                "PreToolUse": v(false, 5),
+                "PermissionRequest": v(false, 120),
+                "Notification": v(true, 5),
+                "Stop": v(true, 5),
+                "StopFailure": v(true, 5),
+                "SessionEnd": v(true, 5)
+            },
+            "statusLine": { "type": "command", "command": "C:/Users/u/isola/isola-hook.exe barra" }
+        })
+    }
+
+    /// Gli altri 6 eventi come prima di H1 (scritti a mano).
+    fn altri_sei_come_oggi(v: &Value) {
+        let exe = r"C:\Users\u\isola\isola-hook.exe";
+        for (e, async_, timeout) in [
+            ("UserPromptSubmit", true, 5),
+            ("PreToolUse", false, 5),
+            ("PermissionRequest", false, 120),
+            ("Notification", true, 5),
+            ("StopFailure", true, 5),
+            ("SessionEnd", true, 5),
+        ] {
+            let mut attesa = json!({ "type": "command", "command": exe, "args": ["evento"] });
+            if async_ {
+                attesa["async"] = json!(true);
+            }
+            attesa["timeout"] = json!(timeout);
+            assert_eq!(voce_di(v, e), attesa, "{e}");
+        }
+    }
+
+    #[test]
+    fn voce_stop_exec() {
+        let v = unisci(json!({}), &piano());
+        assert_eq!(
+            voce_di(&v, "Stop"),
+            json!({
+                "type": "command",
+                "command": r"C:\Users\u\isola\isola-hook.exe",
+                "args": ["evento"],
+                "async": true,
+                "asyncRewake": true,
+                "timeout": 1810
+            })
+        );
+        altri_sei_come_oggi(&v);
+    }
+
+    #[test]
+    fn voce_stop_shell() {
+        let p = Piano {
+            forma_stop: FormaStop::Shell,
+            comando_stop_shell: Some("C:/u/ISOLA-~1.EXE evento".into()),
+            ..piano()
+        };
+        let v = unisci(json!({}), &p);
+        assert_eq!(
+            voce_di(&v, "Stop"),
+            json!({
+                "type": "command",
+                "command": "C:/u/ISOLA-~1.EXE evento",
+                "async": true,
+                "asyncRewake": true,
+                "timeout": 1810
+            })
+        );
+        assert!(voce_di(&v, "Stop").get("args").is_none());
+        altri_sei_come_oggi(&v);
+        // Shell senza un comando sicuro: la forma exec.
+        let senza = Piano {
+            comando_stop_shell: None,
+            ..p
+        };
+        assert_eq!(
+            voce_di(&unisci(json!({}), &senza), "Stop"),
+            voce_di(&unisci(json!({}), &piano()), "Stop")
+        );
+    }
+
+    #[test]
+    fn voce_stop_senza_async() {
+        for p in [piano(), piano_shell()] {
+            let q = senza_async(p.clone());
+            let voce = voce_di(&unisci(json!({}), &q), "Stop");
+            assert!(voce.get("async").is_none(), "{voce}");
+            assert_eq!(voce["asyncRewake"], json!(true), "{voce}");
+            assert_eq!(voce["timeout"], json!(1810), "{voce}");
+            let con_async = unisci(json!({}), &p);
+            assert_eq!(stato(&con_async, &q), Stato::DaAggiornare);
+            assert_eq!(stato(&unisci(json!({}), &q), &q), Stato::Aggiornato);
+        }
+    }
+
+    #[test]
+    fn stato_con_le_due_forme() {
+        let exec = unisci(fixture(), &piano());
+        let shell = unisci(fixture(), &piano_shell());
+        assert_eq!(stato(&exec, &piano()), Stato::Aggiornato);
+        assert_eq!(stato(&exec, &piano_shell()), Stato::DaAggiornare);
+        assert_eq!(stato(&shell, &piano_shell()), Stato::Aggiornato);
+        assert_eq!(stato(&shell, &piano()), Stato::DaAggiornare);
+        for p in [piano(), piano_shell()] {
+            assert_eq!(stato(&file_di_oggi(), &p), Stato::DaAggiornare);
+        }
+    }
+
+    #[test]
+    fn anteprima_dice_la_voce_stop_nuova() {
+        let a = anteprima(&file_di_oggi(), &piano());
+        assert_eq!(a.sostituite.len(), 1, "{:?}", a.sostituite);
+        assert!(a.sostituite[0].starts_with("Stop:"), "{:?}", a.sostituite);
+        assert!(a.testo.contains("asyncRewake"), "{}", a.testo);
+    }
+
+    #[test]
+    fn togli_toglie_entrambe_le_forme() {
+        let originale = fixture();
+        // Lo `Stop` in forma shell, gli altri in forma exec.
+        let misto = unisci(originale.clone(), &piano_shell());
+        assert_eq!(misto["hooks"]["Stop"][1]["hooks"][0]["command"], STOP_SHELL);
+        assert!(ha_nostre(&misto));
+        assert_eq!(testo(&togli(misto.clone())), testo(&originale));
+        // Nessun doppione.
+        assert_eq!(testo(&unisci(misto.clone(), &piano_shell())), testo(&misto));
+        assert_eq!(misto["hooks"]["Stop"].as_array().unwrap().len(), 2);
+        // Dalla forma shell alla exec e ritorno: una sola voce `Stop` nostra.
+        let exec = unisci(misto, &piano());
+        assert_eq!(exec["hooks"]["Stop"].as_array().unwrap().len(), 2);
+        assert_eq!(exec, unisci(originale, &piano()));
+    }
+
+    #[test]
+    fn riconosce_la_forma_shell() {
+        for c in [
+            "C:/Users/u/isola/isola-hook.exe evento",
+            "C:/PROGRA~1/x/ISOLA-HOOK.EXE evento",
+            "isola-hook.exe   evento",
+        ] {
+            assert_eq!(
+                genere(&json!({"type":"command","command":c})),
+                Some(Genere::Aiutante),
+                "{c}"
+            );
+        }
+        for c in [
+            "C:/a/isola-hook.exe",
+            "C:/a/isola-hook.exe barra",
+            "C:/a/isola-hook.exe evento altro",
+            "C:/a/altro.exe evento",
+            "echo isola-hook.exe evento",
+        ] {
+            assert!(
+                genere(&json!({"type":"command","command":c})).is_none(),
+                "{c}"
+            );
+        }
+    }
+
+    #[test]
+    fn asyncrewake_solo_sullo_stop() {
+        for p in [piano(), piano_shell(), senza_async(piano())] {
+            let v = unisci(json!({}), &p);
+            for e in EVENTI {
+                let voce = voce_di(&v, e);
+                assert_eq!(
+                    voce.get("asyncRewake").is_some(),
+                    e == "Stop",
+                    "{e}: {voce}"
+                );
+            }
+            for e in ["PreToolUse", "PermissionRequest"] {
+                let voce = voce_di(&v, e);
+                assert!(
+                    voce.get("async").is_none() && voce.get("asyncRewake").is_none(),
+                    "{e}: {voce}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn attesa_sotto_il_timeout_dell_hook() {
+        let minimo = crate::tubo::ATTESA_RISPOSTA.as_secs() + 5;
+        for p in [piano(), piano_shell(), senza_async(piano_shell())] {
+            let scritto = voce_di(&unisci(json!({}), &p), "Stop")["timeout"]
+                .as_u64()
+                .expect("timeout scritto");
+            assert!(scritto >= minimo, "{scritto} < {minimo}");
+        }
+    }
+
+    #[test]
+    fn comando_stop_shell_con_il_percorso_sicuro() {
+        let exe = Path::new("C:\\Program Files\\x\\isola-hook.exe");
+        let corto = |_: &Path| Some(PathBuf::from("C:\\PROGRA~1\\x\\isola-hook.exe"));
+        assert_eq!(
+            comando_stop_shell(exe, corto).as_deref(),
+            Some("C:/PROGRA~1/x/isola-hook.exe evento")
+        );
+        assert_eq!(comando_stop_shell(exe, |_| None), None);
+        assert_eq!(
+            comando_stop_shell(Path::new("C:\\Users\\u\\isola\\isola-hook.exe"), |_| None)
+                .as_deref(),
+            Some("C:/Users/u/isola/isola-hook.exe evento")
+        );
+        assert_eq!(
+            comando_stop_shell(Path::new("C:\\Users\\o'b\\a.exe"), |_| None),
+            None
+        );
     }
 }

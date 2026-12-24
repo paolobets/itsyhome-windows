@@ -70,9 +70,13 @@ impl Contesto {
     fn piano(&self) -> Piano {
         let aiutante = self.aiutante();
         let comando_barra = installa::comando_barra(&aiutante, self.corto);
+        let comando_stop_shell = installa::comando_stop_shell(&aiutante, self.corto);
         Piano {
             aiutante,
             comando_barra,
+            forma_stop: installa::FORMA_STOP,
+            comando_stop_shell,
+            stop_async: installa::STOP_CON_ASYNC,
         }
     }
 
@@ -516,6 +520,26 @@ mod test {
         cx.file.with_file_name("settings.json.isola-bak")
     }
 
+    /// Il piano vero prende la forma e l'`async` dello `Stop` dalle costanti, e il comando shell
+    /// dal `corto` del contesto: il percorso con spazi obbliga a passare da lì.
+    #[test]
+    fn piano_con_la_forma_scelta() {
+        let cx = Contesto {
+            file: PathBuf::from(r"C:\Prova Lunga\claude\settings.json"),
+            exe: PathBuf::from(r"C:\Prova Lunga\assistente.exe"),
+            corto: |p| Some(Path::new("C:/PROVA~1").join(p.file_name()?)),
+            tubo: None,
+        };
+        let p = cx.piano();
+        assert_eq!(
+            p.comando_stop_shell.as_deref(),
+            Some("C:/PROVA~1/isola-hook.exe evento")
+        );
+        assert_eq!(p.comando_barra.as_deref(), Some("C:/PROVA~1/isola-hook.exe barra"));
+        assert_eq!(p.forma_stop, installa::FORMA_STOP);
+        assert_eq!(p.stop_async, installa::STOP_CON_ASYNC);
+    }
+
     const ALTRO: &str =
         "{\n  \"model\": \"opus\",\n  \"permissions\": { \"allow\": [\"Bash(ls)\"] }\n}\n";
 
@@ -751,6 +775,9 @@ mod test {
         let altro = Piano {
             aiutante: PathBuf::from(r"D:\vecchio\isola-hook.exe"),
             comando_barra: None,
+            forma_stop: installa::FormaStop::Exec,
+            comando_stop_shell: None,
+            stop_async: true,
         };
         installa::scrivi_sicuro(&cx.file, &installa::unisci(installa::togli(letto(&cx)), &altro)).unwrap();
         p.mostra_stato_claude(&f, &cx);
@@ -897,6 +924,9 @@ mod test {
         let altro = Piano {
             aiutante: PathBuf::from(r"D:\vecchio\isola-hook.exe"),
             comando_barra: None,
+            forma_stop: installa::FormaStop::Exec,
+            comando_stop_shell: None,
+            stop_async: true,
         };
         controlla(
             installa::unisci(installa::togli(buono.clone()), &altro),

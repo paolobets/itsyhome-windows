@@ -5,8 +5,9 @@
 //!   integrità, `assistente.exe` nella stessa cartella). Stampa qualcosa solo per un
 //!   `PermissionRequest` deciso da isola.
 //!   Dopo uno `Stop` a cui isola dice `Attendi`, resta in attesa della risposta dell'utente (al più
-//!   30 min; la voce `Stop` asincrona che lo fa svegliare arriva col Task 4): se l'utente risponde dall'isola, scrive il testo
-//!   su stderr ed esce con 2, e Claude Code si sveglia con quel testo.
+//!   30 min, sotto i 1810 s di `timeout` della voce `Stop`): se l'utente risponde dall'isola,
+//!   scrive il testo su stderr ed esce con 2, e Claude Code, per l'`asyncRewake` della voce
+//!   `Stop`, si sveglia con quel testo.
 //! - `isola-hook barra`: la riga della barra di stato, poi i soli `DatiBarra` a isola.
 //!
 //! Stderr si usa **solo** per il risveglio (testo da `messaggio::testo_risveglio`, codice 2). Ogni
