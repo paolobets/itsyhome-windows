@@ -303,6 +303,7 @@ dependencies = [
  "i-slint-core",
  "image",
  "notify-rust",
+ "serde",
  "serde_json",
  "slint",
  "slint-build",

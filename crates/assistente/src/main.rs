@@ -28,6 +28,8 @@ mod ricerca;
 mod sistema;
 mod sorgenti_lati;
 mod stanze;
+#[cfg(any(windows, test))]
+mod storico;
 mod umore;
 #[cfg(test)]
 mod test_ui;

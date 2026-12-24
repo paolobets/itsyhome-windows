@@ -14,6 +14,10 @@ api-claude = { path = "../api-claude" }
 slint = { version = "=1.18.1", features = ["renderer-skia", "unstable-winit-030", "raw-window-handle-06"] }
 # Solo l'ora locale per l'orologio del pannello.
 chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
+# Il file dello storico di Claude (H1, Task 7): già nel Cargo.lock tramite casa-core e claude-hook,
+# stessa versione; nessun crate nuovo (D21).
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
 # Indirizzi dei collegamenti analizzati e serializzati come li vede il browser (WHATWG, IDNA):
 # già nel Cargo.lock tramite le dipendenze di casa-core, stessa versione.
 url = "=2.5.8"
