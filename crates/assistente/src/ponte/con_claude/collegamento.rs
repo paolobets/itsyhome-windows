@@ -525,9 +525,10 @@ mod test {
     #[test]
     fn piano_con_la_forma_scelta() {
         let cx = Contesto {
-            file: PathBuf::from(r"C:\Prova Lunga\claude\settings.json"),
-            exe: PathBuf::from(r"C:\Prova Lunga\assistente.exe"),
-            corto: |p| Some(Path::new("C:/PROVA~1").join(p.file_name()?)),
+            // Percorso con lo spazio, valido su ogni sistema (la CI gira anche su Linux e macOS).
+            file: Path::new("Prova Lunga").join("settings.json"),
+            exe: Path::new("Prova Lunga").join("assistente.exe"),
+            corto: |_| Some(PathBuf::from("C:/PROVA~1/isola-hook.exe")),
             tubo: None,
         };
         let p = cx.piano();
