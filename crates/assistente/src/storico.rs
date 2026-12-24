@@ -91,7 +91,9 @@ const PREFISSI: &[Prefisso] = &[
 ];
 
 /// Le parole che annunciano un segreto quando le segue `=` o `:` (maiuscole indifferenti).
-const PAROLE_CHIAVE: &[&str] = &["password", "passwd", "token", "secret", "api_key", "apikey"];
+/// Valgono anche in fondo a un identificatore (`authToken`, `clientSecret`, `x-api-key`): decisione
+/// del controllore prima della revisione del Task 7. `api-key` è la forma delle intestazioni HTTP.
+const PAROLE_CHIAVE: &[&str] = &["password", "passwd", "token", "secret", "api_key", "api-key", "apikey"];
 
 /// I caratteri che aprono e chiudono un valore tra virgolette.
 fn virgoletta(c: char) -> bool {
@@ -191,29 +193,74 @@ fn forma_pem(c: &[char], i: usize, troncato: bool) -> Option<(usize, usize)> {
     Some((i, c.len()))
 }
 
-/// `password=…`, `API_KEY: …`, `db_password = …` che comincia in `i`: si nasconde il solo valore,
-/// fino a uno spazio o a una virgoletta (fra virgolette: fino alla virgoletta che chiude). Dopo la
-/// parola può esserci un seguito unito da `_` o `-` (`secret_key`); `Token::new` non è un valore.
+/// Gli schemi di autenticazione: dopo uno di questi (e uno spazio) il segreto è la parola che segue.
+const SCHEMI: &[&str] = &["bearer", "basic", "token"];
+
+/// L'intestazione che conta come parola chiave solo se il suo valore comincia con uno schema.
+const AUTORIZZAZIONE: &str = "authorization";
+
+/// Gli operatori fra la chiave e il valore, i più lunghi prima.
+const OPERATORI: &[&str] = &["==", "=>", ":=", "=", ":"];
+
+fn carattere_di_nome(x: char) -> bool {
+    x.is_alphanumeric() || x == '_' || x == '-'
+}
+
+/// `password=…`, `API_KEY: …`, `db_password = …`, `token => …`, `Authorization: Bearer …` che
+/// comincia in `i`: si nasconde il solo valore. Dopo la parola può esserci un seguito unito da `_`
+/// o `-` (`secret_key`) e una virgoletta che chiude la chiave; poi l'operatore intero (`=`, `==`,
+/// `=>`, `:=`, `:`; `Token::new` non è un valore) e gli spazi. Un valore fra virgolette arriva alla
+/// virgoletta che chiude, saltando i caratteri dopo una barra rovesciata (`"ab\"cd"`); un valore
+/// senza virgolette arriva allo spazio, o alla virgoletta che chiude quella aperta prima della
+/// chiave (`'token=abc'`). Con uno schema (`Bearer`, `Basic`, `Token`) si nasconde la parola dopo.
 fn forma_parola_chiave(c: &[char], i: usize) -> Option<(usize, usize)> {
-    let parola = PAROLE_CHIAVE.iter().find(|p| comincia_senza_maiuscole(c, i, p))?;
-    let mut j = i + parola.len();
-    if j < c.len() && (c[j] == '_' || c[j] == '-') {
-        j = corsa(c, j, |x| x.is_alphanumeric() || x == '_' || x == '-');
+    let autorizzazione = comincia_senza_maiuscole(c, i, AUTORIZZAZIONE);
+    let lunghezza = if autorizzazione {
+        AUTORIZZAZIONE.len()
+    } else {
+        PAROLE_CHIAVE.iter().find(|p| comincia_senza_maiuscole(c, i, p))?.len()
+    };
+    // La virgoletta aperta prima del nome che contiene la parola (`"access_token"`, `'token=…'`).
+    let mut k = i;
+    while k > 0 && carattere_di_nome(c[k - 1]) {
+        k -= 1;
     }
-    // La chiave fra virgolette (`{"password": "…"}`, `'api_key':'…'`).
-    if c.get(j).is_some_and(|&x| virgoletta(x)) {
+    let mut aperta = k.checked_sub(1).map(|k| c[k]).filter(|&x| virgoletta(x));
+    let mut j = i + lunghezza;
+    if j < c.len() && (c[j] == '_' || c[j] == '-') {
+        j = corsa(c, j, carattere_di_nome);
+    }
+    // La chiave fra virgolette (`{"password": "…"}`, `'api_key':'…'`): la virgoletta si chiude qui.
+    if let Some(&x) = c.get(j).filter(|&&x| virgoletta(x)) {
+        if aperta == Some(x) {
+            aperta = None;
+        }
         j += 1;
     }
     j = corsa(c, j, |x| x == ' ');
-    match c.get(j) {
-        Some('=') => {}
-        Some(':') if c.get(j + 1) != Some(&':') => {}
-        _ => return None,
+    let operatore = OPERATORI.iter().find(|o| comincia(c, j, o))?;
+    if *operatore == ":" && c.get(j + 1) == Some(&':') {
+        return None;
     }
-    j = corsa(c, j + 1, |x| x == ' ');
+    j = corsa(c, j + operatore.len(), |x| x == ' ');
+    // Uno schema seguito da uno spazio: il segreto è la parola dopo.
+    let schema = SCHEMI
+        .iter()
+        .find(|s| comincia_senza_maiuscole(c, j, s) && c.get(j + s.len()) == Some(&' '));
+    match schema {
+        Some(s) => j = corsa(c, j + s.len(), |x| x == ' '),
+        None if autorizzazione => return None,
+        None => {}
+    }
     let (inizio, fine) = match c.get(j) {
-        Some(&q) if virgoletta(q) => (j + 1, corsa(c, j + 1, |x| x != q)),
-        _ => (j, corsa(c, j, |x| !x.is_whitespace() && !virgoletta(x))),
+        Some(&q) if virgoletta(q) => {
+            let mut f = j + 1;
+            while f < c.len() && c[f] != q {
+                f += if c[f] == '\\' { 2 } else { 1 };
+            }
+            (j + 1, f.min(c.len()))
+        }
+        _ => (j, corsa(c, j, |x| !x.is_whitespace() && Some(x) != aperta)),
     };
     (fine > inizio).then_some((inizio, fine))
 }
@@ -224,7 +271,8 @@ fn forma_parola_chiave(c: &[char], i: usize) -> Option<(usize, usize)> {
 /// `github_pat_` + ≥ 20; `AKIA` + 16 `[A-Z0-9]`; `xoxa-`, `xoxb-`, `xoxp-` + ≥ 10; `AIza` + 35;
 /// JWT `eyJ` con tre parti ≥ 10 separate da `.`; i blocchi `-----BEGIN … KEY-----` fino a `-----END
 /// … KEY-----` o alla fine; il valore dopo `password`, `passwd`, `token`, `secret`, `api_key`,
-/// `apikey` seguiti da `=` o `:`. Niente regole generiche sulle sequenze lunghe: percorsi, hash dei
+/// `apikey` (e `api-key`) seguiti da `=` o `:`, queste anche in fondo a un identificatore
+/// (`authToken=`, `X-Auth-Token:`), senza confine prima. Niente regole generiche sulle sequenze lunghe: percorsi, hash dei
 /// commit, UUID e indirizzi restano in chiaro (Paolo ha scelto il chiaro).
 ///
 /// `troncato`: la richiesta è arrivata tagliata a `MASSIMO_RICHIESTA` caratteri; allora un prefisso
@@ -235,14 +283,16 @@ pub fn oscura(testo: &str, troncato: bool) -> String {
     let mut i = 0;
     while i < c.len() {
         let confine = i == 0 || !c[i - 1].is_alphanumeric();
+        // Le parole chiave valgono anche in fondo a un identificatore (`authToken=`, `myPassword=`,
+        // `X-Auth-Token:`): conta che dopo vengano `=` o `:`. Le forme a prefisso vogliono il confine.
         let forma = if confine {
             forma_pem(&c, i, troncato)
                 .or_else(|| forma_jwt(&c, i, troncato))
                 .or_else(|| forma_a_prefisso(&c, i, troncato))
-                .or_else(|| forma_parola_chiave(&c, i))
         } else {
             None
-        };
+        }
+        .or_else(|| forma_parola_chiave(&c, i));
         match forma {
             Some((da, a)) => {
                 fuori.extend(&c[i..da]);
@@ -770,6 +820,47 @@ mod test {
             oscura("a AKIAIOSFODNN7EXAMPLE b password=x c", false),
             "a [nascosto] b password=[nascosto] c"
         );
+    }
+
+    #[test]
+    fn parole_chiave_in_fondo_agli_identificatori() {
+        for (segreto, atteso) in [
+            ("authToken=abc123", "authToken=[nascosto]"),
+            ("clientSecret: x", "clientSecret: [nascosto]"),
+            ("x-api-key: x", "x-api-key: [nascosto]"),
+            ("X-Auth-Token: x", "X-Auth-Token: [nascosto]"),
+            ("myPassword=x", "myPassword=[nascosto]"),
+            ("\"refreshToken\":\"abc\"", "\"refreshToken\":\"[nascosto]\""),
+        ] {
+            assert_eq!(oscura(&format!("prima {segreto} dopo"), false), format!("prima {atteso} dopo"), "{segreto}");
+        }
+        // Senza `=` o `:` dopo, o con `::`, nulla cambia.
+        for testo in ["usa authToken qui", "myPassword è lunga", "un tokenizer=bert", "AuthToken::new()"] {
+            assert_eq!(oscura(testo, false), testo);
+        }
+    }
+
+    #[test]
+    fn operatori_schemi_e_virgolette() {
+        for (segreto, atteso) in [
+            ("token => abc123def", "token => [nascosto]"),
+            ("password := hunter22", "password := [nascosto]"),
+            ("token==abc", "token==[nascosto]"),
+            ("Authorization: Bearer eyJhbGciOi.abc", "Authorization: Bearer [nascosto]"),
+            ("token: Bearer abcdef123456", "token: Bearer [nascosto]"),
+            ("authorization: Basic dXNlcjpwYXNz", "authorization: Basic [nascosto]"),
+            ("Authorization: token ghx123", "Authorization: token [nascosto]"),
+            (r#"password="ab\"cd""#, r#"password="[nascosto]""#),
+            ("{\"password\":\"x\"}", "{\"password\":\"[nascosto]\"}"),
+            ("'token=abc'", "'token=[nascosto]'"),
+            ("password=ab\"cd", "password=[nascosto]"),
+        ] {
+            assert_eq!(oscura(&format!("prima {segreto} dopo"), false), format!("prima {atteso} dopo"), "{segreto}");
+        }
+        // `Authorization` senza schema resta com'è.
+        assert_eq!(oscura("Authorization: niente", false), "Authorization: niente");
+        // Una virgoletta con la barra rovesciata in fondo al testo non fa uscire dai limiti.
+        assert_eq!(oscura(r#"password="ab\"#, false), r#"password="[nascosto]"#);
     }
 
     #[test]
