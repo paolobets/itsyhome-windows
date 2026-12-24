@@ -5194,12 +5194,17 @@ mod test {
                 concat!("server_", "atteso"),
                 concat!("claude_hook::", "aiutante"),
                 concat!("barra::", "esegui"),
+                // m10 (revisione finale H1): con un import a glob `collega(` e `Destinazione {`
+                // passerebbero senza prefisso.
+                concat!("tubo::", "*"),
+                concat!("claude_hook::", "*"),
             ] {
                 assert!(!s.contains(ago), "{file} contiene {ago}");
             }
-            // Negli `use` di `claude_hook` non entrano i nomi del cliente.
+            // Negli `use` di `claude_hook` non entrano i nomi del cliente, né un glob.
             for gruppo in s.split("use claude_hook::").skip(1) {
                 let gruppo = gruppo.split(';').next().unwrap_or_default();
+                assert!(!gruppo.contains('*'), "{file}: import a glob da claude_hook: {gruppo}");
                 for nome in ["Destinazione", "Canale", "collega"] {
                     assert!(!gruppo.split(|c: char| !c.is_alphanumeric() && c != '_').any(|p| p == nome), "{file}: {gruppo}");
                 }
