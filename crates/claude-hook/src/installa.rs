@@ -657,19 +657,25 @@ fn percorso_sicuro(p: &str) -> bool {
 }
 
 /// Il percorso dell'aiutante da scrivere in un comando che Claude Code passa a una shell: con `/`
-/// al posto di `\`, e se non è «pulito» (spazi, apici…) il suo percorso corto 8.3 (`corto`); se
-/// nemmeno quello lo è, `None`.
+/// al posto di `\`, e se non è «pulito» (spazi, apici…) con la sola **cartella** accorciata al
+/// percorso 8.3 (`corto`) e il nome del file intero; se nemmeno così è pulito, `None`. Il nome
+/// resta intero perché `genere()` e `barra_nostra()` riconoscono l'aiutante dal nome
+/// (`isola-hook.exe`), mai da un alias 8.3 come `ISOLA-~1.EXE`, che potrebbe essere di altri (D5).
 fn percorso_per_la_shell(
     aiutante: &Path,
     corto: impl Fn(&Path) -> Option<PathBuf>,
 ) -> Option<String> {
-    let a_barre = |p: &Path| p.to_str().map(|s| s.replace('\\', "/"));
-    match a_barre(aiutante).filter(|s| percorso_sicuro(s)) {
-        Some(s) => Some(s),
-        None => corto(aiutante)
-            .and_then(|c| a_barre(&c))
-            .filter(|s| percorso_sicuro(s)),
+    let a_barre = |s: &str| s.replace('\\', "/");
+    let intero = aiutante.to_str()?;
+    let diretto = a_barre(intero);
+    if percorso_sicuro(&diretto) {
+        return Some(diretto);
     }
+    // Cartella e nome divisi sul testo (con `\` o `/`), uguale su ogni sistema.
+    let (cartella, nome) = intero.rsplit_once(['\\', '/'])?;
+    let cartella = a_barre(corto(Path::new(cartella))?.to_str()?);
+    let percorso = format!("{}/{nome}", cartella.trim_end_matches('/'));
+    percorso_sicuro(&percorso).then_some(percorso)
 }
 
 /// Il comando della barra di stato (`percorso_per_la_shell` + ` barra`); `None` se il percorso non
@@ -1225,7 +1231,10 @@ mod test {
     #[test]
     fn comando_barra_con_spazi_usa_il_percorso_corto() {
         let exe = Path::new("C:\\Program Files\\x\\isola-hook.exe");
-        let corto = |_: &Path| Some(PathBuf::from("C:\\PROGRA~1\\x\\isola-hook.exe"));
+        // Si accorcia solo la cartella: il nome dell'aiutante resta intero.
+        let corto = |p: &Path| {
+            (p == Path::new("C:\\Program Files\\x")).then(|| PathBuf::from("C:\\PROGRA~1\\x"))
+        };
         assert_eq!(
             comando_barra(exe, corto).as_deref(),
             Some("C:/PROGRA~1/x/isola-hook.exe barra")
@@ -1634,7 +1643,10 @@ mod test {
     #[test]
     fn comando_stop_shell_con_il_percorso_sicuro() {
         let exe = Path::new("C:\\Program Files\\x\\isola-hook.exe");
-        let corto = |_: &Path| Some(PathBuf::from("C:\\PROGRA~1\\x\\isola-hook.exe"));
+        // Si accorcia solo la cartella: il nome dell'aiutante resta intero.
+        let corto = |p: &Path| {
+            (p == Path::new("C:\\Program Files\\x")).then(|| PathBuf::from("C:\\PROGRA~1\\x"))
+        };
         assert_eq!(
             comando_stop_shell(exe, corto).as_deref(),
             Some("C:/PROGRA~1/x/isola-hook.exe evento")
@@ -1649,5 +1661,51 @@ mod test {
             comando_stop_shell(Path::new("C:\\Users\\o'b\\a.exe"), |_| None),
             None
         );
+    }
+
+    /// Il `corto` come quello vero di Windows, che accorcia anche il nome del file
+    /// (`isola-hook.exe` → `ISOLA-~1.EXE`).
+    fn corto_come_windows(p: &Path) -> Option<PathBuf> {
+        let s = p.to_str()?;
+        Some(PathBuf::from(
+            s.replace("Program Files", "PROGRA~1")
+                .replace("isola-hook.exe", "ISOLA-~1.EXE"),
+        ))
+    }
+
+    #[test]
+    fn percorso_corto_solo_per_le_cartelle() {
+        let exe = Path::new("C:\\Program Files\\isola\\isola-hook.exe");
+        let stop = comando_stop_shell(exe, corto_come_windows).expect("percorso sicuro");
+        assert_eq!(stop, "C:/PROGRA~1/isola/isola-hook.exe evento");
+        assert!(stop.ends_with("isola-hook.exe evento"), "{stop}");
+        assert_eq!(
+            comando_barra(exe, corto_come_windows).as_deref(),
+            Some("C:/PROGRA~1/isola/isola-hook.exe barra")
+        );
+        assert_eq!(
+            genere(&json!({ "type": "command", "command": stop })),
+            Some(Genere::Aiutante)
+        );
+        let p = Piano {
+            aiutante: exe.to_path_buf(),
+            comando_barra: comando_barra(exe, corto_come_windows),
+            forma_stop: FormaStop::Shell,
+            comando_stop_shell: Some(stop),
+            stop_async: true,
+        };
+        let originale = fixture();
+        let una = unisci(originale.clone(), &p);
+        assert_eq!(
+            testo(&unisci(una.clone(), &p)),
+            testo(&una),
+            "nessun doppione"
+        );
+        assert_eq!(stato(&una, &p), Stato::Aggiornato);
+        assert!(barra_nostra(&una["statusLine"]));
+        assert_eq!(testo(&togli(una)), testo(&originale));
+        // Cartella che resta con spazi anche accorciata, o non accorciabile: niente comando.
+        assert_eq!(comando_stop_shell(exe, |p| Some(p.to_path_buf())), None);
+        assert_eq!(comando_stop_shell(exe, |_| None), None);
     }
 }

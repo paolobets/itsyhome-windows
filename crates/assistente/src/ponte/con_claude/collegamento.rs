@@ -528,7 +528,7 @@ mod test {
             // Percorso con lo spazio, valido su ogni sistema (la CI gira anche su Linux e macOS).
             file: Path::new("Prova Lunga").join("settings.json"),
             exe: Path::new("Prova Lunga").join("assistente.exe"),
-            corto: |_| Some(PathBuf::from("C:/PROVA~1/isola-hook.exe")),
+            corto: |_| Some(PathBuf::from("C:/PROVA~1")),
             tubo: None,
         };
         let p = cx.piano();
