@@ -973,3 +973,43 @@ fn drop_chiude_le_attese() {
     );
     assert!(s2.is_ok(), "{:?}", s2.err());
 }
+
+/// Un creatore di istanze col buffer minimo: una risposta lunga resta in scrittura finché
+/// l'aiutante non la legge (con il buffer vero, 64 KB, la scrittura finisce subito).
+fn crea_col_buffer_minimo(
+    nome: &[u16],
+    prima: bool,
+    d: &sys::Descrittore,
+) -> Result<sys::Maniglia, u32> {
+    sys::crea_istanza_con_buffer(nome, prima, d, 1)
+}
+
+/// H1, Task 5 (M1 del Task 3): il canale dell'attesa cade **prima** che la risposta parta verso
+/// l'aiutante. Mentre la scrittura è ancora in corso (l'aiutante non ha letto), un secondo invio
+/// del gestore fallisce: chi lo manda sa che non serve più, invece di vederlo accettato e perso.
+#[test]
+fn canale_chiuso_prima_della_scrittura() {
+    let g = ConAttese::nuovo(ATTESA_RISPOSTA);
+    let nome = nome_di_prova();
+    let _s = avvia_con_creatore(
+        config(&nome, exe(), ATTESA_MASSIMA),
+        g.clone() as Arc<dyn Gestore>,
+        crea_col_buffer_minimo,
+    )
+    .expect("avvio");
+    let c = stop_in_attesa(&nome, "s1");
+    // Il testo più lungo che parte (circa 20 KB), ben oltre il buffer dell'istanza.
+    let lungo = "𝄞".repeat(crate::messaggio::MASSIMO_TESTO);
+    g.rispondi(1, RispostaUtente::Testo(lungo.clone()));
+    let inizio = Instant::now();
+    let tardi = || {
+        let m = g.mittenti.lock().unwrap();
+        m[0].1.send(RispostaUtente::Testo("tardi".into())).is_err()
+    };
+    assert!(aspetta(tardi, 1), "il canale è ancora aperto durante la scrittura");
+    assert!(inizio.elapsed() < TEMPO_LETTURA, "{:?}", inizio.elapsed());
+    // La scrittura era davvero in corso: l'aiutante, leggendo ora, riceve il testo intero.
+    assert_eq!(risposta_utente(&c, 5), Some(RispostaUtente::Testo(lungo)));
+    drop(c);
+    assert!(aspetta(|| g.finite() == [1], 3), "{:?}", g.finite());
+}

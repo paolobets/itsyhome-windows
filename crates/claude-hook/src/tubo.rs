@@ -527,6 +527,17 @@ pub(crate) mod sys {
 
     /// Una nuova istanza del tubo (lato server, I/O sovrapposto). L'errore è il codice di Windows.
     pub fn crea_istanza(nome: &[u16], prima: bool, d: &Descrittore) -> Result<Maniglia, u32> {
+        crea_istanza_con_buffer(nome, prima, d, BUFFER)
+    }
+
+    /// Come `crea_istanza`, con il buffer dato (i test ne usano uno minimo: una risposta lunga
+    /// resta allora in scrittura finché l'aiutante non legge).
+    pub(crate) fn crea_istanza_con_buffer(
+        nome: &[u16],
+        prima: bool,
+        d: &Descrittore,
+        buffer: u32,
+    ) -> Result<Maniglia, u32> {
         let sa = SECURITY_ATTRIBUTES {
             nLength: size_of::<SECURITY_ATTRIBUTES>() as u32,
             lpSecurityDescriptor: d.0,
@@ -548,8 +559,8 @@ pub(crate) mod sys {
                 apertura,
                 modo,
                 ISTANZE_MASSIME,
-                BUFFER,
-                BUFFER,
+                buffer,
+                buffer,
                 0,
                 &sa,
             )
@@ -1076,6 +1087,10 @@ mod server {
                 Err(RecvTimeoutError::Timeout) => {}
             }
         };
+        // Prima il canale, poi la scrittura (che può durare fino a `TEMPO_LETTURA`): da qui un
+        // invio del gestore fallisce subito, e chi lo manda sa che non serve più, invece di vederlo
+        // accettato e perso. A maggior ragione dopo `attesa_finita`.
+        drop(canale);
         if let Some(r) = risposta {
             // Qui si controlla solo la dimensione (`in_byte`): un testo oltre `RISPOSTA_MASSIMA`
             // vale un annullo. Un testo non pulito, vuoto o oltre i 5000 caratteri ma sotto il
@@ -1084,8 +1099,6 @@ mod server {
                 let _ = sys::scrivi(h, &b, TEMPO_LETTURA, Some(&ctx.fermo_ev));
             }
         }
-        // Prima il canale: dopo `attesa_finita` nessuno può più mandare una risposta.
-        drop(canale);
         ctx.gestore.attesa_finita(id);
     }
 

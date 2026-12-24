@@ -15,7 +15,10 @@
 //! avviarla in prova (`ITSYHOME_ASSISTENTE_DIR`) con `ITSYHOME_AIUTANTE_ATTESO` = il percorso di
 //! questo esempio. Per ogni sessione: un prompt all'inizio, un `PreToolUse` ogni 2 s, uno `Stop` ogni
 //! 30 s (seguito da 10 s di pausa e da un nuovo prompt), una barra di stato ogni 5 s, un
-//! `SessionEnd` alla fine. Le cartelle sono finte («progetto-a»…) e quattro sessioni su sei hanno un
+//! `SessionEnd` alla fine. Lo `Stop` parte in un suo thread e, se isola apre un'attesa di risposta
+//! (H1), la tiene al più `ATTESA_STOP` (i 10 s della pausa: il prompt dopo la annulla comunque),
+//! mai i 30 minuti dell'aiutante vero; una risposta scritta nella casella si stampa (solo quanti
+//! caratteri). Le cartelle sono finte («progetto-a»…) e quattro sessioni su sei hanno un
 //! `session_name` finto (`TITOLI`) nella barra; nessun dato vero.
 
 use std::path::PathBuf;
@@ -44,9 +47,14 @@ const TITOLI: [Option<&str>; 6] = [
     Some("Indagare sul riavvio"),
 ];
 
+/// Quanto uno `Stop` tiene aperta l'attesa di risposta di isola: la pausa prima del prompt dopo.
+const ATTESA_STOP: Duration = Duration::from_secs(10);
+
 /// Che cosa mandare.
 enum Invio {
     Evento(String),
+    /// Uno `Stop`: in un suo thread, con l'attesa di risposta accorciata (`ATTESA_STOP`).
+    Stop(String),
     Barra(String),
 }
 
@@ -55,6 +63,18 @@ fn invia(d: &Destinazione, i: Invio) {
         // Fuori dal permesso l'aiutante non stampa mai nulla.
         Invio::Evento(json) => {
             let _ = claude_hook::aiutante::evento(json.as_bytes(), Some(d));
+        }
+        // Le sessioni non si fermano ad aspettare: l'attesa vive nel suo thread, al più
+        // `ATTESA_STOP` (a fine prova il processo esce comunque).
+        Invio::Stop(json) => {
+            let d = d.clone();
+            std::thread::spawn(move || {
+                if let claude_hook::aiutante::Uscita::Risveglio(testo) =
+                    claude_hook::aiutante::esito_con(json.as_bytes(), Some(&d), ATTESA_STOP)
+                {
+                    println!("risposta dall'isola: {} caratteri", testo.chars().count());
+                }
+            });
         }
         Invio::Barra(json) => {
             let _ = claude_hook::barra::esegui(
@@ -193,7 +213,7 @@ fn main() {
             let sessione = id(i);
             // Ogni 30 s: Stop, 10 s di «fatto», un nuovo prompt, poi uno strumento ogni 2 s.
             if s % 30 == 0 {
-                manda(Invio::Evento(evento(&sessione, cartella, "Stop", None)));
+                manda(Invio::Stop(evento(&sessione, cartella, "Stop", None)));
             } else if s % 30 == 10 {
                 manda(Invio::Evento(evento(
                     &sessione,
