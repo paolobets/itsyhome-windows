@@ -153,6 +153,13 @@ fn main() -> Result<(), slint::PlatformError> {
     // corrispondenza. Prima di questo il guardiano non ferma nulla.
     #[cfg(windows)]
     ponte.guardiano_usa_velo(Rc::new(sistema::velo::VeloVero::nuovo(&cartella)));
+    // Lo storico dei lavori di Claude (H1, Task 8, solo Windows): nei dati locali (o nella cartella
+    // di prova) e gli appunti veri per «Copia richiesta».
+    #[cfg(windows)]
+    ponte.storico_usa(
+        avvio::cartella_locale(std::env::var_os(avvio::VAR_CARTELLA)),
+        Box::new(sistema::appunti::AppuntiWin),
+    );
     // La Musica (G1.4, solo Windows): il servizio media parte ora se è accesa nelle Impostazioni.
     #[cfg(windows)]
     ponte.avvia_musica();

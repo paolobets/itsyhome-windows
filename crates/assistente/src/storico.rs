@@ -9,7 +9,6 @@
 //!
 //! Privacy (§1.5): `Lavoro`, `Storico` e `Lavori` hanno un `Debug` scritto a mano, con soli tipi e
 //! conteggi: mai richiesta, progetto, nomi di file, sessioni o le chiavi sconosciute di `extra`.
-#![allow(dead_code)] // tolto in H1, Task 8
 
 use crate::{CampoDettaglioUi, RigaModuloUi, TonoModuloUi};
 use casa_core::config::{lista_tollerante, o_predefinito, Extra};
@@ -678,7 +677,8 @@ impl Lavori {
         self.in_corso.clear();
     }
 
-    /// Quanti lavori sono in corso.
+    /// Quanti lavori sono in corso (lo guardano solo i test).
+    #[cfg(test)]
     pub fn in_corso(&self) -> usize {
         self.in_corso.len()
     }

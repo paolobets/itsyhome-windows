@@ -635,6 +635,9 @@ export component Interruttore inherits Rectangle {
     in property <bool> attivo: true;
     in property <bool> con-tastiera;
     in property <string> nome;
+    // Prende il fuoco quando diventa vero (con `con-tastiera`): un «Impostazioni di …» che porta
+    // proprio qui (H1, Task 8: «Accendilo» dello storico spento).
+    in property <bool> chiede-fuoco;
     callback commutato();
     // Ha preso il fuoco (Tab): chi lo contiene lo porta in vista.
     callback fuoco-preso();
@@ -669,6 +672,17 @@ export component Interruttore inherits Rectangle {
         accessible-action-default => {
             if (root.attivo) {
                 root.commutato();
+            }
+        }
+        property <bool> vuole-fuoco: root.chiede-fuoco && root.attivo && Fuochi.pronti;
+        changed vuole-fuoco => {
+            if (self.vuole-fuoco) {
+                self.focus();
+            }
+        }
+        init => {
+            if (self.vuole-fuoco) {
+                self.focus();
             }
         }
         changed has-focus => {

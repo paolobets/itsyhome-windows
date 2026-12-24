@@ -17,6 +17,17 @@ pub fn cartelle(var: Option<OsString>) -> (PathBuf, Option<PathBuf>) {
     }
 }
 
+/// La cartella dei dati locali (H1, Task 8; P20): lo storico dei lavori di Claude. Con la variabile
+/// di prova la stessa cartella di prova (una prova non tocca mai `%LOCALAPPDATA%`); senza, quella
+/// dei dati locali di isola (non Roaming: D20). Solo su Windows c'è chi la usa.
+#[cfg(any(windows, test))]
+pub fn cartella_locale(var: Option<OsString>) -> PathBuf {
+    match var.filter(|v| !v.is_empty()) {
+        Some(v) => PathBuf::from(v),
+        None => casa_core::config::cartella_dati_locali(),
+    }
+}
+
 /// Importa la v2 solo se `assistente.json` non esiste ancora e il file v2 c'è; il risultato si
 /// salva subito. Restituisce l'errore da mostrare nelle Impostazioni: in quel caso non si scrive
 /// nulla e si parte con la configurazione vuota (al prossimo avvio l'import si ritenta).
@@ -53,6 +64,21 @@ mod test {
         assert_eq!(v2, None);
         let (dir, _) = cartelle(Some("".into()));
         assert_eq!(dir, cartella_config());
+    }
+
+    /// H1, D20 (P20, P21): con la variabile la cartella di prova, ovunque; senza, su Windows quella
+    /// dei dati locali di isola, diversa dalla configurazione (Roaming).
+    #[test]
+    fn cartella_locale_segue_la_prova() {
+        assert_eq!(cartella_locale(Some("X".into())), PathBuf::from("X"));
+        assert_eq!(cartella_locale(Some("C:/prova/assistente".into())), PathBuf::from("C:/prova/assistente"));
+        #[cfg(windows)]
+        {
+            let vera = cartella_locale(None);
+            assert!(vera.to_string_lossy().to_lowercase().contains("itsyhome"), "{}", vera.display());
+            assert_ne!(vera, cartella_config());
+            assert_eq!(cartella_locale(Some("".into())), vera, "vuota vale come assente");
+        }
     }
 
     #[test]

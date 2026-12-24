@@ -58,7 +58,7 @@
 // zona scelta.
 import { Tema, Movimento, Moto } from "tema.slint";
 import { Occhi } from "faccia.slint";
-import { Anello, Fuoco, Fuochi, Inerzia, CasellaTesto } from "componenti.slint";
+import { Anello, Fuoco, Fuochi, Inerzia, CasellaTesto, CampoTesto } from "componenti.slint";
 import { ContornoIsola, RigaAlta, Barra } from "guscio/cornice.slint";
 import { SchedaBarraUi, PulsanteUi, VoceAttesaUi, RigaCodaUi, RisultatoUi, UmoreUi, VoceMenuUi, SchermoMenuUi, ModuloUi, CompattoUi, TonoModuloUi, LivelloUi, RigaModuloUi, RispostaUi, DettaglioValoreUi, SintesiUi, StatoPaginaUi, TipoStatoPaginaUi, CardUi, FiltroUi, MisuraUi, RigaMisuraUi, TipoRigaMisuraUi } from "voci.slint";
 import { ImpiantoElenco } from "impianti/elenco.slint";
@@ -211,6 +211,14 @@ export component Pannello inherits Window {
     // dell'elenco per Narrator («Sessioni», «Modalità»).
     in property <string> elenco-modulo: "agenti";
     in property <string> nome-elenco: "Sessioni";
+    // H1, Task 8 (D23): la pagina Agenti ha due modi, «sessioni» e «storico» (lo scrive Rust; nello
+    // storico le righe sono i lavori finiti, con le intestazioni dei giorni). Il campo Cerca dello
+    // storico: il testo (Rust lo svuota aprendo e chiudendo la vista), la nota sotto quando nessun
+    // lavoro lo contiene, e `cerca-storico` a ogni modifica (il filtro gira in Rust, in memoria).
+    in-out property <string> agenti-modo: "sessioni";
+    in-out property <string> storico-cerca;
+    in property <string> storico-cerca-nota;
+    callback cerca-storico(string);
     // La pagina Focus (G2.5, D10): il dettaglio con un valore, l'ordine di Tab nel dettaglio
     // (`focus::ordine_dettaglio`: 0 il valore, 10 + i i pulsanti, 20 + i gli interruttori) e il
     // bersaglio del dettaglio col fuoco (uno di quei numeri; non più presente vale il primo).
@@ -809,16 +817,47 @@ export component Pannello inherits Window {
     property <bool> elenco-pieno: elenco-modulo == "agenti" && elenco-stato.tipo == TipoStatoPaginaUi.pieno
         && elenco-righe.length > 0;
     property <bool> elenco-testata: elenco-sintesi.azione-testo != "";
+    // La seconda azione della testata («Storico» / «Sessioni», H1 Task 8): il lato -2.
+    property <bool> elenco-testata2: elenco-modulo == "agenti" && elenco-sintesi.azione2-testo != "";
+    // Lo storico (H1, Task 8): la vista aperta; il campo Cerca si vede quando lo storico ha lavori
+    // (lo stato è «pieno» anche se la ricerca non ne trova); il campo ha il fuoco vero (lato 3).
+    property <bool> nello-storico: elenco-modulo == "agenti" && agenti-modo == "storico";
+    property <bool> storico-cerca-mostrato: vista == "agenti" && nello-storico
+        && elenco-stato.tipo == TipoStatoPaginaUi.pieno;
+    property <bool> cerca-ha-fuoco;
+    property <bool> storico-cerca-attivo: storico-cerca-mostrato && elenco-lato-valido == 3 && zona == Zona.contenuto;
+    // Lasciato da tastiera, il fuoco lo prende da sé il bersaglio nuovo (riga, pulsante); se il
+    // campo sparisce col fuoco dentro, il fuoco torna alla tastiera del pannello.
+    changed storico-cerca-attivo => {
+        if (storico-cerca-attivo) {
+            storico-campo.prendi();
+        } else if (cerca-ha-fuoco && !storico-cerca-mostrato) {
+            tasti.focus();
+        }
+    }
+    // Le intestazioni dei giorni non si scelgono: ↑/↓ le saltano. Due intestazioni non sono mai
+    // vicine (un giorno senza lavori non ha intestazione): basta guardare la riga accanto.
+    pure function riga-storico-prima(i: int) -> int {
+        return i - 1 >= 0 && elenco-righe[i - 1].parola != "giorno" ? i - 1 : i - 2 >= 0 ? i - 2 : -1;
+    }
+    pure function riga-storico-dopo(i: int) -> int {
+        return i + 1 < elenco-righe.length && elenco-righe[i + 1].parola != "giorno" ? i + 1
+            : i + 2 < elenco-righe.length ? i + 2 : -1;
+    }
     property <bool> elenco-stato-azione: !elenco-pieno && elenco-stato.azione-testo != "";
     // Fuori servizio anche in Agenti («Claude Code da aggiornare»): la seconda azione grigia
     // («Impostazioni di Claude») e quale delle due ha il fuoco (`fuoco-stato`, ← →).
     property <bool> elenco-stato-azione2: elenco-stato-azione && elenco-stato.azione2-testo != "";
     property <int> elenco-stato-fuoco: elenco-stato-azione2 ? max(0, min(1, fuoco-stato)) : 0;
     property <int> elenco-riga: max(0, min(elenco-fuoco, elenco-righe.length - 1));
-    property <int> elenco-lato-valido: elenco-lato < 0 && elenco-testata ? -1
+    // H1, Task 8: -2 la seconda azione della testata, 3 il campo Cerca dello storico.
+    property <int> elenco-lato-valido: elenco-lato == -2 && elenco-testata2 ? -2
+        : elenco-lato < 0 && elenco-testata ? -1
+        : elenco-lato < 0 && elenco-testata2 ? -2
+        : elenco-lato == 3 && storico-cerca-mostrato ? 3
         : elenco-pieno ? (elenco-lato == 2 && agenti-casella-scrivibile ? 2
             : elenco-lato == 1 && (agenti-con-permesso || elenco-righe[elenco-riga].azione-testo != "") ? 1 : 0)
-        : elenco-stato-azione ? 0 : elenco-testata ? -1 : 0;
+        : elenco-stato-azione ? 0 : storico-cerca-mostrato ? 3 : elenco-testata ? -1 : elenco-testata2 ? -2 : 0;
     // Il permesso nel dettaglio di Agenti (ridisegno F2, Task 7): la riga scelta ha un permesso
     // (`voce`) e al suo posto fra le attese (`attesa`) c'è proprio quella voce, per id; altrimenti
     // il dettaglio è quello della riga (un permesso di un altro non si mostra mai). Lo mostra il
@@ -879,7 +918,7 @@ export component Pannello inherits Window {
     // scritta da Rust) e la riga non ha un permesso (D15: il permesso vince, la casella aspetta e il
     // testo resta in `risposta-testo`). Si scrive solo con un'attesa aperta (`id`); dopo l'Invio al
     // suo posto la nota («Inviata. Claude riparte.»).
-    property <bool> agenti-casella-mostrata: vista == "agenti" && elenco-pieno && !agenti-con-permesso
+    property <bool> agenti-casella-mostrata: vista == "agenti" && elenco-pieno && !agenti-con-permesso && !nello-storico
         && agenti-risposta.presente && elenco-righe[elenco-riga].id == agenti-risposta.impronta;
     property <bool> agenti-casella-scrivibile: agenti-casella-mostrata && agenti-risposta.id != "";
     // La casella ha il fuoco da tastiera (il lato 2) e la pagina il contenuto: il fuoco vero va lì.
@@ -1079,7 +1118,8 @@ export component Pannello inherits Window {
                 // (Comandi coi dati non ancora scritti da Rust, nell'istante in cui la vista cambia:
                 // il contenuto c'è, il fuoco non va alle schede.)
                 || (pagina-comandi && (!comandi-qui || n-filtri > 0 || n-card > 0 || n-scene > 0 || comandi-stato-azione || comandi-testata))
-                || (vista == "agenti" && (elenco-pieno || elenco-stato-azione || elenco-testata))
+                || (vista == "agenti" && (elenco-pieno || elenco-stato-azione || elenco-testata || elenco-testata2
+                    || storico-cerca-mostrato))
                 || (vista == "pc" && misure-fuoco-valido > -2);
         }
         if (z == Zona.volume) {
@@ -1175,6 +1215,18 @@ export component Pannello inherits Window {
             // Maiusc+Tab dal primo bersaglio del corpo all'azione della testata.
             if (!avanti && l >= 0 && comandi-testata && (!comandi-pieno || l == 0 || (l == 1 && n-filtri == 0))) {
                 comandi-lato = -1;
+                return;
+            }
+        }
+        // Lo storico (H1, Task 8): Tab dal campo Cerca alle righe, Maiusc+Tab dalle righe al campo.
+        if (zona == Zona.contenuto && vista == "agenti" && storico-cerca-mostrato) {
+            let l = elenco-lato-valido;
+            if (avanti && l == 3 && elenco-pieno) {
+                elenco-lato = 0;
+                return;
+            }
+            if (!avanti && l == 0 && elenco-pieno) {
+                elenco-lato = 3;
                 return;
             }
         }
@@ -1967,12 +2019,48 @@ export component Pannello inherits Window {
                 return;
             }
         }
+        // La testata con due azioni (H1, Task 8): ← → fra la seconda (a sinistra) e la prima.
+        if (k == Key.LeftArrow && elenco-lato-valido == -1 && elenco-testata2) {
+            elenco-lato = -2;
+            return;
+        }
+        if (k == Key.RightArrow && elenco-lato-valido == -2 && elenco-testata) {
+            elenco-lato = -1;
+            return;
+        }
+        // Lo storico: ↑/↓ fra i lavori saltando le intestazioni dei giorni; fra le righe e la
+        // testata c'è il campo Cerca.
+        if (nello-storico && (k == Key.UpArrow || k == Key.DownArrow)) {
+            let l = elenco-lato-valido;
+            if (k == Key.UpArrow) {
+                if (l >= 0 && l != 3 && elenco-pieno && riga-storico-prima(elenco-riga) >= 0) {
+                    elenco-fuoco = riga-storico-prima(elenco-riga);
+                    elenco-lato = 0;
+                } else if (l >= 0 && l != 3 && storico-cerca-mostrato) {
+                    elenco-lato = 3;
+                } else if (l >= 0) {
+                    elenco-lato = elenco-testata2 ? -2 : -1;
+                }
+            } else if (l < 0 && storico-cerca-mostrato) {
+                elenco-lato = 3;
+            } else if (l < 0 || l == 3) {
+                elenco-lato = 0;
+            } else if (elenco-pieno) {
+                if (riga-storico-dopo(elenco-riga) >= 0) {
+                    elenco-fuoco = riga-storico-dopo(elenco-riga);
+                }
+                elenco-lato = 0;
+            }
+            return;
+        }
         if (k == Key.UpArrow) {
             if (elenco-lato-valido >= 0 && elenco-pieno && elenco-riga > 0) {
                 elenco-fuoco = elenco-riga - 1;
                 elenco-lato = 0;
             } else if (elenco-lato-valido >= 0 && elenco-testata) {
                 elenco-lato = -1;
+            } else if (elenco-lato-valido >= 0 && elenco-testata2) {
+                elenco-lato = -2;
             }
         } else if (k == Key.DownArrow) {
             if (elenco-lato-valido < 0) {
@@ -1995,10 +2083,14 @@ export component Pannello inherits Window {
     // riga col permesso solo il fuoco su «Nega»: mai una decisione (pre-flight C6, C7). Una riga
     // con una `voce` che non è quella al suo posto fra le attese non fa nulla.
     function attiva-agenti() {
-        if (elenco-lato-valido < 0) {
+        if (elenco-lato-valido == -2) {
+            root.azione-pagina("agenti", elenco-sintesi.azione2-id, "");
+        } else if (elenco-lato-valido < 0) {
             if (elenco-testata) {
                 root.azione-pagina("agenti", elenco-sintesi.azione-id, "");
             }
+        } else if (elenco-lato-valido == 3) {
+            // Nel campo Cerca i tasti sono suoi.
         } else if (!elenco-pieno) {
             if (elenco-stato-azione && elenco-stato-fuoco == 1) {
                 root.azione-pagina("agenti", elenco-stato.azione2-id, "");
@@ -2243,6 +2335,16 @@ export component Pannello inherits Window {
             // (mai un consenso da qui).
             if (agenti-casella-attiva && agenti-casella.ha-fuoco) {
                 da-tastiera = true;
+                return reject;
+            }
+            // Nel campo Cerca dello storico (H1, Task 8) ogni tasto è suo (caratteri, Backspace,
+            // ← →, Invio), salvo ↑/↓: alla testata o alle righe.
+            if (storico-cerca-attivo && cerca-ha-fuoco) {
+                da-tastiera = true;
+                if (evento.text == Key.UpArrow || evento.text == Key.DownArrow) {
+                    freccia-agenti(evento.text);
+                    return accept;
+                }
                 return reject;
             }
             if (evento.text == Key.Backspace || (evento.text == Key.LeftArrow && evento.modifiers.alt)) {
@@ -2645,10 +2747,16 @@ export component Pannello inherits Window {
                         azione-nome: root.sintesi-agenti.azione-nome;
                         azione-primaria: root.sintesi-agenti.azione-primaria;
                         azione-icona: root.sintesi-agenti.azione-icona;
-                        fuoco-azione: da-tastiera && zona == Zona.contenuto && vista == "agenti" && root.elenco-lato-valido < 0;
+                        fuoco-azione: da-tastiera && zona == Zona.contenuto && vista == "agenti" && root.elenco-lato-valido == -1;
                         azione => {
                             da-tastiera = false;
                             root.azione-pagina("agenti", root.elenco-sintesi.azione-id, "");
+                        }
+                        azione2-testo: root.sintesi-agenti.azione2-testo;
+                        fuoco-azione2: da-tastiera && zona == Zona.contenuto && vista == "agenti" && root.elenco-lato-valido == -2;
+                        azione2 => {
+                            da-tastiera = false;
+                            root.azione-pagina("agenti", root.elenco-sintesi.azione2-id, "");
                         }
                     }
 
@@ -2661,6 +2769,7 @@ export component Pannello inherits Window {
                         nome-elenco: root.nome-elenco;
                         dettaglio-permesso: root.agenti-con-permesso;
                         dettaglio-casella: root.agenti-casella-mostrata;
+                        scosta-elenco: root.storico-cerca-mostrato ? 48px : 0px;
                         fuoco: root.elenco-riga;
                         lato: root.elenco-lato-valido;
                         con-fuoco: da-tastiera && zona == Zona.contenuto && vista == "agenti";
@@ -2677,7 +2786,9 @@ export component Pannello inherits Window {
                         }
                     }
 
-                    if !root.elenco-pieno: StatoPagina {
+                    // Nello storico con lavori ma nessuno che la ricerca trovi resta il campo Cerca
+                    // con la sua nota, non lo stato.
+                    if !root.elenco-pieno && !root.storico-cerca-mostrato: StatoPagina {
                         x: 0;
                         y: 48px;
                         width: parent.width;
@@ -2904,6 +3015,50 @@ export component Pannello inherits Window {
                             root.elenco-lato = 2;
                         }
                     }
+                }
+                // Il campo Cerca dello storico (H1, Task 8; D23): fisso come la casella, mai dentro
+                // un `if`, sopra la colonna delle righe, con l'etichetta visibile «Cerca». Il testo
+                // non va mai nei log: lo filtra Rust, in memoria.
+                storico-campo := CampoTesto {
+                    visible: root.storico-cerca-mostrato;
+                    attivo: root.storico-cerca-mostrato;
+                    x: 0;
+                    y: GeometriaElencoDettaglio.cima;
+                    width: GeometriaElencoDettaglio.largo-elenco;
+                    etichetta: "Cerca";
+                    larghezza-etichetta: 44px;
+                    suggerimento: "Progetto o richiesta";
+                    descrizione: root.storico-cerca-nota;
+                    testo <=> root.storico-cerca;
+                    modificato => { root.cerca-storico(root.storico-cerca); }
+                    // Un clic nel campo: il campo è scelto (i tasti vanno a lui).
+                    fuoco-preso => {
+                        root.cerca-ha-fuoco = true;
+                        if (root.storico-cerca-mostrato && root.elenco-lato != 3) {
+                            da-tastiera = false;
+                            zona = Zona.contenuto;
+                            root.elenco-lato = 3;
+                        }
+                    }
+                    lasciato => { root.cerca-ha-fuoco = false; }
+                    // Invio: alle righe trovate.
+                    invio => {
+                        if (root.elenco-pieno) {
+                            da-tastiera = true;
+                            root.elenco-lato = 0;
+                        }
+                    }
+                }
+                if root.storico-cerca-mostrato && root.storico-cerca-nota != "": Text {
+                    x: 12px;
+                    y: storico-campo.y + storico-campo.height + 16px;
+                    width: GeometriaElencoDettaglio.largo-elenco - 24px;
+                    height: 16px;
+                    text: root.storico-cerca-nota;
+                    overflow: elide;
+                    font-size: Tema.testo-piccolo;
+                    color: Tema.testo-tenue;
+                    accessible-role: none;
                 }
                 if root.agenti-casella-scrivibile && root.risposta-errore == "": Text {
                     x: agenti-casella.x;

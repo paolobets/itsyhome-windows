@@ -8804,6 +8804,8 @@ mod accessibilita {
             azione_nome: if con_chiave { "" } else { "Spesa: aggiungi la chiave" }.into(),
             azione_primaria: false,
             azione_icona: Default::default(),
+            azione2_id: "".into(),
+            azione2_testo: "".into(),
         }
     }
 
@@ -9523,6 +9525,163 @@ mod accessibilita {
         // Fuori da Windows la riga non c'è (pilotata dalla proprietà, su ogni sistema).
         f.set_claude_disponibile(false);
         assert!(ElementHandle::find_by_accessible_label(&f, "Rispondi a Claude dall'isola").next().is_none());
+    }
+
+    /// Uno storico di prova scritto in `cartella` (H1, Task 8): `(richiesta, giorni fa, file)`, dal
+    /// più vecchio al più nuovo; lo stesso formato che scrive il ponte.
+    fn storico_di_prova(cartella: &std::path::Path, lavori: &[(&str, i64, &[&str])]) {
+        use crate::storico::{aggiungi, Esito, Lavori, Storico};
+        let (mut s, mut in_corso) = (Storico::default(), Lavori::default());
+        let t0 = std::time::Instant::now();
+        for (i, (richiesta, giorni, file)) in lavori.iter().enumerate() {
+            let sessione = format!("s{i}");
+            in_corso.inizia(&sessione, richiesta, t0);
+            for f in file.iter() {
+                in_corso.file(&sessione, f);
+            }
+            let fine = chrono::Local::now().fixed_offset() - chrono::Duration::days(*giorni) + chrono::Duration::seconds(i as i64);
+            let l = in_corso.finisci(&sessione, Esito::Fatto, "my-shop", t0 + std::time::Duration::from_secs(252), fine).unwrap();
+            aggiungi(&mut s, l);
+        }
+        std::fs::write(cartella.join("storico-claude.json"), serde_json::to_vec(&s).unwrap()).unwrap();
+    }
+
+    fn pulsante(p: &Pannello, nome: &str) -> ElementHandle {
+        ElementHandle::find_by_accessible_label(p, nome)
+            .find(|e| e.accessible_role() == Some(AccessibleRole::Button))
+            .unwrap_or_else(|| panic!("nessun pulsante «{nome}»"))
+    }
+
+    /// Spec §2.6, D23: «Storico» nella testata apre lo storico (sintesi «N lavori finiti · …»), con
+    /// il campo Cerca e la sua etichetta visibile; ↑/↓ saltano le intestazioni dei giorni; il
+    /// dettaglio dice richiesta e file; la ricerca filtra; «Sessioni» torna indietro. Poi lo stato
+    /// vuoto e quello spento con «Accendilo».
+    #[test]
+    fn vista_storico() {
+        use slint::platform::Key;
+        let (_s, ponte, _pl, _d) = crate::ponte::test::ponte_di_prova();
+        let cartella = tempfile::tempdir().unwrap();
+        storico_di_prova(cartella.path(), &[("ieri due", 1, &[]), ("ieri tre", 1, &["c.rs"]), ("oggi uno", 0, &["a.rs", "b.rs"])]);
+        ponte.con_storico(cartella.path().to_path_buf(), Box::new(crate::sistema::appunti::finti::AppuntiFinti::default()));
+        let p = agenti_dal_ponte(&ponte);
+        avanza(700);
+        slint::platform::update_timers_and_animations();
+        assert_eq!(p.get_agenti_modo(), "sessioni");
+        pulsante(&p, "Storico").invoke_accessible_default_action();
+        lascia_girare(&p);
+        assert_eq!(p.get_agenti_modo(), "storico");
+        assert_eq!(p.get_elenco_sintesi().titolo, "3 lavori finiti · 1 oggi · 2 giorni di fila");
+        assert!(c_e(&p, "3 lavori finiti · 1 oggi · 2 giorni di fila"), "la sintesi nella testata");
+        // Il campo Cerca con l'etichetta visibile «Cerca» (un testo, non solo il nome per Narrator).
+        let campo = ElementHandle::find_by_accessible_label(&p, "Cerca")
+            .find(|e| e.accessible_role() == Some(AccessibleRole::TextInput))
+            .expect("il campo Cerca");
+        assert!(ElementHandle::find_by_accessible_label(&p, "Cerca").any(|e| e.accessible_role() == Some(AccessibleRole::Text)), "l'etichetta visibile");
+        let parole: Vec<String> = p.get_elenco_righe().iter().map(|r| r.parola.to_string()).collect();
+        assert_eq!(parole.iter().filter(|w| *w == "giorno").count(), 2, "{parole:?}");
+        assert_eq!(parole[0], "giorno");
+        assert_eq!(p.get_elenco_fuoco(), 1, "la prima riga scelta è un lavoro");
+        assert!(nel_dettaglio(&p, "«oggi uno»"), "la richiesta nel dettaglio");
+        assert!(nel_dettaglio(&p, "a.rs · b.rs"), "i file nel dettaglio");
+        assert!(nel_dettaglio(&p, "Copia richiesta"));
+        // ↓ salta l'intestazione di ieri, ↑ la risalta.
+        tasto(&p, Key::DownArrow);
+        assert_eq!(p.get_elenco_fuoco(), 3, "dopo il primo lavoro, oltre «IERI»");
+        assert_eq!(p.get_elenco_righe().row_data(2).unwrap().parola, "giorno");
+        tasto(&p, Key::DownArrow);
+        assert_eq!(p.get_elenco_fuoco(), 4);
+        tasto(&p, Key::DownArrow);
+        assert_eq!(p.get_elenco_fuoco(), 4, "all'ultimo si resta");
+        tasto(&p, Key::UpArrow);
+        tasto(&p, Key::UpArrow);
+        assert_eq!(p.get_elenco_fuoco(), 1, "↑ salta «IERI»");
+        // ↑ dal primo lavoro: il campo Cerca, che prende i caratteri.
+        tasto(&p, Key::UpArrow);
+        assert_eq!(etichetta_col_fuoco(&p), "Cerca");
+        for c in ["t", "r", "e"] {
+            tasto(&p, c);
+        }
+        assert_eq!(campo.accessible_value().as_deref(), Some("tre"));
+        let rimaste: Vec<String> = p.get_elenco_righe().iter().filter(|r| r.parola != "giorno").map(|r| r.sotto.to_string()).collect();
+        assert_eq!(rimaste, ["«ieri tre»"], "la ricerca filtra in Rust");
+        // Nessun risultato: la nota, il campo resta.
+        tasto(&p, "z");
+        assert!(p.get_elenco_righe().row_count() == 0);
+        // La nota si vede sotto il campo e Narrator la legge come descrizione del campo.
+        assert_eq!(p.get_storico_cerca_nota(), "Nessun lavoro con queste parole.");
+        assert_eq!(campo.accessible_description().as_deref(), Some("Nessun lavoro con queste parole."));
+        assert!(ElementHandle::find_by_accessible_label(&p, "Cerca").any(|e| e.accessible_role() == Some(AccessibleRole::TextInput)));
+        tasto(&p, Key::Backspace);
+        assert_eq!(campo.accessible_value().as_deref(), Some("tre"), "Backspace resta al campo");
+        // ↓ alle righe, ↑ ↑ alla testata: «Sessioni», che torna alle sessioni.
+        tasto(&p, Key::DownArrow);
+        assert_eq!(p.get_elenco_righe().row_data(p.get_elenco_fuoco() as usize).unwrap().sotto, "«ieri tre»");
+        assert!(etichetta_col_fuoco(&p).starts_with("my-shop, fatto"), "il fuoco sulla riga: {}", etichetta_col_fuoco(&p));
+        tasto(&p, Key::UpArrow);
+        tasto(&p, Key::UpArrow);
+        assert_eq!(etichetta_col_fuoco(&p), "Sessioni");
+        tasto(&p, Key::Return);
+        lascia_girare(&p);
+        assert_eq!(p.get_agenti_modo(), "sessioni");
+        assert!(p.get_elenco_righe().iter().all(|r| r.parola != "giorno"), "nessuna riga dello storico");
+        // Lo stato vuoto.
+        ponte.storico_cancella();
+        pulsante(&p, "Storico").invoke_accessible_default_action();
+        lascia_girare(&p);
+        assert!(c_e(&p, "Nessun lavoro finito, per ora."));
+        // Lo stato spento, con «Accendilo» che porta alle Impostazioni sullo storico.
+        ponte.su_apri_impostazioni(|| {});
+        ponte.storico_acceso(false);
+        lascia_girare(&p);
+        assert!(c_e(&p, "Lo storico è spento."));
+        pulsante(&p, "Accendilo").invoke_accessible_default_action();
+        assert_eq!(crate::finestra_impostazioni::punto_in_attesa(), Some(crate::finestra_impostazioni::PUNTO_STORICO));
+    }
+
+    /// Spec §2.6, H1-10: in Impostazioni › Claude la riga «Storico delle attività», accesa di
+    /// serie, col testo esatto; «Cancella lo storico» chiede conferma prima di togliere il file.
+    #[test]
+    fn riga_storico_in_impostazioni() {
+        let (_s, ponte, _pl, _d) = crate::ponte::test::ponte_di_prova();
+        let cartella = tempfile::tempdir().unwrap();
+        storico_di_prova(cartella.path(), &[("uno", 0, &[])]);
+        let file = cartella.path().join("storico-claude.json");
+        ponte.con_storico(cartella.path().to_path_buf(), Box::new(crate::sistema::appunti::finti::AppuntiFinti::default()));
+        let f = FinestraImpostazioni::new().expect("impostazioni");
+        f.set_sezione(crate::finestra_impostazioni::SEZIONE_CLAUDE);
+        f.window().set_size(slint::LogicalSize::new(760.0, 1800.0));
+        f.show().expect("impostazioni mostrate nel backend di prova");
+        ponte.collega_storico(&f);
+        let interruttore = ElementHandle::find_by_accessible_label(&f, "Storico delle attività")
+            .find(|e| e.accessible_role() == Some(AccessibleRole::Switch))
+            .expect("l'interruttore");
+        assert_eq!(interruttore.accessible_checked(), Some(true), "acceso di serie");
+        let testo = "Salvato su questo PC senza cifratura: progetto, esito, durata, file toccati e l'inizio della richiesta. Le chiavi riconoscibili sono nascoste.";
+        assert!(ElementHandle::find_by_accessible_label(&f, testo).next().is_some());
+        interruttore.invoke_accessible_default_action();
+        assert_eq!(interruttore.accessible_checked(), Some(false));
+        assert!(!ponte.casa().config().claude.storico, "salvato spento");
+        interruttore.invoke_accessible_default_action();
+        assert!(ponte.casa().config().claude.storico, "riacceso");
+        let bottone = |nome: &str| {
+            ElementHandle::find_by_accessible_label(&f, nome)
+                .find(|e| e.accessible_role() == Some(AccessibleRole::Button))
+                .unwrap_or_else(|| panic!("nessun pulsante «{nome}»"))
+        };
+        // Prima chiede conferma: il file c'è ancora; «Annulla» non tocca nulla.
+        bottone("Cancella lo storico").invoke_accessible_default_action();
+        assert!(ElementHandle::find_by_accessible_label(&f, "Cancellare lo storico?").next().is_some());
+        assert!(file.exists(), "nulla prima della conferma");
+        bottone("Annulla").invoke_accessible_default_action();
+        assert!(ElementHandle::find_by_accessible_label(&f, "Cancellare lo storico?").next().is_none());
+        assert!(file.exists());
+        // Confermato: il file non c'è più.
+        bottone("Cancella lo storico").invoke_accessible_default_action();
+        bottone("Cancella lo storico").invoke_accessible_default_action();
+        assert!(!file.exists(), "file tolto");
+        // Fuori da Windows la riga non c'è (pilotata dalla proprietà, su ogni sistema).
+        f.set_claude_disponibile(false);
+        assert!(ElementHandle::find_by_accessible_label(&f, "Storico delle attività").next().is_none());
     }
 
     /// Impostazioni › Claude (M3, Task 7 e 7B): l'anteprima si apre col fuoco su «Annulla» (Invio per

@@ -41,6 +41,10 @@ export global GeometriaElencoDettaglio {
 // Una riga dell'elenco, alta 40 r12: occhietti del tono · nome (Inter 700 13) · chi (12 tenue) ·
 // cosa (13 secondario) · valore (mono 12, a destra). Nome e cosa si accorciano (ellissi); il nome
 // intero lo ha Narrator. La riga scelta ha il fondo `g2` e il filo.
+//
+// L'intestazione di un giorno dello storico (H1, Task 8; D23: `parola` «giorno», id vuoto): solo
+// il nome in maiuscolo piccolo e tenue, in basso, senza occhietti né fondo; non si sceglie (né col
+// clic né con Narrator) e la tastiera la salta (lo decide il pannello).
 export component RigaModulo inherits Rectangle {
     in property <RigaModuloUi> riga;
     in property <int> indice;
@@ -51,26 +55,51 @@ export component RigaModulo inherits Rectangle {
     in property <bool> fuoco;
     callback scegli();
 
+    property <bool> giorno: root.riga.parola == "giorno";
+
     height: 40px;
     border-radius: Tema.raggio-riga;
     accessible-role: list-item;
     accessible-label: root.riga.narratore;
     accessible-item-index: root.indice;
     accessible-item-count: root.totale;
-    accessible-item-selected: root.scelta;
-    accessible-action-default => { root.scegli(); }
+    accessible-item-selected: root.scelta && !root.giorno;
+    accessible-action-default => {
+        if (!root.giorno) {
+            root.scegli();
+        }
+    }
 
     SfondoRiga {
+        visible: !root.giorno;
         sopra: area.has-hover;
         scelta: root.scelta;
         fuoco: root.fuoco;
     }
 
-    Fuoco { chiede: root.fuoco; }
+    Fuoco { chiede: root.fuoco && !root.giorno; }
 
     area := TouchArea {
-        mouse-cursor: pointer;
+        enabled: !root.giorno;
+        mouse-cursor: self.enabled ? pointer : default;
         clicked => { root.scegli(); }
+    }
+
+    // L'intestazione del giorno: in basso nella riga, vicina ai suoi lavori.
+    Text {
+        visible: root.giorno;
+        x: 12px;
+        y: parent.height - self.height - 4px;
+        width: max(0px, parent.width - 24px);
+        height: 16px;
+        text: root.riga.nome;
+        vertical-alignment: center;
+        overflow: elide;
+        font-weight: 700;
+        font-size: Tema.testo-piccolo;
+        letter-spacing: Tema.traccia-etichetta;
+        color: Tema.testo-tenue;
+        accessible-role: none;
     }
 
     // Margini 12, occhietti 15, spazi 10 (8 fra nome, chi e cosa).
@@ -87,12 +116,14 @@ export component RigaModulo inherits Rectangle {
             : max(spazio * 0.5, spazio - largo-chi - cosa-testo.preferred-width - 8px));
 
     Occhietti {
+        visible: !root.giorno;
         x: 12px;
         y: (parent.height - self.height) / 2;
         tono: root.riga.tono;
     }
 
     nome-testo := Text {
+        visible: !root.giorno;
         x: root.x-nome;
         width: max(0px, min(root.largo-nome, root.spazio));
         height: parent.height;
@@ -578,6 +609,9 @@ export component ImpiantoElencoDettaglio inherits Rectangle {
     in property <bool> con-fuoco;
     // Il nome dell'elenco per Narrator.
     in property <string> nome-elenco: "Sessioni";
+    // H1, Task 8: quanto scende la colonna delle righe sotto la cima (il campo Cerca dello storico
+    // le sta sopra); il dettaglio resta alla cima.
+    in property <length> scosta-elenco: 0px;
     // G2.5 (D10): il dettaglio è un valore (`DettaglioValore`, la pagina Focus) invece della riga.
     in property <bool> dettaglio-valore;
     in property <DettaglioValoreUi> valore;
@@ -614,9 +648,9 @@ export component ImpiantoElencoDettaglio inherits Rectangle {
 
     lista := Flickable {
         x: 0;
-        y: root.cima;
+        y: root.cima + root.scosta-elenco;
         width: root.largo-elenco;
-        height: root.height - root.cima;
+        height: root.height - self.y;
         content-width: self.width;
         content-height: max(self.height, root.alto-elenco);
         accessible-role: list;

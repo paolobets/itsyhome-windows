@@ -21,6 +21,13 @@ pub const DETTAGLI: &str = "agenti.dettagli";
 /// senza chiave da amministratore; apre le Impostazioni sulla sezione di Claude (Giro grafico, Task
 /// 7, A14: l'avviso non occupa più il posto dei limiti, e prima di collegare Claude non c'è).
 pub const CHIAVE: &str = "agenti.chiave";
+/// «Storico» nella testata di Agenti (H1, Task 8; D23): la vista Storico, solo su Windows.
+pub const STORICO: &str = "agenti.storico";
+/// «Sessioni» nella testata della vista Storico: si torna alle sessioni.
+pub const SESSIONI: &str = "agenti.sessioni";
+/// «Accendilo» dello storico spento: le Impostazioni sullo storico.
+#[cfg(any(windows, test))]
+pub const ACCENDI: &str = "agenti.storico-accendi";
 /// Il testo di quel collegamento breve.
 const TESTO_CHIAVE: &str = "Spesa: aggiungi la chiave ›";
 /// Il suo nome per Narrator: la freccia resta solo nel testo visibile.
@@ -180,7 +187,68 @@ pub fn sintesi(
         azione_nome: if azione_id == CHIAVE { NOME_CHIAVE } else { "" }.into(),
         azione_primaria: false,
         azione_icona: crate::pannello::icona("nessuna"),
+        azione2_id: "".into(),
+        azione2_testo: "".into(),
     }
+}
+
+/// La seconda azione della testata (H1, Task 8; D23): «Storico» nelle sessioni, «Sessioni» nello
+/// storico; fuori da Windows (`windows` falso) lo storico non c'è e l'azione nemmeno.
+pub fn con_storico(sintesi: SintesiUi, windows: bool, nello_storico: bool) -> SintesiUi {
+    let (id, testo) = match (windows, nello_storico) {
+        (false, _) => ("", ""),
+        (true, false) => (STORICO, "Storico"),
+        (true, true) => (SESSIONI, "Sessioni"),
+    };
+    SintesiUi { azione2_id: id.into(), azione2_testo: testo.into(), ..sintesi }
+}
+
+/// La sintesi della vista Storico: «128 lavori finiti · 7 oggi · 5 giorni di fila» (vuoto senza
+/// lavori: lo dice lo stato della pagina). Niente limiti, spesa né prima azione.
+#[cfg(any(windows, test))]
+pub fn sintesi_storico(titolo: &str) -> SintesiUi {
+    SintesiUi {
+        tono: tono_ui(Tono::Calmo),
+        titolo: titolo.into(),
+        azione_icona: crate::pannello::icona("nessuna"),
+        ..Default::default()
+    }
+}
+
+/// Lo stato vuoto della vista Storico, con la sua frase e l'azione (o nessuna).
+#[cfg(any(windows, test))]
+fn stato_storico(frase: &str, (azione_id, azione_testo): (&str, &str)) -> StatoPaginaUi {
+    StatoPaginaUi {
+        tipo: TipoStatoPaginaUi::Vuoto,
+        frase: frase.into(),
+        azione_id: azione_id.into(),
+        azione_testo: azione_testo.into(),
+        ..Default::default()
+    }
+}
+
+/// Nessun lavoro finito (o storico appena cancellato).
+#[cfg(any(windows, test))]
+pub fn storico_vuoto() -> StatoPaginaUi {
+    stato_storico("Nessun lavoro finito, per ora.", ("", ""))
+}
+
+/// «Storico delle attività» spento: «Accendilo» apre le Impostazioni sullo storico.
+#[cfg(any(windows, test))]
+pub fn storico_spento() -> StatoPaginaUi {
+    stato_storico("Lo storico è spento.", (ACCENDI, "Accendilo"))
+}
+
+/// Il file è di una versione più nuova di isola (D22): non si legge e non si tocca.
+#[cfg(any(windows, test))]
+pub fn storico_futuro() -> StatoPaginaUi {
+    stato_storico("Lo storico è di una versione più nuova di isola.", ("", ""))
+}
+
+/// Il file c'è ma non si è potuto leggere (permessi, disco): non si tocca.
+#[cfg(any(windows, test))]
+pub fn storico_illeggibile() -> StatoPaginaUi {
+    stato_storico("Lo storico non si può leggere, per ora.", ("", ""))
 }
 
 /// Il collegamento di Claude Code da aggiornare, visto dalla pagina: da quanto la voce c'è, com'è
@@ -443,6 +511,27 @@ mod test {
 
     fn atteso(tono: TonoModuloUi, titolo: &str, sotto: &str) -> (TonoModuloUi, String, String) {
         (tono, titolo.into(), sotto.into())
+    }
+
+    /// D23: su Windows la seconda azione è «Storico» nelle sessioni e «Sessioni» nello storico;
+    /// fuori da Windows non c'è. La prima azione resta com'era.
+    #[test]
+    fn sintesi_con_storico() {
+        let r1 = R1 { fatto: "2 sessioni".into(), valore: String::new() };
+        let base = sintesi(true, &r1, &[], [None, None], 80, ("", ""), false);
+        let s = con_storico(base.clone(), true, false);
+        assert_eq!((s.azione2_id.as_str(), s.azione2_testo.as_str()), (STORICO, "Storico"));
+        assert_eq!((s.azione_id.as_str(), s.titolo.as_str()), (CHIAVE, "2 sessioni"));
+        let s = con_storico(base.clone(), true, true);
+        assert_eq!((s.azione2_id.as_str(), s.azione2_testo.as_str()), (SESSIONI, "Sessioni"));
+        for nello in [false, true] {
+            let s = con_storico(base.clone(), false, nello);
+            assert_eq!((s.azione2_id.as_str(), s.azione2_testo.as_str()), ("", ""));
+        }
+        let st = con_storico(sintesi_storico("3 lavori finiti · 1 oggi"), true, true);
+        assert_eq!((st.titolo.as_str(), st.azione_id.as_str(), st.azione2_testo.as_str()), ("3 lavori finiti · 1 oggi", "", "Sessioni"));
+        assert_eq!(storico_spento().azione_testo, "Accendilo");
+        assert_eq!(storico_vuoto().frase, "Nessun lavoro finito, per ora.");
     }
 
     #[test]

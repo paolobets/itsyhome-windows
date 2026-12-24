@@ -62,6 +62,9 @@ pub const PUNTO_CASA: Punto = Punto { sezione: SEZIONE_CASA, campo: "aggiungi-ca
 pub const PUNTO_CLAUDE: Punto = Punto { sezione: SEZIONE_CLAUDE, campo: "collega-claude" };
 /// «Chiave» di Agenti: la casella della chiave da amministratore.
 pub const PUNTO_CHIAVE: Punto = Punto { sezione: SEZIONE_CLAUDE, campo: "chiave" };
+/// «Accendilo» dello storico spento (H1, Task 8): l'interruttore «Storico delle attività».
+#[cfg(any(windows, test))]
+pub const PUNTO_STORICO: Punto = Punto { sezione: SEZIONE_CLAUDE, campo: "storico" };
 /// «Aggiungi» e «Modifica» di Collegamenti: l'invito ad aggiungere un collegamento.
 pub const PUNTO_COLLEGAMENTI: Punto = Punto { sezione: SEZIONE_COLLEGAMENTI, campo: "aggiungi-collegamento" };
 

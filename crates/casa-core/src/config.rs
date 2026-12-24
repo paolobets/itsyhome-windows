@@ -596,6 +596,14 @@ pub fn cartella_config() -> PathBuf {
         .unwrap_or_else(|| PathBuf::from("."))
 }
 
+/// La cartella dei dati locali (H1, D20): su Windows `%LOCALAPPDATA%`, non Roaming (lo storico di
+/// Claude non deve viaggiare col profilo di dominio).
+pub fn cartella_dati_locali() -> PathBuf {
+    directories::ProjectDirs::from("com", "itsyhome", "assistente")
+        .map(|d| d.data_local_dir().to_path_buf())
+        .unwrap_or_else(|| PathBuf::from("."))
+}
+
 pub fn file_config_v2() -> Option<PathBuf> {
     directories::BaseDirs::new().map(|d| {
         d.config_dir().join("com.itsyhome.app").join("itsyhome-config.json")

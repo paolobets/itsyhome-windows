@@ -872,6 +872,14 @@ export component FinestraImpostazioni inherits Window {
     // che salva `claude.rispondi` e ricalcola se si può rispondere; `settings.json` non si tocca.
     in-out property <bool> claude-rispondi: true;
     callback cambia-rispondi(bool);
+    // «Storico delle attività» (H1, Task 8; spec §2.6, D25): acceso di serie, solo su Windows. Il
+    // cambio lo dice a Rust (salva `claude.storico`; spento butta i lavori in corso e lascia il
+    // file com'è). «Cancella lo storico» chiede conferma qui, poi Rust toglie il file.
+    in-out property <bool> claude-storico: true;
+    callback cambia-storico(bool);
+    callback cancella-storico();
+    // La conferma di «Cancella lo storico» è aperta.
+    property <bool> storico-conferma;
     // Chiave da amministratore (M3, Task 8): consumi e dati dell'organizzazione, sola lettura.
     // La chiave vive solo nel portachiavi: il campo si svuota dopo «Salva» e si vedono le ultime 4 cifre.
     in-out property <string> api-campo;
@@ -3136,6 +3144,95 @@ export component FinestraImpostazioni inherits Window {
                                     root.cambia-rispondi(claude-rispondi);
                                 }
                                 fuoco-preso => { claude.porta-in-vista(card-rispondi.y, card-rispondi.height); }
+                            }
+                        }
+
+                        // H1, Task 8 (spec §2.6, D25): lo storico delle attività, acceso di serie, solo su
+                        // Windows. «Accendilo» della pagina Agenti porta il fuoco qui (`campo-chiesto`).
+                        if claude-disponibile: card-storico := CardRiga {
+                            titolo: "Storico delle attività";
+                            descrizione: "Salvato su questo PC senza cifratura: progetto, esito, durata, file toccati e l'inizio della richiesta. Le chiavi riconoscibili sono nascoste.";
+
+                            Interruttore {
+                                con-tastiera: true;
+                                nome: "Storico delle attività";
+                                acceso: claude-storico;
+                                chiede-fuoco: campo-chiesto == "storico";
+                                commutato => {
+                                    claude-storico = !claude-storico;
+                                    root.cambia-storico(claude-storico);
+                                }
+                                fuoco-preso => {
+                                    campo-chiesto = "";
+                                    claude.porta-in-vista(card-storico.y, card-storico.height);
+                                }
+                            }
+                        }
+
+                        if claude-disponibile && !storico-conferma: HorizontalLayout {
+                            height: 32px;
+                            alignment: end;
+
+                            Bottone {
+                                testo: "Cancella lo storico";
+                                premuto => { storico-conferma = true; }
+                            }
+                        }
+
+                        // La conferma: nomina ciò che succede; il fuoco nasce su «Annulla».
+                        if claude-disponibile && storico-conferma: card-cancella-storico := Rectangle {
+                            height: corpo-cancella-storico.preferred-height;
+                            border-radius: Tema.raggio-xl;
+                            background: Tema.g1;
+                            border-width: Tema.filo-1;
+                            border-color: Tema.pericolo-filo;
+                            init => { annulla-cancella-storico.focus(); }
+                            accessible-role: groupbox;
+                            accessible-label: "Conferma della cancellazione dello storico";
+
+                            corpo-cancella-storico := VerticalLayout {
+                                padding: 16px;
+                                spacing: 8px;
+
+                                Text {
+                                    text: "Cancellare lo storico?";
+                                    font-weight: 500;
+                                    font-size: Tema.testo-medio;
+                                    color: Tema.testo;
+                                }
+
+                                Text {
+                                    text: "Si tolgono tutti i lavori salvati su questo PC; non si possono riavere.";
+                                    wrap: word-wrap;
+                                    font-size: Tema.testo-corpo;
+                                    color: Tema.testo-tenue;
+                                }
+
+                                HorizontalLayout {
+                                    height: 32px;
+                                    spacing: 10px;
+                                    alignment: end;
+
+                                    annulla-cancella-storico := Bottone {
+                                        testo: "Annulla";
+                                        premuto => { storico-conferma = false; }
+                                        changed has-focus => {
+                                            if (self.has-focus) {
+                                                claude.porta-in-vista(card-cancella-storico.y, card-cancella-storico.height);
+                                            }
+                                        }
+                                    }
+
+                                    Bottone {
+                                        testo: "Cancella";
+                                        nome-accessibile: "Cancella lo storico";
+                                        tipo: TipoPulsante.pericolo;
+                                        premuto => {
+                                            storico-conferma = false;
+                                            root.cancella-storico();
+                                        }
+                                    }
+                                }
                             }
                         }
 

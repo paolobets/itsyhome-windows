@@ -152,6 +152,7 @@ pub(super) struct DopoInvio {
 fn scrivi_elenco_di_agenti(p: &crate::Pannello) {
     scrivi_se_cambia(p.get_elenco_modulo(), "agenti".into(), |v| p.set_elenco_modulo(v));
     scrivi_se_cambia(p.get_nome_elenco(), "Sessioni".into(), |v| p.set_nome_elenco(v));
+    scrivi_se_cambia(p.get_agenti_modo(), "sessioni".into(), |v| p.set_agenti_modo(v));
 }
 
 /// L'unico cliente che il tubo accetta: `isola-hook.exe` nella cartella di `exe`; in prova, se
@@ -391,15 +392,23 @@ impl Ponte {
 fn consegna(e: EventoHook, catena: Vec<(u32, String)>, sequenza: u64) {
     let _ = slint::invoke_from_event_loop(move || {
         if let Some(p) = ponte() {
-            evento_al_ponte(&p, e, catena, sequenza);
+            evento_al_ponte(&p, e, DatiEvento::default(), catena, sequenza);
         }
     });
 }
 
-/// L'evento sul thread dell'interfaccia: lo stato della sessione, poi la catena dei processi.
-fn evento_al_ponte(p: &Ponte, e: EventoHook, catena: Vec<(u32, String)>, sequenza: u64) {
+/// L'evento sul thread dell'interfaccia: lo stato della sessione, poi lo storico (P4: dopo
+/// `claude_evento`, che non cambia), poi la catena dei processi.
+fn evento_al_ponte(p: &Ponte, e: EventoHook, d: DatiEvento, catena: Vec<(u32, String)>, sequenza: u64) {
     let sessione = e.sessione.clone();
-    p.claude_evento(e, sequenza, Instant::now());
+    let ora = Instant::now();
+    #[cfg(any(windows, test))]
+    let per_lo_storico = e.clone();
+    p.claude_evento(e, sequenza, ora);
+    #[cfg(any(windows, test))]
+    p.storico_evento(&per_lo_storico, &d, ora);
+    #[cfg(not(any(windows, test)))]
+    drop(d);
     p.claude_imposta_catena(&sessione, catena);
 }
 
@@ -525,13 +534,11 @@ impl Gestore for GestoreIsola {
     }
 
     /// Un evento con i dati che l'aiutante ha mandato accanto: l'evento va come sempre
-    /// (`claude_evento`); i dati (richiesta, file toccati, domanda) servono allo storico (Task 8).
+    /// (`claude_evento`); i dati (richiesta, file toccati, domanda) vanno allo storico (H1, Task 8).
     fn evento_con_dati(&self, a: Arrivo, d: DatiEvento) {
         let Contenuto::Evento(e) = a.contenuto else { return };
         let (catena, sequenza) = (a.catena_mittente, a.sequenza);
-        // Lo storico (Task 8) li prenderà qui; per ora non servono a nessuno.
-        drop(d);
-        let _ = (self.porta)(Box::new(move |p| evento_al_ponte(p, e, catena, sequenza)));
+        let _ = (self.porta)(Box::new(move |p| evento_al_ponte(p, e, d, catena, sequenza)));
     }
 }
 
@@ -1247,6 +1254,9 @@ impl Ponte {
         self.riprova_claude.set(crate::moduli::pagina_casa::Riprova::Nessuna);
         // Una casella sospesa da un permesso (D16) vale per la vista in cui è nata.
         self.claude_sospesa.borrow_mut().take();
+        // Anche la vista Storico (H1, Task 8): la pagina riapre sulle sessioni.
+        #[cfg(any(windows, test))]
+        self.storico_chiudi_senza_scrivere();
         if si {
             self.elenco_righe.set_vec(Vec::new());
             if let Some(p) = self.pannello.borrow().upgrade() {
@@ -1291,7 +1301,7 @@ impl Ponte {
     /// in attesa se ne ha uno), la sintesi della testata (i limiti dell'abbonamento: un limite
     /// assente o azzerato non c'è; uno non ancora arrivato dopo il riavvio è quello ricordato,
     /// tenue: RC-56; la spesa del mese e «Dettagli» con la chiave) e lo stato della pagina.
-    fn aggiorna_vista_claude(&self) {
+    pub(super) fn aggiorna_vista_claude(&self) {
         self.aggiorna_vista_claude_a(adesso_unix());
     }
 
@@ -1411,6 +1421,12 @@ impl Ponte {
             return;
         }
         let Some(p) = self.pannello.borrow().upgrade() else { return };
+        // Vista Storico aperta (H1, Task 8): le sessioni non si scrivono, salvo un permesso nuovo o
+        // una riga chiesta dalla pillola o dalla ricerca, che la chiudono (§1.6).
+        #[cfg(any(windows, test))]
+        if self.storico_aperto() && !self.storico_cede() {
+            return;
+        }
         let collegato = self.casa.con_config(|c| c.claude.collegato);
         // Scollegato non ci sono sessioni da mostrare: lo stato della pagina parla da sé.
         let (righe, ordine) = if collegato {
@@ -1487,6 +1503,8 @@ impl Ponte {
         // calcolato dagli stessi permessi della pagina.
         let r1 = self.riassunto_agenti(&Self::permessi_dal_piu_vecchio(&permessi), ora).r1;
         let sintesi = pagina_agenti::sintesi(collegato, &r1, &voci, self.limiti_della_pagina(ora), soglia, (&spesa, &nota), con_chiave);
+        // «Storico» accanto alla prima azione, solo su Windows (H1, Task 8).
+        let sintesi = pagina_agenti::con_storico(sintesi, cfg!(windows), false);
         // Senza la voce non c'è più nulla da riprovare: un «Ancora da aggiornare · 09:23» vecchio non
         // deve tornare se la voce ricompare.
         if !self.attese.borrow().contiene(crate::claude::ID_AGGIORNA) {
@@ -1771,6 +1789,8 @@ impl Ponte {
             };
         };
         let Some(attesa) = self.claude_attese.borrow_mut().remove(&sessione) else { return EsitoRisposta::NonServePiu };
+        #[cfg(any(windows, test))]
+        let per_lo_storico = pulito.clone();
         // Il tubo può aver già smesso di aspettare (scaduta, aiutante sparito) senza che la sua
         // fine sia arrivata qui: senza chi riceve nessun byte parte.
         if attesa.tx.send(RispostaUtente::Testo(pulito)).is_err() {
@@ -1779,6 +1799,9 @@ impl Ponte {
             self.claude_attese_cambiate(&sessione);
             return EsitoRisposta::NonServePiu;
         }
+        // La risposta partita apre un lavoro nello storico (H1, Task 8), come un prompt.
+        #[cfg(any(windows, test))]
+        self.storico_risposta(&sessione, &per_lo_storico, ora);
         // Claude riparte: senza un nuovo evento la sessione resterebbe «ha finito».
         let prima = self.claude_sessioni.borrow().elenco().iter().find(|s| s.id == sessione).map(|s| s.stato);
         let cambi = self.claude_sessioni.borrow_mut().segna_al_lavoro(&sessione, ora);
@@ -1910,6 +1933,11 @@ impl Ponte {
     /// permesso (quella scelta da Rust per la sospensione, o un altro permesso) resta.
     pub(super) fn claude_riga_scelta(&self) {
         if !self.vista_claude.get() {
+            return;
+        }
+        // Nella vista Storico (H1, Task 8) le righe sono lavori: nessuna casella da riscrivere.
+        #[cfg(any(windows, test))]
+        if self.storico_aperto() {
             return;
         }
         if let Some(p) = self.pannello.borrow().upgrade() {
@@ -3789,13 +3817,14 @@ mod test {
         // compila finché non si confronta). L'icona dell'azione resta fuori: un'`Image` vuota non è
         // uguale nemmeno alla sua copia (provato: `assert_eq!` con l'icona clonata fallisce).
         let sintesi = pannello.get_elenco_sintesi();
-        let crate::SintesiUi { tono, titolo, sotto, l1, l2, spesa, spesa_nota, azione_id, azione_testo, azione_nome, azione_primaria, azione_icona: _ } = sintesi.clone();
+        let crate::SintesiUi { tono, titolo, sotto, l1, l2, spesa, spesa_nota, azione_id, azione_testo, azione_nome, azione_primaria, azione_icona: _, azione2_id, azione2_testo } = sintesi.clone();
         let vuota = crate::SintesiUi::default();
         assert_eq!(
             (tono, titolo, sotto, l1, l2, spesa, spesa_nota, azione_id, azione_testo, azione_nome, azione_primaria),
             (vuota.tono, vuota.titolo, vuota.sotto, vuota.l1, vuota.l2, vuota.spesa, vuota.spesa_nota, vuota.azione_id, vuota.azione_testo, vuota.azione_nome, vuota.azione_primaria),
             "né la sintesi: {sintesi:?}"
         );
+        assert_eq!((azione2_id, azione2_testo), (vuota.azione2_id, vuota.azione2_testo), "né la seconda azione: {sintesi:?}");
         // Si apre: le righe ci sono, di colpo.
         p.vista_claude(true);
         let righe = pannello.get_elenco_righe();
@@ -4621,6 +4650,26 @@ mod test {
         let file = d.path().join("claude").join("settings.json");
         std::fs::create_dir_all(file.parent().unwrap()).unwrap();
         Contesto { file, exe: app.join("assistente.exe"), corto: |_| None, tubo: None }
+    }
+
+    /// H1, Task 8 (P4): gli eventi arrivano allo storico per la strada vera del gestore, coi loro
+    /// dati: prompt, file e `Stop` scrivono un lavoro; senza cartella (ogni altro test) nulla.
+    #[test]
+    fn lo_storico_riceve_gli_eventi_dal_gestore() {
+        let (_s, p, _pillola, _d) = ponte_di_prova();
+        let cartella = tempfile::tempdir().unwrap();
+        p.con_storico(cartella.path().to_path_buf(), Box::new(crate::sistema::appunti::finti::AppuntiFinti::default()));
+        let (g, coda) = gestore_di_prova(false);
+        let prompt = DatiEvento { richiesta: Some("Rinomina la funzione".into()), ..DatiEvento::default() };
+        g.evento_con_dati(arrivo("s1", TipoEvento::UserPromptSubmit, 1), prompt);
+        g.evento_con_dati(arrivo("s1", TipoEvento::PreToolUse, 2), DatiEvento { file: Some("lib.rs".into()), ..DatiEvento::default() });
+        esegui(&p, &coda);
+        assert!(stop(&p, &g, &coda, "s1", 3).is_none(), "senza «rispondi» nessuna attesa");
+        p.aspetta_scritture();
+        let byte = std::fs::read(cartella.path().join("storico-claude.json")).expect("il lavoro scritto");
+        let crate::storico::Letto::Pieno(s) = crate::storico::leggi(&byte) else { panic!("illeggibile") };
+        assert_eq!(s.lavori.len(), 1);
+        assert_eq!((s.lavori[0].richiesta.as_str(), s.lavori[0].file.as_slice()), ("Rinomina la funzione", ["lib.rs".to_owned()].as_slice()));
     }
 
     #[test]

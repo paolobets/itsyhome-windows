@@ -111,9 +111,14 @@ export component TestataPagina inherits Rectangle {
     in property <bool> azione-primaria;
     in property <image> azione-icona;
     in property <bool> fuoco-azione;
+    // H1, Task 8 (D23): una seconda azione neutra, prima della prima («Storico» / «Sessioni» di
+    // Agenti); vuoto = nessuna. Il fuoco da tastiera lo decide il pannello, come per la prima.
+    in property <string> azione2-testo;
+    in property <bool> fuoco-azione2;
     // L'altezza: 40, la Coda 28 fino a F5 (pre-flight C11).
     in property <length> alta: 40px;
     callback azione();
+    callback azione2();
 
     height: alta;
 
@@ -202,6 +207,16 @@ export component TestataPagina inherits Rectangle {
                 color: root.spesa != "" ? Tema.testo : Tema.testo-tenue;
                 accessible-role: none;
             }
+        }
+
+        if root.azione2-testo != "": Pulsante {
+            testo: root.azione2-testo;
+            tipo: TipoPulsante.neutro;
+            largo-min: 72px;
+            anello: root.fuoco-azione2;
+            chiede-fuoco: root.fuoco-azione2;
+            tasti-propri: false;
+            premuto => { root.azione2(); }
         }
 
         if root.azione-testo != "": Pulsante {

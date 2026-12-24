@@ -663,6 +663,18 @@ impl Ponte {
             ("agenti", agenti::RIPROVA) => self.riprova_aggiornamento(),
             ("agenti", pagina_agenti::DETTAGLI) => self.claude_apri_dettagli(),
             ("agenti", pagina_agenti::CHIAVE) => apri_al_punto(PUNTO_CHIAVE, || self.chiedi_impostazioni()),
+            // Lo storico (H1, Task 8): la vista, il ritorno, «Copia richiesta» della riga e
+            // «Accendilo» (le Impostazioni sullo storico). Solo su Windows.
+            #[cfg(any(windows, test))]
+            ("agenti", pagina_agenti::STORICO) => self.storico_apri(),
+            #[cfg(any(windows, test))]
+            ("agenti", pagina_agenti::SESSIONI) => self.storico_chiudi(),
+            #[cfg(any(windows, test))]
+            ("agenti", crate::storico::COPIA) => self.storico_copia(riga),
+            #[cfg(any(windows, test))]
+            ("agenti", pagina_agenti::ACCENDI) => {
+                apri_al_punto(crate::finestra_impostazioni::PUNTO_STORICO, || self.chiedi_impostazioni());
+            }
             ("casa", casa::SPEGNI | casa::RIPROVA | casa::COLLEGA | casa::IMPOSTAZIONI) => self.azione_modulo_alle(modulo, azione, ora),
             ("casa", pagina_casa::SPEGNI_PREFERITI) => {
                 if self.azione_casa_armata(ora) {

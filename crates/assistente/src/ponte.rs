@@ -56,6 +56,10 @@ mod con_moduli;
 mod con_musica;
 mod con_pagine;
 mod con_ricerca;
+// Lo storico dei lavori di Claude (H1, Task 8): solo su Windows; nei test si compila ovunque, con
+// una cartella temporanea e gli appunti finti.
+#[cfg(any(windows, test))]
+mod con_storico;
 use con_pagine::CampionePc;
 
 /// Dove si apre il pannello da un clic sulla pillola (ridisegno F1, Task 7: la destinazione di ciò
@@ -1069,6 +1073,10 @@ pub struct Ponte {
     /// velo e le loro sveglie. Vedi `con_guardiano`.
     #[cfg(any(windows, test))]
     guardiano: con_guardiano::StatoGuardiano,
+    /// Lo storico dei lavori di Claude (H1, Task 8): i lavori in corso, la vista aperta, la
+    /// cartella e gli appunti. Vedi `con_storico`.
+    #[cfg(any(windows, test))]
+    storico: con_storico::StatoStorico,
     /// `ITSYHOME_TRACCIA_TOCCO=1`: tempi del tocco sullo stderr (icona cambiata nel modello,
     /// conferma di Home Assistant). Il fotogramma si misura da fuori, sulle foto della zona: il
     /// renderer software di Skia non chiama il notificatore di rendering.
@@ -1090,6 +1098,9 @@ pub fn collega(
     let guardiano = casa.con_config(|c| {
         con_guardiano::StatoGuardiano::nuovo(&c.focus.guardiano, crate::moduli::modulo::attivo(&c.moduli, crate::moduli::FOCUS.id))
     });
+    // Lo storico acceso o spento come «Storico delle attività» (D25).
+    #[cfg(any(windows, test))]
+    let storico = con_storico::StatoStorico::nuovo(casa.con_config(|c| c.claude.storico));
     let ponte = Rc::new(Ponte {
         casa,
         pillola: pillola.as_weak(),
@@ -1260,6 +1271,8 @@ pub fn collega(
         avanzamento_alle: Cell::new(None),
         #[cfg(any(windows, test))]
         guardiano,
+        #[cfg(any(windows, test))]
+        storico,
     });
     PONTE.with(|p| *p.borrow_mut() = Some(ponte.clone()));
     // I pulsanti della pillola allargata agiscono sulla voce che sta chiamando; «Apri» (un
@@ -2488,6 +2501,13 @@ impl Ponte {
         p.on_agenti_riga_scelta(|_| {
             if let Some(ponte) = ponte() {
                 ponte.claude_riga_scelta();
+            }
+        });
+        // Il campo Cerca dello storico (H1, Task 8): il filtro gira in Rust, sulla copia in memoria.
+        #[cfg(any(windows, test))]
+        p.on_cerca_storico(|testo| {
+            if let Some(ponte) = ponte() {
+                ponte.storico_cerca(&testo);
             }
         });
         // Il volume del PC nella vista PC (M2, Task 7, solo Windows): il thread `audio` parte alla

@@ -385,6 +385,25 @@ impl Ponte {
             }
         });
         self.collega_rispondi(f, Contesto::reale);
+        #[cfg(any(windows, test))]
+        self.collega_storico(f);
+    }
+
+    /// «Storico delle attività» e «Cancella lo storico» (H1, Task 8): lo stato salvato, il cambio
+    /// e la cancellazione confermata.
+    #[cfg(any(windows, test))]
+    pub(crate) fn collega_storico(&self, f: &FinestraImpostazioni) {
+        f.set_claude_storico(self.casa.con_config(|c| c.claude.storico));
+        f.on_cambia_storico(|si| {
+            if let Some(p) = crate::ponte::ponte() {
+                p.storico_acceso(si);
+            }
+        });
+        f.on_cancella_storico(|| {
+            if let Some(p) = crate::ponte::ponte() {
+                p.storico_cancella();
+            }
+        });
     }
 
     /// «Rispondi a Claude dall'isola» (H1, Task 6): lo stato salvato e il cambio; `contesto` dice

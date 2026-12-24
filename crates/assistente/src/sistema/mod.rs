@@ -9,6 +9,10 @@
 //! mentre la pillola è ritirata.
 
 pub mod percorso;
+// Gli appunti per «Copia richiesta» dello storico (H1, Task 8): servono solo allo storico, che
+// esiste solo su Windows (e nei test, col finto).
+#[cfg(any(windows, test))]
+pub mod appunti;
 pub mod autoavvio;
 // Fuori da Windows il modulo c'è solo per i test (la lettura e il thread sono solo Windows).
 #[cfg(any(windows, test))]
