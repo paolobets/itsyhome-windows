@@ -398,7 +398,12 @@ fn adesso_vero() -> Adesso {
 /// prima; se non si sa, quello di adesso).
 fn scarto_locale(l: chrono::NaiveDateTime) -> i32 {
     use chrono::{Local, TimeZone};
-    Local.offset_from_local_datetime(&l).earliest().map_or_else(|| Local::now().offset().local_minus_utc() / 60, |o| o.local_minus_utc() / 60)
+    // Un `match` e non `map_or`: l'ora di adesso si legge solo se serve (clippy 1.101 la crede
+    // economica e chiederebbe `map_or`, che la leggerebbe sempre).
+    match Local.offset_from_local_datetime(&l).earliest() {
+        Some(o) => o.local_minus_utc() / 60,
+        None => Local::now().offset().local_minus_utc() / 60,
+    }
 }
 
 /// La data locale «AAAA-MM-GG» dei conteggi del guardiano (D20).
