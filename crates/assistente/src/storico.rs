@@ -199,21 +199,73 @@ const SCHEMI: &[&str] = &["bearer", "basic", "token"];
 /// L'intestazione che conta come parola chiave solo se il suo valore comincia con uno schema.
 const AUTORIZZAZIONE: &str = "authorization";
 
-/// Gli operatori fra la chiave e il valore, i più lunghi prima.
-const OPERATORI: &[&str] = &["==", "=>", ":=", "=", ":"];
+/// I caratteri di un operatore fra la chiave e il valore: se ne prende la corsa intera (`=`, `==`,
+/// `===`, `=>`, `:=`, `:`), che deve avere `=` o `:` e mai `::`.
+fn carattere_di_operatore(x: char) -> bool {
+    matches!(x, '=' | ':' | '>')
+}
 
 fn carattere_di_nome(x: char) -> bool {
     x.is_alphanumeric() || x == '_' || x == '-'
 }
 
+/// Come finisce un valore.
+enum Chiusura {
+    /// Fra virgolette: alla virgoletta che chiude, saltando il carattere dopo `\`.
+    Virgoletta(char),
+    /// Fra virgolette precedute da `\` (`\"ab cd\"`, JSON dentro una stringa): al `\"` che chiude.
+    Escape(char),
+    /// Senza virgolette: allo spazio o alla virgoletta aperta prima della chiave, saltando il
+    /// carattere dopo `\`.
+    Libera(Option<char>),
+}
+
+/// Fin dove arriva un valore che comincia in `j`.
+fn fine_del_valore(c: &[char], j: usize, chiusura: Chiusura) -> usize {
+    let mut f = j;
+    match chiusura {
+        Chiusura::Virgoletta(q) => {
+            while f < c.len() && c[f] != q {
+                f += if c[f] == '\\' { 2 } else { 1 };
+            }
+        }
+        Chiusura::Escape(q) => {
+            while f < c.len() && !(c[f] == '\\' && c.get(f + 1) == Some(&q)) {
+                f += 1;
+            }
+        }
+        Chiusura::Libera(aperta) => {
+            while f < c.len() && !c[f].is_whitespace() && Some(c[f]) != aperta {
+                f += if c[f] == '\\' { 2 } else { 1 };
+            }
+        }
+    }
+    f.min(c.len())
+}
+
+/// Il seguito della parola chiave nel nome, da `j`: unito da `_`/`-` (`secret_key`), da una cifra
+/// (`password2`) o in camelCase (`secretAccessKey`, `myTokenCount`); il plurale (`api_keys`,
+/// `secrets`) se il nome finisce lì. Le minuscole non sono un seguito: `tokenizer`, `secretary`.
+fn fine_del_nome(c: &[char], j: usize) -> usize {
+    let Some(&x) = c.get(j) else { return j };
+    let camel = x.is_uppercase() && j > 0 && c[j - 1].is_lowercase();
+    if x == '_' || x == '-' || x.is_ascii_digit() || camel {
+        corsa(c, j, carattere_di_nome)
+    } else if x.eq_ignore_ascii_case(&'s') && !c.get(j + 1).is_some_and(|&y| carattere_di_nome(y)) {
+        j + 1
+    } else {
+        j
+    }
+}
+
 /// `password=…`, `API_KEY: …`, `db_password = …`, `token => …`, `Authorization: Bearer …` che
-/// comincia in `i`: si nasconde il solo valore. Dopo la parola può esserci un seguito unito da `_`
-/// o `-` (`secret_key`) e una virgoletta che chiude la chiave; poi l'operatore intero (`=`, `==`,
-/// `=>`, `:=`, `:`; `Token::new` non è un valore) e gli spazi. Un valore fra virgolette arriva alla
-/// virgoletta che chiude, saltando i caratteri dopo una barra rovesciata (`"ab\"cd"`); un valore
-/// senza virgolette arriva allo spazio, o alla virgoletta che chiude quella aperta prima della
-/// chiave (`'token=abc'`). Con uno schema (`Bearer`, `Basic`, `Token`) si nasconde la parola dopo.
-fn forma_parola_chiave(c: &[char], i: usize) -> Option<(usize, usize)> {
+/// comincia in `i`: si nasconde il solo valore. Dopo la parola può esserci un seguito
+/// ([`fine_del_nome`]) e una virgoletta che chiude la chiave (anche `\"`); poi l'operatore intero
+/// (`Token::new` non è un valore) e gli spazi. Il valore: fra virgolette, fra `\"`, o libero
+/// ([`Chiusura`]); dopo uno schema (`Bearer`, `Basic`, `Token`) il segreto è ciò che segue lo
+/// schema, anche fra virgolette. Se dove comincia il valore c'è una forma strutturata (blocco PEM,
+/// JWT, prefisso noto), vale la fine più lunga: il corpo di una chiave PEM non resta in chiaro.
+fn forma_parola_chiave(c: &[char], i: usize, troncato: bool) -> Option<(usize, usize)> {
     let autorizzazione = comincia_senza_maiuscole(c, i, AUTORIZZAZIONE);
     let lunghezza = if autorizzazione {
         AUTORIZZAZIONE.len()
@@ -226,42 +278,48 @@ fn forma_parola_chiave(c: &[char], i: usize) -> Option<(usize, usize)> {
         k -= 1;
     }
     let mut aperta = k.checked_sub(1).map(|k| c[k]).filter(|&x| virgoletta(x));
-    let mut j = i + lunghezza;
-    if j < c.len() && (c[j] == '_' || c[j] == '-') {
-        j = corsa(c, j, carattere_di_nome);
-    }
-    // La chiave fra virgolette (`{"password": "…"}`, `'api_key':'…'`): la virgoletta si chiude qui.
-    if let Some(&x) = c.get(j).filter(|&&x| virgoletta(x)) {
+    let mut j = fine_del_nome(c, i + lunghezza);
+    // La chiave fra virgolette (`{"password": "…"}`, `'api_key':'…'`, `{\"password\":…`): la
+    // virgoletta si chiude qui.
+    let salto = match (c.get(j), c.get(j + 1)) {
+        (Some(&x), _) if virgoletta(x) => Some((x, 1)),
+        (Some('\\'), Some(&x)) if virgoletta(x) => Some((x, 2)),
+        _ => None,
+    };
+    if let Some((x, n)) = salto {
         if aperta == Some(x) {
             aperta = None;
         }
-        j += 1;
+        j += n;
     }
     j = corsa(c, j, |x| x == ' ');
-    let operatore = OPERATORI.iter().find(|o| comincia(c, j, o))?;
-    if *operatore == ":" && c.get(j + 1) == Some(&':') {
+    let fine_operatore = corsa(c, j, carattere_di_operatore);
+    let operatore = &c[j..fine_operatore];
+    let doppi_punti = operatore.windows(2).any(|w| w == [':', ':']);
+    if !operatore.iter().any(|&x| x == '=' || x == ':') || doppi_punti {
         return None;
     }
-    j = corsa(c, j + operatore.len(), |x| x == ' ');
-    // Uno schema seguito da uno spazio: il segreto è la parola dopo.
+    j = corsa(c, fine_operatore, |x| x == ' ');
+    let (mut inizio, chiusura) = match (c.get(j), c.get(j + 1)) {
+        (Some(&q), _) if virgoletta(q) => (j + 1, Chiusura::Virgoletta(q)),
+        (Some('\\'), Some(&q)) if virgoletta(q) => (j + 2, Chiusura::Escape(q)),
+        _ => (j, Chiusura::Libera(aperta)),
+    };
+    // Uno schema seguito da uno spazio, anche dentro le virgolette: il segreto è ciò che segue.
     let schema = SCHEMI
         .iter()
-        .find(|s| comincia_senza_maiuscole(c, j, s) && c.get(j + s.len()) == Some(&' '));
+        .find(|s| comincia_senza_maiuscole(c, inizio, s) && c.get(inizio + s.len()) == Some(&' '));
     match schema {
-        Some(s) => j = corsa(c, j + s.len(), |x| x == ' '),
+        Some(s) => inizio = corsa(c, inizio + s.len(), |x| x == ' '),
         None if autorizzazione => return None,
         None => {}
     }
-    let (inizio, fine) = match c.get(j) {
-        Some(&q) if virgoletta(q) => {
-            let mut f = j + 1;
-            while f < c.len() && c[f] != q {
-                f += if c[f] == '\\' { 2 } else { 1 };
-            }
-            (j + 1, f.min(c.len()))
-        }
-        _ => (j, corsa(c, j, |x| !x.is_whitespace() && Some(x) != aperta)),
-    };
+    let strutturata = [forma_pem(c, inizio, troncato), forma_jwt(c, inizio, troncato), forma_a_prefisso(c, inizio, troncato)]
+        .into_iter()
+        .flatten()
+        .map(|(_, a)| a)
+        .max();
+    let fine = fine_del_valore(c, inizio, chiusura).max(strutturata.unwrap_or(0));
     (fine > inizio).then_some((inizio, fine))
 }
 
@@ -292,7 +350,7 @@ pub fn oscura(testo: &str, troncato: bool) -> String {
         } else {
             None
         }
-        .or_else(|| forma_parola_chiave(&c, i));
+        .or_else(|| forma_parola_chiave(&c, i, troncato));
         match forma {
             Some((da, a)) => {
                 fuori.extend(&c[i..da]);
@@ -864,6 +922,53 @@ mod test {
     }
 
     #[test]
+    fn giro_1_virgolette_seguiti_pem_escape() {
+        let pem = "-----BEGIN RSA PRIVATE KEY----- MIIEowIBAAK CQEAzz -----END RSA PRIVATE KEY-----";
+        let (secret_pem, token_pem) = (format!("secret: {pem}"), format!("token={pem}"));
+        let mut sbagliati: Vec<String> = Vec::new();
+        for (segreto, atteso) in [
+            // I1: `Authorization` col valore fra virgolette.
+            ("{\"Authorization\": \"Bearer abcdef123456\"}", "{\"Authorization\": \"Bearer [nascosto]\"}"),
+            ("headers = {'Authorization': 'Basic dXNlcjpwYXNz'}", "headers = {'Authorization': 'Basic [nascosto]'}"),
+            ("Authorization: \"Bearer x\"", "Authorization: \"Bearer [nascosto]\""),
+            // I2: seguiti camelCase, con cifra, e il plurale.
+            ("secretKey=hunter2xyz", "secretKey=[nascosto]"),
+            (
+                "secretAccessKey: 'wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY'",
+                "secretAccessKey: '[nascosto]'",
+            ),
+            ("\"SecretAccessKey\": \"x\"", "\"SecretAccessKey\": \"[nascosto]\""),
+            ("passwordHash=abc", "passwordHash=[nascosto]"),
+            ("password2=abc", "password2=[nascosto]"),
+            ("api_keys=abc", "api_keys=[nascosto]"),
+            ("passwordLength: 12", "passwordLength: [nascosto]"),
+            ("myTokenCount=3", "myTokenCount=[nascosto]"),
+            // I4: barre rovesciate e `===`.
+            ("curl -d \"{\\\"password\\\":\\\"hunter 2\\\"}\"", "curl -d \"{\\\"password\\\":\\\"[nascosto]\\\"}\""),
+            ("password=\\\"ab cd\\\"", "password=\\\"[nascosto]\\\""),
+            ("password === \"hunter2\"", "password === \"[nascosto]\""),
+            ("if (password === \"admin123\")", "if (password === \"[nascosto]\")"),
+            ("password=ab\\ cd", "password=[nascosto]"),
+            // I3: una parola chiave prima di un blocco PEM lo nasconde intero.
+            (secret_pem.as_str(), "secret: [nascosto]"),
+            (token_pem.as_str(), "token=[nascosto]"),
+            // Le minuscole dopo la parola non sono un seguito: restano in chiaro.
+            ("secretary: Anna", "secretary: Anna"),
+            ("un tokenizer=bert", "un tokenizer=bert"),
+            ("Authorization: \"niente\"", "Authorization: \"niente\""),
+        ] {
+            let (fuori, attesa) = (oscura(&format!("prima {segreto} dopo"), false), format!("prima {atteso} dopo"));
+            if fuori != attesa {
+                sbagliati.push(format!("{segreto} → {fuori}"));
+            }
+        }
+        if oscura("client_secret: -----BEGIN PRIVATE KEY----- MIIEv", false) != "client_secret: [nascosto]" {
+            sbagliati.push("PEM senza fine dopo client_secret".into());
+        }
+        assert!(sbagliati.is_empty(), "{} casi sbagliati:\n{}", sbagliati.len(), sbagliati.join("\n"));
+    }
+
+    #[test]
     fn oscura_segreto_tagliato() {
         assert_eq!(oscura("usa questa sk-ant-api03-ab", true), "usa questa [nascosto]");
         assert_eq!(oscura("usa questa sk-ant-api03-ab", false), "usa questa sk-ant-api03-ab");
@@ -899,6 +1004,7 @@ mod test {
             "eyJ",
             "-----BEGIN CERTIFICATE----- MIIB -----END CERTIFICATE-----",
             "usa Token::new() qui",
+            "un tokenizer=bert",
         ] {
             assert_eq!(oscura(testo, false), testo);
             assert_eq!(oscura(testo, true), testo);
