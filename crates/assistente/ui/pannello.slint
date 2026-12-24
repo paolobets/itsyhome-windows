@@ -58,9 +58,9 @@
 // zona scelta.
 import { Tema, Movimento, Moto } from "tema.slint";
 import { Occhi } from "faccia.slint";
-import { Anello, Fuoco, Fuochi, Inerzia } from "componenti.slint";
+import { Anello, Fuoco, Fuochi, Inerzia, CasellaTesto } from "componenti.slint";
 import { ContornoIsola, RigaAlta, Barra } from "guscio/cornice.slint";
-import { SchedaBarraUi, PulsanteUi, VoceAttesaUi, RigaCodaUi, RisultatoUi, UmoreUi, VoceMenuUi, SchermoMenuUi, ModuloUi, CompattoUi, TonoModuloUi, LivelloUi, RigaModuloUi, DettaglioValoreUi, SintesiUi, StatoPaginaUi, TipoStatoPaginaUi, CardUi, FiltroUi, MisuraUi, RigaMisuraUi, TipoRigaMisuraUi } from "voci.slint";
+import { SchedaBarraUi, PulsanteUi, VoceAttesaUi, RigaCodaUi, RisultatoUi, UmoreUi, VoceMenuUi, SchermoMenuUi, ModuloUi, CompattoUi, TonoModuloUi, LivelloUi, RigaModuloUi, RispostaUi, DettaglioValoreUi, SintesiUi, StatoPaginaUi, TipoStatoPaginaUi, CardUi, FiltroUi, MisuraUi, RigaMisuraUi, TipoRigaMisuraUi } from "voci.slint";
 import { ImpiantoElenco } from "impianti/elenco.slint";
 import { ImpiantoElencoDettaglio, GeometriaElencoDettaglio } from "impianti/elenco_dettaglio.slint";
 import { ImpiantoComandi } from "impianti/comandi.slint";
@@ -186,8 +186,25 @@ export component Pannello inherits Window {
     // più vicina se la sua sparisce; ↑/↓ e il clic la muovono.
     in-out property <int> elenco-fuoco: 0;
     // Dove sta il fuoco da tastiera nella pagina: -1 l'azione della testata, 0 l'elenco (o il
-    // pulsante dello stato), 1 il pulsante del dettaglio. Si legge sempre in `elenco-lato-valido`.
+    // pulsante dello stato), 1 il pulsante del dettaglio, 2 la casella per rispondere a Claude.
+    // Si legge sempre in `elenco-lato-valido`.
     in-out property <int> elenco-lato: 0;
+    // La casella per rispondere a Claude (H1, Task 6; D15): scritta da Rust solo a pagina Agenti
+    // aperta (`pagina_agenti::risposta`), per la sessione della riga scelta. Il testo scritto resta
+    // qui (`risposta-testo`, anche mentre un permesso sospende la casella): Rust lo legge solo
+    // all'Invio (`rispondi`) e lo svuota quando l'attesa si chiude o cambia.
+    in property <RispostaUi> agenti-risposta;
+    in-out property <string> risposta-testo;
+    // Invio nella casella: (impronta della sessione, numero dell'attesa, testo), presi da
+    // `agenti-risposta`, mai dalla riga. Decide Rust (`claude_invia_risposta`).
+    callback rispondi(string, string, string);
+    // Il testo che Rust ha respinto come troppo lungo: conta i caratteri dopo la pulizia, Slint i
+    // grafemi (un'emoji composta è un grafema e più caratteri). Finché il testo è quello, l'errore
+    // si vede come quello di Slint; cambiato, si riprova.
+    in-out property <string> risposta-respinta;
+    // La riga scelta di Agenti è cambiata in Slint (↑/↓, clic): Rust riscrive la casella della
+    // sessione scelta (id della riga).
+    callback agenti-riga-scelta(string);
     // G2.5 (C10 di D10): l'impianto Elenco + dettaglio ha un solo modello di righe, condiviso fra
     // Agenti e Focus: `elenco-modulo` dice di chi sono le righe scritte («agenti» o «focus»; Rust lo
     // scrive prima delle righe), e ogni pagina mostra solo le sue. `nome-elenco` è il nome
@@ -799,7 +816,8 @@ export component Pannello inherits Window {
     property <int> elenco-stato-fuoco: elenco-stato-azione2 ? max(0, min(1, fuoco-stato)) : 0;
     property <int> elenco-riga: max(0, min(elenco-fuoco, elenco-righe.length - 1));
     property <int> elenco-lato-valido: elenco-lato < 0 && elenco-testata ? -1
-        : elenco-pieno ? (elenco-lato > 0 && (agenti-con-permesso || elenco-righe[elenco-riga].azione-testo != "") ? 1 : 0)
+        : elenco-pieno ? (elenco-lato == 2 && agenti-casella-scrivibile ? 2
+            : elenco-lato == 1 && (agenti-con-permesso || elenco-righe[elenco-riga].azione-testo != "") ? 1 : 0)
         : elenco-stato-azione ? 0 : elenco-testata ? -1 : 0;
     // Il permesso nel dettaglio di Agenti (ridisegno F2, Task 7): la riga scelta ha un permesso
     // (`voce`) e al suo posto fra le attese (`attesa`) c'è proprio quella voce, per id; altrimenti
@@ -824,7 +842,8 @@ export component Pannello inherits Window {
     changed agenti-permesso-id => {
         let chiesto = permesso-chiesto != "" && permesso-chiesto == agenti-permesso-id;
         permesso-chiesto = "";
-        if (elenco-lato == 1 && !chiesto) {
+        // Anche dalla casella (lato 2) quando un permesso compare sulla sua riga.
+        if ((elenco-lato == 1 || (elenco-lato == 2 && agenti-permesso-id != "")) && !chiesto) {
             if (zona == Zona.contenuto) {
                 tasti.focus();
             }
@@ -854,6 +873,63 @@ export component Pannello inherits Window {
         zona = Zona.contenuto;
         permesso-chiesto = voce;
         entra-agenti-permesso();
+    }
+    // ─── La casella per rispondere a Claude (H1, Task 6; D14, D15, D16) ───
+    // Si vede nel dettaglio della riga scelta se la sua sessione ha la casella (`agenti-risposta`,
+    // scritta da Rust) e la riga non ha un permesso (D15: il permesso vince, la casella aspetta e il
+    // testo resta in `risposta-testo`). Si scrive solo con un'attesa aperta (`id`); dopo l'Invio al
+    // suo posto la nota («Inviata. Claude riparte.»).
+    property <bool> agenti-casella-mostrata: vista == "agenti" && elenco-pieno && !agenti-con-permesso
+        && agenti-risposta.presente && elenco-righe[elenco-riga].id == agenti-risposta.impronta;
+    property <bool> agenti-casella-scrivibile: agenti-casella-mostrata && agenti-risposta.id != "";
+    // La casella ha il fuoco da tastiera (il lato 2) e la pagina il contenuto: il fuoco vero va lì.
+    property <bool> agenti-casella-attiva: agenti-casella-scrivibile && elenco-lato-valido == 2 && zona == Zona.contenuto;
+    // La casella sparita o lasciata col fuoco vero ancora dentro (un permesso, il lato cambiato):
+    // il fuoco torna alla tastiera del pannello, mai a un testo che non si vede.
+    changed agenti-casella-attiva => {
+        if (!agenti-casella-attiva) {
+            if (elenco-lato == 2 && !agenti-casella-scrivibile) {
+                elenco-lato = 0;
+            }
+            if (agenti-casella.ha-fuoco) {
+                tasti.focus();
+            }
+        }
+    }
+    // Contatore ed errore (D15) li calcola Slint: il contatore da 4.500 caratteri, l'errore oltre
+    // 5.000 (allora l'Invio non parte).
+    property <int> risposta-caratteri: risposta-testo.character-count;
+    property <bool> risposta-troppo-lunga: risposta-caratteri > 5000
+        || (risposta-respinta != "" && risposta-respinta == risposta-testo);
+    property <string> risposta-errore: risposta-troppo-lunga ? "Troppo lungo: al massimo 5.000 caratteri." : "";
+    property <string> risposta-contatore: risposta-caratteri >= 4500 ? migliaia(risposta-caratteri) + " / 5.000" : "";
+    // Un numero con il punto delle migliaia («4.812»).
+    pure function migliaia(n: int) -> string {
+        let resto = Math.mod(n, 1000);
+        return n < 1000 ? "\{n}" : "\{floor(n / 1000)}." + (resto < 10 ? "00" : resto < 100 ? "0" : "") + "\{resto}";
+    }
+    // Invio nella casella: parte solo un testo non vuoto e non troppo lungo, per l'attesa scritta da
+    // Rust (impronta e numero da `agenti-risposta`, mai dalla riga).
+    function invia-risposta() {
+        if (!agenti-casella-scrivibile || risposta-troppo-lunga || risposta-testo == "") {
+            return;
+        }
+        root.rispondi(agenti-risposta.impronta, agenti-risposta.id, risposta-testo);
+    }
+    // Da Rust: il fuoco nella casella della riga scelta (dalla pillola, da «Rispondi» della Coda,
+    // di ritorno da un permesso che l'aveva sospesa, D16). Senza casella scrivibile nulla.
+    public function entra-nella-casella() {
+        if (!agenti-casella-scrivibile) {
+            return;
+        }
+        zona = Zona.contenuto;
+        elenco-lato = 2;
+    }
+    // La riga scelta di Agenti cambia (↑/↓, clic, Rust): Rust riscrive la casella della sua sessione.
+    changed elenco-riga => {
+        if (elenco-pieno) {
+            root.agenti-riga-scelta(elenco-righe[elenco-riga].id);
+        }
     }
     // ─── Focus (G2.5, D10) ───
     // Le righe sono del Focus solo con `elenco-modulo` «focus». La riga scelta è la modalità (la
@@ -1097,6 +1173,27 @@ export component Pannello inherits Window {
             // Maiusc+Tab dal primo bersaglio del corpo all'azione della testata.
             if (!avanti && l >= 0 && comandi-testata && (!comandi-pieno || l == 0 || (l == 1 && n-filtri == 0))) {
                 comandi-lato = -1;
+                return;
+            }
+        }
+        // Agenti con la casella (H1, Task 6): riga → casella → pulsante del dettaglio, poi fuori;
+        // Maiusc+Tab al contrario.
+        if (zona == Zona.contenuto && vista == "agenti" && agenti-casella-scrivibile) {
+            let l = elenco-lato-valido;
+            if (avanti && l == 0) {
+                elenco-lato = 2;
+                return;
+            }
+            if (avanti && l == 2 && elenco-righe[elenco-riga].azione-testo != "") {
+                elenco-lato = 1;
+                return;
+            }
+            if (!avanti && l == 1) {
+                elenco-lato = 2;
+                return;
+            }
+            if (!avanti && l == 2) {
+                elenco-lato = 0;
                 return;
             }
         }
@@ -1779,8 +1876,8 @@ export component Pannello inherits Window {
     function indietro() {
         if (vista == "coda" && coda-aperta-valida) {
             chiudi-permesso();
-        } else if (vista == "agenti" && elenco-lato-valido == 1) {
-            // Dal dettaglio all'elenco, sulla sua riga.
+        } else if (vista == "agenti" && elenco-lato-valido >= 1) {
+            // Dal dettaglio (o dalla casella) all'elenco, sulla sua riga.
             elenco-lato = 0;
         } else if (vista == "focus" && focus-lato == 1) {
             elenco-lato = 0;
@@ -1852,6 +1949,11 @@ export component Pannello inherits Window {
             entra-agenti-permesso();
             return;
         }
+        // → dalla riga entra nella casella, se c'è (prima del pulsante del dettaglio).
+        if (k == Key.RightArrow && elenco-lato-valido == 0 && agenti-casella-scrivibile) {
+            elenco-lato = 2;
+            return;
+        }
         // Fuori servizio con due pulsanti: ← → fra l'uno e l'altro.
         if (!elenco-pieno && elenco-lato-valido >= 0) {
             if (k == Key.RightArrow && elenco-stato-azione2 && elenco-stato-fuoco == 0) {
@@ -1901,6 +2003,8 @@ export component Pannello inherits Window {
             } else if (elenco-stato-azione && !elenco-stato.azione-occupata) {
                 root.azione-pagina("agenti", elenco-stato.azione-id, "");
             }
+        } else if (elenco-lato-valido == 2) {
+            // Nella casella i tasti sono suoi: qui non arriva nulla da fare.
         } else if (elenco-lato-valido == 1 && agenti-con-permesso) {
             agenti-permesso.tasto(Key.Return, false);
         } else if (elenco-lato-valido == 1 || elenco-righe[elenco-riga].voce == "") {
@@ -2131,6 +2235,13 @@ export component Pannello inherits Window {
                 da-tastiera = true;
                 premi-tab(evento.text == Key.Tab && !evento.modifiers.shift);
                 return accept;
+            }
+            // Nella casella di Agenti (H1, Task 6) ogni altro tasto è suo: caratteri, Spazio,
+            // Backspace, frecce, Invio (invia) e Maiusc+Invio (a capo); Ctrl+Invio lo ignora lei
+            // (mai un consenso da qui).
+            if (agenti-casella-attiva && agenti-casella.ha-fuoco) {
+                da-tastiera = true;
+                return reject;
             }
             if (evento.text == Key.Backspace || (evento.text == Key.LeftArrow && evento.modifiers.alt)) {
                 if (vista == "panoramica") {
@@ -2547,6 +2658,7 @@ export component Pannello inherits Window {
                         righe: root.elenco-righe;
                         nome-elenco: root.nome-elenco;
                         dettaglio-permesso: root.agenti-con-permesso;
+                        dettaglio-casella: root.agenti-casella-mostrata;
                         fuoco: root.elenco-riga;
                         lato: root.elenco-lato-valido;
                         con-fuoco: da-tastiera && zona == Zona.contenuto && vista == "agenti";
@@ -2762,6 +2874,85 @@ export component Pannello inherits Window {
                     usato-mouse => { da-tastiera = false; }
                     // ← dal primo bersaglio o ↑ dal testo in cima: di nuovo la riga.
                     lascia => { root.elenco-lato = 0; }
+                }
+
+                // La casella per rispondere a Claude (H1, Task 6; D14, D15): fissa come il permesso,
+                // mai dentro un `if`, nel posto che il dettaglio della riga lascia in mezzo
+                // (`GeometriaElencoDettaglio.y-casella`). Sotto, l'aiuto fisso e fino a quando si può
+                // rispondere, o il contatore e l'errore; dopo l'Invio, al posto della casella la nota.
+                agenti-casella := CasellaTesto {
+                    visible: root.agenti-casella-scrivibile;
+                    x: GeometriaElencoDettaglio.x-dettaglio;
+                    y: GeometriaElencoDettaglio.cima + GeometriaElencoDettaglio.y-casella;
+                    width: parent.width - self.x;
+                    height: GeometriaElencoDettaglio.alto-casella;
+                    suggerimento: root.agenti-risposta.segnaposto;
+                    nome-accessibile: root.agenti-risposta.nome;
+                    descrizione: root.agenti-risposta.descrizione;
+                    errore: root.risposta-errore;
+                    testo <=> root.risposta-testo;
+                    chiede-fuoco: root.agenti-casella-attiva;
+                    anello: da-tastiera;
+                    invio => { root.invia-risposta(); }
+                    // Un clic nel testo: la casella è scelta (i tasti vanno a lei).
+                    fuoco-preso => {
+                        if (root.agenti-casella-scrivibile && root.elenco-lato != 2) {
+                            da-tastiera = false;
+                            zona = Zona.contenuto;
+                            root.elenco-lato = 2;
+                        }
+                    }
+                }
+                if root.agenti-casella-scrivibile && root.risposta-errore == "": Text {
+                    x: agenti-casella.x;
+                    y: agenti-casella.y + agenti-casella.height + 4px;
+                    width: agenti-casella.width;
+                    height: 16px;
+                    text: "Invio invia · Maiusc+Invio va a capo";
+                    overflow: elide;
+                    font-size: Tema.testo-piccolo;
+                    color: Tema.testo-tenue;
+                }
+                // Troppo lungo: l'errore al posto dell'aiuto (anche descrizione della casella).
+                if root.agenti-casella-scrivibile && root.risposta-errore != "": errore-risposta := Text {
+                    x: agenti-casella.x;
+                    y: agenti-casella.y + agenti-casella.height + 4px;
+                    width: agenti-casella.width;
+                    height: 16px;
+                    text: root.risposta-errore;
+                    overflow: elide;
+                    font-size: Tema.testo-piccolo;
+                    color: Tema.errore;
+                }
+                if root.agenti-casella-scrivibile: Text {
+                    x: agenti-casella.x;
+                    y: agenti-casella.y + agenti-casella.height + 20px;
+                    width: agenti-casella.width - 96px;
+                    height: 16px;
+                    text: root.agenti-risposta.fino;
+                    overflow: elide;
+                    font-size: Tema.testo-piccolo;
+                    color: Tema.testo-tenue;
+                }
+                if root.agenti-casella-scrivibile && root.risposta-contatore != "": contatore-risposta := Text {
+                    x: agenti-casella.x + agenti-casella.width - self.width;
+                    y: agenti-casella.y + agenti-casella.height + 20px;
+                    width: 96px;
+                    height: 16px;
+                    text: root.risposta-contatore;
+                    horizontal-alignment: right;
+                    font-size: Tema.testo-piccolo;
+                    color: root.risposta-troppo-lunga ? Tema.errore : Tema.testo-tenue;
+                }
+                if root.agenti-casella-mostrata && root.agenti-risposta.id == "" && root.agenti-risposta.nota != "": Text {
+                    x: agenti-casella.x;
+                    y: agenti-casella.y;
+                    width: agenti-casella.width;
+                    height: 40px;
+                    text: root.agenti-risposta.nota;
+                    wrap: word-wrap;
+                    font-size: Tema.testo-corpo;
+                    color: root.agenti-risposta.inviata ? Tema.testo : Tema.testo-tenue;
                 }
 
                 // La pagina PC sull'impianto Misure (ridisegno F3, Task 7): la testata con la sintesi

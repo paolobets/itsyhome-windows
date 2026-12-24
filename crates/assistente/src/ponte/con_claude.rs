@@ -107,7 +107,6 @@ pub(super) struct AttesaAperta {
 }
 
 /// Com'è andato l'Invio di una risposta (`Ponte::claude_invia_risposta`).
-#[allow(dead_code)] // tolto in H1, Task 6
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum EsitoRisposta {
     /// Il testo è andato all'aiutante, che sveglia Claude.
@@ -124,7 +123,6 @@ pub enum EsitoRisposta {
 /// Ciò che la casella di una sessione mostra (P14): vive con l'attesa aperta e, dopo l'Invio,
 /// fino al primo evento della sessione o al controllo dei 60 s; così «Inviata. Claude riparte.»,
 /// «Questa risposta non serve più…» e «Claude non ha ripreso…» hanno uno stato da cui nascere.
-#[allow(dead_code)] // tolto in H1, Task 6
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct StatoCasella {
     /// L'attesa a cui la casella risponde; `None` = attesa già chiusa.
@@ -1247,6 +1245,8 @@ impl Ponte {
         // L'esito di «Riprova» (revisione finale T11a) vale per la vista in cui è nato: chiusa o
         // riaperta, un «Ancora da aggiornare · 09:23» vecchio non deve tornare.
         self.riprova_claude.set(crate::moduli::pagina_casa::Riprova::Nessuna);
+        // Una casella sospesa da un permesso (D16) vale per la vista in cui è nata.
+        self.claude_sospesa.borrow_mut().take();
         if si {
             self.elenco_righe.set_vec(Vec::new());
             if let Some(p) = self.pannello.borrow().upgrade() {
@@ -1437,6 +1437,15 @@ impl Ponte {
                 pagina_agenti::riga(r, permesso)
             })
             .collect();
+        // D16: la casella della riga scelta si vede e arriva il permesso di un'altra sessione (una
+        // voce che le righe di prima non avevano): la strada di `chiedi_permesso`, la riga del
+        // permesso col fuoco su «Nega»; la casella resta sospesa finché ci sono permessi.
+        if self.permesso_richiesto.borrow().is_none() && self.sessione_richiesta.borrow().is_none() {
+            if let Some(nuovo) = self.permesso_che_sospende(&p, col_fuoco.as_deref(), &voci) {
+                *self.claude_sospesa.borrow_mut() = col_fuoco.as_ref().map(|id| id.to_string());
+                *self.permesso_richiesto.borrow_mut() = Some(nuovo);
+            }
+        }
         // Dalla pillola (ridisegno F2, Task 8): la prima scrittura dopo l'apertura sceglie la riga
         // che porta il permesso chiesto, ovunque stia, e poi entra nel permesso del dettaglio. La
         // richiesta vale una volta sola: la prende (`take`) questa scrittura, l'unica a consumarla;
@@ -1447,13 +1456,22 @@ impl Ponte {
             .take()
             .and_then(|voce| voci.iter().position(|v| v.voce.as_str() == voce).map(|i| (i, voce)));
         // Dalla ricerca (ridisegno F5, Task 3): la riga della sessione scelta, una volta sola come il
-        // permesso; sparita nel frattempo, resta il fuoco di prima.
+        // permesso; sparita nel frattempo, resta il fuoco di prima. Dalla pillola o da «Rispondi»
+        // (`claude_casella_chiesta`) anche il fuoco nella sua casella.
+        let casella_chiesta = self.claude_casella_chiesta.replace(false);
         let dalla_ricerca = self
             .sessione_richiesta
             .borrow_mut()
             .take()
             .and_then(|impronta| voci.iter().position(|v| v.id.as_str() == impronta));
-        let nuovo_fuoco = chiesta.as_ref().map(|(i, _)| *i).or(dalla_ricerca).unwrap_or_else(|| {
+        // D16: risolto l'ultimo permesso, di nuovo la riga della casella sospesa.
+        let ritorno = if self.claude_permessi.borrow().is_empty() {
+            self.claude_sospesa.borrow_mut().take().and_then(|impronta| voci.iter().position(|v| v.id.as_str() == impronta))
+        } else {
+            None
+        };
+        let in_casella = (casella_chiesta && dalla_ricerca.is_some()) || ritorno.is_some();
+        let nuovo_fuoco = chiesta.as_ref().map(|(i, _)| *i).or(dalla_ricerca).or(ritorno).unwrap_or_else(|| {
             col_fuoco
                 .and_then(|id| voci.iter().position(|v| v.id == id))
                 .unwrap_or_else(|| (fuoco as usize).min(voci.len().saturating_sub(1)))
@@ -1488,9 +1506,29 @@ impl Ponte {
         scrivi_se_cambia(p.get_elenco_stato(), stato, |v| p.set_elenco_stato(v));
         // Righe e fuoco scritti: il fuoco nel permesso del dettaglio, su «Nega». Il pannello conta
         // il riarmo dell'arrivo (il permesso che compare nel dettaglio, e il pannello che si apre).
+        self.claude_scrivi_casella(&p);
         if let Some((_, voce)) = chiesta {
             p.invoke_entra_nel_permesso(voce.into());
+        } else if in_casella {
+            p.invoke_entra_nella_casella();
         }
+    }
+
+    /// D16: il permesso nuovo (la voce) di un'altra sessione che sospende la casella mostrata
+    /// sulla riga scelta (`col_fuoco`, prima di questa scrittura), se c'è. Nuovo = una voce che
+    /// nessuna delle righe di prima portava.
+    fn permesso_che_sospende(&self, p: &crate::Pannello, col_fuoco: Option<&str>, voci: &[RigaModuloUi]) -> Option<String> {
+        let scelta = col_fuoco?;
+        let mostrata = p.get_vista() == "agenti" && {
+            let r = p.get_agenti_risposta();
+            r.presente && r.impronta == scelta && !r.id.is_empty()
+        };
+        let senza_permesso = |r: &RigaModuloUi| r.id == scelta && r.voce.is_empty();
+        if !mostrata || !self.elenco_righe.iter().any(|r| senza_permesso(&r)) || !voci.iter().any(senza_permesso) {
+            return None;
+        }
+        let prima: Vec<String> = self.elenco_righe.iter().filter(|r| !r.voce.is_empty()).map(|r| r.voce.to_string()).collect();
+        voci.iter().find(|v| v.id != scelta && !v.voce.is_empty() && !prima.iter().any(|x| x == v.voce.as_str())).map(|v| v.voce.to_string())
     }
 
     /// I due limiti come li vuole la sintesi: quelli arrivati, o per la finestra che non è ancora
@@ -1710,7 +1748,6 @@ impl Ponte {
     /// già chiusa) → nulla parte; vuoto o troppo lungo dopo la pulizia → nulla parte e l'attesa
     /// resta; altrimenti il testo pulito va al tubo, l'attesa si chiude, la sessione va al lavoro
     /// e parte la sveglia dei 60 s (D17).
-    #[allow(dead_code)] // tolto in H1, Task 6
     pub(crate) fn claude_invia_risposta(&self, impronta: &str, id: u64, testo: &str, ora: Instant) -> EsitoRisposta {
         let sessione = self
             .claude_attese
@@ -1754,7 +1791,7 @@ impl Ponte {
 
     /// Una risposta a un'attesa che non c'è più: la casella della sessione lo dice (P14), se la
     /// sessione è nota e non ha un'altra attesa aperta.
-    fn claude_non_serve_piu(&self, impronta: &str) {
+    pub(super) fn claude_non_serve_piu(&self, impronta: &str) {
         let sessione = self.claude_sessioni.borrow().elenco().iter().find(|s| claude::id_sessione(&s.id) == impronta).map(|s| s.id.clone());
         let Some(sessione) = sessione.filter(|s| !self.claude_attese.borrow().contains_key(s)) else { return };
         // Un secondo Invio dopo uno partito: la casella continua a dire che è partito (e la sveglia
@@ -1817,7 +1854,6 @@ impl Ponte {
 
     /// Ciò che la casella della sessione con questa impronta mostra (P14): l'attesa aperta, o ciò
     /// che resta dopo l'Invio; `None` = niente casella.
-    #[allow(dead_code)] // tolto in H1, Task 6
     pub(crate) fn claude_casella_di(&self, impronta: &str) -> Option<StatoCasella> {
         let ora = |fino: &chrono::DateTime<chrono::Local>| fino.format("%H:%M").to_string();
         if let Some(a) = self.claude_attese.borrow().iter().find(|(s, _)| claude::id_sessione(s) == impronta).map(|(_, a)| a) {
@@ -1846,6 +1882,7 @@ impl Ponte {
             Some(p) => {
                 p.invoke_vai_alla_vista("agenti".into());
                 self.vista_cambiata(&p);
+                self.claude_casella_chiesta.set(true);
                 self.chiedi_sessione(impronta);
             }
             None => {
@@ -1860,6 +1897,39 @@ impl Ponte {
     pub fn chiedi_risposta(&self, impronta: &str) {
         self.chiedi_vista("agenti");
         *self.sessione_richiesta.borrow_mut() = Some(impronta.to_owned());
+        self.claude_casella_chiesta.set(true);
+    }
+
+    /// La riga scelta di Agenti è cambiata in Slint (↑/↓, clic): la casella segue la sua sessione.
+    pub(super) fn claude_riga_scelta(&self) {
+        if !self.vista_claude.get() {
+            return;
+        }
+        if let Some(p) = self.pannello.borrow().upgrade() {
+            self.claude_scrivi_casella(&p);
+        }
+    }
+
+    /// La casella della pagina Agenti (H1, Task 6; D15), solo a vista aperta: quella della sessione
+    /// della riga scelta; se la riga scelta non ne ha una (un permesso che la sospende, un'altra
+    /// sessione) resta quella di prima finché esiste, così il testo scritto non si perde. Il testo
+    /// si svuota quando l'attesa della casella cambia o si chiude: una bozza non va mai a un'altra
+    /// attesa.
+    fn claude_scrivi_casella(&self, p: &crate::Pannello) {
+        let per = |impronta: &str| {
+            let nome = self.elenco_righe.iter().find(|r| r.id.as_str() == impronta).map(|r| r.nome.to_string())?;
+            self.claude_casella_di(impronta).map(|c| pagina_agenti::risposta(&c, impronta, &nome))
+        };
+        let attuale = p.get_agenti_risposta();
+        let scelta = self.elenco_righe.row_data(p.get_elenco_fuoco().max(0) as usize).map(|r| r.id.to_string());
+        let nuova = scelta
+            .and_then(|impronta| per(&impronta))
+            .or_else(|| attuale.presente.then(|| per(&attuale.impronta)).flatten())
+            .unwrap_or_default();
+        if (nuova.impronta.as_str(), nuova.id.as_str()) != (attuale.impronta.as_str(), attuale.id.as_str()) && !p.get_risposta_testo().is_empty() {
+            p.set_risposta_testo("".into());
+        }
+        scrivi_se_cambia(attuale, nuova, |v| p.set_agenti_risposta(v));
     }
 }
 
@@ -1920,6 +1990,56 @@ fn porta_davanti_il_terminale(salvata: &[(u32, String)]) -> Esito {
 #[cfg(test)]
 pub(super) fn portati_davanti_prova() -> Vec<Vec<(u32, String)>> {
     PORTATI_DAVANTI.with(|v| std::mem::take(&mut *v.borrow_mut()))
+}
+
+/// Per le prove dell'interfaccia (`test_ui`, H1 Task 6): attese, permessi e armamento come li
+/// portano il gestore e il tempo, senza allargare le funzioni dei permessi.
+#[cfg(test)]
+impl Ponte {
+    /// La sessione `sessione` al lavoro e poi ferma, con un'attesa aperta (numero `id`) prima del
+    /// suo `Stop`, come la apre il gestore; il ricevitore è quello del tubo.
+    pub(crate) fn attesa_di_prova(&self, sessione: &str, id: u64, sequenza: u64) -> std::sync::mpsc::Receiver<RispostaUtente> {
+        let ev = |tipo| EventoHook {
+            sessione: sessione.into(),
+            tipo,
+            cartella: "progetto-a".into(),
+            strumento: None,
+            notifica: None,
+            errore: None,
+            riassunto: None,
+        };
+        self.claude_evento(ev(TipoEvento::UserPromptSubmit), sequenza, Instant::now());
+        let (tx, rx) = channel();
+        self.claude_apri_attesa(sessione.into(), id, tx, sequenza + 1, false);
+        self.claude_evento(ev(TipoEvento::Stop), sequenza + 1, Instant::now());
+        rx
+    }
+
+    /// Un permesso (numero `id`) di `sessione` per «ls -la», come lo consegna il gestore.
+    pub(crate) fn permesso_di_prova(&self, id: u64, sessione: &str, sequenza: u64) -> std::sync::mpsc::Receiver<Decisione> {
+        let e = EventoHook {
+            sessione: sessione.into(),
+            tipo: TipoEvento::PermissionRequest,
+            cartella: "progetto-b".into(),
+            strumento: Some("PowerShell".into()),
+            notifica: None,
+            errore: None,
+            riassunto: Some("ls -la".into()),
+        };
+        let (tx, rx) = channel();
+        self.claude_permesso(id, e, Some(tx), sequenza, Instant::now());
+        rx
+    }
+
+    /// «Rispondi» della Coda (o della voce) col pannello aperto o chiuso.
+    pub(crate) fn apri_risposta_di_prova(&self, impronta: &str) {
+        self.claude_apri_risposta(impronta);
+    }
+
+    /// «Consenti» armato: la guardia di Rust conta da adesso (il tempo finto di Slint non la muove).
+    pub(crate) fn arma_di_prova(&self) {
+        self.claude_armamento.borrow().dal.set(Instant::now());
+    }
 }
 
 #[cfg(test)]
@@ -4846,7 +4966,7 @@ mod test {
     }
 
     /// H1-3: `RispostaUtente::Testo` nasce in un solo punto, dentro `claude_invia_risposta`, e
-    /// questa ha un solo chiamante, il callback della casella (Task 6: fino ad allora nessuno).
+    /// questa ha un solo chiamante, il callback `rispondi` della casella (Task 6).
     #[test]
     fn unico_produttore_del_testo() {
         let sorgente = sorgente_di_produzione();
@@ -4863,7 +4983,10 @@ mod test {
         assert!(corpo.contains(ago), "il testo nasce dentro claude_invia_risposta");
         let chiamata = concat!("claude_invia_", "risposta(");
         let chiamate: usize = sorgente.iter().map(|(_, s)| s.matches(chiamata).count() - s.matches(definizione).count()).sum();
-        assert_eq!(chiamate, 0, "Task 5: nessun chiamante (il Task 6 aggiunge il callback della casella)");
+        assert_eq!(chiamate, 1, "un solo chiamante: il callback `rispondi` della casella (ponte.rs)");
+        let chi: Vec<&str> =
+            sorgente.iter().filter(|(_, s)| s.matches(chiamata).count() > s.matches(definizione).count()).map(|(f, _)| f.as_str()).collect();
+        assert_eq!(chi, ["ponte.rs"], "il chiamante sta in ponte.rs");
         // Il controllo esclude davvero i test: questo modulo ne contiene.
         assert!(!con_claude.contains(concat!("fn unico_produttore_", "del_testo")));
     }
@@ -4979,5 +5102,114 @@ mod test {
         assert!(p.claude_attese.borrow().is_empty());
         assert!(p.claude_casella_di(&impronta("s1")).is_none() && p.claude_casella_di(&impronta("s2")).is_none());
         assert_eq!(p.claude_invia_risposta(&impronta("s1"), a1.id, "ciao", Instant::now()), EsitoRisposta::NonServePiu);
+    }
+
+    // -----------------------------------------------------------------------------------------
+    // H1, Task 6: la casella nella pagina Agenti e la riga in Impostazioni.
+
+    /// Ruling del controllore (H1-17, D18): spegnere «Rispondi a Claude dall'isola» salva
+    /// `claude.rispondi`, spegne il segnale e annulla le attese aperte (come `claude_ferma_tubo`);
+    /// `settings.json` resta identico byte per byte. Riacceso, il segnale torna e si risponde di
+    /// nuovo.
+    #[test]
+    fn spegnere_rispondi_annulla_le_attese() {
+        let (_s, p, _pillola, _d) = ponte_di_prova();
+        let d = tempfile::tempdir().unwrap();
+        let cx = contesto_di_prova(&d);
+        std::fs::write(&cx.file, "{}").unwrap();
+        p.prepara_collegamento(&cx).unwrap();
+        assert!(matches!(p.conferma_collegamento(&cx), Ok(collegamento::Esito::Scritto)));
+        let scritto = std::fs::read(&cx.file).unwrap();
+        let (g, coda) = gestore_con(p.claude_rispondi.clone());
+        al_lavoro(&p, "s1", 1);
+        let a = stop(&p, &g, &coda, "s1", 10).expect("attesa aperta");
+        p.cambia_rispondi_in(&cx, false);
+        assert!(!p.casa().config().claude.rispondi, "salvato");
+        assert!(!p.claude_rispondi.load(Ordering::SeqCst), "il segnale spento");
+        assert_eq!(a.risposta.try_recv(), Ok(RispostaUtente::Annulla), "l'attesa aperta annullata");
+        assert!(p.claude_attese.borrow().is_empty() && p.claude_casella_di(&impronta("s1")).is_none());
+        assert_eq!(std::fs::read(&cx.file).unwrap(), scritto, "settings.json non si tocca");
+        al_lavoro(&p, "s2", 20);
+        assert!(stop(&p, &g, &coda, "s2", 21).is_none(), "spento: nessuna attesa nuova");
+        p.cambia_rispondi_in(&cx, true);
+        assert!(p.casa().config().claude.rispondi && p.claude_rispondi.load(Ordering::SeqCst), "riacceso");
+        assert!(stop(&p, &g, &coda, "s2", 22).is_some(), "riacceso si risponde (la prova può fallire)");
+        assert_eq!(std::fs::read(&cx.file).unwrap(), scritto);
+    }
+
+    /// D15 e il callback `rispondi` (P15): la casella si scrive solo a pagina Agenti aperta, per la
+    /// riga scelta; Invio dal pannello porta il testo all'attesa, che si chiude («Inviata. Claude
+    /// riparte.», testo svuotato). Un numero d'attesa illeggibile vale «non serve più» e nulla parte.
+    #[test]
+    fn casella_dal_pannello() {
+        let (_s, p, _pillola, _d) = ponte_di_prova();
+        p.casa().aggiorna_config(|c| c.claude.collegato = true);
+        let pannello = con_pannello(&p);
+        let (g, coda) = gestore_di_prova(true);
+        al_lavoro(&p, "s1", 1);
+        let a = stop(&p, &g, &coda, "s1", 10).unwrap();
+        assert!(!pannello.get_agenti_risposta().presente, "a pagina chiusa non si scrive");
+        pannello.set_vista("agenti".into());
+        p.vista_cambiata(&pannello);
+        let r = pannello.get_agenti_risposta();
+        assert_eq!((r.presente, r.impronta.to_string(), r.id.to_string()), (true, impronta("s1"), a.id.to_string()));
+        assert_eq!(r.nome, "Rispondi a Claude, progetto-a");
+        // Illeggibile: nulla parte, la casella lo dice.
+        pannello.set_risposta_testo("ciao".into());
+        pannello.invoke_rispondi(impronta("s1").into(), "x7".into(), "ciao".into());
+        assert_eq!(a.risposta.try_recv(), Err(TryRecvError::Empty), "nessun byte");
+        assert!(p.claude_aspetta_risposta(&impronta("s1")), "l'attesa resta");
+        // Troppo lungo per Rust (caratteri dopo la pulizia; Slint conta i grafemi, qui la metà): nulla
+        // parte, l'attesa resta e la casella lo dice finché il testo è quello.
+        let lungo = "👍🏽".repeat(2600);
+        pannello.set_risposta_testo(lungo.as_str().into());
+        pannello.invoke_rispondi(impronta("s1").into(), a.id.to_string().into(), lungo.as_str().into());
+        assert_eq!(a.risposta.try_recv(), Err(TryRecvError::Empty), "nessun byte");
+        assert!(p.claude_aspetta_risposta(&impronta("s1")));
+        assert_eq!(pannello.get_risposta_respinta(), lungo.as_str());
+        pannello.set_risposta_testo("ciao".into());
+        // Giusto: parte, la casella diventa la nota e il testo si svuota.
+        pannello.invoke_rispondi(impronta("s1").into(), a.id.to_string().into(), "ciao".into());
+        assert_eq!(a.risposta.try_recv(), Ok(RispostaUtente::Testo("ciao".into())));
+        let r = pannello.get_agenti_risposta();
+        assert_eq!((r.id.as_str(), r.nota.as_str(), r.inviata), ("", "Inviata. Claude riparte.", true));
+        assert_eq!(pannello.get_risposta_testo(), "", "il testo si svuota con l'attesa chiusa");
+        // Un secondo Invio vecchio: non serve più, nessun byte.
+        pannello.invoke_rispondi(impronta("s1").into(), a.id.to_string().into(), "ancora".into());
+        assert_eq!(pannello.get_agenti_risposta().nota, "Inviata. Claude riparte.");
+        // Un'attesa nuova di un'altra sessione, scelta in Slint: Rust riscrive la sua casella.
+        let b = stop(&p, &g, &coda, "s2", 20).unwrap();
+        let riga_b = p.elenco_righe.iter().position(|r| r.id == impronta("s2")).unwrap();
+        pannello.set_elenco_fuoco(riga_b as i32);
+        pannello.invoke_agenti_riga_scelta(impronta("s2").into());
+        let r = pannello.get_agenti_risposta();
+        assert_eq!((r.impronta.to_string(), r.id.to_string()), (impronta("s2"), b.id.to_string()));
+    }
+
+    /// D19 + spec §2.4: dalla pillola (o da «Rispondi» della Coda) il pannello si apre sulla riga
+    /// della sessione col fuoco nella casella; dalla ricerca la riga è scelta ma il fuoco no.
+    #[test]
+    fn dalla_pillola_il_fuoco_nella_casella() {
+        let (_s, p, _pillola, _d) = ponte_di_prova();
+        p.casa().aggiorna_config(|c| c.claude.collegato = true);
+        let (g, coda) = gestore_di_prova(true);
+        al_lavoro(&p, "s0", 1);
+        al_lavoro(&p, "s1", 2);
+        let _a = stop(&p, &g, &coda, "s1", 10).unwrap();
+        p.chiedi_risposta(&impronta("s1"));
+        let pannello = crate::Pannello::new().unwrap();
+        p.riempi(&pannello);
+        p.pannello_aperto(&pannello);
+        let fuoco = pannello.get_elenco_fuoco();
+        assert_eq!(p.elenco_righe.row_data(fuoco as usize).map(|r| r.id.to_string()), Some(impronta("s1")));
+        assert_eq!(pannello.get_elenco_lato(), 2, "il fuoco nella casella (il lato 2 di Agenti)");
+        // Dalla ricerca: la riga sì, il fuoco resta sulla riga.
+        p.pannello_chiuso();
+        p.chiedi_vista("agenti");
+        let pannello = crate::Pannello::new().unwrap();
+        p.riempi(&pannello);
+        p.pannello_aperto(&pannello);
+        p.chiedi_sessione(&impronta("s1"));
+        assert_eq!(pannello.get_elenco_lato(), 0);
     }
 }

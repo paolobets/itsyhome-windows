@@ -10,7 +10,8 @@ use super::registro::tono_ui;
 use super::{fuori_servizio, Tono, R1};
 use crate::attenzione::DatiPermesso;
 use crate::claude::{nome_visto, RigaSessione, TestoLimite};
-use crate::{CampoDettaglioUi, LimiteUi, RigaModuloUi, SintesiUi, StatoPaginaUi, TipoStatoPaginaUi};
+use crate::ponte::con_claude::{EsitoRisposta, StatoCasella};
+use crate::{CampoDettaglioUi, LimiteUi, RigaModuloUi, RispostaUi, SintesiUi, StatoPaginaUi, TipoStatoPaginaUi};
 use claude_hook::sessioni::Stato;
 use gestione_protocollo::testo_pulito;
 
@@ -229,6 +230,31 @@ pub fn stato_con_aggiornamento(collegato: bool, righe: usize, da_aggiornare: Opt
         vuoto("Nessuna sessione aperta", "Le sessioni di Claude Code compaiono qui mentre lavorano.", ("", ""))
     } else {
         StatoPaginaUi { tipo: TipoStatoPaginaUi::Pieno, ..Default::default() }
+    }
+}
+
+/// La casella per rispondere a Claude della sessione con questa impronta (`nome`: quello della sua
+/// riga), tutta da ciò che il ponte sa (`StatoCasella`, P14). I testi sono quelli della spec §2.4.
+pub fn risposta(c: &StatoCasella, impronta: &str, nome: &str) -> RispostaUi {
+    let segnaposto = if c.domanda { "Claude ti ha chiesto qualcosa: rispondi qui…" } else { "Rispondi a Claude…" };
+    // Dopo l'Invio: la ripresa mancata vince sull'«Inviata» che l'ha preceduta.
+    let nota = match c.esito {
+        _ if c.non_ripreso => "Claude non ha ripreso: guarda nel terminale.",
+        Some(EsitoRisposta::Inviata) => "Inviata. Claude riparte.",
+        Some(EsitoRisposta::NonServePiu) => "Questa risposta non serve più: Claude è già ripartito.",
+        Some(EsitoRisposta::TroppoLunga) => "Troppo lungo: al massimo 5.000 caratteri.",
+        Some(EsitoRisposta::Vuota) | None => "",
+    };
+    RispostaUi {
+        presente: true,
+        impronta: impronta.into(),
+        id: c.id.map(|id| id.to_string()).unwrap_or_default().into(),
+        segnaposto: segnaposto.into(),
+        nome: format!("Rispondi a Claude, {nome}").into(),
+        descrizione: format!("Invio invia, Maiusc+Invio va a capo, fino alle {}", c.fino).into(),
+        fino: format!("Puoi rispondere fino alle {}", c.fino).into(),
+        nota: nota.into(),
+        inviata: c.esito == Some(EsitoRisposta::Inviata),
     }
 }
 
@@ -552,5 +578,44 @@ mod test {
             )
         );
         assert_eq!(stato_con_aggiornamento(true, 2, None), StatoPaginaUi { tipo: TipoStatoPaginaUi::Pieno, ..Default::default() });
+    }
+
+    /// H1, Task 6 (spec §2.4): i testi della casella, tutti da `StatoCasella`: il segnaposto con e
+    /// senza la domanda, «fino alle 15:42» fisso (nessun conto alla rovescia), il nome e la
+    /// descrizione per Narrator, e dopo l'Invio la nota di ogni esito e della ripresa mancata.
+    #[test]
+    fn testi_della_casella() {
+        let aperta = |domanda| StatoCasella { id: Some(7), domanda, fino: "15:42".into(), esito: None, non_ripreso: false };
+        assert_eq!(
+            risposta(&aperta(false), "0123abcd", "my-shop"),
+            RispostaUi {
+                presente: true,
+                impronta: "0123abcd".into(),
+                id: "7".into(),
+                segnaposto: "Rispondi a Claude…".into(),
+                nome: "Rispondi a Claude, my-shop".into(),
+                descrizione: "Invio invia, Maiusc+Invio va a capo, fino alle 15:42".into(),
+                fino: "Puoi rispondere fino alle 15:42".into(),
+                nota: Default::default(),
+                inviata: false,
+            }
+        );
+        let r = risposta(&aperta(true), "0123abcd", "my-shop");
+        assert_eq!(r.segnaposto, "Claude ti ha chiesto qualcosa: rispondi qui…");
+        assert_eq!((r.id.as_str(), r.nota.as_str(), r.inviata), ("7", "", false));
+        // Dopo l'Invio l'attesa è chiusa (nessun id): resta la nota.
+        let dopo = |esito, non_ripreso| StatoCasella { id: None, domanda: true, fino: "15:42".into(), esito: Some(esito), non_ripreso };
+        let casi = [
+            (EsitoRisposta::Inviata, false, "Inviata. Claude riparte.", true),
+            (EsitoRisposta::NonServePiu, false, "Questa risposta non serve più: Claude è già ripartito.", false),
+            (EsitoRisposta::Inviata, true, "Claude non ha ripreso: guarda nel terminale.", true),
+            (EsitoRisposta::TroppoLunga, false, "Troppo lungo: al massimo 5.000 caratteri.", false),
+            (EsitoRisposta::Vuota, false, "", false),
+        ];
+        for (esito, non_ripreso, nota, inviata) in casi {
+            let r = risposta(&dopo(esito, non_ripreso), "0123abcd", "my-shop");
+            assert_eq!((r.presente, r.id.as_str(), r.nota.as_str(), r.inviata), (true, "", nota, inviata), "{esito:?}, {non_ripreso}");
+            assert_eq!((r.fino.as_str(), r.nome.as_str()), ("Puoi rispondere fino alle 15:42", "Rispondi a Claude, my-shop"));
+        }
     }
 }

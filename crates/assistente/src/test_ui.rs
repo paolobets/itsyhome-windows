@@ -9160,6 +9160,301 @@ mod accessibilita {
         assert!((x1 - (34.0 + 752.0)).abs() < 0.5 && (y0 - (44.0 + 48.0)).abs() < 0.5 && (y1 - y0 - 32.0).abs() < 0.5, "{x0} {y0} {x1} {y1}");
     }
 
+    // ─── H1, Task 6: la casella per rispondere a Claude ───
+
+    /// Il nome per Narrator della casella di «my-shop».
+    const CASELLA: &str = "Rispondi a Claude, my-shop";
+
+    /// La casella dell'attesa 7 della sessione `impronta`, come la scrive Rust.
+    fn risposta_di_prova(impronta: &str) -> crate::RispostaUi {
+        let c = crate::ponte::con_claude::StatoCasella { id: Some(7), domanda: false, fino: "15:42".into(), esito: None, non_ripreso: false };
+        crate::moduli::pagina_agenti::risposta(&c, impronta, "my-shop")
+    }
+
+    /// La pagina Agenti con «my-shop» (ha finito, la casella della sua attesa) scelta e «uno» al
+    /// lavoro; registra le azioni della pagina e i `rispondi` («rispondi impronta id testo»).
+    fn agenti_con_casella() -> (Pannello, Registro) {
+        let righe = vec![riga_agenti("ssss", "my-shop", crate::TonoModuloUi::Fatto), riga_agenti("aaaa", "uno", crate::TonoModuloUi::Attivo)];
+        let (p, eventi) = pannello_agenti(pagina_piena(), righe);
+        p.set_agenti_risposta(risposta_di_prova("ssss"));
+        let e = eventi.clone();
+        p.on_rispondi(move |impronta, id, testo| e.borrow_mut().push(format!("rispondi {impronta} {id} {testo}")));
+        slint::platform::update_timers_and_animations();
+        (p, eventi)
+    }
+
+    /// Spec §2.4 (D14): Invio nella casella chiama `rispondi(impronta, id, testo)`; Maiusc+Invio va
+    /// a capo senza callback. Caratteri, Spazio, Backspace e frecce restano alla casella (non aprono
+    /// la ricerca, non tornano indietro); Ctrl+Invio non invia; vuota, Invio non chiama nulla.
+    #[test]
+    fn casella_invio_e_a_capo() {
+        use slint::platform::Key;
+        let (p, eventi) = agenti_con_casella();
+        tasto(&p, Key::Tab);
+        assert_eq!(etichetta_col_fuoco(&p), CASELLA, "Tab dalla riga entra nella casella");
+        for c in ["c", "i", "a", "o"] {
+            tasto(&p, c);
+        }
+        assert_eq!(p.get_risposta_testo(), "ciao", "i caratteri vanno nella casella");
+        assert!(!p.get_ricerca_aperta(), "nessuna ricerca");
+        con_modificatori_pannello(&p, &[Key::Shift], Key::Return);
+        tasto(&p, "x");
+        assert_eq!(p.get_risposta_testo(), "ciao\nx", "Maiusc+Invio va a capo");
+        assert!(eventi.borrow().is_empty(), "nessun callback: {:?}", eventi.borrow());
+        tasto(&p, Key::Backspace);
+        tasto(&p, Key::Space);
+        tasto(&p, "y");
+        tasto(&p, Key::LeftArrow);
+        tasto(&p, Key::UpArrow);
+        assert_eq!((p.get_risposta_testo().as_str(), p.get_vista().as_str()), ("ciao\n y", "agenti"));
+        assert_eq!(etichetta_col_fuoco(&p), CASELLA, "le frecce non escono dalla casella");
+        con_modificatori_pannello(&p, &[Key::Control], Key::Return);
+        assert!(eventi.borrow().is_empty(), "Ctrl+Invio non invia: {:?}", eventi.borrow());
+        tasto(&p, Key::Return);
+        assert_eq!(*eventi.borrow(), ["rispondi ssss 7 ciao\n y"]);
+        p.set_risposta_testo("".into());
+        tasto(&p, Key::Return);
+        assert_eq!(eventi.borrow().len(), 1, "vuota: nessun invio");
+    }
+
+    /// Spec §2.4 (D15): il contatore e l'errore li calcola Slint. Fino a 4499 caratteri nessun
+    /// contatore; da 4500 «4.812 / 5.000» (le migliaia col punto); oltre 5000 l'errore si vede
+    /// (anche come descrizione della casella) e Invio non chiama `rispondi`.
+    #[test]
+    fn contatore_e_troppo_lungo() {
+        use slint::platform::Key;
+        let (p, eventi) = agenti_con_casella();
+        tasto(&p, Key::Tab);
+        let contatori = |p: &Pannello| ElementHandle::find_by_element_id(p, "Pannello::contatore-risposta").count();
+        let errore = |p: &Pannello| ElementHandle::find_by_element_id(p, "Pannello::errore-risposta").count();
+        p.set_risposta_testo("a".repeat(4499).into());
+        slint::platform::update_timers_and_animations();
+        assert_eq!((contatori(&p), errore(&p)), (0, 0), "sotto 4500 nessun contatore");
+        p.set_risposta_testo("a".repeat(4812).into());
+        assert!(c_e(&p, "4.812 / 5.000"), "il contatore da 4500");
+        assert_eq!(errore(&p), 0);
+        tasto(&p, Key::Return);
+        assert_eq!(eventi.borrow().len(), 1, "4812 caratteri partono");
+        p.set_risposta_testo("a".repeat(5001).into());
+        assert!(c_e(&p, "5.001 / 5.000"));
+        assert_eq!(errore(&p), 1, "l'errore si vede");
+        assert!(c_e(&p, "Troppo lungo: al massimo 5.000 caratteri."));
+        assert_eq!(elemento(&p, CASELLA).accessible_description().as_deref(), Some("Troppo lungo: al massimo 5.000 caratteri."));
+        tasto(&p, Key::Return);
+        assert_eq!(eventi.borrow().len(), 1, "oltre 5000 Invio non chiama rispondi");
+        p.set_risposta_testo("a".repeat(1050).into());
+        assert_eq!((contatori(&p), errore(&p)), (0, 0));
+        assert_eq!(
+            elemento(&p, CASELLA).accessible_description().as_deref(),
+            Some("Invio invia, Maiusc+Invio va a capo, fino alle 15:42"),
+            "senza errore la descrizione"
+        );
+    }
+
+    /// D15: la riga con un permesso mostra il permesso nel dettaglio; la casella della stessa
+    /// sessione non si vede (nemmeno «fino alle…»). Senza permesso sì.
+    #[test]
+    fn casella_solo_senza_permesso() {
+        let (p, _, _) = agenti_col_permesso(vec![riga_col_permesso("pppp", "my-shop", VOCE_P, 0)], vec![permesso_con_dati(VOCE_P, "npm test")]);
+        p.set_agenti_risposta(risposta_di_prova("pppp"));
+        slint::platform::update_timers_and_animations();
+        assert!(nel_dettaglio(&p, "Nega"), "il permesso nel dettaglio");
+        assert!(!c_e(&p, CASELLA) && !c_e(&p, "Puoi rispondere fino alle 15:42") && !c_e(&p, "Invio invia · Maiusc+Invio va a capo"));
+        // La stessa sessione senza permesso: la casella c'è, nel dettaglio.
+        let (p, _) = agenti_con_casella();
+        assert!(nel_dettaglio(&p, CASELLA) && nel_dettaglio(&p, "Puoi rispondere fino alle 15:42"));
+        assert!(nel_dettaglio(&p, "Invio invia · Maiusc+Invio va a capo"));
+        assert!(!c_e(&p, "Nega"));
+        // La casella di un'altra sessione non si vede su questa riga.
+        p.set_agenti_risposta(risposta_di_prova("aaaa"));
+        assert!(!c_e(&p, CASELLA));
+    }
+
+    /// Ruolo e nome della casella per Narrator, e l'ordine di Tab: riga → casella → «Apri il
+    /// terminale» (il pulsante del dettaglio) → fuori dal contenuto; Maiusc+Tab al contrario.
+    #[test]
+    fn tab_nella_casella() {
+        use slint::platform::Key;
+        let (p, _) = agenti_con_casella();
+        let casella = elemento(&p, CASELLA);
+        // Il pulsante del terminale resta al suo posto in alto a destra (come senza casella:
+        // `agenti_geometria`), la casella sotto di lui, dentro il dettaglio.
+        let (_, y0, x1, y1) = rettangolo(&elemento(&p, "Apri il terminale"));
+        assert!((x1 - (34.0 + 752.0)).abs() < 0.5 && (y0 - (44.0 + 48.0)).abs() < 0.5 && (y1 - y0 - 32.0).abs() < 0.5, "{y0} {x1} {y1}");
+        let r = rettangolo(&casella);
+        assert!(r.1 >= y1 + 4.0 && r.0 >= 34.0 + 346.0 - 0.5 && r.2 <= 34.0 + 752.0 + 0.5 && r.3 <= 44.0 + 224.0, "{r:?}");
+        assert_eq!(casella.accessible_role(), Some(AccessibleRole::TextInput));
+        assert_eq!(casella.accessible_description().as_deref(), Some("Invio invia, Maiusc+Invio va a capo, fino alle 15:42"));
+        assert_eq!(casella.accessible_placeholder_text().as_deref(), Some("Rispondi a Claude…"));
+        tasto(&p, Key::Tab);
+        assert_eq!((etichetta_col_fuoco(&p), ruolo_col_fuoco(&p)), (CASELLA.to_owned(), AccessibleRole::TextInput));
+        tasto(&p, Key::Tab);
+        assert_eq!((etichetta_col_fuoco(&p).as_str(), p.get_elenco_lato()), ("Apri il terminale", 1));
+        con_modificatori_pannello(&p, &[Key::Shift], Key::Tab);
+        assert_eq!(etichetta_col_fuoco(&p), CASELLA);
+        con_modificatori_pannello(&p, &[Key::Shift], Key::Tab);
+        assert_eq!((etichetta_col_fuoco(&p).as_str(), p.get_elenco_lato()), ("my-shop, Claude", 0));
+        // → dalla riga entra anche lui nella casella; Tab e ancora Tab escono dal contenuto.
+        tasto(&p, Key::RightArrow);
+        assert_eq!(etichetta_col_fuoco(&p), CASELLA);
+        tasto(&p, Key::Tab);
+        tasto(&p, Key::Tab);
+        assert!(![CASELLA, "Apri il terminale", "my-shop, Claude"].contains(&etichetta_col_fuoco(&p).as_str()), "fuori dal contenuto");
+        // Il clic nella casella la sceglie (il fuoco vero è lì, i tasti vanno a lei).
+        let (p, _) = agenti_con_casella();
+        elemento(&p, CASELLA).mock_single_click(slint::platform::PointerEventButton::Left);
+        tasto(&p, "z");
+        assert_eq!((p.get_risposta_testo().as_str(), p.get_ricerca_aperta()), ("z", false));
+    }
+
+    /// Il pannello di un ponte di prova, aperto sulla pagina Agenti (Claude collegato).
+    fn agenti_dal_ponte(ponte: &std::rc::Rc<crate::ponte::Ponte>) -> Pannello {
+        ponte.casa().aggiorna_config(|c| c.claude.collegato = true);
+        let p = pannello();
+        p.window().dispatch_event(slint::platform::WindowEvent::WindowActiveChanged(true));
+        p.global::<crate::Fuochi>().set_pronti(true);
+        ponte.riempi(&p);
+        ponte.pannello_aperto(&p);
+        let (pt, debole) = (ponte.clone(), p.as_weak());
+        p.on_vista_cambiata(move || {
+            if let Some(x) = debole.upgrade() {
+                pt.vista_cambiata(&x);
+            }
+        });
+        p.set_vista("agenti".into());
+        fine_arrivo();
+        p
+    }
+
+    /// Spec §1.6, D16 (Review Focus 3): «bozza» scritta nella casella; arriva il permesso di
+    /// un'altra sessione. Il pannello sceglie la sua riga col fuoco su «Nega», la casella sparisce
+    /// e un Ctrl+Invio su «Consenti» nei primi 600 ms non consente. Passati, consente; risolto
+    /// l'ultimo permesso torna la riga della casella, col testo intatto e il fuoco nella casella.
+    #[test]
+    fn permesso_sospende_e_rende_la_casella() {
+        use slint::platform::Key;
+        let (_s, ponte, _pl, _d) = crate::ponte::test::ponte_di_prova();
+        let p = agenti_dal_ponte(&ponte);
+        let _attesa = ponte.attesa_di_prova("s1", 7, 1);
+        slint::platform::update_timers_and_animations();
+        let casella = "Rispondi a Claude, progetto-a";
+        let impronta = crate::claude::id_sessione("s1");
+        let riga_scelta = |p: &Pannello| p.get_elenco_righe().row_data(p.get_elenco_fuoco() as usize).map(|r| r.id.to_string());
+        assert_eq!(riga_scelta(&p), Some(impronta.clone()));
+        tasto(&p, Key::Tab);
+        assert_eq!(etichetta_col_fuoco(&p), casella);
+        for c in ["b", "o", "z", "z", "a"] {
+            tasto(&p, c);
+        }
+        assert_eq!(p.get_risposta_testo(), "bozza");
+        // I pulsanti del dettaglio prima del permesso: «Nega» e «Consenti» non nascono sotto di loro.
+        let nel_dettaglio_prima: Vec<(f32, f32, f32, f32)> = ElementHandle::find_by_accessible_label(&p, "Apri il terminale")
+            .chain(ElementHandle::find_by_accessible_label(&p, "Apri l'ultimo terminale"))
+            .map(|e| rettangolo(&e))
+            .filter(|r| r.0 >= 34.0 + 346.0 - 0.5)
+            .collect();
+        assert!(!nel_dettaglio_prima.is_empty(), "il pulsante del terminale nel dettaglio");
+        let rx = ponte.permesso_di_prova(1, "s2", 10);
+        lascia_girare(&p);
+        fine_arrivo();
+        for nome in ["Nega", "Consenti"] {
+            let r = rettangolo(&elemento(&p, nome));
+            assert!(nel_dettaglio_prima.iter().all(|b| staccati(r, *b, 2.0)), "«{nome}» {r:?} sotto {nel_dettaglio_prima:?}");
+        }
+        assert_ne!(riga_scelta(&p), Some(impronta.clone()), "la riga del permesso");
+        assert!(nel_dettaglio(&p, "Nega"));
+        assert_eq!(etichetta_col_fuoco(&p), "Nega", "il fuoco su «Nega»");
+        assert!(!c_e(&p, casella), "la casella sospesa non si vede");
+        tasto(&p, Key::RightArrow);
+        assert_eq!(etichetta_col_fuoco(&p), "Consenti");
+        con_modificatori(&p, &[Key::Control], Key::Return);
+        assert_eq!(rx.try_recv(), Err(std::sync::mpsc::TryRecvError::Empty), "nei 600 ms Ctrl+Invio non consente");
+        avanza(700);
+        slint::platform::update_timers_and_animations();
+        ponte.arma_di_prova();
+        con_modificatori(&p, &[Key::Control], Key::Return);
+        assert_eq!(rx.try_recv(), Ok(claude_hook::Decisione::Consenti), "passati, consente (la prova può fallire)");
+        lascia_girare(&p);
+        assert_eq!(riga_scelta(&p), Some(impronta), "di nuovo la riga della casella");
+        assert_eq!(p.get_risposta_testo(), "bozza", "il testo intatto");
+        assert_eq!(etichetta_col_fuoco(&p), casella, "il fuoco nella casella");
+    }
+
+    /// D19 + spec §2.4: dalla pillola (pannello che si apre) e da «Rispondi» della Coda (pannello
+    /// già aperto) la riga della sessione è scelta e il fuoco vero è nella sua casella.
+    #[test]
+    fn dalla_pillola_e_dalla_coda_il_fuoco_vero_nella_casella() {
+        let impronta = crate::claude::id_sessione("s1");
+        let riga_scelta = |p: &Pannello| p.get_elenco_righe().row_data(p.get_elenco_fuoco() as usize).map(|r| r.id.to_string());
+        // Dalla pillola: il pannello si apre sulla pagina Agenti.
+        let (_s, ponte, _pl, _d) = crate::ponte::test::ponte_di_prova();
+        ponte.casa().aggiorna_config(|c| c.claude.collegato = true);
+        let _a0 = ponte.attesa_di_prova("s0", 3, 1);
+        let _a1 = ponte.attesa_di_prova("s1", 7, 5);
+        ponte.chiedi_risposta(&impronta);
+        let p = pannello();
+        p.window().dispatch_event(slint::platform::WindowEvent::WindowActiveChanged(true));
+        p.global::<crate::Fuochi>().set_pronti(true);
+        ponte.riempi(&p);
+        ponte.pannello_aperto(&p);
+        fine_arrivo();
+        assert_eq!(riga_scelta(&p), Some(impronta.clone()));
+        assert_eq!((etichetta_col_fuoco(&p).as_str(), p.get_elenco_lato()), ("Rispondi a Claude, progetto-a", 2));
+        drop(p);
+        ponte.pannello_chiuso();
+        // Dalla Coda: pannello già aperto (sulla Panoramica), «Rispondi».
+        let (_s, ponte, _pl, _d) = crate::ponte::test::ponte_di_prova();
+        ponte.casa().aggiorna_config(|c| c.claude.collegato = true);
+        let _a0 = ponte.attesa_di_prova("s0", 3, 1);
+        let _a1 = ponte.attesa_di_prova("s1", 7, 5);
+        let p = pannello();
+        p.window().dispatch_event(slint::platform::WindowEvent::WindowActiveChanged(true));
+        p.global::<crate::Fuochi>().set_pronti(true);
+        ponte.riempi(&p);
+        ponte.pannello_aperto(&p);
+        fine_arrivo();
+        ponte.apri_risposta_di_prova(&impronta);
+        fine_arrivo();
+        assert_eq!(p.get_vista(), "agenti");
+        assert_eq!(riga_scelta(&p), Some(impronta));
+        assert_eq!((etichetta_col_fuoco(&p).as_str(), p.get_elenco_lato()), ("Rispondi a Claude, progetto-a", 2));
+    }
+
+    /// Impostazioni › Agenti (spec §2.4, §2.5, D18): «Rispondi a Claude dall'isola» acceso di serie
+    /// col testo esatto; spento, `claude.rispondi` è falso nella configurazione e il `settings.json`
+    /// di prova resta identico byte per byte (l'interruttore non lo riscrive).
+    #[test]
+    fn riga_rispondi_in_agenti() {
+        let (_s, ponte, _pl, _d) = crate::ponte::test::ponte_di_prova();
+        let f = FinestraImpostazioni::new().expect("impostazioni");
+        f.set_sezione(crate::finestra_impostazioni::SEZIONE_CLAUDE);
+        // Alta: la riga sta in fondo alla sezione e si vede senza scorrere.
+        f.window().set_size(slint::LogicalSize::new(760.0, 1400.0));
+        f.show().expect("impostazioni mostrate nel backend di prova");
+        let d = tempfile::tempdir().unwrap();
+        let file = d.path().join("claude").join("settings.json");
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        let prima = b"{\n  \"hooks\" : { \"Stop\": [] },\r\n  \"x\": 1 }\n".to_vec();
+        std::fs::write(&file, &prima).unwrap();
+        let (f2, exe) = (file.clone(), d.path().join("assistente.exe"));
+        ponte.collega_rispondi(&f, move || crate::ponte::con_claude::Contesto { file: f2.clone(), exe: exe.clone(), corto: |_| None, tubo: None });
+        let interruttore = ElementHandle::find_by_accessible_label(&f, "Rispondi a Claude dall'isola")
+            .find(|e| e.accessible_role() == Some(AccessibleRole::Switch))
+            .expect("l'interruttore");
+        assert_eq!(interruttore.accessible_checked(), Some(true), "acceso di serie");
+        assert!(ElementHandle::find_by_accessible_label(&f, "Dopo che Claude si ferma puoi scrivergli dalla pillola per 30 minuti.").next().is_some());
+        interruttore.invoke_accessible_default_action();
+        assert_eq!(interruttore.accessible_checked(), Some(false));
+        assert!(!ponte.casa().config().claude.rispondi, "salvato spento");
+        assert_eq!(std::fs::read(&file).unwrap(), prima, "settings.json identico byte per byte");
+        interruttore.invoke_accessible_default_action();
+        assert!(ponte.casa().config().claude.rispondi, "riacceso");
+        assert_eq!(std::fs::read(&file).unwrap(), prima);
+        // Fuori da Windows la riga non c'è (pilotata dalla proprietà, su ogni sistema).
+        f.set_claude_disponibile(false);
+        assert!(ElementHandle::find_by_accessible_label(&f, "Rispondi a Claude dall'isola").next().is_none());
+    }
+
     /// Impostazioni › Claude (M3, Task 7 e 7B): l'anteprima si apre col fuoco su «Annulla» (Invio per
     /// sbaglio non scrive), «Scrivi in settings.json» è raggiungibile con Tab, Esc annulla; lo
     /// scollegamento chiede conferma; i pulsanti hanno il loro nome per Narrator.

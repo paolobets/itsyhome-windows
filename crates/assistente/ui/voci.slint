@@ -343,6 +343,25 @@ export struct RigaModuloUi {
     attesa: int,
 }
 
+// La casella per rispondere a Claude nella pagina Agenti (H1, Task 6; spec §2.4), già pronta da
+// `pagina_agenti::risposta`. `presente` falso = nessuna casella; `impronta` è l'id della riga
+// della sessione (la casella si vede solo con quella riga scelta) e `id` il numero dell'attesa a
+// cui risponde ("" = attesa già chiusa: niente da scrivere, resta la `nota`). `segnaposto` dentro
+// la casella vuota; `nome` e `descrizione` per Narrator; `fino` la riga fissa «Puoi rispondere
+// fino alle 15:42»; `nota` ciò che è successo dopo l'Invio («Inviata. Claude riparte.»);
+// `inviata` vero dopo un Invio partito.
+export struct RispostaUi {
+    presente: bool,
+    impronta: string,
+    id: string,
+    segnaposto: string,
+    nome: string,
+    descrizione: string,
+    fino: string,
+    nota: string,
+    inviata: bool,
+}
+
 // Un limite a barra nella sintesi: `presente` falso = nessun elemento (mai «0 %»); `fornitore`
 // in grassetto solo sul primo; `testo` «61 %»; `caldo` oltre la soglia dell'utente; `vecchio` il
 // valore ricordato da prima del riavvio (tenue); `narratore` «Claude, limite 5 ore, 61 %, si

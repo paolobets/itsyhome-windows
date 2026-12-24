@@ -868,6 +868,10 @@ export component FinestraImpostazioni inherits Window {
     // Chiude l'anteprima senza scrivere (il piano preparato si butta).
     callback claude-annulla();
     callback claude-scollega();
+    // «Rispondi a Claude dall'isola» (H1, Task 6; D18): acceso di serie. Il cambio lo dice a Rust,
+    // che salva `claude.rispondi` e ricalcola se si può rispondere; `settings.json` non si tocca.
+    in-out property <bool> claude-rispondi: true;
+    callback cambia-rispondi(bool);
     // Chiave da amministratore (M3, Task 8): consumi e dati dell'organizzazione, sola lettura.
     // La chiave vive solo nel portachiavi: il campo si svuota dopo «Salva» e si vedono le ultime 4 cifre.
     in-out property <string> api-campo;
@@ -2530,6 +2534,15 @@ export component FinestraImpostazioni inherits Window {
                 // ─── Claude ───
                 if sezione == 4: claude := Scorrevole {
                     alto-contenuto: colonna-claude.preferred-height + 8px;
+                    // Chiusa l'anteprima (o la conferma) di Claude la colonna si accorcia: la card di
+                    // Claude Code torna in vista, invece di restare in fondo alla sezione (H1, Task 6:
+                    // con la riga «Rispondi a Claude dall'isola» in fondo si vedrebbe solo lei).
+                    property <int> passo: root.claude-passo;
+                    changed passo => {
+                        if (self.passo == 0) {
+                            self.porta-in-vista(card-stato.y, card-stato.height);
+                        }
+                    }
 
                     colonna-claude := VerticalLayout {
                         width: parent.width;
@@ -3104,6 +3117,25 @@ export component FinestraImpostazioni inherits Window {
                                     color: Tema.errore;
                                     accessible-role: none;
                                 }
+                            }
+                        }
+
+                        // H1, Task 6 (spec §2.4, §2.5): rispondere dalla pillola dopo lo `Stop`,
+                        // acceso di serie, solo su Windows. Spento non tocca settings.json. In fondo,
+                        // per non spostare i blocchi di sopra.
+                        if claude-disponibile: card-rispondi := CardRiga {
+                            titolo: "Rispondi a Claude dall'isola";
+                            descrizione: "Dopo che Claude si ferma puoi scrivergli dalla pillola per 30 minuti.";
+
+                            Interruttore {
+                                con-tastiera: true;
+                                nome: "Rispondi a Claude dall'isola";
+                                acceso: claude-rispondi;
+                                commutato => {
+                                    claude-rispondi = !claude-rispondi;
+                                    root.cambia-rispondi(claude-rispondi);
+                                }
+                                fuoco-preso => { claude.porta-in-vista(card-rispondi.y, card-rispondi.height); }
                             }
                         }
 

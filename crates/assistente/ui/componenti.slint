@@ -842,6 +842,107 @@ export component CampoTesto inherits Rectangle {
     }
 }
 
+// La casella di testo a più righe (H1, Task 6; D14): `raggio-l`, bordo come `CampoTesto`
+// (`errore` da 2 px e descrizione per Narrator), testo 13 che va a capo e scorre dentro la casella
+// tenendo in vista il cursore. Invio chiama `invio` (una volta: la ripetizione del tasto tenuto giù
+// no), Maiusc+Invio va a capo; Invio con Ctrl, Alt o Win non fa nulla. Il suggerimento compare
+// solo a casella vuota. Nasce condivisa (H5 Riscrivi la riusa): chi la usa decide cosa fa
+// l'Invio, mostra contatore ed errore e la mette a fuoco (`chiede-fuoco`); l'anello si vede col fuoco
+// e `anello` (il gesto da tastiera, lo sa chi la usa).
+export component CasellaTesto inherits Rectangle {
+    in property <string> suggerimento;
+    in property <string> nome-accessibile;
+    in property <string> descrizione;
+    in property <string> errore;
+    in property <bool> anello;
+    // Il fuoco vero nel testo quando lo chiede chi la usa (come `Fuoco`, a pannello pronto).
+    in property <bool> chiede-fuoco;
+    property <bool> vuole-fuoco: chiede-fuoco && Fuochi.pronti;
+    changed vuole-fuoco => {
+        if (self.vuole-fuoco) {
+            input.focus();
+        }
+    }
+    in-out property <string> testo <=> input.text;
+    // Il fuoco vero è nel testo (chi tiene i tasti lascia passare i suoi).
+    out property <bool> ha-fuoco: input.has-focus;
+    callback invio();
+    // Il fuoco è arrivato nel testo (anche col clic): chi la usa lo sa.
+    callback fuoco-preso();
+
+    border-radius: Tema.raggio-l;
+    border-width: root.errore != "" ? Tema.campo-bordo-errore : Tema.campo-bordo;
+    border-color: root.errore != "" ? Tema.errore : Tema.bordo-ctl;
+    background: Tema.g1;
+
+    property <length> margine: 12px;
+    property <length> alto-riga: 18px;
+
+    Text {
+        x: root.margine;
+        y: 8px;
+        width: max(0px, root.width - 2 * root.margine);
+        height: max(0px, root.height - 16px);
+        text: input.text == "" ? root.suggerimento : "";
+        wrap: word-wrap;
+        overflow: elide;
+        font-size: Tema.testo-corpo;
+        color: Tema.segnaposto;
+        accessible-role: none;
+    }
+
+    scorre := Flickable {
+        x: root.margine;
+        y: 8px;
+        width: max(0px, root.width - 2 * root.margine);
+        height: max(0px, root.height - 16px);
+        content-width: self.width;
+        content-height: max(self.height, input.preferred-height);
+
+        input := TextInput {
+            width: scorre.width;
+            height: max(scorre.height, self.preferred-height);
+            single-line: false;
+            wrap: word-wrap;
+            font-size: Tema.testo-corpo;
+            color: Tema.testo;
+            selection-background-color: Tema.selezione;
+            selection-foreground-color: Tema.testo;
+            accessible-role: text-input;
+            accessible-label: root.nome-accessibile;
+            accessible-placeholder-text: root.suggerimento;
+            accessible-description: root.errore != "" ? root.errore : root.descrizione;
+            // Il cursore resta in vista mentre si scrive o ci si muove.
+            cursor-position-changed(punto) => {
+                if (punto.y + scorre.content-y < 0px) {
+                    scorre.content-y = -punto.y;
+                } else if (punto.y + root.alto-riga + scorre.content-y > scorre.height) {
+                    scorre.content-y = min(0px, scorre.height - punto.y - root.alto-riga);
+                }
+            }
+            changed has-focus => {
+                if (self.has-focus) {
+                    root.fuoco-preso();
+                }
+            }
+            key-pressed(evento) => {
+                if (evento.text == Key.Return) {
+                    if (evento.modifiers.shift && !evento.modifiers.control && !evento.modifiers.alt && !evento.modifiers.meta) {
+                        return reject;
+                    }
+                    if (!evento.repeat && !evento.modifiers.shift && !evento.modifiers.control && !evento.modifiers.alt && !evento.modifiers.meta) {
+                        root.invio();
+                    }
+                    return accept;
+                }
+                return reject;
+            }
+        }
+    }
+
+    if root.anello && input.has-focus: Anello { raggio: Tema.raggio-l; }
+}
+
 // La barretta di scorrimento: un pollice da 3 px (`cursore-scorrimento`), a lato di una colonna che
 // scorre. Si mette dove va (`x`, in coordinate del genitore) e dice la colonna con la sua cima
 // (`y-pista`, `alto-pista`) e con ciò che scorre (`content-y`, `alto-contenuto`: quelli della

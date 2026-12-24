@@ -384,6 +384,29 @@ impl Ponte {
                 p.claude_scollega_ui();
             }
         });
+        self.collega_rispondi(f, Contesto::reale);
+    }
+
+    /// «Rispondi a Claude dall'isola» (H1, Task 6): lo stato salvato e il cambio; `contesto` dice
+    /// dove sta `settings.json` (quello vero, o uno di prova nei test).
+    pub(crate) fn collega_rispondi(&self, f: &FinestraImpostazioni, contesto: impl Fn() -> Contesto + 'static) {
+        f.set_claude_rispondi(self.casa.con_config(|c| c.claude.rispondi));
+        f.on_cambia_rispondi(move |si| {
+            if let Some(p) = crate::ponte::ponte() {
+                p.cambia_rispondi_in(&contesto(), si);
+            }
+        });
+    }
+
+    /// L'interruttore cambiato, su un contesto dato: salvato in `claude.rispondi`, ricalcolato il
+    /// segnale del gestore (D8, D9) e, spento, ogni attesa aperta riceve `Annulla` e sparisce (come
+    /// alla chiusura del tubo). `settings.json` non si tocca (spec §2.5: le voci restano).
+    pub(crate) fn cambia_rispondi_in(&self, cx: &Contesto, si: bool) {
+        self.casa.aggiorna_config(|c| c.claude.rispondi = si);
+        self.aggiorna_rispondi(cx);
+        if !si {
+            self.claude_chiudi_attese();
+        }
     }
 
     pub(crate) fn con_finestra_claude(&self, f: impl FnOnce(&FinestraImpostazioni)) {

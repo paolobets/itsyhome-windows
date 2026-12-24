@@ -13,6 +13,12 @@
 // tutte le regole M3. Lo tiene il pannello, fisso (`agenti-permesso`, pre-flight C1: un id dentro
 // un `if` non si raggiunge da fuori); qui, con `dettaglio-permesso`, resta solo il posto, alle
 // misure di `GeometriaElencoDettaglio` che il pannello usa per metterlo lì.
+//
+// La riga con la casella per rispondere a Claude (H1, Task 6; D15): anche la casella la tiene il
+// pannello, fissa (`agenti-casella`); qui, con `dettaglio-casella`, il dettaglio si stringe al nome
+// in cima, col pulsante del terminale fermo al suo posto in alto a destra (lontano da «Nega» e
+// «Consenti», che un permesso fa nascere in basso a destra: nessun pulsante nasce sotto un clic
+// di prima), e lascia sotto il posto della casella (le misure `y-casella` e `alto-casella`).
 import { Tema } from "../tema.slint";
 import { RigaModuloUi, DettaglioValoreUi, InterruttoreDettaglioUi } from "../voci.slint";
 import { Anello, Fuoco, Pulsante, TipoPulsante, SfondoRiga, Cursore, Interruttore } from "../componenti.slint";
@@ -26,6 +32,10 @@ export global GeometriaElencoDettaglio {
     out property <length> cima: 48px;
     out property <length> largo-elenco: 330px;
     out property <length> x-dettaglio: 346px;
+    // Il posto della casella nel dettaglio (dalla sua cima): sotto il nome e il pulsante del
+    // terminale, e sotto la casella le due righe d'aiuto.
+    out property <length> y-casella: 40px;
+    out property <length> alto-casella: 64px;
 }
 
 // Una riga dell'elenco, alta 40 r12: occhietti del tono · nome (Inter 700 13) · chi (12 tenue) ·
@@ -172,9 +182,25 @@ export component DettaglioRiga inherits Rectangle {
     in property <RigaModuloUi> riga;
     // Il fuoco da tastiera è sul pulsante dell'azione.
     in property <bool> fuoco-azione;
+    // H1 (D15): sotto c'è la casella per rispondere (la mette il pannello): solo il nome in cima,
+    // accanto al pulsante (fermo in alto a destra; nell'ordine di Tab viene dopo la casella).
+    in property <bool> con-casella;
     callback azione();
 
-    if root.riga.parola != "": Capsula {
+    if root.con-casella: Text {
+        x: 0;
+        y: 4px;
+        width: parent.width / 2 - 8px;
+        height: 24px;
+        text: root.riga.nome;
+        vertical-alignment: center;
+        overflow: elide;
+        font-weight: 700;
+        font-size: Tema.testo-corpo;
+        color: Tema.testo;
+    }
+
+    if root.riga.parola != "" && !root.con-casella: Capsula {
         x: 0;
         y: (32px - self.height) / 2;
         tono: root.riga.tono;
@@ -194,7 +220,7 @@ export component DettaglioRiga inherits Rectangle {
         premuto => { root.azione(); }
     }
 
-    Text {
+    if !root.con-casella: Text {
         x: 0;
         y: 40px;
         width: parent.width;
@@ -207,7 +233,7 @@ export component DettaglioRiga inherits Rectangle {
         color: Tema.testo;
     }
 
-    if root.riga.sotto != "": Text {
+    if root.riga.sotto != "" && !root.con-casella: Text {
         x: 0;
         y: 64px;
         width: parent.width;
@@ -222,7 +248,7 @@ export component DettaglioRiga inherits Rectangle {
     }
 
     // I campi: solo quelli che ci sono, da sinistra.
-    HorizontalLayout {
+    if !root.con-casella: HorizontalLayout {
         x: 0;
         y: 92px;
         width: parent.width;
@@ -543,6 +569,8 @@ export component ImpiantoElencoDettaglio inherits Rectangle {
     in property <[RigaModuloUi]> righe;
     // Il dettaglio della riga scelta è il suo permesso (lo mostra il pannello): qui resta il posto.
     in property <bool> dettaglio-permesso;
+    // La riga scelta ha la casella per rispondere a Claude (la mostra il pannello): qui il posto.
+    in property <bool> dettaglio-casella;
     // La riga scelta (indice valido, deciso dal pannello) e il lato col fuoco.
     in property <int> fuoco;
     in property <int> lato;
@@ -622,6 +650,7 @@ export component ImpiantoElencoDettaglio inherits Rectangle {
         width: root.width - root.x-dettaglio;
         height: root.height - root.cima;
         riga: root.righe[root.fuoco];
+        con-casella: root.dettaglio-casella;
         fuoco-azione: root.con-fuoco && root.lato == 1;
         azione => { root.azione(root.righe[root.fuoco].azione-id, root.righe[root.fuoco].id); }
     }

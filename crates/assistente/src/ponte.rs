@@ -978,6 +978,12 @@ pub struct Ponte {
     /// Ciò che la casella di una sessione dice dopo l'Invio (P14), finché non arriva il primo
     /// evento della sessione: inviata (con la ripresa da controllare) o non più servita.
     claude_dopo_invio: RefCell<HashMap<String, con_claude::DopoInvio>>,
+    /// La sessione (impronta) la cui casella un permesso di un'altra sessione ha sospeso (D16):
+    /// risolto l'ultimo permesso la pagina torna alla sua riga, col fuoco nella casella.
+    claude_sospesa: RefCell<Option<String>>,
+    /// La sessione chiesta (`sessione_richiesta`) viene dalla pillola o da «Rispondi» della Coda:
+    /// il fuoco va nella sua casella, non solo sulla riga (dalla ricerca no).
+    claude_casella_chiesta: Cell<bool>,
     /// Si può rispondere dall'isola (D8, D9): «Rispondi dall'isola» acceso e collegamento
     /// aggiornato. Lo scrive il ponte, lo legge il gestore del tubo sul thread della connessione.
     claude_rispondi: Arc<std::sync::atomic::AtomicBool>,
@@ -1205,6 +1211,8 @@ pub fn collega(
         claude_permessi: RefCell::new(HashMap::new()),
         claude_attese: RefCell::new(HashMap::new()),
         claude_dopo_invio: RefCell::new(HashMap::new()),
+        claude_sospesa: RefCell::new(None),
+        claude_casella_chiesta: Cell::new(false),
         claude_rispondi: Arc::new(std::sync::atomic::AtomicBool::new(false)),
         sveglia_ripresa: slint::Timer::default(),
         claude_armamento:RefCell::new(con_claude::Armamento::nuovo()),
@@ -2458,6 +2466,30 @@ impl Ponte {
                 ponte.azione_pagina(&modulo, &azione, &riga);
             }
         });
+        // L'Invio nella casella di Agenti (H1, Task 6; P15): l'unico chiamante della funzione che
+        // fa nascere il testo per Claude. Un numero d'attesa illeggibile vale «non serve più»; un
+        // testo che Rust trova troppo lungo (conta i caratteri, Slint i grafemi) lo dice la casella.
+        p.on_rispondi(|impronta, id, testo| {
+            if let Some(ponte) = ponte() {
+                match id.parse::<u64>() {
+                    Ok(id) => {
+                        let esito = ponte.claude_invia_risposta(&impronta, id, &testo, Instant::now());
+                        if esito == con_claude::EsitoRisposta::TroppoLunga {
+                            if let Some(p) = ponte.pannello.borrow().upgrade() {
+                                p.set_risposta_respinta(testo.clone());
+                            }
+                        }
+                    }
+                    Err(_) => ponte.claude_non_serve_piu(&impronta),
+                }
+            }
+        });
+        // La riga scelta di Agenti è cambiata in Slint: la casella è quella della sua sessione.
+        p.on_agenti_riga_scelta(|_| {
+            if let Some(ponte) = ponte() {
+                ponte.claude_riga_scelta();
+            }
+        });
         // Il volume del PC nella vista PC (M2, Task 7, solo Windows): il thread `audio` parte alla
         // prima apertura (lo stato arriva prima che si scelga la vista PC) e il pannello nuovo
         // prende l'ultimo stato letto.
@@ -2591,6 +2623,7 @@ impl Ponte {
         self.filtro_richiesto.borrow_mut().take();
         self.card_richiesta.borrow_mut().take();
         self.sessione_richiesta.borrow_mut().take();
+        self.claude_casella_chiesta.set(false);
         // Né la ricerca: l'indice si butta con il pannello (anche se il velo era aperto).
         self.ricerca_chiusa();
         // Né l'errore dell'ultimo lancio: come il testo di prima, muore col pannello.
