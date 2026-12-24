@@ -37,9 +37,9 @@ pub struct Sessione {
     pub errore: Option<String>,
     /// Il `Fatto` è già stato visto dall'utente.
     pub vista: bool,
-    /// Ora dell'ultimo evento che non è una notifica, o di `segna_al_lavoro`: le notifiche
-    /// spostano `ultimo` (tengono viva la sessione), non questo. Lo legge `annulla_al_lavoro`
-    /// (revisione finale H1, I1): una notifica non prova che Claude sia ripartito.
+    /// Ora dell'ultimo evento di lavoro (`evento_di_lavoro`: non una notifica, salvo le domande
+    /// nuove), o di `segna_al_lavoro`: le altre notifiche spostano `ultimo` (tengono viva la
+    /// sessione), non questo. Lo legge `annulla_al_lavoro` (revisione finale H1, I1).
     ultimo_lavoro: Instant,
 }
 
@@ -64,6 +64,14 @@ fn limite_silenzio(s: &Sessione) -> Duration {
     } else {
         SILENZIO_MASSIMO
     }
+}
+
+/// L'evento dice che Claude è andato avanti (revisione finale H1, I1): ogni evento che non è una
+/// notifica, e le due notifiche che portano una domanda nuova (`agent_needs_input`,
+/// `elicitation_dialog`). `idle_prompt` e le altre notifiche no: non provano una ripresa.
+pub fn evento_di_lavoro(e: &EventoHook) -> bool {
+    e.tipo != TipoEvento::Notification
+        || matches!(e.notifica.as_deref(), Some("agent_needs_input" | "elicitation_dialog"))
 }
 
 fn urgenza(s: &Sessione) -> u8 {
@@ -137,7 +145,7 @@ impl Sessioni {
             },
         };
         s.ultimo = ora;
-        if e.tipo != TipoEvento::Notification {
+        if evento_di_lavoro(e) {
             s.ultimo_lavoro = ora;
         }
         if !e.cartella.is_empty() {
@@ -208,10 +216,10 @@ impl Sessioni {
 
     /// La risposta mandata dall'isola non ha svegliato Claude (H1, D17): la sessione `id`, messa al
     /// lavoro da `segna_al_lavoro(id, dal)`, torna allo stato `prima`. Solo se lavora ancora e
-    /// nessun evento che non sia una notifica è arrivato da allora (`ultimo_lavoro == dal`): un
-    /// prompt, uno strumento, un permesso o uno `Stop` dicono che Claude è ripartito; una notifica
-    /// no (revisione finale H1, I1: una notifica ignorata sposta `ultimo` e, senza questo, la
-    /// sessione resterebbe «lavora» per finta fino alla scadenza).
+    /// nessun evento di lavoro è arrivato da allora (`ultimo_lavoro == dal`): un prompt, uno
+    /// strumento, un permesso, uno `Stop` o una domanda nuova dicono che Claude è ripartito; le
+    /// altre notifiche no (revisione finale H1, I1: una notifica ignorata sposta `ultimo` e, senza
+    /// questo, la sessione resterebbe «lavora» per finta fino alla scadenza).
     pub fn annulla_al_lavoro(&mut self, id: &str, dal: Instant, prima: Stato) -> Vec<Cambio> {
         let Some(s) = self.v.iter_mut().find(|s| s.sessione_è(id)) else { return Vec::new() };
         if s.stato != Stato::Lavora || s.ultimo_lavoro != dal {
@@ -387,6 +395,26 @@ mod test {
         assert_eq!(stato(&s, "a"), Some(Stato::TiAspetta));
         assert!(s.annulla_al_lavoro("a", dopo, Stato::Fatto).is_empty());
         assert_eq!(stato(&s, "a"), Some(Stato::TiAspetta));
+    }
+
+    /// I1, precisazione: le domande nuove (`agent_needs_input`, `elicitation_dialog`) sono eventi
+    /// di lavoro e spostano `ultimo_lavoro`; `idle_prompt` e le notifiche ignorate no.
+    #[test]
+    fn domande_nuove_sono_eventi_di_lavoro() {
+        for tipo in ["agent_needs_input", "elicitation_dialog"] {
+            assert!(evento_di_lavoro(&notifica("a", tipo)), "{tipo}");
+        }
+        for tipo in ["idle_prompt", "auth_success", "permission_prompt"] {
+            assert!(!evento_di_lavoro(&notifica("a", tipo)), "{tipo}");
+        }
+        assert!(evento_di_lavoro(&ev("a", TipoEvento::Stop)));
+        let t = Instant::now();
+        let mut s = Sessioni::new();
+        s.ricevi(&ev("a", TipoEvento::Stop), t);
+        let dopo = t + Duration::from_secs(3);
+        s.segna_al_lavoro("a", dopo);
+        s.ricevi(&notifica("a", "elicitation_dialog"), dopo + Duration::from_secs(30));
+        assert_eq!(s.elenco()[0].ultimo_lavoro, dopo + Duration::from_secs(30));
     }
 
     #[test]
