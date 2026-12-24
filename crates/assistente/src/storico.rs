@@ -619,6 +619,17 @@ impl std::fmt::Debug for Lavori {
     }
 }
 
+/// L'oscuramento di un campo di testo libero con un tetto di lunghezza (SG1, SG4): il titolo della
+/// barra tagliato finisce con «…» (59 caratteri e «…»), che nasconderebbe il taglio a `oscura`
+/// (un frammento di chiave non arriverebbe alla fine). Il «…» finale si toglie, il corpo si oscura
+/// come tagliato (`troncato` vero col «…» o col corpo arrivato al tetto) e il «…» si rimette.
+fn oscura_al_tetto(testo: &str, tetto: usize) -> String {
+    match testo.strip_suffix('\u{2026}') {
+        Some(corpo) => format!("{}\u{2026}", oscura(corpo, true)),
+        None => oscura(testo, testo.chars().count() >= tetto - 1),
+    }
+}
+
 impl Lavori {
     /// Un lavoro comincia (`UserPromptSubmit` o risposta dall'isola); uno già in corso della
     /// stessa sessione ricomincia. La richiesta: `troncato` si calcola sui caratteri ricevuti,
@@ -644,8 +655,7 @@ impl Lavori {
     /// tetto di `MASSIMO_FILE` dell'aiutante.
     pub fn file(&mut self, sessione: &str, nome: &str) {
         let Some(l) = self.in_corso.get_mut(sessione) else { return };
-        let troncato = nome.chars().count() >= MASSIMO_FILE - 1;
-        let nome = oscura(&testo_pulito(nome), troncato);
+        let nome = oscura_al_tetto(&testo_pulito(nome), MASSIMO_FILE);
         if !nome.is_empty() && l.file.len() < MASSIMO_FILE_PER_LAVORO {
             l.file.insert(nome);
         }
@@ -663,11 +673,10 @@ impl Lavori {
         fine: DateTime<FixedOffset>,
     ) -> Option<Lavoro> {
         let l = self.in_corso.remove(sessione)?;
-        let troncato = progetto.chars().count() >= TETTO_PROGETTO - 1;
         Some(Lavoro {
             fine: fine.to_rfc3339_opts(chrono::SecondsFormat::Secs, false),
             durata_s: ora.saturating_duration_since(l.inizio).as_secs(),
-            progetto: oscura(&testo_pulito(progetto), troncato),
+            progetto: oscura_al_tetto(&testo_pulito(progetto), TETTO_PROGETTO),
             esito,
             richiesta: l.richiesta,
             file: l.file.into_iter().collect(),
@@ -857,6 +866,32 @@ pub fn righe(s: &Storico, cerca: &str, oggi: NaiveDate) -> Vec<RigaModuloUi> {
 mod test {
     use super::*;
     use crate::TonoModuloUi;
+
+    /// SG4: un titolo di 60 caratteri tagliato dalla barra (59 e «…») che finisce con un frammento
+    /// di chiave più corto della soglia: il frammento si nasconde anche nel progetto e nei file.
+    #[test]
+    fn titolo_tagliato_con_frammento_di_chiave() {
+        let t0 = std::time::Instant::now();
+        let fine = chrono::Local::now().fixed_offset();
+        for frammento in ["ghp_Ab12Ab12", "AIzaSyAb12", "sk-ant-api03-ab", "eyJhbGciOi.eyJzd"] {
+            let corpo = format!("{} {frammento}", "x".repeat(59 - frammento.chars().count() - 1));
+            let titolo = format!("{corpo}\u{2026}");
+            assert_eq!(titolo.chars().count(), TETTO_PROGETTO, "{titolo}");
+            let atteso = format!("{} {NASCOSTO}\u{2026}", "x".repeat(59 - frammento.chars().count() - 1));
+            let mut l = Lavori::default();
+            l.inizia("s", "r", t0);
+            l.file("s", &titolo);
+            let lavoro = l.finisci("s", Esito::Fatto, &titolo, t0, fine).unwrap();
+            assert_eq!(lavoro.progetto, atteso, "progetto con {frammento}");
+            assert_eq!(lavoro.file, std::slice::from_ref(&atteso), "file con {frammento}");
+            assert!(!lavoro.progetto.contains(frammento));
+        }
+        // Un titolo intero (non tagliato) con lo stesso frammento corto resta com'è.
+        let mut l = Lavori::default();
+        l.inizia("s", "r", t0);
+        let intero = l.finisci("s", Esito::Fatto, "prova ghp_Ab12Ab12", t0, fine).unwrap();
+        assert_eq!(intero.progetto, "prova ghp_Ab12Ab12");
+    }
     use chrono::{DateTime, FixedOffset, NaiveDate, TimeZone};
     use serde_json::json;
     use std::time::Duration;
