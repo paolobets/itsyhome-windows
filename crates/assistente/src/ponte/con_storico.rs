@@ -586,7 +586,37 @@ mod test {
         assert_eq!(l.richiesta, "Aggiungi la paginazione");
         let testo = std::fs::read_to_string(d.path().join(FILE_STORICO)).unwrap();
         assert!(!testo.contains(sessione), "nessun session_id nel file");
-        assert!(!testo.contains(&d.path().display().to_string()) && !testo.contains("\\\\"), "nessun percorso");
+        // Che nel file non entrino percorsi lo prova `nessun_percorso_dalla_strada_vera`: qui
+        // l'evento ha già la sola cartella e l'asserzione non potrebbe fallire (m7).
+    }
+
+    /// Revisione finale H1, m7: dagli stdin veri degli hook (`cwd` e `file_path` interi, letti da
+    /// `evento_con_dati_da_json` come fa l'aiutante) nel file non entra nessun percorso: solo il
+    /// nome della cartella e quello del file.
+    #[test]
+    fn nessun_percorso_dalla_strada_vera() {
+        let d = tempfile::tempdir().unwrap();
+        let (_s, p, _pl, _c, _a) = con_storico(d.path());
+        let t0 = Instant::now();
+        let cwd = r"C:\\Users\\paolo\\Progetti\\my-shop";
+        let stdin = [
+            format!(r#"{{"session_id":"s-0123","hook_event_name":"UserPromptSubmit","cwd":"{cwd}","prompt":"Aggiungi la paginazione"}}"#),
+            format!(
+                r#"{{"session_id":"s-0123","hook_event_name":"PreToolUse","cwd":"{cwd}","tool_name":"Edit","tool_input":{{"file_path":"{cwd}\\src\\lista.rs","old_string":"a","new_string":"b"}}}}"#
+            ),
+            format!(r#"{{"session_id":"s-0123","hook_event_name":"Stop","cwd":"/home/paolo/Progetti/my-shop"}}"#),
+        ];
+        for (i, j) in stdin.iter().enumerate() {
+            let (e, dati) = claude_hook::evento::evento_con_dati_da_json(j.as_bytes()).expect("stdin valido");
+            manda(&p, e, dati, t0 + Duration::from_secs(i as u64 * 10));
+        }
+        p.aspetta_scritture();
+        let l = &letto(d.path()).lavori[0];
+        assert_eq!((l.progetto.as_str(), l.file.as_slice()), ("my-shop", ["lista.rs".to_owned()].as_slice()));
+        let testo = std::fs::read_to_string(d.path().join(FILE_STORICO)).unwrap();
+        for pezzo in ["Users", "paolo", "Progetti", "home", "\\", "src"] {
+            assert!(!testo.contains(pezzo), "nessun percorso nel file: {pezzo}");
+        }
     }
 
     /// Un `Stop` senza prompt visto (isola avviata a metà) non scrive nulla (D25); `SessionEnd` butta
