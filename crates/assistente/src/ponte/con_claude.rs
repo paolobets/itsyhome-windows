@@ -5341,11 +5341,14 @@ mod test {
         let r = pannello.get_agenti_risposta();
         assert_eq!((r.presente, r.impronta.to_string(), r.id.to_string()), (true, impronta("s1"), a.id.to_string()));
         assert_eq!(r.nome, "Rispondi a Claude, progetto-a");
-        // Illeggibile: nulla parte, la casella lo dice.
+        // Illeggibile: nulla parte, e con l'attesa ancora aperta la casella resta com'era (nessuna
+        // nota «non serve più»: l'attesa giusta c'è ancora e si può rispondere).
         pannello.set_risposta_testo("ciao".into());
         pannello.invoke_rispondi(impronta("s1").into(), "x7".into(), "ciao".into());
         assert_eq!(a.risposta.try_recv(), Err(TryRecvError::Empty), "nessun byte");
         assert!(p.claude_aspetta_risposta(&impronta("s1")), "l'attesa resta");
+        let r = pannello.get_agenti_risposta();
+        assert_eq!((r.id.to_string(), r.nota.as_str(), r.inviata), (a.id.to_string(), "", false), "la casella aperta, senza nota");
         // Troppo lungo per Rust (caratteri dopo la pulizia; Slint conta i grafemi, qui la metà): nulla
         // parte, l'attesa resta e la casella lo dice finché il testo è quello.
         let lungo = "👍🏽".repeat(2600);
@@ -5390,13 +5393,19 @@ mod test {
         let fuoco = pannello.get_elenco_fuoco();
         assert_eq!(p.elenco_righe.row_data(fuoco as usize).map(|r| r.id.to_string()), Some(impronta("s1")));
         assert_eq!(pannello.get_elenco_lato(), 2, "il fuoco nella casella (il lato 2 di Agenti)");
-        // Dalla ricerca: la riga sì, il fuoco resta sulla riga.
+        // Dalla ricerca: la riga sì, il fuoco resta sulla riga. Una sessione più urgente (errore)
+        // sta prima, così la riga scelta non è la prima per caso (m8).
+        p.claude_evento(ev("s9", TipoEvento::StopFailure), 30, Instant::now());
         p.pannello_chiuso();
         p.chiedi_vista("agenti");
         let pannello = crate::Pannello::new().unwrap();
         p.riempi(&pannello);
         p.pannello_aperto(&pannello);
+        assert_ne!(p.elenco_righe.row_data(0).map(|r| r.id.to_string()), Some(impronta("s1")), "s1 non è la prima riga");
         p.chiedi_sessione(&impronta("s1"));
+        let fuoco = pannello.get_elenco_fuoco();
+        assert!(fuoco > 0, "la riga di s1, non la prima");
+        assert_eq!(p.elenco_righe.row_data(fuoco as usize).map(|r| r.id.to_string()), Some(impronta("s1")), "la riga scelta");
         assert_eq!(pannello.get_elenco_lato(), 0);
     }
 }
