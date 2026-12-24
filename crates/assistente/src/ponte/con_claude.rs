@@ -52,6 +52,10 @@ const MASSIMO_PERMESSI: usize = 16;
 /// quando il tubo risponde o rinuncia l'aiutante c'è ancora e un clic a ridosso del limite non
 /// finisce nel vuoto.
 const ATTESA_TUBO: Duration = Duration::from_secs(ATTESA_MASSIMA.as_secs() - 2);
+/// Quanto il tubo aspetta una risposta dall'isola (H1): due secondi meno dell'aiutante
+/// (`ATTESA_RISPOSTA`), con la stessa regola di `ATTESA_TUBO`: un Invio a ridosso del limite non
+/// deve dare «Inviata» quando l'aiutante ha già smesso di leggere (revisione finale H1, m2).
+const ATTESA_RISPOSTA_TUBO: Duration = Duration::from_secs(ATTESA_RISPOSTA.as_secs() - 2);
 /// Dopo che la voce mostrata cambia, «Consenti» non risponde per questo tempo: chi stava per
 /// cliccare (o ha cliccato due volte) su una richiesta non deve consentirne un'altra mai letta.
 pub(super) const ARMAMENTO_CONSENTI: Duration = Duration::from_millis(600);
@@ -537,7 +541,7 @@ impl Gestore for GestoreIsola {
             }
         }
         aperte.push((id, e.sessione.clone(), Some(tx)));
-        Some(AttesaRisposta { id, risposta: rx, durata: ATTESA_RISPOSTA })
+        Some(AttesaRisposta { id, risposta: rx, durata: ATTESA_RISPOSTA_TUBO })
     }
 
     /// L'attesa `id` è finita nel tubo: non conta più per il tetto e la casella si chiude.
@@ -1728,7 +1732,7 @@ impl Ponte {
     /// Una sola per sessione (H1-4): quella di prima riceve `Annulla`. Ciò che la casella diceva
     /// dopo un Invio precedente non vale più.
     pub(super) fn claude_apri_attesa(&self, sessione: String, id: u64, tx: Sender<RispostaUtente>, sequenza: u64, domanda: bool) {
-        let fino = chrono::Local::now() + chrono::TimeDelta::seconds(ATTESA_RISPOSTA.as_secs() as i64);
+        let fino = chrono::Local::now() + chrono::TimeDelta::seconds(ATTESA_RISPOSTA_TUBO.as_secs() as i64);
         self.claude_dopo_invio.borrow_mut().remove(&sessione);
         let prima = self.claude_attese.borrow_mut().insert(sessione.clone(), AttesaAperta { id, tx, sequenza, domanda, fino });
         if let Some(prima) = prima {
@@ -4698,7 +4702,11 @@ mod test {
         let (g, coda) = gestore_di_prova(true);
         al_lavoro(&p, "s1", 1);
         let attesa = stop(&p, &g, &coda, "s1", 10).expect("attesa aperta");
-        assert_eq!(attesa.durata, ATTESA_RISPOSTA);
+        // m2 (revisione finale H1): il servitore smette 2 s prima dell'aiutante, come i permessi.
+        assert_eq!(attesa.durata, Duration::from_secs(1798));
+        assert!(attesa.durata < ATTESA_RISPOSTA);
+        let fino = p.claude_attese.borrow().get("s1").map(|a| a.fino).unwrap();
+        assert!(fino <= chrono::Local::now() + chrono::TimeDelta::seconds(1798), "«fino» segue la durata del tubo");
         assert_eq!(stato_di(&p, "s1"), Some(Stato::Fatto), "lo Stop è arrivato");
         let casella = p.claude_casella_di(&impronta("s1")).expect("la casella");
         assert_eq!((casella.id, casella.domanda, casella.esito, casella.non_ripreso), (Some(attesa.id), false, None, false));
