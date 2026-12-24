@@ -200,9 +200,10 @@ const SCHEMI: &[&str] = &["bearer", "basic", "token"];
 const AUTORIZZAZIONE: &str = "authorization";
 
 /// I caratteri di un operatore fra la chiave e il valore: se ne prende la corsa intera (`=`, `==`,
-/// `===`, `=>`, `:=`, `:`, `!=`, `!==`), che deve avere `=` o `:` (con `!`, un `=`) e mai `::`.
+/// `===`, `=>`, `:=`, `:`), che deve avere `=` o `:` e mai `::`. Un `!` vale solo in testa e
+/// seguito da `=` (`!=`, `!==`); altrove fa parte del valore (`password:!hunter2`).
 fn carattere_di_operatore(x: char) -> bool {
-    matches!(x, '=' | ':' | '>' | '!')
+    matches!(x, '=' | ':' | '>')
 }
 
 fn carattere_di_nome(x: char) -> bool {
@@ -311,11 +312,11 @@ fn forma_parola_chiave(c: &[char], i: usize, troncato: bool) -> Option<(usize, u
         j += n;
     }
     j = corsa(c, j, enfasi_o_spazio);
-    let fine_operatore = corsa(c, j, carattere_di_operatore);
-    let operatore = &c[j..fine_operatore];
+    let inizio_op = if c.get(j) == Some(&'!') && c.get(j + 1) == Some(&'=') { j + 1 } else { j };
+    let fine_operatore = corsa(c, inizio_op, carattere_di_operatore);
+    let operatore = &c[inizio_op..fine_operatore];
     let doppi_punti = operatore.windows(2).any(|w| w == [':', ':']);
-    let con_uguale = operatore.contains(&'=');
-    let valido = (con_uguale || operatore.contains(&':')) && (con_uguale || !operatore.contains(&'!'));
+    let valido = operatore.contains(&'=') || operatore.contains(&':');
     if !valido || doppi_punti {
         return None;
     }
@@ -1068,6 +1069,19 @@ mod test {
         ] {
             assert_eq!(oscura(testo, false), atteso, "{testo}");
             let _ = oscura(testo, true);
+        }
+    }
+
+    #[test]
+    fn punto_esclamativo_nel_valore() {
+        for (testo, atteso) in [
+            ("password:!hunter2", "password:[nascosto]"),
+            ("password=!hunter2", "password=[nascosto]"),
+            ("password != 'x'", "password != '[nascosto]'"),
+            ("password !== \"x\"", "password !== \"[nascosto]\""),
+            ("password!", "password!"),
+        ] {
+            assert_eq!(oscura(&format!("prima {testo} dopo"), false), format!("prima {atteso} dopo"), "{testo}");
         }
     }
 
