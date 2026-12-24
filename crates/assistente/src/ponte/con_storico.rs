@@ -182,17 +182,31 @@ fn scrivi_in_fila(cartella: &Path, l: Lavoro, generata: u64) {
     }
 }
 
+/// Il lavoro di scrittura che `scrivi_lavoro_con` affida a chi avvia il thread.
+type Scrittura = Box<dyn FnOnce() + Send + 'static>;
+
 /// Un lavoro finito, scritto su un thread di lavoro (D22): due `Stop` insieme si mettono in fila
-/// e nessuno si perde. Se il thread non nasce si scrive qui.
-pub(crate) fn scrivi_lavoro(cartella: &Path, l: Lavoro) -> std::thread::JoinHandle<()> {
+/// e nessuno si perde. Se il thread non nasce si scrive qui e non c'è nulla da aspettare (`None`).
+pub(crate) fn scrivi_lavoro(cartella: &Path, l: Lavoro) -> Option<std::thread::JoinHandle<()>> {
+    scrivi_lavoro_con(cartella, l, |f| std::thread::Builder::new().name("storico".into()).spawn(f))
+}
+
+/// `scrivi_lavoro` con chi avvia il thread passato (i test lo fanno fallire). Revisione finale H1,
+/// m3: se il thread non nasce si scrive sul thread corrente e non se ne crea un altro (con le
+/// risorse finite anche `thread::spawn` andrebbe in panico, sul thread dell'interfaccia).
+fn scrivi_lavoro_con(
+    cartella: &Path,
+    l: Lavoro,
+    avvia: impl FnOnce(Scrittura) -> std::io::Result<std::thread::JoinHandle<()>>,
+) -> Option<std::thread::JoinHandle<()>> {
     // La generazione si prende ora, all'accodamento, non quando il thread avrà il lucchetto.
     let generata = generazione(cartella);
     let (c, copia) = (cartella.to_path_buf(), l.clone());
-    match std::thread::Builder::new().name("storico".into()).spawn(move || scrivi_in_fila(&c, copia, generata)) {
-        Ok(h) => h,
+    match avvia(Box::new(move || scrivi_in_fila(&c, copia, generata))) {
+        Ok(h) => Some(h),
         Err(_) => {
             scrivi_in_fila(cartella, l, generata);
-            std::thread::spawn(|| {})
+            None
         }
     }
 }
@@ -267,7 +281,7 @@ impl Ponte {
         let Some(cartella) = self.storico.cartella.borrow().clone() else { return };
         let scrittura = scrivi_lavoro(&cartella, l);
         #[cfg(test)]
-        self.storico.scritture.borrow_mut().push(scrittura);
+        self.storico.scritture.borrow_mut().extend(scrittura);
         #[cfg(not(test))]
         drop(scrittura);
     }
@@ -632,7 +646,7 @@ mod test {
                 let s = format!("s{i}");
                 lavori.inizia(&s, &format!("lavoro {i}"), t0);
                 let l = lavori.finisci(&s, Esito::Fatto, "p", t1, fine).unwrap();
-                scrivi_lavoro(d2.path(), l)
+                scrivi_lavoro(d2.path(), l).expect("il thread nasce")
             })
             .collect();
         for t in thread {
@@ -646,6 +660,26 @@ mod test {
         assert_eq!(richieste.len(), 20, "nessun lavoro perso o doppio");
         let resti: Vec<_> = std::fs::read_dir(d2.path()).unwrap().map(|e| e.unwrap().file_name()).collect();
         assert_eq!(resti, [std::ffi::OsString::from(FILE_STORICO)], "nessun .tmp rimasto");
+    }
+
+    /// Revisione finale H1, m3: se il thread `storico` non nasce il lavoro si scrive sul thread
+    /// corrente, senza crearne un altro (niente da aspettare: `None`) e senza panico.
+    #[test]
+    fn senza_thread_si_scrive_qui() {
+        let d = tempfile::tempdir().unwrap();
+        let t0 = Instant::now();
+        let mut lavori = Lavori::default();
+        lavori.inizia("s1", "senza thread", t0);
+        let l = lavori.finisci("s1", Esito::Fatto, "p", t0, chrono::Local::now().fixed_offset()).unwrap();
+        let mut chiamate = 0;
+        let h = scrivi_lavoro_con(d.path(), l, |_| {
+            chiamate += 1;
+            Err(std::io::Error::other("nessun thread"))
+        });
+        assert!(h.is_none(), "nessun thread finto da aspettare");
+        assert_eq!(chiamate, 1);
+        let s = letto(d.path());
+        assert_eq!((s.lavori.len(), s.lavori[0].richiesta.as_str()), (1, "senza thread"), "scritto qui");
     }
 
     /// D25: spento con un lavoro in corso, lo `Stop` non scrive e il file resta identico.
@@ -906,7 +940,7 @@ mod test {
         lavori.inizia("s9", "accodata", t0);
         let l = lavori.finisci("s9", Esito::Fatto, "p", t0, chrono::Local::now().fixed_offset()).unwrap();
         let fila = STORICO_IN_SCRITTURA.lock().unwrap();
-        let accodata = scrivi_lavoro(d.path(), l);
+        let accodata = scrivi_lavoro(d.path(), l).expect("il thread nasce");
         assert!(cancella_in_fila(&fila, d.path()));
         drop(fila);
         accodata.join().unwrap();
