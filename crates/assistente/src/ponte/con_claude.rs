@@ -12,7 +12,8 @@ pub use collegamento::Contesto;
 use super::{ponte, scrivi_se_cambia, Ponte, MARGINE_SVEGLIA};
 use crate::attenzione::{Fonte, Livello, Pulsante, Voce, PULSANTE_IMPOSTAZIONI};
 use crate::claude::{
-    self, ID_AGGIORNA, ID_COLLEGAMENTO, ID_DECISIONE_TARDIVA, ID_TERMINALE_MANCANTE, PERMESSI_RISOLVIBILI, PULSANTE_CONSENTI, PULSANTE_NEGA, PULSANTE_TERMINALE,
+    self, ID_AGGIORNA, ID_COLLEGAMENTO, ID_DECISIONE_TARDIVA, ID_TERMINALE_MANCANTE, PERMESSI_RISOLVIBILI, PULSANTE_CONSENTI, PULSANTE_NEGA, PULSANTE_RISPONDI,
+    PULSANTE_TERMINALE,
 };
 use crate::moduli::pagina_agenti;
 use crate::orologio::adesso_unix;
@@ -22,20 +23,22 @@ use casa_core::config::LimiteVisto;
 use casa_core::diagnosi::{Contatore, Diagnosi};
 use chrono::TimeZone;
 use slint::Model;
-use claude_hook::evento::{EventoHook, TipoEvento};
-use claude_hook::sessioni::Cambio;
+use claude_hook::evento::{DatiEvento, EventoHook, TipoEvento};
+use claude_hook::messaggio::testo_valido;
+use claude_hook::sessioni::{Cambio, Stato};
 use claude_hook::tubo::{NOME_AIUTANTE, SUFFISSO_PROVA};
 use claude_hook::{DatiBarra, Limite};
 use claude_hook::{
-    avvia, nome_tubo, Arrivo, AttesaPermesso, ConfigTubo, Contenuto, Decisione, ErroreAvvio, Gestore, ATTESA_MASSIMA,
+    avvia, nome_tubo, Arrivo, AttesaPermesso, AttesaRisposta, ConfigTubo, Contenuto, Decisione, ErroreAvvio, Gestore,
+    RispostaUtente, ATTESA_MASSIMA, ATTESA_RISPOSTA, ATTESE_MASSIME,
 };
 use std::cell::Cell;
 use std::collections::HashMap;
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{channel, Sender};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 /// In prova (e solo con `ITSYHOME_ASSISTENTE_DIR`) il cliente ammesso dal tubo è questo percorso
@@ -56,6 +59,11 @@ pub(super) const ARMAMENTO_CONSENTI: Duration = Duration::from_millis(600);
 /// Il numero del prossimo permesso: unico e crescente per tutto il processo, anche se l'ascolto
 /// riparte (un numero vecchio non può mai indicare un permesso nuovo).
 static PROSSIMO_PERMESSO: AtomicU64 = AtomicU64::new(1);
+/// Il numero della prossima attesa di risposta (H1): unico e crescente come quello dei permessi.
+static PROSSIMA_ATTESA: AtomicU64 = AtomicU64::new(1);
+/// Dopo l'Invio di una risposta, quanto si aspetta che Claude riparta (D17): senza eventi della
+/// sessione in questo tempo la sessione torna com'era e la casella lo dice.
+const RIPRESA: Duration = Duration::from_secs(60);
 
 /// Che cosa vedeva l'utente quando la voce mostrata è cambiata l'ultima volta: la voce della
 /// pillola (il bloccante più vecchio) e la prima del pannello. Con un cambio, «Consenti» si
@@ -83,6 +91,62 @@ pub(super) struct Pendente {
     /// Il numero d'ordine di arrivo della richiesta (`Arrivo::sequenza`): un evento di chiusura
     /// la chiude solo se è arrivato dopo.
     sequenza: u64,
+}
+
+/// Un'attesa di risposta aperta (H1, §2.5): uno `Stop` della sessione a cui l'utente può
+/// rispondere dall'isola. Il canale porta al tubo il testo o l'annullo; `sequenza` è quella dello
+/// `Stop` (D13: solo un evento arrivato dopo la annulla); `domanda` dice se Claude ha chiuso con una
+/// domanda; `fino` quando l'attesa scade. Nessun contenuto: il `Debug` derivato basta (P17).
+#[derive(Debug)]
+pub(super) struct AttesaAperta {
+    pub id: u64,
+    tx: Sender<RispostaUtente>,
+    pub sequenza: u64,
+    pub domanda: bool,
+    pub fino: chrono::DateTime<chrono::Local>,
+}
+
+/// Com'è andato l'Invio di una risposta (`Ponte::claude_invia_risposta`).
+#[allow(dead_code)] // tolto in H1, Task 6
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EsitoRisposta {
+    /// Il testo è andato all'aiutante, che sveglia Claude.
+    Inviata,
+    /// Vuoto dopo la pulizia: non parte nulla.
+    Vuota,
+    /// Oltre `MASSIMO_TESTO` caratteri dopo la pulizia: non parte nulla.
+    TroppoLunga,
+    /// L'attesa non c'è più (Claude è ripartito, scaduta, aiutante sparito, sessione o numero
+    /// sbagliati): nessun byte parte.
+    NonServePiu,
+}
+
+/// Ciò che la casella di una sessione mostra (P14): vive con l'attesa aperta e, dopo l'Invio,
+/// fino al primo evento della sessione o al controllo dei 60 s; così «Inviata. Claude riparte.»,
+/// «Questa risposta non serve più…» e «Claude non ha ripreso…» hanno uno stato da cui nascere.
+#[allow(dead_code)] // tolto in H1, Task 6
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct StatoCasella {
+    /// L'attesa a cui la casella risponde; `None` = attesa già chiusa.
+    pub id: Option<u64>,
+    pub domanda: bool,
+    /// Fino a quando l'attesa resta aperta, «15:42».
+    pub fino: String,
+    pub esito: Option<EsitoRisposta>,
+    /// Dopo l'Invio Claude non è ripartito entro 60 s (D17).
+    pub non_ripreso: bool,
+}
+
+/// La casella dopo l'Invio, con l'attesa già chiusa (P14): l'esito e, per una risposta inviata,
+/// da quando e da quale stato la sessione è stata messa al lavoro (la ripresa da controllare).
+/// Nessun contenuto.
+#[derive(Debug)]
+pub(super) struct DopoInvio {
+    domanda: bool,
+    fino: chrono::DateTime<chrono::Local>,
+    esito: EsitoRisposta,
+    non_ripreso: bool,
+    ripresa: Option<(Instant, Stato)>,
 }
 
 /// Le righe dell'impianto Elenco + dettaglio sono di Agenti (G2.5, C10 di D10): `elenco-modulo`
@@ -143,7 +207,8 @@ pub fn avvia_con(p: &Ponte, config: ConfigTubo) {
     }
     // Chiude il vecchio (tutte le istanze, prima di riprendere il nome) e i suoi permessi.
     let generazione = p.claude_ferma_tubo();
-    match avvia(config, Arc::new(GestoreIsola::new(p.casa.diagnosi_condivisa(), generazione))) {
+    let gestore = GestoreIsola::new(p.casa.diagnosi_condivisa(), generazione).con_rispondi(p.claude_rispondi.clone());
+    match avvia(config, Arc::new(gestore)) {
         Ok(servitore) => {
             *p.claude_ascolto.borrow_mut() = Some(servitore);
             #[cfg(windows)]
@@ -183,6 +248,7 @@ pub fn spegni() {
     if let Some(p) = ponte() {
         p.claude_ferma_tubo();
         p.sveglia_claude.stop();
+        p.sveglia_ripresa.stop();
         p.timer_attivita.stop();
         // La finestra delle schede (se c'è) si chiude e il suo processo si raccoglie.
         p.dettagli_spegni();
@@ -196,6 +262,11 @@ pub fn azione(p: &Ponte, voce: &str, pulsante: &str) {
         // una riga della vista Claude (`apri-sessione`).
         if let Some(impronta) = claude::impronta_da_voce(voce) {
             p.claude_apri_terminale(impronta);
+        }
+    } else if pulsante == PULSANTE_RISPONDI {
+        // «Rispondi» sulla voce «Claude ha finito» (H1, D19): la pagina Agenti sulla casella.
+        if let Some(impronta) = claude::impronta_da_voce(voce) {
+            p.claude_apri_risposta(impronta);
         }
     } else if voce == ID_TERMINALE_MANCANTE {
         // «Archivia» (e ogni altro pulsante): la voce ha detto quel che doveva.
@@ -225,6 +296,26 @@ pub fn azione(p: &Ponte, voce: &str, pulsante: &str) {
     }
 }
 
+/// Un'attesa contata dal gestore per il tetto (D6): numero, sessione e canale (`None`: annullata
+/// dal tetto, il suo thread nel tubo sta finendo).
+type AttesaNelGestore = (u64, String, Option<Sender<RispostaUtente>>);
+
+/// Come il gestore porta un lavoro al thread dell'interfaccia: di serie `invoke_from_event_loop`
+/// col ponte di quel thread (`porta_al_ponte`); i test ne mettono uno che accoda, e fanno loro da
+/// ciclo eventi. `false` = nessun ciclo eventi: il lavoro non partirà mai.
+type Porta = Arc<dyn Fn(Box<dyn FnOnce(&Ponte) + Send>) -> bool + Send + Sync>;
+
+fn porta_al_ponte() -> Porta {
+    Arc::new(|lavoro| {
+        slint::invoke_from_event_loop(move || {
+            if let Some(p) = ponte() {
+                lavoro(&p);
+            }
+        })
+        .is_ok()
+    })
+}
+
 /// Chi riceve ciò che il tubo ha accettato (già riconvalidato). Gira sui thread delle connessioni e
 /// passa al thread dell'interfaccia solo l'evento ridotto.
 struct GestoreIsola {
@@ -233,11 +324,39 @@ struct GestoreIsola {
     /// Il numero del tubo a cui appartiene questo gestore (`Ponte::claude_generazione` al momento
     /// dell'apertura): un avviso arrivato quando il tubo è già un altro si ignora.
     generazione: u64,
+    /// Si può rispondere dall'isola (D8, D9): lo scrive il ponte (`Ponte::claude_rispondi`), lo
+    /// legge `attesa` sul thread della connessione, senza aspettare l'interfaccia.
+    rispondi_possibile: Arc<AtomicBool>,
+    /// Le attese di risposta aperte, dalla più vecchia: numero, sessione e canale (D6). Alla quinta
+    /// la più vecchia ancora viva riceve `Annulla` e perde il canale (`None`: annullata, il suo
+    /// thread nel tubo sta finendo); `attesa_finita` toglie il numero.
+    attese: Mutex<Vec<AttesaNelGestore>>,
+    /// Verso il thread dell'interfaccia (attese ed eventi con i dati).
+    porta: Porta,
 }
 
 impl GestoreIsola {
     fn new(diagnosi: Arc<Diagnosi>, generazione: u64) -> GestoreIsola {
-        GestoreIsola { diagnosi, generazione }
+        GestoreIsola {
+            diagnosi,
+            generazione,
+            rispondi_possibile: Arc::new(AtomicBool::new(false)),
+            attese: Mutex::new(Vec::new()),
+            porta: porta_al_ponte(),
+        }
+    }
+
+    /// Il segnale «si può rispondere» del ponte (di serie spento: nessuna attesa).
+    fn con_rispondi(mut self, rispondi_possibile: Arc<AtomicBool>) -> GestoreIsola {
+        self.rispondi_possibile = rispondi_possibile;
+        self
+    }
+
+    /// I test portano i lavori al loro ponte, senza ciclo eventi.
+    #[cfg(test)]
+    fn con_porta(mut self, porta: Porta) -> GestoreIsola {
+        self.porta = porta;
+        self
     }
 }
 
@@ -253,6 +372,8 @@ impl Ponte {
         #[cfg(windows)]
         crate::sistema::primo_piano::ricorda_terminali(false);
         self.claude_chiudi_tutti();
+        // Le attese di risposta del tubo chiuso (Review Focus 5): nessuna resta.
+        self.claude_chiudi_attese();
         g
     }
 
@@ -272,11 +393,16 @@ impl Ponte {
 fn consegna(e: EventoHook, catena: Vec<(u32, String)>, sequenza: u64) {
     let _ = slint::invoke_from_event_loop(move || {
         if let Some(p) = ponte() {
-            let sessione = e.sessione.clone();
-            p.claude_evento(e, sequenza, Instant::now());
-            p.claude_imposta_catena(&sessione, catena);
+            evento_al_ponte(&p, e, catena, sequenza);
         }
     });
+}
+
+/// L'evento sul thread dell'interfaccia: lo stato della sessione, poi la catena dei processi.
+fn evento_al_ponte(p: &Ponte, e: EventoHook, catena: Vec<(u32, String)>, sequenza: u64) {
+    let sessione = e.sessione.clone();
+    p.claude_evento(e, sequenza, Instant::now());
+    p.claude_imposta_catena(&sessione, catena);
 }
 
 /// Porta un permesso al thread dell'interfaccia.
@@ -363,6 +489,51 @@ impl Gestore for GestoreIsola {
                 p.claude_barra(d);
             }
         });
+    }
+
+    /// Uno `Stop` (H1, §2.5): con «si può rispondere» acceso (D8, D9) si apre un'attesa. Deciso
+    /// qui, sul thread della connessione; l'apertura parte verso l'interfaccia **prima** dello
+    /// `Stop` stesso (che il tubo consegna dopo). Il tetto di `ATTESE_MASSIME` lo tiene questo
+    /// gestore (D6): alla quinta la più vecchia riceve `Annulla` subito, da qui.
+    fn attesa(&self, a: &Arrivo, d: &DatiEvento) -> Option<AttesaRisposta> {
+        let Contenuto::Evento(e) = &a.contenuto else { return None };
+        if e.tipo != TipoEvento::Stop || !self.rispondi_possibile.load(Ordering::SeqCst) {
+            return None;
+        }
+        let id = PROSSIMA_ATTESA.fetch_add(1, Ordering::Relaxed);
+        let (tx, rx) = channel();
+        let mut aperte = self.attese.lock().unwrap_or_else(|e| e.into_inner());
+        let (sessione, sequenza, domanda, al_ponte) = (e.sessione.clone(), a.sequenza, d.domanda, tx.clone());
+        // Senza ciclo eventi nessuno potrebbe rispondere: nessuna attesa, lo `Stop` è un evento.
+        if !(self.porta)(Box::new(move |p| p.claude_apri_attesa(sessione, id, al_ponte, sequenza, domanda))) {
+            return None;
+        }
+        // Una sola attesa per sessione: quella di prima la annulla il ponte e qui non conta più.
+        aperte.retain(|(_, s, _)| *s != e.sessione);
+        // D6: alla quinta la più vecchia ancora viva riceve `Annulla`.
+        while aperte.iter().filter(|(_, _, tx)| tx.is_some()).count() >= ATTESE_MASSIME {
+            if let Some(vecchia) = aperte.iter_mut().find_map(|(_, _, tx)| tx.take()) {
+                let _ = vecchia.send(RispostaUtente::Annulla);
+            }
+        }
+        aperte.push((id, e.sessione.clone(), Some(tx)));
+        Some(AttesaRisposta { id, risposta: rx, durata: ATTESA_RISPOSTA })
+    }
+
+    /// L'attesa `id` è finita nel tubo: non conta più per il tetto e la casella si chiude.
+    fn attesa_finita(&self, id: u64) {
+        self.attese.lock().unwrap_or_else(|e| e.into_inner()).retain(|(i, _, _)| *i != id);
+        let _ = (self.porta)(Box::new(move |p| p.claude_attesa_finita(id)));
+    }
+
+    /// Un evento con i dati che l'aiutante ha mandato accanto: l'evento va come sempre
+    /// (`claude_evento`); i dati (richiesta, file toccati, domanda) servono allo storico (Task 8).
+    fn evento_con_dati(&self, a: Arrivo, d: DatiEvento) {
+        let Contenuto::Evento(e) = a.contenuto else { return };
+        let (catena, sequenza) = (a.catena_mittente, a.sequenza);
+        // Lo storico (Task 8) li prenderà qui; per ora non servono a nessuno.
+        drop(d);
+        let _ = (self.porta)(Box::new(move |p| evento_al_ponte(p, e, catena, sequenza)));
     }
 }
 
@@ -621,6 +792,16 @@ impl Ponte {
         ) {
             self.claude_chiudi_permessi(&e.sessione, sequenza);
         }
+        // H1 (D13): lo stesso per l'attesa di una risposta dall'isola, ma non per lo `Stop` (un
+        // `Stop` nuovo apre la sua attesa, che sostituisce quella di prima).
+        if matches!(
+            e.tipo,
+            TipoEvento::PreToolUse | TipoEvento::UserPromptSubmit | TipoEvento::StopFailure | TipoEvento::SessionEnd
+        ) {
+            self.claude_annulla_attesa(&e.sessione, sequenza);
+        }
+        // Il primo evento della sessione dopo un Invio: la casella ha detto ciò che doveva (P14).
+        self.claude_dopo_invio.borrow_mut().remove(&e.sessione);
         let cambi = {
             let mut s = self.claude_sessioni.borrow_mut();
             s.ricevi(&e, ora)
@@ -967,17 +1148,21 @@ impl Ponte {
     fn togli_voci_sessione(&self, id: &str) {
         self.claude_contesto.borrow_mut().remove(id);
         self.claude_catene.borrow_mut().remove(id);
+        // Ciò che la casella diceva dopo un Invio non serve più a una sessione che non c'è.
+        self.claude_dopo_invio.borrow_mut().remove(id);
         for voce in claude::id_voci(id) {
             self.togli_voce(&voce);
         }
     }
 
     /// La voce di una sessione secondo il suo stato di adesso: quella giusta c'è (nuova o
-    /// cambiata), le altre due no. Una voce uguale a quella che c'è già non si rimette.
+    /// cambiata), le altre due no. Una voce uguale a quella che c'è già non si rimette. Con
+    /// un'attesa di risposta aperta «Claude ha finito» porta «Rispondi» (H1, D19).
     fn voci_sessione(&self, id: &str, ora: Instant) {
+        let risposta = self.claude_attese.borrow().contains_key(id);
         let voce = {
             let s = self.claude_sessioni.borrow();
-            s.elenco().into_iter().find(|x| x.id == id).and_then(|x| claude::voce_sessione(x, ora))
+            s.elenco().into_iter().find(|x| x.id == id).and_then(|x| claude::voce_sessione_con(x, ora, risposta))
         };
         // Con un permesso in attesa parla solo quello (bloccante): «Claude ti aspetta» no.
         let [aspetta, _, _] = claude::id_voci(id);
@@ -1452,6 +1637,229 @@ impl Ponte {
         for m in self.moduli_vivi.borrow_mut().iter_mut() {
             m.fatti_visti();
         }
+    }
+}
+
+/// Le attese di risposta nel ponte (H1, Task 5, spec §2.4 e §2.5).
+impl Ponte {
+    /// Un'attesa aperta dal gestore per lo `Stop` della sessione: arriva prima dello `Stop` (D8).
+    /// Una sola per sessione (H1-4): quella di prima riceve `Annulla`. Ciò che la casella diceva
+    /// dopo un Invio precedente non vale più.
+    pub(super) fn claude_apri_attesa(&self, sessione: String, id: u64, tx: Sender<RispostaUtente>, sequenza: u64, domanda: bool) {
+        let fino = chrono::Local::now() + chrono::TimeDelta::seconds(ATTESA_RISPOSTA.as_secs() as i64);
+        self.claude_dopo_invio.borrow_mut().remove(&sessione);
+        let prima = self.claude_attese.borrow_mut().insert(sessione.clone(), AttesaAperta { id, tx, sequenza, domanda, fino });
+        if let Some(prima) = prima {
+            let _ = prima.tx.send(RispostaUtente::Annulla);
+        }
+        self.claude_attese_cambiate(&sessione);
+    }
+
+    /// Il tubo ha chiuso l'attesa `id` (scaduta, aiutante sparito, annullata, risposta
+    /// consegnata). Si toglie solo se è ancora quella della sessione: uno `Stop` nuovo può averla
+    /// già sostituita.
+    pub(super) fn claude_attesa_finita(&self, id: u64) {
+        let sessione = {
+            let mut attese = self.claude_attese.borrow_mut();
+            let sessione = attese.iter().find(|(_, a)| a.id == id).map(|(s, _)| s.clone());
+            if let Some(s) = &sessione {
+                attese.remove(s);
+            }
+            sessione
+        };
+        if let Some(s) = sessione {
+            self.claude_attese_cambiate(&s);
+        }
+    }
+
+    /// Un evento della sessione arrivato dopo lo `Stop` dell'attesa (D13): Claude è andato avanti
+    /// da sé (risposta nel terminale, strumento, errore, fine), l'attesa riceve `Annulla`.
+    fn claude_annulla_attesa(&self, sessione: &str, sequenza: u64) {
+        let tolta = {
+            let mut attese = self.claude_attese.borrow_mut();
+            match attese.get(sessione) {
+                Some(a) if a.sequenza < sequenza => attese.remove(sessione),
+                _ => None,
+            }
+        };
+        if let Some(a) = tolta {
+            let _ = a.tx.send(RispostaUtente::Annulla);
+        }
+    }
+
+    /// Il tubo si chiude (uscita da isola, scollega, riapertura): ogni attesa riceve `Annulla` e
+    /// nessuna resta (Review Focus 5).
+    fn claude_chiudi_attese(&self) {
+        let tutte: Vec<(String, AttesaAperta)> = self.claude_attese.borrow_mut().drain().collect();
+        for (sessione, a) in tutte {
+            let _ = a.tx.send(RispostaUtente::Annulla);
+            self.claude_attese_cambiate(&sessione);
+        }
+    }
+
+    /// Le attese della sessione sono cambiate: la sua voce («Rispondi»), la pillola (il nome per
+    /// Narrator, il clic) e la pagina Agenti (la casella).
+    fn claude_attese_cambiate(&self, sessione: &str) {
+        self.voci_sessione(sessione, Instant::now());
+        self.aggiorna_claude_pillola();
+        self.aggiorna_vista_claude();
+    }
+
+    /// L'Invio nella casella della sessione con questa impronta, per l'attesa `id` (H1-3, H1-4,
+    /// H1-5). Solo qui nasce il testo che va a Claude. Attesa assente (o di un'altra sessione, o
+    /// già chiusa) → nulla parte; vuoto o troppo lungo dopo la pulizia → nulla parte e l'attesa
+    /// resta; altrimenti il testo pulito va al tubo, l'attesa si chiude, la sessione va al lavoro
+    /// e parte la sveglia dei 60 s (D17).
+    #[allow(dead_code)] // tolto in H1, Task 6
+    pub(crate) fn claude_invia_risposta(&self, impronta: &str, id: u64, testo: &str, ora: Instant) -> EsitoRisposta {
+        let sessione = self
+            .claude_attese
+            .borrow()
+            .iter()
+            .find(|(s, a)| a.id == id && claude::id_sessione(s) == impronta)
+            .map(|(s, _)| s.clone());
+        let Some(sessione) = sessione else {
+            self.claude_non_serve_piu(impronta);
+            return EsitoRisposta::NonServePiu;
+        };
+        let Some(pulito) = testo_valido(testo) else {
+            return if gestione_protocollo::testo_pulito_a_capo(testo).is_empty() {
+                EsitoRisposta::Vuota
+            } else {
+                EsitoRisposta::TroppoLunga
+            };
+        };
+        let Some(attesa) = self.claude_attese.borrow_mut().remove(&sessione) else { return EsitoRisposta::NonServePiu };
+        // Il tubo può aver già smesso di aspettare (scaduta, aiutante sparito) senza che la sua
+        // fine sia arrivata qui: senza chi riceve nessun byte parte.
+        if attesa.tx.send(RispostaUtente::Testo(pulito)).is_err() {
+            let dopo = DopoInvio { domanda: attesa.domanda, fino: attesa.fino, esito: EsitoRisposta::NonServePiu, non_ripreso: false, ripresa: None };
+            self.claude_dopo_invio.borrow_mut().insert(sessione.clone(), dopo);
+            self.claude_attese_cambiate(&sessione);
+            return EsitoRisposta::NonServePiu;
+        }
+        // Claude riparte: senza un nuovo evento la sessione resterebbe «ha finito».
+        let prima = self.claude_sessioni.borrow().elenco().iter().find(|s| s.id == sessione).map(|s| s.stato);
+        let cambi = self.claude_sessioni.borrow_mut().segna_al_lavoro(&sessione, ora);
+        let ripresa = prima.filter(|_| !cambi.is_empty()).map(|p| (ora, p));
+        let dopo = DopoInvio { domanda: attesa.domanda, fino: attesa.fino, esito: EsitoRisposta::Inviata, non_ripreso: false, ripresa };
+        self.claude_dopo_invio.borrow_mut().insert(sessione.clone(), dopo);
+        if !cambi.is_empty() {
+            self.claude_cambiate(&cambi, ora);
+        }
+        self.claude_attese_cambiate(&sessione);
+        self.arma_sveglia_ripresa(ora);
+        EsitoRisposta::Inviata
+    }
+
+    /// Una risposta a un'attesa che non c'è più: la casella della sessione lo dice (P14), se la
+    /// sessione è nota e non ha un'altra attesa aperta.
+    fn claude_non_serve_piu(&self, impronta: &str) {
+        let sessione = self.claude_sessioni.borrow().elenco().iter().find(|s| claude::id_sessione(&s.id) == impronta).map(|s| s.id.clone());
+        let Some(sessione) = sessione.filter(|s| !self.claude_attese.borrow().contains_key(s)) else { return };
+        // Un secondo Invio dopo uno partito: la casella continua a dire che è partito (e la sveglia
+        // dei 60 s resta).
+        if self.claude_dopo_invio.borrow().get(&sessione).is_some_and(|d| d.esito == EsitoRisposta::Inviata) {
+            return;
+        }
+        let (domanda, fino) = self.claude_dopo_invio.borrow().get(&sessione).map_or((false, chrono::Local::now()), |d| (d.domanda, d.fino));
+        let dopo = DopoInvio { domanda, fino, esito: EsitoRisposta::NonServePiu, non_ripreso: false, ripresa: None };
+        self.claude_dopo_invio.borrow_mut().insert(sessione.clone(), dopo);
+        self.claude_attese_cambiate(&sessione);
+    }
+
+    /// La sveglia singola alla prossima ripresa da controllare (nessuna se non ce ne sono).
+    fn arma_sveglia_ripresa(&self, ora: Instant) {
+        let prossima = self
+            .claude_dopo_invio
+            .borrow()
+            .values()
+            .filter_map(|d| d.ripresa.map(|(dal, _)| RIPRESA.saturating_sub(ora.saturating_duration_since(dal))))
+            .min();
+        match prossima {
+            Some(tra) => self.sveglia_ripresa.start(slint::TimerMode::SingleShot, tra + MARGINE_SVEGLIA, || {
+                if let Some(p) = ponte() {
+                    p.claude_controlla_ripresa(Instant::now());
+                }
+            }),
+            None => self.sveglia_ripresa.stop(),
+        }
+    }
+
+    /// La sveglia dei 60 s (D17): una sessione a cui si è risposto e che da allora non ha avuto
+    /// eventi torna com'era (`Sessioni::annulla_al_lavoro`) e la casella dice che Claude non ha
+    /// ripreso; con un evento in mezzo è ripartita davvero.
+    pub(super) fn claude_controlla_ripresa(&self, ora: Instant) {
+        let scadute: Vec<(String, Instant, Stato)> = self
+            .claude_dopo_invio
+            .borrow()
+            .iter()
+            .filter_map(|(s, d)| d.ripresa.filter(|(dal, _)| ora.saturating_duration_since(*dal) >= RIPRESA).map(|(dal, p)| (s.clone(), dal, p)))
+            .collect();
+        for (sessione, dal, prima) in scadute {
+            let cambi = self.claude_sessioni.borrow_mut().annulla_al_lavoro(&sessione, dal, prima);
+            {
+                let mut dopo = self.claude_dopo_invio.borrow_mut();
+                if cambi.is_empty() {
+                    dopo.remove(&sessione);
+                } else if let Some(d) = dopo.get_mut(&sessione) {
+                    d.non_ripreso = true;
+                    d.ripresa = None;
+                }
+            }
+            if !cambi.is_empty() {
+                self.claude_cambiate(&cambi, ora);
+            }
+            self.claude_attese_cambiate(&sessione);
+        }
+        self.arma_sveglia_ripresa(ora);
+    }
+
+    /// Ciò che la casella della sessione con questa impronta mostra (P14): l'attesa aperta, o ciò
+    /// che resta dopo l'Invio; `None` = niente casella.
+    #[allow(dead_code)] // tolto in H1, Task 6
+    pub(crate) fn claude_casella_di(&self, impronta: &str) -> Option<StatoCasella> {
+        let ora = |fino: &chrono::DateTime<chrono::Local>| fino.format("%H:%M").to_string();
+        if let Some(a) = self.claude_attese.borrow().iter().find(|(s, _)| claude::id_sessione(s) == impronta).map(|(_, a)| a) {
+            return Some(StatoCasella { id: Some(a.id), domanda: a.domanda, fino: ora(&a.fino), esito: None, non_ripreso: false });
+        }
+        self.claude_dopo_invio.borrow().iter().find(|(s, _)| claude::id_sessione(s) == impronta).map(|(_, d)| StatoCasella {
+            id: None,
+            domanda: d.domanda,
+            fino: ora(&d.fino),
+            esito: Some(d.esito),
+            non_ripreso: d.non_ripreso,
+        })
+    }
+
+    /// La sessione con questa impronta aspetta una risposta dall'isola (voce, pillola, clic).
+    pub(super) fn claude_aspetta_risposta(&self, impronta: &str) -> bool {
+        self.claude_attese.borrow().keys().any(|s| claude::id_sessione(s) == impronta)
+    }
+
+    /// «Rispondi» sulla voce «Claude ha finito» (D19): il pannello sulla pagina Agenti con la riga
+    /// della sessione scelta, come `DallaPillola::Risposta`. Già aperto (la Coda, la Panoramica)
+    /// passa alla pagina; chiuso, si apre lì.
+    pub(super) fn claude_apri_risposta(&self, impronta: &str) {
+        let aperto = self.pannello.borrow().upgrade();
+        match aperto {
+            Some(p) => {
+                p.invoke_vai_alla_vista("agenti".into());
+                self.vista_cambiata(&p);
+                self.chiedi_sessione(impronta);
+            }
+            None => {
+                self.chiedi_risposta(impronta);
+                crate::sistema::servizi::apri();
+            }
+        }
+    }
+
+    /// Il prossimo pannello si apre sulla pagina Agenti con la riga di questa sessione scelta (una
+    /// volta sola, come la sessione chiesta dalla ricerca): lì sta la sua casella.
+    pub fn chiedi_risposta(&self, impronta: &str) {
+        self.chiedi_vista("agenti");
+        *self.sessione_richiesta.borrow_mut() = Some(impronta.to_owned());
     }
 }
 
@@ -4006,5 +4414,570 @@ mod test {
         assert_eq!(p.casa().config().claude.soglia_spesa, Some(12.25));
         assert_eq!(p.cambia_soglia_spesa("  "), "");
         assert_eq!(p.casa().config().claude.soglia_spesa, None, "vuota: nessuna soglia");
+    }
+
+    // -----------------------------------------------------------------------------------------
+    // H1, Task 5: le attese di risposta nel ponte, nella Coda e nella pillola.
+
+    /// I lavori che il gestore manda al thread dell'interfaccia, in fila.
+    type Coda = Arc<Mutex<Vec<Box<dyn FnOnce(&Ponte) + Send>>>>;
+
+    /// Un gestore di prova col segnale «si può rispondere» dato: i lavori per l'interfaccia si
+    /// accodano ed `esegui` li fa girare sul ponte, come il ciclo eventi.
+    fn gestore_con(rispondi: Arc<AtomicBool>) -> (GestoreIsola, Coda) {
+        let coda: Coda = Arc::default();
+        let c = coda.clone();
+        let g = GestoreIsola::new(Arc::new(Diagnosi::new(false)), 1).con_rispondi(rispondi).con_porta(Arc::new(move |lavoro| {
+            c.lock().unwrap().push(lavoro);
+            true
+        }));
+        (g, coda)
+    }
+
+    fn gestore_di_prova(rispondi: bool) -> (GestoreIsola, Coda) {
+        gestore_con(Arc::new(AtomicBool::new(rispondi)))
+    }
+
+    fn esegui(p: &Ponte, coda: &Coda) {
+        let lavori: Vec<_> = std::mem::take(&mut *coda.lock().unwrap());
+        for lavoro in lavori {
+            lavoro(p);
+        }
+    }
+
+    fn arrivo(sessione: &str, tipo: TipoEvento, sequenza: u64) -> Arrivo {
+        Arrivo { contenuto: Contenuto::Evento(ev(sessione, tipo)), sequenza, catena_mittente: Vec::new() }
+    }
+
+    /// Uno `Stop` come lo passa il tubo al gestore (`attesa`, poi l'evento coi dati) e il ciclo
+    /// eventi che gira: l'attesa, se aperta.
+    fn stop_con(p: &Ponte, g: &GestoreIsola, coda: &Coda, sessione: &str, sequenza: u64, dati: DatiEvento) -> Option<AttesaRisposta> {
+        let a = arrivo(sessione, TipoEvento::Stop, sequenza);
+        let attesa = g.attesa(&a, &dati);
+        g.evento_con_dati(a, dati);
+        esegui(p, coda);
+        attesa
+    }
+
+    fn stop(p: &Ponte, g: &GestoreIsola, coda: &Coda, sessione: &str, sequenza: u64) -> Option<AttesaRisposta> {
+        stop_con(p, g, coda, sessione, sequenza, DatiEvento::default())
+    }
+
+    fn impronta(sessione: &str) -> String {
+        claude::id_sessione(sessione)
+    }
+
+    fn stato_di(p: &Ponte, sessione: &str) -> Option<Stato> {
+        p.claude_sessioni.borrow().elenco().iter().find(|s| s.id == sessione).map(|s| s.stato)
+    }
+
+    fn al_lavoro(p: &Ponte, sessione: &str, sequenza: u64) {
+        p.claude_evento(ev(sessione, TipoEvento::UserPromptSubmit), sequenza, Instant::now());
+    }
+
+    /// Un contesto di collegamento sopra una cartella temporanea (come quello dei test di
+    /// `collegamento`): l'aiutante c'è, `settings.json` lo scrive il test.
+    fn contesto_di_prova(d: &tempfile::TempDir) -> Contesto {
+        let app = d.path().join("app");
+        std::fs::create_dir_all(&app).unwrap();
+        std::fs::write(app.join("assistente.exe"), b"").unwrap();
+        std::fs::write(app.join(NOME_AIUTANTE), b"").unwrap();
+        let file = d.path().join("claude").join("settings.json");
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        Contesto { file, exe: app.join("assistente.exe"), corto: |_| None, tubo: None }
+    }
+
+    #[test]
+    fn attesa_aperta_e_risposta_inviata() {
+        let (_s, p, _pillola, _d) = ponte_di_prova();
+        let (g, coda) = gestore_di_prova(true);
+        al_lavoro(&p, "s1", 1);
+        let attesa = stop(&p, &g, &coda, "s1", 10).expect("attesa aperta");
+        assert_eq!(attesa.durata, ATTESA_RISPOSTA);
+        assert_eq!(stato_di(&p, "s1"), Some(Stato::Fatto), "lo Stop è arrivato");
+        let casella = p.claude_casella_di(&impronta("s1")).expect("la casella");
+        assert_eq!((casella.id, casella.domanda, casella.esito, casella.non_ripreso), (Some(attesa.id), false, None, false));
+        assert_eq!(casella.fino.len(), 5, "«15:42»: {}", casella.fino);
+        assert_eq!(casella.fino.as_bytes()[2], b':');
+        assert!(p.claude_aspetta_risposta(&impronta("s1")));
+        assert_eq!(p.claude_invia_risposta(&impronta("s1"), attesa.id, "ciao", Instant::now()), EsitoRisposta::Inviata);
+        assert_eq!(attesa.risposta.try_recv(), Ok(RispostaUtente::Testo("ciao".into())));
+        assert_eq!(stato_di(&p, "s1"), Some(Stato::Lavora), "Claude riparte");
+        assert!(!p.claude_aspetta_risposta(&impronta("s1")), "l'attesa non c'è più");
+        assert_eq!(
+            p.claude_casella_di(&impronta("s1")),
+            Some(StatoCasella { id: None, domanda: false, fino: casella.fino.clone(), esito: Some(EsitoRisposta::Inviata), non_ripreso: false })
+        );
+        // Uno `Stop` che chiude con una domanda: la casella lo sa.
+        let con_domanda = DatiEvento { domanda: true, ..DatiEvento::default() };
+        let a2 = stop_con(&p, &g, &coda, "s2", 20, con_domanda).expect("attesa aperta");
+        let c2 = p.claude_casella_di(&impronta("s2")).unwrap();
+        assert_eq!((c2.id, c2.domanda), (Some(a2.id), true));
+    }
+
+    /// D9, P11: si risponde solo col collegamento aggiornato. Col `settings.json` illeggibile
+    /// «da aggiornare» è falso (non lo si commenta), ma la voce `Stop` nuova non c'è: niente
+    /// attese.
+    #[test]
+    fn flag_solo_col_collegamento_aggiornato() {
+        let (_s, p, _pillola, _d) = ponte_di_prova();
+        let d = tempfile::tempdir().unwrap();
+        let cx = contesto_di_prova(&d);
+        p.casa().aggiorna_config(|c| c.claude.collegato = true);
+        std::fs::write(&cx.file, "{ rotto").unwrap();
+        assert!(!p.collegamento_da_aggiornare(&cx), "con `!da_aggiornare` sarebbe stato vero");
+        assert!(!p.collegamento_aggiornato(&cx));
+        assert!(!p.rispondi_possibile(&cx));
+        p.controlla_all_avvio(&cx);
+        assert!(!p.claude_rispondi.load(Ordering::SeqCst));
+        // Collegato davvero (anteprima e conferma): si può rispondere, e il segnale lo dice.
+        std::fs::write(&cx.file, "{}").unwrap();
+        p.prepara_collegamento(&cx).unwrap();
+        assert!(matches!(p.conferma_collegamento(&cx), Ok(collegamento::Esito::Scritto)));
+        assert!(p.collegamento_aggiornato(&cx) && p.rispondi_possibile(&cx));
+        assert!(p.claude_rispondi.load(Ordering::SeqCst), "scritto dopo il collegamento");
+        // «Rispondi dall'isola» spento: no, anche col collegamento aggiornato.
+        p.casa().aggiorna_config(|c| c.claude.rispondi = false);
+        assert!(p.collegamento_aggiornato(&cx) && !p.rispondi_possibile(&cx));
+        p.controlla_all_avvio(&cx);
+        assert!(!p.claude_rispondi.load(Ordering::SeqCst));
+        p.casa().aggiorna_config(|c| c.claude.rispondi = true);
+        p.controlla_all_avvio(&cx);
+        assert!(p.claude_rispondi.load(Ordering::SeqCst), "all'avvio (e a «Riprova») si ricalcola");
+        // Scollegato: no.
+        p.scollega(&cx).unwrap();
+        assert!(!p.collegamento_aggiornato(&cx) && !p.claude_rispondi.load(Ordering::SeqCst));
+    }
+
+    /// H1-17: con l'interruttore spento nessuna attesa; lo `Stop` arriva lo stesso.
+    #[test]
+    fn nessuna_attesa_con_l_interruttore_spento() {
+        let (_s, p, _pillola, _d) = ponte_di_prova();
+        let d = tempfile::tempdir().unwrap();
+        let cx = contesto_di_prova(&d);
+        std::fs::write(&cx.file, "{}").unwrap();
+        p.prepara_collegamento(&cx).unwrap();
+        assert!(matches!(p.conferma_collegamento(&cx), Ok(collegamento::Esito::Scritto)));
+        p.casa().aggiorna_config(|c| c.claude.rispondi = false);
+        p.controlla_all_avvio(&cx);
+        let (g, coda) = gestore_con(p.claude_rispondi.clone());
+        al_lavoro(&p, "s1", 1);
+        assert!(stop(&p, &g, &coda, "s1", 10).is_none());
+        assert_eq!(stato_di(&p, "s1"), Some(Stato::Fatto), "lo Stop arriva lo stesso");
+        assert!(p.claude_casella_di(&impronta("s1")).is_none());
+        assert!(!p.claude_aspetta_risposta(&impronta("s1")));
+        // Riacceso: l'attesa si apre (il test può fallire).
+        p.casa().aggiorna_config(|c| c.claude.rispondi = true);
+        p.controlla_all_avvio(&cx);
+        assert!(stop(&p, &g, &coda, "s1", 11).is_some());
+    }
+
+    /// H1-17: col collegamento da aggiornare (voce `Stop` vecchia, che non sveglia) nessuna
+    /// attesa; lo `Stop` arriva lo stesso.
+    #[test]
+    fn nessuna_attesa_col_collegamento_da_aggiornare() {
+        let (_s, p, _pillola, _d) = ponte_di_prova();
+        let d = tempfile::tempdir().unwrap();
+        let cx = contesto_di_prova(&d);
+        // Collegato, ma senza le voci di questo programma.
+        p.casa().aggiorna_config(|c| c.claude.collegato = true);
+        std::fs::write(&cx.file, "{}").unwrap();
+        assert!(p.collegamento_da_aggiornare(&cx));
+        p.controlla_all_avvio(&cx);
+        let (g, coda) = gestore_con(p.claude_rispondi.clone());
+        al_lavoro(&p, "s1", 1);
+        assert!(stop(&p, &g, &coda, "s1", 10).is_none());
+        assert_eq!(stato_di(&p, "s1"), Some(Stato::Fatto));
+        assert!(p.claude_casella_di(&impronta("s1")).is_none());
+        // Aggiornato (anteprima e conferma): lo stesso gestore apre l'attesa (il test può fallire).
+        p.prepara_collegamento(&cx).unwrap();
+        assert!(matches!(p.conferma_collegamento(&cx), Ok(collegamento::Esito::Scritto)));
+        assert!(stop(&p, &g, &coda, "s1", 11).is_some());
+    }
+
+    /// D13: dopo lo `Stop` (sequenza 10) un evento della sessione arrivato dopo annulla l'attesa;
+    /// uno arrivato prima (sequenza 9) no.
+    #[test]
+    fn annullata_da_terminale_e_da_eventi() {
+        let (_s, p, _pillola, _d) = ponte_di_prova();
+        let (g, coda) = gestore_di_prova(true);
+        for (i, tipo) in [TipoEvento::UserPromptSubmit, TipoEvento::PreToolUse, TipoEvento::StopFailure, TipoEvento::SessionEnd].into_iter().enumerate() {
+            let s = format!("s{i}");
+            al_lavoro(&p, &s, 1);
+            let a = stop(&p, &g, &coda, &s, 10).expect("attesa aperta");
+            p.claude_evento(ev(&s, tipo), 9, Instant::now());
+            assert_eq!(a.risposta.try_recv(), Err(TryRecvError::Empty), "{tipo:?} con sequenza 9");
+            assert!(p.claude_aspetta_risposta(&impronta(&s)), "{tipo:?} con sequenza 9");
+            p.claude_evento(ev(&s, tipo), 11, Instant::now());
+            assert_eq!(a.risposta.try_recv(), Ok(RispostaUtente::Annulla), "{tipo:?}");
+            assert!(!p.claude_aspetta_risposta(&impronta(&s)), "{tipo:?}");
+        }
+        // Le notifiche no (Claude ne manda mentre aspetta).
+        let a = stop(&p, &g, &coda, "n", 20).unwrap();
+        let notifica = EventoHook { notifica: Some("idle_prompt".into()), ..ev("n", TipoEvento::Notification) };
+        p.claude_evento(notifica, 21, Instant::now());
+        assert_eq!(a.risposta.try_recv(), Err(TryRecvError::Empty));
+        assert!(p.claude_aspetta_risposta(&impronta("n")));
+    }
+
+    /// H1-6, D6: il tetto delle attese sta nel gestore. Alla quinta la più vecchia riceve
+    /// `Annulla` subito, sul thread della chiamata (il ciclo eventi non ha ancora girato).
+    #[test]
+    fn quinta_attesa_annulla_la_piu_vecchia() {
+        let (g, coda) = gestore_di_prova(true);
+        let nessuno = DatiEvento::default();
+        let attese: Vec<AttesaRisposta> =
+            (1..=5).map(|i| g.attesa(&arrivo(&format!("s{i}"), TipoEvento::Stop, i), &nessuno).expect("aperta")).collect();
+        assert_eq!(attese[0].risposta.try_recv(), Ok(RispostaUtente::Annulla), "la più vecchia, subito");
+        for a in &attese[1..] {
+            assert_eq!(a.risposta.try_recv(), Err(TryRecvError::Empty));
+        }
+        assert_eq!(coda.lock().unwrap().len(), 5, "il ciclo eventi non ha ancora girato");
+        let numeri = |g: &GestoreIsola| g.attese.lock().unwrap().iter().map(|(id, _, tx)| (*id, tx.is_some())).collect::<Vec<_>>();
+        let id = |i: usize| attese[i].id;
+        assert_eq!(numeri(&g), [(id(0), false), (id(1), true), (id(2), true), (id(3), true), (id(4), true)]);
+        // L'attesa annullata finisce nel tubo: il suo posto si libera.
+        g.attesa_finita(id(0));
+        assert_eq!(numeri(&g), [(id(1), true), (id(2), true), (id(3), true), (id(4), true)]);
+        // Un'altra finisce (risposta data): la sesta si apre senza annullare nessuno.
+        g.attesa_finita(id(2));
+        let sesta = g.attesa(&arrivo("s6", TipoEvento::Stop, 6), &nessuno).expect("aperta");
+        for a in [&attese[1], &attese[3], &attese[4], &sesta] {
+            assert_eq!(a.risposta.try_recv(), Err(TryRecvError::Empty));
+        }
+        // Una settima: di nuovo la più vecchia ancora viva.
+        let _settima = g.attesa(&arrivo("s7", TipoEvento::Stop, 7), &nessuno).expect("aperta");
+        assert_eq!(attese[1].risposta.try_recv(), Ok(RispostaUtente::Annulla));
+        // Fuori dallo `Stop` nessuna attesa.
+        assert!(g.attesa(&arrivo("s8", TipoEvento::PreToolUse, 8), &nessuno).is_none());
+    }
+
+    /// H1-4: un secondo `Stop` della stessa sessione annulla il primo; resta una sola attesa, e
+    /// la fine del primo nel tubo non chiude il secondo.
+    #[test]
+    fn nuovo_stop_annulla_il_precedente() {
+        let (_s, p, _pillola, _d) = ponte_di_prova();
+        let (g, coda) = gestore_di_prova(true);
+        let a1 = stop(&p, &g, &coda, "s1", 10).unwrap();
+        let a2 = stop(&p, &g, &coda, "s1", 12).unwrap();
+        assert_eq!(a1.risposta.try_recv(), Ok(RispostaUtente::Annulla));
+        assert_eq!(a2.risposta.try_recv(), Err(TryRecvError::Empty));
+        assert_eq!(p.claude_attese.borrow().len(), 1);
+        assert_eq!(p.claude_casella_di(&impronta("s1")).unwrap().id, Some(a2.id));
+        assert_eq!(g.attese.lock().unwrap().len(), 1, "nel gestore conta una volta");
+        g.attesa_finita(a1.id);
+        esegui(&p, &coda);
+        assert_eq!(p.claude_casella_di(&impronta("s1")).unwrap().id, Some(a2.id), "la fine del primo non chiude il secondo");
+        g.attesa_finita(a2.id);
+        esegui(&p, &coda);
+        assert!(p.claude_casella_di(&impronta("s1")).is_none());
+    }
+
+    /// H1-4: la risposta è legata a sessione e numero dell'attesa.
+    #[test]
+    fn risposta_a_sessione_o_id_sbagliati() {
+        let (_s, p, _pillola, _d) = ponte_di_prova();
+        let (g, coda) = gestore_di_prova(true);
+        let a1 = stop(&p, &g, &coda, "s1", 10).unwrap();
+        let a2 = stop(&p, &g, &coda, "s2", 11).unwrap();
+        let ora = Instant::now();
+        assert_eq!(p.claude_invia_risposta(&impronta("s2"), a1.id, "ciao", ora), EsitoRisposta::NonServePiu);
+        assert_eq!(p.claude_invia_risposta(&impronta("s1"), a2.id, "ciao", ora), EsitoRisposta::NonServePiu);
+        assert_eq!(p.claude_invia_risposta("0123456789abcdef", a1.id, "ciao", ora), EsitoRisposta::NonServePiu);
+        assert_eq!(a1.risposta.try_recv(), Err(TryRecvError::Empty));
+        assert_eq!(a2.risposta.try_recv(), Err(TryRecvError::Empty));
+        // Un numero già chiuso (il tubo ha finito l'attesa: il canale è caduto).
+        g.attesa_finita(a1.id);
+        esegui(&p, &coda);
+        assert_eq!(p.claude_invia_risposta(&impronta("s1"), a1.id, "ciao", ora), EsitoRisposta::NonServePiu);
+        assert_eq!(a1.risposta.try_recv(), Err(TryRecvError::Disconnected), "nulla è arrivato");
+        // L'altra resta e risponde.
+        assert_eq!(p.claude_casella_di(&impronta("s2")).unwrap().id, Some(a2.id));
+        assert_eq!(p.claude_invia_risposta(&impronta("s2"), a2.id, "ciao", ora), EsitoRisposta::Inviata);
+    }
+
+    /// Review 2: risposto nel terminale, la risposta tardiva dall'isola non parte; lo stesso se il
+    /// tubo ha già smesso di aspettare senza che il ponte lo sappia ancora.
+    #[test]
+    fn risposta_tardiva_non_parte() {
+        let (_s, p, _pillola, _d) = ponte_di_prova();
+        let (g, coda) = gestore_di_prova(true);
+        let a = stop(&p, &g, &coda, "s1", 10).unwrap();
+        p.claude_evento(ev("s1", TipoEvento::UserPromptSubmit), 11, Instant::now());
+        assert_eq!(a.risposta.try_recv(), Ok(RispostaUtente::Annulla));
+        assert_eq!(p.claude_invia_risposta(&impronta("s1"), a.id, "ciao", Instant::now()), EsitoRisposta::NonServePiu);
+        assert_eq!(a.risposta.try_recv(), Err(TryRecvError::Empty), "nessun testo parte");
+        let c = p.claude_casella_di(&impronta("s1")).expect("la casella lo dice");
+        assert_eq!((c.id, c.esito), (None, Some(EsitoRisposta::NonServePiu)));
+        // Il primo evento della sessione la chiude.
+        p.claude_evento(ev("s1", TipoEvento::PreToolUse), 12, Instant::now());
+        assert!(p.claude_casella_di(&impronta("s1")).is_none());
+        // Il tubo ha lasciato cadere il canale (scaduta, aiutante sparito), il ponte non lo sa ancora.
+        let b = stop(&p, &g, &coda, "s2", 20).unwrap();
+        let id_b = b.id;
+        g.attesa_finita(id_b); // dal gestore, senza far girare la coda
+        drop(b);
+        assert_eq!(p.claude_invia_risposta(&impronta("s2"), id_b, "ciao", Instant::now()), EsitoRisposta::NonServePiu);
+        assert_eq!(stato_di(&p, "s2"), Some(Stato::Fatto), "la sessione non va al lavoro");
+    }
+
+    /// H1-5: vuoto o troppo lungo dopo la pulizia non parte e l'attesa resta; i caratteri nascosti
+    /// e di direzione si tolgono prima di partire.
+    #[test]
+    fn testo_vuoto_o_troppo_lungo() {
+        let (_s, p, _pillola, _d) = ponte_di_prova();
+        let (g, coda) = gestore_di_prova(true);
+        let a = stop(&p, &g, &coda, "s1", 10).unwrap();
+        let imp = impronta("s1");
+        let ora = Instant::now();
+        assert_eq!(p.claude_invia_risposta(&imp, a.id, "  \u{200B} ", ora), EsitoRisposta::Vuota);
+        assert_eq!(p.claude_invia_risposta(&imp, a.id, &"a".repeat(5001), ora), EsitoRisposta::TroppoLunga);
+        assert_eq!(a.risposta.try_recv(), Err(TryRecvError::Empty), "nulla parte");
+        assert!(p.claude_aspetta_risposta(&imp), "l'attesa resta");
+        assert_eq!(stato_di(&p, "s1"), Some(Stato::Fatto));
+        assert_eq!(p.claude_invia_risposta(&imp, a.id, "a\r\nb\u{202E}", ora), EsitoRisposta::Inviata);
+        assert_eq!(a.risposta.try_recv(), Ok(RispostaUtente::Testo("a\nb".into())));
+    }
+
+    /// D17: inviata, ma nessun evento entro 60 s: la sessione torna *fatto* e la casella lo sa;
+    /// con un evento prima resta *lavora* e la casella sparisce. Nessuna sveglia a riposo.
+    #[test]
+    fn sessione_non_riparte_entro_60_s() {
+        let (_s, p, _pillola, _d) = ponte_di_prova();
+        let (g, coda) = gestore_di_prova(true);
+        let a = stop(&p, &g, &coda, "s1", 10).unwrap();
+        assert!(!p.sveglia_ripresa.running());
+        let t = Instant::now();
+        assert_eq!(p.claude_invia_risposta(&impronta("s1"), a.id, "ciao", t), EsitoRisposta::Inviata);
+        assert!(p.sveglia_ripresa.running(), "la sveglia dei 60 s");
+        // Un secondo Invio per la stessa attesa non parte e non cambia ciò che la casella dice.
+        assert_eq!(p.claude_invia_risposta(&impronta("s1"), a.id, "ancora", t), EsitoRisposta::NonServePiu);
+        assert_eq!(a.risposta.try_recv(), Ok(RispostaUtente::Testo("ciao".into())));
+        assert_eq!(a.risposta.try_recv(), Err(TryRecvError::Empty), "il secondo testo non parte");
+        assert_eq!(p.claude_casella_di(&impronta("s1")).unwrap().esito, Some(EsitoRisposta::Inviata));
+        p.claude_controlla_ripresa(t + Duration::from_secs(59));
+        assert_eq!(stato_di(&p, "s1"), Some(Stato::Lavora), "ancora presto");
+        assert!(!p.claude_casella_di(&impronta("s1")).unwrap().non_ripreso);
+        p.claude_controlla_ripresa(t + Duration::from_secs(61));
+        assert_eq!(stato_di(&p, "s1"), Some(Stato::Fatto), "di nuovo fatto");
+        let c = p.claude_casella_di(&impronta("s1")).unwrap();
+        assert_eq!((c.id, c.esito, c.non_ripreso), (None, Some(EsitoRisposta::Inviata), true));
+        assert!(!p.sveglia_ripresa.running(), "nulla da controllare: nessuna sveglia");
+        // Con un evento prima dei 60 s Claude è ripartito.
+        let b = stop(&p, &g, &coda, "s2", 20).unwrap();
+        let t2 = Instant::now();
+        assert_eq!(p.claude_invia_risposta(&impronta("s2"), b.id, "ciao", t2), EsitoRisposta::Inviata);
+        p.claude_evento(EventoHook { strumento: Some("Bash".into()), ..ev("s2", TipoEvento::PreToolUse) }, 21, t2 + Duration::from_secs(5));
+        p.claude_controlla_ripresa(t2 + Duration::from_secs(61));
+        assert_eq!(stato_di(&p, "s2"), Some(Stato::Lavora));
+        assert!(p.claude_casella_di(&impronta("s2")).is_none(), "lo stato della casella sparisce");
+        assert!(!p.sveglia_ripresa.running());
+    }
+
+    /// Il codice di produzione di `crates/assistente/src` (P19): ogni file fino al primo `mod test`,
+    /// senza gli elementi marcati `#[cfg(test)]` sopra di lui e senza `test_ui.rs`, che esiste solo
+    /// nei test.
+    fn sorgente_di_produzione() -> Vec<(String, String)> {
+        fn raccogli(d: &Path, v: &mut Vec<PathBuf>) {
+            for e in std::fs::read_dir(d).unwrap() {
+                let p = e.unwrap().path();
+                if p.is_dir() {
+                    raccogli(&p, v);
+                } else if p.extension().is_some_and(|x| x == "rs") {
+                    v.push(p);
+                }
+            }
+        }
+        let radice = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+        let mut file = Vec::new();
+        raccogli(&radice, &mut file);
+        file.sort();
+        file.into_iter()
+            .filter(|f| f.file_name().is_some_and(|n| n != "test_ui.rs"))
+            .map(|f| (f.strip_prefix(&radice).unwrap().display().to_string(), senza_test(&std::fs::read_to_string(&f).unwrap())))
+            .collect()
+    }
+
+    /// `mod test` in testa a una riga (non `mod test_ui`).
+    fn apre_mod_test(riga: &str) -> bool {
+        ["mod test", "pub mod test", "pub(crate) mod test"]
+            .iter()
+            .any(|inizio| riga.strip_prefix(inizio).is_some_and(|resto| resto.starts_with([' ', '{', ';'])))
+    }
+
+    fn senza_test(testo: &str) -> String {
+        let mut fuori = String::new();
+        let mut righe = testo.lines().peekable();
+        while let Some(r) = righe.next() {
+            if apre_mod_test(r) {
+                break;
+            }
+            if r.trim() == "#[cfg(test)]" {
+                if righe.peek().is_some_and(|prossima| apre_mod_test(prossima)) {
+                    break;
+                }
+                // L'elemento marcato: fino alla graffa che chiude (o al `;` di una riga sola).
+                let mut profondita = 0i32;
+                let mut aperto = false;
+                for r in righe.by_ref() {
+                    if !aperto && r.trim_start().starts_with("#[") {
+                        continue;
+                    }
+                    for c in r.chars() {
+                        match c {
+                            '{' => {
+                                profondita += 1;
+                                aperto = true;
+                            }
+                            '}' => profondita -= 1,
+                            _ => {}
+                        }
+                    }
+                    if (aperto && profondita <= 0) || (!aperto && r.trim_end().ends_with(';')) {
+                        break;
+                    }
+                }
+                continue;
+            }
+            fuori.push_str(r);
+            fuori.push('\n');
+        }
+        fuori
+    }
+
+    /// H1-3: `RispostaUtente::Testo` nasce in un solo punto, dentro `claude_invia_risposta`, e
+    /// questa ha un solo chiamante, il callback della casella (Task 6: fino ad allora nessuno).
+    #[test]
+    fn unico_produttore_del_testo() {
+        let sorgente = sorgente_di_produzione();
+        assert!(sorgente.iter().any(|(f, _)| f.ends_with("con_claude.rs")), "letti: {}", sorgente.len());
+        assert!(sorgente.iter().all(|(f, _)| !f.ends_with("test_ui.rs")));
+        let ago = concat!("RispostaUtente::", "Testo(");
+        let dove: Vec<&str> = sorgente.iter().flat_map(|(f, s)| s.matches(ago).map(move |_| f.as_str())).collect();
+        assert_eq!(dove.len(), 1, "{dove:?}");
+        let (_, con_claude) = sorgente.iter().find(|(f, _)| f.ends_with("con_claude.rs")).unwrap();
+        let definizione = concat!("fn claude_invia_", "risposta(");
+        let inizio = con_claude.find(definizione).expect("la definizione");
+        let corpo = &con_claude[inizio..];
+        let corpo = &corpo[..corpo.find("\n    }\n").expect("la fine della funzione")];
+        assert!(corpo.contains(ago), "il testo nasce dentro claude_invia_risposta");
+        let chiamata = concat!("claude_invia_", "risposta(");
+        let chiamate: usize = sorgente.iter().map(|(_, s)| s.matches(chiamata).count() - s.matches(definizione).count()).sum();
+        assert_eq!(chiamate, 0, "Task 5: nessun chiamante (il Task 6 aggiunge il callback della casella)");
+        // Il controllo esclude davvero i test: questo modulo ne contiene.
+        assert!(!con_claude.contains(concat!("fn unico_produttore_", "del_testo")));
+    }
+
+    /// H1-2: isola non apre mai il tubo come cliente (solo l'aiutante lanciato da Claude Code
+    /// scrive a Claude). `ricerca::Destinazione` non è quella del tubo: gli aghi su `Destinazione`
+    /// sono quelli che la indicano davvero (il percorso, il campo `server_atteso`, gli `use`).
+    #[test]
+    fn isola_non_apre_il_tubo_come_cliente() {
+        let sorgente = sorgente_di_produzione();
+        for (file, s) in &sorgente {
+            for ago in [
+                concat!("tubo::", "collega"),
+                concat!("tubo::", "Destinazione"),
+                concat!("tubo::", "Canale"),
+                concat!("use claude_hook::tubo::{", "Canale"),
+                concat!("Canale", "::"),
+                concat!("server_", "atteso"),
+                concat!("claude_hook::", "aiutante"),
+                concat!("barra::", "esegui"),
+            ] {
+                assert!(!s.contains(ago), "{file} contiene {ago}");
+            }
+            // Negli `use` di `claude_hook` non entrano i nomi del cliente.
+            for gruppo in s.split("use claude_hook::").skip(1) {
+                let gruppo = gruppo.split(';').next().unwrap_or_default();
+                for nome in ["Destinazione", "Canale", "collega"] {
+                    assert!(!gruppo.split(|c: char| !c.is_alphanumeric() && c != '_').any(|p| p == nome), "{file}: {gruppo}");
+                }
+            }
+        }
+    }
+
+    /// D19: con l'attesa la voce «Claude ha finito» ha «Rispondi» prima di «Apri il terminale»,
+    /// senza solo il terminale; «Rispondi» apre il pannello sulla casella come
+    /// `DallaPillola::Risposta`.
+    #[test]
+    fn rispondi_nella_coda() {
+        let (_s, p, _pillola, _d) = ponte_di_prova();
+        p.casa().aggiorna_config(|c| c.claude.collegato = true);
+        let (g, coda) = gestore_di_prova(true);
+        p.claude_evento(ev("s0", TipoEvento::PermissionRequest), 1, Instant::now());
+        al_lavoro(&p, "s1", 2);
+        let a = stop(&p, &g, &coda, "s1", 10).unwrap();
+        let fatto = claude::id_voci("s1")[2].clone();
+        let pulsanti = |p: &Ponte| p.attese.borrow().voce(&fatto).map(|v| v.pulsanti.clone());
+        let terminale = Pulsante::new(PULSANTE_TERMINALE, "Apri il terminale");
+        assert_eq!(pulsanti(&p), Some(vec![Pulsante::new(PULSANTE_RISPONDI, "Rispondi"), terminale.clone()]));
+        // Senza attesa (il segnale spento) solo il terminale.
+        let (spento, coda_spento) = gestore_di_prova(false);
+        al_lavoro(&p, "s2", 3);
+        assert!(stop(&p, &spento, &coda_spento, "s2", 11).is_none());
+        let fatto_s2 = claude::id_voci("s2")[2].clone();
+        assert_eq!(p.attese.borrow().voce(&fatto_s2).map(|v| v.pulsanti.clone()), Some(vec![terminale.clone()]));
+        // Pannello chiuso: il prossimo si apre come per `DallaPillola::Risposta`.
+        p.azione(&fatto, PULSANTE_RISPONDI);
+        assert_eq!(p.vista_richiesta.get(), Some("agenti"));
+        assert_eq!(p.sessione_richiesta.borrow().as_deref(), Some(impronta("s1").as_str()));
+        let dimentica = |p: &Ponte| {
+            p.vista_richiesta.set(None);
+            p.sessione_richiesta.borrow_mut().take();
+        };
+        dimentica(&p);
+        p.chiedi_risposta(&impronta("s1"));
+        assert_eq!((p.vista_richiesta.get(), p.sessione_richiesta.borrow().clone()), (Some("agenti"), Some(impronta("s1"))));
+        dimentica(&p);
+        // Pannello aperto (sulla Coda): passa alla pagina Agenti con la riga della sessione scelta.
+        let pannello = con_pannello(&p);
+        pannello.set_vista("coda".into());
+        p.vista_cambiata(&pannello);
+        p.azione(&fatto, PULSANTE_RISPONDI);
+        assert_eq!(pannello.get_vista(), "agenti");
+        let fuoco = pannello.get_elenco_fuoco();
+        assert!(fuoco > 0, "non la prima riga (chi aspetta un permesso)");
+        assert_eq!(p.elenco_righe.row_data(fuoco as usize).map(|r| r.id.to_string()), Some(impronta("s1")));
+        // Attesa chiusa: solo il terminale.
+        g.attesa_finita(a.id);
+        esegui(&p, &coda);
+        assert_eq!(pulsanti(&p), Some(vec![terminale]));
+    }
+
+    /// D19: il clic sulla pillola che mostra il fatto di una sessione con l'attesa apre la casella;
+    /// senza attesa la pagina Agenti come prima. Narrator lo dice.
+    #[test]
+    fn clic_sulla_pillola_apre_la_casella() {
+        use crate::arbitro::Mostra;
+        use crate::ponte::DallaPillola;
+        let (_s, p, pillola, _d) = ponte_di_prova();
+        let (g, coda) = gestore_di_prova(true);
+        al_lavoro(&p, "s1", 1);
+        let a = stop(&p, &g, &coda, "s1", 10).unwrap();
+        assert!(matches!(p.mostrato.borrow().as_ref().map(|v| v.mostra.clone()), Some(Mostra::Fatto { .. })));
+        assert_eq!(p.apertura_dalla_pillola(pillola.get_attivita_visibile()), DallaPillola::Risposta(impronta("s1")));
+        assert_eq!(pillola.get_nome_attivita(), "Claude ha finito, progetto-a. Invio per rispondere.");
+        g.attesa_finita(a.id);
+        esegui(&p, &coda);
+        assert_eq!(p.apertura_dalla_pillola(pillola.get_attivita_visibile()), DallaPillola::Vista("agenti"));
+        assert_eq!(pillola.get_nome_attivita(), "progetto-a, ha finito");
+    }
+
+    /// Review Focus 5: uscendo da isola (o chiudendo il tubo) ogni attesa riceve `Annulla` o il
+    /// suo canale cade; nessuna resta.
+    #[test]
+    fn uscita_di_isola_chiude_le_attese() {
+        let (_s, p, _pillola, _d) = ponte_di_prova();
+        let (g, coda) = gestore_di_prova(true);
+        let a1 = stop(&p, &g, &coda, "s1", 10).unwrap();
+        let a2 = stop(&p, &g, &coda, "s2", 11).unwrap();
+        p.claude_ferma_tubo();
+        for a in [&a1, &a2] {
+            assert!(matches!(a.risposta.try_recv(), Ok(RispostaUtente::Annulla) | Err(TryRecvError::Disconnected)));
+        }
+        assert!(p.claude_attese.borrow().is_empty());
+        assert!(p.claude_casella_di(&impronta("s1")).is_none() && p.claude_casella_di(&impronta("s2")).is_none());
+        assert_eq!(p.claude_invia_risposta(&impronta("s1"), a1.id, "ciao", Instant::now()), EsitoRisposta::NonServePiu);
     }
 }

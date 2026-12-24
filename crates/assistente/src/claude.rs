@@ -37,6 +37,9 @@ pub const PERMESSI_RISOLVIBILI: bool = true;
 pub const PULSANTE_NEGA: &str = "nega";
 pub const PULSANTE_CONSENTI: &str = "consenti";
 pub const PULSANTE_TERMINALE: &str = "terminale";
+/// «Rispondi» sulla voce «Claude ha finito» finché la sessione aspetta una risposta dall'isola
+/// (H1, D19): apre la pagina Agenti sulla casella della sessione.
+pub const PULSANTE_RISPONDI: &str = "claude.rispondi";
 /// La voce informativa «non trovo il terminale»: un clic su «Apri il terminale» non ha trovato
 /// nessuna finestra (o Windows non l'ha portata davanti). Sparisce da sola.
 pub const ID_TERMINALE_MANCANTE: &str = "claude.terminale.mancante";
@@ -216,8 +219,16 @@ pub fn frase_errore_claude(e: &str) -> &'static str {
 
 /// La voce «In attesa» di una sessione, se ne merita una: chi aspetta e chi si è fermato per un
 /// errore (*attenzione*), chi ha finito e non è stato ancora guardato (*informazione*). Chi lavora
-/// e chi ha finito ed è stato visto non ne ha.
+/// e chi ha finito ed è stato visto non ne ha. Senza attesa di risposta (il ponte usa
+/// `voce_sessione_con`, che la conosce).
+#[cfg(test)]
 pub fn voce_sessione(s: &Sessione, ora: Instant) -> Option<Voce> {
+    voce_sessione_con(s, ora, false)
+}
+
+/// Come `voce_sessione`; con `risposta` (la sessione aspetta una risposta dall'isola, H1) la voce
+/// «Claude ha finito» porta anche «Rispondi», prima di «Apri il terminale».
+pub fn voce_sessione_con(s: &Sessione, ora: Instant, risposta: bool) -> Option<Voce> {
     let [aspetta, errore, fatto] = id_voci(&s.id);
     let cartella = nome_visto(&s.titolo, &s.cartella);
     let (id, livello, titolo, dettaglio) = match (s.stato, s.vista) {
@@ -241,9 +252,12 @@ pub fn voce_sessione(s: &Sessione, ora: Instant) -> Option<Voce> {
         ),
         (Stato::Lavora, _) | (Stato::Fatto, true) => return None,
     };
-    // Chi aspetta e chi ha finito possono portare davanti il suo terminale; l'errore no.
+    // Chi aspetta e chi ha finito possono portare davanti il suo terminale; l'errore no. Chi ha
+    // finito e aspetta una risposta dall'isola ha prima «Rispondi».
+    let terminale = Pulsante::new(PULSANTE_TERMINALE, "Apri il terminale");
     let pulsanti = match s.stato {
-        Stato::TiAspetta | Stato::Fatto => vec![Pulsante::new(PULSANTE_TERMINALE, "Apri il terminale")],
+        Stato::Fatto if risposta => vec![Pulsante::new(PULSANTE_RISPONDI, "Rispondi"), terminale],
+        Stato::TiAspetta | Stato::Fatto => vec![terminale],
         _ => vec![],
     };
     Some(Voce {
@@ -1165,6 +1179,25 @@ mod test {
         let errore = EventoHook { errore: Some("rate_limit".into()), ..ev("a", TipoEvento::StopFailure) };
         con(&mut s, errore, t);
         assert!(voce_sessione(prima(&s), t).unwrap().pulsanti.is_empty(), "l'errore non ha il pulsante");
+    }
+
+    /// H1, D19: con un'attesa di risposta aperta la voce «Claude ha finito» ha «Rispondi» prima di
+    /// «Apri il terminale»; le altre voci non cambiano.
+    #[test]
+    fn rispondi_solo_sul_fatto_con_l_attesa() {
+        let t = Instant::now();
+        let apri = Pulsante::new(PULSANTE_TERMINALE, "Apri il terminale");
+        let rispondi = Pulsante::new(PULSANTE_RISPONDI, "Rispondi");
+        let mut s = Sessioni::new();
+        con(&mut s, ev("a", TipoEvento::Stop), t);
+        assert_eq!(voce_sessione_con(prima(&s), t, true).unwrap().pulsanti, vec![rispondi, apri.clone()]);
+        assert_eq!(voce_sessione_con(prima(&s), t, false).unwrap().pulsanti, vec![apri.clone()]);
+        assert_eq!(voce_sessione_con(prima(&s), t, false), voce_sessione(prima(&s), t));
+        con(&mut s, ev("a", TipoEvento::PermissionRequest), t);
+        assert_eq!(voce_sessione_con(prima(&s), t, true).unwrap().pulsanti, vec![apri], "chi aspetta un permesso no");
+        let errore = EventoHook { errore: Some("rate_limit".into()), ..ev("a", TipoEvento::StopFailure) };
+        con(&mut s, errore, t);
+        assert!(voce_sessione_con(prima(&s), t, true).unwrap().pulsanti.is_empty());
     }
 
     #[test]

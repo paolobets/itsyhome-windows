@@ -396,6 +396,14 @@ pub struct ConfigClaude {
     pub ultimo_cinque_ore: Option<LimiteVisto>,
     #[serde(deserialize_with = "o_predefinito")]
     pub ultimo_sette_giorni: Option<LimiteVisto>,
+    /// «Rispondi dall'isola» (H1, D18): una sessione ferma si può riprendere scrivendo nella
+    /// pagina Agenti. Acceso di serie; spento, nessuna attesa si apre e `settings.json` non si
+    /// tocca.
+    #[serde(default = "vero", deserialize_with = "o_vero")]
+    pub rispondi: bool,
+    /// Lo storico dei lavori finiti (H1, D18): acceso di serie.
+    #[serde(default = "vero", deserialize_with = "o_vero")]
+    pub storico: bool,
     /// Le chiavi che questa versione non conosce (H1.a).
     #[serde(flatten)]
     pub extra: Extra,
@@ -432,6 +440,8 @@ impl Default for ConfigClaude {
             aggiornamento_ignorato: false,
             ultimo_cinque_ore: None,
             ultimo_sette_giorni: None,
+            rispondi: true,
+            storico: true,
             extra: Extra::new(),
         }
     }
@@ -880,11 +890,26 @@ mod test {
             attese(&[
                 "collegato", "sogliaLimite", "sogliaSpesa", "limitiAvvisati", "spesaAvvisata",
                 "insolitaAvvisata", "aggiornamentoIgnorato", "ultimoCinqueOre", "ultimoSetteGiorni",
+                "rispondi", "storico",
             ])
         );
         assert_eq!(chiavi(&v["focus"]), attese(&["scelta", "modalita", "corsa", "guardiano", "oggi"]));
         assert_eq!(chiavi(&v["focus"]["guardiano"]), attese(&["sempre", "siti", "parole", "respiro", "permessoMin"]));
         assert_eq!(chiavi(&v["focus"]["oggi"]), attese(&["data", "fermate", "indietro", "comunque"]));
+    }
+
+    /// H1, D18: «Rispondi dall'isola» e lo storico sono accesi di serie, anche per un file di prima
+    /// senza le chiavi e con un valore storto.
+    #[test]
+    fn rispondi_e_storico_di_serie() {
+        let c = ConfigClaude::default();
+        assert!(c.rispondi && c.storico, "di serie");
+        let letta: ConfigClaude = serde_json::from_value(json!({ "collegato": true })).unwrap();
+        assert!(letta.rispondi && letta.storico, "assenti: veri");
+        let storta: ConfigClaude = serde_json::from_value(json!({ "rispondi": "x", "storico": 3 })).unwrap();
+        assert!(storta.rispondi && storta.storico, "storti: veri");
+        let spenta: ConfigClaude = serde_json::from_value(json!({ "rispondi": false, "storico": false })).unwrap();
+        assert!(!spenta.rispondi && !spenta.storico);
     }
 
     /// H1-16 (D1): un file che non è un oggetto JSON si mette da parte come `assistente.json.rotto`

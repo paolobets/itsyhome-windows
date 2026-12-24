@@ -197,6 +197,19 @@ impl Sessioni {
         vec![Cambio::Cambiata(id.to_owned())]
     }
 
+    /// La risposta mandata dall'isola non ha svegliato Claude (H1, D17): la sessione `id`, messa al
+    /// lavoro da `segna_al_lavoro(id, dal)`, torna allo stato `prima`. Solo se lavora ancora e
+    /// nessun evento è arrivato da allora (`ultimo == dal`): un evento dice che Claude è ripartito.
+    pub fn annulla_al_lavoro(&mut self, id: &str, dal: Instant, prima: Stato) -> Vec<Cambio> {
+        let Some(s) = self.v.iter_mut().find(|s| s.sessione_è(id)) else { return Vec::new() };
+        if s.stato != Stato::Lavora || s.ultimo != dal {
+            return Vec::new();
+        }
+        s.stato = prima;
+        s.lavora_da = None;
+        vec![Cambio::Cambiata(id.to_owned())]
+    }
+
     /// Il titolo che la barra di stato dà alla sessione `id`: l'ultimo non vuoto vince, uno assente
     /// (o vuoto) non cancella quello di prima. Vale solo per una sessione già nota (la barra non ne
     /// crea) e non tocca `ultimo`: non è un segno di vita degli hook, quindi non sposta l'ordine né
@@ -316,6 +329,30 @@ mod test {
         // Già al lavoro: niente, e `lavora_da` non riparte.
         assert!(s.segna_al_lavoro("a", dopo + Duration::from_secs(5)).is_empty());
         assert_eq!(s.elenco()[0].lavora_da, Some(dopo));
+    }
+
+    /// H1, D17: la risposta dall'isola non ha svegliato Claude. Senza eventi da `segna_al_lavoro`
+    /// la sessione torna com'era; con un evento in mezzo è ripartita davvero e resta.
+    #[test]
+    fn annulla_al_lavoro_solo_senza_eventi() {
+        let t = Instant::now();
+        let mut s = Sessioni::new();
+        s.ricevi(&ev("a", TipoEvento::Stop), t);
+        let dopo = t + Duration::from_secs(3);
+        assert_eq!(s.segna_al_lavoro("a", dopo), vec![Cambio::Cambiata("a".into())]);
+        assert_eq!(stato(&s, "a"), Some(Stato::Lavora));
+        assert_eq!(s.annulla_al_lavoro("a", dopo, Stato::Fatto), vec![Cambio::Cambiata("a".into())]);
+        let x = s.elenco()[0];
+        assert_eq!((x.stato, x.lavora_da, x.strumento.as_deref()), (Stato::Fatto, None, None));
+        // Già tornata: niente.
+        assert!(s.annulla_al_lavoro("a", dopo, Stato::Fatto).is_empty());
+        // Un evento a `dopo + 1 s` in mezzo: Claude è ripartito, nessun cambio.
+        s.segna_al_lavoro("a", dopo);
+        s.ricevi(&EventoHook { strumento: Some("Bash".into()), ..ev("a", TipoEvento::PreToolUse) }, dopo + Duration::from_secs(1));
+        assert!(s.annulla_al_lavoro("a", dopo, Stato::Fatto).is_empty());
+        assert_eq!(stato(&s, "a"), Some(Stato::Lavora));
+        // Sessione sconosciuta: niente.
+        assert!(s.annulla_al_lavoro("b", dopo, Stato::Fatto).is_empty());
     }
 
     #[test]

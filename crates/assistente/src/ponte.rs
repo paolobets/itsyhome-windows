@@ -71,6 +71,9 @@ pub enum DallaPillola {
     /// Ripiego: un permesso senza riga nella pagina Agenti (la sessione non c'è più, Claude
     /// scollegato) si apre sulla Coda, già aperto alla sua posizione (testo intero; dec. 11).
     PermessoInCoda(i32),
+    /// H1 (D19): sulla pagina Agenti con la riga di questa sessione (l'impronta) scelta: la
+    /// sessione ha finito e aspetta una risposta dall'isola, la casella sta lì.
+    Risposta(String),
     /// Sulla Panoramica.
     Panoramica,
 }
@@ -969,6 +972,17 @@ pub struct Ponte {
     /// I permessi che Claude Code ha chiesto e aspettano una risposta (M3, Task 5): numero del
     /// permesso → chi l'ha chiesto e dove mandare la decisione. Al più 16.
     claude_permessi: RefCell<HashMap<u64, con_claude::Pendente>>,
+    /// Le attese di risposta aperte (H1, Task 5): `session_id` → l'attesa (al più una per
+    /// sessione; il tetto di 4 lo tiene il gestore del tubo). Nessun contenuto.
+    claude_attese: RefCell<HashMap<String, con_claude::AttesaAperta>>,
+    /// Ciò che la casella di una sessione dice dopo l'Invio (P14), finché non arriva il primo
+    /// evento della sessione: inviata (con la ripresa da controllare) o non più servita.
+    claude_dopo_invio: RefCell<HashMap<String, con_claude::DopoInvio>>,
+    /// Si può rispondere dall'isola (D8, D9): «Rispondi dall'isola» acceso e collegamento
+    /// aggiornato. Lo scrive il ponte, lo legge il gestore del tubo sul thread della connessione.
+    claude_rispondi: Arc<std::sync::atomic::AtomicBool>,
+    /// La sveglia singola dei 60 s dopo un Invio (D17): Claude è ripartito?
+    sveglia_ripresa: slint::Timer,
     /// Da quando «Consenti» risponde dopo un cambio della voce mostrata.
     claude_armamento: RefCell<con_claude::Armamento>,
     /// L'anteprima che l'utente sta leggendo (M3, Task 7B): la conferma rilegge il file, rifà
@@ -1189,7 +1203,11 @@ pub fn collega(
         timer_pagina_focus: slint::Timer::default(),
         claude_ordine: RefCell::new(Vec::new()),
         claude_permessi: RefCell::new(HashMap::new()),
-        claude_armamento: RefCell::new(con_claude::Armamento::nuovo()),
+        claude_attese: RefCell::new(HashMap::new()),
+        claude_dopo_invio: RefCell::new(HashMap::new()),
+        claude_rispondi: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+        sveglia_ripresa: slint::Timer::default(),
+        claude_armamento:RefCell::new(con_claude::Armamento::nuovo()),
         claude_preparato: RefCell::new(None),
         claude_generazione: Cell::new(0),
         sveglia_claude: slint::Timer::default(),
@@ -1555,6 +1573,10 @@ impl Ponte {
         let tra = arbitro.prossimo_cambio(&attese, &fatti, ora);
         let mut vista = pillola::da_mostra(umore, &m, &attese, &attivita, &fatti);
         vista.non_disturbare = self.non_disturbare.get();
+        // H1 (D19): il fatto di una sessione che aspetta una risposta dall'isola lo dice a Narrator.
+        if let Mostra::Fatto { id, .. } = &vista.mostra {
+            vista.rispondi = vista.modulo == "agenti" && self.claude_aspetta_risposta(id);
+        }
         // G1.5: la copertina della Musica è un pulsante, col nome per Narrator.
         #[cfg(any(windows, test))]
         if pillola::mostra_musica(&vista) {
@@ -2508,6 +2530,11 @@ impl Ponte {
                 None => DallaPillola::Panoramica,
             },
             Mostra::Attenzione { voce_id } => attese.voce(voce_id).map_or(DallaPillola::Panoramica, pagina),
+            // H1 (D19): il fatto di una sessione che aspetta una risposta dall'isola apre la sua
+            // casella (l'id del fatto di Agenti è l'impronta della sessione).
+            Mostra::Fatto { id, .. } if attivita_visibile && v.modulo == "agenti" && self.claude_aspetta_risposta(id) => {
+                DallaPillola::Risposta(id.clone())
+            }
             // Un modulo senza pagina (la Musica) apre la Panoramica, dove sta la sua carta.
             Mostra::Fatto { .. } | Mostra::Attivita { .. }
                 if attivita_visibile

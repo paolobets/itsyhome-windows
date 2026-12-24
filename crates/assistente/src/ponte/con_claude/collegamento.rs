@@ -222,6 +222,8 @@ impl Ponte {
         if let Some(tubo) = cx.tubo.clone() {
             super::avvia_con(self, tubo);
         }
+        // Le voci appena scritte sono quelle giuste: da qui si può rispondere (se acceso).
+        self.aggiorna_rispondi(cx);
         Ok(Esito::Scritto)
     }
 
@@ -258,6 +260,7 @@ impl Ponte {
     /// le voci del collegamento.
     fn spegni_collegamento(&self) {
         *self.claude_preparato.borrow_mut() = None;
+        self.claude_rispondi.store(false, std::sync::atomic::Ordering::SeqCst);
         self.claude_ferma_tubo();
         self.casa.aggiorna_config(|c| {
             c.claude.collegato = false;
@@ -282,9 +285,33 @@ impl Ponte {
         installa::stato(&v, &cx.piano()) != Stato::Aggiornato
     }
 
+    /// Il collegamento è come lo scriverebbe questo programma (D9, P11): collegato, `settings.json`
+    /// leggibile e le voci giuste (compresa la voce `Stop` che sveglia Claude). Positivo: un file
+    /// illeggibile dà `false` (mentre `collegamento_da_aggiornare` non lo commenta e dà `false`
+    /// anche lui).
+    pub fn collegamento_aggiornato(&self, cx: &Contesto) -> bool {
+        if !self.casa.con_config(|c| c.claude.collegato) {
+            return false;
+        }
+        installa::leggi(&cx.file).is_ok_and(|v| installa::stato(&v, &cx.piano()) == Stato::Aggiornato)
+    }
+
+    /// Si può rispondere dall'isola (D9): «Rispondi dall'isola» acceso e collegamento aggiornato.
+    pub fn rispondi_possibile(&self, cx: &Contesto) -> bool {
+        self.casa.con_config(|c| c.claude.rispondi) && self.collegamento_aggiornato(cx)
+    }
+
+    /// Il segnale che il gestore del tubo legge per aprire le attese (D8): ricalcolato all'avvio
+    /// (e a «Riprova»), dopo il collegamento o l'aggiornamento e allo scollegamento.
+    fn aggiorna_rispondi(&self, cx: &Contesto) {
+        self.claude_rispondi.store(self.rispondi_possibile(cx), std::sync::atomic::Ordering::SeqCst);
+    }
+
     /// All'avvio: se il collegamento va aggiornato lo si dice con una voce informativa. Non scrive
     /// mai nulla.
     pub fn controlla_all_avvio(&self, cx: &Contesto) {
+        // H1 (D9): si può rispondere dall'isola solo con le voci giuste.
+        self.aggiorna_rispondi(cx);
         // «Archivia» detto una volta: non si ripete a ogni avvio (chi vuole solo una parte
         // dell'integrazione ha tolto le voci di proposito); tornerà dopo un nuovo collega/scollega.
         if self.casa.con_config(|c| c.claude.aggiornamento_ignorato) {

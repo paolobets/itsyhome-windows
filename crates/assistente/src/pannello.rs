@@ -750,6 +750,7 @@ impl Apertura {
             DallaPillola::Vista(vista) => self.ponte.chiedi_vista(vista),
             DallaPillola::Permesso(voce) => self.ponte.chiedi_permesso(&voce),
             DallaPillola::PermessoInCoda(indice) => pannello.invoke_apri_coda_su(indice),
+            DallaPillola::Risposta(impronta) => self.ponte.chiedi_risposta(&impronta),
             DallaPillola::Panoramica => {}
         }
         // Parte con l'umore della pillola; il ponte glielo aggiorna appena la pillola è sparita.

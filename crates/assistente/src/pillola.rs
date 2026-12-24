@@ -82,6 +82,10 @@ pub struct VistaPillola {
     /// G2 (D4, C2): il conto alla rovescia dell'attività (il Focus), copiato dall'attività: il
     /// cronometro mostra il tempo che resta invece di quello trascorso. `None` per tutto il resto.
     pub rovescia: Option<Rovescia>,
+    /// H1 (D19): il fatto mostrato è di una sessione che aspetta una risposta dall'isola; il nome
+    /// per Narrator lo dice («Invio per rispondere»). Lo scrive chi sceglie la vista
+    /// (`Ponte::scegli_pillola`).
+    pub rispondi: bool,
 }
 
 impl VistaPillola {
@@ -111,6 +115,7 @@ impl VistaPillola {
             nome_altre: String::new(),
             non_disturbare: false,
             rovescia: None,
+            rispondi: false,
         }
     }
 
@@ -271,6 +276,10 @@ pub fn nome_parlato(v: &VistaPillola, ora: Instant) -> String {
         let modulo = crate::moduli::disponibili().iter().find(|m| m.id == v.modulo).map_or(v.modulo, |m| m.nome);
         let resto = if v.dettaglio.is_empty() { String::new() } else { format!("{}, ", v.dettaglio) };
         return format!("{modulo}, {}, {resto}mancano {}", v.nome, durata_parlata(rimasto(r, ora)));
+    }
+    // H1 (D19): il fatto di una sessione che aspetta una risposta dall'isola dice come rispondere.
+    if matches!(v.mostra, Mostra::Fatto { .. }) && v.rispondi {
+        return format!("Claude ha finito, {}. Invio per rispondere.", v.nome);
     }
     let durata = match v.mostra {
         Mostra::Attivita { .. } => v.dal.map(|d| ora.saturating_duration_since(d)),
@@ -867,6 +876,20 @@ mod test {
         // UX A23: «ha finito in 4:14», la durata nel testo e non da sola a destra.
         assert_eq!(v.dettaglio, "ha finito in 4:14");
         assert_eq!((cronometro(&v, t), nome_parlato(&v, t)), (String::new(), "blog, ha finito in 4 minuti".to_owned()));
+    }
+
+    /// H1, D19: il fatto di una sessione che aspetta una risposta dall'isola lo dice a Narrator;
+    /// senza `rispondi` la frase resta quella di sempre.
+    #[test]
+    fn nome_parlato_con_risposta() {
+        let t = Instant::now();
+        let f = [fatto("f", "my-shop", t, None)];
+        let m = Arbitro::default().scegli(&Attese::default(), &[], &f, &["agenti"], false, t);
+        let mut v = da_mostra(Umore::Tranquillo, &m, &Attese::default(), &[], &f);
+        assert!(!v.rispondi, "di serie no");
+        assert_eq!(nome_parlato(&v, t), "my-shop, ha finito");
+        v.rispondi = true;
+        assert_eq!(nome_parlato(&v, t), "Claude ha finito, my-shop. Invio per rispondere.");
     }
 
     /// Giro grafico, Task 4 (A4): il nome della sessione ha un minimo garantito (88 px, ellissi
