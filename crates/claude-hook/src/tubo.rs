@@ -19,8 +19,8 @@
 //!   `permissionDecision`, `continue` non hanno effetto, **ma** `additionalContext` e
 //!   `systemMessage` dell'output arrivano a Claude al turno dopo. Per questo l'aiutante non stampa
 //!   mai nulla su stdout fuori dalla risposta a un `PermissionRequest`. L'unica altra uscita è il
-//!   risveglio dopo uno `Stop` (H1): testo su stderr e codice 2 (voce `asyncRewake`, vedi
-//!   `installa`), solo dopo `Attendi` e il testo dell'utente arrivati da questo tubo.
+//!   risveglio dopo uno `Stop` (H1): testo su stderr e codice 2 (con la voce `Stop` asincrona che
+//!   installerà il Task 4, H1: finché non c'è, lo `Stop` installato non sveglia nessuno), solo dopo `Attendi` e il testo dell'utente arrivati da questo tubo.
 //! - `PermissionRequest`: `hookSpecificOutput.decision.behavior` `"allow"`/`"deny"`, `message` solo
 //!   con `"deny"`; un'uscita 2 non conta.
 //!
@@ -1076,7 +1076,9 @@ mod server {
             }
         };
         if let Some(r) = risposta {
-            // Un testo oltre il limite l'aiutante lo scarterebbe: vale un annullo.
+            // Qui si controlla solo la dimensione (`in_byte`): un testo oltre `RISPOSTA_MASSIMA`
+            // vale un annullo. Un testo non pulito, vuoto o oltre i 5000 caratteri ma sotto il
+            // limite viene mandato e poi scartato dall'aiutante (`Niente`): per Claude è lo stesso.
             if let Some(b) = r.in_byte().or_else(|| RispostaUtente::Annulla.in_byte()) {
                 let _ = sys::scrivi(h, &b, TEMPO_LETTURA, Some(&ctx.fermo_ev));
             }

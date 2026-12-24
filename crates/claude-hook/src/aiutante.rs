@@ -26,7 +26,10 @@ pub const TEMPO_BARRA: Duration = Duration::from_millis(40);
 
 /// Che cosa l'aiutante fa uscire per Claude Code, deciso solo da `esito_con`. Lo scrive solo
 /// `principale`.
-#[derive(Debug, PartialEq, Eq)]
+///
+/// Il `Debug` è scritto a mano (spec §1.5): mostra solo le lunghezze, mai il testo dell'utente né
+/// il JSON della decisione.
+#[derive(PartialEq, Eq)]
 pub enum Uscita {
     /// Niente su stdout né su stderr, codice 0: Claude Code prosegue come se l'hook non ci fosse.
     Niente,
@@ -35,6 +38,16 @@ pub enum Uscita {
     /// Su stderr, codice 2: il testo che sveglia Claude Code dopo uno `Stop` (solo da
     /// `testo_risveglio`).
     Risveglio(String),
+}
+
+impl std::fmt::Debug for Uscita {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Uscita::Niente => f.write_str("Niente"),
+            Uscita::Decisione(t) => write!(f, "Decisione({} byte)", t.len()),
+            Uscita::Risveglio(t) => write!(f, "Risveglio({} caratteri)", t.chars().count()),
+        }
+    }
 }
 
 /// Il corpo di `isola-hook.exe` (e dell'esempio di prova `aiutante_prova`, che cambia solo la
@@ -393,6 +406,20 @@ mod test {
         ] {
             assert_eq!(esito_verso(STOP, messaggi), Uscita::Niente, "{caso}");
         }
+    }
+
+    #[test]
+    fn debug_di_uscita_senza_il_testo() {
+        let segreto = "password-di-prova-123";
+        let r = Uscita::Risveglio(segreto.to_string());
+        let d = Uscita::Decisione(format!("{{\"message\":\"{segreto}\"}}"));
+        for u in [&r, &d, &Uscita::Niente] {
+            for t in [format!("{u:?}"), format!("{u:#?}")] {
+                assert!(!t.contains(segreto), "il Debug mostra il testo: {t}");
+            }
+        }
+        assert_eq!(format!("{r:?}"), "Risveglio(21 caratteri)");
+        assert_eq!(format!("{:?}", Uscita::Niente), "Niente");
     }
 
     #[test]
