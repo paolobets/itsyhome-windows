@@ -837,6 +837,15 @@ impl Ponte {
             let mut s = self.claude_sessioni.borrow_mut();
             s.ricevi(&e, ora)
         };
+        // Una sessione scalzata dal limite delle 16 (non quella dell'evento, la cui fine segue D13
+        // con la sequenza) non lascia la sua attesa orfana (revisione finale H1, m5).
+        for c in &cambi {
+            if let Cambio::Tolta(id) = c {
+                if *id != e.sessione {
+                    self.claude_togli_attesa(id);
+                }
+            }
+        }
         self.claude_cambiate(&cambi, ora);
     }
 
@@ -1230,6 +1239,8 @@ impl Ponte {
     fn claude_scadute(&self, ora: Instant) {
         let tolte = self.claude_sessioni.borrow_mut().scadute(ora);
         for id in &tolte {
+            // Anche la sua attesa, se c'è (m5: nessuna attesa orfana).
+            self.claude_togli_attesa(id);
             self.togli_voci_sessione(id);
         }
         self.arma_sveglia_claude(ora);
@@ -1768,6 +1779,16 @@ impl Ponte {
                 _ => None,
             }
         };
+        if let Some(a) = tolta {
+            let _ = a.tx.send(RispostaUtente::Annulla);
+        }
+    }
+
+    /// La sessione `id` non c'è più (scalzata dal limite delle 16 o scaduta, senza `SessionEnd`):
+    /// la sua attesa riceve `Annulla` e non tiene più un posto del tetto né l'aiutante vivo per
+    /// 30 min (revisione finale H1, m5). Voci e pillola le aggiorna chi toglie la sessione.
+    fn claude_togli_attesa(&self, id: &str) {
+        let tolta = self.claude_attese.borrow_mut().remove(id);
         if let Some(a) = tolta {
             let _ = a.tx.send(RispostaUtente::Annulla);
         }
@@ -4878,6 +4899,32 @@ mod test {
         assert_eq!(a1.risposta.try_recv(), Ok(RispostaUtente::Annulla), "la prima, subito");
         assert_eq!(a2.risposta.try_recv(), Err(TryRecvError::Empty));
         assert_eq!(g.attese.lock().unwrap().iter().map(|(id, _, _)| *id).collect::<Vec<_>>(), [a2.id]);
+    }
+
+    /// Revisione finale H1, m5: una sessione con l'attesa aperta, scalzata oltre le 16 senza
+    /// `SessionEnd`, non lascia l'attesa orfana: riceve `Annulla`, il posto si libera e «Rispondi»
+    /// non resta per una riga che non c'è più.
+    #[test]
+    fn sessione_scalzata_annulla_la_sua_attesa() {
+        let (_s, p, _pillola, _d) = ponte_di_prova();
+        let (g, coda) = gestore_di_prova(true);
+        al_lavoro(&p, "s1", 1);
+        let a = stop(&p, &g, &coda, "s1", 10).unwrap();
+        assert!(p.claude_aspetta_risposta(&impronta("s1")));
+        for i in 2..=17 {
+            al_lavoro(&p, &format!("s{i}"), 10 + i);
+        }
+        assert!(stato_di(&p, "s1").is_none(), "s1 scalzata");
+        assert_eq!(a.risposta.try_recv(), Ok(RispostaUtente::Annulla));
+        assert!(p.claude_attese.borrow().is_empty());
+        assert!(!p.claude_aspetta_risposta(&impronta("s1")));
+        assert!(p.claude_casella_di(&impronta("s1")).is_none());
+        // Lo stesso per una sessione che scade in silenzio con l'attesa aperta.
+        let b = stop(&p, &g, &coda, "s20", 40).unwrap();
+        p.claude_scadute(Instant::now() + Duration::from_secs(31 * 60));
+        assert!(stato_di(&p, "s20").is_none(), "s20 scaduta");
+        assert_eq!(b.risposta.try_recv(), Ok(RispostaUtente::Annulla));
+        assert!(!p.claude_aspetta_risposta(&impronta("s20")));
     }
 
     /// H1-4: un secondo `Stop` della stessa sessione annulla il primo; resta una sola attesa, e
