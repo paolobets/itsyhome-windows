@@ -61,8 +61,9 @@ pub(super) const ARMAMENTO_CONSENTI: Duration = Duration::from_millis(600);
 static PROSSIMO_PERMESSO: AtomicU64 = AtomicU64::new(1);
 /// Il numero della prossima attesa di risposta (H1): unico e crescente come quello dei permessi.
 static PROSSIMA_ATTESA: AtomicU64 = AtomicU64::new(1);
-/// Dopo l'Invio di una risposta, quanto si aspetta che Claude riparta (D17): senza eventi della
-/// sessione in questo tempo la sessione torna com'era e la casella lo dice.
+/// Dopo l'Invio di una risposta, quanto si aspetta che Claude riparta (D17): senza eventi di lavoro
+/// della sessione in questo tempo (le notifiche non contano: revisione finale H1, I1) la casella
+/// dice che Claude non ha ripreso e la sessione, se lavora ancora per il solo Invio, torna com'era.
 const RIPRESA: Duration = Duration::from_secs(60);
 
 /// Che cosa vedeva l'utente quando la voce mostrata è cambiata l'ultima volta: la voce della
@@ -121,7 +122,8 @@ pub enum EsitoRisposta {
 }
 
 /// Ciò che la casella di una sessione mostra (P14): vive con l'attesa aperta e, dopo l'Invio,
-/// fino al primo evento della sessione o al controllo dei 60 s; così «Inviata. Claude riparte.»,
+/// fino al primo evento di lavoro della sessione (non una notifica: I1) o, se non arriva, oltre il
+/// controllo dei 60 s; così «Inviata. Claude riparte.»,
 /// «Questa risposta non serve più…» e «Claude non ha ripreso…» hanno uno stato da cui nascere.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct StatoCasella {
@@ -137,7 +139,8 @@ pub(crate) struct StatoCasella {
 
 /// La casella dopo l'Invio, con l'attesa già chiusa (P14): l'esito e, per una risposta inviata,
 /// da quando e da quale stato la sessione è stata messa al lavoro (la ripresa da controllare).
-/// Nessun contenuto.
+/// Lo toglie solo un evento di lavoro della sessione (non una notifica, I1), un nuovo `Stop` o la
+/// sessione che sparisce. Nessun contenuto.
 #[derive(Debug)]
 pub(super) struct DopoInvio {
     domanda: bool,
@@ -805,8 +808,17 @@ impl Ponte {
         ) {
             self.claude_annulla_attesa(&e.sessione, sequenza);
         }
-        // Il primo evento della sessione dopo un Invio: la casella ha detto ciò che doveva (P14).
-        self.claude_dopo_invio.borrow_mut().remove(&e.sessione);
+        // Il primo evento di lavoro della sessione dopo un Invio (prompt, strumento, permesso, `Stop`,
+        // errore, fine): Claude è ripartito, la casella ha detto ciò che doveva (P14). Una
+        // `Notification` no. Scostamento voluto dalla lettera di spec §2.4 e P14 («al primo
+        // evento»), deciso dal controllore dopo la revisione finale H1 (I1): l'`idle_prompt` arriva
+        // circa 60 s dopo la fine del turno proprio quando il risveglio è fallito, e prova il
+        // contrario della ripresa; toglierlo qui farebbe sparire l'avviso D17 «Claude non ha
+        // ripreso: guarda nel terminale.». Lo stato resta fino a un evento di lavoro o al controllo
+        // dei 60 s (`claude_controlla_ripresa`).
+        if e.tipo != TipoEvento::Notification {
+            self.claude_dopo_invio.borrow_mut().remove(&e.sessione);
+        }
         let cambi = {
             let mut s = self.claude_sessioni.borrow_mut();
             s.ricevi(&e, ora)
@@ -1851,8 +1863,11 @@ impl Ponte {
     }
 
     /// La sveglia dei 60 s (D17): una sessione a cui si è risposto e che da allora non ha avuto
-    /// eventi torna com'era (`Sessioni::annulla_al_lavoro`) e la casella dice che Claude non ha
-    /// ripreso; con un evento in mezzo è ripartita davvero.
+    /// eventi di lavoro (`DopoInvio` ancora lì: un evento di lavoro lo toglie in `claude_evento`)
+    /// fa dire alla casella che Claude non ha ripreso. Se lavora ancora per il solo Invio torna
+    /// com'era (`Sessioni::annulla_al_lavoro`, che ignora le notifiche); se una notifica l'ha già
+    /// messa ad aspettare (`idle_prompt`) resta così. Revisione finale H1, I1: le notifiche non
+    /// contano come ripresa, a differenza della lettera di spec §2.4 e P14 («nessun evento»).
     pub(super) fn claude_controlla_ripresa(&self, ora: Instant) {
         let scadute: Vec<(String, Instant, Stato)> = self
             .claude_dopo_invio
@@ -1862,14 +1877,9 @@ impl Ponte {
             .collect();
         for (sessione, dal, prima) in scadute {
             let cambi = self.claude_sessioni.borrow_mut().annulla_al_lavoro(&sessione, dal, prima);
-            {
-                let mut dopo = self.claude_dopo_invio.borrow_mut();
-                if cambi.is_empty() {
-                    dopo.remove(&sessione);
-                } else if let Some(d) = dopo.get_mut(&sessione) {
-                    d.non_ripreso = true;
-                    d.ripresa = None;
-                }
+            if let Some(d) = self.claude_dopo_invio.borrow_mut().get_mut(&sessione) {
+                d.non_ripreso = true;
+                d.ripresa = None;
             }
             if !cambi.is_empty() {
                 self.claude_cambiate(&cambi, ora);
@@ -4957,6 +4967,38 @@ mod test {
         assert_eq!(stato_di(&p, "s2"), Some(Stato::Lavora));
         assert!(p.claude_casella_di(&impronta("s2")).is_none(), "lo stato della casella sparisce");
         assert!(!p.sveglia_ripresa.running());
+    }
+
+    /// I1 (revisione finale H1): una notifica fra l'Invio e il controllo dei 60 s non prova che
+    /// Claude sia ripartito. Né l'`idle_prompt` (Claude Code lo manda circa 60 s dopo la fine del
+    /// turno, proprio quando il risveglio è fallito) né una notifica ignorata (`auth_success`)
+    /// cancellano ciò che la casella dice o il controllo: allo scadere «Claude non ha ripreso».
+    /// Dopo l'`idle_prompt` la sessione resta come la mette `ricevi` (ti aspetta); dopo quella
+    /// ignorata torna com'era (fatto), invece di restare «lavora» per finta.
+    #[test]
+    fn notifica_dopo_l_invio_non_cancella_il_controllo() {
+        let (_s, p, _pillola, _d) = ponte_di_prova();
+        let (g, coda) = gestore_di_prova(true);
+        let casi = [("s1", "idle_prompt", Stato::TiAspetta), ("s2", "auth_success", Stato::Fatto)];
+        let mut sequenza = 10;
+        for (sessione, notifica, dopo) in casi {
+            let a = stop(&p, &g, &coda, sessione, sequenza).unwrap();
+            let t = Instant::now();
+            assert_eq!(p.claude_invia_risposta(&impronta(sessione), a.id, "ciao", t), EsitoRisposta::Inviata);
+            let n = EventoHook { notifica: Some(notifica.into()), ..ev(sessione, TipoEvento::Notification) };
+            p.claude_evento(n, sequenza + 1, t + Duration::from_secs(30));
+            let c = p.claude_casella_di(&impronta(sessione)).expect("la casella resta");
+            assert_eq!((c.esito, c.non_ripreso), (Some(EsitoRisposta::Inviata), false), "{notifica}");
+            assert!(p.sveglia_ripresa.running(), "{notifica}: il controllo resta armato");
+            p.claude_controlla_ripresa(t + Duration::from_secs(59));
+            assert!(!p.claude_casella_di(&impronta(sessione)).unwrap().non_ripreso, "{notifica}: ancora presto");
+            p.claude_controlla_ripresa(t + Duration::from_secs(61));
+            let c = p.claude_casella_di(&impronta(sessione)).expect("la casella lo dice");
+            assert_eq!((c.id, c.esito, c.non_ripreso), (None, Some(EsitoRisposta::Inviata), true), "{notifica}");
+            assert_eq!(stato_di(&p, sessione), Some(dopo), "{notifica}");
+            assert!(!p.sveglia_ripresa.running(), "{notifica}");
+            sequenza += 10;
+        }
     }
 
     /// Il codice di produzione di `crates/assistente/src` (P19): ogni file fino al primo `mod test`,

@@ -37,6 +37,10 @@ pub struct Sessione {
     pub errore: Option<String>,
     /// Il `Fatto` è già stato visto dall'utente.
     pub vista: bool,
+    /// Ora dell'ultimo evento che non è una notifica, o di `segna_al_lavoro`: le notifiche
+    /// spostano `ultimo` (tengono viva la sessione), non questo. Lo legge `annulla_al_lavoro`
+    /// (revisione finale H1, I1): una notifica non prova che Claude sia ripartito.
+    ultimo_lavoro: Instant,
 }
 
 /// Cosa è cambiato. Un evento che non cambia nulla non produce alcun `Cambio`: `ricevi` restituisce
@@ -129,9 +133,13 @@ impl Sessioni {
                 ultimo: ora,
                 errore: None,
                 vista: false,
+                ultimo_lavoro: ora,
             },
         };
         s.ultimo = ora;
+        if e.tipo != TipoEvento::Notification {
+            s.ultimo_lavoro = ora;
+        }
         if !e.cartella.is_empty() {
             s.cartella = e.cartella.clone();
         }
@@ -194,15 +202,19 @@ impl Sessioni {
         s.stato = Stato::Lavora;
         s.errore = None;
         s.lavora_da = Some(ora);
+        s.ultimo_lavoro = ora;
         vec![Cambio::Cambiata(id.to_owned())]
     }
 
     /// La risposta mandata dall'isola non ha svegliato Claude (H1, D17): la sessione `id`, messa al
     /// lavoro da `segna_al_lavoro(id, dal)`, torna allo stato `prima`. Solo se lavora ancora e
-    /// nessun evento è arrivato da allora (`ultimo == dal`): un evento dice che Claude è ripartito.
+    /// nessun evento che non sia una notifica è arrivato da allora (`ultimo_lavoro == dal`): un
+    /// prompt, uno strumento, un permesso o uno `Stop` dicono che Claude è ripartito; una notifica
+    /// no (revisione finale H1, I1: una notifica ignorata sposta `ultimo` e, senza questo, la
+    /// sessione resterebbe «lavora» per finta fino alla scadenza).
     pub fn annulla_al_lavoro(&mut self, id: &str, dal: Instant, prima: Stato) -> Vec<Cambio> {
         let Some(s) = self.v.iter_mut().find(|s| s.sessione_è(id)) else { return Vec::new() };
-        if s.stato != Stato::Lavora || s.ultimo != dal {
+        if s.stato != Stato::Lavora || s.ultimo_lavoro != dal {
             return Vec::new();
         }
         s.stato = prima;
@@ -353,6 +365,28 @@ mod test {
         assert_eq!(stato(&s, "a"), Some(Stato::Lavora));
         // Sessione sconosciuta: niente.
         assert!(s.annulla_al_lavoro("b", dopo, Stato::Fatto).is_empty());
+    }
+
+    /// Revisione finale H1, I1: una notifica dopo `segna_al_lavoro` non dice che Claude è ripartito.
+    /// Una ignorata (`auth_success`) sposta `ultimo` ma la sessione torna com'era lo stesso; dopo un
+    /// `idle_prompt` la sessione aspetta già (lo decide `ricevi`) e non si tocca.
+    #[test]
+    fn annulla_al_lavoro_dopo_una_notifica() {
+        let t = Instant::now();
+        let mut s = Sessioni::new();
+        s.ricevi(&ev("a", TipoEvento::Stop), t);
+        let dopo = t + Duration::from_secs(3);
+        s.segna_al_lavoro("a", dopo);
+        s.ricevi(&notifica("a", "auth_success"), dopo + Duration::from_secs(30));
+        assert_eq!(s.elenco()[0].ultimo, dopo + Duration::from_secs(30), "la notifica tiene viva la sessione");
+        assert_eq!(s.annulla_al_lavoro("a", dopo, Stato::Fatto), vec![Cambio::Cambiata("a".into())]);
+        assert_eq!(stato(&s, "a"), Some(Stato::Fatto));
+        // `idle_prompt`: la sessione aspetta, nessun cambio.
+        s.segna_al_lavoro("a", dopo);
+        s.ricevi(&notifica("a", "idle_prompt"), dopo + Duration::from_secs(60));
+        assert_eq!(stato(&s, "a"), Some(Stato::TiAspetta));
+        assert!(s.annulla_al_lavoro("a", dopo, Stato::Fatto).is_empty());
+        assert_eq!(stato(&s, "a"), Some(Stato::TiAspetta));
     }
 
     #[test]
