@@ -1188,6 +1188,25 @@ mod test {
         assert!(!l.richiesta.contains("sk-ant"));
     }
 
+    /// Revisione finale H1, m9 (P16): `troncato` si calcola sui caratteri ricevuti, prima della
+    /// pulizia. Qui la richiesta arriva tagliata a 400 caratteri, ma una lunga fila di a capo la
+    /// pulizia la comprime e il testo pulito (corto, sotto i 240 che si tengono) sembrerebbe
+    /// intero: il prefisso di chiave tagliato in fondo resterebbe in chiaro.
+    #[test]
+    fn troncato_prima_della_pulizia() {
+        let (inizio, fine) = ("rinomina la funzione", " e usa questa sk-ant-api03-ab");
+        let a_capo = claude_hook::evento::MASSIMO_RICHIESTA - inizio.chars().count() - fine.chars().count();
+        let testo = format!("{inizio}{}{fine}", "\n\n".repeat(a_capo / 2) + &"\n".repeat(a_capo % 2));
+        assert_eq!(testo.chars().count(), claude_hook::evento::MASSIMO_RICHIESTA);
+        assert!(testo_pulito(&testo).chars().count() < TAGLIO_RICHIESTA, "pulito è corto e il taglio non lo tocca");
+        let t0 = Instant::now();
+        let mut lavori = Lavori::default();
+        lavori.inizia("s1", &testo, t0);
+        let l = lavori.finisci("s1", Esito::Fatto, "p", t0, istante(giorno(2026, 12, 16), 10, 0, 0)).unwrap();
+        assert_eq!(l.richiesta, format!("rinomina la funzione e usa questa {NASCOSTO}"));
+        assert!(!l.richiesta.contains("sk-ant"));
+    }
+
     #[test]
     fn tetto_di_100_lavori_e_400_giorni() {
         let base = giorno(2026, 12, 16);
