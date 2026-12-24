@@ -604,7 +604,7 @@ mod test {
             format!(
                 r#"{{"session_id":"s-0123","hook_event_name":"PreToolUse","cwd":"{cwd}","tool_name":"Edit","tool_input":{{"file_path":"{cwd}\\src\\lista.rs","old_string":"a","new_string":"b"}}}}"#
             ),
-            format!(r#"{{"session_id":"s-0123","hook_event_name":"Stop","cwd":"/home/paolo/Progetti/my-shop"}}"#),
+            r#"{"session_id":"s-0123","hook_event_name":"Stop","cwd":"/home/paolo/Progetti/my-shop"}"#.to_owned(),
         ];
         for (i, j) in stdin.iter().enumerate() {
             let (e, dati) = claude_hook::evento::evento_con_dati_da_json(j.as_bytes()).expect("stdin valido");
