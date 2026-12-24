@@ -1103,9 +1103,9 @@ fn errori_in_rosa() {
         assert!(!codice.contains(vietato), "impostazioni.slint usa ancora «{vietato}»");
     }
     // Dodici testi d'errore (elenco, conferma di rimozione, modulo, due righe dei collegamenti, il
-    // loro esito, avvisi e esiti di Claude e della chiave, le due soglie, il file non salvato) e il
-    // pallino di `Stato`.
-    assert_eq!(codice.matches("Tema.errore").count(), 13, "i punti d'errore");
+    // loro esito, avvisi e esiti di Claude e della chiave, le due soglie, il file non salvato,
+    // «Cancella lo storico» non riuscita: H1 Task 8, SG2) e il pallino di `Stato`.
+    assert_eq!(codice.matches("Tema.errore").count(), 14, "i punti d'errore");
     assert_eq!(codice.matches("Tema.aspetta").count(), 1, "il pallino «attesa»");
     assert!(codice.matches("Tema.fatto").count() >= 2, "il pallino «ok» e l'esito della prova");
     assert!(
@@ -9567,6 +9567,15 @@ mod accessibilita {
         avanza(700);
         slint::platform::update_timers_and_animations();
         assert_eq!(p.get_agenti_modo(), "sessioni");
+        // R1: fuori da Windows lo storico non c'è (brief: niente vista né azione «Storico»).
+        if !cfg!(windows) {
+            assert!(
+                ElementHandle::find_by_accessible_label(&p, "Storico").all(|e| e.accessible_role() != Some(AccessibleRole::Button)),
+                "fuori da Windows nessun «Storico»"
+            );
+            assert_eq!(p.get_elenco_sintesi().azione2_testo, "");
+            return;
+        }
         pulsante(&p, "Storico").invoke_accessible_default_action();
         lascia_girare(&p);
         assert_eq!(p.get_agenti_modo(), "storico");
@@ -9679,6 +9688,18 @@ mod accessibilita {
         bottone("Cancella lo storico").invoke_accessible_default_action();
         bottone("Cancella lo storico").invoke_accessible_default_action();
         assert!(!file.exists(), "file tolto");
+        let errore = "Lo storico non si è potuto cancellare. Riprova.";
+        assert!(ElementHandle::find_by_accessible_label(&f, errore).next().is_none());
+        // SG2: il file non si toglie (qui è una cartella): le Impostazioni lo dicono.
+        std::fs::create_dir(&file).unwrap();
+        std::fs::write(file.join("dentro"), b"x").unwrap();
+        bottone("Cancella lo storico").invoke_accessible_default_action();
+        bottone("Cancella lo storico").invoke_accessible_default_action();
+        assert!(ElementHandle::find_by_accessible_label(&f, errore).next().is_some(), "il messaggio d'errore");
+        std::fs::remove_dir_all(&file).unwrap();
+        bottone("Cancella lo storico").invoke_accessible_default_action();
+        bottone("Cancella lo storico").invoke_accessible_default_action();
+        assert!(ElementHandle::find_by_accessible_label(&f, errore).next().is_none(), "riuscita: il messaggio se ne va");
         // Fuori da Windows la riga non c'è (pilotata dalla proprietà, su ogni sistema).
         f.set_claude_disponibile(false);
         assert!(ElementHandle::find_by_accessible_label(&f, "Storico delle attività").next().is_none());

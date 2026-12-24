@@ -13,7 +13,7 @@
 use crate::{CampoDettaglioUi, RigaModuloUi, TonoModuloUi};
 use casa_core::config::{lista_tollerante, o_predefinito, Extra};
 use chrono::{DateTime, FixedOffset, NaiveDate, Timelike};
-use claude_hook::evento::{TipoEvento, MASSIMO_RICHIESTA};
+use claude_hook::evento::{TipoEvento, MASSIMO_FILE, MASSIMO_RICHIESTA};
 use gestione_protocollo::testo_pulito;
 use serde::{Deserialize, Deserializer, Serialize};
 use std::collections::{BTreeSet, HashMap};
@@ -31,6 +31,9 @@ pub const MASSIMO_BYTE: usize = 1024 * 1024;
 pub const TAGLIO_RICHIESTA: usize = 240;
 /// I nomi di file di un lavoro, senza doppioni.
 pub const MASSIMO_FILE_PER_LAVORO: usize = 20;
+/// Il tetto del titolo di una sessione (`claude_hook::barra`, privato: 60 caratteri, l'ultimo è
+/// «…» se tagliato). Un progetto lungo così può essere tagliato: l'oscuramento lo sa (SG1).
+const TETTO_PROGETTO: usize = 60;
 /// I lavori in corso, uno per sessione.
 pub const MASSIMO_IN_CORSO: usize = 16;
 /// Ciò che prende il posto di un segreto.
@@ -637,16 +640,20 @@ impl Lavori {
 
     /// Un file toccato dal lavoro in corso della sessione: al più [`MASSIMO_FILE_PER_LAVORO`],
     /// senza doppioni. Senza lavoro in corso non succede nulla.
+    /// Il nome è testo libero che va su disco: passa da [`oscura`] (SG1), tagliato se arriva al
+    /// tetto di `MASSIMO_FILE` dell'aiutante.
     pub fn file(&mut self, sessione: &str, nome: &str) {
         let Some(l) = self.in_corso.get_mut(sessione) else { return };
-        let nome = testo_pulito(nome);
+        let troncato = nome.chars().count() >= MASSIMO_FILE - 1;
+        let nome = oscura(&testo_pulito(nome), troncato);
         if !nome.is_empty() && l.file.len() < MASSIMO_FILE_PER_LAVORO {
             l.file.insert(nome);
         }
     }
 
     /// Il lavoro della sessione finisce: durata = `ora` − inizio. Senza un `inizia` visto
-    /// (isola avviata a metà) nessun lavoro: la durata non si sa (D25).
+    /// (isola avviata a metà) nessun lavoro: la durata non si sa (D25). Il progetto (titolo della
+    /// sessione o cartella, testo libero) passa da [`oscura`] prima di andare su disco (SG1).
     pub fn finisci(
         &mut self,
         sessione: &str,
@@ -656,10 +663,11 @@ impl Lavori {
         fine: DateTime<FixedOffset>,
     ) -> Option<Lavoro> {
         let l = self.in_corso.remove(sessione)?;
+        let troncato = progetto.chars().count() >= TETTO_PROGETTO - 1;
         Some(Lavoro {
             fine: fine.to_rfc3339_opts(chrono::SecondsFormat::Secs, false),
             durata_s: ora.saturating_duration_since(l.inizio).as_secs(),
-            progetto: testo_pulito(progetto),
+            progetto: oscura(&testo_pulito(progetto), troncato),
             esito,
             richiesta: l.richiesta,
             file: l.file.into_iter().collect(),

@@ -399,9 +399,15 @@ impl Ponte {
                 p.storico_acceso(si);
             }
         });
-        f.on_cancella_storico(|| {
+        f.set_claude_storico_errore("".into());
+        let debole = slint::ComponentHandle::as_weak(f);
+        f.on_cancella_storico(move || {
             if let Some(p) = crate::ponte::ponte() {
-                p.storico_cancella();
+                let riuscita = p.storico_cancella();
+                if let Some(f) = debole.upgrade() {
+                    let errore = if riuscita { "" } else { crate::ponte::con_storico::CANCELLAZIONE_NON_RIUSCITA };
+                    f.set_claude_storico_errore(errore.into());
+                }
             }
         });
     }

@@ -878,6 +878,8 @@ export component FinestraImpostazioni inherits Window {
     in-out property <bool> claude-storico: true;
     callback cambia-storico(bool);
     callback cancella-storico();
+    // «Cancella lo storico» non è riuscita (SG2): il messaggio lo scrive Rust; vuoto = nessuno.
+    in property <string> claude-storico-errore;
     // La conferma di «Cancella lo storico» è aperta.
     property <bool> storico-conferma;
     // Chiave da amministratore (M3, Task 8): consumi e dati dell'organizzazione, sola lettura.
@@ -3177,6 +3179,14 @@ export component FinestraImpostazioni inherits Window {
                                 testo: "Cancella lo storico";
                                 premuto => { storico-conferma = true; }
                             }
+                        }
+
+                        if claude-disponibile && claude-storico-errore != "": Text {
+                            text: claude-storico-errore;
+                            horizontal-alignment: right;
+                            wrap: word-wrap;
+                            font-size: Tema.testo-corpo;
+                            color: Tema.errore;
                         }
 
                         // La conferma: nomina ciò che succede; il fuoco nasce su «Annulla».

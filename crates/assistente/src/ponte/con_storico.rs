@@ -22,9 +22,10 @@ use crate::storico::{self, Esito, Lavori, Lavoro, Letto, Storico, MASSIMO_BYTE};
 use crate::{RigaModuloUi, StatoPaginaUi, TipoStatoPaginaUi};
 use claude_hook::evento::{DatiEvento, EventoHook, TipoEvento};
 use std::cell::{Cell, RefCell};
+use std::collections::BTreeMap;
 use std::io::Read;
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
+use std::sync::{Mutex, MutexGuard};
 use std::time::Instant;
 
 /// Il file dello storico, nella cartella dei dati locali.
@@ -35,6 +36,19 @@ pub const NESSUN_RISULTATO: &str = "Nessun lavoro con queste parole.";
 
 /// D22: ogni lettura → aggiunta → scrittura (e «Cancella») passa da qui, uno alla volta.
 static STORICO_IN_SCRITTURA: Mutex<()> = Mutex::new(());
+
+/// SG3: la generazione di ogni cartella dello storico. «Cancella» la porta avanti sotto
+/// `STORICO_IN_SCRITTURA`; una scrittura accodata prima (generazione vecchia) si scarta, così non
+/// ricrea il file appena cancellato. Per cartella: i test girano insieme su cartelle diverse.
+/// Il lucchetto si tiene solo per leggere o cambiare un numero.
+static GENERAZIONI: Mutex<BTreeMap<PathBuf, u64>> = Mutex::new(BTreeMap::new());
+
+fn generazione(cartella: &Path) -> u64 {
+    GENERAZIONI.lock().unwrap_or_else(|e| e.into_inner()).get(cartella).copied().unwrap_or(0)
+}
+
+/// Il messaggio delle Impostazioni quando «Cancella lo storico» non riesce a togliere i file.
+pub const CANCELLAZIONE_NON_RIUSCITA: &str = "Lo storico non si è potuto cancellare. Riprova.";
 
 /// Ciò che la vista aperta mostra: la copia letta all'apertura.
 enum Vista {
@@ -94,6 +108,35 @@ fn file_rotto(file: &Path) -> PathBuf {
     PathBuf::from(nome)
 }
 
+/// Il temporaneo della scrittura atomica: `storico-claude.json.tmp`.
+fn file_temporaneo(file: &Path) -> PathBuf {
+    file.with_extension("json.tmp")
+}
+
+/// «Cancella lo storico» con la fila già presa (`_fila`, la guardia di `STORICO_IN_SCRITTURA`):
+/// la generazione della cartella va avanti (le scritture accodate prima si scartano, SG3), poi
+/// via il file, il `.rotto` e il temporaneo. Un file che non si toglie si svuota almeno (riserva,
+/// SG2), ma l'esito resta «non riuscita»: vero solo se alla fine nessuno dei tre c'è più.
+fn cancella_in_fila(_fila: &MutexGuard<'_, ()>, cartella: &Path) -> bool {
+    *GENERAZIONI.lock().unwrap_or_else(|e| e.into_inner()).entry(cartella.to_path_buf()).or_insert(0) += 1;
+    let file = cartella.join(FILE_STORICO);
+    let tutti = [file_rotto(&file), file_temporaneo(&file), file];
+    for f in &tutti {
+        match std::fs::remove_file(f) {
+            Ok(()) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(_) => {
+                let _ = std::fs::OpenOptions::new().write(true).truncate(true).open(f);
+            }
+        }
+    }
+    let rimasti = tutti.iter().filter(|f| std::fs::symlink_metadata(f).is_ok()).count();
+    if rimasti > 0 {
+        eprintln!("storico: cancellazione non riuscita");
+    }
+    rimasti == 0
+}
+
 /// Il file letto con il tetto di `MASSIMO_BYTE` (si leggono al più `MASSIMO_BYTE + 1` byte: uno
 /// in più dice «troppo grande»). Nessun file = vuoto; un errore di lettura = `None` (non è vuoto:
 /// una scrittura sopra cancellerebbe lavori che ci sono).
@@ -111,8 +154,13 @@ fn leggi_file(file: &Path) -> Option<Letto> {
 /// Leggi → aggiungi → scrivi atomico (temporaneo + rinomina), sotto `STORICO_IN_SCRITTURA`. Un
 /// file rotto si rinomina `.rotto` (sovrascrivendo quello di prima) e si riparte; uno di una
 /// versione più nuova o illeggibile non si tocca.
-fn scrivi_in_fila(cartella: &Path, l: Lavoro) {
+/// `generata`: la generazione della cartella quando il lavoro è stato accodato; se nel frattempo
+/// lo storico è stato cancellato (generazione nuova) il lavoro si scarta (SG3).
+fn scrivi_in_fila(cartella: &Path, l: Lavoro, generata: u64) {
     let _fila = STORICO_IN_SCRITTURA.lock().unwrap_or_else(|e| e.into_inner());
+    if generazione(cartella) != generata {
+        return;
+    }
     let file = cartella.join(FILE_STORICO);
     let mut s = match leggi_file(&file) {
         Some(Letto::Vuoto) => Storico::default(),
@@ -128,7 +176,7 @@ fn scrivi_in_fila(cartella: &Path, l: Lavoro) {
     if std::fs::create_dir_all(cartella).is_err() {
         return;
     }
-    let temporaneo = file.with_extension("json.tmp");
+    let temporaneo = file_temporaneo(&file);
     if std::fs::write(&temporaneo, json).is_err() || std::fs::rename(&temporaneo, &file).is_err() {
         let _ = std::fs::remove_file(&temporaneo);
     }
@@ -137,11 +185,13 @@ fn scrivi_in_fila(cartella: &Path, l: Lavoro) {
 /// Un lavoro finito, scritto su un thread di lavoro (D22): due `Stop` insieme si mettono in fila
 /// e nessuno si perde. Se il thread non nasce si scrive qui.
 pub(crate) fn scrivi_lavoro(cartella: &Path, l: Lavoro) -> std::thread::JoinHandle<()> {
+    // La generazione si prende ora, all'accodamento, non quando il thread avrà il lucchetto.
+    let generata = generazione(cartella);
     let (c, copia) = (cartella.to_path_buf(), l.clone());
-    match std::thread::Builder::new().name("storico".into()).spawn(move || scrivi_in_fila(&c, copia)) {
+    match std::thread::Builder::new().name("storico".into()).spawn(move || scrivi_in_fila(&c, copia, generata)) {
         Ok(h) => h,
         Err(_) => {
-            scrivi_in_fila(cartella, l);
+            scrivi_in_fila(cartella, l, generata);
             std::thread::spawn(|| {})
         }
     }
@@ -295,6 +345,8 @@ impl Ponte {
     pub(super) fn storico_chiudi_senza_scrivere(&self) {
         if self.storico.vista.borrow_mut().take().is_some() {
             self.storico_dimentica();
+            // R2: le righe dei lavori non restano nel modello a riposo.
+            self.elenco_righe.set_vec(Vec::new());
         }
     }
 
@@ -325,23 +377,28 @@ impl Ponte {
 
     /// «Cancella lo storico» confermato (H1-10): il file (e il `.rotto`) tolti, in fila con le
     /// scritture; la vista aperta mostra lo stato vuoto.
-    pub fn storico_cancella(&self) {
-        if let Some(cartella) = self.storico.cartella.borrow().as_ref() {
-            let _fila = STORICO_IN_SCRITTURA.lock().unwrap_or_else(|e| e.into_inner());
-            let file = cartella.join(FILE_STORICO);
-            for f in [file_rotto(&file), file] {
-                if let Err(e) = std::fs::remove_file(&f) {
-                    if e.kind() != std::io::ErrorKind::NotFound {
-                        eprintln!("storico: cancellazione non riuscita");
-                    }
-                }
+    ///
+    /// Anche i lavori in corso si buttano e le scritture accodate prima si scartano (SG3). Esito
+    /// (SG2): vero solo se i file non ci sono più; allora la vista aperta è vuota, altrimenti la si
+    /// rilegge (mai un «vuoto» che non è vero) e le Impostazioni lo dicono.
+    pub fn storico_cancella(&self) -> bool {
+        self.storico.lavori.borrow_mut().svuota();
+        let riuscita = match self.storico.cartella.borrow().as_ref() {
+            Some(cartella) => {
+                let fila = STORICO_IN_SCRITTURA.lock().unwrap_or_else(|e| e.into_inner());
+                cancella_in_fila(&fila, cartella)
+            }
+            None => true,
+        };
+        if self.storico_aperto() && self.storico.acceso.get() {
+            if riuscita {
+                *self.storico.vista.borrow_mut() = Some(Vista::Lavori(Storico::default()));
+                self.storico_scrivi_vista();
+            } else {
+                self.storico_apri();
             }
         }
-        let aperta = self.storico_aperto();
-        if aperta && self.storico.acceso.get() {
-            *self.storico.vista.borrow_mut() = Some(Vista::Lavori(Storico::default()));
-            self.storico_scrivi_vista();
-        }
+        riuscita
     }
 
     /// «Storico delle attività» acceso o spento (D25): salvato; spento, i lavori in corso si
@@ -766,6 +823,105 @@ mod test {
         pannello.set_vista("panoramica".into());
         p.vista_cambiata(&pannello);
         assert!(!p.storico_aperto());
+    }
+
+    /// R2: chiudendo la pagina (altra vista) o il pannello con la vista Storico aperta, righe e
+    /// copia in memoria se ne vanno anche senza riscrivere le sessioni.
+    #[test]
+    fn chiusura_senza_scrivere_svuota_le_righe() {
+        let d = tempfile::tempdir().unwrap();
+        let (_s, p, _pl, _c, _a) = con_storico(d.path());
+        un_lavoro(&p, "s1", "uno", Instant::now());
+        let pannello = pannello_agenti(&p);
+        // Altra vista.
+        p.storico_apri();
+        assert!(p.elenco_righe.row_count() > 0);
+        pannello.set_vista("panoramica".into());
+        p.vista_cambiata(&pannello);
+        assert!(!p.storico_aperto());
+        assert_eq!(p.elenco_righe.row_count(), 0, "nessuna riga dei lavori a riposo");
+        assert!(p.storico.cerca.borrow().is_empty());
+        // Pannello chiuso.
+        pannello.set_vista("agenti".into());
+        p.vista_cambiata(&pannello);
+        p.storico_apri();
+        assert!(p.elenco_righe.row_count() > 0);
+        p.pannello_chiuso();
+        assert!(!p.storico_aperto());
+        assert_eq!(p.elenco_righe.row_count(), 0);
+    }
+
+    /// SG1: titolo della sessione (il progetto) e nomi dei file passano da `oscura` prima del disco.
+    #[test]
+    fn segreti_oscurati_nel_progetto_e_nei_file() {
+        let d = tempfile::tempdir().unwrap();
+        let (_s, p, _pl, _c, _a) = con_storico(d.path());
+        let chiave = format!("sk-ant-api03-{}", "a1B2".repeat(8));
+        let gh = format!("ghp_{}", "Ab12".repeat(9));
+        let t0 = Instant::now();
+        manda(&p, ev("s1", TipoEvento::UserPromptSubmit), richiesta("fai"), t0);
+        p.claude_sessioni.borrow_mut().imposta_titolo("s1", Some(&format!("prova {chiave}")));
+        manda(&p, ev("s1", TipoEvento::PreToolUse), file(&format!("{gh}.txt")), t0);
+        manda(&p, ev("s1", TipoEvento::Stop), DatiEvento::default(), t0);
+        p.aspetta_scritture();
+        let testo = std::fs::read_to_string(d.path().join(FILE_STORICO)).unwrap();
+        assert!(!testo.contains(&chiave) && !testo.contains(&gh), "{testo}");
+        let l = &letto(d.path()).lavori[0];
+        assert_eq!(l.progetto, format!("prova {}", storico::NASCOSTO));
+        assert_eq!(l.file, [format!("{}.txt", storico::NASCOSTO)]);
+    }
+
+    /// SG2: se i file non si tolgono (qui il «file» è una cartella) l'esito è falso e la vista non
+    /// finge lo stato vuoto: la si rilegge.
+    #[test]
+    fn cancellazione_non_riuscita_non_mostra_il_vuoto() {
+        let d = tempfile::tempdir().unwrap();
+        let (_s, p, _pl, _c, _a) = con_storico(d.path());
+        std::fs::create_dir(d.path().join(FILE_STORICO)).unwrap();
+        std::fs::write(d.path().join(FILE_STORICO).join("dentro"), b"x").unwrap();
+        let pannello = pannello_agenti(&p);
+        p.storico_apri();
+        assert!(!p.storico_cancella(), "non riuscita");
+        assert!(d.path().join(FILE_STORICO).exists());
+        assert_ne!(pannello.get_elenco_stato().frase, "Nessun lavoro finito, per ora.");
+        assert_eq!(pannello.get_elenco_stato().frase, "Lo storico non si può leggere, per ora.");
+        // Tolto l'ostacolo, riesce.
+        std::fs::remove_dir_all(d.path().join(FILE_STORICO)).unwrap();
+        assert!(p.storico_cancella());
+        assert_eq!(pannello.get_elenco_stato().frase, "Nessun lavoro finito, per ora.");
+    }
+
+    /// SG3: una scrittura accodata prima della cancellazione non ricrea il file; «Cancella» toglie
+    /// anche il temporaneo e butta i lavori in corso.
+    #[test]
+    fn scrittura_accodata_prima_della_cancellazione_scartata() {
+        let d = tempfile::tempdir().unwrap();
+        let (_s, p, _pl, _c, _a) = con_storico(d.path());
+        let t0 = Instant::now();
+        un_lavoro(&p, "s0", "prima", t0);
+        let file = d.path().join(FILE_STORICO);
+        assert!(file.exists());
+        // Una scrittura in fila, ferma sul lucchetto preso qui; poi la cancellazione, con la fila.
+        let mut lavori = Lavori::default();
+        lavori.inizia("s9", "accodata", t0);
+        let l = lavori.finisci("s9", Esito::Fatto, "p", t0, chrono::Local::now().fixed_offset()).unwrap();
+        let fila = STORICO_IN_SCRITTURA.lock().unwrap();
+        let accodata = scrivi_lavoro(d.path(), l);
+        assert!(cancella_in_fila(&fila, d.path()));
+        drop(fila);
+        accodata.join().unwrap();
+        assert!(!file.exists(), "la scrittura di prima non ricrea il file");
+        // Il temporaneo se ne va; il lavoro in corso pure: il suo Stop non scrive.
+        std::fs::write(file_temporaneo(&file), b"{}").unwrap();
+        manda(&p, ev("s1", TipoEvento::UserPromptSubmit), richiesta("in corso"), t0);
+        assert!(p.storico_cancella());
+        assert!(!file_temporaneo(&file).exists());
+        manda(&p, ev("s1", TipoEvento::Stop), DatiEvento::default(), t0);
+        p.aspetta_scritture();
+        assert!(!file.exists(), "il lavoro in corso è stato buttato");
+        // Dopo la cancellazione le scritture nuove tornano a scrivere.
+        un_lavoro(&p, "s2", "dopo", t0);
+        assert_eq!(letto(d.path()).lavori.len(), 1);
     }
 
     /// §1.6: con la vista Storico aperta, un permesso nuovo la chiude e la pagina torna alle
