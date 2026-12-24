@@ -152,3 +152,69 @@ Le decisioni D1–D9 del piano (`docs/superpowers/plans/2026-12-11-assistente-g0
 - Il controllo del blocco (10 s) usa il timer di Windows, così menu e trascinamenti non chiudono isola; dopo la sospensione non scatta.
 - Una parola si cerca anche dentro altre parole; i siti di serie solo a parola intera. Minimo 2 caratteri per parola.
 - Un campo rovinato nella configurazione del guardiano torna al predefinito da solo, senza toccare gli altri.
+
+## H1 — Rispondere a Claude e storico (codice fino a 8a67b45)
+
+### Da provare
+- [ ] **Per primo, la voce `Stop`** (§2.3): quale forma (exec, oppure shell col percorso 8.3 delle sole cartelle) sveglia davvero Claude e gli porta lo stderr come promemoria; poi si toglie l'altra. Che `async` + `asyncRewake` insieme non blocchino il terminale (D4). **Se nessuna forma sveglia Claude, riprovare con `STOP_CON_ASYNC = false` (voce senza `async`) prima di togliere la casella** (con l'ok a cambiare `async_solo_dove_serve`, P8).
+- [ ] Il turno dopo il risveglio non è limitato dal tetto di continuazioni degli `Stop`.
+- [ ] I file di un `NotebookEdit` e di un `MultiEdit` compaiono nello storico (D12).
+- [ ] Risposta dal terminale con la casella aperta: l'attesa si annulla e la casella sparisce.
+- [ ] Risposta da isola e dal terminale quasi insieme: annotare cosa succede.
+- [ ] Chiusura del terminale con la X durante l'attesa.
+- [ ] Windows Terminal e PowerShell da solo.
+- [ ] Tempo di ripartenza di Claude dopo l'Invio.
+- [ ] Un permesso che arriva con del testo nella casella: la casella cede al permesso e torna col testo intatto.
+- [ ] Clic sulla pillola («Claude ha finito») e «Rispondi» nella Coda: il fuoco va nella casella.
+- [ ] **Invio ignorato per 600 ms** quando il fuoco arriva nella casella dalla pillola, da «Rispondi» o dal ritorno dopo un permesso, senza avviso: è voluto (un Invio di troppo non manda la bozza), da sapere.
+- [ ] Narrator sulla casella e sulla pillola («Claude ha finito, <nome>. Invio per rispondere.»).
+- [ ] Aggiornamento del collegamento: l'anteprima mostra la voce `Stop` nuova («di una forma precedente»).
+- [ ] Storico con tre sessioni in parallelo: esiti, file, una chiave finta incollata nella richiesta e nascosta; ricerca; «Copia richiesta»; «Cancella lo storico».
+- [ ] **«Copia richiesta» negli appunti veri**: incollare DOPO che la finestra che ha copiato si è chiusa (il proprietario degli appunti è una finestra di soli messaggi distrutta a ogni copia).
+- [ ] Narrator sulle intestazioni dei giorni dello storico («OGGI», «IERI», «VEN 18 DIC»), che la tastiera salta.
+- [ ] Un `idle_prompt` vecchio (arrivato da un turno precedente) può dare un falso «Claude non ha ripreso»: guardare se capita.
+- [ ] `settings.json` cambiato da fuori dopo l'avvio di isola (un'altra copia o un altro strumento rimette la voce `Stop` vecchia): isola continua ad aprire attese fino a «Riprova» o al riavvio, e la risposta non arriva (revisione finale, m6). Lo segnala solo il «non ha ripreso» dei 60 s.
+- [ ] L'uscita con codice 2 dell'`isola-hook.exe` vero, con il testo su stderr (revisione finale, m12: nessun test automatico fa uscire con 2 l'exe vero).
+- [ ] Processo dell'aiutante dormiente nel Task Manager: circa 1 MB per sessione ferma (§2.8).
+
+### Da sapere
+- A riposo (Claude collegato, nessuna sessione): H1 di serie −0,13 MB e −0,003 % di CPU rispetto a `4583269` (soglia +0,2 MB rispettata); con risposta e storico spenti nessuna differenza misurabile.
+
+### Da decidere
+- [ ] La forma della voce `Stop`: costanti `FORMA_STOP` (oggi `Exec`) e `STOP_CON_ASYNC` (oggi `true`) in `crates/claude-hook/src/installa.rs`.
+
+### Decisioni prese a nome di Paolo (da confermare)
+- **D1–D25 del piano** `docs/superpowers/plans/2026-12-16-assistente-h1-risposta-storico.md` («Decisioni del coordinatore»).
+- **P1–P28 del pre-flight** (`.superpowers/sdd/2026-12-16-assistente-h1-risposta-storico/preflight.md`, §3). **P2, P3, P4 e P6 si scostano dalla lettera della spec §2.5/§2.7** per tenere intatti i test dei permessi: `Risposta` resta `Copy` e il testo ha un tipo suo (`RispostaUtente`); i test dei permessi non si estendono, se ne aggiungono di nuovi; `EventoHook` non cambia e i dati nuovi viaggiano accanto (`DatiEvento`); il `Debug` a mano di H1-9 sta su `DatiEvento`, non su `EventoHook`.
+- **Scelte della spec §10 che riguardano H1**: (2) storico in `%LOCALAPPDATA%`, 100 lavori, oscuramento dei segreti riconoscibili, nomi dei file e mai percorsi, file da `PreToolUse`; (3) tetto di 4 attese di risposta, il clic sul «fatto» apre la casella; (4) «Rispondi dall'isola» e storico accesi di serie, l'interruttore non riscrive `settings.json`; (12) un permesso sospende la casella, che torna dopo; (13) oscuramento solo sulle forme note di chiavi; **C1** campi sconosciuti conservati (`extra`); **C2** `asyncRewake` senza prova preliminare, due forme della voce `Stop` decise al test finale.
+- **Scostamento da spec D17/P14 e §2.4**: dopo l'Invio le notifiche non chiudono lo stato della casella e non spostano il riferimento dei 60 s (l'`idle_prompt` arriva proprio quando il risveglio è fallito); fanno eccezione `agent_needs_input` ed `elicitation_dialog`, che contano come ripresa. Lo stato resta, con «Claude non ha ripreso: guarda nel terminale.», finché arriva un evento di lavoro, un nuovo `Stop` o la sessione sparisce. La spec non è stata riscritta: spec e codice divergono finché Paolo non decide.
+- **Testi dell'interfaccia scelti dagli implementatori (Task 8)**: «Lo storico non si può leggere, per ora.» (file presente ma illeggibile); «Nessun lavoro con queste parole.»; il segnaposto «Progetto o richiesta» del campo Cerca; la conferma «Cancellare lo storico?» con «Si tolgono tutti i lavori salvati su questo PC; non si possono riavere.»; l'errore «Lo storico non si è potuto cancellare. Riprova.».
+- **Decisioni del controllore durante i task** (forma breve; tra parentesi il costo se è sbagliata):
+  - Task 1: la spec §1.7 prevale sul brief: `extra` si conserva anche dove il codice ricostruisce le strutture (moduli, Focus, limite) e le voci intere sconosciute restano (costo: qualche riga in più per riprendere l'`extra`; nessun effetto visibile).
+  - Task 3: il `Debug` di `Uscita` è scritto a mano (spec §1.5) invece che derivato come diceva il brief (costo: un `Debug` a mano in più).
+  - Task 4: nella forma shell si accorciano al percorso 8.3 solo le cartelle e il nome `isola-hook.exe` resta intero; nessun riconoscimento degli alias 8.3 (potrebbero essere di altri) (costo: senza nome corto per la cartella si ricade sulla forma exec, già previsto).
+  - Commit senza la riga `Claude-Session`, solo `Co-Authored-By` (costo nullo).
+  - Task 5: due minori del Task 3 entrano nel Task 5: il canale dell'attesa cade prima di scrivere la risposta (altrimenti «Inviata» per un testo perso) e `sessioni_finte` non si ferma 30 minuti a ogni `Stop` (costo: poche righe in `tubo.rs` fuori dall'elenco dei file).
+  - Task 6: spegnere «Rispondi dall'isola» annulla le attese aperte (costo: chi spegne perde un'attesa aperta, che è ciò che sta chiedendo).
+  - Task 7: la parola chiave conta anche in fondo a un identificatore (`authToken=`, `clientSecret:`, `x-api-key:`) (costo: qualche `myToken: 3` mostrato come [nascosto]).
+  - Task 7: dall'analisi automatica, oscurati anche gli operatori `==`, `=>`, `:=`, la parola dopo `Bearer`/`Basic`/`Token` e i valori fra virgolette con la barra rovesciata (costo: qualche valore innocuo nascosto in più).
+  - Task 7: un ultimo giro di indurimento dell'oscuramento, poi chiuso: è un filtro euristico, altre segnalazioni vanno alla revisione finale (costo: un giro in più; qualche forma rara resta in chiaro).
+  - Task 8: «Copia richiesta» copia dalla copia in memoria della vista aperta, mai da una rilettura del file (costo nullo; la vista non si aggiorna da sola con uno `Stop` arrivato mentre è aperta).
+  - Revisione finale, I1: una notifica (`idle_prompt` o altre) non chiude lo stato dopo l'Invio né sposta il riferimento dei 60 s (costo: un «Claude non ha ripreso» di troppo in un caso limite).
+  - Revisione finale: il minore M3 del Task 5 era in realtà I1 (costo nullo: riclassificazione).
+  - Revisione finale, I1 precisato: `agent_needs_input` ed `elicitation_dialog` arrivati dopo l'Invio contano come ripresa (costo: con una domanda vecchia arrivata in ritardo manca l'avviso «non ha ripreso»).
+  - Revisione finale, m5: resta D13, un `SessionEnd` più vecchio dello `Stop` non annulla l'attesa (costo: un'attesa senza riga fino alla scadenza, 1798 s, invisibile).
+  - Revisione finale, N1: il CHANGELOG e il commento che dicevano «lo stato si chiude al controllo dei 60 s» si correggono nel commit di chiusura (costo nullo).
+  - Revisione finale, N2: solo `agent_needs_input` ed `elicitation_dialog` contano come ripresa; `permission_prompt` no, perché è sempre preceduto da `PermissionRequest`, che è un evento di lavoro (costo: nessun effetto osservabile oggi).
+  - Revisione finale, N3: un'asserzione ripetuta in `domanda_nuova_dopo_l_invio_conta_come_ripresa` resta, è innocua (costo nullo).
+  - Lo scostamento da spec D17/P14 si annota qui e la spec non si riscrive (costo: spec e codice divergono finché Paolo non decide).
+- **Scelte degli implementatori accettate** (dai rapporti dei task):
+  - `assistente.json`: i campi di `ConfigModalita`, `ConfigCorsa` e `ConfigOggi` restano rigidi (una voce storta si scarta intera, come in G2/G3); al cambio di giorno i conteggi del guardiano si azzerano col loro `extra`; la corsa di una modalità sconosciuta resta finché non ne parte una di qui.
+  - Un `EventoConDati` con dati vuoti si rifiuta (una sola forma per lo stesso contenuto).
+  - «Rispondi a Claude dall'isola» sta in fondo alla sezione Agenti delle Impostazioni; il pulsante del dettaglio resta «Apri l'ultimo terminale» (il piano diceva «Terminale ↗»).
+  - La bozza nella casella si svuota quando la casella passa a un'altra attesa; resta passando a righe senza casella e durante un permesso.
+  - Con la casella il dettaglio della riga mostra solo nome e pulsante del terminale.
+  - Una «Risposta dall'isola» lunga conta come richiesta tagliata (`troncato` con `>=`): al più si nasconde un prefisso corto in fondo.
+  - I file di un lavoro si mostrano in ordine alfabetico, non nell'ordine in cui sono stati toccati.
+  - Il dettaglio di un lavoro riusa quello delle sessioni: richiesta su una riga con ellissi, intera con «Copia richiesta».
+  - Dopo un `idle_prompt` la sessione resta «ti aspetta» anche al controllo dei 60 s; la nota «Questa risposta non serve più: Claude è già ripartito.» resta finché arriva un evento di lavoro, un nuovo `Stop` o la sessione sparisce.

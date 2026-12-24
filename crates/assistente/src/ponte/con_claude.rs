@@ -830,8 +830,9 @@ impl Ponte {
         // controllore dopo la revisione finale H1 (I1): l'`idle_prompt` arriva circa 60 s dopo la
         // fine del turno proprio quando il risveglio è fallito, e prova il contrario della ripresa;
         // toglierlo qui farebbe sparire l'avviso D17 «Claude non ha ripreso: guarda nel terminale.».
-        // Lo stato resta fino a un evento di lavoro o al controllo dei 60 s
-        // (`claude_controlla_ripresa`). Stessa regola di `Sessione::ultimo_lavoro`.
+        // Il controllo dei 60 s (`claude_controlla_ripresa`) non lo toglie: lo segna «non ha
+        // ripreso», e lo stato resta finché arriva un evento di lavoro, un nuovo `Stop` o la
+        // sessione sparisce. Stessa regola di `Sessione::ultimo_lavoro`.
         if claude_hook::sessioni::evento_di_lavoro(&e) {
             self.claude_dopo_invio.borrow_mut().remove(&e.sessione);
         }
