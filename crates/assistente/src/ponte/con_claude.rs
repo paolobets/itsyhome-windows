@@ -518,8 +518,18 @@ impl Gestore for GestoreIsola {
         if !(self.porta)(Box::new(move |p| p.claude_apri_attesa(sessione, id, al_ponte, sequenza, domanda))) {
             return None;
         }
-        // Una sola attesa per sessione: quella di prima la annulla il ponte e qui non conta più.
-        aperte.retain(|(_, s, _)| *s != e.sessione);
+        // Una sola attesa per sessione: quella di prima riceve `Annulla` subito, da qui, e non conta
+        // più (revisione finale H1, m1: così D6 resta vero anche prima che il ponte la annulli a sua
+        // volta; un secondo `Annulla` non fa nulla, il tubo legge solo il primo messaggio).
+        aperte.retain(|(_, s, tx)| {
+            if *s != e.sessione {
+                return true;
+            }
+            if let Some(tx) = tx {
+                let _ = tx.send(RispostaUtente::Annulla);
+            }
+            false
+        });
         // D6: alla quinta la più vecchia ancora viva riceve `Annulla`.
         while aperte.iter().filter(|(_, _, tx)| tx.is_some()).count() >= ATTESE_MASSIME {
             if let Some(vecchia) = aperte.iter_mut().find_map(|(_, _, tx)| tx.take()) {
@@ -4845,6 +4855,21 @@ mod test {
         assert_eq!(attese[1].risposta.try_recv(), Ok(RispostaUtente::Annulla));
         // Fuori dallo `Stop` nessuna attesa.
         assert!(g.attesa(&arrivo("s8", TipoEvento::PreToolUse, 8), &nessuno).is_none());
+    }
+
+    /// Revisione finale H1, m1: il gestore che dimentica l'attesa precedente della stessa sessione
+    /// le manda `Annulla` subito, sul thread della chiamata (il ciclo eventi non ha ancora girato):
+    /// così il tetto di D6 conta i thread vivi anche nel tratto prima del ponte.
+    #[test]
+    fn nuovo_stop_annullato_subito_dal_gestore() {
+        let (g, coda) = gestore_di_prova(true);
+        let nessuno = DatiEvento::default();
+        let a1 = g.attesa(&arrivo("s1", TipoEvento::Stop, 10), &nessuno).expect("aperta");
+        let a2 = g.attesa(&arrivo("s1", TipoEvento::Stop, 12), &nessuno).expect("aperta");
+        assert_eq!(coda.lock().unwrap().len(), 2, "il ciclo eventi non ha ancora girato");
+        assert_eq!(a1.risposta.try_recv(), Ok(RispostaUtente::Annulla), "la prima, subito");
+        assert_eq!(a2.risposta.try_recv(), Err(TryRecvError::Empty));
+        assert_eq!(g.attese.lock().unwrap().iter().map(|(id, _, _)| *id).collect::<Vec<_>>(), [a2.id]);
     }
 
     /// H1-4: un secondo `Stop` della stessa sessione annulla il primo; resta una sola attesa, e
