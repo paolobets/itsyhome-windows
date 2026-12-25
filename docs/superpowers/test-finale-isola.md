@@ -218,3 +218,101 @@ Le decisioni D1–D9 del piano (`docs/superpowers/plans/2026-12-11-assistente-g0
   - I file di un lavoro si mostrano in ordine alfabetico, non nell'ordine in cui sono stati toccati.
   - Il dettaglio di un lavoro riusa quello delle sessioni: richiesta su una riga con ellissi, intera con «Copia richiesta».
   - Dopo un `idle_prompt` la sessione resta «ti aspetta» anche al controllo dei 60 s; la nota «Questa risposta non serve più: Claude è già ripartito.» resta finché arriva un evento di lavoro, un nuovo `Stop` o la sessione sparisce.
+
+## H2 — Regole degli avvisi per tipo (codice fino a f52651e)
+
+### Da provare
+- [ ] **Suono con la notifica e senza.** Con «Suoni» acceso e il suono su un tipo «Pillola e Windows», suona il toast; su un tipo «Solo pillola», suona `PlaySoundW`. Che `Notification.Default` con `SND_ALIAS` suoni davvero; se non suona, si passa a `SystemAsterisk` (vedi «Da decidere», punto 3).
+- [ ] Volume a zero e audio muto: nessun suono.
+- [ ] Il cursore «suoni di sistema» del mixer di Windows governa il suono senza toast (`SND_SYSTEM`).
+- [ ] Dieci avvisi di fila: un suono solo.
+- [ ] Centro notifiche e schermata di blocco con «Testo nella notifica: Solo la fonte»: si legge solo «isola» e il nome del tipo («Claude ti aspetta»), niente di riservato.
+- [ ] **Focus**:
+  - con «Anche durante il Focus» su «Claude ti aspetta», l'avviso passa;
+  - con il Focus più il Non disturbare manuale passa solo il permesso;
+  - in quel caso «Focus finito» compare in pillola ma **muto**: è coerente con §3.5, D7 e D8, ma va visto (Task 4);
+  - i servizi passano davvero «solo il Focus» al ponte: nessun test automatico lo prova nei quattro punti di `servizi.rs` (Task 3).
+- [ ] Una notifica soppressa dal Non disturbare di Windows: Windows la tiene nel Centro notifiche.
+- [ ] **«Prova» di ogni tipo.**
+  - Permesso: nessun «Consenti».
+  - Il toast della prova del Permesso è **identico** a quello di un permesso vero con «Solo la fonte» («isola», «Permesso di Claude»), anche con «Testo nella notifica: Completo»: la prova non mostra la differenza fra le due scelte (Task 6).
+  - La prova del Permesso è un bloccante: come un permesso vero chiude il velo del guardiano e fa uscire dalla ritirata.
+  - La prova del Permesso sparisce da sola dopo 30 s, ma il suo dettaglio dice «Archivialo quando vuoi» (revisione finale, m3).
+  - Focus finito: solo il fatto in pillola, per 30 s.
+- [ ] «Niente» su «Cuffie scariche» e su «Batteria quasi scarica»: nessun toast ripetuto.
+- [ ] **Una voce di stato nata nascosta non ricompare** quando si toglie «Niente» (revisione finale, m2). Con «Niente» su «Casa irraggiungibile», «Collegamento con Claude, informazioni» o «Batteria quasi scarica», la voce che dura (token rifiutato, Claude da aggiornare, batteria al 9 %) entra nascosta. Riportando il tipo su una scelta visibile, resta invisibile finché la condizione non cessa e torna, o fino al riavvio. Guardare se dà fastidio (vedi «Da decidere», punto 7).
+- [ ] **«Focus finito» senza suono al rientro dalla sospensione.** Se la corsa è finita a PC sospeso e la chiude un'azione (`esegui`, o `ruota`) prima del controllo dei 5 s, «Focus finito» non suona: è la lettera di D11 («un'azione è un gesto di Paolo»), ma va visto (Task 4).
+- [ ] Tastiera ed Esc nella sezione Avvisi: Tab entra nella riga aperta, Esc chiude la riga e rimette il fuoco sul «›», poi chiude la finestra.
+- [ ] Narrator:
+  - sulle righe: «nome, riassunto». L'etichetta è composta in Slint e non in Rust: se si sente due volte, serve un campo composto in Rust (Task 5);
+  - su «›» e su «Prova».
+- [ ] Nessuna `winmm.dll` caricata finché non suona nulla (elenco dei moduli del processo); dopo il primo suono, solo da System32.
+
+### Da sapere
+- Due prove, o due avvisi con suono, entro 10 s danno un suono solo (D16).
+- «Solo Coda» col suono acceso suona (revisione finale, m6). La spec dice che «Solo Coda» tiene in silenzio, ma parla della predefinita; chi accende il suono su un tipo «Solo Coda» lo sente.
+- «Prova» su un tipo «Niente» non dà alcun riscontro (revisione finale, m7): la prova ha l'esito della regola, cioè niente. La voce di prova entra nascosta e sparisce alla prova successiva dello stesso tipo.
+- Il riassunto del Permesso dice «· Windows» anche con «Notifiche di Windows» spento (revisione finale, m5): la regola del tipo dice Windows, l'interruttore generale lo spegne (D12).
+- `esito` promette la pillola ferma anche a una voce di tipo Permesso non bloccante, ma la pillola ferma la dà il livello Bloccante (revisione finale, m4). Oggi nessuna voce è così: il permesso vero e la sua prova sono bloccanti.
+- Un solo fatto di prova alla volta: la prova di «Focus finito» entro 30 s da quella di «Claude ha finito» sostituisce il fatto della prima. «Archivia» su `prova.claude-finito` toglie la voce dalla Coda, ma il fatto resta in pillola per i suoi 30 s (Task 6).
+- A riposo (Claude collegato, nessuna sessione): H2 di serie +0,01 MB e +0,0006 % di CPU rispetto a `6230b25` (soglia +0,2 MB rispettata); con «Suoni» acceso e il suono su «Claude ti aspetta» nessuna differenza misurabile; `winmm.dll` mai caricata a riposo.
+
+### Da decidere
+1. **Il Non disturbare di isola deve trattenere anche le notifiche di Windows?** Oggi no (D7): con «Solo Claude ti disturba» la pillola resta quieta, ma una notifica di Home Assistant o una «Claude ti aspetta» arriva lo stesso fra le notifiche di Windows. Se sì, le trattiene `esito` per i tipi che non passano.
+2. **«Claude ti aspetta» durante il Focus**: di serie resta ferma come prima (spec §10.5), benché la modalità si chiami «Solo Claude ti disturba». La si accende di serie?
+3. **Il suono senza notifica**: `Notification.Default` (lo stesso dei toast) se la chiave c'è e al test suona; altrimenti `SystemAsterisk`, l'alias documentato.
+4. **«Cuffie scariche»**: l'interruttore in Isola («Avvisa quando le cuffie Bluetooth sono scariche») e la regola nella sezione Avvisi fanno quasi la stessa cosa. Si toglie l'interruttore e resta solo la regola («Niente» = mai)?
+5. **Batteria in due tipi** (D4) invece di uno come nella tabella della spec: va bene, o un tipo solo con la regola dell'attenzione anche al 20 %?
+6. **Permesso: la notifica di Windows si spegne solo con l'interruttore generale** (D12). Serve anche «Solo pillola» per i soli permessi?
+7. **Togliere «Niente» fa ricomparire le voci di stato già in corso?** (m2). Oggi no. Se sì, in `cambia_avviso` si rifà solo `nascosta` per le voci presenti del tipo cambiato: compaiono in Coda e nel puntino, mai pillola larga, toast o suono.
+
+### Decisioni prese a nome di Paolo (da confermare)
+- **D1–D20 del piano** `docs/superpowers/plans/2026-12-25-assistente-h2-avvisi-per-tipo.md` («Decisioni del piano»). **D1 si scosta dalla lettera della spec §3.5**: il tipo esplicito sta accanto alla voce (`attenzione::Accanto`, tenuto da `Attese`), non in un campo `tipo` di `Voce`, per tenere intatto il test protetto `con_moduli::test::voce_bloccante`.
+- **Scelte della spec §10 che riguardano H2**:
+  - (5) regole per tipo con le predefinite uguali a prima, anche «Claude ti aspetta» ferma durante il Focus; «Niente» vuol dire nemmeno nella Coda, distinto da «Solo Coda»; Agenda col titolo nella notifica di serie; al più un suono ogni 10 s;
+  - **C4**: tipi divisi dove i comportamenti differivano (Spesa API e Spesa API insolita; Collegamento per livello); l'arbitro passa da `passa: Option<&str>` all'insieme dei tipi ammessi, test dei permessi intatti; voci nuove col tipo esplicito, mai dal prefisso; nessun tipo di attenzione «Solo Coda» di serie.
+- **P1–P22 del pre-flight** (`.superpowers/sdd/2026-12-25-assistente-h2-avvisi-per-tipo/preflight.md`), accettate tutte come scritte: correzioni del piano contro il codice vero, clippy 1.101 e la spec.
+- **Domande del Task 5, oggi decise così**:
+  - l'interruttore delle cuffie in Isola e il tipo «Cuffie scariche» restano tutti e due (D18; vedi «Da decidere», punto 4);
+  - con «Dove: Niente» la riga aperta offre ancora gli interruttori «Suono» e «Anche durante il Focus», che non fanno nulla. Il riassunto invece dice solo «Niente» (revisione finale, m1, corretto in `f52651e`). Si nascondono anche gli interruttori?
+- **Decisioni del controllore durante i task** (forma breve; tra parentesi il costo se è sbagliata). Righe «parked» nel registro di H2: nessuna.
+  - La base del piano (`f4cf370`) diventa l'ultimo commit di H1-bis dopo la sua revisione (costo nullo).
+  - P1–P22 accettate tutte; ogni task riceve le sue (costo: rilavoro in revisione).
+  - P1: la BASE di H2 per la revisione finale e le misure è l'ultimo commit di H1-bis, `6230b25`; il Task 1 parte solo con H1-bis chiuso (costo: attesa).
+  - P2: `togli_segreti` copre anche `avvisi.extra` e l'`extra` di ogni regola, con test (costo nullo).
+  - Task 3: una voce che scende di livello non allarga mai la pillola (costo: con «Solo pillola» sul tipo più basso, il calo non si vede in pillola e resta in Coda).
+  - Task 3: i tipi ammessi col Non disturbare si leggono dalle regole di adesso, così una regola cambiata vale subito (costo: una voce già in attesa passa appena si accende «Anche durante il Focus», che è l'intento).
+  - Task 3: `metti_voce_tipo_alle` nasce nel Task 4; la difesa «bloccante mai nascosto» resta; il Task 5 ricalcola la pillola dopo ogni cambio di regola (costo: una riga in più in `Attese::metti_con`).
+  - Task 5: lo script dei permessi avrebbe saltato stringhe e commenti, se il revisore avesse confermato che rileva ancora un cambio vero; non lo rilevava (usciva sempre con 0), e la decisione è stata superata dalla seguente (costo nullo: il test segnalato era identico).
+  - Task 5: lo script resta l'originale, col solo conteggio delle graffe sostituito da `fine_corpo` (codice d'uscita e messaggi invariati) (costo nullo; con un cambio vero dà ancora 2 BLOCCANTE ed exit 1).
+  - Task 6: un permesso vero toglie la prova del Permesso, e la prova di un bloccante si toglie da sola dopo 30 s (costo: la prova del Permesso dura al più 30 s).
+  - Task 7: la BASE delle misure è `6230b25` e non `68d8444` come diceva il brief (costo nullo: stesso codice di H1 più H1-bis).
+- **Scelte degli implementatori accettate** (dai rapporti dei task):
+  - Task 4: winmm e l'alias stanno nello stesso `OnceLock` (`Pronto`), e l'alias è un nome statico, perché con `SND_ASYNC` la doc non garantisce che il nome venga copiato.
+  - Task 6: fra i bloccanti, la prova di un tipo viene dopo gli altri in `Attese::ordinate`, così Coda, pannello e Panoramica mostrano prima il permesso vero.
+  - Task 6: il fatto di prova ha il resto «avviso di prova», che si vede in pillola accanto a «Prova · <nome>» e lo legge Narrator (il brief dava solo il nome).
+
+### H1-bis — segreti nello storico e nella configurazione (codice fino a 6230b25)
+**Da provare o da decidere** (rimandati dalla revisione; righe «minor (deferred)» e «parked» del registro `.superpowers/sdd/2026-12-25-h1-bis-segreti/progress.md`):
+- [ ] Falsi positivi dello schema isolato su percorsi, versioni e modelli: `Token gpt-4o-mini`, `Basic HTTP/1.1` (R2).
+- [ ] Un URL IPv6 `http://[::1]:8080/a@b` esce rovinato (R3).
+- [ ] Restano in chiaro `Bearer "abcdef123456"` (R4) e un gettone di sole lettere (R5).
+- [ ] La prosa dopo un'opzione si nasconde: `--password è deprecato` perde «è» (R6, lettera del brief). **Da decidere**.
+- [ ] `chiavi_segrete_mai_scritte` non copre `claude.ultimoSetteGiorni` (R7).
+- [ ] Il CHANGELOG diceva «sotto i 10 ms» (R8; la frase è stata poi corretta con i tempi misurati).
+- [ ] `curl -u utente:password` resta in chiaro (fuori perimetro).
+- [ ] *parked*, M1: un URL `https://u:p"q@h` a cavallo del taglio lascia `u:p` in chiaro. Si tiene la scelta dell'implementatore, coerente con D21: un pezzo non spezzato sotto la lunghezza minima resta in chiaro (costo: un caso raro, nessuna regressione su `68d8444`).
+- [ ] *parked*, M2: il ripiego a +128 caratteri senza spazi può spezzare una chiave `sk-` generica. Servono 128 caratteri senza spazi dopo il 400° più un grosso pezzo nascosto prima, e il fuzz non lo produce.
+
+**Decisioni del controllore** (tra parentesi il costo se è sbagliata):
+- Dopo il giro sui rilievi automatici SG-d, SG-e e SG-f l'oscuramento si chiude: altri rilievi vanno al test finale o alla fetta successiva (costo: qualche forma rara resta in chiaro nello storico locale).
+- N2: `oscura` riceve al più `MASSIMO_RICHIESTA` caratteri in ogni chiamante, perché se ne tengono comunque 240 (costo nullo: il resto non si salva).
+- N4/SG-g: il taglio interno di `oscura` cade al primo spazio dopo il 400° carattere, al più 128 caratteri dopo, così un segreto a cavallo non si spezza (costo: circa 1 ms).
+
+**Scelte dell'implementatore accettate**:
+- `notifRegistration` della v2 si toglie **intera** (con `webhookId` e `pushSecret`, ma anche `deviceName` e `port`, che la v3 non usa): una lista piatta di chiavi non può togliere solo i segreti annidati.
+- In un testo tagliato, `…http://ha.lan:81` diventa `http://ha.lan:[nascosto]`: porta e password tagliata non si distinguono, e si nasconde (lettera del brief, la scelta più sicura).
+- `--password --verbose`: un valore che comincia con `--` è l'opzione successiva e non si nasconde (una password che comincia con `--` resterebbe in chiaro).
+- La parola dopo `--password`, `--token` e simili si nasconde anche quando è prosa (`usa --token per…` perde «per»): è la lettera del brief.
+- La regola del gettone dopo `Bearer`, `Basic` o `Token`: almeno 8 caratteri dell'alfabeto `b64token` e un segno di gettone (una cifra, `=` come riempimento finale, `+`, o due gobbe minuscola-maiuscola). Restano falsi positivi come «Basic JavaScriptCore» o «Token v1.2.3.45», e in chiaro `Bearer abcdefghijklmnop`.
+- `_` nell'alfabeto del gettone, che il brief non elencava: RFC 6750 lo comprende e i gettoni base64url lo usano. Senza, il resto del gettone resterebbe in chiaro.

@@ -9,6 +9,18 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 > **Nota sul trasporto di M3.** Le sezioni «Task 1», «Task 2», «Task 4», «Task 6» e «Task 7» qui sotto raccontano il primo giro, con hook HTTP su `127.0.0.1`, porta, codice segreto, variabile `ISOLA_HOOK_TOKEN`, `assistente --barra-stato` e «Rigenera il codice». **Nulla di tutto ciò è mai stato rilasciato**: i Task 7A/7B (18/11) lo hanno sostituito con l'aiutante `isola-hook.exe` e un tubo con nome riservato all'utente (spec M3 §10). Le sezioni restano come storia.
 
+### Changed (H2, chiusura: misure a riposo)
+
+- **A riposo** (pannello chiuso; Claude collegato nella configurazione finta: tubo `-prova` aperto, `settings.json` finto con le voci giuste, nessuna sessione; 4 giri da 3 corse di 60 s, ordine che ruota, medie dal secondo 10, cartella finta nuova per corsa): RAM privata BASE `6230b25` (ultimo commit di H1-bis) **9,16 MB**, H2 di serie (regole predefinite, Suoni spenti) **9,17 MB**, H2 con «Suoni» acceso e il suono su «Claude ti aspetta» **9,19 MB**. CPU 0,0025 %, 0,0031 %, 0,0025 %; picco di 1 s al più 0,21 %.
+- **Costo di H2 di serie: +0,01 MB e +0,0006 % — soglia rispettata** (RAM ≤ +0,2 MB; CPU 0,003 %, sotto lo 0,05 %). Per giro la RAM va da −0,11 a +0,18 MB, dentro la forbice fra avvii della stessa variante (circa 0,3 MB: BASE va da 9,05 a 9,36 MB).
+- **Suoni accesi**: rispetto a H2 di serie +0,03 MB e −0,0006 %, con segno diverso da giro a giro (da −0,25 a +0,25 MB): non si distingue.
+- **`winmm.dll` mai caricata**, in nessuna variante: né nei tre avvii di controllo (elenco intero dei moduli del proprio PID) né a 45 s in ognuna delle 12 corse; nemmeno l'exe di BASE la carica, quindi il controllo vale.
+- Schermo bloccato e utente assente in tutte le corse; isola di Paolo mai toccata.
+
+### Fixed (H2, revisione finale)
+- **Una chiave segreta non diventa una regola** (m0, `23f1a51`): `togli_segreti` toglie anche le regole il cui id è una chiave segreta (`notifRegistration`, `haToken`), con tutto il loro contenuto, così l'invariante di H1-bis («le chiavi segrete non stanno in nessun `extra`, a nessun livello») vale anche per `avvisi.regole`. Test `config::test::chiave_segreta_non_diventa_una_regola`.
+- **Con «Niente» il riassunto non promette suoni** (m1, `f52651e`): la riga chiusa di un tipo su «Niente» dice solo «Niente», anche se nella regola restano il suono o «Anche durante il Focus» (con «Niente» non suona e non passa mai). Test `avvisi::test::riassunto_niente_senza_promesse`.
+
 ### Added (H2, Task 6: «Prova» per ogni tipo)
 - **«Prova» in ogni riga di Impostazioni › Avvisi** (D19): dopo 2 s (una sveglia singola; una seconda prova prima dei 2 s sostituisce la prima) arriva la voce `prova.<id del tipo>` con `metti_voce_tipo(.., Some(tipo), true)`, cioè con l'esito di una voce vera del suo tipo: Coda, pillola, notifica di Windows, suono, Focus e pannello aperto. La voce `prova.<id>` ancora in attesa si toglie prima, così la nuova è di nuovo una novità. Titolo «Prova · <nome>», dettaglio «Così arriva un avviso di questo tipo. Archivialo quando vuoi.».
 - **La prova non finge un permesso** (H2-5, `attenzione::voce_di_prova_tipo`): fonte Prova, destinazione Coda, livello del tipo, solo «Archivia», nessun dato di permesso; la prova del Permesso è bloccante ma la pillola resta sul permesso vero più vecchio, e il suo «Archivia» toglie solo lei. `avvisi::testo_notifica_con`: per il tipo Permesso decide il tipo, non l'id: una voce di quel tipo che non è un permesso vero di Claude dice solo la fonte («isola», «Permesso di Claude») anche con «Completo». `--prova-avviso` e la sua voce restano come sono.
