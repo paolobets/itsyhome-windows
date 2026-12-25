@@ -211,8 +211,9 @@ impl Attese {
 
     /// Mette (o aggiorna) la voce. Una novità (id nuovo o livello che sale) prende `a`; un
     /// aggiornamento allo stesso livello tiene l'accanto di prima (D2: una regola cambiata vale
-    /// dalla voce successiva). Un livello che scende rifà l'accanto per il tipo nuovo, ma non è una
-    /// novità: ora di creazione e «vista» restano (P18). Un bloccante non è mai nascosto (H2-1).
+    /// dalla voce successiva). Un livello che scende rifà l'accanto per il tipo nuovo (tipo e
+    /// nascosta), ma non è una novità: ora di creazione e «vista» restano e la pillola non si
+    /// allarga mai (`larga: None`, P18). Un bloccante non è mai nascosto (H2-1).
     pub fn metti_con(&mut self, mut v: Voce, mut a: Accanto) {
         v.pulsanti.truncate(MASSIMO_PULSANTI);
         if v.livello == Livello::Bloccante {
@@ -226,8 +227,11 @@ impl Attese {
                 } else {
                     v.creata = x.creata;
                 }
-                if nuovo != vecchio {
+                if nuovo > vecchio {
                     self.accanto.insert(v.id.clone(), a);
+                } else if nuovo < vecchio {
+                    // Un calo non è una novità: mai una pillola nuova (P18).
+                    self.accanto.insert(v.id.clone(), Accanto { larga: None, ..a });
                 }
                 *x = v;
             }
@@ -1240,6 +1244,22 @@ pub(crate) mod test {
         b.metti_con(voce("z", Livello::Informazione, t + S(1)), accanto(Some(TipoAvviso::BatteriaBassa), None, true));
         assert!(b.contiene("z") && ids(&b).is_empty());
         assert_eq!(b.larga("z"), None, "la voce che scende non resta larga coi 20 s dell'attenzione");
+    }
+
+    /// P18 (decisione del controllore): un calo di livello non allarga mai la pillola, anche se il
+    /// tipo più basso ha una regola «Solo pillola»: allargare sarebbe una pillola nuova.
+    #[test]
+    fn calo_di_livello_non_allarga_la_pillola() {
+        let t = Instant::now();
+        let mut a = Attese::default();
+        a.metti_con(voce(ID_BATTERIA, Livello::Attenzione, t), accanto(Some(TipoAvviso::BatteriaScarica), Some(S(20)), false));
+        // «Batteria bassa» su «Solo pillola · 30 s»: l'esito darebbe `larga: Some(30 s)`.
+        a.metti_con(voce(ID_BATTERIA, Livello::Informazione, t + S(1)), accanto(Some(TipoAvviso::BatteriaBassa), Some(S(30)), false));
+        assert_eq!(a.larga(ID_BATTERIA), None, "il calo non allarga");
+        assert_eq!(a.tipo(ID_BATTERIA), Some(TipoAvviso::BatteriaBassa));
+        assert_eq!(ids(&a), [ID_BATTERIA]);
+        let m = crate::arbitro::Arbitro::default().scegli(&a, &[], &[], &["agenti"], false, t + S(2));
+        assert_eq!(m, Mostra::Riposo { puntino: Some(Livello::Informazione) });
     }
 
     /// H2-1 (difesa in più): un bloccante non è mai nascosto, qualunque accanto arrivi.
