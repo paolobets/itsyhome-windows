@@ -548,22 +548,33 @@ fn forme_in(c: &[char], i: usize, troncato: bool) -> [Pezzo; 7] {
 ///
 /// `troncato`: la richiesta è arrivata tagliata a `MASSIMO_RICHIESTA` caratteri; allora un prefisso
 /// specifico che arriva alla fine si nasconde anche se è più corto del minimo (segreto a metà).
+/// Si tengono al più i primi `MASSIMO_RICHIESTA` caratteri: un testo più lungo esce tagliato e
+/// vale come `troncato` (giro 2, N2).
 pub fn oscura(testo: &str, troncato: bool) -> String {
-    let c: Vec<char> = testo.chars().collect();
-    let mut fuori = String::with_capacity(testo.len());
+    // Giro 2 (N2): al più `MASSIMO_RICHIESTA` caratteri, il resto non si tiene comunque (se ne
+    // salvano 240): il costo resta piccolo anche per un testo di 5000 caratteri incollato nella
+    // casella, sul thread dell'interfaccia. Tagliato qui, il testo vale come `troncato`.
+    let mut c: Vec<char> = testo.chars().take(MASSIMO_RICHIESTA + 1).collect();
+    let troncato = troncato || c.len() > MASSIMO_RICHIESTA;
+    c.truncate(MASSIMO_RICHIESTA);
+    let mut fuori = String::with_capacity(testo.len().min(4 * MASSIMO_RICHIESTA));
     let mut i = 0;
     while i < c.len() {
         match forme_in(&c, i, troncato).into_iter().flatten().next() {
-            Some((da, prima_fine)) => {
+            Some((prima_da, prima_fine)) => {
                 // Giro 1 (R1, SG-d): fra le forme che cominciano qui o dentro il pezzo da
                 // nascondere vince la fine più lontana, così una forma nuova che parte a sinistra
                 // (uno schema, un'opzione) non taglia una forma più lunga (un blocco PEM, una
-                // parola chiave col suo valore).
-                let mut a = prima_fine;
+                // parola chiave col suo valore). Giro 2 (N1): e l'inizio più vicino, così una forma
+                // che decide un inizio più avanti (l'URL, dalla password) non lascia in chiaro una
+                // forma che comincia prima (un gettone usato come nome utente).
+                let (mut da, mut a) = (prima_da, prima_fine);
                 let mut p = i;
                 while p < a {
-                    let piu_lontana = forme_in(&c, p, troncato).into_iter().flatten().map(|(_, f)| f).max();
-                    a = a.max(piu_lontana.unwrap_or(0));
+                    for (inizio, fine) in forme_in(&c, p, troncato).into_iter().flatten() {
+                        da = da.min(inizio);
+                        a = a.max(fine);
+                    }
                     p += 1;
                 }
                 fuori.extend(&c[i..da]);
@@ -1613,6 +1624,45 @@ mod test {
         assert_eq!(oscura("usa https://u:p`x", true), "usa https://u:[nascosto]");
     }
 
+    /// Giro 2, N1: un segreto usato come nome utente in un URL con le credenziali non resta in
+    /// chiaro (68d8444 lo nascondeva): vince anche l'inizio più vicino.
+    #[test]
+    fn giro_2_n1_segreto_come_nome_utente() {
+        let jwt = "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.SflKxwRJSMeKKF2QT4fwpMeJf36POk6yJV_adQssw5c";
+        let con_jwt = format!("https://{jwt}:x@api.lan/v1");
+        let sbagliati = casi_sbagliati(
+            &[
+                (
+                    "git clone https://ghp_abcdefghij1234567890ABCDEFGHIJKL:x-oauth-basic@github.com/o/r",
+                    "git clone https://[nascosto]@github.com/o/r",
+                ),
+                ("https://AKIAIOSFODNN7EXAMPLE:secretpw@s3.lan", "https://[nascosto]@s3.lan"),
+                ("https://sk-ant-api03-abcdefghijklmnopqrstuv:x@h", "https://[nascosto]@h"),
+                (con_jwt.as_str(), "https://[nascosto]@api.lan/v1"),
+                // Un utente qualunque resta.
+                ("https://paolo:hunter2@ha.lan", "https://paolo:[nascosto]@ha.lan"),
+            ],
+            false,
+        );
+        assert!(sbagliati.is_empty(), "{} casi sbagliati:\n{}", sbagliati.len(), sbagliati.join("\n"));
+        let tagliato = oscura("usa https://ghp_abcdefghij1234567890ABCDEFGHIJ:x", true);
+        assert_eq!(tagliato, "usa https://[nascosto]");
+    }
+
+    /// Giro 2, N2: `oscura` tiene al più `MASSIMO_RICHIESTA` caratteri e un testo più lungo vale
+    /// come tagliato (un prefisso specifico che arriva al taglio si nasconde anche corto).
+    #[test]
+    fn giro_2_n2_tetto_dei_caratteri() {
+        let testo = format!("{} ghp_Ab12Ab12 {}", "x".repeat(MASSIMO_RICHIESTA - 6), "y".repeat(4600));
+        assert!(testo.chars().count() > 5000);
+        let fuori = oscura(&testo, false);
+        assert_eq!(fuori, format!("{} {NASCOSTO}", "x".repeat(MASSIMO_RICHIESTA - 6)));
+        // Al tetto esatto il testo è intero: nulla di tagliato, il frammento corto resta.
+        let intero = format!("{} ghp_A", "x".repeat(MASSIMO_RICHIESTA - 6));
+        assert_eq!(intero.chars().count(), MASSIMO_RICHIESTA);
+        assert_eq!(oscura(&intero, false), intero);
+    }
+
     /// H1-bis: il tempo di `oscura` sui casi peggiori di 5000 caratteri (le forme che fanno
     /// rileggere il testo: valori lunghi pieni di inizi di forme strutturate, e le tre forme di
     /// H1-bis ripetute). Non c'era un test da copiare (la misura del Task 7 era dal vivo): si lancia
@@ -1645,6 +1695,9 @@ mod test {
             ("Bearer e Token_ ripetuto (SG-b)", lungo("Token_", "Bearer 1")),
             ("x://a:/ ripetuto (SG-c)", lungo("x://a:/", "")),
             ("--token=Bearer ripetuto (SG-a)", lungo("--token=Bearer ", "")),
+            ("token:-----BEGIN KEY----- ripetuto (N2)", lungo("token:-----BEGIN KEY-----", "")),
+            ("password=-----BEGIN KEY----- ripetuto (N2)", lungo("password=-----BEGIN KEY-----", "")),
+            ("password=a ripetuto (N2)", lungo("password=a", "")),
         ];
         let mut peggiore = std::time::Duration::ZERO;
         for (nome, testo) in &casi {
