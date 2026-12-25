@@ -17,7 +17,7 @@ use crate::types::HaEnvironment;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::Value;
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::io;
 use std::path::{Path, PathBuf};
 
@@ -65,6 +65,8 @@ fn togli_segreti(c: &mut Config) {
         togli(&mut corsa.extra);
     }
     c.focus.modalita.iter_mut().for_each(|m| togli(&mut m.extra));
+    togli(&mut c.avvisi.extra);
+    c.avvisi.regole.values_mut().for_each(|r| togli(&mut r.extra));
 }
 
 /// Le voci di un elenco ricostruito da capo (`nuove`) più quelle di `vecchie` che questa versione
@@ -208,6 +210,9 @@ pub struct Config {
     /// prima, senza la chiave, si legge vuoto (tutto di serie, nessuna corsa).
     #[serde(deserialize_with = "focus_tollerante")]
     pub focus: ConfigFocus,
+    /// Le regole degli avvisi (H2): un file di prima, senza la chiave, si legge di serie.
+    #[serde(deserialize_with = "o_predefinito")]
+    pub avvisi: ConfigAvvisi,
     /// Le chiavi della radice che questa versione non conosce (H1.a).
     #[serde(flatten)]
     pub extra: Extra,
@@ -394,6 +399,65 @@ pub struct ConfigModulo {
     pub extra: Extra,
 }
 
+/// Le regole degli avvisi (H2). `casa-core` legge e scrive e basta: i valori li interpreta
+/// l'assistente (`avvisi::Regole::da_config`). Un tipo o un valore sconosciuto resta com'è.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(rename_all = "camelCase", default)]
+pub struct ConfigAvvisi {
+    /// Le notifiche di Windows, l'interruttore generale (acceso di serie).
+    #[serde(default = "vero", deserialize_with = "o_vero")]
+    pub notifiche_windows: bool,
+    /// I suoni, l'interruttore generale (spento di serie).
+    #[serde(deserialize_with = "o_predefinito")]
+    pub suoni: bool,
+    /// Tipo di avviso (id) → regola. Un id sconosciuto resta sul disco.
+    #[serde(deserialize_with = "regole_tolleranti")]
+    pub regole: BTreeMap<String, ConfigRegola>,
+    /// Le chiavi che questa versione non conosce (H1.a).
+    #[serde(flatten)]
+    pub extra: Extra,
+}
+
+impl Default for ConfigAvvisi {
+    fn default() -> ConfigAvvisi {
+        ConfigAvvisi { notifiche_windows: true, suoni: false, regole: BTreeMap::new(), extra: Extra::new() }
+    }
+}
+
+/// La regola di un tipo di avviso, in stringhe e numeri: `None` = la predefinita del tipo. I
+/// valori fuori elenco si conservano (li interpreta l'assistente); un valore del tipo sbagliato
+/// si legge come assente.
+#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct ConfigRegola {
+    #[serde(default, deserialize_with = "o_predefinito", skip_serializing_if = "Option::is_none")]
+    pub dove: Option<String>,
+    #[serde(default, deserialize_with = "o_predefinito", skip_serializing_if = "Option::is_none")]
+    pub secondi: Option<u32>,
+    #[serde(default, deserialize_with = "o_predefinito", skip_serializing_if = "Option::is_none")]
+    pub suono: Option<bool>,
+    #[serde(default, deserialize_with = "o_predefinito", skip_serializing_if = "Option::is_none")]
+    pub focus: Option<bool>,
+    #[serde(default, deserialize_with = "o_predefinito", skip_serializing_if = "Option::is_none")]
+    pub testo: Option<String>,
+    /// Le chiavi che questa versione non conosce (H1.a).
+    #[serde(flatten)]
+    pub extra: Extra,
+}
+
+/// Una mappa id → regola in cui si scarta solo la voce che non è un oggetto; un valore che non è
+/// una mappa vale vuoto.
+fn regole_tolleranti<'de, D: Deserializer<'de>>(d: D) -> Result<BTreeMap<String, ConfigRegola>, D::Error> {
+    let v = Value::deserialize(d)?;
+    Ok(match v {
+        Value::Object(m) => m
+            .into_iter()
+            .filter_map(|(id, r)| serde_json::from_value::<ConfigRegola>(r).ok().map(|r| (id, r)))
+            .collect(),
+        _ => BTreeMap::new(),
+    })
+}
+
 /// Le scelte su Claude Code (M3). Nessun segreto e nessuna porta: il canale è il tubo protetto.
 /// La chiave `porta` di un file di prima si scarta leggendo (`CHIAVI_DISMESSE_CLAUDE`).
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
@@ -516,6 +580,7 @@ impl Default for Config {
             moduli: Vec::new(),
             panoramica: String::new(),
             focus: ConfigFocus::default(),
+            avvisi: ConfigAvvisi::default(),
             extra: Extra::new(),
         }
     }
@@ -756,6 +821,8 @@ pub fn importa_v2(v2: &Path, segreti: &dyn Segreti) -> Result<Option<Config>, St
         panoramica: String::new(),
         // Né il Focus: tutto di serie.
         focus: ConfigFocus::default(),
+        // Né le regole degli avvisi: di serie.
+        avvisi: ConfigAvvisi::default(),
         // Nessuna chiave della v2 si porta in `assistente.json` (i token restano fuori).
         extra: Extra::new(),
     }))
@@ -921,9 +988,10 @@ mod test {
                 "environments", "activeEnvId", "favorites", "hiddenEntities", "roomOrder", "deviceOrder",
                 "areaIcons", "camerasEnabled", "launchAtLogin", "mostraIconaBarra", "importataDaV2",
                 "collegamenti", "meteoEntita", "latoSinistro", "latoDestro", "schermo", "volumeRotella",
-                "avvisiBt", "btAvvisati", "claude", "moduli", "panoramica", "focus",
+                "avvisiBt", "btAvvisati", "claude", "moduli", "panoramica", "focus", "avvisi",
             ])
         );
+        assert_eq!(chiavi(&v["avvisi"]), attese(&["notificheWindows", "suoni", "regole"]));
         assert_eq!(
             chiavi(&v["claude"]),
             attese(&[
@@ -1042,6 +1110,114 @@ mod test {
         let salvato: Value = serde_json::from_str(&testo).unwrap();
         assert_eq!(salvato.pointer("/futuro"), Some(&futuro()), "le altre chiavi sconosciute restano");
         assert_eq!(salvato.pointer("/claude/collegato"), Some(&json!(true)));
+    }
+
+    /// H2, Task 1: senza la chiave `avvisi` le regole sono di serie (notifiche di Windows accese,
+    /// suoni spenti, nessuna regola) e una configurazione nuova scrive solo le tre chiavi.
+    #[test]
+    fn avvisi_di_serie() {
+        let c: Config = serde_json::from_value(json!({ "favorites": ["light.a"] })).unwrap();
+        assert!(c.avvisi.notifiche_windows);
+        assert!(!c.avvisi.suoni);
+        assert!(c.avvisi.regole.is_empty());
+        assert_eq!(c.avvisi, ConfigAvvisi::default());
+        let v = serde_json::to_value(ConfigAvvisi::default()).unwrap();
+        assert_eq!(chiavi(&v), ["notificheWindows", "regole", "suoni"].iter().map(|s| (*s).to_owned()).collect());
+    }
+
+    /// H2-3, Review 5: valori storti si leggono come di serie, ciò che questa versione non conosce
+    /// (un tipo di domani, una chiave nuova in una regola o in `avvisi`) resta sul disco, una voce
+    /// delle regole che non è un oggetto si scarta, e un `avvisi` che non è un oggetto vale di serie
+    /// senza toccare il resto del file.
+    #[test]
+    fn avvisi_tolleranti_e_conservati() {
+        let d = tempfile::tempdir().unwrap();
+        let file = d.path().join("assistente.json");
+        std::fs::write(
+            &file,
+            json!({
+                "favorites": ["light.a"],
+                "avvisi": {
+                    "notificheWindows": "x",
+                    "suoni": 3,
+                    "regole": {
+                        "claude-aspetta": { "dove": "pillola", "secondi": "venti", "focus": true, "futuro": 1 },
+                        "tipo-del-2030": { "dove": "ologramma" },
+                        "rotto": 7
+                    },
+                    "altro": [1]
+                }
+            })
+            .to_string(),
+        )
+        .unwrap();
+        let st = ConfigStore::apri(d.path());
+        let c = st.leggi();
+        assert!(c.avvisi.notifiche_windows, "valore storto: vero di serie");
+        assert!(!c.avvisi.suoni, "valore storto: falso di serie");
+        assert_eq!(c.avvisi.regole.len(), 2, "la voce che non è un oggetto si scarta");
+        st.salva(&c).unwrap();
+        let v: Value = serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
+        assert_eq!(v["avvisi"]["notificheWindows"], json!(true));
+        assert_eq!(v["avvisi"]["suoni"], json!(false));
+        let aspetta = &v["avvisi"]["regole"]["claude-aspetta"];
+        assert_eq!(aspetta["dove"], json!("pillola"));
+        assert_eq!(aspetta.get("secondi"), None, "un valore del tipo sbagliato si perde");
+        assert_eq!(aspetta["focus"], json!(true));
+        assert_eq!(aspetta["futuro"], json!(1), "la chiave sconosciuta resta");
+        assert_eq!(v["avvisi"]["regole"]["tipo-del-2030"], json!({ "dove": "ologramma" }), "intatto");
+        assert_eq!(v["avvisi"]["regole"].get("rotto"), None);
+        assert_eq!(v["avvisi"]["altro"], json!([1]));
+
+        // `avvisi` che non è un oggetto: di serie, il resto del file non si tocca.
+        std::fs::write(&file, json!({ "favorites": ["light.b"], "avvisi": 5 }).to_string()).unwrap();
+        let c = st.leggi();
+        assert_eq!(c.avvisi, ConfigAvvisi::default());
+        assert_eq!(c.favorites, ["light.b"]);
+        // Anche `regole` che non è una mappa vale vuoto.
+        std::fs::write(&file, json!({ "avvisi": { "regole": [1], "suoni": true } }).to_string()).unwrap();
+        let c = st.leggi();
+        assert!(c.avvisi.regole.is_empty() && c.avvisi.suoni);
+    }
+
+    /// H2, P2 (ASVS V8): un `haToken` messo nelle strutture degli avvisi, in `avvisi` o in una
+    /// regola, non resta in `extra` leggendo e non si scrive mai, nemmeno se messo in memoria
+    /// dopo la lettura; le altre chiavi sconosciute restano.
+    #[test]
+    fn chiavi_segrete_mai_negli_avvisi() {
+        let d = tempfile::tempdir().unwrap();
+        let file = d.path().join("assistente.json");
+        std::fs::write(
+            &file,
+            json!({
+                "avvisi": {
+                    "haToken": "tok-avvisi-finto",
+                    "notifRegistration": { "pushSecret": "push-finto" },
+                    "futuro": 1,
+                    "regole": { "claude-aspetta": { "dove": "pillola", "haToken": "tok-regola-finto", "futuro": 2 } }
+                }
+            })
+            .to_string(),
+        )
+        .unwrap();
+        let st = ConfigStore::apri(d.path());
+        let mut c = st.leggi();
+        let debug = format!("{c:?}");
+        for vietata in ["haToken", "tok-", "notifRegistration", "push-finto"] {
+            assert!(!debug.contains(vietata), "Debug: {vietata}");
+        }
+        // Messi in memoria dopo la lettura: `salva` li toglie da una copia.
+        c.avvisi.extra.insert("haToken".into(), json!("tok-memoria-finto"));
+        c.avvisi.regole.get_mut("claude-aspetta").unwrap().extra.insert("haToken".into(), json!("tok-memoria-finto"));
+        st.salva(&c).unwrap();
+        let testo = std::fs::read_to_string(&file).unwrap();
+        for vietata in ["haToken", "tok-", "notifRegistration", "push-finto"] {
+            assert!(!testo.contains(vietata), "file: {vietata}\n{testo}");
+        }
+        let v: Value = serde_json::from_str(&testo).unwrap();
+        assert_eq!(v["avvisi"]["futuro"], json!(1));
+        assert_eq!(v["avvisi"]["regole"]["claude-aspetta"]["futuro"], json!(2));
+        assert_eq!(v["avvisi"]["regole"]["claude-aspetta"]["dove"], json!("pillola"));
     }
 
     /// H1-bis (AP1): una chiave segreta messa in `extra` in memoria (a ogni livello) non si scrive
