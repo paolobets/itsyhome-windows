@@ -355,6 +355,94 @@ fn forma_parola_chiave(c: &[char], i: usize, troncato: bool) -> Option<(usize, u
     (fine > inizio).then_some((inizio, fine))
 }
 
+/// Un URL con le credenziali (H1-bis, forma 1): in `i` comincia `://` dopo uno schema qualunque
+/// (`https`, `postgres`, `mongodb+srv`…). La userinfo va fino all'ultimo `@` prima di `/`, `?`, `#`
+/// o di uno spazio; la password è ciò che segue il suo primo `:`, e si nasconde lei sola (utente e
+/// host restano). Senza `:` o con la password vuota nulla cambia. In una richiesta tagliata che
+/// finisce dentro la userinfo, dopo il `:` e senza `@`, si nasconde il pezzo finale (anche se
+/// fosse una porta: non si distingue).
+fn forma_url_con_credenziali(c: &[char], i: usize, troncato: bool) -> Option<(usize, usize)> {
+    if !comincia(c, i, "://") || !i.checked_sub(1).is_some_and(|k| c[k].is_ascii_alphanumeric()) {
+        return None;
+    }
+    let inizio = i + 3;
+    let fine = corsa(c, inizio, |x| !matches!(x, '/' | '?' | '#') && !x.is_whitespace());
+    let chiocciola = c[inizio..fine].iter().rposition(|&x| x == '@').map(|k| inizio + k);
+    let fine_password = match chiocciola {
+        Some(a) => a,
+        None if troncato && fine == c.len() => fine,
+        None => return None,
+    };
+    let due_punti = inizio + c[inizio..fine_password].iter().position(|&x| x == ':')?;
+    (fine_password > due_punti + 1).then_some((due_punti + 1, fine_password))
+}
+
+/// Le opzioni della riga di comando che annunciano un segreto (H1-bis, forma 2; maiuscole
+/// indifferenti). `-p` no: troppo ambiguo.
+const OPZIONI: &[&str] = &[
+    "--password", "--passwd", "--pass", "--token", "--secret", "--api-key", "--apikey", "--access-token",
+    "--auth-token", "--client-secret",
+];
+
+/// Un'opzione segreta che comincia in `i` (`--token abc`, `--pass=abc`, `--password "a b"`): il
+/// nome finisce lì (`--token-file`, `--passphrase` no), poi `=` o uno o più spazi, poi il valore
+/// fino allo spazio (virgolette rispettate come in [`forma_parola_chiave`]). Nulla senza valore
+/// (l'opzione in fondo al testo) o se il valore è un'altra opzione (`--password --verbose`).
+fn forma_opzione(c: &[char], i: usize) -> Option<(usize, usize)> {
+    let lunghezza = OPZIONI
+        .iter()
+        .find(|o| comincia_senza_maiuscole(c, i, o) && !c.get(i + o.len()).is_some_and(|&x| carattere_di_nome(x)))?
+        .len();
+    let dopo = i + lunghezza;
+    let j = match c.get(dopo) {
+        Some('=') => dopo + 1,
+        Some(&x) if x == ' ' || x == '\t' => corsa(c, dopo, |x| x == ' ' || x == '\t'),
+        _ => return None,
+    };
+    if comincia(c, j, "--") {
+        return None;
+    }
+    let (inizio, chiusura) = apertura(c, j, None);
+    let fine = fine_del_valore(c, inizio, chiusura);
+    (fine > inizio).then_some((inizio, fine))
+}
+
+/// L'alfabeto di un gettone dopo uno schema (RFC 6750 `b64token`: lettere, cifre, `-._~+/=`).
+fn carattere_di_gettone(x: char) -> bool {
+    x.is_ascii_alphanumeric() || matches!(x, '-' | '.' | '_' | '~' | '+' | '/' | '=')
+}
+
+/// Un gettone ha l'aria di un segreto e non di una parola: una cifra, `=` o `+`, oppure almeno
+/// due «gobbe» (minuscola seguita da maiuscola, come in base64: `dXNlcjpwYXNz`). Così restano
+/// in chiaro le parole (`authentication`, `BASIC`, `TypeScript`) e i percorsi (`src/storico.rs`).
+fn ha_segno_di_gettone(g: &[char]) -> bool {
+    let gobbe = g.windows(2).filter(|w| w[0].is_ascii_lowercase() && w[1].is_ascii_uppercase()).count();
+    gobbe >= 2 || g.iter().any(|&x| x.is_ascii_digit() || x == '=' || x == '+')
+}
+
+/// Lo schema da solo (H1-bis, forma 3): `Bearer`, `Basic` o `Token` (maiuscole indifferenti) con
+/// un confine prima, uno o più spazi e un gettone di almeno 8 caratteri dell'alfabeto, seguito da
+/// un confine (non da una lettera: `Token accessibilità`) e con un segno di gettone
+/// ([`ha_segno_di_gettone`]). In una richiesta tagliata il gettone che arriva alla fine si
+/// nasconde anche corto: dopo `Bearer` sempre, dopo `Basic` e `Token` se ha un segno di gettone
+/// (`il token d` resta).
+fn forma_schema(c: &[char], i: usize, troncato: bool) -> Option<(usize, usize)> {
+    let schema = SCHEMI.iter().find(|s| comincia_senza_maiuscole(c, i, s))?;
+    let dopo = i + schema.len();
+    if c.get(dopo) != Some(&' ') {
+        return None;
+    }
+    let inizio = corsa(c, dopo, |x| x == ' ');
+    let fine = corsa(c, inizio, carattere_di_gettone);
+    let gettone = &c[inizio..fine];
+    if gettone.is_empty() || c.get(fine).is_some_and(|x| x.is_alphanumeric()) {
+        return None;
+    }
+    let intero = gettone.len() >= 8 && ha_segno_di_gettone(gettone);
+    let tagliato = troncato && fine == c.len() && (*schema == "bearer" || ha_segno_di_gettone(gettone));
+    (intero || tagliato).then_some((inizio, fine))
+}
+
 /// Spazi ed enfasi Markdown (`*`, `_`) fra parola, operatore e valore.
 fn enfasi_o_spazio(x: char) -> bool {
     matches!(x, ' ' | '*' | '_')
@@ -376,7 +464,10 @@ fn apertura(c: &[char], j: usize, aperta: Option<char>) -> (usize, Chiusura) {
 /// JWT `eyJ` con tre parti ≥ 10 separate da `.`; i blocchi `-----BEGIN … KEY-----` fino a `-----END
 /// … KEY-----` o alla fine; il valore dopo `password`, `passwd`, `token`, `secret`, `api_key`,
 /// `apikey` (e `api-key`) seguiti da `=` o `:`, queste anche in fondo a un identificatore
-/// (`authToken=`, `X-Auth-Token:`), senza confine prima. Niente regole generiche sulle sequenze lunghe: percorsi, hash dei
+/// (`authToken=`, `X-Auth-Token:`), senza confine prima. Da H1-bis anche la password di un URL
+/// con le credenziali (`schema://utente:password@host`, [`forma_url_con_credenziali`]), il valore
+/// dopo le opzioni segrete della riga di comando (`--token abc`, [`OPZIONI`]) e il gettone dopo
+/// `Bearer`, `Basic` o `Token` senza `Authorization` davanti ([`forma_schema`]). Niente regole generiche sulle sequenze lunghe: percorsi, hash dei
 /// commit, UUID e indirizzi restano in chiaro (Paolo ha scelto il chiaro).
 ///
 /// `troncato`: la richiesta è arrivata tagliata a `MASSIMO_RICHIESTA` caratteri; allora un prefisso
@@ -389,14 +480,19 @@ pub fn oscura(testo: &str, troncato: bool) -> String {
         let confine = i == 0 || !c[i - 1].is_alphanumeric();
         // Le parole chiave valgono anche in fondo a un identificatore (`authToken=`, `myPassword=`,
         // `X-Auth-Token:`): conta che dopo vengano `=` o `:`. Le forme a prefisso vogliono il confine.
+        // L'URL con le credenziali comincia a `://`, dentro la parola dello schema. Lo schema da
+        // solo viene dopo la parola chiave: `token =abc` resta la forma con l'operatore.
         let forma = if confine {
             forma_pem(&c, i, troncato)
                 .or_else(|| forma_jwt(&c, i, troncato))
                 .or_else(|| forma_a_prefisso(&c, i, troncato))
+                .or_else(|| forma_opzione(&c, i))
         } else {
             None
         }
-        .or_else(|| forma_parola_chiave(&c, i, troncato));
+        .or_else(|| forma_url_con_credenziali(&c, i, troncato))
+        .or_else(|| forma_parola_chiave(&c, i, troncato))
+        .or_else(|| confine.then(|| forma_schema(&c, i, troncato)).flatten());
         match forma {
             Some((da, a)) => {
                 fuori.extend(&c[i..da]);
@@ -1147,6 +1243,208 @@ mod test {
             assert_eq!(oscura(testo, true), atteso, "{testo}");
             assert_eq!(oscura(testo, false), testo, "{testo}");
         }
+    }
+
+    /// Raccoglie i casi in cui `oscura(prima {testo} dopo)` non dà `prima {atteso} dopo`.
+    fn casi_sbagliati(casi: &[(&str, &str)], troncato: bool) -> Vec<String> {
+        casi.iter()
+            .filter_map(|(testo, atteso)| {
+                let fuori = oscura(&format!("prima {testo} dopo"), troncato);
+                (fuori != format!("prima {atteso} dopo")).then(|| format!("{testo} → {fuori}"))
+            })
+            .collect()
+    }
+
+    /// H1-bis (AP2, forma 1): l'URL con le credenziali perde la sola password, per ogni schema;
+    /// l'utente e l'host restano.
+    #[test]
+    fn url_con_credenziali() {
+        let sbagliati = casi_sbagliati(
+            &[
+                ("https://paolo:hunter2@ha.lan:8123/x", "https://paolo:[nascosto]@ha.lan:8123/x"),
+                ("postgres://app:s3gr3t0@db.lan:5432/negozio", "postgres://app:[nascosto]@db.lan:5432/negozio"),
+                ("redis://:pw-finta@cache.lan", "redis://:[nascosto]@cache.lan"),
+                ("mongodb+srv://u:p@cluster0.x.net/?w=1", "mongodb+srv://u:[nascosto]@cluster0.x.net/?w=1"),
+                ("ftp://anna:p@ss@ftp.lan", "ftp://anna:[nascosto]@ftp.lan"),
+                ("\"amqp://u:p:q@h#f\"", "\"amqp://u:[nascosto]@h#f\""),
+                ("(https://u:pw@h?x=1)", "(https://u:[nascosto]@h?x=1)"),
+                ("DATABASE_URL=postgres://u:pw@h/db", "DATABASE_URL=postgres://u:[nascosto]@h/db"),
+            ],
+            false,
+        );
+        assert!(sbagliati.is_empty(), "{} casi sbagliati:\n{}", sbagliati.len(), sbagliati.join("\n"));
+    }
+
+    /// H1-bis (AP2, forma 1, casi negativi e testo tagliato).
+    #[test]
+    fn url_senza_password_e_url_tagliato() {
+        for testo in [
+            "https://paolo@ha.lan/x",
+            "ssh://git@github.com/paolo/isola.git",
+            "http://ha.lan:8123/x?y=a@b",
+            "http://ha.lan:8123/x",
+            "scrivi a paolo@example.com",
+            "https://a:b",
+            "https://u:@h",
+            "nota: vedi https://x.it",
+        ] {
+            assert_eq!(oscura(testo, false), testo, "{testo}");
+        }
+        // Tagliato dentro la userinfo, dopo `:` e senza `@`: il pezzo finale si nasconde.
+        assert_eq!(oscura("usa postgres://app:s3gr", true), "usa postgres://app:[nascosto]");
+        assert_eq!(oscura("usa postgres://app:s3gr", false), "usa postgres://app:s3gr");
+        // Anche una porta alla fine di un testo tagliato (non si distingue da una password tagliata).
+        assert_eq!(oscura("apri http://ha.lan:81", true), "apri http://ha.lan:[nascosto]");
+        // Senza `:` o col `:` vuoto alla fine nulla cambia.
+        assert_eq!(oscura("usa postgres://app", true), "usa postgres://app");
+        assert_eq!(oscura("usa postgres://app:", true), "usa postgres://app:");
+    }
+
+    /// H1-bis (AP2, forma 2): il valore dopo le opzioni segrete della riga di comando, separato da
+    /// spazi o da `=`; virgolette rispettate.
+    #[test]
+    fn opzioni_della_riga_di_comando() {
+        let mut casi: Vec<(String, String)> = Vec::new();
+        for opzione in [
+            "--password", "--passwd", "--pass", "--token", "--secret", "--api-key", "--apikey", "--access-token",
+            "--auth-token", "--client-secret",
+        ] {
+            casi.push((format!("{opzione} s3gr3t0"), format!("{opzione} [nascosto]")));
+            casi.push((format!("{opzione}=s3gr3t0"), format!("{opzione}=[nascosto]")));
+            let maiuscola = opzione.to_uppercase();
+            casi.push((format!("{maiuscola}   s3gr3t0"), format!("{maiuscola}   [nascosto]")));
+        }
+        for (testo, atteso) in [
+            ("mysql -u root --password \"due parole\" -h db", "mysql -u root --password \"[nascosto]\" -h db"),
+            ("gh auth --token 'abc def'", "gh auth --token '[nascosto]'"),
+            ("--token\tabc123", "--token\t[nascosto]"),
+            ("--pass=\"a b\"", "--pass=\"[nascosto]\""),
+        ] {
+            casi.push((testo.into(), atteso.into()));
+        }
+        let casi: Vec<(&str, &str)> = casi.iter().map(|(a, b)| (a.as_str(), b.as_str())).collect();
+        let sbagliati = casi_sbagliati(&casi, false);
+        assert!(sbagliati.is_empty(), "{} casi sbagliati:\n{}", sbagliati.len(), sbagliati.join("\n"));
+    }
+
+    /// H1-bis (AP2, forma 2, casi negativi): l'opzione in fondo al testo, `-p`, i nomi più lunghi,
+    /// l'opzione seguita da un'altra opzione.
+    #[test]
+    fn opzioni_della_riga_di_comando_negative() {
+        for testo in [
+            "usa --token",
+            "usa --token ",
+            "mysql -p s3gr3t0",
+            "--token-file ./t.txt",
+            "--passphrase-file x",
+            "--tokens 3",
+            "--password --verbose",
+            "bypass=true",
+            "compass: nord",
+        ] {
+            assert_eq!(oscura(testo, false), testo, "{testo}");
+            assert_eq!(oscura(testo, true), testo, "{testo}");
+        }
+        assert_eq!(oscura("usa --token abc", true), "usa --token [nascosto]");
+    }
+
+    /// H1-bis (AP2, forma 3): `Bearer`, `Basic`, `Token` anche senza `Authorization` davanti.
+    #[test]
+    fn schema_isolato() {
+        let sbagliati = casi_sbagliati(
+            &[
+                ("curl -H Bearer eyJhbGciOiJIUzI1NiJ9abc", "curl -H Bearer [nascosto]"),
+                ("Basic dXNlcjpwYXNz", "Basic [nascosto]"),
+                ("bearer 3f786850e387550f", "bearer [nascosto]"),
+                ("TOKEN ab12cd34", "TOKEN [nascosto]"),
+                ("Token abc-def_ghi.123~+/=", "Token [nascosto]"),
+                ("\"Bearer abcdef123456\"", "\"Bearer [nascosto]\""),
+                ("Bearer   abcdef123456,", "Bearer   [nascosto],"),
+            ],
+            false,
+        );
+        assert!(sbagliati.is_empty(), "{} casi sbagliati:\n{}", sbagliati.len(), sbagliati.join("\n"));
+    }
+
+    /// H1-bis (AP2, forma 3, prosa): le parole normali dopo `Bearer`, `Basic`, `Token` restano.
+    #[test]
+    fn schema_isolato_in_prosa() {
+        for testo in [
+            "Token di accesso",
+            "il token di accesso scade",
+            "Bearer authentication",
+            "Basic internationalization",
+            "Token generation",
+            "BASIC PROGRAMMING",
+            "Basic TypeScript",
+            "token src/storico.rs",
+            "Bearer token-exchange",
+            "Bearer abc1234",
+            "il token è scaduto",
+            "Token accessibilità",
+            "Bearer",
+        ] {
+            assert_eq!(oscura(testo, false), testo, "{testo}");
+            assert_eq!(oscura(&format!("{testo} e poi"), true), format!("{testo} e poi"), "{testo}");
+        }
+    }
+
+    /// H1-bis (AP2, forma 3, testo tagliato): dopo `Bearer` il pezzo finale si nasconde sempre;
+    /// dopo `Basic` e `Token` solo con un segno di gettone (una cifra, `=`, `+`, due gobbe).
+    #[test]
+    fn schema_isolato_tagliato() {
+        for (testo, atteso) in [
+            ("vedi Bearer abc", "vedi Bearer [nascosto]"),
+            ("vedi Basic dX4", "vedi Basic [nascosto]"),
+            ("vedi il token d", "vedi il token d"),
+            ("vedi Basic au", "vedi Basic au"),
+        ] {
+            assert_eq!(oscura(testo, true), atteso, "{testo}");
+        }
+        assert_eq!(oscura("vedi Bearer abc", false), "vedi Bearer abc");
+    }
+
+    /// H1-bis: il tempo di `oscura` sui casi peggiori di 5000 caratteri (le forme che fanno
+    /// rileggere il testo: valori lunghi pieni di inizi di forme strutturate, e le tre forme di
+    /// H1-bis ripetute). Non c'era un test da copiare (la misura del Task 7 era dal vivo): si lancia
+    /// a mano con `cargo test -p assistente tempo_caso_peggiore -- --ignored --nocapture`, e il
+    /// tetto largo (1 s) ferma solo un costo fuori misura.
+    #[test]
+    #[ignore = "misura a mano"]
+    fn tempo_caso_peggiore() {
+        let lungo = |pezzo: &str, testa: &str| {
+            let mut s = testa.to_owned();
+            while s.chars().count() + pezzo.chars().count() <= 5000 {
+                s.push_str(pezzo);
+            }
+            s
+        };
+        let casi = [
+            ("valore con eyJ.", lungo("eyJa.", "password=")),
+            ("valore con BEGIN", lungo("-----BEGIN ", "password=")),
+            ("valore con sk-ant-", lungo("sk-ant-", "token=")),
+            ("valore con ://", lungo("a://b:", "password=")),
+            ("://a: ripetuto", lungo("://a:", "x")),
+            ("URL senza @", lungo("a", "https://u:")),
+            ("--token ripetuto", lungo("--token ", "")),
+            ("--password \" aperta", lungo("--password \"", "")),
+            ("Bearer ripetuto", lungo("Bearer ", "")),
+            ("Bearer e un valore lungo", lungo("a", "Bearer ")),
+            ("password=Bearer ripetuto", lungo("password=Bearer ", "")),
+        ];
+        let mut peggiore = std::time::Duration::ZERO;
+        for (nome, testo) in &casi {
+            assert!(testo.chars().count() <= 5000 && testo.chars().count() > 4900, "{nome}");
+            for troncato in [false, true] {
+                let t = Instant::now();
+                let _ = oscura(testo, troncato);
+                let d = t.elapsed();
+                println!("{nome} (troncato {troncato}): {d:?}");
+                peggiore = peggiore.max(d);
+            }
+        }
+        println!("caso peggiore: {peggiore:?}");
+        assert!(peggiore < std::time::Duration::from_secs(1), "{peggiore:?}");
     }
 
     #[test]
