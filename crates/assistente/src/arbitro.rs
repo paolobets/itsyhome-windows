@@ -12,6 +12,7 @@
 //! prima di `RIALLARGA_DOPO` (il limite è per modulo, non globale).
 
 use crate::attenzione::{Attese, Livello, Voce};
+use crate::avvisi::TipoAvviso;
 use std::cmp::Reverse;
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
@@ -22,6 +23,35 @@ pub const ALLARGATA_PER: Duration = Duration::from_secs(20);
 pub const RIALLARGA_DOPO: Duration = Duration::from_secs(10 * 60);
 /// Quanto dura la sfumatura verde acqua di un fatto già visto.
 pub const SFUMA_FATTO: Duration = Duration::from_millis(2800);
+
+/// I tipi di avviso (e le attività) che passano col Non disturbare (H2, D9): sostituisce `passa:
+/// Option<&str>` di `scegli_con` dal Task 3. Per ora solo il tipo.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[allow(dead_code)] // tolto in H2, Task 3
+pub struct Ammessi {
+    /// Il modulo le cui attività passano (il Focus).
+    pub attivita: Option<&'static str>,
+    /// I tipi di voce e di fatto che passano.
+    pub tipi: Vec<TipoAvviso>,
+}
+
+#[allow(dead_code)] // tolto in H2, Task 3
+impl Ammessi {
+    /// Ciò che passava in D25: il Focus, con la sua attività e il suo «Focus finito».
+    pub fn del_focus() -> Ammessi {
+        Ammessi { attivita: Some("focus"), tipi: vec![TipoAvviso::FocusFinito] }
+    }
+
+    /// La voce di questo tipo passa? Senza tipo no.
+    pub fn passa(&self, t: Option<TipoAvviso>) -> bool {
+        t.is_some_and(|t| self.tipi.contains(&t))
+    }
+
+    /// Il fatto di questo modulo passa?
+    pub fn passa_fatto(&self, modulo: &str) -> bool {
+        crate::avvisi::tipo_di_fatto(modulo).is_some_and(|t| self.tipi.contains(&t))
+    }
+}
 
 /// Un lavoro in corso di un modulo (per ora le sessioni di Claude Code).
 #[derive(Debug, Clone, PartialEq)]

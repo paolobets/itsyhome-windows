@@ -1,0 +1,1219 @@
+//! Regole degli avvisi per tipo (H2, spec §3). Logica pura: il tempo arriva dal chiamante.
+//!
+//! Un avviso ha un **tipo** (elenco chiuso, `TipoAvviso`) e il tipo ha una **regola**: dove compare
+//! (`Dove`), per quanto la pillola resta larga (`DurataLarga`), se suona, se passa durante il Focus
+//! e quanto testo va nella notifica di Windows (`Testo`). `esito` mette insieme regola e contesto
+//! e dice cosa fare di una voce nuova. Con le regole di serie (`predefinita`) isola si comporta
+//! come prima di H2. Il permesso di Claude è fisso: sempre in Coda e in pillola ferma, con ogni
+//! regola e con ogni Non disturbare (H2-1).
+
+use crate::arbitro::{Ammessi, ALLARGATA_PER};
+use crate::attenzione::{self, Livello, Voce};
+use crate::claude;
+use casa_core::config::{ConfigAvvisi, ConfigRegola};
+use std::time::{Duration, Instant};
+
+/// Il tipo di un avviso: l'elenco è chiuso e in quest'ordine sono le righe delle Impostazioni.
+/// Il tipo non si ricava mai dal testo: lo dà `tipo_di` (elenco chiuso di id) o chi mette la voce.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum TipoAvviso {
+    Permesso,
+    ClaudeAspetta,
+    ClaudeFinito,
+    ClaudeErrore,
+    ClaudeLimiti,
+    ClaudeSpesa,
+    ClaudeSpesaInsolita,
+    CollegamentoAttenzione,
+    CollegamentoInformazione,
+    NotificheCasa,
+    CasaIrraggiungibile,
+    BatteriaScarica,
+    BatteriaBassa,
+    Cuffie,
+    FocusFinito,
+    Scorciatoia,
+    AggiornamentoPronto,
+    AggiornamentoFallito,
+    GoogleRicollega,
+    AgendaEvento,
+    MailNuove,
+    DocumentiRevisione,
+}
+
+/// Tutti i tipi, nell'ordine delle righe.
+pub const TUTTI: [TipoAvviso; 22] = {
+    use TipoAvviso::*;
+    [
+        Permesso,
+        ClaudeAspetta,
+        ClaudeFinito,
+        ClaudeErrore,
+        ClaudeLimiti,
+        ClaudeSpesa,
+        ClaudeSpesaInsolita,
+        CollegamentoAttenzione,
+        CollegamentoInformazione,
+        NotificheCasa,
+        CasaIrraggiungibile,
+        BatteriaScarica,
+        BatteriaBassa,
+        Cuffie,
+        FocusFinito,
+        Scorciatoia,
+        AggiornamentoPronto,
+        AggiornamentoFallito,
+        GoogleRicollega,
+        AgendaEvento,
+        MailNuove,
+        DocumentiRevisione,
+    ]
+};
+
+impl TipoAvviso {
+    /// Il posto del tipo in `TUTTI` (e in `Regole::per_tipo`).
+    fn indice(self) -> usize {
+        self as usize
+    }
+
+    /// L'id stabile, minuscolo: la chiave salvata in configurazione.
+    pub fn id(self) -> &'static str {
+        use TipoAvviso::*;
+        match self {
+            Permesso => "permesso",
+            ClaudeAspetta => "claude-aspetta",
+            ClaudeFinito => "claude-finito",
+            ClaudeErrore => "claude-errore",
+            ClaudeLimiti => "claude-limiti",
+            ClaudeSpesa => "claude-spesa",
+            ClaudeSpesaInsolita => "claude-spesa-insolita",
+            CollegamentoAttenzione => "claude-collegamento",
+            CollegamentoInformazione => "claude-collegamento-info",
+            NotificheCasa => "casa-notifiche",
+            CasaIrraggiungibile => "casa-irraggiungibile",
+            BatteriaScarica => "pc-batteria-scarica",
+            BatteriaBassa => "pc-batteria-bassa",
+            Cuffie => "pc-cuffie",
+            FocusFinito => "focus-finito",
+            Scorciatoia => "sistema-scorciatoia",
+            AggiornamentoPronto => "aggiornamento-pronto",
+            AggiornamentoFallito => "aggiornamento-fallito",
+            GoogleRicollega => "google-ricollega",
+            AgendaEvento => "agenda-evento",
+            MailNuove => "mail-nuove",
+            DocumentiRevisione => "documenti-revisione",
+        }
+    }
+
+    #[allow(dead_code)] // tolto in H2, Task 6
+    pub fn da_id(s: &str) -> Option<TipoAvviso> {
+        TUTTI.iter().copied().find(|t| t.id() == s)
+    }
+
+    /// Il nome per Paolo: titolo della riga e testo della notifica «solo la fonte».
+    #[allow(dead_code)] // tolto in H2, Task 4
+    pub fn nome(self) -> &'static str {
+        use TipoAvviso::*;
+        match self {
+            Permesso => "Permesso di Claude",
+            ClaudeAspetta => "Claude ti aspetta",
+            ClaudeFinito => "Claude ha finito",
+            ClaudeErrore => "Errore di Claude",
+            ClaudeLimiti => "Limiti dell'abbonamento",
+            ClaudeSpesa => "Spesa API",
+            ClaudeSpesaInsolita => "Spesa API insolita",
+            CollegamentoAttenzione => "Collegamento con Claude non disponibile",
+            CollegamentoInformazione => "Collegamento con Claude, informazioni",
+            NotificheCasa => "Notifiche di Home Assistant",
+            CasaIrraggiungibile => "Casa irraggiungibile",
+            BatteriaScarica => "Batteria quasi scarica",
+            BatteriaBassa => "Batteria bassa",
+            Cuffie => "Cuffie scariche",
+            FocusFinito => "Focus finito",
+            Scorciatoia => "Scorciatoia occupata",
+            AggiornamentoPronto => "Aggiornamento pronto",
+            AggiornamentoFallito => "Aggiornamento non riuscito",
+            GoogleRicollega => "Ricollega Google",
+            AgendaEvento => "Evento tra poco",
+            MailNuove => "Nuove mail",
+            DocumentiRevisione => "Revisione pronta",
+        }
+    }
+
+    /// Il gruppo di righe nelle Impostazioni.
+    #[allow(dead_code)] // tolto in H2, Task 5
+    pub fn gruppo(self) -> &'static str {
+        use TipoAvviso::*;
+        match self {
+            Permesso | ClaudeAspetta | ClaudeFinito | ClaudeErrore | ClaudeLimiti | ClaudeSpesa | ClaudeSpesaInsolita
+            | CollegamentoAttenzione | CollegamentoInformazione => "AGENTI",
+            NotificheCasa | CasaIrraggiungibile => "CASA",
+            BatteriaScarica | BatteriaBassa | Cuffie => "PC",
+            FocusFinito => "FOCUS",
+            Scorciatoia | AggiornamentoPronto | AggiornamentoFallito => "SISTEMA",
+            GoogleRicollega => "ACCOUNT GOOGLE",
+            AgendaEvento => "AGENDA",
+            MailNuove => "MAIL",
+            DocumentiRevisione => "DOCUMENTI",
+        }
+    }
+
+    /// Il modulo a cui il tipo appartiene (come `Fonte::modulo` e i fatti dell'arbitro).
+    #[allow(dead_code)] // tolto in H2, Task 6
+    pub fn modulo(self) -> &'static str {
+        use TipoAvviso::*;
+        match self {
+            Permesso | ClaudeAspetta | ClaudeFinito | ClaudeErrore | ClaudeLimiti | ClaudeSpesa | ClaudeSpesaInsolita
+            | CollegamentoAttenzione | CollegamentoInformazione => "agenti",
+            NotificheCasa | CasaIrraggiungibile => "casa",
+            BatteriaScarica | BatteriaBassa | Cuffie => "pc",
+            FocusFinito => "focus",
+            Scorciatoia => "sistema",
+            AggiornamentoPronto | AggiornamentoFallito => "aggiornamento",
+            GoogleRicollega => "google",
+            AgendaEvento => "agenda",
+            MailNuove => "mail",
+            DocumentiRevisione => "documenti",
+        }
+    }
+
+    /// Il livello delle voci di questo tipo.
+    #[allow(dead_code)] // tolto in H2, Task 6
+    pub fn livello(self) -> Livello {
+        use TipoAvviso::*;
+        match self {
+            Permesso => Livello::Bloccante,
+            ClaudeAspetta | ClaudeErrore | ClaudeLimiti | ClaudeSpesa | CollegamentoAttenzione | CasaIrraggiungibile
+            | BatteriaScarica | AggiornamentoFallito | GoogleRicollega | AgendaEvento => Livello::Attenzione,
+            ClaudeFinito | ClaudeSpesaInsolita | CollegamentoInformazione | NotificheCasa | BatteriaBassa | Cuffie
+            | FocusFinito | Scorciatoia | AggiornamentoPronto | MailNuove | DocumentiRevisione => Livello::Informazione,
+        }
+    }
+
+    /// Il tipo è un fatto (un lavoro finito) e non solo una voce.
+    #[allow(dead_code)] // tolto in H2, Task 6
+    pub fn e_fatto(self) -> bool {
+        matches!(self, TipoAvviso::ClaudeFinito | TipoAvviso::FocusFinito)
+    }
+
+    /// Falso per i sei tipi di H3, H4 e H5 (D6) finché la loro fetta non li accende: niente riga
+    /// nelle Impostazioni, nessuna voce. Non guarda il sistema.
+    #[allow(dead_code)] // tolto in H2, Task 5
+    pub fn disponibile(self) -> bool {
+        use TipoAvviso::*;
+        !matches!(self, AggiornamentoPronto | AggiornamentoFallito | GoogleRicollega | AgendaEvento | MailNuove | DocumentiRevisione)
+    }
+
+    /// Le sorgenti di questi tipi esistono solo su Windows.
+    #[allow(dead_code)] // tolto in H2, Task 5
+    pub fn solo_windows(self) -> bool {
+        matches!(self, TipoAvviso::Cuffie | TipoAvviso::Scorciatoia)
+    }
+}
+
+/// Dove compare un avviso.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Dove {
+    PillolaWindows,
+    Pillola,
+    Windows,
+    Coda,
+    Niente,
+}
+
+impl Dove {
+    pub const TUTTE: [Dove; 5] = [Dove::PillolaWindows, Dove::Pillola, Dove::Windows, Dove::Coda, Dove::Niente];
+
+    pub fn id(self) -> &'static str {
+        match self {
+            Dove::PillolaWindows => "pillola-windows",
+            Dove::Pillola => "pillola",
+            Dove::Windows => "windows",
+            Dove::Coda => "coda",
+            Dove::Niente => "niente",
+        }
+    }
+
+    pub fn da_id(s: &str) -> Option<Dove> {
+        Dove::TUTTE.into_iter().find(|d| d.id() == s)
+    }
+
+    /// La parola per Paolo.
+    #[allow(dead_code)] // tolto in H2, Task 5
+    pub fn parola(self) -> &'static str {
+        match self {
+            Dove::PillolaWindows => "Pillola e Windows",
+            Dove::Pillola => "Solo pillola",
+            Dove::Windows => "Solo Windows",
+            Dove::Coda => "Solo Coda",
+            Dove::Niente => "Niente",
+        }
+    }
+
+    fn in_pillola(self) -> bool {
+        matches!(self, Dove::PillolaWindows | Dove::Pillola)
+    }
+
+    fn in_windows(self) -> bool {
+        matches!(self, Dove::PillolaWindows | Dove::Windows)
+    }
+}
+
+/// Per quanto la pillola resta larga: l'elenco chiuso delle scelte.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DurataLarga {
+    S5,
+    S10,
+    S20,
+    S30,
+}
+
+impl DurataLarga {
+    pub const TUTTE: [DurataLarga; 4] = [DurataLarga::S5, DurataLarga::S10, DurataLarga::S20, DurataLarga::S30];
+
+    pub fn secondi(self) -> u32 {
+        match self {
+            DurataLarga::S5 => 5,
+            DurataLarga::S10 => 10,
+            DurataLarga::S20 => 20,
+            DurataLarga::S30 => 30,
+        }
+    }
+
+    pub fn da_secondi(s: u32) -> Option<DurataLarga> {
+        DurataLarga::TUTTE.into_iter().find(|d| d.secondi() == s)
+    }
+
+    /// La durata vera; i 20 s sono `ALLARGATA_PER`, la fonte unica di quella di serie.
+    pub fn durata(self) -> Duration {
+        match self {
+            DurataLarga::S20 => ALLARGATA_PER,
+            altra => Duration::from_secs(u64::from(altra.secondi())),
+        }
+    }
+}
+
+/// Quanto testo va nella notifica di Windows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Testo {
+    Completo,
+    Fonte,
+}
+
+impl Testo {
+    pub fn id(self) -> &'static str {
+        match self {
+            Testo::Completo => "completo",
+            Testo::Fonte => "fonte",
+        }
+    }
+
+    pub fn da_id(s: &str) -> Option<Testo> {
+        [Testo::Completo, Testo::Fonte].into_iter().find(|t| t.id() == s)
+    }
+}
+
+/// La regola di un tipo.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Regola {
+    pub dove: Dove,
+    pub per: DurataLarga,
+    pub suono: bool,
+    pub focus: bool,
+    pub testo: Testo,
+}
+
+/// La regola di serie di un tipo: il comportamento di prima di H2 (`suono` sempre no, `testo` sempre
+/// Completo). La durata vale solo dove «Dove» ha la pillola.
+pub fn predefinita(t: TipoAvviso) -> Regola {
+    use TipoAvviso::*;
+    let dove = match t {
+        Permesso | ClaudeAspetta | ClaudeErrore | ClaudeLimiti | ClaudeSpesa | CollegamentoAttenzione | CasaIrraggiungibile
+        | BatteriaScarica | AggiornamentoFallito | GoogleRicollega | AgendaEvento => Dove::PillolaWindows,
+        ClaudeFinito | FocusFinito | MailNuove | DocumentiRevisione => Dove::Pillola,
+        NotificheCasa => Dove::Windows,
+        ClaudeSpesaInsolita | CollegamentoInformazione | BatteriaBassa | Cuffie | Scorciatoia | AggiornamentoPronto => Dove::Coda,
+    };
+    let per = match t {
+        MailNuove => DurataLarga::S5,
+        DocumentiRevisione => DurataLarga::S10,
+        _ => DurataLarga::S20,
+    };
+    Regola { dove, per, suono: false, focus: matches!(t, Permesso | FocusFinito), testo: Testo::Completo }
+}
+
+/// Le scelte di «Dove» che un tipo offre.
+pub fn scelte_dove(t: TipoAvviso) -> &'static [Dove] {
+    match t {
+        TipoAvviso::Permesso => &[Dove::PillolaWindows],
+        TipoAvviso::FocusFinito => &[Dove::Pillola, Dove::Niente],
+        _ => &Dove::TUTTE,
+    }
+}
+
+/// Le regole in uso: gli interruttori generali e una regola per tipo.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Regole {
+    pub notifiche_windows: bool,
+    pub suoni: bool,
+    per_tipo: [Regola; 22],
+}
+
+impl Default for Regole {
+    fn default() -> Regole {
+        Regole::da_config(&ConfigAvvisi::default())
+    }
+}
+
+impl Regole {
+    /// Interpreta la configurazione: un id sconosciuto si ignora; un campo fuori elenco, o una
+    /// scelta che il tipo non offre, vale la predefinita di quel campo (H2-3). Il permesso è fisso:
+    /// qualunque cosa dica il file, resta «Pillola e Windows» e passa sempre (H2-1); anche «Focus
+    /// finito» passa sempre durante il Focus.
+    #[allow(dead_code)] // tolto in H2, Task 3
+    pub fn da_config(c: &ConfigAvvisi) -> Regole {
+        let per_tipo = TUTTI.map(|t| {
+            let d = predefinita(t);
+            let Some(s) = c.regole.get(t.id()) else { return d };
+            let mut r = Regola {
+                dove: s.dove.as_deref().and_then(Dove::da_id).filter(|x| scelte_dove(t).contains(x)).unwrap_or(d.dove),
+                per: s.secondi.and_then(DurataLarga::da_secondi).unwrap_or(d.per),
+                suono: s.suono.unwrap_or(d.suono),
+                focus: s.focus.unwrap_or(d.focus),
+                testo: s.testo.as_deref().and_then(Testo::da_id).unwrap_or(d.testo),
+            };
+            if t == TipoAvviso::Permesso {
+                r.dove = Dove::PillolaWindows;
+            }
+            if matches!(t, TipoAvviso::Permesso | TipoAvviso::FocusFinito) {
+                r.focus = true;
+            }
+            r
+        });
+        Regole { notifiche_windows: c.notifiche_windows, suoni: c.suoni, per_tipo }
+    }
+
+    #[allow(dead_code)] // tolto in H2, Task 3
+    pub fn regola(&self, t: TipoAvviso) -> Regola {
+        self.per_tipo[t.indice()]
+    }
+
+    /// La regola di una voce: quella del suo tipo; senza tipo, quella del suo livello (il bloccante
+    /// vale come il permesso, l'attenzione come di sempre, l'informazione resta in Coda).
+    #[allow(dead_code)] // tolto in H2, Task 3
+    pub fn regola_per(&self, t: Option<TipoAvviso>, l: Livello) -> Regola {
+        if let Some(t) = t {
+            return self.regola(t);
+        }
+        match l {
+            Livello::Bloccante => predefinita(TipoAvviso::Permesso),
+            Livello::Attenzione => Regola {
+                dove: Dove::PillolaWindows,
+                per: DurataLarga::S20,
+                suono: false,
+                focus: false,
+                testo: Testo::Completo,
+            },
+            Livello::Informazione => Regola { dove: Dove::Coda, per: DurataLarga::S20, suono: false, focus: false, testo: Testo::Completo },
+        }
+    }
+
+    /// Scrive in `c` la regola intera di `t`, tenendo le chiavi che questa versione non conosce
+    /// della voce già salvata. Le voci degli altri tipi non si toccano.
+    #[allow(dead_code)] // tolto in H2, Task 5
+    pub fn scrivi_in(&self, t: TipoAvviso, c: &mut ConfigAvvisi) {
+        let r = self.regola(t);
+        let voce: &mut ConfigRegola = c.regole.entry(t.id().to_owned()).or_default();
+        voce.dove = Some(r.dove.id().to_owned());
+        voce.secondi = Some(r.per.secondi());
+        voce.suono = Some(r.suono);
+        voce.focus = Some(r.focus);
+        voce.testo = Some(r.testo.id().to_owned());
+    }
+}
+
+/// Da dove viene il Non disturbare: `Focus` solo se il Focus è l'unica fonte (D8).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[allow(dead_code)] // tolto in H2, Task 3
+pub enum FonteNd {
+    Focus,
+    Altro,
+}
+
+/// Ciò che `esito` deve sapere del momento.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[allow(dead_code)] // tolto in H2, Task 3
+pub struct ContestoAvviso {
+    pub pannello_aperto: bool,
+    pub non_disturbare: Option<FonteNd>,
+    /// Il sistema regge i suoni (in produzione solo Windows).
+    pub suoni_possibili: bool,
+}
+
+/// Cosa fa la pillola con la voce.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[allow(dead_code)] // tolto in H2, Task 3
+pub enum Larga {
+    Niente,
+    /// Larga per questo tempo, poi il puntino.
+    Per(Duration),
+    /// Larga e ferma finché la voce c'è (il bloccante).
+    Ferma,
+}
+
+/// Cosa fare di una voce nuova.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[allow(dead_code)] // tolto in H2, Task 3
+pub struct EsitoAvviso {
+    pub coda: bool,
+    pub pillola: Larga,
+    pub windows: bool,
+    pub suono: bool,
+    /// La notifica porta titolo e dettaglio della voce (sennò solo la fonte).
+    pub testo_pieno: bool,
+}
+
+/// Il tipo di una voce di oggi, dal suo id: l'unico punto in cui il prefisso dice il tipo, ed è un
+/// elenco chiuso. Mai uno dei tipi di H3, H4 e H5 (D6): quelle voci portano il tipo esplicito.
+#[allow(dead_code)] // tolto in H2, Task 3
+pub fn tipo_di(v: &Voce) -> Option<TipoAvviso> {
+    use TipoAvviso::*;
+    let id = v.id.as_str();
+    if id.starts_with(claude::PREFISSO_PERMESSO) {
+        return Some(Permesso);
+    }
+    if claude::impronta_da_voce(id).is_some() {
+        return Some(match id.rsplit('.').next() {
+            Some("aspetta") => ClaudeAspetta,
+            Some("errore") => ClaudeErrore,
+            _ => ClaudeFinito,
+        });
+    }
+    match id {
+        claude::ID_LIMITE_5H | claude::ID_LIMITE_7G => Some(ClaudeLimiti),
+        claude::ID_SPESA => Some(ClaudeSpesa),
+        claude::ID_SPESA_INSOLITA => Some(ClaudeSpesaInsolita),
+        claude::ID_COLLEGAMENTO => Some(CollegamentoAttenzione),
+        claude::ID_AGGIORNA | claude::ID_TERMINALE_MANCANTE | claude::ID_DECISIONE_TARDIVA => Some(CollegamentoInformazione),
+        attenzione::ID_CASA_OFFLINE | attenzione::ID_CASA_TOKEN => Some(CasaIrraggiungibile),
+        attenzione::ID_BATTERIA if v.livello == Livello::Attenzione => Some(BatteriaScarica),
+        attenzione::ID_BATTERIA => Some(BatteriaBassa),
+        _ if id.starts_with(attenzione::PREFISSO_NOTIFICA) => Some(NotificheCasa),
+        _ if id.starts_with(attenzione::PREFISSO_BT) => Some(Cuffie),
+        _ if id.starts_with(attenzione::PREFISSO_SISTEMA) => Some(Scorciatoia),
+        _ => None,
+    }
+}
+
+/// Il tipo del fatto di un modulo: «Claude ha finito» per Agenti, «Focus finito» per il Focus.
+#[allow(dead_code)] // tolto in H2, Task 3
+pub fn tipo_di_fatto(modulo: &str) -> Option<TipoAvviso> {
+    match modulo {
+        "agenti" => Some(TipoAvviso::ClaudeFinito),
+        "focus" => Some(TipoAvviso::FocusFinito),
+        _ => None,
+    }
+}
+
+/// L'esito di una voce nuova. Le regole fisse stanno qui dentro e nessun ramo le scavalca:
+/// - il bloccante, e il tipo Permesso a qualunque livello, va sempre in Coda e in pillola ferma;
+///   la notifica di Windows segue solo l'interruttore generale e il pannello, e il suono (se scelto)
+///   passa ogni Non disturbare (H2-1);
+/// - «Niente» non entra da nessuna parte;
+/// - per il resto: Coda sempre; pillola e notifica secondo «Dove». Il Non disturbare di isola non
+///   spegne la notifica di Windows (D7: oggi non lo fa, e il Non disturbare di Windows la tiene già
+///   nel Centro notifiche); per la pillola lo applica l'arbitro (D9); per il suono qui.
+#[allow(dead_code)] // tolto in H2, Task 3
+pub fn esito(tipo: Option<TipoAvviso>, livello: Livello, regole: &Regole, c: &ContestoAvviso) -> EsitoAvviso {
+    let r = regole.regola_per(tipo, livello);
+    let suono_scelto = r.suono && regole.suoni && c.suoni_possibili && !c.pannello_aperto;
+    let testo_pieno = r.testo == Testo::Completo;
+    if livello == Livello::Bloccante || tipo == Some(TipoAvviso::Permesso) {
+        return EsitoAvviso {
+            coda: true,
+            pillola: Larga::Ferma,
+            windows: regole.notifiche_windows && !c.pannello_aperto,
+            suono: suono_scelto,
+            testo_pieno,
+        };
+    }
+    if r.dove == Dove::Niente {
+        return EsitoAvviso { coda: false, pillola: Larga::Niente, windows: false, suono: false, testo_pieno: true };
+    }
+    let passa_nd = match c.non_disturbare {
+        None => true,
+        Some(FonteNd::Focus) => r.focus,
+        Some(FonteNd::Altro) => false,
+    };
+    EsitoAvviso {
+        coda: true,
+        pillola: if r.dove.in_pillola() { Larga::Per(r.per.durata()) } else { Larga::Niente },
+        windows: r.dove.in_windows() && regole.notifiche_windows && !c.pannello_aperto,
+        suono: suono_scelto && passa_nd,
+        testo_pieno,
+    }
+}
+
+/// Il fatto di un modulo va in pillola? Solo se la regola del suo tipo ha la pillola; un modulo
+/// senza tipo come prima.
+#[allow(dead_code)] // tolto in H2, Task 3
+pub fn fatto_in_pillola(regole: &Regole, modulo: &str) -> bool {
+    tipo_di_fatto(modulo).is_none_or(|t| regole.regola(t).dove.in_pillola())
+}
+
+/// I tipi ammessi con il Non disturbare (D9, che riproduce D25 di G2): con il Focus acceso passa
+/// la sua attività e il suo «Focus finito»; col Non disturbare del solo Focus passano in più i tipi
+/// con «anche durante il Focus» (mai il permesso, che passa dal passo 1 dell'arbitro, e mai un tipo
+/// su «Niente»).
+#[allow(dead_code)] // tolto in H2, Task 3
+pub fn ammessi(regole: &Regole, nd: Option<FonteNd>, focus_passa: bool) -> Ammessi {
+    let mut a = Ammessi::default();
+    if focus_passa {
+        a.attivita = Some("focus");
+        if regole.regola(TipoAvviso::FocusFinito).dove != Dove::Niente {
+            a.tipi.push(TipoAvviso::FocusFinito);
+        }
+    }
+    if nd == Some(FonteNd::Focus) {
+        for t in TUTTI {
+            let r = regole.regola(t);
+            if r.focus && r.dove != Dove::Niente && !matches!(t, TipoAvviso::Permesso | TipoAvviso::FocusFinito) {
+                a.tipi.push(t);
+            }
+        }
+    }
+    a
+}
+
+/// Il testo della notifica di Windows (H2-2). Con `pieno`, o senza tipo, quello di sempre (il comando
+/// di un permesso non c'è mai); altrimenti solo la fonte: («isola», nome del tipo).
+#[allow(dead_code)] // tolto in H2, Task 4
+pub fn testo_notifica_con(v: &Voce, tipo: Option<TipoAvviso>, pieno: bool) -> (String, String) {
+    match tipo {
+        Some(t) if !pieno => ("isola".to_owned(), t.nome().to_owned()),
+        _ => attenzione::testo_notifica(v),
+    }
+}
+
+/// Ogni quanto può suonare qualcosa: un suono ogni 10 secondi in tutto (H2-4).
+#[allow(dead_code)] // tolto in H2, Task 4
+pub const SUONO_OGNI: Duration = Duration::from_secs(10);
+
+/// Il limite dei suoni: il tempo lo dà il chiamante.
+#[derive(Debug, Default)]
+#[allow(dead_code)] // tolto in H2, Task 4
+pub struct Suonatore {
+    ultimo: Option<Instant>,
+}
+
+impl Suonatore {
+    /// Vero se nessun suono è partito negli ultimi 10 secondi; allora lo registra. Un rifiuto non
+    /// sposta la finestra.
+    #[allow(dead_code)] // tolto in H2, Task 4
+    pub fn concedi(&mut self, ora: Instant) -> bool {
+        if self.ultimo.is_some_and(|u| ora.saturating_duration_since(u) < SUONO_OGNI) {
+            return false;
+        }
+        self.ultimo = Some(ora);
+        true
+    }
+}
+
+#[cfg(test)]
+pub(crate) mod test {
+    use super::*;
+    use crate::arbitro::{Ammessi, ALLARGATA_PER};
+    use crate::attenzione::{self, Fonte, Livello, Pulsante, SorveglianzaBatteria, SorveglianzaCasa, Voce};
+    use crate::claude;
+    use crate::pc_stats::{LetturaBatteria, StatoBatteria};
+    use crate::sistema::{batterie_bt, scorciatoie};
+    use casa_core::config::{ConfigAvvisi, ConfigRegola};
+    use casa_core::eventi::StatoConnessione;
+    use claude_hook::evento::{EventoHook, TipoEvento};
+    use claude_hook::sessioni::Sessioni;
+    use claude_hook::Limite;
+    use std::time::{Duration, Instant};
+
+    /// Le voci dei costruttori veri, ciascuna col tipo che la tabella le dà (P16: comprese quelle
+    /// di `ID_COLLEGAMENTO` e `ID_AGGIORNA`, che il ponte costruisce da sé: qui si ripete la forma).
+    pub(crate) fn voci_vere_con_tipi() -> Vec<(Voce, TipoAvviso)> {
+        use TipoAvviso::*;
+        let t = Instant::now();
+        let ev = |tipo: TipoEvento, errore: Option<&str>| EventoHook {
+            sessione: "s".into(),
+            tipo,
+            cartella: "progetto".into(),
+            strumento: None,
+            notifica: None,
+            errore: errore.map(Into::into),
+            riassunto: None,
+        };
+        let mut sessioni = Sessioni::new();
+        let mut sessione = |tipo: TipoEvento, errore: Option<&str>| {
+            sessioni.ricevi(&ev(tipo, errore), t);
+            claude::voce_sessione(sessioni.elenco()[0], t).expect("lo stato ha una voce")
+        };
+        let aspetta = sessione(TipoEvento::PermissionRequest, None);
+        let errore = sessione(TipoEvento::StopFailure, Some("rate_limit"));
+        let fatto = sessione(TipoEvento::Stop, None);
+
+        let ora = 1_000_i64;
+        let limite = |p: f32| Limite { percentuale: p, azzera_alle: ora + 3600 };
+        let dollari = |s: &str| api_claude::importo_da(s).expect("importo valido");
+
+        let mut casa = SorveglianzaCasa::new(t);
+        casa.ricevi(&StatoConnessione::InConnessione, t);
+        let offline = casa.voce(t + attenzione::CASA_OFFLINE_DOPO).expect("dopo 5 minuti c'è la voce");
+        casa.ricevi(&StatoConnessione::TokenNonValido, t);
+        let token = casa.voce(t).expect("il token rifiutato ha subito la sua voce");
+
+        let mut batteria = SorveglianzaBatteria::default();
+        let scarica = |p: f32| LetturaBatteria { percentuale: p, stato: StatoBatteria::Scarica };
+        let quasi_scarica = batteria.osserva(&scarica(9.0), None, t).expect("al 9% attenzione");
+        let bassa = batteria.osserva(&scarica(15.0), None, t).expect("al 15% informazione");
+
+        let cuffie = batterie_bt::LetturaBt { impronta: "0123456789abcdef".into(), nome: "Cuffie".into(), percentuale: 12, connesso: true };
+        let da_ponte = |id: &str, livello: Livello, titolo: &str| Voce {
+            id: id.into(),
+            livello,
+            fonte: Fonte::Claude,
+            titolo: titolo.into(),
+            dettaglio: String::new(),
+            pulsanti: vec![Pulsante::new(attenzione::PULSANTE_IMPOSTAZIONI, "Impostazioni")],
+            creata: t,
+            permesso: None,
+            destinazione: "agenti",
+            raggruppa_come: None,
+        };
+
+        vec![
+            (claude::voce_permesso(1, &ev(TipoEvento::PermissionRequest, None), "", t, 0), Permesso),
+            (aspetta, ClaudeAspetta),
+            (fatto, ClaudeFinito),
+            (errore, ClaudeErrore),
+            (claude::avviso_limite(claude::Finestra::CinqueOre, &limite(82.0), 80, None, ora).expect("limite"), ClaudeLimiti),
+            (claude::avviso_limite(claude::Finestra::SetteGiorni, &limite(61.0), 50, None, ora).expect("limite"), ClaudeLimiti),
+            (claude::avviso_spesa(&dollari("20000"), 250.0, "2026-11", None).expect("spesa").1, ClaudeSpesa),
+            (claude::voce_insolita(&dollari("4000"), chrono::NaiveDate::from_ymd_opt(2026, 11, 17).unwrap()), ClaudeSpesaInsolita),
+            (da_ponte(claude::ID_COLLEGAMENTO, Livello::Attenzione, "Collegamento con Claude Code non disponibile"), CollegamentoAttenzione),
+            (da_ponte(claude::ID_AGGIORNA, Livello::Informazione, claude::TITOLO_AGGIORNA), CollegamentoInformazione),
+            (claude::voce_terminale_mancante(t), CollegamentoInformazione),
+            (claude::voce_decisione_tardiva(t), CollegamentoInformazione),
+            (attenzione::voce_notifica("lavatrice", "Lavatrice", "Finita", t), NotificheCasa),
+            (offline, CasaIrraggiungibile),
+            (token, CasaIrraggiungibile),
+            (quasi_scarica, BatteriaScarica),
+            (bassa, BatteriaBassa),
+            (batterie_bt::voce_bt(&cuffie, t), Cuffie),
+            (scorciatoie::voce_non_attiva(scorciatoie::Scorciatoia::Apri, true, t), Scorciatoia),
+        ]
+    }
+
+    pub(crate) fn voci_vere() -> Vec<Voce> {
+        voci_vere_con_tipi().into_iter().map(|(v, _)| v).collect()
+    }
+
+    fn voce_generica(id: &str, livello: Livello) -> Voce {
+        Voce {
+            id: id.into(),
+            livello,
+            fonte: Fonte::Prova,
+            titolo: "Titolo segreto".into(),
+            dettaglio: "Dettaglio segreto".into(),
+            pulsanti: vec![],
+            creata: Instant::now(),
+            permesso: None,
+            destinazione: "coda",
+            raggruppa_come: None,
+        }
+    }
+
+    fn con_regola(id: &str, r: ConfigRegola) -> Regole {
+        let mut c = ConfigAvvisi::default();
+        c.regole.insert(id.into(), r);
+        Regole::da_config(&c)
+    }
+
+    fn contesto() -> ContestoAvviso {
+        ContestoAvviso { pannello_aperto: false, non_disturbare: None, suoni_possibili: true }
+    }
+
+    const FONTI_ND: [Option<FonteNd>; 3] = [None, Some(FonteNd::Focus), Some(FonteNd::Altro)];
+
+    #[test]
+    fn elenco_chiuso_e_id_stabili() {
+        let attesi = [
+            "permesso",
+            "claude-aspetta",
+            "claude-finito",
+            "claude-errore",
+            "claude-limiti",
+            "claude-spesa",
+            "claude-spesa-insolita",
+            "claude-collegamento",
+            "claude-collegamento-info",
+            "casa-notifiche",
+            "casa-irraggiungibile",
+            "pc-batteria-scarica",
+            "pc-batteria-bassa",
+            "pc-cuffie",
+            "focus-finito",
+            "sistema-scorciatoia",
+            "aggiornamento-pronto",
+            "aggiornamento-fallito",
+            "google-ricollega",
+            "agenda-evento",
+            "mail-nuove",
+            "documenti-revisione",
+        ];
+        assert_eq!(TUTTI.len(), 22);
+        let id: Vec<&str> = TUTTI.iter().map(|t| t.id()).collect();
+        assert_eq!(id, attesi);
+        for (i, t) in TUTTI.iter().enumerate() {
+            assert_eq!(TipoAvviso::da_id(t.id()), Some(*t));
+            assert!(!TUTTI[..i].contains(t), "tipi tutti diversi");
+        }
+        assert_eq!(TipoAvviso::da_id("PERMESSO"), None);
+        assert_eq!(TipoAvviso::da_id(""), None);
+        assert_eq!(TipoAvviso::da_id("avviso"), None);
+    }
+
+    #[test]
+    fn nomi_gruppi_e_moduli_come_da_tabella() {
+        assert_eq!(TipoAvviso::Permesso.nome(), "Permesso di Claude");
+        assert_eq!(TipoAvviso::CollegamentoAttenzione.nome(), "Collegamento con Claude non disponibile");
+        assert_eq!(TipoAvviso::BatteriaBassa.nome(), "Batteria bassa");
+        assert_eq!(TipoAvviso::DocumentiRevisione.nome(), "Revisione pronta");
+        for t in TUTTI {
+            assert!(!t.nome().is_empty() && !t.gruppo().is_empty() && !t.modulo().is_empty());
+        }
+        let gruppi: Vec<&str> = [
+            TipoAvviso::Permesso,
+            TipoAvviso::NotificheCasa,
+            TipoAvviso::Cuffie,
+            TipoAvviso::FocusFinito,
+            TipoAvviso::Scorciatoia,
+            TipoAvviso::GoogleRicollega,
+            TipoAvviso::AgendaEvento,
+            TipoAvviso::MailNuove,
+            TipoAvviso::DocumentiRevisione,
+        ]
+        .iter()
+        .map(|t| t.gruppo())
+        .collect();
+        assert_eq!(gruppi, ["AGENTI", "CASA", "PC", "FOCUS", "SISTEMA", "ACCOUNT GOOGLE", "AGENDA", "MAIL", "DOCUMENTI"]);
+        let moduli: Vec<&str> = [TipoAvviso::Permesso, TipoAvviso::FocusFinito, TipoAvviso::Scorciatoia, TipoAvviso::AggiornamentoPronto, TipoAvviso::GoogleRicollega]
+            .iter()
+            .map(|t| t.modulo())
+            .collect();
+        assert_eq!(moduli, ["agenti", "focus", "sistema", "aggiornamento", "google"]);
+        // I fatti sono due; i tipi solo Windows due; i tipi non ancora accesi sei.
+        assert_eq!(TUTTI.iter().filter(|t| t.e_fatto()).count(), 2);
+        assert!(TipoAvviso::ClaudeFinito.e_fatto() && TipoAvviso::FocusFinito.e_fatto());
+        let solo_windows: Vec<TipoAvviso> = TUTTI.iter().copied().filter(|t| t.solo_windows()).collect();
+        assert_eq!(solo_windows, [TipoAvviso::Cuffie, TipoAvviso::Scorciatoia]);
+        assert_eq!(TUTTI.iter().filter(|t| !t.disponibile()).count(), 6);
+    }
+
+    #[test]
+    fn tipo_di_dalle_voci_vere() {
+        let voci = voci_vere_con_tipi();
+        for (v, atteso) in &voci {
+            assert_eq!(tipo_di(v), Some(*atteso), "{}", v.id);
+            assert_eq!(v.livello, atteso.livello(), "il livello del tipo è quello della voce: {}", v.id);
+        }
+        // Ogni tipo acceso che nasce da una voce è coperto (Focus finito nasce da un fatto).
+        for t in TUTTI.iter().filter(|t| t.disponibile() && **t != TipoAvviso::FocusFinito) {
+            assert!(voci.iter().any(|(_, a)| a == t), "nessuna voce vera per {:?}", t);
+        }
+        assert_eq!(tipo_di(&voce_generica("prova.avviso", Livello::Bloccante)), None);
+        assert_eq!(tipo_di(&voce_generica("casa.garage", Livello::Informazione)), None);
+    }
+
+    #[test]
+    fn tipo_di_fatto_per_modulo() {
+        assert_eq!(tipo_di_fatto("agenti"), Some(TipoAvviso::ClaudeFinito));
+        assert_eq!(tipo_di_fatto("focus"), Some(TipoAvviso::FocusFinito));
+        assert_eq!(tipo_di_fatto("musica"), None);
+        assert_eq!(tipo_di_fatto(""), None);
+    }
+
+    /// D6: i tipi di H3, H4 e H5 non si ricavano mai dal prefisso di un id.
+    #[test]
+    fn tipi_nuovi_mai_dal_prefisso() {
+        let nuovi = [
+            TipoAvviso::AggiornamentoPronto,
+            TipoAvviso::AggiornamentoFallito,
+            TipoAvviso::GoogleRicollega,
+            TipoAvviso::AgendaEvento,
+            TipoAvviso::MailNuove,
+            TipoAvviso::DocumentiRevisione,
+        ];
+        let mut id: Vec<String> = ["aggiornamento.x", "google.x", "agenda.x", "mail.x", "documenti.x"].iter().map(|s| (*s).to_owned()).collect();
+        id.extend(TUTTI.iter().map(|t| t.id().to_owned()));
+        for i in &id {
+            for livello in [Livello::Bloccante, Livello::Attenzione, Livello::Informazione] {
+                let tipo = tipo_di(&voce_generica(i, livello));
+                assert!(tipo.is_none_or(|t| !nuovi.contains(&t)), "{i}: {tipo:?}");
+            }
+        }
+        for t in nuovi {
+            assert!(!t.disponibile(), "{t:?} si accende nella sua fetta");
+        }
+    }
+
+    /// C4: nessuna attenzione va di serie «Solo Coda» o «Niente».
+    #[test]
+    fn nessuna_attenzione_solo_coda_di_serie() {
+        for t in TUTTI.iter().filter(|t| t.livello() == Livello::Attenzione) {
+            let dove = predefinita(*t).dove;
+            assert!(dove != Dove::Coda && dove != Dove::Niente, "{t:?}: {dove:?}");
+        }
+    }
+
+    /// §3.4: la tabella di serie è il comportamento di oggi.
+    #[test]
+    fn predefinite_come_oggi() {
+        let mut voci = voci_vere();
+        for livello in [Livello::Bloccante, Livello::Attenzione, Livello::Informazione] {
+            voci.push(voce_generica("ignoto.x", livello));
+        }
+        let regole = Regole::default();
+        for v in &voci {
+            for aperto in [false, true] {
+                for nd in FONTI_ND {
+                    let c = ContestoAvviso { pannello_aperto: aperto, non_disturbare: nd, suoni_possibili: true };
+                    let e = esito(tipo_di(v), v.livello, &regole, &c);
+                    let chi = format!("{} aperto={aperto} nd={nd:?}", v.id);
+                    assert_eq!(e.windows, attenzione::toast(v, aperto), "{chi}");
+                    assert!(e.coda && !e.suono, "{chi}");
+                    let atteso = match (v.livello, tipo_di(v)) {
+                        (Livello::Bloccante, _) => Larga::Ferma,
+                        (Livello::Attenzione, _) => Larga::Per(ALLARGATA_PER),
+                        // La pillola di «Claude ha finito» la usa il suo fatto, non la voce.
+                        (Livello::Informazione, Some(TipoAvviso::ClaudeFinito)) => Larga::Per(Duration::from_secs(20)),
+                        (Livello::Informazione, _) => Larga::Niente,
+                    };
+                    assert_eq!(e.pillola, atteso, "{chi}");
+                    assert!(e.testo_pieno, "{chi}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn regola_per_senza_tipo() {
+        let r = Regole::default();
+        assert_eq!(r.regola_per(None, Livello::Bloccante), predefinita(TipoAvviso::Permesso));
+        let attenzione = r.regola_per(None, Livello::Attenzione);
+        assert_eq!((attenzione.dove, attenzione.per), (Dove::PillolaWindows, DurataLarga::S20));
+        assert_eq!(r.regola_per(None, Livello::Informazione).dove, Dove::Coda);
+        assert_eq!(r.regola_per(Some(TipoAvviso::MailNuove), Livello::Attenzione), r.regola(TipoAvviso::MailNuove));
+        assert_eq!(r, Regole::da_config(&ConfigAvvisi::default()));
+        assert!(r.notifiche_windows && !r.suoni);
+    }
+
+    #[test]
+    fn scelte_e_parole_come_da_tabella() {
+        assert_eq!(scelte_dove(TipoAvviso::Permesso), [Dove::PillolaWindows]);
+        assert_eq!(scelte_dove(TipoAvviso::FocusFinito), [Dove::Pillola, Dove::Niente]);
+        assert_eq!(scelte_dove(TipoAvviso::MailNuove), Dove::TUTTE);
+        for d in Dove::TUTTE {
+            assert_eq!(Dove::da_id(d.id()), Some(d));
+        }
+        let id: Vec<&str> = Dove::TUTTE.iter().map(|d| d.id()).collect();
+        assert_eq!(id, ["pillola-windows", "pillola", "windows", "coda", "niente"]);
+        let parole: Vec<&str> = Dove::TUTTE.iter().map(|d| d.parola()).collect();
+        assert_eq!(parole, ["Pillola e Windows", "Solo pillola", "Solo Windows", "Solo Coda", "Niente"]);
+        assert_eq!(Dove::da_id("Coda"), None);
+        let secondi: Vec<u32> = DurataLarga::TUTTE.iter().map(|d| d.secondi()).collect();
+        assert_eq!(secondi, [5, 10, 20, 30]);
+        for d in DurataLarga::TUTTE {
+            assert_eq!(DurataLarga::da_secondi(d.secondi()), Some(d));
+        }
+        assert_eq!(DurataLarga::S20.durata(), ALLARGATA_PER);
+        assert_eq!(DurataLarga::da_secondi(7), None);
+        assert_eq!(DurataLarga::da_secondi(0), None);
+        assert_eq!(Testo::da_id("completo"), Some(Testo::Completo));
+        assert_eq!(Testo::da_id("fonte"), Some(Testo::Fonte));
+        assert_eq!(Testo::da_id("tutto"), None);
+        let mail = predefinita(TipoAvviso::MailNuove);
+        assert_eq!((mail.dove, mail.per), (Dove::Pillola, DurataLarga::S5));
+        assert_eq!(predefinita(TipoAvviso::DocumentiRevisione).per, DurataLarga::S10);
+        let permesso = predefinita(TipoAvviso::Permesso);
+        assert_eq!((permesso.dove, permesso.focus, permesso.suono, permesso.testo), (Dove::PillolaWindows, true, false, Testo::Completo));
+        assert!(predefinita(TipoAvviso::FocusFinito).focus);
+        assert!(!predefinita(TipoAvviso::ClaudeAspetta).focus);
+    }
+
+    /// H2-1: qualunque regola scritta per il permesso, o per un bloccante senza tipo, lo lascia in
+    /// pillola ferma e in Coda, con ogni Non disturbare.
+    #[test]
+    fn permesso_sempre_in_pillola_con_ogni_regola() {
+        for dove in Dove::TUTTE {
+            for per in DurataLarga::TUTTE {
+                for suono in [false, true] {
+                    for focus in [false, true] {
+                        for testo in [Testo::Completo, Testo::Fonte] {
+                            let regola = ConfigRegola {
+                                dove: Some(dove.id().into()),
+                                secondi: Some(per.secondi()),
+                                suono: Some(suono),
+                                focus: Some(focus),
+                                testo: Some(testo.id().into()),
+                                ..ConfigRegola::default()
+                            };
+                            for windows in [false, true] {
+                                let mut c = ConfigAvvisi { notifiche_windows: windows, suoni: true, ..ConfigAvvisi::default() };
+                                c.regole.insert("permesso".into(), regola.clone());
+                                let regole = Regole::da_config(&c);
+                                assert_eq!(regole.regola(TipoAvviso::Permesso).dove, Dove::PillolaWindows);
+                                for aperto in [false, true] {
+                                    for nd in FONTI_ND {
+                                        let cx = ContestoAvviso { pannello_aperto: aperto, non_disturbare: nd, suoni_possibili: true };
+                                        let voci = [
+                                            (Some(TipoAvviso::Permesso), Livello::Bloccante),
+                                            (Some(TipoAvviso::Permesso), Livello::Informazione),
+                                            (None, Livello::Bloccante),
+                                        ];
+                                        for (tipo, livello) in voci {
+                                            let e = esito(tipo, livello, &regole, &cx);
+                                            assert_eq!((e.pillola, e.coda), (Larga::Ferma, true), "{tipo:?} {livello:?} {regola:?}");
+                                            assert_eq!(e.windows, windows && !aperto);
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /// H2-3: un valore fuori elenco vale la predefinita di quel campo, gli altri campi si tengono.
+    #[test]
+    fn regole_fuori_elenco_valgono_la_predefinita() {
+        let r = con_regola(
+            "claude-aspetta",
+            ConfigRegola {
+                dove: Some("ologramma".into()),
+                secondi: Some(7),
+                suono: Some(true),
+                testo: Some("tutto".into()),
+                ..ConfigRegola::default()
+            },
+        );
+        let attesa = Regola { suono: true, ..predefinita(TipoAvviso::ClaudeAspetta) };
+        assert_eq!(r.regola(TipoAvviso::ClaudeAspetta), attesa);
+        let r = con_regola("claude-aspetta", ConfigRegola { secondi: Some(0), focus: Some(true), dove: Some("coda".into()), ..ConfigRegola::default() });
+        let attesa = Regola { focus: true, dove: Dove::Coda, ..predefinita(TipoAvviso::ClaudeAspetta) };
+        assert_eq!(r.regola(TipoAvviso::ClaudeAspetta), attesa);
+        // Una scelta che il tipo non offre vale la predefinita.
+        let r = con_regola("focus-finito", ConfigRegola { dove: Some("coda".into()), ..ConfigRegola::default() });
+        assert_eq!(r.regola(TipoAvviso::FocusFinito).dove, Dove::Pillola);
+        let r = con_regola("focus-finito", ConfigRegola { dove: Some("niente".into()), ..ConfigRegola::default() });
+        assert_eq!(r.regola(TipoAvviso::FocusFinito).dove, Dove::Niente);
+        // Un id sconosciuto non cambia nessuna regola.
+        let r = con_regola("tipo-del-2030", ConfigRegola { dove: Some("niente".into()), suono: Some(true), ..ConfigRegola::default() });
+        assert_eq!(r, Regole::default());
+        // Gli interruttori generali si leggono.
+        let c = ConfigAvvisi { notifiche_windows: false, suoni: true, ..ConfigAvvisi::default() };
+        let r = Regole::da_config(&c);
+        assert!(!r.notifiche_windows && r.suoni);
+    }
+
+    #[test]
+    fn scrivi_in_conserva_l_extra() {
+        let mut c = ConfigAvvisi::default();
+        c.regole.insert("claude-errore".into(), serde_json::from_value(serde_json::json!({ "dove": "coda", "futuro": 1 })).unwrap());
+        c.regole.insert("tipo-del-2030".into(), ConfigRegola { dove: Some("niente".into()), ..ConfigRegola::default() });
+        let r = Regole::da_config(&c);
+        assert_eq!(r.regola(TipoAvviso::ClaudeErrore).dove, Dove::Coda);
+        r.scrivi_in(TipoAvviso::ClaudeErrore, &mut c);
+        let scritta = &c.regole["claude-errore"];
+        assert_eq!(scritta.extra.get("futuro"), Some(&serde_json::json!(1)), "il campo che non conosco resta");
+        assert_eq!(scritta.dove.as_deref(), Some("coda"));
+        assert_eq!(scritta.secondi, Some(20));
+        assert_eq!((scritta.suono, scritta.focus), (Some(false), Some(false)));
+        assert_eq!(scritta.testo.as_deref(), Some("completo"));
+        assert!(c.regole.contains_key("tipo-del-2030"), "il tipo di domani resta");
+        // Un tipo senza voce salvata ne ottiene una intera.
+        r.scrivi_in(TipoAvviso::MailNuove, &mut c);
+        assert_eq!(c.regole["mail-nuove"].secondi, Some(5));
+        assert_eq!(c.regole["mail-nuove"].dove.as_deref(), Some("pillola"));
+    }
+
+    #[test]
+    fn niente_non_entra_da_nessuna_parte() {
+        let r = con_regola("claude-aspetta", ConfigRegola { dove: Some("niente".into()), suono: Some(true), ..ConfigRegola::default() });
+        let r = Regole { suoni: true, ..r };
+        let e = esito(Some(TipoAvviso::ClaudeAspetta), Livello::Attenzione, &r, &contesto());
+        assert_eq!(e, EsitoAvviso { coda: false, pillola: Larga::Niente, windows: false, suono: false, testo_pieno: true });
+    }
+
+    #[test]
+    fn suono_solo_con_le_due_scelte_e_fuori_dal_non_disturbare() {
+        let mut c = ConfigAvvisi { suoni: true, ..ConfigAvvisi::default() };
+        c.regole.insert("claude-aspetta".into(), ConfigRegola { suono: Some(true), ..ConfigRegola::default() });
+        let regole = Regole::da_config(&c);
+        let suona = |r: &Regole, cx: &ContestoAvviso| esito(Some(TipoAvviso::ClaudeAspetta), Livello::Attenzione, r, cx).suono;
+        assert!(suona(&regole, &contesto()));
+        // Interruttore generale spento.
+        assert!(!suona(&Regole { suoni: false, ..regole.clone() }, &contesto()));
+        // Suono del tipo spento.
+        assert!(!suona(&Regole::default(), &contesto()));
+        assert!(!suona(&Regole { suoni: true, ..Regole::default() }, &contesto()));
+        // Il sistema non lo regge, o il pannello è aperto.
+        assert!(!suona(&regole, &ContestoAvviso { suoni_possibili: false, ..contesto() }));
+        assert!(!suona(&regole, &ContestoAvviso { pannello_aperto: true, ..contesto() }));
+        // Non disturbare: un'altra fonte lo zittisce, il Focus solo se la regola lo dice.
+        assert!(!suona(&regole, &ContestoAvviso { non_disturbare: Some(FonteNd::Altro), ..contesto() }));
+        assert!(!suona(&regole, &ContestoAvviso { non_disturbare: Some(FonteNd::Focus), ..contesto() }));
+        c.regole.insert("claude-aspetta".into(), ConfigRegola { suono: Some(true), focus: Some(true), ..ConfigRegola::default() });
+        let col_focus = Regole::da_config(&c);
+        assert!(suona(&col_focus, &ContestoAvviso { non_disturbare: Some(FonteNd::Focus), ..contesto() }));
+        assert!(!suona(&col_focus, &ContestoAvviso { non_disturbare: Some(FonteNd::Altro), ..contesto() }));
+        // Il permesso passa ogni Non disturbare, ma non a pannello aperto.
+        c.regole.insert("permesso".into(), ConfigRegola { suono: Some(true), ..ConfigRegola::default() });
+        let regole = Regole::da_config(&c);
+        let permesso = |cx: &ContestoAvviso| esito(Some(TipoAvviso::Permesso), Livello::Bloccante, &regole, cx).suono;
+        assert!(permesso(&ContestoAvviso { non_disturbare: Some(FonteNd::Altro), ..contesto() }));
+        assert!(permesso(&ContestoAvviso { non_disturbare: Some(FonteNd::Focus), ..contesto() }));
+        assert!(!permesso(&ContestoAvviso { pannello_aperto: true, ..contesto() }));
+        assert!(!permesso(&ContestoAvviso { suoni_possibili: false, ..contesto() }));
+    }
+
+    #[test]
+    fn windows_non_dipende_dal_non_disturbare_di_isola() {
+        // D7: il toast segue solo l'interruttore generale e il pannello.
+        let r = Regole::default();
+        for nd in FONTI_ND {
+            let cx = ContestoAvviso { non_disturbare: nd, ..contesto() };
+            assert!(esito(Some(TipoAvviso::ClaudeErrore), Livello::Attenzione, &r, &cx).windows);
+        }
+        let spento = Regole { notifiche_windows: false, ..Regole::default() };
+        assert!(!esito(Some(TipoAvviso::ClaudeErrore), Livello::Attenzione, &spento, &contesto()).windows);
+        assert!(!esito(Some(TipoAvviso::Permesso), Livello::Bloccante, &spento, &contesto()).windows);
+        // «Solo pillola» e «Solo Coda» non fanno il toast; «Solo Windows» sì ma senza pillola.
+        let solo_windows = con_regola("claude-errore", ConfigRegola { dove: Some("windows".into()), ..ConfigRegola::default() });
+        let e = esito(Some(TipoAvviso::ClaudeErrore), Livello::Attenzione, &solo_windows, &contesto());
+        assert_eq!((e.coda, e.pillola, e.windows), (true, Larga::Niente, true));
+        let solo_pillola = con_regola("claude-errore", ConfigRegola { dove: Some("pillola".into()), secondi: Some(30), ..ConfigRegola::default() });
+        let e = esito(Some(TipoAvviso::ClaudeErrore), Livello::Attenzione, &solo_pillola, &contesto());
+        assert_eq!((e.coda, e.pillola, e.windows), (true, Larga::Per(Duration::from_secs(30)), false));
+    }
+
+    /// H2-2: «solo la fonte» è («isola», nome del tipo); il comando di un permesso non c'è mai.
+    #[test]
+    fn testo_notifica_per_ogni_tipo_e_scelta() {
+        for t in TUTTI {
+            let v = voce_generica(t.id(), t.livello());
+            let (titolo, messaggio) = testo_notifica_con(&v, Some(t), false);
+            assert_eq!((titolo.as_str(), messaggio.as_str()), ("isola", t.nome()));
+            assert!(!titolo.contains("segreto") && !messaggio.contains("segreto"));
+            assert_eq!(testo_notifica_con(&v, Some(t), true), attenzione::testo_notifica(&v));
+            assert_eq!(testo_notifica_con(&v, None, false), attenzione::testo_notifica(&v), "senza tipo, il testo di sempre");
+        }
+        let evento = EventoHook {
+            sessione: "s".into(),
+            tipo: TipoEvento::PermissionRequest,
+            cartella: "progetto".into(),
+            strumento: Some("Bash".into()),
+            notifica: None,
+            errore: None,
+            riassunto: Some("rm -rf segreto".into()),
+        };
+        let permesso = claude::voce_permesso(1, &evento, "", Instant::now(), 0);
+        for pieno in [false, true] {
+            let (titolo, messaggio) = testo_notifica_con(&permesso, tipo_di(&permesso), pieno);
+            assert!(!titolo.contains("rm -rf") && !messaggio.contains("rm -rf") && !messaggio.contains("segreto"), "pieno={pieno}");
+        }
+    }
+
+    /// H2-4: al più un suono ogni 10 secondi.
+    #[test]
+    fn un_suono_ogni_dieci_secondi() {
+        let t = Instant::now();
+        let mut s = Suonatore::default();
+        assert!(s.concedi(t));
+        let mut vere = 0;
+        for k in 1..=99 {
+            if s.concedi(t + Duration::from_millis(k * 100)) {
+                vere += 1;
+            }
+        }
+        assert_eq!(vere, 0, "dieci chiamate nel primo secondo, e fino a 9,9 s: nessun altro suono");
+        assert!(s.concedi(t + Duration::from_secs(10)));
+        // Un rifiuto non sposta la finestra: la finestra parte dall'ultimo suono concesso.
+        assert!(!s.concedi(t + Duration::from_secs(19)));
+        assert!(s.concedi(t + Duration::from_secs(20)));
+        assert_eq!(SUONO_OGNI, Duration::from_secs(10));
+    }
+
+    #[test]
+    fn fatti_in_pillola() {
+        let r = Regole::default();
+        assert!(fatto_in_pillola(&r, "agenti"));
+        assert!(fatto_in_pillola(&r, "focus"));
+        assert!(fatto_in_pillola(&r, "musica"), "un modulo senza tipo come oggi");
+        for dove in ["coda", "windows", "niente"] {
+            let r = con_regola("claude-finito", ConfigRegola { dove: Some(dove.into()), ..ConfigRegola::default() });
+            assert!(!fatto_in_pillola(&r, "agenti"), "{dove}");
+            assert!(fatto_in_pillola(&r, "focus"));
+        }
+        for dove in ["pillola-windows", "pillola"] {
+            let r = con_regola("claude-finito", ConfigRegola { dove: Some(dove.into()), ..ConfigRegola::default() });
+            assert!(fatto_in_pillola(&r, "agenti"), "{dove}");
+        }
+        let r = con_regola("focus-finito", ConfigRegola { dove: Some("niente".into()), ..ConfigRegola::default() });
+        assert!(!fatto_in_pillola(&r, "focus"));
+    }
+
+    /// D9: l'insieme dei tipi ammessi nel Focus riproduce D25 e aggiunge le scelte «anche durante
+    /// il Focus».
+    #[test]
+    fn ammessi_come_d25() {
+        let r = Regole::default();
+        assert_eq!(ammessi(&r, None, true), Ammessi::del_focus());
+        assert_eq!(ammessi(&r, Some(FonteNd::Altro), true), Ammessi::del_focus());
+        assert_eq!(ammessi(&r, Some(FonteNd::Altro), false), Ammessi::default());
+        assert_eq!(ammessi(&r, None, false), Ammessi::default());
+        // Di serie «Claude ti aspetta» non passa nel Focus.
+        assert_eq!(ammessi(&r, Some(FonteNd::Focus), true), Ammessi::del_focus());
+        let mut c = ConfigAvvisi::default();
+        c.regole.insert("claude-aspetta".into(), ConfigRegola { focus: Some(true), ..ConfigRegola::default() });
+        c.regole.insert("claude-errore".into(), ConfigRegola { focus: Some(true), dove: Some("niente".into()), ..ConfigRegola::default() });
+        c.regole.insert("permesso".into(), ConfigRegola { focus: Some(false), ..ConfigRegola::default() });
+        let r = Regole::da_config(&c);
+        let a = ammessi(&r, Some(FonteNd::Focus), true);
+        assert_eq!(a.attivita, Some("focus"));
+        assert!(a.tipi.contains(&TipoAvviso::ClaudeAspetta));
+        assert!(a.tipi.contains(&TipoAvviso::FocusFinito));
+        assert!(!a.tipi.contains(&TipoAvviso::Permesso), "il permesso passa per il passo 1 dell'arbitro, non da qui");
+        assert!(!a.tipi.contains(&TipoAvviso::ClaudeErrore), "un tipo «Niente» non passa da nessuna parte");
+        for t in &a.tipi {
+            assert_ne!(r.regola(*t).dove, Dove::Niente, "{t:?}");
+        }
+        // Un altro Non disturbare, anche col Focus acceso, non apre nulla in più.
+        assert_eq!(ammessi(&r, Some(FonteNd::Altro), true), Ammessi::del_focus());
+        // «Focus finito» su «Niente» non passa: non entra da nessuna parte.
+        let r = con_regola("focus-finito", ConfigRegola { dove: Some("niente".into()), ..ConfigRegola::default() });
+        assert!(ammessi(&r, None, true).tipi.is_empty());
+    }
+
+    #[test]
+    fn ammessi_passa_per_tipo_e_per_fatto() {
+        let nessuno = Ammessi::default();
+        assert!(!nessuno.passa(Some(TipoAvviso::ClaudeAspetta)) && !nessuno.passa(None));
+        assert!(!nessuno.passa_fatto("focus") && !nessuno.passa_fatto("agenti"));
+        let focus = Ammessi::del_focus();
+        assert_eq!(focus.attivita, Some("focus"));
+        assert_eq!(focus.tipi, [TipoAvviso::FocusFinito]);
+        assert!(focus.passa(Some(TipoAvviso::FocusFinito)));
+        assert!(!focus.passa(Some(TipoAvviso::ClaudeFinito)) && !focus.passa(None));
+        assert!(focus.passa_fatto("focus"));
+        assert!(!focus.passa_fatto("agenti"), "il fatto di Claude è un altro tipo");
+        assert!(!focus.passa_fatto("musica"), "un modulo senza tipo non passa");
+    }
+}

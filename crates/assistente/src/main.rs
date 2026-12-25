@@ -4,6 +4,7 @@
 mod arbitro;
 mod attenzione;
 mod avvio;
+mod avvisi;
 mod claude;
 mod coda;
 mod collegamenti;
