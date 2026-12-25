@@ -9,7 +9,9 @@
 //!   si perderebbe). Fanno eccezione le voci di `focus.modalita`, `focus.corsa` e `focus.oggi`, che
 //!   si scartano intere (regola di G2/G3, T11: una regola o una corsa a metà non vale);
 //! - un file che non è un oggetto JSON si mette da parte come `assistente.json.rotto`;
-//! - le chiavi tolte nel tempo ([`CHIAVI_DISMESSE`], [`CHIAVI_DISMESSE_CLAUDE`]) non entrano in `extra`.
+//! - le chiavi tolte nel tempo ([`CHIAVI_DISMESSE`], [`CHIAVI_DISMESSE_CLAUDE`]) non entrano in `extra`;
+//! - le chiavi segrete note ([`CHIAVI_SEGRETE`], H1-bis) non stanno in nessun `extra`, né leggendo
+//!   né scrivendo.
 use crate::segreti::Segreti;
 use crate::types::HaEnvironment;
 use serde::de::DeserializeOwned;
@@ -31,9 +33,39 @@ const CHIAVI_DISMESSE: &[&str] = &["ultimoLayout", "quadranti", "massimiQuadrant
 /// Le chiavi di `claude` tolte nel tempo: `porta` (cfaf64a, M3 7A: il canale è il tubo).
 const CHIAVI_DISMESSE_CLAUDE: &[&str] = &["porta"];
 
-/// Le chiavi di un ambiente che non si conservano mai in `extra`: il token sta nel portachiavi
-/// (ASVS V8), anche se qualcuno lo scrive a mano o lo copia dalla v2.
-const CHIAVI_SCARTATE_AMBIENTE: &[&str] = &["haToken"];
+/// Le chiavi segrete note, che non si conservano mai in `extra` (ASVS V8), a nessun livello (la
+/// radice, gli ambienti, `claude` e ogni altra struttura con `extra`), né leggendo né scrivendo:
+/// anche se qualcuno le scrive a mano o le copia dalla v2. Elenco chiuso, dalle chiavi segrete
+/// della v2 Tauri: `haToken` (il token di Home Assistant, in un ambiente o alla radice con la
+/// regola legacy, che `importa_v2` legge da sé: sta nel portachiavi) e `notifRegistration`
+/// (`webhookId` e `pushSecret` delle notifiche della v2, che la v3 non usa). Le altre chiavi
+/// segrete della v3 (la chiave da amministratore, il segreto degli hook) stanno solo nel
+/// portachiavi e non hanno mai avuto una chiave in questo file.
+const CHIAVI_SEGRETE: &[&str] = &["haToken", "notifRegistration"];
+
+/// Toglie le [`CHIAVI_SEGRETE`] da ogni `extra` della configurazione.
+fn togli_segreti(c: &mut Config) {
+    let togli = |e: &mut Extra| {
+        for chiave in CHIAVI_SEGRETE {
+            e.remove(*chiave);
+        }
+    };
+    togli(&mut c.extra);
+    togli(&mut c.claude.extra);
+    for l in [&mut c.claude.ultimo_cinque_ore, &mut c.claude.ultimo_sette_giorni].into_iter().flatten() {
+        togli(&mut l.extra);
+    }
+    c.environments.iter_mut().for_each(|e| togli(&mut e.extra));
+    c.moduli.iter_mut().for_each(|m| togli(&mut m.extra));
+    c.collegamenti.iter_mut().for_each(|x| togli(&mut x.extra));
+    togli(&mut c.focus.extra);
+    togli(&mut c.focus.guardiano.extra);
+    togli(&mut c.focus.oggi.extra);
+    if let Some(corsa) = &mut c.focus.corsa {
+        togli(&mut corsa.extra);
+    }
+    c.focus.modalita.iter_mut().for_each(|m| togli(&mut m.extra));
+}
 
 /// Le voci di un elenco ricostruito da capo (`nuove`) più quelle di `vecchie` che questa versione
 /// non conosce (`sconosciuta`), tali e quali e al loro posto: ognuna subito dopo l'ultima voce nota
@@ -567,23 +599,22 @@ impl ConfigStore {
             config.claude.extra.remove(*chiave);
         }
         // Un ambiente senza id non si può usare (né avere un token): non si tiene. Un token scritto a
-        // mano non resta in chiaro in `extra` (sta nel portachiavi).
+        // mano non resta in chiaro in `extra` (sta nel portachiavi), a nessun livello.
         config.environments.retain(|e| !e.id.is_empty());
-        for e in &mut config.environments {
-            for chiave in CHIAVI_SCARTATE_AMBIENTE {
-                e.extra.remove(*chiave);
-            }
-        }
+        togli_segreti(&mut config);
         config
     }
 
-    /// Scrittura atomica: `.tmp` poi rename.
+    /// Scrittura atomica: `.tmp` poi rename. Le [`CHIAVI_SEGRETE`] non si scrivono mai, anche se
+    /// qualcuno le ha messe in `extra` dopo la lettura (si toglie da una copia).
     pub fn salva(&self, config: &Config) -> io::Result<()> {
         if let Some(dir) = self.file.parent() {
             std::fs::create_dir_all(dir)?;
         }
         let tmp = self.file.with_extension("json.tmp");
-        let json = serde_json::to_string_pretty(config)
+        let mut pulita = config.clone();
+        togli_segreti(&mut pulita);
+        let json = serde_json::to_string_pretty(&pulita)
             .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
         std::fs::write(&tmp, json)?;
         std::fs::rename(&tmp, &self.file)
@@ -961,6 +992,96 @@ mod test {
         assert!(!testo.contains("haToken") && !testo.contains("tok-finto"), "{testo}");
         let salvato: Value = serde_json::from_str(&testo).unwrap();
         assert_eq!(salvato.pointer("/environments/0/futuro"), Some(&futuro()));
+    }
+
+    /// H1-bis (AP1): un `haToken` alla radice (copiato dalla v2 o scritto a mano) con gli ambienti
+    /// non vuoti non entra in `extra`: dopo lettura e scrittura il file non ha né la chiave né il
+    /// valore, e il `Debug` della configurazione letta non ha il valore. Lo stesso per le chiavi
+    /// segrete a ogni livello con `extra` e per `notifRegistration` della v2 (`pushSecret`,
+    /// `webhookId`); le altre chiavi sconosciute restano.
+    #[test]
+    fn chiavi_segrete_mai_in_extra() {
+        let mut json = json!({
+            "haToken": "tok-radice-finto",
+            "notifRegistration": { "webhookId": "wh-finto", "pushSecret": "push-finto", "deviceName": "pc", "port": 8123 },
+            "claude": { "collegato": true, "ultimoCinqueOre": { "percentuale": 1.0 } },
+            "moduli": [{ "id": "agenti", "fissato": false }],
+            "collegamenti": [{ "id": "nas", "nome": "NAS", "url": "https://nas.lan/" }],
+            "environments": [{ "id": "casa", "name": "Casa", "haUrl": "http://ha.lan:8123" }],
+            "focus": {
+                "guardiano": { "sempre": true },
+                "oggi": { "data": "2026-12-25" },
+                "corsa": { "id": "studio", "fineMs": 1_000, "durataMs": 500 },
+                "modalita": [{ "id": "lavoro", "minuti": 90 }]
+            },
+            "futuro": futuro()
+        });
+        for livello in LIVELLI.iter().filter(|l| !l.is_empty()) {
+            let o = json.pointer_mut(livello).unwrap().as_object_mut().unwrap();
+            o.insert("haToken".into(), json!(format!("tok{livello}-finto")));
+            o.insert("notifRegistration".into(), json!({ "pushSecret": "push-finto" }));
+        }
+        let d = tempfile::tempdir().unwrap();
+        std::fs::write(d.path().join("assistente.json"), json.to_string()).unwrap();
+        let st = ConfigStore::apri(d.path());
+        let c = st.leggi();
+        assert_eq!(c.environments.len(), 1, "ambienti non vuoti");
+        let debug = format!("{c:?}");
+        st.salva(&c).unwrap();
+        let testo = std::fs::read_to_string(d.path().join("assistente.json")).unwrap();
+        let mut sbagliati: Vec<String> = Vec::new();
+        for vietata in ["haToken", "tok-", "notifRegistration", "push-finto", "wh-finto"] {
+            if testo.contains(vietata) {
+                sbagliati.push(format!("file: {vietata}"));
+            }
+            if debug.contains(vietata) {
+                sbagliati.push(format!("Debug: {vietata}"));
+            }
+        }
+        assert!(sbagliati.is_empty(), "{sbagliati:?}\n{testo}");
+        let salvato: Value = serde_json::from_str(&testo).unwrap();
+        assert_eq!(salvato.pointer("/futuro"), Some(&futuro()), "le altre chiavi sconosciute restano");
+        assert_eq!(salvato.pointer("/claude/collegato"), Some(&json!(true)));
+    }
+
+    /// H1-bis (AP1): una chiave segreta messa in `extra` in memoria (a ogni livello) non si scrive
+    /// su disco nemmeno se la configurazione non viene da `leggi`.
+    #[test]
+    fn chiavi_segrete_mai_scritte() {
+        let mut c = Config {
+            environments: vec![HaEnvironment { id: "casa".into(), ..HaEnvironment::default() }],
+            moduli: vec![ConfigModulo { id: "agenti".into(), fissato: true, attivo: true, extra: Extra::new() }],
+            collegamenti: vec![Collegamento { id: "nas".into(), ..Collegamento::default() }],
+            ..Config::default()
+        };
+        c.claude.ultimo_cinque_ore = Some(LimiteVisto::default());
+        c.focus.corsa = Some(ConfigCorsa::default());
+        c.focus.modalita = vec![ConfigModalita::default()];
+        let segreto = || json!("tok-in-memoria-finto");
+        let mut livelli: Vec<&mut Extra> = vec![
+            &mut c.extra,
+            &mut c.claude.extra,
+            &mut c.environments[0].extra,
+            &mut c.moduli[0].extra,
+            &mut c.collegamenti[0].extra,
+            &mut c.focus.extra,
+            &mut c.focus.guardiano.extra,
+            &mut c.focus.oggi.extra,
+            &mut c.focus.modalita[0].extra,
+        ];
+        for e in &mut livelli {
+            e.insert("haToken".into(), segreto());
+        }
+        c.claude.ultimo_cinque_ore.as_mut().unwrap().extra.insert("haToken".into(), segreto());
+        c.focus.corsa.as_mut().unwrap().extra.insert("haToken".into(), segreto());
+        c.extra.insert("futuro".into(), futuro());
+        let d = tempfile::tempdir().unwrap();
+        let st = ConfigStore::apri(d.path());
+        st.salva(&c).unwrap();
+        let testo = std::fs::read_to_string(d.path().join("assistente.json")).unwrap();
+        assert!(!testo.contains("haToken") && !testo.contains("tok-in-memoria"), "{testo}");
+        assert!(testo.contains("futuro"), "{testo}");
+        assert_eq!(c.extra.get("haToken"), Some(&segreto()), "`salva` non cambia la configurazione in memoria");
     }
 
     /// Giro 1 (M5): gli elenchi delle chiavi note di `focus_tollerante` e `guardiano_tollerante`
