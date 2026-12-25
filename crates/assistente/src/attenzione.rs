@@ -637,11 +637,12 @@ pub fn secondi_dopo(mut argomenti: impl Iterator<Item = String>) -> Option<u64> 
     None
 }
 
-/// La notifica di sistema (toast, `notify-rust`): per bloccante, attenzione e notifiche di Home
-/// Assistant, una volta per voce nuova e solo a pannello chiuso (vedi `toast`).
-pub fn notifica_sistema(v: &Voce) {
-    let (titolo, dettaglio) = testo_notifica(v);
-    crate::sistema::notifiche::mostra(&titolo, &dettaglio);
+/// La notifica di sistema (toast, `notify-rust`) di una voce nuova, quando l'esito delle regole la
+/// vuole (H2): col testo intero o con la sola fonte (`avvisi::testo_notifica_con`, H2-2) e col
+/// suono delle notifiche se `suono` (già concesso dal `Suonatore` del ponte, H2-4).
+pub fn notifica_sistema_con(v: &Voce, tipo: Option<TipoAvviso>, pieno: bool, suono: bool) {
+    let (titolo, dettaglio) = crate::avvisi::testo_notifica_con(v, tipo, pieno);
+    crate::sistema::notifiche::mostra_con_suono(&titolo, &dettaglio, suono);
 }
 
 /// Il testo della notifica di sistema. Windows può conservarla nel centro notifiche: per un

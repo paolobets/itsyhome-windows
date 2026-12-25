@@ -36,6 +36,8 @@ pub mod ritirata;
 pub mod schermo_intero;
 pub mod scorciatoie;
 pub mod servizi;
+// Il suono di un avviso senza toast (H2, Task 4): `suona()` c'è ovunque, suona solo su Windows.
+pub mod suoni;
 pub mod tastiera;
 // Le decisioni pure (catena, scelta della finestra) si provano ovunque; fuori da Windows non le usa nessuno.
 #[cfg_attr(not(windows), allow(dead_code))]

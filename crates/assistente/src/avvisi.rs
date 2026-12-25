@@ -111,7 +111,6 @@ impl TipoAvviso {
     }
 
     /// Il nome per Paolo: titolo della riga e testo della notifica «solo la fonte».
-    #[allow(dead_code)] // tolto in H2, Task 4
     pub fn nome(self) -> &'static str {
         use TipoAvviso::*;
         match self {
@@ -159,7 +158,6 @@ impl TipoAvviso {
     }
 
     /// Il modulo a cui il tipo appartiene (come `Fonte::modulo` e i fatti dell'arbitro).
-    #[allow(dead_code)] // tolto in H2, Task 6
     pub fn modulo(self) -> &'static str {
         use TipoAvviso::*;
         match self {
@@ -178,7 +176,6 @@ impl TipoAvviso {
     }
 
     /// Il livello delle voci di questo tipo.
-    #[allow(dead_code)] // tolto in H2, Task 6
     pub fn livello(self) -> Livello {
         use TipoAvviso::*;
         match self {
@@ -574,7 +571,6 @@ pub fn ammessi(regole: &Regole, nd: Option<FonteNd>, focus_passa: bool) -> Ammes
 
 /// Il testo della notifica di Windows (H2-2). Con `pieno`, o senza tipo, quello di sempre (il comando
 /// di un permesso non c'è mai); altrimenti solo la fonte: («isola», nome del tipo).
-#[allow(dead_code)] // tolto in H2, Task 4
 pub fn testo_notifica_con(v: &Voce, tipo: Option<TipoAvviso>, pieno: bool) -> (String, String) {
     match tipo {
         Some(t) if !pieno => ("isola".to_owned(), t.nome().to_owned()),
@@ -583,12 +579,10 @@ pub fn testo_notifica_con(v: &Voce, tipo: Option<TipoAvviso>, pieno: bool) -> (S
 }
 
 /// Ogni quanto può suonare qualcosa: un suono ogni 10 secondi in tutto (H2-4).
-#[allow(dead_code)] // tolto in H2, Task 4
 pub const SUONO_OGNI: Duration = Duration::from_secs(10);
 
 /// Il limite dei suoni: il tempo lo dà il chiamante.
 #[derive(Debug, Default)]
-#[allow(dead_code)] // tolto in H2, Task 4
 pub struct Suonatore {
     ultimo: Option<Instant>,
 }
@@ -596,7 +590,6 @@ pub struct Suonatore {
 impl Suonatore {
     /// Vero se nessun suono è partito negli ultimi 10 secondi; allora lo registra. Un rifiuto non
     /// sposta la finestra.
-    #[allow(dead_code)] // tolto in H2, Task 4
     pub fn concedi(&mut self, ora: Instant) -> bool {
         if self.ultimo.is_some_and(|u| ora.saturating_duration_since(u) < SUONO_OGNI) {
             return false;

@@ -3,9 +3,9 @@
 //! Home Assistant, casa irraggiungibile, batteria, prova) e decide umore e aspetto della pillola.
 
 use crate::arbitro::{Arbitro, Fatto, Mostra};
-use crate::avvisi::{self, ContestoAvviso, FonteNd, Regole, TipoAvviso};
+use crate::avvisi::{self, FonteNd, Regole, Suonatore, TipoAvviso};
 use crate::attenzione::{
-    self, avanzamento_mostrato, livello_massimo, notifica_sistema, Accanto, Attese, Avanzamento, Fonte, Livello, SorveglianzaCasa,
+    self, avanzamento_mostrato, livello_massimo, notifica_sistema_con, Accanto, Attese, Avanzamento, Fonte, Livello, SorveglianzaCasa,
     SorveglianzaBatteria, Voce, ID_BATTERIA, ID_CASA_OFFLINE, ID_CASA_TOKEN, PREFISSO_BT, PREFISSO_NOTIFICA, PREFISSO_SISTEMA,
     PULSANTE_ARCHIVIA, PULSANTE_APRI, PULSANTE_HO_CAPITO, PULSANTE_IMPOSTAZIONI, PULSANTE_RIPROVA,
 };
@@ -950,6 +950,9 @@ pub struct Ponte {
     /// Le regole degli avvisi per tipo (H2, D14): in memoria, ricalcolate dalla configurazione
     /// all'avvio e a ogni modifica (`regole_avvisi_ricalcola`), mai rilette per ogni voce.
     regole_avvisi: RefCell<Regole>,
+    /// Il limite dei suoni (H2-4, D16): un suono ogni 10 s in tutto, toast sonori e suoni senza
+    /// toast insieme. Lo usano solo `metti_voce_tipo_alle` e `avvisa_fatto`.
+    suonatore: RefCell<Suonatore>,
     /// Claude Code (M3, Task 4 e 7A): le sessioni, il tubo protetto (solo se collegato), la
     /// sveglia singola alla prossima scadenza di una sessione, il timer da un secondo del testo di
     /// attività (acceso solo mentre serve: `attivita_serve`).
@@ -1216,6 +1219,7 @@ pub fn collega(
         non_disturbare_manuale: Cell::new(false),
         nd_solo_focus: Cell::new(false),
         regole_avvisi: RefCell::new(Regole::default()),
+        suonatore: RefCell::new(Suonatore::default()),
         claude_sessioni: RefCell::new(Sessioni::new()),
         claude_ascolto: RefCell::new(None),
         claude_limiti: RefCell::new(None),
@@ -2915,21 +2919,31 @@ impl Ponte {
     /// quanto si allarga la pillola e se la voce è nascosta («Niente»); lo calcola sempre, ma
     /// `Attese::metti_con` lo tiene solo per una novità o per un livello che scende (D2, P18).
     pub fn metti_voce_tipo(&self, v: Voce, tipo: Option<TipoAvviso>, avvisa: bool) {
+        self.metti_voce_tipo_alle(v, tipo, avvisa, Instant::now());
+    }
+
+    /// `metti_voce_tipo` all'ora `ora` (P6: l'ora la dà il chiamante, per il limite dei suoni).
+    pub(crate) fn metti_voce_tipo_alle(&self, v: Voce, tipo: Option<TipoAvviso>, avvisa: bool, ora: Instant) {
         // Novità = voce mai vista o che sale di livello con lo stesso id (19% → 9%): la notifica e
         // il suono valgono come per una voce appena arrivata (`Attese::metti_con` ne azzera l'ora).
         let tipo = tipo.or_else(|| avvisi::tipo_di(&v));
         let nuova = self.attese.borrow().e_novita(&v);
-        let pannello_aperto = self.pannello.borrow().upgrade().is_some();
-        let contesto = ContestoAvviso { pannello_aperto, non_disturbare: self.fonte_nd(), suoni_possibili: cfg!(any(windows, test)) };
-        let e = avvisi::esito(tipo, v.livello, &self.regole_avvisi.borrow(), &contesto);
+        let e = avvisi::esito(tipo, v.livello, &self.regole_avvisi.borrow(), &self.contesto_avviso());
         let accanto = Accanto::da_esito(tipo, &e, tipo.is_some_and(TipoAvviso::e_fatto));
-        if nuova && avvisa && e.windows {
-            notifica_sistema(&v);
+        // Il suono (D15, D16): uno solo ogni 10 s in tutto, dallo stesso `Suonatore` dei fatti
+        // (H2-4). Col toast suona il toast; senza toast `suoni::suona`.
+        if nuova && avvisa {
+            let suono = e.suono && self.suonatore.borrow_mut().concedi(ora);
+            if e.windows {
+                notifica_sistema_con(&v, tipo, e.testo_pieno, suono);
+            } else if suono {
+                crate::sistema::suoni::suona();
+            }
         }
         let livello = v.livello;
         self.attese.borrow_mut().metti_con(v, accanto);
         self.attese_cambiate();
-        if nuova && !accanto.nascosta {
+        if annuncia_arrivo(nuova, livello, &accanto) {
             servizi::voce_arrivata(livello);
         }
     }
@@ -3587,6 +3601,13 @@ impl Ponte {
             p.set_rotella_volume(si);
         }
     }
+}
+
+/// Una voce arrivata fa uscire dalla ritirata (`servizi::voce_arrivata`) se è una novità e si vede.
+/// Un bloccante si vede sempre: `Attese::metti_con` lo forza visibile dopo che l'accanto è stato
+/// calcolato, quindi qui non si legge il `nascosta` dell'accanto (H2-1).
+fn annuncia_arrivo(nuova: bool, livello: Livello, a: &Accanto) -> bool {
+    nuova && (livello == Livello::Bloccante || !a.nascosta)
 }
 
 #[cfg(test)]

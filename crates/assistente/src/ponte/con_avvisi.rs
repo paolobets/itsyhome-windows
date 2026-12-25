@@ -1,9 +1,11 @@
 //! Le regole degli avvisi nel ponte (H2, Task 3): le regole stanno in memoria (D14) e si
 //! ricalcolano dalla configurazione all'avvio e a ogni modifica (Task 5). Il ponte le usa in
 //! `metti_voce_tipo` (che cosa fa una voce nuova) e in `scegli_pillola` (fatti e tipi ammessi).
+//! Il suono dei fatti (Task 4) passa da `avvisa_fatto`, con lo stesso `Suonatore` delle voci.
 
 use super::Ponte;
-use crate::avvisi::Regole;
+use crate::avvisi::{self, ContestoAvviso, Regole, TipoAvviso};
+use std::time::Instant;
 
 impl Ponte {
     /// Rilegge le regole dalla configurazione (`config.avvisi`) e le tiene in `regole_avvisi`.
@@ -12,6 +14,26 @@ impl Ponte {
         let regole = self.casa.con_config(|c| Regole::da_config(&c.avvisi));
         *self.regole_avvisi.borrow_mut() = regole;
     }
+
+    /// Ciò che l'esito di un avviso deve sapere adesso: pannello, Non disturbare e se il sistema
+    /// regge i suoni (in produzione solo Windows; nei test ovunque, col finto che conta).
+    pub(crate) fn contesto_avviso(&self) -> ContestoAvviso {
+        let pannello_aperto = self.pannello.borrow().upgrade().is_some();
+        ContestoAvviso { pannello_aperto, non_disturbare: self.fonte_nd(), suoni_possibili: cfg!(any(windows, test)) }
+    }
+
+    /// L'esito di un fatto (D11): solo il suono, senza toast, dallo stesso `Suonatore` delle voci
+    /// (H2-4). Suona se il fatto va in pillola, se la regola del suo tipo ha il suono (con «Suoni»
+    /// acceso, pannello chiuso e il Non disturbare che lo lascia passare) e se il limite lo concede.
+    pub(crate) fn avvisa_fatto(&self, tipo: TipoAvviso, ora: Instant) {
+        let regole = self.regole_avvisi.borrow();
+        let e = avvisi::esito(Some(tipo), tipo.livello(), &regole, &self.contesto_avviso());
+        let in_pillola = avvisi::fatto_in_pillola(&regole, tipo.modulo());
+        drop(regole);
+        if in_pillola && e.suono && self.suonatore.borrow_mut().concedi(ora) {
+            crate::sistema::suoni::suona();
+        }
+    }
 }
 
 #[cfg(test)]
@@ -19,18 +41,18 @@ mod test {
     use super::*;
     use crate::arbitro::Mostra;
     use crate::attenzione::{self, Fonte, Livello, Voce, ID_BATTERIA, ID_CASA_TOKEN};
-    use crate::avvisi::{Dove, TipoAvviso};
+    use crate::avvisi::Dove;
     use crate::claude;
     use crate::pc_stats::{LetturaBatteria, StatoBatteria};
     use crate::ponte::test::{ponte_di_prova, ponte_di_prova_con};
     use casa_core::config::ConfigRegola;
     use casa_core::eventi::{CasaEvento, StatoConnessione};
     use claude_hook::evento::{EventoHook, TipoEvento};
-    use std::time::{Duration, Instant};
+    use std::time::Duration;
 
     const S: fn(u64) -> Duration = Duration::from_secs;
 
-    /// Quanti toast sono partiti (finti: `notifiche::mostra` nei test li conta e basta).
+    /// Quanti toast sono partiti (finti: `notifiche::mostra_con_suono` nei test li conta e basta).
     fn toast() -> usize {
         crate::sistema::notifiche::CHIAMATE_PROVA.with(std::cell::Cell::get)
     }
@@ -380,5 +402,154 @@ mod test {
         assert_eq!(toast(), prima, "Solo pillola: niente toast");
         assert_eq!(mostra_a(&p, t + S(4)), Mostra::Attenzione { voce_id: claude::ID_SPESA.into() });
         assert_eq!(mostra_a(&p, t + S(5)), Mostra::Riposo { puntino: Some(Livello::Attenzione) });
+    }
+
+    // ─── I suoni (H2, Task 4) ────────────────────────────────────────────────
+
+    /// Quanti toast sonori sono partiti (finti).
+    fn toast_sonori() -> usize {
+        crate::sistema::notifiche::SUONI_TOAST_PROVA.with(std::cell::Cell::get)
+    }
+
+    /// Quanti suoni senza toast sono partiti (finti).
+    fn suoni_soli() -> usize {
+        crate::sistema::suoni::SUONI_PROVA.with(std::cell::Cell::get)
+    }
+
+    /// Tutti i suoni: toast sonori più suoni senza toast.
+    fn suoni() -> usize {
+        toast_sonori() + suoni_soli()
+    }
+
+    fn errore(sessione: &str) -> String {
+        claude::id_voci(sessione)[1].clone()
+    }
+
+    /// Una voce nuova di Claude (attenzione) all'ora `t`.
+    fn metti_alle(p: &Ponte, id: &str, t: Instant) {
+        p.metti_voce_tipo_alle(voce(id, Livello::Attenzione, Fonte::Claude, t), None, true, t);
+    }
+
+    const CON_SUONI: &str = r#"{"avvisi": {"suoni": true, "regole": {
+        "claude-aspetta": {"suono": true},
+        "claude-errore": {"dove": "pillola", "suono": true}
+    }}}"#;
+
+    /// D15: col toast suona il toast (muto di serie); senza toast suona `suoni::suona`.
+    #[test]
+    fn suono_col_toast_o_da_solo() {
+        let (_s, p, _pillola, _d) = ponte_di_prova_con(Some(CON_SUONI));
+        let t = Instant::now();
+        let (t0, s0, x0) = (toast(), toast_sonori(), suoni_soli());
+        metti_alle(&p, &aspetta("s1"), t);
+        assert_eq!((toast() - t0, toast_sonori() - s0, suoni_soli() - x0), (1, 1, 0), "un toast col suono");
+        metti_alle(&p, &errore("s2"), t + S(10));
+        assert_eq!((toast() - t0, toast_sonori() - s0, suoni_soli() - x0), (1, 1, 1), "«Solo pillola»: il suono senza toast");
+        // Un aggiornamento della stessa voce non suona di nuovo.
+        metti_alle(&p, &errore("s2"), t + S(30));
+        assert_eq!(suoni_soli() - x0, 1);
+    }
+
+    /// H2-4: dieci attenzioni diverse col suono nello stesso secondo: dieci toast, un suono in
+    /// tutto. Lo stesso `Suonatore` vale anche per i suoni senza toast e per i fatti.
+    #[test]
+    fn dieci_voci_in_un_secondo_un_suono() {
+        let (_s, p, _pillola, _d) = ponte_di_prova_con(Some(CON_SUONI));
+        let t = Instant::now();
+        let (t0, x0) = (toast(), suoni());
+        for i in 0..10u64 {
+            metti_alle(&p, &aspetta(&format!("s{i}")), t + Duration::from_millis(i * 100));
+        }
+        assert_eq!(toast() - t0, 10, "dieci toast");
+        assert_eq!(suoni() - x0, 1, "un suono");
+        // Nello stesso secondo, anche una voce «Solo pillola» e un fatto restano muti.
+        metti_alle(&p, &errore("e1"), t + Duration::from_millis(1_000));
+        regola(&p, "focus-finito", ConfigRegola { suono: Some(true), ..ConfigRegola::default() });
+        p.avvisa_fatto(TipoAvviso::FocusFinito, t + Duration::from_millis(1_000));
+        assert_eq!(suoni() - x0, 1, "sempre uno");
+        // Dopo 10 s si suona di nuovo.
+        metti_alle(&p, &errore("e2"), t + S(10));
+        assert_eq!(suoni() - x0, 2);
+    }
+
+    /// Il suono vuole le due scelte: l'interruttore «Suoni» e il suono della regola. Senza, il
+    /// toast parte muto.
+    #[test]
+    fn nessun_suono_senza_le_due_scelte() {
+        // «Suoni» spento, regole col suono.
+        let spento = r#"{"avvisi": {"suoni": false, "regole": {
+            "claude-aspetta": {"suono": true},
+            "claude-errore": {"dove": "pillola", "suono": true}
+        }}}"#;
+        let (_s, p, _pillola, _d) = ponte_di_prova_con(Some(spento));
+        let t = Instant::now();
+        let (t0, x0) = (toast(), suoni());
+        metti_alle(&p, &aspetta("s1"), t);
+        metti_alle(&p, &errore("s2"), t + S(20));
+        assert_eq!((toast() - t0, suoni() - x0), (1, 0), "toast muto, nessun suono");
+        drop((_s, p, _pillola, _d));
+        // «Suoni» acceso, regole senza suono (di serie).
+        let (_s, p, _pillola, _d) = ponte_di_prova_con(Some(r#"{"avvisi": {"suoni": true, "regole": {"claude-errore": {"dove": "pillola"}}}}"#));
+        let (t0, x0) = (toast(), suoni());
+        metti_alle(&p, &aspetta("s1"), t + S(40));
+        metti_alle(&p, &errore("s2"), t + S(60));
+        assert_eq!((toast() - t0, suoni() - x0), (1, 0), "toast muto, nessun suono");
+    }
+
+    /// D17 e §3.5: a pannello aperto nessun suono; col Non disturbare manuale suona solo il
+    /// permesso (se la sua regola ha il suono); col Non disturbare del solo Focus suona ciò che ha
+    /// «anche durante il Focus».
+    #[test]
+    fn nessun_suono_a_pannello_aperto_o_in_non_disturbare() {
+        let config = r#"{"avvisi": {"suoni": true, "regole": {
+            "permesso": {"suono": true},
+            "claude-aspetta": {"suono": true, "focus": true},
+            "claude-errore": {"dove": "pillola", "suono": true}
+        }}}"#;
+        let (_s, p, _pillola, _d) = ponte_di_prova_con(Some(config));
+        let t = Instant::now();
+        let x0 = suoni();
+        // Pannello aperto.
+        let pannello = crate::Pannello::new().unwrap();
+        p.pannello_aperto(&pannello);
+        p.riempi(&pannello);
+        metti_alle(&p, &aspetta("s1"), t);
+        metti_alle(&p, &errore("s2"), t + S(20));
+        assert_eq!(suoni() - x0, 0, "a pannello aperto");
+        p.pannello_chiuso();
+        // Non disturbare manuale: un'attenzione no, un permesso col suono sì.
+        p.non_disturbare_solo_focus(false);
+        p.non_disturbare_manuale(true);
+        p.non_disturbare(true);
+        metti_alle(&p, &aspetta("s3"), t + S(40));
+        metti_alle(&p, &errore("s4"), t + S(60));
+        assert_eq!(suoni() - x0, 0, "Non disturbare manuale: niente per un'attenzione");
+        let permesso = claude::voce_permesso(1, &chiede("s5"), "", t + S(80), 0);
+        p.metti_voce_tipo_alle(permesso, None, true, t + S(80));
+        assert_eq!(suoni() - x0, 1, "il permesso col suono passa");
+        // Non disturbare del solo Focus: «Claude ti aspetta» con «anche durante il Focus» suona.
+        p.non_disturbare_manuale(false);
+        p.non_disturbare_solo_focus(true);
+        p.non_disturbare(true);
+        assert_eq!(p.fonte_nd(), Some(crate::avvisi::FonteNd::Focus));
+        metti_alle(&p, &aspetta("s6"), t + S(100));
+        assert_eq!(suoni() - x0, 2, "col solo Focus e «focus: true»");
+        // Ma non «Errore di Claude», che non ha «anche durante il Focus».
+        metti_alle(&p, &errore("s7"), t + S(120));
+        assert_eq!(suoni() - x0, 2);
+    }
+
+    /// Una voce bloccante si annuncia sempre ai servizi (esce dalla ritirata), anche con un
+    /// accanto nascosto: `metti_con` la forza visibile dopo, e l'annuncio non deve leggere
+    /// l'accanto di prima (revisione del Task 3).
+    #[test]
+    fn bloccante_si_annuncia_anche_con_l_accanto_nascosto() {
+        use crate::attenzione::Accanto;
+        let nascosto = Accanto { tipo: Some(TipoAvviso::Permesso), larga: None, nascosta: true };
+        assert!(crate::ponte::annuncia_arrivo(true, Livello::Bloccante, &nascosto));
+        assert!(!crate::ponte::annuncia_arrivo(true, Livello::Attenzione, &nascosto));
+        assert!(!crate::ponte::annuncia_arrivo(false, Livello::Bloccante, &nascosto));
+        let visibile = Accanto { nascosta: false, ..nascosto };
+        assert!(crate::ponte::annuncia_arrivo(true, Livello::Informazione, &visibile));
     }
 }

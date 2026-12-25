@@ -13,6 +13,7 @@
 
 use super::{scrivi_se_cambia, Ponte};
 use crate::arbitro::{Attivita, Fatto, Rovescia};
+use crate::avvisi::TipoAvviso;
 use crate::moduli::focus::{self, Adesso, Corsa, Effetti, Modalita, Regole, Tempo};
 use crate::moduli::modulo::{attivo, Modulo};
 use crate::moduli::{Identita, Riassunto, FOCUS};
@@ -647,6 +648,8 @@ impl Ponte {
             _ => return,
         };
         if finita {
+            // D11: «Focus finito» suona qui (se la regola lo dice), non con un'azione di Paolo.
+            self.avvisa_fatto(TipoAvviso::FocusFinito, ora);
             self.focus_dopo_il_cambio(ora);
         } else if vecchia {
             self.aggiorna_umore_a(ora);
@@ -659,6 +662,7 @@ impl Ponte {
     pub(super) fn focus_alla_sveglia(&self, ora: Instant) {
         let finita = self.focus().is_some_and(|mut m| m.controlla_fine(ora));
         if finita {
+            self.avvisa_fatto(TipoAvviso::FocusFinito, ora);
             self.focus_applica_effetti();
             self.focus_salva();
             self.segui_pagina_focus();
@@ -1623,5 +1627,53 @@ pub(crate) mod test {
         let ids: Vec<String> = pn.get_elenco_righe().iter().map(|r| r.id.to_string()).collect();
         assert_eq!((pn.get_elenco_modulo().as_str(), ids), ("agenti", vec![crate::claude::id_sessione("a")]));
         assert!(!p.timer_pagina_focus.running());
+    }
+
+    /// D11: «Focus finito» suona (senza toast) quando la corsa finisce, nei due punti in cui il
+    /// ponte la chiude col fatto, se la sua regola ha il suono e «Suoni» è acceso. Di serie no;
+    /// con «Niente» nessun fatto in pillola e nessun suono.
+    #[test]
+    fn focus_finito_suona_se_la_regola_lo_dice() {
+        let suoni = || crate::sistema::suoni::SUONI_PROVA.with(Cell::get) + crate::sistema::notifiche::SUONI_TOAST_PROVA.with(Cell::get);
+        let regole = |p: &Ponte, json: &str| {
+            let a: casa_core::config::ConfigAvvisi = serde_json::from_str(json).unwrap();
+            p.casa.aggiorna_config(|c| c.avvisi = a);
+            p.regole_avvisi_ricalcola();
+        };
+        let con_suono = r#"{"suoni": true, "regole": {"focus-finito": {"suono": true}}}"#;
+        let niente = r#"{"suoni": true, "regole": {"focus-finito": {"suono": true, "dove": "niente"}}}"#;
+        // Una corsa avviata e passata, chiusa dalla sveglia o dal controllo da 5 s: i suoni e ciò
+        // che la pillola mostra.
+        let corsa = |json: Option<&str>, sveglia: bool| -> (usize, Option<Mostra>) {
+            let (_s, p, _pillola, _d) = ponte_di_prova();
+            if let Some(j) = json {
+                regole(&p, j);
+            }
+            let ora = orologio(alle(14, 52));
+            let _effetti = p.con_focus(ora.clone());
+            p.azione_modulo("focus", AVVIA);
+            avanza(&ora, 51 * MIN);
+            let prima = suoni();
+            if sveglia {
+                p.focus_alla_sveglia(Instant::now());
+            } else {
+                p.focus_controlla_fine_alle(Instant::now());
+            }
+            let fatti = suoni() - prima;
+            p.aggiorna_umore_a(Instant::now());
+            (fatti, mostra(&p))
+        };
+        let e_fatto = |m: &Option<Mostra>| matches!(m, Some(Mostra::Fatto { id, .. }) if id == "focus");
+        for (punto, sveglia) in [("controllo da 5 s", false), ("sveglia", true)] {
+            let (n, m) = corsa(Some(con_suono), sveglia);
+            assert_eq!(n, 1, "{punto}: col suono");
+            assert!(e_fatto(&m), "{punto}: il fatto in pillola {m:?}");
+            let (n, m) = corsa(None, sveglia);
+            assert_eq!(n, 0, "{punto}: di serie muto");
+            assert!(e_fatto(&m), "{punto}: {m:?}");
+            let (n, m) = corsa(Some(niente), sveglia);
+            assert_eq!(n, 0, "{punto}: «Niente» muto");
+            assert!(!e_fatto(&m), "{punto}: «Niente» fuori dalla pillola {m:?}");
+        }
     }
 }
