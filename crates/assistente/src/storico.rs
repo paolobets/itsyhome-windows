@@ -388,10 +388,13 @@ fn forma_url_con_credenziali(c: &[char], i: usize, troncato: bool) -> Option<(us
         if !porta {
             // Fino allo spazio o a una virgoletta; anche al prossimo `://` (una password non lo
             // contiene), così la ricerca resta lineare su un testo pieno di `x://a:/`.
-            fine = inizio;
-            while fine < c.len() && !c[fine].is_whitespace() && !virgoletta(c[fine]) && !comincia(c, fine, "://") {
-                fine += 1;
+            // Giro 1, SG-f (2): il massimo con la fine dell'autorità, così un testo tagliato con
+            // una virgoletta nell'autorità non si nasconde meno di prima.
+            let mut f = inizio;
+            while f < c.len() && !c[f].is_whitespace() && !virgoletta(c[f]) && !comincia(c, f, "://") {
+                f += 1;
             }
+            fine = fine.max(f);
         }
     }
     let chiocciola = c[inizio..fine].iter().rposition(|&x| x == '@').map(|k| inizio + k);
@@ -448,15 +451,20 @@ fn carattere_di_gettone(x: char) -> bool {
 }
 
 /// Un gettone `c[inizio..fine]` ha l'aria di un segreto e non di una parola: una cifra, un `+`,
-/// il riempimento base64 finale (`=` solo in fondo, non seguito da una virgoletta: revisione
-/// SG-b), oppure almeno due «gobbe» (minuscola seguita da maiuscola, come in base64:
-/// `dXNlcjpwYXNz`). Così restano in chiaro le parole (`authentication`, `BASIC`, `TypeScript`), i
-/// percorsi (`src/storico.rs`) e gli assegnamenti (`abc=defgh`).
-fn ha_segno_di_gettone(c: &[char], inizio: usize, fine: usize) -> bool {
+/// il riempimento base64 finale, oppure almeno due «gobbe» (minuscola seguita da maiuscola, come
+/// in base64: `dXNlcjpwYXNz`). Così restano in chiaro le parole (`authentication`, `BASIC`,
+/// `TypeScript`), i percorsi (`src/storico.rs`) e gli assegnamenti (`abc=defgh`).
+///
+/// Il riempimento (SG-b, giro 1 SG-e): `=` solo in fondo, dopo un corpo. `==` conta sempre; un `=`
+/// solo seguito da una virgoletta è un'assegnazione (`password="…"`), a meno che la virgoletta
+/// chiuda `aperta`, quella aperta subito prima dello schema (`'Basic YWxhZGRpbmc='`).
+fn ha_segno_di_gettone(c: &[char], inizio: usize, fine: usize, aperta: Option<char>) -> bool {
     let g = &c[inizio..fine];
     let gobbe = g.windows(2).filter(|w| w[0].is_ascii_lowercase() && w[1].is_ascii_uppercase()).count();
-    let corpo = g.len() - g.iter().rev().take_while(|&&x| x == '=').count();
-    let riempimento = corpo < g.len() && corpo > 0 && !c.get(fine).is_some_and(|&x| virgoletta(x));
+    let uguali = g.iter().rev().take_while(|&&x| x == '=').count();
+    let dopo = c.get(fine).copied();
+    let assegnazione = dopo.is_some_and(virgoletta) && dopo != aperta;
+    let riempimento = uguali > 0 && uguali < g.len() && (uguali >= 2 || !assegnazione);
     gobbe >= 2 || riempimento || g.iter().any(|&x| x.is_ascii_digit() || x == '+')
 }
 
@@ -465,9 +473,8 @@ fn ha_segno_di_gettone(c: &[char], inizio: usize, fine: usize) -> bool {
 /// un confine (non da una lettera: `Token accessibilità`) e con un segno di gettone
 /// ([`ha_segno_di_gettone`]). In una richiesta tagliata il gettone che arriva alla fine si
 /// nasconde anche corto: dopo `Bearer` sempre, dopo `Basic` e `Token` se ha un segno di gettone
-/// (`il token d` resta). Se dentro il gettone comincia una forma a parola chiave o a opzione
-/// (`basic password="…"`), lo schema non vale (revisione SG-b): la nasconde quella, più avanti,
-/// col suo valore intero.
+/// (`il token d` resta). Se dentro il gettone comincia una forma che va più lontano (una parola
+/// chiave, un blocco PEM…), vince la sua fine: lo decide [`oscura`] (giro 1, R1 e SG-d).
 fn forma_schema(c: &[char], i: usize, troncato: bool) -> Option<(usize, usize)> {
     let schema = SCHEMI.iter().find(|s| comincia_senza_maiuscole(c, i, s))?;
     let dopo = i + schema.len();
@@ -479,14 +486,11 @@ fn forma_schema(c: &[char], i: usize, troncato: bool) -> Option<(usize, usize)> 
     if fine == inizio || c.get(fine).is_some_and(|x| x.is_alphanumeric()) {
         return None;
     }
-    let segno = ha_segno_di_gettone(c, inizio, fine);
+    let aperta = i.checked_sub(1).map(|k| c[k]).filter(|&x| virgoletta(x));
+    let segno = ha_segno_di_gettone(c, inizio, fine, aperta);
     let intero = fine - inizio >= 8 && segno;
     let tagliato = troncato && fine == c.len() && (*schema == "bearer" || segno);
-    if !(intero || tagliato) {
-        return None;
-    }
-    let dentro = (inizio..fine).any(|k| forma_parola_chiave(c, k, troncato).is_some() || forma_opzione(c, k, troncato).is_some());
-    (!dentro).then_some((inizio, fine))
+    (intero || tagliato).then_some((inizio, fine))
 }
 
 /// Spazi ed enfasi Markdown (`*`, `_`) fra parola, operatore e valore.
@@ -501,6 +505,32 @@ fn apertura(c: &[char], j: usize, aperta: Option<char>) -> (usize, Chiusura) {
         (Some('\\'), Some(&q)) if virgoletta(q) => (j + 2, Chiusura::Escape(q)),
         _ => (j, Chiusura::Libera(aperta)),
     }
+}
+
+/// Il pezzo da nascondere `(da, a)` trovato da una forma, se c'è.
+type Pezzo = Option<(usize, usize)>;
+
+/// Una forma: testo, posizione, `troncato`.
+type Riconoscitore = fn(&[char], usize, bool) -> Pezzo;
+
+/// Le forme che cominciano in `i`, nell'ordine in cui contano: la prima decide dove comincia il
+/// pezzo nascosto. Le parole chiave valgono anche in fondo a un identificatore (`authToken=`,
+/// `myPassword=`, `X-Auth-Token:`): conta che dopo vengano `=` o `:`. Le forme a prefisso, le
+/// opzioni e lo schema vogliono il confine. L'URL con le credenziali comincia a `://`, dentro la
+/// parola dello schema. Lo schema da solo viene dopo la parola chiave: `token =abc` resta la forma
+/// con l'operatore.
+fn forme_in(c: &[char], i: usize, troncato: bool) -> [Pezzo; 7] {
+    let confine = i == 0 || !c[i - 1].is_alphanumeric();
+    let se_confine = |f: Riconoscitore| if confine { f(c, i, troncato) } else { None };
+    [
+        se_confine(forma_pem),
+        se_confine(forma_jwt),
+        se_confine(forma_a_prefisso),
+        se_confine(forma_opzione),
+        forma_url_con_credenziali(c, i, troncato),
+        forma_parola_chiave(c, i, troncato),
+        se_confine(forma_schema),
+    ]
 }
 
 /// Il testo con le sequenze che sembrano chiavi sostituite da [`NASCOSTO`] (D21, spec §2.6). Solo
@@ -523,24 +553,19 @@ pub fn oscura(testo: &str, troncato: bool) -> String {
     let mut fuori = String::with_capacity(testo.len());
     let mut i = 0;
     while i < c.len() {
-        let confine = i == 0 || !c[i - 1].is_alphanumeric();
-        // Le parole chiave valgono anche in fondo a un identificatore (`authToken=`, `myPassword=`,
-        // `X-Auth-Token:`): conta che dopo vengano `=` o `:`. Le forme a prefisso vogliono il confine.
-        // L'URL con le credenziali comincia a `://`, dentro la parola dello schema. Lo schema da
-        // solo viene dopo la parola chiave: `token =abc` resta la forma con l'operatore.
-        let forma = if confine {
-            forma_pem(&c, i, troncato)
-                .or_else(|| forma_jwt(&c, i, troncato))
-                .or_else(|| forma_a_prefisso(&c, i, troncato))
-                .or_else(|| forma_opzione(&c, i, troncato))
-        } else {
-            None
-        }
-        .or_else(|| forma_url_con_credenziali(&c, i, troncato))
-        .or_else(|| forma_parola_chiave(&c, i, troncato))
-        .or_else(|| confine.then(|| forma_schema(&c, i, troncato)).flatten());
-        match forma {
-            Some((da, a)) => {
+        match forme_in(&c, i, troncato).into_iter().flatten().next() {
+            Some((da, prima_fine)) => {
+                // Giro 1 (R1, SG-d): fra le forme che cominciano qui o dentro il pezzo da
+                // nascondere vince la fine più lontana, così una forma nuova che parte a sinistra
+                // (uno schema, un'opzione) non taglia una forma più lunga (un blocco PEM, una
+                // parola chiave col suo valore).
+                let mut a = prima_fine;
+                let mut p = i;
+                while p < a {
+                    let piu_lontana = forme_in(&c, p, troncato).into_iter().flatten().map(|(_, f)| f).max();
+                    a = a.max(piu_lontana.unwrap_or(0));
+                    p += 1;
+                }
                 fuori.extend(&c[i..da]);
                 fuori.push_str(NASCOSTO);
                 i = a;
@@ -1509,6 +1534,83 @@ mod test {
         );
         assert!(sbagliati.is_empty(), "{} casi sbagliati:\n{}", sbagliati.len(), sbagliati.join("\n"));
         assert_eq!(oscura("usa https://u:pa/s", true), "usa https://u:[nascosto]");
+    }
+
+    /// Giro 1, R1: una forma nuova che parte a sinistra non taglia una forma più lunga che
+    /// comincia dentro di lei (vince la fine più lontana): mai meno nascosto di 68d8444.
+    #[test]
+    fn giro_1_r1_vince_la_fine_piu_lontana() {
+        let pem = "-----BEGIN RSA PRIVATE KEY----- MIIEowIBAAKCAQEAzzSEGRETOBODY qwertyuiop -----END RSA PRIVATE KEY-----";
+        let (basic, bearer, token) = (format!("Basic +{pem}"), format!("Bearer _{pem}"), format!("token x=={pem}"));
+        let sbagliati = casi_sbagliati(
+            &[
+                (basic.as_str(), "Basic [nascosto]"),
+                (bearer.as_str(), "Bearer _[nascosto]"),
+                (token.as_str(), "token x==[nascosto]"),
+                ("--secret password = hunter2", "--secret [nascosto]"),
+                ("--token api_key=\"a b c\"", "--token [nascosto]\""),
+                ("--pass  token= abcghp_", "--pass  [nascosto]"),
+            ],
+            false,
+        );
+        assert!(sbagliati.is_empty(), "{} casi sbagliati:\n{}", sbagliati.len(), sbagliati.join("\n"));
+    }
+
+    /// Giro 1, SG-d: dentro il gettone di uno schema comincia una parola chiave che va più lontano:
+    /// si nasconde fino alla sua fine, invece di lasciar perdere lo schema.
+    #[test]
+    fn giro_1_sg_d_schema_fino_alla_fine_piu_lontana() {
+        let sbagliati = casi_sbagliati(
+            &[
+                ("Bearer my-secret-abc12345: testo", "Bearer [nascosto]"),
+                ("Token x1-password=abc def", "Token [nascosto] def"),
+            ],
+            false,
+        );
+        assert!(sbagliati.is_empty(), "{} casi sbagliati:\n{}", sbagliati.len(), sbagliati.join("\n"));
+    }
+
+    /// Giro 1, SG-e: `==` conta sempre come riempimento; un `=` solo seguito da una virgoletta conta
+    /// se la virgoletta chiude quella aperta prima dello schema.
+    #[test]
+    fn giro_1_sg_e_riempimento_prima_della_virgoletta_che_chiude() {
+        let sbagliati = casi_sbagliati(
+            &[
+                ("'Basic YWxhZGRpbg=='", "'Basic [nascosto]'"),
+                ("\"Basic YWxhZGRpbg==\"", "\"Basic [nascosto]\""),
+                ("`Basic YWxhZGRpbg==`", "`Basic [nascosto]`"),
+                ("'Basic YWxhZGRpbmc='", "'Basic [nascosto]'"),
+                ("\"Basic YWxhZGRpbmc=\"", "\"Basic [nascosto]\""),
+                ("`Basic YWxhZGRpbmc=`", "`Basic [nascosto]`"),
+                ("Basic YWxhZGRpbg==\"", "Basic [nascosto]\""),
+                ("Basic abcdefgh=\"x\"", "Basic abcdefgh=\"x\""),
+                ("'Basic abcdefgh=\"x\"'", "'Basic abcdefgh=\"x\"'"),
+            ],
+            false,
+        );
+        assert!(sbagliati.is_empty(), "{} casi sbagliati:\n{}", sbagliati.len(), sbagliati.join("\n"));
+    }
+
+    /// Giro 1, SG-f: password numerica davanti a una `@`, il massimo fra la fine dell'autorità e
+    /// quella della riscansione, e l'autorità che ha già una `@`.
+    #[test]
+    fn giro_1_sg_f_url() {
+        let sbagliati = casi_sbagliati(
+            &[
+                // (1) Sole cifre seguite da `@`: è una password, non una porta.
+                ("https://paolo:1234@ha.lan/x", "https://paolo:[nascosto]@ha.lan/x"),
+                ("redis://:0000@cache:6379", "redis://:[nascosto]@cache:6379"),
+                ("http://ha.lan:8123/x?y=a@b", "http://ha.lan:8123/x?y=a@b"),
+                // (3) L'autorità ha già una `@`, con un `:` nella password: l'ultima `@`.
+                ("https://u:p:q@h/x?y=a@b", "https://u:[nascosto]@h/x?y=a@b"),
+                ("https://u:p@q@h/x", "https://u:[nascosto]@h/x"),
+            ],
+            false,
+        );
+        assert!(sbagliati.is_empty(), "{} casi sbagliati:\n{}", sbagliati.len(), sbagliati.join("\n"));
+        // (2) Tagliato: la riscansione si ferma alla virgoletta, l'autorità no; vale la più lunga.
+        assert_eq!(oscura("usa https://u:p\"x", true), "usa https://u:[nascosto]");
+        assert_eq!(oscura("usa https://u:p`x", true), "usa https://u:[nascosto]");
     }
 
     /// H1-bis: il tempo di `oscura` sui casi peggiori di 5000 caratteri (le forme che fanno
