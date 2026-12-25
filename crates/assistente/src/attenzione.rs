@@ -256,9 +256,12 @@ impl Attese {
     /// Le voci che si mostrano: bloccanti, poi attenzione, poi informazione; a pari livello la più
     /// recente prima. Le nascoste (D3) non ci sono: chi cerca la propria voce come stato usa
     /// `voce`, `contiene` o `ids_con_prefisso`.
+    /// Fra i bloccanti, la «Prova» di un tipo sta dopo gli altri (giro 1 del Task 6, H2-1): Coda,
+    /// pannello e Panoramica, che guardano la prima voce, mostrano prima il permesso vero.
     pub fn ordinate(&self) -> Vec<&Voce> {
+        let dietro = |v: &Voce| v.livello == Livello::Bloccante && v.fonte == Fonte::Prova && prova_di_un_tipo(&v.id);
         let mut v: Vec<&Voce> = self.voci.iter().filter(|v| !self.nascosta(&v.id)).collect();
-        v.sort_by(|a, b| b.livello.peso().cmp(&a.livello.peso()).then(b.creata.cmp(&a.creata)));
+        v.sort_by(|a, b| b.livello.peso().cmp(&a.livello.peso()).then(dietro(a).cmp(&dietro(b))).then(b.creata.cmp(&a.creata)));
         v
     }
 
@@ -381,6 +384,12 @@ pub const ID_PROVA: &str = "prova.avviso";
 /// Prefisso delle voci di prova: `prova.avviso` di `--prova-avviso` e `prova.<id del tipo>` della
 /// «Prova» di Impostazioni › Avvisi (H2, D19).
 pub const PREFISSO_PROVA: &str = "prova.";
+
+/// La voce è la «Prova» di un tipo (`prova.<id di un TipoAvviso>`, H2 D19); non `prova.avviso` di
+/// `--prova-avviso` né le altre voci di fonte Prova.
+pub fn prova_di_un_tipo(id: &str) -> bool {
+    id.strip_prefix(PREFISSO_PROVA).and_then(TipoAvviso::da_id).is_some()
+}
 /// Pulsante della pillola al posto di un consenso col testo tagliato: apre il pannello sulla voce.
 pub const PULSANTE_APRI: &str = "apri";
 /// Voci dei servizi di sistema (scorciatoia occupata): «Archivia» le toglie.

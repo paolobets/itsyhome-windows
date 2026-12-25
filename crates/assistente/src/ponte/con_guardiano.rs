@@ -784,6 +784,85 @@ mod test {
         assert_eq!(note(&n), ["apri YouTube 5s 5min"]);
     }
 
+    /// Un permesso vero di Claude per la sessione `s` (con `claude_permesso`, come dal tubo).
+    fn permesso_vero(p: &Ponte, id: u64, ora: Instant) -> String {
+        use claude_hook::evento::{EventoHook, TipoEvento};
+        let e = EventoHook {
+            sessione: "s1".into(),
+            tipo: TipoEvento::PermissionRequest,
+            cartella: "progetto".into(),
+            strumento: Some("Bash".into()),
+            notifica: None,
+            errore: None,
+            riassunto: Some("ls".into()),
+        };
+        p.claude_permesso(id, e, None, id, ora);
+        crate::claude::id_voce_permesso(id)
+    }
+
+    /// H2, Task 6, giro 1 (H2-1): la «Prova» del Permesso non copre un permesso vero, in nessuno dei
+    /// due ordini. La pillola mostra il permesso vero, il guardiano resta fermo per lui e la
+    /// Panoramica (la prima voce in attesa, `voce_in_griglia` e `modulo_della_voce_mostrata`) è lui.
+    /// Prova poi vero: il vero toglie la prova. Vero poi prova: la prova resta, dietro.
+    #[test]
+    fn permesso_vero_dopo_la_prova_passa_sopra() {
+        use crate::avvisi::TipoAvviso;
+        let prova = "prova.permesso";
+        let mostrato = |p: &Ponte| p.mostrato.borrow().as_ref().map(|v| v.mostra.clone());
+        let prima = |p: &Ponte| p.attese.borrow().ordinate().first().map(|v| v.id.clone());
+        let t = Instant::now();
+        // La prova, poi il permesso vero.
+        let (_s, p, _pl, _d, _davanti, n) = con_sempre(Some(youtube()));
+        p.prova_tipo(TipoAvviso::Permesso);
+        p.prova_scatta_alle(t);
+        assert!(p.attese.borrow().contiene(prova));
+        let vero = permesso_vero(&p, 7, t + secondi(5));
+        assert!(!p.attese.borrow().contiene(prova), "il permesso vero toglie la prova");
+        assert_eq!(mostrato(&p), Some(Mostra::Bloccante { voce_id: vero.clone(), altri: 0 }), "la pillola");
+        assert_eq!(prima(&p), Some(vero.clone()), "la Panoramica");
+        p.guardiano_davanti_alle(t + secondi(6));
+        assert!(note(&n).is_empty() && p.bloccante_in_attesa(), "il guardiano aspetta il permesso vero");
+        drop((_s, p, _pl, _d, _davanti, n));
+        // Il permesso vero, poi la prova (Review Focus 4): la prova resta, ma dietro.
+        let (_s, p, _pl, _d, _davanti, n) = con_sempre(Some(youtube()));
+        let vero = permesso_vero(&p, 7, t);
+        p.prova_tipo(TipoAvviso::Permesso);
+        p.prova_scatta_alle(t + secondi(5));
+        assert!(p.attese.borrow().contiene(prova));
+        assert_eq!(mostrato(&p), Some(Mostra::Bloccante { voce_id: vero.clone(), altri: 1 }), "la pillola");
+        assert_eq!(prima(&p), Some(vero.clone()), "la Panoramica");
+        p.guardiano_davanti_alle(t + secondi(6));
+        assert!(note(&n).is_empty() && p.bloccante_in_attesa());
+        // Tolta la prova, resta il permesso vero.
+        p.azione(prova, crate::attenzione::PULSANTE_ARCHIVIA);
+        assert_eq!(mostrato(&p), Some(Mostra::Bloccante { voce_id: vero, altri: 0 }));
+        assert!(note(&n).is_empty(), "il velo non si apre: il permesso vero aspetta ancora");
+    }
+
+    /// H2, Task 6, giro 1 (H2-1): la «Prova» di un tipo bloccante si toglie da sola dopo 30 s (l'ora
+    /// la dà il chiamante, P6; in produzione una sveglia singola). A 29 s c'è ancora e il guardiano
+    /// aspetta; a 30 s è sparita e il guardiano torna a guardare la finestra davanti.
+    #[test]
+    fn prova_bloccante_scade_dopo_30_s() {
+        use crate::avvisi::TipoAvviso;
+        let prova = "prova.permesso";
+        let (_s, p, _pl, _d, _davanti, n) = con_sempre(Some(youtube()));
+        let t = Instant::now();
+        p.prova_tipo(TipoAvviso::Permesso);
+        p.prova_scatta_alle(t);
+        assert!(p.sveglia_prova_bloccante.running(), "la sveglia singola della scadenza");
+        p.guardiano_davanti_alle(t);
+        assert!(note(&n).is_empty(), "con la prova bloccante il guardiano aspetta");
+        p.prova_bloccante_scade_alle(t + secondi(29));
+        assert!(p.attese.borrow().contiene(prova), "a 29 s c'è ancora");
+        assert!(note(&n).is_empty());
+        p.prova_bloccante_scade_alle(t + secondi(30));
+        assert!(!p.attese.borrow().contiene(prova), "a 30 s è sparita");
+        assert!(!p.bloccante_in_attesa());
+        assert_eq!(note(&n), ["apri YouTube 5s 5min"], "il guardiano torna attivo");
+        assert!(!p.sveglia_prova_bloccante.running());
+    }
+
     /// T1: con un velo aperto un'altra distrazione davanti non apre un secondo velo.
     #[test]
     fn mai_due_veli() {

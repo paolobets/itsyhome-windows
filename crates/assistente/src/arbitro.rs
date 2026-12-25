@@ -12,7 +12,7 @@
 //! per l'attenzione e mai per gli altri livelli); lo stesso **modulo** non la riallarga prima di
 //! `RIALLARGA_DOPO` (il limite è per modulo, non globale).
 
-use crate::attenzione::{Attese, Livello, Voce, PREFISSO_PROVA};
+use crate::attenzione::{prova_di_un_tipo, Attese, Livello, Voce};
 use crate::avvisi::TipoAvviso;
 use std::cmp::Reverse;
 use std::collections::HashMap;
@@ -52,12 +52,6 @@ impl Ammessi {
     pub fn passa_fatto(&self, modulo: &str) -> bool {
         crate::avvisi::tipo_di_fatto(modulo).is_some_and(|t| self.tipi.contains(&t))
     }
-}
-
-/// La voce è la «Prova» di un tipo (`prova.<id di un TipoAvviso>`, H2 D19); non `prova.avviso` di
-/// `--prova-avviso` né le altre voci di fonte Prova.
-fn prova_di_un_tipo(id: &str) -> bool {
-    id.strip_prefix(PREFISSO_PROVA).and_then(TipoAvviso::da_id).is_some()
 }
 
 /// Un lavoro in corso di un modulo (per ora le sessioni di Claude Code).

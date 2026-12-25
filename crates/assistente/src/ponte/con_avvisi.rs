@@ -26,6 +26,14 @@ pub(crate) const PROVA_DOPO: Duration = Duration::from_secs(2);
 pub(crate) const FATTO_DI_PROVA_PER: Duration = Duration::from_secs(30);
 /// Il resto del fatto di prova, accanto al suo nome nella pillola.
 const RESTO_FATTO_DI_PROVA: &str = "avviso di prova";
+/// Per quanto resta la prova di un tipo bloccante (il Permesso), se Paolo non l'archivia prima
+/// (giro 1 del Task 6, H2-1).
+pub(crate) const PROVA_BLOCCANTE_PER: Duration = Duration::from_secs(30);
+
+/// L'id della voce di prova di un tipo: `prova.<id del tipo>`.
+fn id_di_prova(t: TipoAvviso) -> String {
+    format!("{}{}", attenzione::PREFISSO_PROVA, t.id())
+}
 
 /// Il sistema regge i suoni e ha le sorgenti solo Windows (P7): in produzione solo Windows; nei
 /// test ovunque, perché le prove valgano uguali su ogni sistema della CI.
@@ -277,6 +285,39 @@ impl Ponte {
             self.aggiorna_umore_a(ora);
         } else {
             self.metti_voce_tipo_alle(v, Some(t), true, ora);
+        }
+        // Giro 1 (H2-1): la prova di un tipo bloccante non resta oltre i 30 s.
+        if t.livello() == attenzione::Livello::Bloccante {
+            self.prova_bloccante.set(Some((t, ora + PROVA_BLOCCANTE_PER)));
+            self.sveglia_prova_bloccante.start(slint::TimerMode::SingleShot, PROVA_BLOCCANTE_PER + super::MARGINE_SVEGLIA, || {
+                if let Some(p) = super::ponte() {
+                    p.prova_bloccante_scade_alle(Instant::now());
+                }
+            });
+        }
+    }
+
+    /// La prova di un tipo bloccante (il Permesso) scade a `ora` (P6: l'ora la dà il chiamante, la
+    /// sua sveglia singola o i test): da 30 s dopo lo scatto si toglie, e con lei la sospensione di
+    /// guardiano e schermo intero (giro 1 del Task 6, H2-1).
+    pub(crate) fn prova_bloccante_scade_alle(&self, ora: Instant) {
+        let Some((t, fine)) = self.prova_bloccante.get() else { return };
+        if ora < fine {
+            return;
+        }
+        self.prova_bloccante.set(None);
+        self.sveglia_prova_bloccante.stop();
+        self.togli_voce(&id_di_prova(t));
+    }
+
+    /// Un permesso vero arriva (giro 1 del Task 6, H2-1): le prove dei tipi bloccanti se ne vanno.
+    /// Solo dalle attese: chi chiama (`metti_voce_tipo_alle`) le ricalcola subito dopo.
+    pub(crate) fn togli_prove_bloccanti(&self) {
+        self.prova_bloccante.set(None);
+        self.sveglia_prova_bloccante.stop();
+        let mut attese = self.attese.borrow_mut();
+        for t in avvisi::TUTTI.into_iter().filter(|t| t.livello() == attenzione::Livello::Bloccante) {
+            attese.togli(&id_di_prova(t));
         }
     }
 

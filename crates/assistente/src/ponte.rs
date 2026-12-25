@@ -965,6 +965,11 @@ pub struct Ponte {
     sveglia_prova: slint::Timer,
     fatto_di_prova: RefCell<Option<(Fatto, Instant)>>,
     sveglia_fatto_di_prova: slint::Timer,
+    /// La prova di un tipo bloccante (il Permesso) e la sua scadenza (30 s), con la sua sveglia
+    /// singola (giro 1 del Task 6, H2-1): una prova non resta ferma in pillola al posto dei
+    /// permessi veri, né sospende a lungo guardiano e schermo intero.
+    prova_bloccante: Cell<Option<(TipoAvviso, Instant)>>,
+    sveglia_prova_bloccante: slint::Timer,
     /// Claude Code (M3, Task 4 e 7A): le sessioni, il tubo protetto (solo se collegato), la
     /// sveglia singola alla prossima scadenza di una sessione, il timer da un secondo del testo di
     /// attività (acceso solo mentre serve: `attivita_serve`).
@@ -1238,6 +1243,8 @@ pub fn collega(
         sveglia_prova: slint::Timer::default(),
         fatto_di_prova: RefCell::new(None),
         sveglia_fatto_di_prova: slint::Timer::default(),
+        prova_bloccante: Cell::new(None),
+        sveglia_prova_bloccante: slint::Timer::default(),
         claude_sessioni: RefCell::new(Sessioni::new()),
         claude_ascolto: RefCell::new(None),
         claude_limiti: RefCell::new(None),
@@ -2951,6 +2958,11 @@ impl Ponte {
     pub(crate) fn metti_voce_tipo_alle(&self, v: Voce, tipo: Option<TipoAvviso>, avvisa: bool, ora: Instant) {
         // Novità = voce mai vista o che sale di livello con lo stesso id (19% → 9%): la notifica e
         // il suono valgono come per una voce appena arrivata (`Attese::metti_con` ne azzera l'ora).
+        // Giro 1 del Task 6 (H2-1): un permesso vero toglie le «Prove» dei tipi bloccanti, che
+        // altrimenti starebbero in pillola al suo posto (il bloccante più vecchio).
+        if v.id.starts_with(crate::claude::PREFISSO_PERMESSO) {
+            self.togli_prove_bloccanti();
+        }
         let tipo = tipo.or_else(|| avvisi::tipo_di(&v));
         let nuova = self.attese.borrow().e_novita(&v);
         let e = avvisi::esito(tipo, v.livello, &self.regole_avvisi.borrow(), &self.contesto_avviso());
