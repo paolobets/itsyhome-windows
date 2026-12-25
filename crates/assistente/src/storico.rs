@@ -323,6 +323,15 @@ fn forma_parola_chiave(c: &[char], i: usize, troncato: bool) -> Option<(usize, u
         return None;
     }
     j = corsa(c, fine_operatore, enfasi_o_spazio);
+    valore_da(c, j, aperta, troncato, autorizzazione)
+}
+
+/// Il valore segreto che comincia in `j` (dopo l'operatore di una parola chiave o dopo un'opzione
+/// della riga di comando): fra virgolette, fra `\"` o libero ([`Chiusura`]); dopo uno schema
+/// (`Bearer`, `Basic`, `Token`) il segreto è ciò che segue lo schema, anche fra virgolette; senza
+/// schema e con `solo_schema` (l'intestazione `Authorization`) nulla. Se dentro il valore comincia
+/// una forma strutturata (blocco PEM, JWT, prefisso noto), vale la fine più lunga.
+fn valore_da(c: &[char], j: usize, aperta: Option<char>, troncato: bool, solo_schema: bool) -> Option<(usize, usize)> {
     let (mut inizio, mut chiusura) = apertura(c, j, aperta);
     // Uno schema seguito da uno spazio, anche dentro le virgolette: il segreto è ciò che segue
     // (e se lì si apre una virgoletta, il valore è fra quelle: `Bearer "abc def"`).
@@ -336,7 +345,7 @@ fn forma_parola_chiave(c: &[char], i: usize, troncato: bool) -> Option<(usize, u
                 (inizio, chiusura) = apertura(c, inizio, aperta);
             }
         }
-        None if autorizzazione => return None,
+        None if solo_schema => return None,
         None => {}
     }
     // Le forme strutturate in ogni punto del valore (`b"-----BEGIN …`, `["eyJ…`): la fine più
@@ -361,12 +370,30 @@ fn forma_parola_chiave(c: &[char], i: usize, troncato: bool) -> Option<(usize, u
 /// host restano). Senza `:` o con la password vuota nulla cambia. In una richiesta tagliata che
 /// finisce dentro la userinfo, dopo il `:` e senza `@`, si nasconde il pezzo finale (anche se
 /// fosse una porta: non si distingue).
+///
+/// Revisione SG-c: una password può contenere `/`, `?` o `#`. Se nell'autorità non c'è `@` e dopo
+/// il suo primo `:` non viene una porta (sole cifre fino a `/`, `?`, `#` o allo spazio), la `@` si
+/// cerca fino allo spazio o a una virgoletta, attraverso `/`, `?` e `#`. Dopo una porta no:
+/// `http://ha.lan:8123/x?y=a@b` resta com'è.
 fn forma_url_con_credenziali(c: &[char], i: usize, troncato: bool) -> Option<(usize, usize)> {
     if !comincia(c, i, "://") || !i.checked_sub(1).is_some_and(|k| c[k].is_ascii_alphanumeric()) {
         return None;
     }
     let inizio = i + 3;
-    let fine = corsa(c, inizio, |x| !matches!(x, '/' | '?' | '#') && !x.is_whitespace());
+    let mut fine = corsa(c, inizio, |x| !matches!(x, '/' | '?' | '#') && !x.is_whitespace());
+    let primo_due_punti = c[inizio..fine].iter().position(|&x| x == ':').map(|k| inizio + k);
+    let senza_chiocciola = !c[inizio..fine].contains(&'@');
+    if let Some(p) = primo_due_punti.filter(|_| senza_chiocciola) {
+        let porta = fine > p + 1 && c[p + 1..fine].iter().all(char::is_ascii_digit);
+        if !porta {
+            // Fino allo spazio o a una virgoletta; anche al prossimo `://` (una password non lo
+            // contiene), così la ricerca resta lineare su un testo pieno di `x://a:/`.
+            fine = inizio;
+            while fine < c.len() && !c[fine].is_whitespace() && !virgoletta(c[fine]) && !comincia(c, fine, "://") {
+                fine += 1;
+            }
+        }
+    }
     let chiocciola = c[inizio..fine].iter().rposition(|&x| x == '@').map(|k| inizio + k);
     let fine_password = match chiocciola {
         Some(a) => a,
@@ -384,27 +411,35 @@ const OPZIONI: &[&str] = &[
     "--auth-token", "--client-secret",
 ];
 
-/// Un'opzione segreta che comincia in `i` (`--token abc`, `--pass=abc`, `--password "a b"`): il
-/// nome finisce lì (`--token-file`, `--passphrase` no), poi `=` o uno o più spazi, poi il valore
-/// fino allo spazio (virgolette rispettate come in [`forma_parola_chiave`]). Nulla senza valore
-/// (l'opzione in fondo al testo) o se il valore è un'altra opzione (`--password --verbose`).
-fn forma_opzione(c: &[char], i: usize) -> Option<(usize, usize)> {
+/// Un'opzione segreta che comincia in `i` (`--token abc`, `--password "a b"`, `--pass=abc`): il
+/// nome finisce lì (`--token-file`, `--passphrase` no). Se una parola chiave del nome ha un suo
+/// operatore (`--token=x`, `--password = x`, `--access-token: x`) vince [`forma_parola_chiave`]
+/// (revisione SG-a): qui si torna `None` e il giro di [`oscura`] la trova più avanti. Altrimenti,
+/// dopo uno o più spazi (o un operatore, per `--pass`, che non è una parola chiave) il valore si
+/// legge con [`valore_da`], come dopo una parola chiave: lo schema si salta, le forme strutturate
+/// allungano la fine. Nulla senza valore (l'opzione in fondo al testo) o se il valore è un'altra
+/// opzione (`--password --verbose`).
+fn forma_opzione(c: &[char], i: usize, troncato: bool) -> Option<(usize, usize)> {
     let lunghezza = OPZIONI
         .iter()
         .find(|o| comincia_senza_maiuscole(c, i, o) && !c.get(i + o.len()).is_some_and(|&x| carattere_di_nome(x)))?
         .len();
     let dopo = i + lunghezza;
-    let j = match c.get(dopo) {
-        Some('=') => dopo + 1,
-        Some(&x) if x == ' ' || x == '\t' => corsa(c, dopo, |x| x == ' ' || x == '\t'),
-        _ => return None,
-    };
+    if (i + 2..dopo).any(|k| forma_parola_chiave(c, k, troncato).is_some()) {
+        return None;
+    }
+    let spazio = |x: char| x == ' ' || x == '\t';
+    let mut j = corsa(c, dopo, spazio);
+    let fine_operatore = corsa(c, j, |x| matches!(x, '=' | ':'));
+    if fine_operatore > j {
+        j = corsa(c, fine_operatore, spazio);
+    } else if j == dopo {
+        return None;
+    }
     if comincia(c, j, "--") {
         return None;
     }
-    let (inizio, chiusura) = apertura(c, j, None);
-    let fine = fine_del_valore(c, inizio, chiusura);
-    (fine > inizio).then_some((inizio, fine))
+    valore_da(c, j, None, troncato, false)
 }
 
 /// L'alfabeto di un gettone dopo uno schema (RFC 6750 `b64token`: lettere, cifre, `-._~+/=`).
@@ -412,12 +447,17 @@ fn carattere_di_gettone(x: char) -> bool {
     x.is_ascii_alphanumeric() || matches!(x, '-' | '.' | '_' | '~' | '+' | '/' | '=')
 }
 
-/// Un gettone ha l'aria di un segreto e non di una parola: una cifra, `=` o `+`, oppure almeno
-/// due «gobbe» (minuscola seguita da maiuscola, come in base64: `dXNlcjpwYXNz`). Così restano
-/// in chiaro le parole (`authentication`, `BASIC`, `TypeScript`) e i percorsi (`src/storico.rs`).
-fn ha_segno_di_gettone(g: &[char]) -> bool {
+/// Un gettone `c[inizio..fine]` ha l'aria di un segreto e non di una parola: una cifra, un `+`,
+/// il riempimento base64 finale (`=` solo in fondo, non seguito da una virgoletta: revisione
+/// SG-b), oppure almeno due «gobbe» (minuscola seguita da maiuscola, come in base64:
+/// `dXNlcjpwYXNz`). Così restano in chiaro le parole (`authentication`, `BASIC`, `TypeScript`), i
+/// percorsi (`src/storico.rs`) e gli assegnamenti (`abc=defgh`).
+fn ha_segno_di_gettone(c: &[char], inizio: usize, fine: usize) -> bool {
+    let g = &c[inizio..fine];
     let gobbe = g.windows(2).filter(|w| w[0].is_ascii_lowercase() && w[1].is_ascii_uppercase()).count();
-    gobbe >= 2 || g.iter().any(|&x| x.is_ascii_digit() || x == '=' || x == '+')
+    let corpo = g.len() - g.iter().rev().take_while(|&&x| x == '=').count();
+    let riempimento = corpo < g.len() && corpo > 0 && !c.get(fine).is_some_and(|&x| virgoletta(x));
+    gobbe >= 2 || riempimento || g.iter().any(|&x| x.is_ascii_digit() || x == '+')
 }
 
 /// Lo schema da solo (H1-bis, forma 3): `Bearer`, `Basic` o `Token` (maiuscole indifferenti) con
@@ -425,7 +465,9 @@ fn ha_segno_di_gettone(g: &[char]) -> bool {
 /// un confine (non da una lettera: `Token accessibilità`) e con un segno di gettone
 /// ([`ha_segno_di_gettone`]). In una richiesta tagliata il gettone che arriva alla fine si
 /// nasconde anche corto: dopo `Bearer` sempre, dopo `Basic` e `Token` se ha un segno di gettone
-/// (`il token d` resta).
+/// (`il token d` resta). Se dentro il gettone comincia una forma a parola chiave o a opzione
+/// (`basic password="…"`), lo schema non vale (revisione SG-b): la nasconde quella, più avanti,
+/// col suo valore intero.
 fn forma_schema(c: &[char], i: usize, troncato: bool) -> Option<(usize, usize)> {
     let schema = SCHEMI.iter().find(|s| comincia_senza_maiuscole(c, i, s))?;
     let dopo = i + schema.len();
@@ -434,13 +476,17 @@ fn forma_schema(c: &[char], i: usize, troncato: bool) -> Option<(usize, usize)> 
     }
     let inizio = corsa(c, dopo, |x| x == ' ');
     let fine = corsa(c, inizio, carattere_di_gettone);
-    let gettone = &c[inizio..fine];
-    if gettone.is_empty() || c.get(fine).is_some_and(|x| x.is_alphanumeric()) {
+    if fine == inizio || c.get(fine).is_some_and(|x| x.is_alphanumeric()) {
         return None;
     }
-    let intero = gettone.len() >= 8 && ha_segno_di_gettone(gettone);
-    let tagliato = troncato && fine == c.len() && (*schema == "bearer" || ha_segno_di_gettone(gettone));
-    (intero || tagliato).then_some((inizio, fine))
+    let segno = ha_segno_di_gettone(c, inizio, fine);
+    let intero = fine - inizio >= 8 && segno;
+    let tagliato = troncato && fine == c.len() && (*schema == "bearer" || segno);
+    if !(intero || tagliato) {
+        return None;
+    }
+    let dentro = (inizio..fine).any(|k| forma_parola_chiave(c, k, troncato).is_some() || forma_opzione(c, k, troncato).is_some());
+    (!dentro).then_some((inizio, fine))
 }
 
 /// Spazi ed enfasi Markdown (`*`, `_`) fra parola, operatore e valore.
@@ -486,7 +532,7 @@ pub fn oscura(testo: &str, troncato: bool) -> String {
             forma_pem(&c, i, troncato)
                 .or_else(|| forma_jwt(&c, i, troncato))
                 .or_else(|| forma_a_prefisso(&c, i, troncato))
-                .or_else(|| forma_opzione(&c, i))
+                .or_else(|| forma_opzione(&c, i, troncato))
         } else {
             None
         }
@@ -1404,6 +1450,67 @@ mod test {
         assert_eq!(oscura("vedi Bearer abc", false), "vedi Bearer abc");
     }
 
+    /// Revisione di sicurezza H1-bis, SG-a: con un operatore dopo l'opzione vince la parola chiave
+    /// (schemi, forme strutturate); nella forma con lo spazio lo schema si salta e il valore si
+    /// allunga sulle forme strutturate.
+    #[test]
+    fn sg_a_opzione_con_operatore_schema_e_forme_strutturate() {
+        let pem = "-----BEGIN RSA PRIVATE KEY----- MIIEowIBAAK CQEAzz -----END RSA PRIVATE KEY-----";
+        let (uguale_pem, spazio_pem) = (format!("--token=b\"{pem}\""), format!("--secret {pem}"));
+        let sbagliati = casi_sbagliati(
+            &[
+                ("--token=Bearer abcdef123456", "--token=Bearer [nascosto]"),
+                ("--token Bearer abcdef123456", "--token Bearer [nascosto]"),
+                ("--auth-token Basic 'abc def'", "--auth-token Basic '[nascosto]'"),
+                ("--password = hunter2", "--password = [nascosto]"),
+                ("--pass = hunter2", "--pass = [nascosto]"),
+                ("--access-token: abc", "--access-token: [nascosto]"),
+                (uguale_pem.as_str(), "--token=[nascosto]\""),
+                (spazio_pem.as_str(), "--secret [nascosto]"),
+            ],
+            false,
+        );
+        assert!(sbagliati.is_empty(), "{} casi sbagliati:\n{}", sbagliati.len(), sbagliati.join("\n"));
+    }
+
+    /// Revisione di sicurezza H1-bis, SG-b: lo schema isolato non ferma un valore che la parola
+    /// chiave nasconderebbe, e `=` conta solo come riempimento base64 finale.
+    #[test]
+    fn sg_b_schema_non_ferma_la_parola_chiave() {
+        let sbagliati = casi_sbagliati(
+            &[
+                ("basic password=\"hunter2x\"", "basic password=\"[nascosto]\""),
+                ("basic password=P@ss!", "basic password=[nascosto]"),
+                ("Bearer --token abc", "Bearer --token [nascosto]"),
+                ("Basic abcdefgh==", "Basic [nascosto]"),
+                ("Basic abcdefgh=\"x\"", "Basic abcdefgh=\"x\""),
+                ("Token abc=defgh", "Token abc=defgh"),
+            ],
+            false,
+        );
+        assert!(sbagliati.is_empty(), "{} casi sbagliati:\n{}", sbagliati.len(), sbagliati.join("\n"));
+    }
+
+    /// Revisione di sicurezza H1-bis, SG-c: una password con `/`, `?` o `#` non ferma la ricerca
+    /// della `@`; dopo una porta numerica sì (`/x?y=a@b` è il percorso).
+    #[test]
+    fn sg_c_password_con_barra_domanda_cancelletto() {
+        let sbagliati = casi_sbagliati(
+            &[
+                ("https://u:pa/ss@h.lan/x", "https://u:[nascosto]@h.lan/x"),
+                ("postgres://app:p?w#d@db/negozio", "postgres://app:[nascosto]@db/negozio"),
+                ("\"redis://:a/b@cache\"", "\"redis://:[nascosto]@cache\""),
+                ("http://ha.lan:8123/x?y=a@b", "http://ha.lan:8123/x?y=a@b"),
+                ("\"http://ha.lan:8123/a@b\"", "\"http://ha.lan:8123/a@b\""),
+                ("https://u:pa/ss\" scrivi a@b", "https://u:pa/ss\" scrivi a@b"),
+                ("https://x.it/a:b@c", "https://x.it/a:b@c"),
+            ],
+            false,
+        );
+        assert!(sbagliati.is_empty(), "{} casi sbagliati:\n{}", sbagliati.len(), sbagliati.join("\n"));
+        assert_eq!(oscura("usa https://u:pa/s", true), "usa https://u:[nascosto]");
+    }
+
     /// H1-bis: il tempo di `oscura` sui casi peggiori di 5000 caratteri (le forme che fanno
     /// rileggere il testo: valori lunghi pieni di inizi di forme strutturate, e le tre forme di
     /// H1-bis ripetute). Non c'era un test da copiare (la misura del Task 7 era dal vivo): si lancia
@@ -1431,6 +1538,11 @@ mod test {
             ("Bearer ripetuto", lungo("Bearer ", "")),
             ("Bearer e un valore lungo", lungo("a", "Bearer ")),
             ("password=Bearer ripetuto", lungo("password=Bearer ", "")),
+            ("token1 ripetuto (senza schema)", lungo("token1", "")),
+            ("Bearer e token ripetuto (SG-b)", lungo("token1", "Bearer ")),
+            ("Bearer e Token_ ripetuto (SG-b)", lungo("Token_", "Bearer 1")),
+            ("x://a:/ ripetuto (SG-c)", lungo("x://a:/", "")),
+            ("--token=Bearer ripetuto (SG-a)", lungo("--token=Bearer ", "")),
         ];
         let mut peggiore = std::time::Duration::ZERO;
         for (nome, testo) in &casi {
