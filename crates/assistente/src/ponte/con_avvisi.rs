@@ -1078,21 +1078,26 @@ mod test {
     }
 
     /// D19, P19: «Focus finito» ha solo il fatto finto, per 30 s, nessuna voce nella Coda, e il suo
-    /// suono passa da `avvisa_fatto`; un clic sulla pillola porta alla Coda. «Claude ha finito» ha la
-    /// voce nella Coda (che non si allarga) e il fatto in pillola, col nome «Prova · …».
+    /// suono passa da `avvisa_fatto` (senza toast); un clic sulla pillola porta alla Coda. «Claude
+    /// ha finito» ha la voce nella Coda (che non si allarga) e il fatto in pillola, col nome
+    /// «Prova · …»; il suo suono è quello del toast della voce, non `avvisa_fatto`. (Una seconda
+    /// richiesta dopo il toast la scarterebbe comunque il `Suonatore`: P19 vale per costruzione.)
     #[test]
     fn prova_di_un_fatto_per_trenta_secondi() {
-        let config = r#"{"avvisi": {"suoni": true, "regole": {"focus-finito": {"suono": true}, "claude-finito": {"suono": true}}}}"#;
+        let config = r#"{"avvisi": {"suoni": true, "regole": {
+            "focus-finito": {"suono": true},
+            "claude-finito": {"dove": "pillola-windows", "suono": true}
+        }}}"#;
         let (_s, p, _pillola, _d) = ponte_di_prova_con(Some(config));
         let t = Instant::now();
-        let x0 = suoni();
+        let (s0, x0) = (toast_sonori(), suoni_soli());
         p.prova_tipo(TipoAvviso::FocusFinito);
         p.prova_scatta_alle(t + S(2));
         assert!(matches!(mostra_a(&p, t + S(2)), Mostra::Fatto { ref id, .. } if id == "prova.focus-finito"));
         assert_eq!(p.mostrato.borrow().as_ref().map(|v| v.nome.clone()).as_deref(), Some("Prova · Focus finito"));
         assert_eq!(p.apertura_dalla_pillola(true), crate::ponte::DallaPillola::Vista("coda"), "il clic porta alla Coda");
         assert!(voci_di_prova(&p).is_empty(), "nessuna voce nella Coda");
-        assert_eq!(suoni() - x0, 1, "il suono del fatto");
+        assert_eq!((toast_sonori() - s0, suoni_soli() - x0), (0, 1), "il suono del fatto, senza toast");
         assert!(p.sveglia_fatto_di_prova.running(), "la sveglia singola della fine del fatto");
         assert!(matches!(mostra_a(&p, t + S(31)), Mostra::Fatto { .. }), "a 31 s c'è ancora");
         assert!(!matches!(mostra_a(&p, t + S(32)), Mostra::Fatto { .. }), "a 32 s non c'è più");
@@ -1103,7 +1108,23 @@ mod test {
         assert_eq!(p.attese.borrow().larga("prova.claude-finito"), None, "la voce del fatto non si allarga");
         assert!(matches!(mostra_a(&p, t + S(40)), Mostra::Fatto { ref id, .. } if id == "prova.claude-finito"));
         assert_eq!(p.mostrato.borrow().as_ref().map(|v| v.nome.clone()).as_deref(), Some("Prova · Claude ha finito"));
-        assert_eq!(suoni() - x0, 2, "un suono, dalla voce");
+        assert_eq!((toast_sonori() - s0, suoni_soli() - x0), (1, 1), "un suono, col toast della voce");
+    }
+
+    /// «Prova» della finestra collegata dal ponte (`collega_avvisi` registra `prova-avviso`): un tipo
+    /// senza riga non fa nulla, uno con la riga arma la prova.
+    #[test]
+    fn prova_dalla_finestra_collegata() {
+        let (_s, p, _pillola, _d) = ponte_di_prova();
+        let f = finestra(&p);
+        f.invoke_prova_avviso("mail-nuove".into());
+        assert_eq!(p.prova_in_arrivo.get(), None);
+        assert!(!p.sveglia_prova.running());
+        f.invoke_prova_avviso("casa-irraggiungibile".into());
+        assert_eq!(p.prova_in_arrivo.get(), Some(TipoAvviso::CasaIrraggiungibile));
+        assert!(p.sveglia_prova.running());
+        p.prova_scatta_alle(Instant::now());
+        assert!(presente(&p, "prova.casa-irraggiungibile"));
     }
 
     /// H2-3: la «Prova» dalla finestra vale solo per un tipo che ha una riga adesso: un id
