@@ -5284,9 +5284,10 @@ mod accessibilita {
         let f = FinestraImpostazioni::new().expect("impostazioni");
         let ha = elemento(&f, "Casa");
         assert_eq!(ha.accessible_role(), Some(AccessibleRole::Tab));
-        assert_eq!((ha.accessible_item_selected(), ha.accessible_item_count()), (Some(true), Some(7)));
-        // Giro grafico, Task 11b: l'indice è il posto mostrato (Isola, Agenti, Casa, Dispositivi, Collegamenti…).
-        assert_eq!(elemento(&f, "Collegamenti").accessible_item_index(), Some(4));
+        assert_eq!((ha.accessible_item_selected(), ha.accessible_item_count()), (Some(true), Some(8)));
+        // Giro grafico, Task 11b: l'indice è il posto mostrato (Isola, Avvisi, Agenti, Casa,
+        // Dispositivi, Collegamenti…; Avvisi dal Task 5 di H2).
+        assert_eq!(elemento(&f, "Collegamenti").accessible_item_index(), Some(5));
         f.set_sezione(crate::finestra_impostazioni::SEZIONE_INFORMAZIONI);
         assert_eq!(elemento(&f, "Informazioni").accessible_item_selected(), Some(true));
         assert_eq!(elemento(&f, "Casa").accessible_item_selected(), Some(false));
@@ -11361,15 +11362,16 @@ mod accessibilita {
     }
 
     /// La sezione «Isola» ha il suo identificativo (3) e, dal Task 11b, il primo posto fra le
-    /// sezioni mostrate; Agenti il secondo; Sistema e Informazioni gli ultimi due.
+    /// sezioni mostrate; Agenti il terzo (dopo Avvisi, H2 Task 5); Sistema e Informazioni gli
+    /// ultimi due.
     #[test]
     fn sezione_isola_e_informazioni_spostata() {
         let (f, _) = scheda_isola();
         f.set_sezione(0);
         assert_eq!(elemento(&f, "Isola").accessible_item_index(), Some(0));
-        assert_eq!(elemento(&f, "Agenti").accessible_item_index(), Some(1));
-        assert_eq!(elemento(&f, "Sistema").accessible_item_index(), Some(5));
-        assert_eq!(elemento(&f, "Informazioni").accessible_item_index(), Some(6));
+        assert_eq!(elemento(&f, "Agenti").accessible_item_index(), Some(2));
+        assert_eq!(elemento(&f, "Sistema").accessible_item_index(), Some(6));
+        assert_eq!(elemento(&f, "Informazioni").accessible_item_index(), Some(7));
         assert_eq!(crate::finestra_impostazioni::SEZIONE_CLAUDE, 4);
         assert_eq!(crate::finestra_impostazioni::SEZIONE_INFORMAZIONI, 6);
         f.set_sezione(3);
@@ -11755,34 +11757,35 @@ mod accessibilita {
         ElementHandle::find_by_accessible_label(f, nome).find(|e| e.accessible_role() == Some(ruolo))
     }
 
-    /// G3.5, D21: la voce «Focus» sta subito dopo «Isola» (otto sezioni) e contiene «Guardiano
-    /// sempre acceso», un interruttore per ognuno dei nove siti della lista, il campo «Parole tue»
-    /// con l'etichetta visibile e l'aiuto (sottostringa, 2 caratteri), le scelte 3/5/10 s e 5/15/30
-    /// min. Ogni comando lo dice a Rust. Fuori da Windows (`con-focus` falso) la voce non c'è.
+    /// G3.5, D21: la voce «Focus» sta dopo «Isola» e «Avvisi» (H2, Task 5: nove sezioni) e
+    /// contiene «Guardiano sempre acceso», un interruttore per ognuno dei nove siti della lista, il
+    /// campo «Parole tue» con l'etichetta visibile e l'aiuto (sottostringa, 2 caratteri), le scelte
+    /// 3/5/10 s e 5/15/30 min. Ogni comando lo dice a Rust. Fuori da Windows (`con-focus` falso) la
+    /// voce non c'è.
     #[test]
     fn sezione_focus_su_windows() {
         let f = scheda_focus(true);
         let voce = di_ruolo(&f, "Focus", AccessibleRole::Tab).expect("la voce «Focus»");
         let isola = di_ruolo(&f, "Isola", AccessibleRole::Tab).expect("la voce «Isola»");
         assert_eq!(isola.accessible_item_index(), Some(0));
-        assert_eq!((voce.accessible_item_index(), voce.accessible_item_count()), (Some(1), Some(8)), "dopo Isola, otto sezioni");
+        assert_eq!((voce.accessible_item_index(), voce.accessible_item_count()), (Some(2), Some(9)), "dopo Isola e Avvisi, nove sezioni");
         assert_eq!(voce.accessible_item_selected(), Some(true));
-        assert_eq!(di_ruolo(&f, "Informazioni", AccessibleRole::Tab).and_then(|e| e.accessible_item_index()), Some(7));
-        // Giro 1, m2: ↑ e ↓ nella colonna seguono l'ordine a otto (`posto-sezione` è l'inverso).
+        assert_eq!(di_ruolo(&f, "Informazioni", AccessibleRole::Tab).and_then(|e| e.accessible_item_index()), Some(8));
+        // Giro 1, m2: ↑ e ↓ nella colonna seguono l'ordine a nove (`posto-sezione` è l'inverso).
         {
             use slint::platform::Key;
             let g = scheda_focus(true);
             g.set_sezione(3);
             super::tasto(&g, Key::Tab);
             assert_eq!(etichetta_col_fuoco(&g), "Isola");
-            let dopo: Vec<i32> = (0..8)
+            let dopo: Vec<i32> = (0..9)
                 .map(|_| {
                     super::tasto(&g, Key::DownArrow);
                     g.get_sezione()
                 })
                 .collect();
-            assert_eq!(dopo, [7, 4, 0, 1, 2, 5, 6, 6], "↓ da Isola: Focus, Agenti, … fino a Informazioni, l'ultima");
-            for attesa in [5, 2, 1, 0, 4, 7, 3, 3] {
+            assert_eq!(dopo, [8, 7, 4, 0, 1, 2, 5, 6, 6], "↓ da Isola: Avvisi, Focus, Agenti, … fino a Informazioni, l'ultima");
+            for attesa in [5, 2, 1, 0, 4, 7, 8, 3, 3] {
                 super::tasto(&g, Key::UpArrow);
                 assert_eq!(g.get_sezione(), attesa, "↑ all'indietro");
             }
@@ -11849,10 +11852,10 @@ mod accessibilita {
         assert_eq!(*cambi.borrow(), ["sempre true", "sito tiktok false", "respiro 3", "permesso 30"]);
         assert!(ElementHandle::find_by_accessible_label(&f, "Il Focus è spento in Isola › Moduli").next().is_none(), "Focus acceso: nessuna nota");
 
-        // Fuori da Windows la voce non c'è: le sette di sempre.
+        // Fuori da Windows la voce non c'è: le otto di sempre (Avvisi compresa).
         let f = scheda_focus(false);
         assert!(di_ruolo(&f, "Focus", AccessibleRole::Tab).is_none(), "fuori da Windows nessuna voce «Focus»");
-        assert_eq!(di_ruolo(&f, "Isola", AccessibleRole::Tab).and_then(|e| e.accessible_item_count()), Some(7));
+        assert_eq!(di_ruolo(&f, "Isola", AccessibleRole::Tab).and_then(|e| e.accessible_item_count()), Some(8));
         assert!(di_ruolo(&f, "Guardiano sempre acceso", AccessibleRole::Switch).is_none(), "nessun contenuto");
     }
 
@@ -15052,7 +15055,7 @@ mod accessibilita {
         use slint::platform::{Key, PointerEventButton, WindowEvent};
         use slint::{ComponentHandle, ModelRc, VecModel};
 
-        const SEZIONI: [&str; 7] = ["Casa", "Dispositivi", "Collegamenti", "Isola", "Agenti", "Sistema", "Informazioni"];
+        const SEZIONI: [&str; 8] = ["Casa", "Dispositivi", "Collegamenti", "Isola", "Agenti", "Sistema", "Informazioni", "Avvisi"];
 
         fn finestra(sezione: i32) -> FinestraImpostazioni {
             piattaforma_di_prova();
@@ -15114,14 +15117,14 @@ mod accessibilita {
         fn sezioni_sono_filtri() {
             let f = finestra(0);
             let filtri: Vec<_> = ElementHandle::find_by_element_type_name(&f, "Filtro").collect();
-            assert_eq!(filtri.len(), 7, "un Filtro per sezione");
-            // Task 11b: il posto è quello mostrato (Isola, Agenti, Casa, Dispositivi, Collegamenti,
-            // Sistema, Informazioni); la scelta (finestra(0)) è Casa.
-            let mostrate = ["Isola", "Agenti", "Casa", "Dispositivi", "Collegamenti", "Sistema", "Informazioni"];
+            assert_eq!(filtri.len(), 8, "un Filtro per sezione");
+            // Task 11b: il posto è quello mostrato (Isola, Avvisi dal Task 5 di H2, Agenti, Casa,
+            // Dispositivi, Collegamenti, Sistema, Informazioni); la scelta (finestra(0)) è Casa.
+            let mostrate = ["Isola", "Avvisi", "Agenti", "Casa", "Dispositivi", "Collegamenti", "Sistema", "Informazioni"];
             for (i, nome) in mostrate.iter().enumerate() {
                 let e = elemento(&f, nome);
                 assert_eq!(e.accessible_role(), Some(AccessibleRole::Tab), "{nome}");
-                assert_eq!((e.accessible_item_index(), e.accessible_item_count()), (Some(i), Some(7)), "{nome}");
+                assert_eq!((e.accessible_item_index(), e.accessible_item_count()), (Some(i), Some(8)), "{nome}");
                 assert_eq!(e.accessible_item_selected(), Some(*nome == "Casa"), "{nome}");
                 let schede = ElementHandle::find_by_accessible_label(&f, nome).filter(|e| e.accessible_role() == Some(AccessibleRole::Tab)).count();
                 assert_eq!(schede, 1, "«{nome}»: una scheda sola, non due una dentro l'altra");
@@ -15140,7 +15143,7 @@ mod accessibilita {
             let f = finestra(4);
             let agenti = elemento(&f, "Agenti");
             assert_eq!(agenti.accessible_role(), Some(AccessibleRole::Tab));
-            assert_eq!((agenti.accessible_item_index(), agenti.accessible_item_selected()), (Some(1), Some(true)), "secondo posto mostrato");
+            assert_eq!((agenti.accessible_item_index(), agenti.accessible_item_selected()), (Some(2), Some(true)), "terzo posto mostrato, dopo Avvisi");
             assert!(ElementHandle::find_by_accessible_label(&f, "Claude").next().is_none(), "nessuna sezione «Claude»");
             // La sezione si chiama Agenti, il suo contenuto no: il blocco resta «CLAUDE CODE».
             assert!(ElementHandle::find_by_accessible_label(&f, "CLAUDE CODE").next().is_some());
@@ -15153,11 +15156,11 @@ mod accessibilita {
             let f = finestra(3);
             tasto_finestra(&f, Key::Tab);
             assert_eq!(etichetta_fuoco(&f), "Isola", "il primo Tab entra sulla sezione scelta");
-            // Task 11b: le frecce vanno nell'ordine mostrato (Isola, Agenti, Casa, Dispositivi…).
+            // Task 11b: le frecce vanno nell'ordine mostrato (Isola, Avvisi, Agenti, Casa…).
             tasto_finestra(&f, Key::DownArrow);
-            assert_eq!((f.get_sezione(), etichetta_fuoco(&f).as_str()), (4, "Agenti"), "↓: la sezione e il fuoco");
+            assert_eq!((f.get_sezione(), etichetta_fuoco(&f).as_str()), (8, "Avvisi"), "↓: la sezione e il fuoco");
             tasto_finestra(&f, Key::DownArrow);
-            assert_eq!((f.get_sezione(), etichetta_fuoco(&f).as_str()), (0, "Casa"));
+            assert_eq!((f.get_sezione(), etichetta_fuoco(&f).as_str()), (4, "Agenti"));
             tasto_finestra(&f, Key::UpArrow);
             tasto_finestra(&f, Key::UpArrow);
             assert_eq!((f.get_sezione(), etichetta_fuoco(&f).as_str()), (3, "Isola"));
@@ -15540,8 +15543,9 @@ mod accessibilita {
 
         /// Le sezioni come le vede chi guarda: (nome, identificativo interno). Gli identificativi
         /// restano quelli di sempre (`SEZIONE_*`): cambia solo l'ordine in cui si mostrano.
-        const ORDINE: [(&str, i32); 7] =
-            [("Isola", 3), ("Agenti", 4), ("Casa", 0), ("Dispositivi", 1), ("Collegamenti", 2), ("Sistema", 5), ("Informazioni", 6)];
+        // H2, Task 5: «Avvisi» (8) subito dopo Isola.
+        const ORDINE: [(&str, i32); 8] =
+            [("Isola", 3), ("Avvisi", 8), ("Agenti", 4), ("Casa", 0), ("Dispositivi", 1), ("Collegamenti", 2), ("Sistema", 5), ("Informazioni", 6)];
 
         fn finestra(sezione: i32) -> FinestraImpostazioni {
             piattaforma_di_prova();
@@ -15604,9 +15608,10 @@ mod accessibilita {
             ))
         }
 
-        /// Le sezioni stanno in ordine di frequenza: Isola; poi, sotto «MODULI», Agenti, Casa,
-        /// Dispositivi, Collegamenti; poi, staccate da un filo, Sistema e Informazioni. Ognuna è una
-        /// scheda con la sua posizione; le frecce vanno per posizione, non per numero interno.
+        /// Le sezioni stanno in ordine di frequenza: Isola, Avvisi (H2, Task 5); poi, sotto
+        /// «MODULI», Agenti, Casa, Dispositivi, Collegamenti; poi, staccate da un filo, Sistema e
+        /// Informazioni. Ognuna è una scheda con la sua posizione; le frecce vanno per posizione,
+        /// non per numero interno.
         #[test]
         fn sezioni_in_ordine_di_frequenza() {
             let f = finestra(0);
@@ -15614,16 +15619,16 @@ mod accessibilita {
             for (i, (nome, _)) in ORDINE.iter().enumerate() {
                 let e = elemento(&f, nome);
                 assert_eq!(e.accessible_role(), Some(AccessibleRole::Tab), "{nome}");
-                assert_eq!((e.accessible_item_index(), e.accessible_item_count()), (Some(i), Some(7)), "{nome}: posto");
+                assert_eq!((e.accessible_item_index(), e.accessible_item_count()), (Some(i), Some(8)), "{nome}: posto");
                 let y = e.absolute_position().y;
                 assert!(y > y_prima, "{nome} sta sotto la precedente");
                 y_prima = y;
                 assert_eq!(e.size().height, 32.0, "{nome}: alta 32");
             }
-            // L'etichetta del gruppo sta fra Isola e Agenti; il filo fra Collegamenti e Sistema.
+            // L'etichetta del gruppo sta fra Avvisi e Agenti; il filo fra Collegamenti e Sistema.
             let gruppo = testo(&f, "MODULI").expect("l'etichetta del gruppo");
             let y = |n: &str| elemento(&f, n).absolute_position().y;
-            assert!(gruppo.absolute_position().y > y("Isola") + 32.0 && gruppo.absolute_position().y + gruppo.size().height <= y("Agenti"), "MODULI fra Isola e Agenti");
+            assert!(gruppo.absolute_position().y > y("Avvisi") + 32.0 && gruppo.absolute_position().y + gruppo.size().height <= y("Agenti"), "MODULI fra Avvisi e Agenti");
             assert!(y("Sistema") - (y("Collegamenti") + 32.0) >= 12.0, "il filo stacca Sistema dai moduli");
             assert!(testo(&f, "SISTEMA").is_none() && testo(&f, "ISOLA").is_none(), "solo MODULI porta l'etichetta (la bozza approvata)");
             // Le frecce seguono l'ordine mostrato; ai capi non si esce.
@@ -15640,7 +15645,7 @@ mod accessibilita {
             assert_eq!(f.get_sezione(), 6, "Informazioni è l'ultima");
             tasto_finestra(&f, Key::UpArrow);
             assert_eq!(f.get_sezione(), 5, "↑ da Informazioni va a Sistema");
-            // Il segno di ognuna: sette icone, una per sezione, nell'ordine interno.
+            // Il segno di ognuna: un'icona per sezione, nell'ordine interno.
             let codice = super::super::impostazioni_slint();
             assert!(codice.contains("icona: Icone.sezioni[id];"), "la sezione prende il suo segno dall'identificativo");
         }
@@ -16328,5 +16333,233 @@ mod velo {
     fn titolo_della_card() {
         let sorgente = std::fs::read_to_string(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("ui/velo.slint")).expect("velo.slint");
         assert!(sorgente.contains(&format!("title: \"{}\";", crate::sistema::velo::TITOLO)), "title di velo.slint = sistema::velo::TITOLO");
+    }
+}
+
+/// H2, Task 5: Impostazioni › Avvisi. Un modulo a sé, in fondo al file: `verifica_permessi.py`
+/// legge come corpo di un test protetto (`nega_e_secondo_stesso_peso`, con una `{` dentro una
+/// stringa) anche i test che lo seguono in `accessibilita`, e qui non lo tocca.
+mod avvisi {
+    use super::{etichetta_col_fuoco, piattaforma_di_prova, tasto};
+    use crate::FinestraImpostazioni;
+    use i_slint_backend_testing::{AccessibleRole, ElementHandle};
+    use slint::{ComponentHandle, Model, ModelRc, VecModel};
+
+    fn di_ruolo(f: &FinestraImpostazioni, nome: &str, ruolo: AccessibleRole) -> Option<ElementHandle> {
+        ElementHandle::find_by_accessible_label(f, nome).find(|e| e.accessible_role() == Some(ruolo))
+    }
+
+    /// Impostazioni › Avvisi con le righe di serie come le scrive il ponte (`righe(.., true)`, P7)
+    /// e i suoni (`set_suoni_disponibili(true)`, come `set_con_focus`). Il «›» riscrive le righe
+    /// come fa Rust, riga per riga: i controlli restano e il fuoco con loro.
+    fn scheda_avvisi(con_focus: bool) -> FinestraImpostazioni {
+        use crate::avvisi::{Regole, TipoAvviso};
+        use crate::ponte::con_avvisi::righe_ui;
+        piattaforma_di_prova();
+        let f = FinestraImpostazioni::new().expect("impostazioni");
+        let modello = std::rc::Rc::new(VecModel::from(righe_ui(&Regole::default(), |_| true, None, true)));
+        f.set_righe_avvisi(ModelRc::from(modello.clone()));
+        f.on_apri_avviso(move |id| {
+            let righe = righe_ui(&Regole::default(), |_| true, TipoAvviso::da_id(&id), true);
+            for (i, r) in righe.into_iter().enumerate() {
+                if modello.row_data(i).as_ref() != Some(&r) {
+                    modello.set_row_data(i, r);
+                }
+            }
+        });
+        f.set_suoni_disponibili(true);
+        f.set_con_focus(con_focus);
+        f.set_sezione(crate::finestra_impostazioni::SEZIONE_AVVISI);
+        f.show().expect("impostazioni mostrate nel backend di prova");
+        // Alta abbastanza da vedere tutte le righe (la ricerca salta ciò che lo scorrimento nasconde).
+        f.window().set_size(slint::LogicalSize::new(720.0, 2600.0));
+        f.window().dispatch_event(slint::platform::WindowEvent::WindowActiveChanged(true));
+        f
+    }
+
+    /// Le schede della colonna, nell'ordine mostrato (la ricerca può trovare la stessa più volte).
+    fn schede_mostrate(f: &FinestraImpostazioni) -> Vec<String> {
+        let mut schede: Vec<(usize, String)> = i_slint_backend_testing::ElementQuery::from_root(f)
+            .match_descendants()
+            .match_accessible_role(AccessibleRole::Tab)
+            .find_all()
+            .into_iter()
+            .filter_map(|e| Some((e.accessible_item_index()?, e.accessible_label()?.to_string())))
+            .collect();
+        schede.sort();
+        schede.dedup();
+        schede.into_iter().map(|(_, nome)| nome).collect()
+    }
+
+    /// H2, D18: «Avvisi» sta subito dopo «Isola» e prima del Focus, su ogni sistema; Narrator la
+    /// dice «scheda 2 di 9» (col Focus), ↓ e ↑ la attraversano, `apri_alla_sezione` la apre.
+    #[test]
+    fn sezione_avvisi_dopo_isola() {
+        use crate::finestra_impostazioni::{apri_alla_sezione, mostra_sezione_chiesta, SEZIONE_AVVISI};
+        let f = scheda_avvisi(true);
+        assert_eq!(
+            schede_mostrate(&f),
+            ["Isola", "Avvisi", "Focus", "Agenti", "Casa", "Dispositivi", "Collegamenti", "Sistema", "Informazioni"]
+        );
+        let avvisi = di_ruolo(&f, "Avvisi", AccessibleRole::Tab).expect("la voce «Avvisi»");
+        assert_eq!((avvisi.accessible_item_index(), avvisi.accessible_item_count()), (Some(1), Some(9)), "scheda 2 di 9");
+        assert_eq!(avvisi.accessible_item_selected(), Some(true));
+        assert!(avvisi.size().height >= 32.0);
+        // Il contenuto: la testata, i due interruttori generali e i gruppi.
+        let testi: Vec<String> = i_slint_backend_testing::ElementQuery::from_root(&f)
+            .match_descendants()
+            .match_accessible_role(AccessibleRole::Text)
+            .find_all()
+            .into_iter()
+            .filter_map(|e| e.accessible_label().map(|l| l.to_string()))
+            .collect();
+        for atteso in [
+            "Dove arriva ogni avviso, per quanto resta, se suona.",
+            "Gli avvisi che lo prevedono compaiono anche fra le notifiche di Windows.",
+            "Un suono breve per gli avvisi che lo prevedono, al più uno ogni 10 secondi.",
+            "AGENTI",
+            "CASA",
+            "PC",
+            "FOCUS",
+            "SISTEMA",
+        ] {
+            assert!(testi.iter().any(|t| t == atteso), "manca «{atteso}»");
+        }
+        assert_eq!(di_ruolo(&f, "Notifiche di Windows", AccessibleRole::Switch).and_then(|e| e.accessible_checked()), Some(true));
+        assert_eq!(di_ruolo(&f, "Suoni", AccessibleRole::Switch).and_then(|e| e.accessible_checked()), Some(false));
+        // Una riga per tipo acceso, col nome e il riassunto per Narrator, «Prova» e il «›».
+        for t in crate::avvisi::TUTTI.iter().filter(|t| t.disponibile()) {
+            assert!(di_ruolo(&f, &format!("Prova: {}", t.nome()), AccessibleRole::Button).is_some(), "Prova di {t:?}");
+            assert!(di_ruolo(&f, &format!("Apri le regole di {}", t.nome()), AccessibleRole::Button).is_some(), "› di {t:?}");
+        }
+        assert!(di_ruolo(&f, "Claude ti aspetta, Pillola e Windows · 20 s", AccessibleRole::Groupbox).is_some());
+        assert!(di_ruolo(&f, "Permesso di Claude, Pillola, sempre · Windows", AccessibleRole::Groupbox).is_some());
+        // Senza Focus (fuori da Windows): otto schede, Avvisi sempre seconda; «Suoni» non c'è.
+        let g = scheda_avvisi(false);
+        g.set_suoni_disponibili(false);
+        assert_eq!(schede_mostrate(&g), ["Isola", "Avvisi", "Agenti", "Casa", "Dispositivi", "Collegamenti", "Sistema", "Informazioni"]);
+        assert!(di_ruolo(&g, "Suoni", AccessibleRole::Switch).is_none(), "«Suoni» solo dove il sistema li regge");
+        {
+            use slint::platform::Key;
+            g.set_sezione(3);
+            tasto(&g, Key::Tab);
+            assert_eq!(etichetta_col_fuoco(&g), "Isola");
+            tasto(&g, Key::DownArrow);
+            assert_eq!((g.get_sezione(), etichetta_col_fuoco(&g).as_str()), (SEZIONE_AVVISI, "Avvisi"), "↓ da Isola");
+            tasto(&g, Key::DownArrow);
+            assert_eq!(g.get_sezione(), crate::finestra_impostazioni::SEZIONE_CLAUDE, "poi Agenti");
+            tasto(&g, Key::UpArrow);
+            tasto(&g, Key::UpArrow);
+            assert_eq!(g.get_sezione(), 3, "↑ torna a Isola");
+        }
+        // «Impostazioni › Avvisi» si chiede come le altre sezioni.
+        let mut vista = None;
+        apri_alla_sezione(SEZIONE_AVVISI, || {
+            let h = FinestraImpostazioni::new().expect("impostazioni");
+            mostra_sezione_chiesta(&h);
+            vista = Some(h.get_sezione());
+            true
+        });
+        assert_eq!(vista, Some(SEZIONE_AVVISI));
+    }
+
+    /// H2, D18: Invio sul «›» apre la riga sul posto e Tab ci entra (Dove, Per quanto, Suono,
+    /// Anche durante il Focus, Testo nella notifica); Esc chiude la riga, il fuoco torna sul «›» e
+    /// la finestra resta; aprendone un'altra la prima si chiude.
+    #[test]
+    fn riga_si_apre_e_tab_ci_entra() {
+        use slint::platform::Key;
+        let f = scheda_avvisi(true);
+        let chiusure = std::rc::Rc::new(std::cell::Cell::new(0));
+        let c = chiusure.clone();
+        f.on_chiudi(move || c.set(c.get() + 1));
+        assert!(di_ruolo(&f, "Dove", AccessibleRole::Combobox).is_none(), "di serie nessuna riga aperta");
+        let apri = "Apri le regole di Claude ti aspetta";
+        for _ in 0..30 {
+            if etichetta_col_fuoco(&f) == apri {
+                break;
+            }
+            tasto(&f, Key::Tab);
+        }
+        assert_eq!(etichetta_col_fuoco(&f), apri, "Tab arriva al «›»");
+        tasto(&f, Key::Return);
+        assert_eq!(f.get_avviso_aperto().as_str(), "claude-aspetta");
+        assert!(di_ruolo(&f, "Chiudi le regole di Claude ti aspetta", AccessibleRole::Button).is_some(), "il «›» dice che chiude");
+        let mut tappe = Vec::new();
+        for _ in 0..5 {
+            tasto(&f, Key::Tab);
+            tappe.push(etichetta_col_fuoco(&f));
+        }
+        assert_eq!(tappe, ["Dove", "Per quanto", "Suono", "Anche durante il Focus", "Testo nella notifica"]);
+        let dove = di_ruolo(&f, "Dove", AccessibleRole::Combobox).expect("Dove");
+        assert_eq!(dove.accessible_value().as_deref(), Some("Pillola e Windows"));
+        assert_eq!(di_ruolo(&f, "Per quanto", AccessibleRole::Combobox).and_then(|e| e.accessible_value()).as_deref(), Some("20 s"));
+        assert_eq!(di_ruolo(&f, "Testo nella notifica", AccessibleRole::Combobox).and_then(|e| e.accessible_value()).as_deref(), Some("Completo"));
+        assert_eq!(di_ruolo(&f, "Suono", AccessibleRole::Switch).and_then(|e| e.accessible_checked()), Some(false));
+        // Le scelte vanno a Rust col campo e l'indice.
+        let cambi = std::rc::Rc::new(std::cell::RefCell::new(Vec::<String>::new()));
+        let c = cambi.clone();
+        f.on_cambia_avviso(move |tipo, campo, i| c.borrow_mut().push(format!("{tipo} {campo} {i}")));
+        di_ruolo(&f, "Suono", AccessibleRole::Switch).expect("Suono").invoke_accessible_default_action();
+        di_ruolo(&f, "Anche durante il Focus", AccessibleRole::Switch).expect("Focus").invoke_accessible_default_action();
+        dove.invoke_accessible_default_action();
+        di_ruolo(&f, "Solo Windows", AccessibleRole::ListItem).expect("Solo Windows").invoke_accessible_default_action();
+        assert_eq!(*cambi.borrow(), ["claude-aspetta suono 1", "claude-aspetta focus 1", "claude-aspetta dove 2"]);
+        // Esc: la riga si chiude, la finestra resta, il fuoco torna sul «›».
+        tasto(&f, Key::Tab);
+        assert_eq!(etichetta_col_fuoco(&f), "Per quanto");
+        tasto(&f, Key::Escape);
+        assert_eq!(chiusure.get(), 0, "la finestra resta");
+        assert_eq!(f.get_avviso_aperto().as_str(), "");
+        assert!(di_ruolo(&f, "Dove", AccessibleRole::Combobox).is_none(), "riga chiusa");
+        assert_eq!(etichetta_col_fuoco(&f), apri, "il fuoco sul «›»");
+        // Un secondo Esc chiude la finestra.
+        tasto(&f, Key::Escape);
+        assert_eq!(chiusure.get(), 1);
+        // Una riga alla volta.
+        di_ruolo(&f, apri, AccessibleRole::Button).expect("›").invoke_accessible_default_action();
+        di_ruolo(&f, "Apri le regole di Errore di Claude", AccessibleRole::Button).expect("› di Errore").invoke_accessible_default_action();
+        assert!(di_ruolo(&f, apri, AccessibleRole::Button).is_some(), "la prima si è chiusa");
+        assert!(di_ruolo(&f, "Chiudi le regole di Errore di Claude", AccessibleRole::Button).is_some());
+        assert_eq!(ElementHandle::find_by_accessible_label(&f, "Dove").count(), 1, "un solo «Dove»");
+    }
+
+    /// H2-1, D12: la riga aperta del Permesso non ha il selettore «Dove» (dice «Pillola, sempre»,
+    /// con la nota), né «Per quanto» né «Anche durante il Focus»; «Suono» e «Testo nella notifica» sì.
+    #[test]
+    fn permesso_dove_fisso_con_la_nota() {
+        let f = scheda_avvisi(true);
+        di_ruolo(&f, "Apri le regole di Permesso di Claude", AccessibleRole::Button).expect("›").invoke_accessible_default_action();
+        assert_eq!(f.get_avviso_aperto().as_str(), "permesso");
+        assert!(di_ruolo(&f, "Dove", AccessibleRole::Combobox).is_none(), "nessun selettore «Dove»");
+        assert!(di_ruolo(&f, "Per quanto", AccessibleRole::Combobox).is_none());
+        assert!(di_ruolo(&f, "Anche durante il Focus", AccessibleRole::Switch).is_none());
+        assert!(di_ruolo(&f, "Pillola, sempre", AccessibleRole::Text).is_some(), "il testo fisso");
+        assert!(di_ruolo(&f, "I permessi si vedono sempre: è una regola di sicurezza.", AccessibleRole::Text).is_some(), "la nota");
+        assert!(di_ruolo(&f, "Suono", AccessibleRole::Switch).is_some());
+        assert!(di_ruolo(&f, "Testo nella notifica", AccessibleRole::Combobox).is_some());
+    }
+
+    /// I due interruttori generali, dal ponte alla configurazione salvata: «Notifiche di Windows»
+    /// spento → `avvisi.notificheWindows` falso; «Suoni» acceso → vero.
+    #[test]
+    fn interruttori_generali_degli_avvisi() {
+        let (_s, p, _pillola, _d) = crate::ponte::test::ponte_di_prova();
+        let f = FinestraImpostazioni::new().expect("impostazioni");
+        p.collega_avvisi_di_prova(&f);
+        f.set_sezione(crate::finestra_impostazioni::SEZIONE_AVVISI);
+        f.show().expect("mostrate");
+        f.window().set_size(slint::LogicalSize::new(720.0, 2600.0));
+        let salvato = |chiave: &str| p.casa().con_config(|c| serde_json::to_value(&c.avvisi).expect("json")[chiave].clone());
+        assert_eq!(salvato("notificheWindows"), serde_json::json!(true));
+        assert_eq!(salvato("suoni"), serde_json::json!(false));
+        let windows = di_ruolo(&f, "Notifiche di Windows", AccessibleRole::Switch).expect("Notifiche di Windows");
+        windows.invoke_accessible_default_action();
+        assert_eq!(salvato("notificheWindows"), serde_json::json!(false));
+        assert_eq!(windows.accessible_checked(), Some(false));
+        let suoni = di_ruolo(&f, "Suoni", AccessibleRole::Switch).expect("Suoni");
+        suoni.invoke_accessible_default_action();
+        assert_eq!(salvato("suoni"), serde_json::json!(true));
+        assert_eq!(suoni.accessible_checked(), Some(true));
     }
 }

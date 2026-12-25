@@ -46,7 +46,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 // Le regole degli avvisi per tipo (H2, Task 3).
-mod con_avvisi;
+pub(crate) mod con_avvisi;
 pub(crate) mod con_claude;
 mod con_coda;
 pub(crate) mod con_focus;
@@ -953,6 +953,10 @@ pub struct Ponte {
     /// Il limite dei suoni (H2-4, D16): un suono ogni 10 s in tutto, toast sonori e suoni senza
     /// toast insieme. Lo usano solo `metti_voce_tipo_alle` e `avvisa_fatto`.
     suonatore: RefCell<Suonatore>,
+    /// Impostazioni › Avvisi (H2, Task 5): le righe per tipo e la riga aperta (una sola alla volta;
+    /// la chiusura della finestra la dimentica).
+    righe_avvisi: Rc<VecModel<crate::RigaAvvisoUi>>,
+    avviso_aperto: Cell<Option<TipoAvviso>>,
     /// Claude Code (M3, Task 4 e 7A): le sessioni, il tubo protetto (solo se collegato), la
     /// sveglia singola alla prossima scadenza di una sessione, il timer da un secondo del testo di
     /// attività (acceso solo mentre serve: `attivita_serve`).
@@ -1220,6 +1224,8 @@ pub fn collega(
         nd_solo_focus: Cell::new(false),
         regole_avvisi: RefCell::new(Regole::default()),
         suonatore: RefCell::new(Suonatore::default()),
+        righe_avvisi: Rc::new(VecModel::default()),
+        avviso_aperto: Cell::new(None),
         claude_sessioni: RefCell::new(Sessioni::new()),
         claude_ascolto: RefCell::new(None),
         claude_limiti: RefCell::new(None),
@@ -2217,6 +2223,8 @@ impl Ponte {
         // sezione non c'è: `con-focus` resta falso).
         #[cfg(any(windows, test))]
         self.collega_focus(f);
+        // Impostazioni › Avvisi (H2, Task 5): le regole per tipo, su ogni sistema.
+        self.collega_avvisi(f);
         // Impostazioni › Isola › Panoramica: Griglia o Orologio.
         f.on_scegli_panoramica(|i| {
             if let Some(p) = ponte() {
@@ -2316,6 +2324,8 @@ impl Ponte {
     pub fn finestra_chiusa(&self) {
         *self.finestra.borrow_mut() = slint::Weak::default();
         self.prova.set(self.prova.get() + 1);
+        // Riaperta, la finestra mostra le righe degli avvisi tutte chiuse.
+        self.avviso_aperto.set(None);
     }
 
     // ─── Impostazioni: ambienti di Home Assistant ────────────────────────────

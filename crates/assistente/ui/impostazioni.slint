@@ -13,6 +13,10 @@
 // - Isola (M2, Task 4): che cosa mostra la pillola a sinistra e a destra degli occhi, da quale
 //   entità meteo viene la temperatura esterna. I Task 7 e 9 ci aggiungono i loro interruttori.
 //   (I quadranti configurabili non ci sono più: la Panoramica è a carte, ridisegno F1.)
+// - Avvisi (H2, Task 5; subito dopo Isola): «Notifiche di Windows», «Suoni» (dove il sistema li
+//   regge) e una riga per tipo d'avviso, divisa per gruppo: nome, riassunto, «Prova» e il «›» che
+//   apre la riga sul posto (Dove, Per quanto, Suono, Anche durante il Focus, Testo nella
+//   notifica). Il permesso ha «Dove» fisso («Pillola, sempre»): nessuna scelta lo nasconde.
 // - Agenti (era «Claude»): il collegamento con Claude Code, la chiave da amministratore e gli avvisi.
 // - Sistema: «Avvia con il sistema» e «Mostra l'icona nell'area di notifica» (spenta di serie).
 // - Informazioni: nome, versione, «© Paolo Bets», il riquadro AboutSlint (la licenza Slint
@@ -28,10 +32,10 @@
 // premono il pulsante col fuoco. In un campo si scrive come in ogni casella (frecce, Backspace,
 // selezione); Esc esce dal campo; fuori da un campo chiude il modulo aperto e poi la finestra;
 // Invio in un campo salva.
-// Esc a livelli: prima la conferma o il campo, poi il modulo (ambienti o collegamenti), poi la
-// finestra.
+// Esc a livelli: prima la conferma o il campo, poi il modulo (ambienti o collegamenti) o la riga
+// aperta degli Avvisi (il fuoco torna sul suo «›»), poi la finestra.
 import { Tema, Movimento } from "tema.slint";
-import { AmbienteUi, TonoUi, RigaDispositivoUi, TipoRigaUi, CollegamentoUi, PersonaggioUi, InterruttoreModuloUi, SitoUi } from "voci.slint";
+import { AmbienteUi, TonoUi, RigaDispositivoUi, TipoRigaUi, CollegamentoUi, PersonaggioUi, InterruttoreModuloUi, SitoUi, RigaAvvisoUi } from "voci.slint";
 import { AboutSlint, Palette } from "std-widgets.slint";
 // Solo componenti comuni: il campo del modulo è `CampoTesto` (alto 40, etichetta a sinistra,
 // casella a destra), le sezioni sono `Filtro`, gli interruttori `Interruttore` con la tastiera,
@@ -843,6 +847,24 @@ export component FinestraImpostazioni inherits Window {
     callback cambia-parole(string);
     callback cambia-respiro(int);
     callback cambia-permesso(int);
+    // Impostazioni › Avvisi (H2, Task 5, D18): le righe per tipo (le scrive Rust da
+    // `avvisi::righe`), i due interruttori generali e il «Suoni» solo dove il sistema regge i
+    // suoni (Windows). Ogni scelta va a Rust, che la controlla, la salva subito e riscrive le righe.
+    in property <[RigaAvvisoUi]> righe-avvisi;
+    in-out property <bool> avvisi-windows: true;
+    in-out property <bool> avvisi-suoni: false;
+    in property <bool> suoni-disponibili: false;
+    // La riga aperta (id del tipo, vuoto = nessuna): Esc la chiude prima della finestra. La scrive
+    // Rust con le righe; il «›» la cambia subito, insieme ad `apri-avviso`.
+    in-out property <string> avviso-aperto;
+    callback cambia-avvisi-windows(bool);
+    callback cambia-avvisi-suoni(bool);
+    // L'id del tipo; "" chiude la riga aperta.
+    callback apri-avviso(string);
+    // (id del tipo, campo di `avvisi::CAMPI`, indice fra le scelte; interruttori 0/1).
+    callback cambia-avviso(string, string, int);
+    // «Prova» (collegato nel Task 6).
+    callback prova-avviso(string);
     // L'aiuto sotto «Parole tue» (D21, Ruling 22), anche descrizione del campo per Narrator.
     property <string> aiuto-parole: "Separate da virgola. Una parola si cerca anche dentro altre parole: «serie» ferma anche «miniserie». Ognuna di almeno 2 caratteri; al più 20 parole e 300 caratteri in tutto.";
 
@@ -923,15 +945,19 @@ export component FinestraImpostazioni inherits Window {
 
     // Gli identificativi delle sezioni (non cambiano): 0 Home Assistant, 1 Dispositivi, 2
     // Collegamenti, 3 Isola, 4 Agenti (Claude Code e le chiavi), 5 Sistema, 6 Informazioni, 7 Focus
-    // (G3.5, solo con `con-focus`).
+    // (G3.5, solo con `con-focus`), 8 Avvisi (H2, Task 5, D18: ovunque).
     in-out property <int> sezione: 0;
-    property <[string]> nomi-sezioni: ["Casa", "Dispositivi", "Collegamenti", "Isola", "Agenti", "Sistema", "Informazioni", "Focus"];
-    // L'ordine in cui si mostrano (Giro grafico, Task 11b, voce 8A: per frequenza): Isola (e, dove
-    // c'è, subito dopo Focus: D21); sotto «MODULI» Agenti, Casa, Dispositivi, Collegamenti; poi,
-    // dopo un filo, Sistema e Informazioni. `posto-sezione` è l'inverso: il posto di ogni
-    // identificativo (senza Focus, il 7 non si mostra mai: il suo posto è quello di Isola).
-    property <[int]> ordine-sezioni: con-focus ? [3, 7, 4, 0, 1, 2, 5, 6] : [3, 4, 0, 1, 2, 5, 6];
-    property <[int]> posto-sezione: con-focus ? [3, 4, 5, 0, 2, 6, 7, 1] : [2, 3, 4, 0, 1, 5, 6, 0];
+    property <[string]> nomi-sezioni: ["Casa", "Dispositivi", "Collegamenti", "Isola", "Agenti", "Sistema", "Informazioni", "Focus", "Avvisi"];
+    // L'ordine in cui si mostrano (Giro grafico, Task 11b, voce 8A: per frequenza): Isola, subito
+    // dopo Avvisi (D18) e, dove c'è, Focus (D21); sotto «MODULI» Agenti, Casa, Dispositivi,
+    // Collegamenti; poi, dopo un filo, Sistema e Informazioni. `posto-sezione` è l'inverso: il
+    // posto di ogni identificativo (senza Focus, il 7 non si mostra mai: il suo posto è quello di
+    // Isola).
+    property <[int]> ordine-sezioni: con-focus ? [3, 8, 7, 4, 0, 1, 2, 5, 6] : [3, 8, 4, 0, 1, 2, 5, 6];
+    property <[int]> posto-sezione: con-focus ? [4, 5, 6, 0, 3, 7, 8, 2, 1] : [3, 4, 5, 0, 2, 6, 7, 0, 1];
+    // Avvisi: la riga da cui il fuoco riparte quando Esc la chiude (il suo «›») e la richiesta.
+    property <string> avviso-fuoco;
+    property <int> richiesta-avviso;
     // Sale a ogni ↑ o ↓ nella colonna delle sezioni: la sezione scelta prende il fuoco.
     property <int> richiesta-sezione;
     // Agenti, un bianco solo: l'azione di Claude Code (collegare, aggiornare, scrivere l'anteprima)
@@ -1237,6 +1263,13 @@ export component FinestraImpostazioni inherits Window {
         }
     }
 
+    // Avvisi: apre la riga `id` (e chiude l'altra; "" chiude). Subito qui, poi Rust la conferma
+    // riscrivendo le righe.
+    function apri-riga(id: string) {
+        avviso-aperto = id;
+        root.apri-avviso(id);
+    }
+
     function cambia-avvio-ora() {
         avvio-con-sistema = !avvio-con-sistema;
         root.cambia-avvio(avvio-con-sistema);
@@ -1291,6 +1324,11 @@ export component FinestraImpostazioni inherits Window {
                     chiudi-modulo();
                 } else if (sezione == 2 && modulo-collegamento) {
                     chiudi-modulo-collegamento(true);
+                } else if (sezione == 8 && avviso-aperto != "") {
+                    // Avvisi: prima la riga aperta, e il fuoco torna sul suo «›».
+                    avviso-fuoco = avviso-aperto;
+                    apri-riga("");
+                    richiesta-avviso += 1;
                 } else {
                     root.chiudi();
                 }
@@ -2381,6 +2419,161 @@ export component FinestraImpostazioni inherits Window {
                             fuoco-preso => { isola.porta-in-vista(self.y, self.height); }
                         }
 
+                    }
+                }
+
+                // ─── Avvisi (H2, Task 5, D18): le regole per tipo, ovunque ───
+                // Due interruttori generali, poi una riga per tipo divisa per gruppo: il nome, il
+                // riassunto, «Prova» e il «›» che apre la riga sul posto (una alla volta; Tab ci
+                // entra, Esc la chiude prima della finestra). Ogni scelta va subito a Rust.
+                if sezione == 8: avvisi := Scorrevole {
+                    alto-contenuto: colonna-regole.preferred-height + 8px;
+
+                    colonna-regole := VerticalLayout {
+                        width: parent.width;
+                        alignment: start;
+                        spacing: 8px;
+
+                        Testata {
+                            titolo: "Avvisi";
+                            spiegazione: "Dove arriva ogni avviso, per quanto resta, se suona.";
+                        }
+
+                        card-windows := CardRiga {
+                            titolo: "Notifiche di Windows";
+                            descrizione: "Gli avvisi che lo prevedono compaiono anche fra le notifiche di Windows.";
+
+                            Interruttore {
+                                con-tastiera: true;
+                                nome: "Notifiche di Windows";
+                                acceso: avvisi-windows;
+                                commutato => {
+                                    avvisi-windows = !avvisi-windows;
+                                    root.cambia-avvisi-windows(avvisi-windows);
+                                }
+                                fuoco-preso => { avvisi.porta-in-vista(card-windows.y, card-windows.height); }
+                            }
+                        }
+
+                        if suoni-disponibili: card-suoni := CardRiga {
+                            titolo: "Suoni";
+                            descrizione: "Un suono breve per gli avvisi che lo prevedono, al più uno ogni 10 secondi.";
+
+                            Interruttore {
+                                con-tastiera: true;
+                                nome: "Suoni";
+                                acceso: avvisi-suoni;
+                                commutato => {
+                                    avvisi-suoni = !avvisi-suoni;
+                                    root.cambia-avvisi-suoni(avvisi-suoni);
+                                }
+                                fuoco-preso => { avvisi.porta-in-vista(card-suoni.y, card-suoni.height); }
+                            }
+                        }
+
+                        for r in righe-avvisi: blocco-avviso := VerticalLayout {
+                            spacing: 8px;
+
+                            if r.intestazione != "": EtichettaGruppo {
+                                height: 30px;
+                                text: r.intestazione.to-uppercase();
+                            }
+
+                            // La riga chiusa: per Narrator un gruppo «nome, riassunto».
+                            card-avviso := CardRiga {
+                                titolo: r.nome;
+                                descrizione: r.riassunto;
+                                accessible-role: groupbox;
+                                accessible-label: r.nome + ", " + r.riassunto;
+
+                                HorizontalLayout {
+                                    spacing: 6px;
+
+                                    Bottone {
+                                        testo: "Prova";
+                                        nome-accessibile: r.nome-prova;
+                                        premuto => { root.prova-avviso(r.id); }
+                                        fuoco-preso => { avvisi.porta-in-vista(blocco-avviso.y + card-avviso.y, card-avviso.height); }
+                                    }
+
+                                    BottoneIcona {
+                                        icona: r.aperta ? Icone.giu : Icone.destra;
+                                        nome: r.nome-apri;
+                                        tastiera: true;
+                                        richiesta: richiesta-avviso;
+                                        mio: r.id == avviso-fuoco;
+                                        premuto => { apri-riga(r.aperta ? "" : r.id); }
+                                        fuoco-preso => { avvisi.porta-in-vista(blocco-avviso.y + card-avviso.y, card-avviso.height); }
+                                    }
+                                }
+                            }
+
+                            // La riga aperta, sotto: i controlli che il tipo offre.
+                            if r.aperta: aperta-avviso := VerticalLayout {
+                                padding-left: 16px;
+                                spacing: 8px;
+
+                                if r.dove-fisso: card-dove-fisso := CardRiga {
+                                    titolo: "Dove";
+                                    descrizione: r.nota;
+
+                                    Text {
+                                        text: "Pillola, sempre";
+                                        vertical-alignment: center;
+                                        font-size: Tema.testo-corpo;
+                                        color: Tema.testo-2;
+                                    }
+                                }
+
+                                if !r.dove-fisso: RigaScelta {
+                                    titolo: "Dove";
+                                    voci: r.scelte-dove;
+                                    indice: r.dove;
+                                    scelto(i) => { root.cambia-avviso(r.id, "dove", i); }
+                                    fuoco-preso => { avvisi.porta-in-vista(blocco-avviso.y + aperta-avviso.y + self.y, self.height); }
+                                }
+
+                                if r.con-durata: RigaScelta {
+                                    titolo: "Per quanto";
+                                    voci: ["5 s", "10 s", "20 s", "30 s"];
+                                    indice: r.durata;
+                                    scelto(i) => { root.cambia-avviso(r.id, "durata", i); }
+                                    fuoco-preso => { avvisi.porta-in-vista(blocco-avviso.y + aperta-avviso.y + self.y, self.height); }
+                                }
+
+                                if r.con-suono: card-suono := CardRiga {
+                                    titolo: "Suono";
+
+                                    Interruttore {
+                                        con-tastiera: true;
+                                        nome: "Suono";
+                                        acceso: r.suono;
+                                        commutato => { root.cambia-avviso(r.id, "suono", r.suono ? 0 : 1); }
+                                        fuoco-preso => { avvisi.porta-in-vista(blocco-avviso.y + aperta-avviso.y + card-suono.y, card-suono.height); }
+                                    }
+                                }
+
+                                if r.con-focus: card-focus := CardRiga {
+                                    titolo: "Anche durante il Focus";
+
+                                    Interruttore {
+                                        con-tastiera: true;
+                                        nome: "Anche durante il Focus";
+                                        acceso: r.focus;
+                                        commutato => { root.cambia-avviso(r.id, "focus", r.focus ? 0 : 1); }
+                                        fuoco-preso => { avvisi.porta-in-vista(blocco-avviso.y + aperta-avviso.y + card-focus.y, card-focus.height); }
+                                    }
+                                }
+
+                                if r.con-testo: RigaScelta {
+                                    titolo: "Testo nella notifica";
+                                    voci: ["Completo", "Solo la fonte"];
+                                    indice: r.testo;
+                                    scelto(i) => { root.cambia-avviso(r.id, "testo", i); }
+                                    fuoco-preso => { avvisi.porta-in-vista(blocco-avviso.y + aperta-avviso.y + self.y, self.height); }
+                                }
+                            }
+                        }
                     }
                 }
 

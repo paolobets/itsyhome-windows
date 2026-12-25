@@ -44,6 +44,11 @@ pub const SEZIONE_INFORMAZIONI: i32 = 6;
 /// nei test, che la confrontano con Slint (`sezione == 7`).
 #[cfg(test)]
 pub const SEZIONE_FOCUS: i32 = 7;
+/// Impostazioni › Avvisi (H2, Task 5, D18): le regole degli avvisi per tipo, subito dopo Isola, su
+/// ogni sistema. Come per il Focus nessun punto la chiede ancora: esiste solo nei test, che la
+/// confrontano con Slint (`sezione == 8`).
+#[cfg(test)]
+pub const SEZIONE_AVVISI: i32 = 8;
 
 /// La versione di Slint che compare in «Informazioni»; il test la tiene uguale a quella del Cargo.toml.
 pub const VERSIONE_SLINT: &str = "1.18.1";
@@ -111,7 +116,7 @@ fn dimentica_sezione() {
     CAMPO.with(|c| c.set(None));
 }
 
-fn mostra_sezione_chiesta(f: &FinestraImpostazioni) {
+pub(crate) fn mostra_sezione_chiesta(f: &FinestraImpostazioni) {
     let campo = CAMPO.with(Cell::take);
     if let Some(s) = SEZIONE.with(Cell::take) {
         // Prima il campo, poi la sezione: il controllo nasce con la richiesta già scritta.

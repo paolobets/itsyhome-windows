@@ -105,7 +105,6 @@ impl TipoAvviso {
         }
     }
 
-    #[allow(dead_code)] // tolto in H2, Task 6
     pub fn da_id(s: &str) -> Option<TipoAvviso> {
         TUTTI.iter().copied().find(|t| t.id() == s)
     }
@@ -140,7 +139,6 @@ impl TipoAvviso {
     }
 
     /// Il gruppo di righe nelle Impostazioni.
-    #[allow(dead_code)] // tolto in H2, Task 5
     pub fn gruppo(self) -> &'static str {
         use TipoAvviso::*;
         match self {
@@ -194,14 +192,12 @@ impl TipoAvviso {
 
     /// Falso per i sei tipi di H3, H4 e H5 (D6) finché la loro fetta non li accende: niente riga
     /// nelle Impostazioni, nessuna voce. Non guarda il sistema.
-    #[allow(dead_code)] // tolto in H2, Task 5
     pub fn disponibile(self) -> bool {
         use TipoAvviso::*;
         !matches!(self, AggiornamentoPronto | AggiornamentoFallito | GoogleRicollega | AgendaEvento | MailNuove | DocumentiRevisione)
     }
 
     /// Le sorgenti di questi tipi esistono solo su Windows.
-    #[allow(dead_code)] // tolto in H2, Task 5
     pub fn solo_windows(self) -> bool {
         matches!(self, TipoAvviso::Cuffie | TipoAvviso::Scorciatoia)
     }
@@ -235,7 +231,6 @@ impl Dove {
     }
 
     /// La parola per Paolo.
-    #[allow(dead_code)] // tolto in H2, Task 5
     pub fn parola(self) -> &'static str {
         match self {
             Dove::PillolaWindows => "Pillola e Windows",
@@ -413,7 +408,6 @@ impl Regole {
 
     /// Scrive in `c` la regola intera di `t`, tenendo le chiavi che questa versione non conosce
     /// della voce già salvata. Le voci degli altri tipi non si toccano.
-    #[allow(dead_code)] // tolto in H2, Task 5
     pub fn scrivi_in(&self, t: TipoAvviso, c: &mut ConfigAvvisi) {
         let r = self.regola(t);
         let voce: &mut ConfigRegola = c.regole.entry(t.id().to_owned()).or_default();
@@ -423,6 +417,129 @@ impl Regole {
         voce.focus = Some(r.focus);
         voce.testo = Some(r.testo.id().to_owned());
     }
+
+    /// Una scelta fatta nelle Impostazioni: `campo` è uno di `CAMPI`, `indice` la posizione fra le
+    /// scelte che la riga del tipo offre (per gli interruttori 0 spento, 1 acceso). Vero se la
+    /// regola è cambiata davvero. Tutto ciò che la riga non offre (un tipo spento o sconosciuto,
+    /// «Dove» del permesso, «Per quanto» di un fatto, un indice fuori elenco) si ignora (H2-1, H2-3).
+    pub fn cambia(&mut self, t: TipoAvviso, campo: &str, indice: i32, windows: bool) -> bool {
+        if !CAMPI.contains(&campo) || !t.disponibile() || (t.solo_windows() && !windows) {
+            return false;
+        }
+        let Ok(i) = usize::try_from(indice) else { return false };
+        let acceso = match i {
+            0 => Some(false),
+            1 => Some(true),
+            _ => None,
+        };
+        let mut r = self.regola(t);
+        match campo {
+            "dove" if t != TipoAvviso::Permesso => match scelte_dove(t).get(i) {
+                Some(d) => r.dove = *d,
+                None => return false,
+            },
+            "durata" if ha_durata(t) => match DurataLarga::TUTTE.get(i) {
+                Some(d) => r.per = *d,
+                None => return false,
+            },
+            "suono" if windows => match acceso {
+                Some(a) => r.suono = a,
+                None => return false,
+            },
+            "focus" if ha_focus(t) => match acceso {
+                Some(a) => r.focus = a,
+                None => return false,
+            },
+            "testo" => match [Testo::Completo, Testo::Fonte].get(i) {
+                Some(x) => r.testo = *x,
+                None => return false,
+            },
+            _ => return false,
+        }
+        if r == self.regola(t) {
+            return false;
+        }
+        self.per_tipo[t.indice()] = r;
+        true
+    }
+}
+
+/// Il tipo ha la riga «Per quanto» (quando «Dove» ha la pillola): non il permesso, che resta largo
+/// e fermo, né i fatti, che hanno la loro durata (D12).
+fn ha_durata(t: TipoAvviso) -> bool {
+    t != TipoAvviso::Permesso && !t.e_fatto()
+}
+
+/// Il tipo ha la riga «Anche durante il Focus»: non il permesso né «Focus finito», che passano
+/// sempre (D12).
+fn ha_focus(t: TipoAvviso) -> bool {
+    !matches!(t, TipoAvviso::Permesso | TipoAvviso::FocusFinito)
+}
+
+/// I campi di una riga, come li nomina la finestra in `cambia-avviso`.
+pub const CAMPI: [&str; 5] = ["dove", "durata", "suono", "focus", "testo"];
+
+/// Una riga di Impostazioni › Avvisi (Task 5): il tipo, l'intestazione del gruppo sulla prima riga
+/// di ogni gruppo, il riassunto e quali controlli la riga aperta mostra.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RigaAvviso {
+    pub tipo: TipoAvviso,
+    pub intestazione: Option<&'static str>,
+    pub riassunto: String,
+    pub aperta: bool,
+    pub con_durata: bool,
+    pub con_suono: bool,
+    pub con_focus: bool,
+    pub con_testo: bool,
+}
+
+/// Le righe delle Impostazioni, nell'ordine di `TUTTI`: solo i tipi accesi (`disponibile`), quelli
+/// solo Windows solo con `windows`, e solo se il loro modulo c'è (`presente`). `windows` vale anche
+/// per il suono (P7): fuori da Windows la riga «Suono» non c'è.
+pub fn righe(regole: &Regole, presente: impl Fn(TipoAvviso) -> bool, aperta: Option<TipoAvviso>, windows: bool) -> Vec<RigaAvviso> {
+    let mut gruppo_prima: Option<&'static str> = None;
+    TUTTI
+        .iter()
+        .copied()
+        .filter(|t| t.disponibile() && (!t.solo_windows() || windows) && presente(*t))
+        .map(|t| {
+            let r = regole.regola(t);
+            let gruppo = t.gruppo();
+            let intestazione = (gruppo_prima != Some(gruppo)).then_some(gruppo);
+            gruppo_prima = Some(gruppo);
+            RigaAvviso {
+                tipo: t,
+                intestazione,
+                riassunto: riassunto(t, &r, windows),
+                aperta: aperta == Some(t),
+                con_durata: ha_durata(t) && r.dove.in_pillola(),
+                con_suono: windows,
+                con_focus: ha_focus(t),
+                con_testo: r.dove.in_windows(),
+            }
+        })
+        .collect()
+}
+
+/// Il riassunto di una regola, come lo mostra la riga chiusa: la parola di «Dove», poi « · N s»
+/// (con la pillola, per un tipo che ha la durata), « · suono» (se il sistema lo regge) e « · anche
+/// nel Focus» (dove la riga lo offre). Il permesso: «Pillola, sempre · Windows» (spec §3.6).
+pub fn riassunto(t: TipoAvviso, r: &Regola, suoni_possibili: bool) -> String {
+    let mut s = if t == TipoAvviso::Permesso {
+        "Pillola, sempre · Windows".to_owned()
+    } else {
+        r.dove.parola().to_owned()
+    };
+    if ha_durata(t) && r.dove.in_pillola() {
+        s.push_str(&format!(" · {} s", r.per.secondi()));
+    }
+    if r.suono && suoni_possibili {
+        s.push_str(" · suono");
+    }
+    if r.focus && ha_focus(t) {
+        s.push_str(" · anche nel Focus");
+    }
+    s
 }
 
 /// Da dove viene il Non disturbare: `Focus` solo se il Focus è l'unica fonte (D8).
@@ -1180,6 +1297,139 @@ pub(crate) mod test {
         // «Focus finito» su «Niente» non passa: non entra da nessuna parte.
         let r = con_regola("focus-finito", ConfigRegola { dove: Some("niente".into()), ..ConfigRegola::default() });
         assert!(ammessi(&r, None, true).tipi.is_empty());
+    }
+
+    // ─── Impostazioni › Avvisi (H2, Task 5) ──────────────────────────────────
+
+    /// Le righe di serie: l'ordine di `TUTTI` senza i sei tipi di H3, H4 e H5, l'intestazione solo
+    /// sulla prima riga di ogni gruppo; il Focus spento toglie il suo gruppo; fuori da Windows
+    /// spariscono i due tipi solo Windows (e il gruppo SISTEMA con loro), non «Focus finito».
+    #[test]
+    fn righe_per_gruppo_e_presenza() {
+        use TipoAvviso::*;
+        let r = Regole::default();
+        let tutti_presenti = |_: TipoAvviso| true;
+        let righe_su_windows = righe(&r, tutti_presenti, None, true);
+        let tipi: Vec<TipoAvviso> = righe_su_windows.iter().map(|x| x.tipo).collect();
+        let attesi: Vec<TipoAvviso> = TUTTI.iter().copied().filter(|t| t.disponibile()).collect();
+        assert_eq!(attesi.len(), 16);
+        assert_eq!(tipi, attesi);
+        let intestazioni: Vec<(TipoAvviso, &str)> = righe_su_windows.iter().filter_map(|x| x.intestazione.map(|i| (x.tipo, i))).collect();
+        assert_eq!(
+            intestazioni,
+            [(Permesso, "AGENTI"), (NotificheCasa, "CASA"), (BatteriaScarica, "PC"), (FocusFinito, "FOCUS"), (Scorciatoia, "SISTEMA")]
+        );
+        assert!(righe_su_windows.iter().all(|x| !x.aperta), "nessuna riga aperta");
+        // Il Focus spento: niente «Focus finito» né gruppo FOCUS.
+        let senza_focus = righe(&r, |t| t.modulo() != "focus", None, true);
+        assert!(senza_focus.iter().all(|x| x.tipo != FocusFinito && x.intestazione != Some("FOCUS")));
+        assert_eq!(senza_focus.len(), 15);
+        // Fuori da Windows: niente cuffie né scorciatoia, ma il Focus esiste ovunque.
+        let altrove = righe(&r, tutti_presenti, None, false);
+        let tipi: Vec<TipoAvviso> = altrove.iter().map(|x| x.tipo).collect();
+        assert!(!tipi.contains(&Cuffie) && !tipi.contains(&Scorciatoia));
+        assert!(tipi.contains(&FocusFinito));
+        assert!(altrove.iter().all(|x| x.intestazione != Some("SISTEMA") && !x.con_suono), "fuori da Windows nessun «Suono»");
+        // La riga aperta e i controlli che mostra.
+        let aperte = righe(&r, tutti_presenti, Some(ClaudeAspetta), true);
+        let riga = |t: TipoAvviso| aperte.iter().find(|x| x.tipo == t).expect("la riga").clone();
+        assert_eq!(aperte.iter().filter(|x| x.aperta).count(), 1);
+        let aspetta = riga(ClaudeAspetta);
+        assert!(aspetta.aperta);
+        assert_eq!((aspetta.con_durata, aspetta.con_suono, aspetta.con_focus, aspetta.con_testo), (true, true, true, true));
+        let permesso = riga(Permesso);
+        assert_eq!((permesso.con_durata, permesso.con_suono, permesso.con_focus, permesso.con_testo), (false, true, false, true), "D12");
+        let finito = riga(ClaudeFinito);
+        assert_eq!((finito.con_durata, finito.con_focus, finito.con_testo), (false, true, false), "un fatto non ha «Per quanto»; Solo pillola, niente testo");
+        let focus = riga(FocusFinito);
+        assert_eq!((focus.con_durata, focus.con_focus, focus.con_testo), (false, false, false), "D12: passa sempre");
+        let casa = riga(NotificheCasa);
+        assert_eq!((casa.con_durata, casa.con_testo), (false, true), "Solo Windows: niente pillola");
+        // «Per quanto» solo dove «Dove» ha la pillola.
+        let solo_coda = con_regola("claude-errore", ConfigRegola { dove: Some("coda".into()), ..ConfigRegola::default() });
+        let errore = righe(&solo_coda, tutti_presenti, None, true).into_iter().find(|x| x.tipo == ClaudeErrore).expect("errore");
+        assert_eq!((errore.con_durata, errore.con_testo), (false, false));
+    }
+
+    /// I riassunti: la parola di «Dove», poi i secondi (con la pillola e un tipo che li ha), il
+    /// suono (se il sistema lo regge) e «anche nel Focus»; il permesso dice «Pillola, sempre».
+    #[test]
+    fn riassunti_esatti() {
+        use TipoAvviso::*;
+        let r = Regole::default();
+        let di = |t: TipoAvviso, regole: &Regole, suoni: bool| riassunto(t, &regole.regola(t), suoni);
+        assert_eq!(di(ClaudeAspetta, &r, true), "Pillola e Windows · 20 s");
+        assert_eq!(di(ClaudeFinito, &r, true), "Solo pillola");
+        assert_eq!(di(NotificheCasa, &r, true), "Solo Windows");
+        assert_eq!(di(Cuffie, &r, true), "Solo Coda");
+        assert_eq!(di(Permesso, &r, true), "Pillola, sempre · Windows");
+        assert_eq!(di(FocusFinito, &r, true), "Solo pillola", "passa sempre nel Focus, ma la riga non lo offre");
+        let mut c = ConfigAvvisi::default();
+        c.regole.insert("claude-aspetta".into(), ConfigRegola { secondi: Some(10), suono: Some(true), focus: Some(true), ..ConfigRegola::default() });
+        c.regole.insert("permesso".into(), ConfigRegola { suono: Some(true), ..ConfigRegola::default() });
+        let con_suono = Regole::da_config(&c);
+        assert_eq!(di(ClaudeAspetta, &con_suono, true), "Pillola e Windows · 10 s · suono · anche nel Focus");
+        assert_eq!(di(Permesso, &con_suono, true), "Pillola, sempre · Windows · suono");
+        // Senza suoni possibili nessun « · suono».
+        assert_eq!(di(ClaudeAspetta, &con_suono, false), "Pillola e Windows · 10 s · anche nel Focus");
+        assert_eq!(di(Permesso, &con_suono, false), "Pillola, sempre · Windows");
+        // Le righe portano il riassunto della loro regola.
+        let righe_con_suono = righe(&con_suono, |_| true, None, true);
+        assert_eq!(righe_con_suono[1].riassunto, "Pillola e Windows · 10 s · suono · anche nel Focus");
+        assert_eq!(CAMPI, ["dove", "durata", "suono", "focus", "testo"]);
+    }
+
+    /// H2-1, H2-3: dalle Impostazioni si cambia solo ciò che la riga offre, con un indice in
+    /// elenco; tutto il resto si ignora e le regole restano identiche.
+    #[test]
+    fn cambia_solo_le_scelte_offerte() {
+        use TipoAvviso::*;
+        let di_serie = Regole::default();
+        let mut r = di_serie.clone();
+        // «Dove» per indice fra le scelte del tipo: per Focus finito l'indice 1 è «Niente».
+        assert!(r.cambia(ClaudeAspetta, "dove", 2, true));
+        assert_eq!(r.regola(ClaudeAspetta).dove, Dove::Windows);
+        assert!(r.cambia(FocusFinito, "dove", 1, true));
+        assert_eq!(r.regola(FocusFinito).dove, Dove::Niente);
+        assert!(r.cambia(ClaudeErrore, "durata", 0, true));
+        assert_eq!(r.regola(ClaudeErrore).per, DurataLarga::S5);
+        assert!(r.cambia(ClaudeErrore, "suono", 1, true) && r.regola(ClaudeErrore).suono);
+        assert!(r.cambia(ClaudeErrore, "focus", 1, true) && r.regola(ClaudeErrore).focus);
+        assert!(r.cambia(ClaudeErrore, "testo", 1, true));
+        assert_eq!(r.regola(ClaudeErrore).testo, Testo::Fonte);
+        assert!(r.cambia(Permesso, "suono", 1, true) && r.regola(Permesso).suono, "il suono del permesso si sceglie");
+        assert!(r.cambia(Permesso, "testo", 1, true));
+        // Una scelta uguale non è un cambio.
+        assert!(!r.cambia(ClaudeErrore, "testo", 1, true));
+        // Ciò che la riga non offre.
+        let prima = r.clone();
+        let rifiutate: [(TipoAvviso, &str, i32); 16] = [
+            (Permesso, "dove", 0),
+            (Permesso, "dove", 3),
+            (Permesso, "durata", 0),
+            (Permesso, "focus", 0),
+            (FocusFinito, "focus", 0),
+            (FocusFinito, "durata", 0),
+            (FocusFinito, "dove", 2),
+            (ClaudeFinito, "durata", 0),
+            (MailNuove, "dove", 0),
+            (ClaudeAspetta, "colore", 0),
+            (ClaudeAspetta, "dove", 5),
+            (ClaudeAspetta, "dove", -1),
+            (ClaudeAspetta, "durata", 4),
+            (ClaudeAspetta, "suono", 2),
+            (ClaudeAspetta, "testo", 9),
+            (Cuffie, "dove", 0),
+        ];
+        for (t, campo, indice) in rifiutate {
+            let windows = t != Cuffie;
+            assert!(!r.cambia(t, campo, indice, windows), "{t:?} {campo} {indice}");
+            assert_eq!(r, prima, "{t:?} {campo} {indice}");
+        }
+        // Fuori da Windows il suono non si sceglie.
+        assert!(!r.cambia(ClaudeAspetta, "suono", 1, false));
+        assert_eq!(r, prima);
+        assert_ne!(r, di_serie);
     }
 
     #[test]

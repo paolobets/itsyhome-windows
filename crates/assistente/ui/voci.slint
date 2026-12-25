@@ -88,6 +88,34 @@ export struct SitoUi {
     acceso: bool,
 }
 
+// Una riga di Impostazioni › Avvisi (H2, Task 5; `avvisi::righe`, scritta da `con_avvisi`): un tipo
+// di avviso con la sua regola. `intestazione` è il gruppo, solo sulla prima riga di ogni gruppo
+// (vuota sulle altre). `dove` è la posizione in `scelte-dove`; `dove-fisso` (il Permesso) mostra
+// «Pillola, sempre» al posto del selettore, con la `nota`. `durata` è la posizione fra 5, 10, 20 e
+// 30 s, `testo` fra «Completo» e «Solo la fonte»; i `con-*` dicono quali controlli la riga aperta
+// mostra. I nomi per Narrator del «›» e di «Prova» li compone Rust.
+export struct RigaAvvisoUi {
+    id: string,
+    intestazione: string,
+    nome: string,
+    riassunto: string,
+    aperta: bool,
+    scelte-dove: [string],
+    dove: int,
+    dove-fisso: bool,
+    nota: string,
+    con-durata: bool,
+    durata: int,
+    con-suono: bool,
+    suono: bool,
+    con-focus: bool,
+    focus: bool,
+    con-testo: bool,
+    testo: int,
+    nome-apri: string,
+    nome-prova: string,
+}
+
 // Un compatto della fascia dell'Orologio (G0.3, `moduli::panoramica::Compatto`): un modulo senza
 // tessera che ha qualcosa da dire. Nome breve (≤ 8) e valore (la parola del tono, D3); il nome
 // per Narrator già composto in Rust («Prova 5, al lavoro, modulo 5 di 6»).

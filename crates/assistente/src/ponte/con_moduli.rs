@@ -212,7 +212,8 @@ impl Ponte {
 
     /// Gli interruttori di Impostazioni › Isola › Moduli dalla configurazione (solo le righe
     /// cambiate) e, nello stesso punto, `focus-acceso` di Impostazioni › Focus (G3.5): il Focus
-    /// spento con la finestra aperta rende subito inattiva la sezione.
+    /// spento con la finestra aperta rende subito inattiva la sezione. Anche le righe di
+    /// Impostazioni › Avvisi (H2, Task 5): un modulo spento toglie le sue.
     pub(super) fn scrivi_interruttori(&self) {
         let (voci, focus) = {
             let r = self.registro.borrow();
@@ -222,6 +223,7 @@ impl Ponte {
         if let Some(f) = self.finestra.borrow().upgrade().filter(|f| f.get_focus_acceso() != focus) {
             f.set_focus_acceso(focus);
         }
+        self.riempi_avvisi_aperta();
     }
 
     /// Riscrive le carte dal registro (solo le righe cambiate) e il tono dell'isola del pannello

@@ -2,10 +2,77 @@
 //! ricalcolano dalla configurazione all'avvio e a ogni modifica (Task 5). Il ponte le usa in
 //! `metti_voce_tipo` (che cosa fa una voce nuova) e in `scegli_pillola` (fatti e tipi ammessi).
 //! Il suono dei fatti (Task 4) passa da `avvisa_fatto`, con lo stesso `Suonatore` delle voci.
+//! Impostazioni › Avvisi (Task 5): `collega_avvisi` collega la sezione, `riempi_avvisi` scrive le
+//! righe, `cambia_avviso` controlla, salva e fa valere subito una scelta.
 
-use super::Ponte;
-use crate::avvisi::{self, ContestoAvviso, Regole, TipoAvviso};
+use super::{aggiorna_modello, Ponte};
+use crate::avvisi::{self, ContestoAvviso, Dove, DurataLarga, Regola, Regole, RigaAvviso, Testo, TipoAvviso};
+use crate::moduli::modulo::attivo;
+use crate::moduli::FOCUS;
+use crate::{FinestraImpostazioni, RigaAvvisoUi};
+use slint::{ModelRc, SharedString, VecModel};
 use std::time::Instant;
+
+/// La nota della riga del permesso (D12).
+pub(crate) const NOTA_PERMESSO: &str = "I permessi si vedono sempre: è una regola di sicurezza.";
+
+/// Il sistema regge i suoni e ha le sorgenti solo Windows (P7): in produzione solo Windows; nei
+/// test ovunque, perché le prove valgano uguali su ogni sistema della CI.
+const WINDOWS: bool = cfg!(any(windows, test));
+
+thread_local! {
+    /// Le parole di «Dove», un modello per ogni elenco di scelte (5, 2 o 1 voci), creato una volta
+    /// sola: `ModelRc` si confronta per identità, e un modello nuovo a ogni riga riscriverebbe
+    /// tutte le righe a ogni `riempi_avvisi`.
+    static SCELTE_DOVE: Vec<(&'static [Dove], ModelRc<SharedString>)> = [
+        avvisi::scelte_dove(TipoAvviso::ClaudeAspetta),
+        avvisi::scelte_dove(TipoAvviso::FocusFinito),
+        avvisi::scelte_dove(TipoAvviso::Permesso),
+    ]
+    .into_iter()
+    .map(|s| {
+        let parole: Vec<SharedString> = s.iter().map(|d| d.parola().into()).collect();
+        (s, ModelRc::new(VecModel::from(parole)))
+    })
+    .collect();
+}
+
+fn parole_dove(scelte: &'static [Dove]) -> ModelRc<SharedString> {
+    SCELTE_DOVE.with(|m| m.iter().find(|(s, _)| *s == scelte).map(|(_, modello)| modello.clone()).unwrap_or_default())
+}
+
+/// La riga per la finestra: la regola del tipo nelle posizioni dei selettori e i nomi per Narrator.
+pub(crate) fn riga_ui(r: &RigaAvviso, regola: &Regola) -> RigaAvvisoUi {
+    let t = r.tipo;
+    let scelte = avvisi::scelte_dove(t);
+    let posizione = |i: Option<usize>| i.map_or(0, |i| i as i32);
+    RigaAvvisoUi {
+        id: t.id().into(),
+        intestazione: r.intestazione.unwrap_or("").into(),
+        nome: t.nome().into(),
+        riassunto: r.riassunto.as_str().into(),
+        aperta: r.aperta,
+        scelte_dove: parole_dove(scelte),
+        dove: posizione(scelte.iter().position(|d| *d == regola.dove)),
+        dove_fisso: t == TipoAvviso::Permesso,
+        nota: if t == TipoAvviso::Permesso { NOTA_PERMESSO } else { "" }.into(),
+        con_durata: r.con_durata,
+        durata: posizione(DurataLarga::TUTTE.iter().position(|d| *d == regola.per)),
+        con_suono: r.con_suono,
+        suono: regola.suono,
+        con_focus: r.con_focus,
+        focus: regola.focus,
+        con_testo: r.con_testo,
+        testo: if regola.testo == Testo::Fonte { 1 } else { 0 },
+        nome_apri: format!("{} le regole di {}", if r.aperta { "Chiudi" } else { "Apri" }, t.nome()).into(),
+        nome_prova: format!("Prova: {}", t.nome()).into(),
+    }
+}
+
+/// Le righe per la finestra dalle regole (`avvisi::righe`, poi `riga_ui`).
+pub(crate) fn righe_ui(regole: &Regole, presente: impl Fn(TipoAvviso) -> bool, aperta: Option<TipoAvviso>, windows: bool) -> Vec<RigaAvvisoUi> {
+    avvisi::righe(regole, presente, aperta, windows).iter().map(|r| riga_ui(r, &regole.regola(r.tipo))).collect()
+}
 
 impl Ponte {
     /// Rilegge le regole dalla configurazione (`config.avvisi`) e le tiene in `regole_avvisi`.
@@ -13,6 +80,116 @@ impl Ponte {
     pub(crate) fn regole_avvisi_ricalcola(&self) {
         let regole = self.casa.con_config(|c| Regole::da_config(&c.avvisi));
         *self.regole_avvisi.borrow_mut() = regole;
+    }
+
+    /// Impostazioni › Avvisi (Task 5): le righe, gli interruttori generali e i comandi.
+    pub(crate) fn collega_avvisi(&self, f: &FinestraImpostazioni) {
+        f.set_suoni_disponibili(WINDOWS);
+        f.set_righe_avvisi(ModelRc::from(self.righe_avvisi.clone()));
+        self.riempi_avvisi(f);
+        f.on_cambia_avvisi_windows(|si| {
+            if let Some(p) = super::ponte() {
+                p.cambia_avvisi_generali(|c| c.notifiche_windows = si);
+            }
+        });
+        f.on_cambia_avvisi_suoni(|si| {
+            if let Some(p) = super::ponte() {
+                p.cambia_avvisi_generali(|c| c.suoni = si);
+            }
+        });
+        f.on_apri_avviso(|id| {
+            if let Some(p) = super::ponte() {
+                p.apri_avviso(&id);
+            }
+        });
+        f.on_cambia_avviso(|tipo, campo, indice| {
+            if let Some(p) = super::ponte() {
+                p.cambia_avviso(&tipo, &campo, indice);
+            }
+        });
+    }
+
+    /// Solo nei test: la finestra delle Impostazioni collegata come fa `collega_finestra` per la
+    /// sezione Avvisi (senza registro dell'avvio né Claude).
+    #[cfg(test)]
+    pub(crate) fn collega_avvisi_di_prova(&self, f: &FinestraImpostazioni) {
+        use slint::ComponentHandle;
+        *self.finestra.borrow_mut() = f.as_weak();
+        self.collega_avvisi(f);
+    }
+
+    /// Il modulo di un tipo c'è: Agenti, Casa, PC e Sistema sempre; il Focus solo se acceso.
+    fn modulo_degli_avvisi_presente(&self, t: TipoAvviso) -> bool {
+        match t.modulo() {
+            "focus" => {
+                let nel_registro = self.registro.borrow().moduli().iter().any(|m| m.id == FOCUS.id);
+                nel_registro && self.casa.con_config(|c| attivo(&c.moduli, FOCUS.id))
+            }
+            _ => true,
+        }
+    }
+
+    /// Scrive righe e interruttori generali nella finestra (solo ciò che è cambiato). Una riga
+    /// aperta che non c'è più (il Focus spento) si dimentica, così Esc chiude la finestra.
+    pub(crate) fn riempi_avvisi(&self, f: &FinestraImpostazioni) {
+        let regole = self.regole_avvisi.borrow().clone();
+        let presenti: Vec<TipoAvviso> = avvisi::TUTTI.iter().copied().filter(|t| self.modulo_degli_avvisi_presente(*t)).collect();
+        let mut aperta = self.avviso_aperto.get();
+        let righe = righe_ui(&regole, |t| presenti.contains(&t), aperta, WINDOWS);
+        if aperta.is_some_and(|t| !righe.iter().any(|r| r.id.as_str() == t.id())) {
+            aperta = None;
+            self.avviso_aperto.set(None);
+        }
+        aggiorna_modello(&self.righe_avvisi, righe);
+        let id_aperto = aperta.map_or("", |t| t.id());
+        if f.get_avviso_aperto().as_str() != id_aperto {
+            f.set_avviso_aperto(id_aperto.into());
+        }
+        if f.get_avvisi_windows() != regole.notifiche_windows {
+            f.set_avvisi_windows(regole.notifiche_windows);
+        }
+        if f.get_avvisi_suoni() != regole.suoni {
+            f.set_avvisi_suoni(regole.suoni);
+        }
+    }
+
+    /// La sezione Avvisi della finestra delle Impostazioni aperta, se c'è.
+    pub(crate) fn riempi_avvisi_aperta(&self) {
+        if let Some(f) = self.finestra.borrow().upgrade() {
+            self.riempi_avvisi(&f);
+        }
+    }
+
+    /// Il «›» di una riga: apre quella (e chiude l'altra); `""`, o un id che non è un tipo, chiude.
+    pub(crate) fn apri_avviso(&self, id: &str) {
+        self.avviso_aperto.set(TipoAvviso::da_id(id));
+        self.riempi_avvisi_aperta();
+    }
+
+    /// Un interruttore generale («Notifiche di Windows», «Suoni»): salvato e subito in uso.
+    fn cambia_avvisi_generali(&self, f: impl FnOnce(&mut casa_core::config::ConfigAvvisi)) {
+        self.casa.aggiorna_config(|c| f(&mut c.avvisi));
+        self.regole_avvisi_ricalcola();
+        self.aggiorna_umore();
+        self.riempi_avvisi_aperta();
+    }
+
+    /// Una scelta di una riga (H2-3): tipo (`da_id`), campo (`CAMPI`) e indice (fra le scelte che
+    /// la riga offre) si controllano; se qualcosa non va si ignora e le righe si riscrivono come
+    /// sono. Altrimenti la regola intera di quel tipo si salva (`scrivi_in`: il resto della
+    /// configurazione, anche ciò che questa versione non conosce, resta), le regole si rileggono e
+    /// la pillola si ricalcola subito: un fatto escluso dalla regola nuova sparisce.
+    pub(crate) fn cambia_avviso(&self, tipo: &str, campo: &str, indice: i32) {
+        let nuove = TipoAvviso::da_id(tipo).and_then(|t| {
+            let mut r = self.regole_avvisi.borrow().clone();
+            r.cambia(t, campo, indice, WINDOWS).then_some((t, r))
+        });
+        if let Some((t, r)) = nuove {
+            self.casa.aggiorna_config(|c| r.scrivi_in(t, &mut c.avvisi));
+            self.regole_avvisi_ricalcola();
+            self.aggiorna_umore();
+        }
+        self.riempi_avvisi_aperta();
     }
 
     /// Ciò che l'esito di un avviso deve sapere adesso: pannello, Non disturbare e se il sistema
@@ -537,6 +714,181 @@ mod test {
         // Ma non «Errore di Claude», che non ha «anche durante il Focus».
         metti_alle(&p, &errore("s7"), t + S(120));
         assert_eq!(suoni() - x0, 2);
+    }
+
+    // ─── Impostazioni › Avvisi (H2, Task 5) ──────────────────────────────────
+
+    /// La finestra delle Impostazioni collegata come fa `collega_finestra` per la sezione Avvisi.
+    fn finestra(p: &Ponte) -> FinestraImpostazioni {
+        use slint::ComponentHandle;
+        let f = FinestraImpostazioni::new().expect("impostazioni");
+        *p.finestra.borrow_mut() = f.as_weak();
+        p.collega_avvisi(&f);
+        f
+    }
+
+    fn righe_di(f: &FinestraImpostazioni) -> Vec<RigaAvvisoUi> {
+        use slint::Model;
+        f.get_righe_avvisi().iter().collect()
+    }
+
+    fn riga_di(f: &FinestraImpostazioni, id: &str) -> Option<RigaAvvisoUi> {
+        righe_di(f).into_iter().find(|r| r.id.as_str() == id)
+    }
+
+    fn indice_di(t: TipoAvviso, d: Dove) -> i32 {
+        avvisi::scelte_dove(t).iter().position(|x| *x == d).expect("una scelta del tipo") as i32
+    }
+
+    /// Una scelta dalla finestra si salva (la regola intera del tipo), vale subito nelle regole
+    /// del ponte e nella riga, e la voce successiva la segue: «Solo Windows» fa il toast e non
+    /// allarga la pillola.
+    #[test]
+    fn cambia_avviso_salva_e_vale_subito() {
+        let (_s, p, _pillola, _d) = ponte_di_prova();
+        let f = finestra(&p);
+        assert_eq!(riga_di(&f, "claude-aspetta").map(|r| r.riassunto.to_string()).as_deref(), Some("Pillola e Windows · 20 s"));
+        p.cambia_avviso("claude-aspetta", "dove", indice_di(TipoAvviso::ClaudeAspetta, Dove::Windows));
+        let salvata = p.casa().con_config(|c| c.avvisi.regole.get("claude-aspetta").cloned()).expect("la regola salvata");
+        assert_eq!(salvata.dove.as_deref(), Some("windows"));
+        assert_eq!((salvata.secondi, salvata.suono, salvata.focus, salvata.testo.as_deref()), (Some(20), Some(false), Some(false), Some("completo")), "la regola intera");
+        assert_eq!(p.regole_avvisi.borrow().regola(TipoAvviso::ClaudeAspetta).dove, Dove::Windows);
+        let riga = riga_di(&f, "claude-aspetta").expect("la riga");
+        assert_eq!((riga.riassunto.as_str(), riga.dove, riga.con_durata), ("Solo Windows", 2, false));
+        // La voce successiva: il toast sì, la pillola larga no.
+        let t = Instant::now();
+        let id = aspetta("s1");
+        let prima = toast();
+        p.metti_voce(voce(&id, Livello::Attenzione, Fonte::Claude, t), true);
+        assert_eq!(toast() - prima, 1, "Solo Windows: il toast");
+        assert_eq!(p.attese.borrow().larga(&id), None);
+        assert_eq!(mostra_a(&p, t + S(1)), Mostra::Riposo { puntino: Some(Livello::Attenzione) }, "la pillola non si allarga");
+        // Un interruttore: 1 acceso, 0 spento.
+        p.cambia_avviso("claude-errore", "suono", 1);
+        assert!(p.regole_avvisi.borrow().regola(TipoAvviso::ClaudeErrore).suono);
+        assert!(riga_di(&f, "claude-errore").is_some_and(|r| r.suono));
+        p.cambia_avviso("claude-errore", "suono", 0);
+        assert!(!p.regole_avvisi.borrow().regola(TipoAvviso::ClaudeErrore).suono);
+    }
+
+    /// H2-3: dalla finestra arrivano un tipo sconosciuto, un campo che non c'è, un indice fuori
+    /// elenco o «Dove» del permesso: configurazione e regole restano identiche e le righe si
+    /// riscrivono come sono.
+    #[test]
+    fn valori_fuori_elenco_dalla_ui_ignorati() {
+        let config = r#"{"avvisi": {"regole": {"claude-errore": {"dove": "coda", "futuro": 1}}}}"#;
+        let (_s, p, _pillola, _d) = ponte_di_prova_con(Some(config));
+        let f = finestra(&p);
+        let config_prima = p.casa().config();
+        let regole_prima = p.regole_avvisi.borrow().clone();
+        let righe_prima = righe_di(&f);
+        assert_eq!(riga_di(&f, "claude-errore").map(|r| r.riassunto.to_string()).as_deref(), Some("Solo Coda"));
+        let rifiutate: [(&str, &str, i32); 14] = [
+            ("boh", "dove", 0),
+            ("", "dove", 0),
+            ("CLAUDE-ASPETTA", "dove", 0),
+            ("claude-aspetta", "colore", 0),
+            ("claude-aspetta", "", 0),
+            ("claude-aspetta", "dove", 9),
+            ("claude-aspetta", "dove", -1),
+            ("claude-aspetta", "durata", 9),
+            ("claude-aspetta", "durata", -1),
+            ("claude-aspetta", "testo", 2),
+            ("permesso", "dove", 0),
+            ("permesso", "dove", 4),
+            ("permesso", "focus", 0),
+            ("mail-nuove", "dove", 0),
+        ];
+        for (tipo, campo, indice) in rifiutate {
+            p.cambia_avviso(tipo, campo, indice);
+            let chi = format!("{tipo:?} {campo:?} {indice}");
+            assert!(p.casa().config() == config_prima, "configurazione identica: {chi}");
+            assert_eq!(*p.regole_avvisi.borrow(), regole_prima, "{chi}");
+            assert_eq!(righe_di(&f), righe_prima, "{chi}");
+        }
+    }
+
+    /// Review Focus 5: una configurazione di una versione più nuova, con un tipo che questa non
+    /// conosce: una modifica a «Errore di Claude» lo lascia com'è, in memoria e sul disco.
+    #[test]
+    fn tipo_futuro_conservato_dopo_una_modifica() {
+        let config = r#"{"avvisi": {"regole": {
+            "tipo-del-2030": {"dove": "ologramma", "colore": "blu"},
+            "claude-errore": {"dove": "coda", "futuro": 1}
+        }}}"#;
+        let (s, p, pillola, d) = ponte_di_prova_con(Some(config));
+        let futuro_prima = p.casa().con_config(|c| c.avvisi.regole.get("tipo-del-2030").cloned()).expect("letto");
+        p.cambia_avviso("claude-errore", "testo", 1);
+        let (futuro, errore) = p.casa().con_config(|c| (c.avvisi.regole.get("tipo-del-2030").cloned(), c.avvisi.regole.get("claude-errore").cloned()));
+        assert_eq!(futuro, Some(futuro_prima), "il tipo di domani resta");
+        let errore = errore.expect("la regola cambiata");
+        assert_eq!((errore.dove.as_deref(), errore.testo.as_deref()), (Some("coda"), Some("fonte")));
+        assert_eq!(errore.extra.get("futuro"), Some(&serde_json::json!(1)), "il campo che non conosco resta");
+        // Sul disco: il servizio salva sul suo thread, e chiuderlo aspetta i salvataggi in coda.
+        drop((s, p, pillola));
+        let su_disco: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(d.path().join("assistente.json")).expect("sul disco")).expect("json");
+        let regole = &su_disco["avvisi"]["regole"];
+        assert_eq!(regole["tipo-del-2030"], serde_json::json!({ "dove": "ologramma", "colore": "blu" }));
+        assert_eq!(regole["claude-errore"]["testo"], "fonte");
+        assert_eq!(regole["claude-errore"]["futuro"], 1);
+    }
+
+    /// Una regola cambiata vale subito per la pillola (nota del Task 3): il fatto di «Claude ha
+    /// finito» in pillola sparisce appena la sua regola passa a «Solo Coda», senza aspettare un
+    /// altro ricalcolo.
+    #[test]
+    fn regola_cambiata_ricalcola_subito_la_pillola() {
+        let (_s, p, _pillola, _d) = ponte_di_prova();
+        p.claude_evento(ev("s1", TipoEvento::UserPromptSubmit), 1, Instant::now());
+        p.claude_evento(ev("s1", TipoEvento::Stop), 2, Instant::now());
+        let mostrato = |p: &Ponte| p.mostrato.borrow().as_ref().map(|v| v.mostra.clone());
+        assert!(matches!(mostrato(&p), Some(Mostra::Fatto { .. })), "di serie il fatto è in pillola");
+        p.cambia_avviso("claude-finito", "dove", indice_di(TipoAvviso::ClaudeFinito, Dove::Coda));
+        assert!(!matches!(mostrato(&p), Some(Mostra::Fatto { .. })), "sparito subito: {:?}", mostrato(&p));
+    }
+
+    /// Una riga sola aperta; il modulo spento (il Focus) toglie le sue righe, anche quella aperta,
+    /// e riacceso le rimette (`scrivi_interruttori`).
+    #[test]
+    fn riga_aperta_e_modulo_spento() {
+        let (_s, p, _pillola, _d) = ponte_di_prova();
+        let f = finestra(&p);
+        assert!(riga_di(&f, "focus-finito").is_some(), "il Focus acceso ha la sua riga");
+        assert_eq!(f.get_avviso_aperto().as_str(), "");
+        p.apri_avviso("claude-aspetta");
+        p.apri_avviso("focus-finito");
+        let aperte: Vec<String> = righe_di(&f).iter().filter(|r| r.aperta).map(|r| r.id.to_string()).collect();
+        assert_eq!(aperte, ["focus-finito"], "una sola alla volta");
+        assert_eq!(f.get_avviso_aperto().as_str(), "focus-finito");
+        assert_eq!(riga_di(&f, "focus-finito").map(|r| r.nome_apri.to_string()).as_deref(), Some("Chiudi le regole di Focus finito"));
+        p.cambia_modulo_attivo("focus", false);
+        assert!(riga_di(&f, "focus-finito").is_none(), "spento, la riga non c'è");
+        assert_eq!(f.get_avviso_aperto().as_str(), "", "e la riga aperta si dimentica");
+        p.cambia_modulo_attivo("focus", true);
+        assert!(riga_di(&f, "focus-finito").is_some_and(|r| !r.aperta));
+        p.apri_avviso("claude-aspetta");
+        p.apri_avviso("");
+        assert!(righe_di(&f).iter().all(|r| !r.aperta));
+        // La finestra chiusa dimentica la riga aperta.
+        p.apri_avviso("permesso");
+        p.finestra_chiusa();
+        assert_eq!(p.avviso_aperto.get(), None);
+    }
+
+    /// Gli interruttori generali si salvano e valgono subito.
+    #[test]
+    fn interruttori_generali_salvati() {
+        let (_s, p, _pillola, _d) = ponte_di_prova();
+        let f = finestra(&p);
+        assert!(f.get_avvisi_windows() && !f.get_avvisi_suoni());
+        assert_eq!(f.get_suoni_disponibili(), WINDOWS);
+        p.cambia_avvisi_generali(|c| c.notifiche_windows = false);
+        assert!(!p.casa().con_config(|c| c.avvisi.notifiche_windows));
+        assert!(!p.regole_avvisi.borrow().notifiche_windows);
+        assert!(!f.get_avvisi_windows());
+        let prima = toast();
+        p.metti_voce(voce(&aspetta("s1"), Livello::Attenzione, Fonte::Claude, Instant::now()), true);
+        assert_eq!(toast(), prima, "«Notifiche di Windows» spento: nessun toast");
     }
 
     /// Una voce bloccante si annuncia sempre ai servizi (esce dalla ritirata), anche con un
