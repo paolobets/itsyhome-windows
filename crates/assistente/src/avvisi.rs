@@ -525,6 +525,10 @@ pub fn righe(regole: &Regole, presente: impl Fn(TipoAvviso) -> bool, aperta: Opt
 /// (con la pillola, per un tipo che ha la durata), « · suono» (se il sistema lo regge) e « · anche
 /// nel Focus» (dove la riga lo offre). Il permesso: «Pillola, sempre · Windows» (spec §3.6).
 pub fn riassunto(t: TipoAvviso, r: &Regola, suoni_possibili: bool) -> String {
+    // Con «Niente» non suona e non passa mai: il riassunto non promette altro.
+    if t != TipoAvviso::Permesso && r.dove == Dove::Niente {
+        return r.dove.parola().to_owned();
+    }
     let mut s = if t == TipoAvviso::Permesso {
         "Pillola, sempre · Windows".to_owned()
     } else {
@@ -1410,6 +1414,22 @@ pub(crate) mod test {
         let righe_con_suono = righe(&con_suono, |_| true, None, true);
         assert_eq!(righe_con_suono[1].riassunto, "Pillola e Windows · 10 s · suono · anche nel Focus");
         assert_eq!(CAMPI, ["dove", "durata", "suono", "focus", "testo"]);
+    }
+
+    /// Revisione finale H2 (m1): con «Niente» il riassunto dice solo «Niente», anche con suono e
+    /// Focus accesi nella regola (con «Niente» non suona e non passa mai).
+    #[test]
+    fn riassunto_niente_senza_promesse() {
+        use TipoAvviso::*;
+        let mut c = ConfigAvvisi::default();
+        c.regole.insert(
+            "claude-errore".into(),
+            ConfigRegola { dove: Some("niente".into()), suono: Some(true), focus: Some(true), ..ConfigRegola::default() },
+        );
+        let r = Regole::da_config(&c);
+        assert_eq!(r.regola(ClaudeErrore).dove, Dove::Niente);
+        assert_eq!(riassunto(ClaudeErrore, &r.regola(ClaudeErrore), true), "Niente");
+        assert_eq!(riassunto(ClaudeErrore, &r.regola(ClaudeErrore), false), "Niente");
     }
 
     /// H2-1, H2-3: dalle Impostazioni si cambia solo ciò che la riga offre, con un indice in
