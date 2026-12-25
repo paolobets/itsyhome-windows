@@ -1698,6 +1698,9 @@ impl Ponte {
         // ha per chiave il solo id: la loro fine la tiene il modulo. Prima dei visti, così il ponte
         // ne fa la sfumatura come per quelli di Agenti.
         fatti.extend(self.moduli_vivi.borrow().iter().flat_map(|m| m.fatti(ora)));
+        // Il fatto finto della «Prova» (H2, Task 6, P19), finché dura: anche lui prima dei visti,
+        // così sfuma come gli altri.
+        fatti.extend(self.fatto_di_prova_alle(ora));
         let stesso = |a: &crate::arbitro::Fatto, b: &crate::arbitro::Fatto| a.id == b.id && a.finito == b.finito;
         {
             let mut visti = self.fatti_visti.borrow_mut();

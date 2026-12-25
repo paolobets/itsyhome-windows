@@ -16562,4 +16562,26 @@ mod avvisi {
         assert_eq!(salvato("suoni"), serde_json::json!(true));
         assert_eq!(suoni.accessible_checked(), Some(true));
     }
+
+    /// H2, Task 6: Tab arriva a «Prova» di «Casa irraggiungibile», che Narrator chiama «Prova: Casa
+    /// irraggiungibile»; Invio chiama `prova-avviso` con l'id del tipo.
+    #[test]
+    fn pulsante_prova() {
+        use slint::platform::Key;
+        let f = scheda_avvisi(true);
+        let prove = std::rc::Rc::new(std::cell::RefCell::new(Vec::<String>::new()));
+        let c = prove.clone();
+        f.on_prova_avviso(move |id| c.borrow_mut().push(id.to_string()));
+        let nome = "Prova: Casa irraggiungibile";
+        assert!(di_ruolo(&f, nome, AccessibleRole::Button).is_some(), "il nome per Narrator");
+        for _ in 0..80 {
+            if etichetta_col_fuoco(&f) == nome {
+                break;
+            }
+            tasto(&f, Key::Tab);
+        }
+        assert_eq!(etichetta_col_fuoco(&f), nome, "Tab arriva a «Prova»");
+        tasto(&f, Key::Return);
+        assert_eq!(*prove.borrow(), ["casa-irraggiungibile"]);
+    }
 }

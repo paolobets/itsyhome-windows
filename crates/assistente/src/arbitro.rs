@@ -12,7 +12,7 @@
 //! per l'attenzione e mai per gli altri livelli); lo stesso **modulo** non la riallarga prima di
 //! `RIALLARGA_DOPO` (il limite è per modulo, non globale).
 
-use crate::attenzione::{Attese, Livello, Voce};
+use crate::attenzione::{Attese, Livello, Voce, PREFISSO_PROVA};
 use crate::avvisi::TipoAvviso;
 use std::cmp::Reverse;
 use std::collections::HashMap;
@@ -52,6 +52,12 @@ impl Ammessi {
     pub fn passa_fatto(&self, modulo: &str) -> bool {
         crate::avvisi::tipo_di_fatto(modulo).is_some_and(|t| self.tipi.contains(&t))
     }
+}
+
+/// La voce è la «Prova» di un tipo (`prova.<id di un TipoAvviso>`, H2 D19); non `prova.avviso` di
+/// `--prova-avviso` né le altre voci di fonte Prova.
+fn prova_di_un_tipo(id: &str) -> bool {
+    id.strip_prefix(PREFISSO_PROVA).and_then(TipoAvviso::da_id).is_some()
 }
 
 /// Un lavoro in corso di un modulo (per ora le sessioni di Claude Code).
@@ -125,14 +131,15 @@ impl Arbitro {
 
     /// Una voce è «nuova» se allarga ancora (non vista, più giovane della durata del suo accanto)
     /// e il suo modulo non ha allargato nei `RIALLARGA_DOPO` prima della sua creazione (o è proprio
-    /// quella mostrata).
+    /// quella mostrata). Il limite non vale per la «Prova» di un tipo (H2, D19): le prove hanno
+    /// tutte il modulo «prova», e una seconda prova di un altro tipo non allargherebbe.
     fn e_nuova(&self, attese: &Attese, v: &Voce, ora: Instant) -> bool {
         if Self::durata_larga(attese, v, ora).is_none() {
             return false;
         }
         match self.allargate.get(v.fonte.modulo()) {
             None => true,
-            Some(&quando) => quando == v.creata || v.creata.saturating_duration_since(quando) >= RIALLARGA_DOPO,
+            Some(&quando) => quando == v.creata || prova_di_un_tipo(&v.id) || v.creata.saturating_duration_since(quando) >= RIALLARGA_DOPO,
         }
     }
 
@@ -262,6 +269,25 @@ mod test {
             a.metti(v);
         }
         a
+    }
+
+    /// H2, D19: due «Prove» di tipi diversi allargano entrambe (il modulo «prova» non ha il limite
+    /// `RIALLARGA_DOPO` per loro); `prova.avviso` di `--prova-avviso` tiene il limite di sempre.
+    #[test]
+    fn la_prova_di_un_tipo_non_ha_il_limite_per_modulo() {
+        let t = Instant::now();
+        let prova = |id: &str, creata| di(Fonte::Prova, id, Livello::Attenzione, creata);
+        let mut arb = Arbitro::default();
+        let a = attese(vec![prova("prova.claude-aspetta", t)]);
+        assert_eq!(arb.scegli(&a, &[], &[], &[], false, t), Mostra::Attenzione { voce_id: "prova.claude-aspetta".into() });
+        let a = attese(vec![prova("prova.claude-aspetta", t), prova("prova.casa-irraggiungibile", t + S(2))]);
+        assert_eq!(arb.scegli(&a, &[], &[], &[], false, t + S(2)), Mostra::Attenzione { voce_id: "prova.casa-irraggiungibile".into() });
+        let a = attese(vec![prova("prova.casa-irraggiungibile", t + S(2)), prova(crate::attenzione::ID_PROVA, t + S(4))]);
+        assert_eq!(
+            arb.scegli(&a, &[], &[], &[], false, t + S(4)),
+            Mostra::Attenzione { voce_id: "prova.casa-irraggiungibile".into() },
+            "`prova.avviso` aspetta i 10 minuti"
+        );
     }
 
     fn attivita(modulo: &'static str, id: &str, iniziata: Instant) -> Attivita {

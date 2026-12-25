@@ -378,6 +378,9 @@ pub const PULSANTE_ARCHIVIA: &str = "archivia";
 /// Prefisso delle voci delle notifiche persistenti di HA: `casa.notifica.<notification_id>`.
 pub const PREFISSO_NOTIFICA: &str = "casa.notifica.";
 pub const ID_PROVA: &str = "prova.avviso";
+/// Prefisso delle voci di prova: `prova.avviso` di `--prova-avviso` e `prova.<id del tipo>` della
+/// «Prova» di Impostazioni › Avvisi (H2, D19).
+pub const PREFISSO_PROVA: &str = "prova.";
 /// Pulsante della pillola al posto di un consenso col testo tagliato: apre il pannello sulla voce.
 pub const PULSANTE_APRI: &str = "apri";
 /// Voci dei servizi di sistema (scorciatoia occupata): «Archivia» le toglie.
@@ -610,6 +613,25 @@ pub fn voce_di_prova(livello: Livello, lungo: bool, ora: Instant) -> Voce {
         pulsanti: vec![Pulsante::new("nega", "Nega"), Pulsante::delicato("consenti", "Consenti")],
         creata: ora,
         // La voce di prova non porta i dati di un permesso: il componente mostra titolo e dettaglio.
+        permesso: None,
+        // Le voci di prova non hanno una pagina: la Coda le mostra.
+        destinazione: "coda",
+        raggruppa_come: None,
+    }
+}
+
+/// La voce di prova di un tipo (D19, H2-5): fonte Prova, id `prova.<id del tipo>`, livello del tipo,
+/// destinazione "coda", solo «Archivia», mai dati di permesso.
+pub fn voce_di_prova_tipo(t: TipoAvviso, ora: Instant) -> Voce {
+    Voce {
+        id: format!("{PREFISSO_PROVA}{}", t.id()),
+        livello: t.livello(),
+        fonte: Fonte::Prova,
+        titolo: format!("Prova · {}", t.nome()),
+        dettaglio: "Così arriva un avviso di questo tipo. Archivialo quando vuoi.".into(),
+        // Solo «Archivia», mai un pulsante delicato: la prova non finge un permesso (H2-5).
+        pulsanti: vec![Pulsante::new(PULSANTE_ARCHIVIA, crate::coda::VERBO_TOGLI)],
+        creata: ora,
         permesso: None,
         // Le voci di prova non hanno una pagina: la Coda le mostra.
         destinazione: "coda",
@@ -924,6 +946,40 @@ pub(crate) mod test {
         assert_eq!(Livello::Attenzione.parola(), "Guarda presto");
         assert_eq!(Livello::Informazione.parola(), "Quando vuoi");
         assert_eq!(voce_di_prova(Livello::Bloccante, false, Instant::now()).titolo, "Avviso di prova: aspetta te");
+    }
+
+    /// H2-5 (test nuovo accanto a quelli di `voce_di_prova`, che restano identici): la «Prova» di
+    /// ogni tipo non finge un permesso. Fonte Prova, nessun dato di permesso, il solo «Archivia»
+    /// (nessun pulsante delicato), id `prova.<id>` (mai `claude.permesso.`), destinazione Coda e il
+    /// livello del tipo. «Focus finito» non ha voce (solo il fatto, nel ponte).
+    #[test]
+    fn prova_di_ogni_tipo_senza_permesso_ne_consenti() {
+        let t = Instant::now();
+        for tipo in crate::avvisi::TUTTI.into_iter().filter(|x| *x != TipoAvviso::FocusFinito) {
+            let v = voce_di_prova_tipo(tipo, t);
+            let chi = format!("{tipo:?}");
+            assert_eq!(v.fonte, Fonte::Prova, "{chi}");
+            assert_eq!(v.permesso, None, "{chi}");
+            assert_eq!(v.pulsanti, [Pulsante::new(PULSANTE_ARCHIVIA, "Archivia")], "{chi}");
+            assert!(v.pulsanti.iter().all(|p| !p.delicato), "{chi}");
+            assert_eq!(v.id, format!("prova.{}", tipo.id()), "{chi}");
+            assert!(v.id.starts_with(PREFISSO_PROVA) && !v.id.starts_with(crate::claude::PREFISSO_PERMESSO), "{chi}");
+            assert_eq!(v.destinazione, "coda", "{chi}");
+            assert_eq!(v.livello, tipo.livello(), "{chi}");
+            assert_eq!(v.titolo, format!("Prova · {}", tipo.nome()), "{chi}");
+            assert_eq!(v.dettaglio, "Così arriva un avviso di questo tipo. Archivialo quando vuoi.", "{chi}");
+            assert_eq!((v.creata, v.raggruppa_come.as_deref()), (t, None), "{chi}");
+        }
+        // Quella del Permesso è bloccante, e il suo toast non dice «chiede un permesso».
+        let permesso = voce_di_prova_tipo(TipoAvviso::Permesso, t);
+        assert_eq!(permesso.livello, Livello::Bloccante);
+        let (titolo, dettaglio) = testo_notifica(&permesso);
+        assert_eq!(titolo, "Prova · Permesso di Claude");
+        assert!(!titolo.contains("chiede un permesso") && !dettaglio.contains("chiede un permesso"));
+        for pieno in [true, false] {
+            let (titolo, dettaglio) = crate::avvisi::testo_notifica_con(&permesso, Some(TipoAvviso::Permesso), pieno);
+            assert!(!titolo.contains("chiede un permesso") && !dettaglio.contains("chiede un permesso"), "pieno={pieno}");
+        }
     }
 
     #[test]

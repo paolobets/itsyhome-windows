@@ -4,17 +4,28 @@
 //! Il suono dei fatti (Task 4) passa da `avvisa_fatto`, con lo stesso `Suonatore` delle voci.
 //! Impostazioni › Avvisi (Task 5): `collega_avvisi` collega la sezione, `riempi_avvisi` scrive le
 //! righe, `cambia_avviso` controlla, salva e fa valere subito una scelta.
+//! «Prova» (Task 6, D19): `prova_tipo` arma la sveglia singola dei 2 s, `prova_scatta_alle` mette
+//! la voce di prova come una voce vera del suo tipo (e il fatto finto per i tipi che sono fatti).
 
 use super::{aggiorna_modello, Ponte};
+use crate::arbitro::Fatto;
+use crate::attenzione;
 use crate::avvisi::{self, ContestoAvviso, Dove, DurataLarga, Regola, Regole, RigaAvviso, Testo, TipoAvviso};
 use crate::moduli::modulo::attivo;
 use crate::moduli::FOCUS;
 use crate::{FinestraImpostazioni, RigaAvvisoUi};
 use slint::{ModelRc, SharedString, VecModel};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 /// La nota della riga del permesso (D12).
 pub(crate) const NOTA_PERMESSO: &str = "I permessi si vedono sempre: è una regola di sicurezza.";
+
+/// Dopo quanto arriva la «Prova» (D19).
+pub(crate) const PROVA_DOPO: Duration = Duration::from_secs(2);
+/// Per quanto resta il fatto finto della «Prova» di «Claude ha finito» e di «Focus finito» (D19).
+pub(crate) const FATTO_DI_PROVA_PER: Duration = Duration::from_secs(30);
+/// Il resto del fatto di prova, accanto al suo nome nella pillola.
+const RESTO_FATTO_DI_PROVA: &str = "avviso di prova";
 
 /// Il sistema regge i suoni e ha le sorgenti solo Windows (P7): in produzione solo Windows; nei
 /// test ovunque, perché le prove valgano uguali su ogni sistema della CI.
@@ -105,6 +116,11 @@ impl Ponte {
         f.on_cambia_avviso(|tipo, campo, indice| {
             if let Some(p) = super::ponte() {
                 p.cambia_avviso(&tipo, &campo, indice);
+            }
+        });
+        f.on_prova_avviso(|id| {
+            if let Some(p) = super::ponte() {
+                p.prova_dalla_finestra(&id);
             }
         });
     }
@@ -210,6 +226,64 @@ impl Ponte {
         if in_pillola && e.suono && self.suonatore.borrow_mut().concedi(ora) {
             crate::sistema::suoni::suona();
         }
+    }
+
+    /// «Prova» di una riga (H2-3): vale solo per un tipo che ha una riga adesso (disponibile, col
+    /// modulo presente, e sul sistema giusto); qualunque altro id dalla finestra si ignora.
+    pub(crate) fn prova_dalla_finestra(&self, id: &str) {
+        let Some(t) = TipoAvviso::da_id(id) else { return };
+        let ha_riga = {
+            let regole = self.regole_avvisi.borrow();
+            avvisi::righe(&regole, |x| self.modulo_degli_avvisi_presente(x), None, WINDOWS).iter().any(|r| r.tipo == t)
+        };
+        if ha_riga {
+            self.prova_tipo(t);
+        }
+    }
+
+    /// La «Prova» di un tipo (D19): una sveglia singola di 2 s, che sostituisce quella di una prova
+    /// precedente non ancora arrivata; allo scadere `prova_scatta_alle`.
+    pub(crate) fn prova_tipo(&self, t: TipoAvviso) {
+        self.prova_in_arrivo.set(Some(t));
+        self.sveglia_prova.start(slint::TimerMode::SingleShot, PROVA_DOPO, || {
+            if let Some(p) = super::ponte() {
+                p.prova_scatta_alle(Instant::now());
+            }
+        });
+    }
+
+    /// La prova in arrivo scatta all'ora `ora` (P6: l'ora la dà il chiamante, la sveglia o i test).
+    /// La voce `prova.<id>` ancora in attesa si toglie prima, così la nuova è una novità con
+    /// pillola, toast e suono; poi entra come una voce vera del suo tipo (`metti_voce_tipo_alle`).
+    /// I due tipi che sono fatti hanno anche il fatto finto per 30 s; «Focus finito» ha **solo**
+    /// quello, e il suo suono passa da `avvisa_fatto` (P19: per «Claude ha finito» suona la voce).
+    pub(crate) fn prova_scatta_alle(&self, ora: Instant) {
+        self.sveglia_prova.stop();
+        let Some(t) = self.prova_in_arrivo.take() else { return };
+        let v = attenzione::voce_di_prova_tipo(t, ora);
+        self.togli_voce(&v.id);
+        if t.e_fatto() {
+            let fatto = Fatto { modulo: t.modulo(), id: v.id.clone(), nome: v.titolo.clone(), resto: RESTO_FATTO_DI_PROVA.into(), durata: None, finito: ora, visto_alle: None };
+            *self.fatto_di_prova.borrow_mut() = Some((fatto, ora + FATTO_DI_PROVA_PER));
+            self.sveglia_fatto_di_prova.start(slint::TimerMode::SingleShot, FATTO_DI_PROVA_PER, || {
+                if let Some(p) = super::ponte() {
+                    p.fatto_di_prova.borrow_mut().take();
+                    p.aggiorna_umore();
+                }
+            });
+        }
+        if t == TipoAvviso::FocusFinito {
+            self.avvisa_fatto(t, ora);
+            self.aggiorna_umore_a(ora);
+        } else {
+            self.metti_voce_tipo_alle(v, Some(t), true, ora);
+        }
+    }
+
+    /// Il fatto di prova, se c'è ancora a `ora` (la sua fine è 30 s dopo lo scatto): lo aggiunge ai
+    /// fatti `attivita_e_fatti`, prima dei visti, così sfuma come gli altri (P19).
+    pub(crate) fn fatto_di_prova_alle(&self, ora: Instant) -> Option<Fatto> {
+        self.fatto_di_prova.borrow().as_ref().filter(|(_, fine)| ora < *fine).map(|(f, _)| f.clone())
     }
 }
 
@@ -903,5 +977,151 @@ mod test {
         assert!(!crate::ponte::annuncia_arrivo(false, Livello::Bloccante, &nascosto));
         let visibile = Accanto { nascosta: false, ..nascosto };
         assert!(crate::ponte::annuncia_arrivo(true, Livello::Informazione, &visibile));
+    }
+
+    // ─── «Prova» per ogni tipo (H2, Task 6) ──────────────────────────────────
+
+    /// Fa passare `ms` millisecondi sull'orologio finto di Slint e fa scattare le sveglie scadute.
+    fn avanza(ms: u64) {
+        slint::platform::update_timers_and_animations();
+        i_slint_backend_testing::mock_elapsed_time(Duration::from_millis(ms));
+        slint::platform::update_timers_and_animations();
+    }
+
+    /// Le voci di prova in attesa (nascoste comprese).
+    fn voci_di_prova(p: &Ponte) -> Vec<String> {
+        p.attese.borrow().ids_con_prefisso(attenzione::PREFISSO_PROVA)
+    }
+
+    /// D19: la prova arriva dopo 2 s (la sveglia vera, sull'orologio finto di Slint) con l'esito di
+    /// una voce vera: di serie «Claude ti aspetta» allarga la pillola e fa un toast; con «Solo
+    /// Windows» il toast sì, la pillola no. Una seconda prova prima dei 2 s sostituisce la prima.
+    #[test]
+    fn prova_arriva_dopo_due_secondi_col_suo_esito() {
+        let (_s, p, _pillola, _d) = ponte_di_prova();
+        let id = "prova.claude-aspetta";
+        let prima = toast();
+        p.prova_tipo(TipoAvviso::ClaudeAspetta);
+        avanza(1_900);
+        assert!(!presente(&p, id), "a 1,9 s niente");
+        assert_eq!(toast(), prima);
+        avanza(100);
+        assert!(in_coda(&p, id), "a 2 s la voce");
+        assert_eq!(p.attese.borrow().tipo(id), Some(TipoAvviso::ClaudeAspetta));
+        assert_eq!(toast() - prima, 1, "un toast");
+        assert_eq!(mostra_a(&p, Instant::now()), Mostra::Attenzione { voce_id: id.into() }, "la pillola larga");
+        // «Solo Windows»: il toast sì, la pillola non si allarga.
+        regola(&p, "claude-aspetta", dove("windows"));
+        let t = Instant::now();
+        p.prova_tipo(TipoAvviso::ClaudeAspetta);
+        p.prova_scatta_alle(t);
+        assert_eq!(toast() - prima, 2, "Solo Windows: il toast");
+        assert!(in_coda(&p, id));
+        assert_eq!(mostra_a(&p, t + S(1)), Mostra::Riposo { puntino: Some(Livello::Attenzione) }, "la pillola non si allarga");
+        // Una seconda prova prima dei 2 s sostituisce la prima: arriva solo la seconda, 2 s dopo.
+        p.togli_voce(id);
+        p.prova_tipo(TipoAvviso::ClaudeAspetta);
+        avanza(1_000);
+        p.prova_tipo(TipoAvviso::CasaIrraggiungibile);
+        avanza(1_000);
+        assert!(voci_di_prova(&p).is_empty(), "la sveglia è ripartita dalla seconda prova");
+        avanza(1_000);
+        assert_eq!(voci_di_prova(&p), ["prova.casa-irraggiungibile"], "una voce sola");
+        assert!(!p.sveglia_prova.running(), "nessuna sveglia resta accesa");
+    }
+
+    /// D19: due prove di fila, di tipi diversi, allargano entrambe (il limite per modulo non vale per
+    /// le prove, che hanno tutte il modulo «prova»); la stessa prova ripetuta con la prima ancora in
+    /// attesa toglie quella vecchia, e la nuova fa di nuovo toast e pillola.
+    #[test]
+    fn due_prove_di_fila() {
+        let (_s, p, _pillola, _d) = ponte_di_prova();
+        let t = Instant::now();
+        let prima = toast();
+        p.prova_tipo(TipoAvviso::ClaudeAspetta);
+        p.prova_scatta_alle(t + S(2));
+        assert_eq!(mostra_a(&p, t + S(2)), Mostra::Attenzione { voce_id: "prova.claude-aspetta".into() });
+        assert_eq!(toast() - prima, 1);
+        p.prova_tipo(TipoAvviso::CasaIrraggiungibile);
+        p.prova_scatta_alle(t + S(4));
+        assert_eq!(mostra_a(&p, t + S(4)), Mostra::Attenzione { voce_id: "prova.casa-irraggiungibile".into() }, "anche la seconda è larga");
+        assert_eq!(toast() - prima, 2);
+        p.prova_tipo(TipoAvviso::ClaudeAspetta);
+        p.prova_scatta_alle(t + S(6));
+        assert_eq!(voci_di_prova(&p).len(), 2, "la vecchia si è tolta: una voce per tipo");
+        assert_eq!(p.attese.borrow().voce("prova.claude-aspetta").map(|v| v.creata), Some(t + S(6)), "è la nuova");
+        assert_eq!(toast() - prima, 3, "di nuovo il toast");
+        assert_eq!(mostra_a(&p, t + S(6)), Mostra::Attenzione { voce_id: "prova.claude-aspetta".into() }, "e di nuovo la pillola");
+    }
+
+    /// Review Focus 4: una prova mentre c'è un permesso vero. La pillola resta sul permesso vero, il
+    /// bloccante più vecchio, con la prova fra gli «altri»; la prova non ha né dati di permesso né
+    /// «Consenti»; il suo «Archivia» toglie solo lei.
+    #[test]
+    fn prova_non_copre_un_permesso_vero() {
+        let (_s, p, _pillola, _d) = ponte_di_prova();
+        let t = Instant::now();
+        p.claude_permesso(7, chiede("s1"), None, 1, t);
+        let vero = claude::id_voce_permesso(7);
+        p.prova_tipo(TipoAvviso::Permesso);
+        p.prova_scatta_alle(t + S(2));
+        let prova = "prova.permesso";
+        assert!(in_coda(&p, prova) && in_coda(&p, &vero));
+        assert_eq!(p.attese.borrow().tipo(prova), Some(TipoAvviso::Permesso));
+        assert_eq!(mostra_a(&p, t + S(3)), Mostra::Bloccante { voce_id: vero.clone(), altri: 1 });
+        let v = p.attese.borrow().voce(prova).cloned().expect("la prova");
+        assert_eq!((v.permesso, v.pulsanti.len(), v.pulsanti.iter().any(|b| b.delicato)), (None, 1, false));
+        p.azione(prova, attenzione::PULSANTE_ARCHIVIA);
+        assert!(!presente(&p, prova), "la prova se ne va");
+        assert!(in_coda(&p, &vero), "il permesso vero resta");
+        assert_eq!(mostra_a(&p, t + S(4)), Mostra::Bloccante { voce_id: vero, altri: 0 });
+    }
+
+    /// D19, P19: «Focus finito» ha solo il fatto finto, per 30 s, nessuna voce nella Coda, e il suo
+    /// suono passa da `avvisa_fatto`; un clic sulla pillola porta alla Coda. «Claude ha finito» ha la
+    /// voce nella Coda (che non si allarga) e il fatto in pillola, col nome «Prova · …».
+    #[test]
+    fn prova_di_un_fatto_per_trenta_secondi() {
+        let config = r#"{"avvisi": {"suoni": true, "regole": {"focus-finito": {"suono": true}, "claude-finito": {"suono": true}}}}"#;
+        let (_s, p, _pillola, _d) = ponte_di_prova_con(Some(config));
+        let t = Instant::now();
+        let x0 = suoni();
+        p.prova_tipo(TipoAvviso::FocusFinito);
+        p.prova_scatta_alle(t + S(2));
+        assert!(matches!(mostra_a(&p, t + S(2)), Mostra::Fatto { ref id, .. } if id == "prova.focus-finito"));
+        assert_eq!(p.mostrato.borrow().as_ref().map(|v| v.nome.clone()).as_deref(), Some("Prova · Focus finito"));
+        assert_eq!(p.apertura_dalla_pillola(true), crate::ponte::DallaPillola::Vista("coda"), "il clic porta alla Coda");
+        assert!(voci_di_prova(&p).is_empty(), "nessuna voce nella Coda");
+        assert_eq!(suoni() - x0, 1, "il suono del fatto");
+        assert!(p.sveglia_fatto_di_prova.running(), "la sveglia singola della fine del fatto");
+        assert!(matches!(mostra_a(&p, t + S(31)), Mostra::Fatto { .. }), "a 31 s c'è ancora");
+        assert!(!matches!(mostra_a(&p, t + S(32)), Mostra::Fatto { .. }), "a 32 s non c'è più");
+        // «Claude ha finito»: la voce nella Coda e il fatto in pillola.
+        p.prova_tipo(TipoAvviso::ClaudeFinito);
+        p.prova_scatta_alle(t + S(40));
+        assert!(in_coda(&p, "prova.claude-finito"));
+        assert_eq!(p.attese.borrow().larga("prova.claude-finito"), None, "la voce del fatto non si allarga");
+        assert!(matches!(mostra_a(&p, t + S(40)), Mostra::Fatto { ref id, .. } if id == "prova.claude-finito"));
+        assert_eq!(p.mostrato.borrow().as_ref().map(|v| v.nome.clone()).as_deref(), Some("Prova · Claude ha finito"));
+        assert_eq!(suoni() - x0, 2, "un suono, dalla voce");
+    }
+
+    /// H2-3: la «Prova» dalla finestra vale solo per un tipo che ha una riga adesso: un id
+    /// sconosciuto, un tipo di H3–H5 o il Focus spento non fanno nulla.
+    #[test]
+    fn prova_solo_per_i_tipi_con_una_riga() {
+        let (_s, p, _pillola, _d) = ponte_di_prova();
+        p.cambia_modulo_attivo("focus", false);
+        for id in ["boh", "", "PERMESSO", "mail-nuove", "agenda-evento", "focus-finito", "prova.permesso"] {
+            p.prova_dalla_finestra(id);
+            assert_eq!(p.prova_in_arrivo.get(), None, "{id:?}");
+            assert!(!p.sveglia_prova.running(), "{id:?}");
+        }
+        p.prova_dalla_finestra("casa-irraggiungibile");
+        assert_eq!(p.prova_in_arrivo.get(), Some(TipoAvviso::CasaIrraggiungibile));
+        assert!(p.sveglia_prova.running());
+        p.prova_scatta_alle(Instant::now());
+        assert!(presente(&p, "prova.casa-irraggiungibile"));
+        assert!(!p.sveglia_prova.running());
     }
 }

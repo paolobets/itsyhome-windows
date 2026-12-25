@@ -6,7 +6,7 @@ use crate::arbitro::{Arbitro, Fatto, Mostra};
 use crate::avvisi::{self, FonteNd, Regole, Suonatore, TipoAvviso};
 use crate::attenzione::{
     self, avanzamento_mostrato, livello_massimo, notifica_sistema_con, Accanto, Attese, Avanzamento, Fonte, Livello, SorveglianzaCasa,
-    SorveglianzaBatteria, Voce, ID_BATTERIA, ID_CASA_OFFLINE, ID_CASA_TOKEN, PREFISSO_BT, PREFISSO_NOTIFICA, PREFISSO_SISTEMA,
+    SorveglianzaBatteria, Voce, ID_BATTERIA, ID_CASA_OFFLINE, ID_CASA_TOKEN, PREFISSO_BT, PREFISSO_NOTIFICA, PREFISSO_PROVA, PREFISSO_SISTEMA,
     PULSANTE_ARCHIVIA, PULSANTE_APRI, PULSANTE_HO_CAPITO, PULSANTE_IMPOSTAZIONI, PULSANTE_RIPROVA,
 };
 use crate::claude::PREFISSO_CLAUDE;
@@ -957,6 +957,14 @@ pub struct Ponte {
     /// la chiusura della finestra la dimentica).
     righe_avvisi: Rc<VecModel<crate::RigaAvvisoUi>>,
     avviso_aperto: Cell<Option<TipoAvviso>>,
+    /// «Prova» di Impostazioni › Avvisi (H2, Task 6, D19): il tipo che arriva alla sveglia singola
+    /// dei 2 s (una seconda prova lo sostituisce e riarma la sveglia), e il fatto finto di «Claude ha
+    /// finito» o di «Focus finito» con la sua fine (30 s), che ha una sveglia singola sua: così una
+    /// prova nuova non cancella la fine del fatto di quella di prima.
+    prova_in_arrivo: Cell<Option<TipoAvviso>>,
+    sveglia_prova: slint::Timer,
+    fatto_di_prova: RefCell<Option<(Fatto, Instant)>>,
+    sveglia_fatto_di_prova: slint::Timer,
     /// Claude Code (M3, Task 4 e 7A): le sessioni, il tubo protetto (solo se collegato), la
     /// sveglia singola alla prossima scadenza di una sessione, il timer da un secondo del testo di
     /// attività (acceso solo mentre serve: `attivita_serve`).
@@ -1226,6 +1234,10 @@ pub fn collega(
         suonatore: RefCell::new(Suonatore::default()),
         righe_avvisi: Rc::new(VecModel::default()),
         avviso_aperto: Cell::new(None),
+        prova_in_arrivo: Cell::new(None),
+        sveglia_prova: slint::Timer::default(),
+        fatto_di_prova: RefCell::new(None),
+        sveglia_fatto_di_prova: slint::Timer::default(),
         claude_sessioni: RefCell::new(Sessioni::new()),
         claude_ascolto: RefCell::new(None),
         claude_limiti: RefCell::new(None),
@@ -2635,6 +2647,9 @@ impl Ponte {
                 None => DallaPillola::Panoramica,
             },
             Mostra::Attenzione { voce_id } => attese.voce(voce_id).map_or(DallaPillola::Panoramica, pagina),
+            // H2 (D19): il fatto finto di una «Prova» porta alla Coda, come la sua voce (prima del
+            // braccio generico, che aprirebbe la pagina del suo modulo).
+            Mostra::Fatto { id, .. } if attivita_visibile && id.starts_with(PREFISSO_PROVA) => DallaPillola::Vista("coda"),
             // H1 (D19): il fatto di una sessione che aspetta una risposta dall'isola apre la sua
             // casella (l'id del fatto di Agenti è l'impronta della sessione).
             Mostra::Fatto { id, .. } if attivita_visibile && v.modulo == "agenti" && self.claude_aspetta_risposta(id) => {

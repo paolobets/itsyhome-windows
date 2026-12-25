@@ -687,10 +687,14 @@ pub fn ammessi(regole: &Regole, nd: Option<FonteNd>, focus_passa: bool) -> Ammes
 }
 
 /// Il testo della notifica di Windows (H2-2). Con `pieno`, o senza tipo, quello di sempre (il comando
-/// di un permesso non c'è mai); altrimenti solo la fonte: («isola», nome del tipo).
+/// di un permesso non c'è mai); altrimenti solo la fonte: («isola», nome del tipo). Per il tipo
+/// Permesso decide il tipo, non l'id: una voce di quel tipo che non è un permesso vero di Claude
+/// (id `claude.permesso.`, che `testo_notifica` sa scrivere senza il comando), come la «Prova» del
+/// Task 6, dice solo la fonte anche con «Completo» (revisione del Task 2, H2-5).
 pub fn testo_notifica_con(v: &Voce, tipo: Option<TipoAvviso>, pieno: bool) -> (String, String) {
+    let permesso_non_vero = tipo == Some(TipoAvviso::Permesso) && !v.id.starts_with(claude::PREFISSO_PERMESSO);
     match tipo {
-        Some(t) if !pieno => ("isola".to_owned(), t.nome().to_owned()),
+        Some(t) if !pieno || permesso_non_vero => ("isola".to_owned(), t.nome().to_owned()),
         _ => attenzione::testo_notifica(v),
     }
 }
@@ -1209,7 +1213,10 @@ pub(crate) mod test {
             let (titolo, messaggio) = testo_notifica_con(&v, Some(t), false);
             assert_eq!((titolo.as_str(), messaggio.as_str()), ("isola", t.nome()));
             assert!(!titolo.contains("segreto") && !messaggio.contains("segreto"));
-            assert_eq!(testo_notifica_con(&v, Some(t), true), attenzione::testo_notifica(&v));
+            // H2, Task 6: una voce di tipo Permesso che non è un permesso vero dice solo la fonte
+            // anche con «Completo» (`notifica_di_tipo_permesso_mai_col_comando`).
+            let pieno = if t == TipoAvviso::Permesso { ("isola".to_owned(), t.nome().to_owned()) } else { attenzione::testo_notifica(&v) };
+            assert_eq!(testo_notifica_con(&v, Some(t), true), pieno);
             assert_eq!(testo_notifica_con(&v, None, false), attenzione::testo_notifica(&v), "senza tipo, il testo di sempre");
         }
         let evento = EventoHook {
@@ -1225,6 +1232,32 @@ pub(crate) mod test {
         for pieno in [false, true] {
             let (titolo, messaggio) = testo_notifica_con(&permesso, tipo_di(&permesso), pieno);
             assert!(!titolo.contains("rm -rf") && !messaggio.contains("rm -rf") && !messaggio.contains("segreto"), "pieno={pieno}");
+        }
+    }
+
+    /// Revisione del Task 2, H2-5: una voce di tipo Permesso che non è un permesso vero di Claude (la
+    /// «Prova», o una voce ostile col comando nel testo e nei dati del permesso) non porta nella
+    /// notifica né il comando né i dati del permesso, con ogni «Testo nella notifica»: per il tipo
+    /// Permesso decide il tipo, non l'id.
+    #[test]
+    fn notifica_di_tipo_permesso_mai_col_comando() {
+        let prova = attenzione::voce_di_prova_tipo(TipoAvviso::Permesso, Instant::now());
+        let ostile = Voce {
+            titolo: "rm -rf segreto".into(),
+            dettaglio: "Sessione: segreto".into(),
+            permesso: Some(attenzione::DatiPermesso {
+                sessione: "segreto".into(),
+                comando: "rm -rf segreto".into(),
+                cartella: "segreto".into(),
+                ..attenzione::DatiPermesso::default()
+            }),
+            ..prova.clone()
+        };
+        for (chi, v) in [("prova", &prova), ("ostile", &ostile)] {
+            for pieno in [true, false] {
+                let (titolo, messaggio) = testo_notifica_con(v, Some(TipoAvviso::Permesso), pieno);
+                assert_eq!((titolo.as_str(), messaggio.as_str()), ("isola", "Permesso di Claude"), "{chi} pieno={pieno}");
+            }
         }
     }
 
