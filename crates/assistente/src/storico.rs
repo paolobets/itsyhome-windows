@@ -36,6 +36,9 @@ pub const MASSIMO_FILE_PER_LAVORO: usize = 20;
 const TETTO_PROGETTO: usize = 60;
 /// I lavori in corso, uno per sessione.
 pub const MASSIMO_IN_CORSO: usize = 16;
+/// Quanti caratteri dopo `MASSIMO_RICHIESTA` `oscura` può tenere per non spezzare un segreto
+/// (giro 3: il taglio va al primo spazio o virgoletta entro questo margine).
+const MARGINE_TAGLIO: usize = 128;
 /// Ciò che prende il posto di un segreto.
 pub const NASCOSTO: &str = "[nascosto]";
 /// L'azione «Copia richiesta» del dettaglio di un lavoro (la consuma il Task 8).
@@ -548,15 +551,30 @@ fn forme_in(c: &[char], i: usize, troncato: bool) -> [Pezzo; 7] {
 ///
 /// `troncato`: la richiesta è arrivata tagliata a `MASSIMO_RICHIESTA` caratteri; allora un prefisso
 /// specifico che arriva alla fine si nasconde anche se è più corto del minimo (segreto a metà).
-/// Si tengono al più i primi `MASSIMO_RICHIESTA` caratteri: un testo più lungo esce tagliato e
-/// vale come `troncato` (giro 2, N2).
+/// Un testo più lungo di `MASSIMO_RICHIESTA` caratteri esce tagliato (giro 2, N2): al primo spazio
+/// o virgoletta dopo il 400, entro [`MARGINE_TAGLIO`] caratteri, così un segreto a cavallo non si
+/// spezza; senza un confine nel margine, a 400 + margine e come `troncato` (giro 3).
 pub fn oscura(testo: &str, troncato: bool) -> String {
     // Giro 2 (N2): al più `MASSIMO_RICHIESTA` caratteri, il resto non si tiene comunque (se ne
     // salvano 240): il costo resta piccolo anche per un testo di 5000 caratteri incollato nella
     // casella, sul thread dell'interfaccia. Tagliato qui, il testo vale come `troncato`.
-    let mut c: Vec<char> = testo.chars().take(MASSIMO_RICHIESTA + 1).collect();
-    let troncato = troncato || c.len() > MASSIMO_RICHIESTA;
-    c.truncate(MASSIMO_RICHIESTA);
+    // Giro 3 (N4, SG-g): il taglio non spezza un segreto a cavallo del 400. Va al primo spazio o
+    // virgoletta dopo il 400 (o alla fine del testo), entro `MARGINE_TAGLIO` caratteri: lì il
+    // segreto è intero. Senza un confine nel margine si taglia a 400 + margine, come tagliato.
+    let mut c: Vec<char> = testo.chars().take(MASSIMO_RICHIESTA + MARGINE_TAGLIO + 1).collect();
+    let mut troncato = troncato;
+    if c.len() > MASSIMO_RICHIESTA {
+        let confine = (MASSIMO_RICHIESTA..c.len().min(MASSIMO_RICHIESTA + MARGINE_TAGLIO + 1))
+            .find(|&k| c[k].is_whitespace() || virgoletta(c[k]));
+        match confine {
+            Some(k) => c.truncate(k),
+            None if c.len() <= MASSIMO_RICHIESTA + MARGINE_TAGLIO => {}
+            None => {
+                c.truncate(MASSIMO_RICHIESTA + MARGINE_TAGLIO);
+                troncato = true;
+            }
+        }
+    }
     let mut fuori = String::with_capacity(testo.len().min(4 * MASSIMO_RICHIESTA));
     let mut i = 0;
     while i < c.len() {
@@ -1649,18 +1667,56 @@ mod test {
         assert_eq!(tagliato, "usa https://[nascosto]");
     }
 
-    /// Giro 2, N2: `oscura` tiene al più `MASSIMO_RICHIESTA` caratteri e un testo più lungo vale
-    /// come tagliato (un prefisso specifico che arriva al taglio si nasconde anche corto).
+    /// Giro 2, N2: `oscura` ha un tetto di caratteri. Dal giro 3 il taglio va al primo spazio dopo
+    /// `MASSIMO_RICHIESTA`: il frammento corto `ghp_Ab12Ab12`, ora intero, resta (sotto il minimo)
+    /// e la coda di 4600 caratteri non c'è.
     #[test]
     fn giro_2_n2_tetto_dei_caratteri() {
         let testo = format!("{} ghp_Ab12Ab12 {}", "x".repeat(MASSIMO_RICHIESTA - 6), "y".repeat(4600));
         assert!(testo.chars().count() > 5000);
         let fuori = oscura(&testo, false);
-        assert_eq!(fuori, format!("{} {NASCOSTO}", "x".repeat(MASSIMO_RICHIESTA - 6)));
+        assert_eq!(fuori, format!("{} ghp_Ab12Ab12", "x".repeat(MASSIMO_RICHIESTA - 6)));
         // Al tetto esatto il testo è intero: nulla di tagliato, il frammento corto resta.
         let intero = format!("{} ghp_A", "x".repeat(MASSIMO_RICHIESTA - 6));
         assert_eq!(intero.chars().count(), MASSIMO_RICHIESTA);
         assert_eq!(oscura(&intero, false), intero);
+    }
+
+    /// Giro 3, N4 / SG-g: il taglio di `oscura` non spezza un segreto a cavallo del carattere
+    /// `MASSIMO_RICHIESTA` (la `sk-` generica si nascondeva a 68d8444, spezzata no).
+    #[test]
+    fn giro_3_taglio_non_spezza_l_esempio() {
+        let sk = format!("sk-aB3{}", "x9_-Q".repeat(9));
+        assert_eq!(sk.chars().count(), 51);
+        let testo = format!("Risposta dall'isola: password={} {sk}", "x".repeat(340));
+        assert!(testo.chars().count() > MASSIMO_RICHIESTA);
+        for troncato in [false, true] {
+            let fuori = oscura(&testo, troncato);
+            assert_eq!(fuori, "Risposta dall'isola: password=[nascosto] [nascosto]", "troncato {troncato}");
+        }
+        let t0 = Instant::now();
+        let mut lavori = Lavori::default();
+        lavori.inizia("s1", &testo, t0);
+        let l = lavori.finisci("s1", Esito::Fatto, "p", t0, istante(giorno(2026, 12, 25), 10, 0, 0)).unwrap();
+        assert!(!l.richiesta.contains("sk-") && !l.richiesta.contains("aB3"), "{}", l.richiesta);
+    }
+
+    /// Giro 3: una `sk-ant-` (specifica) e una `sk-` generica a cavallo del 400, in un testo lungo:
+    /// il taglio va al primo spazio dopo il 400 (entro 128 caratteri) e il segreto intero si nasconde.
+    #[test]
+    fn giro_3_sk_specifica_e_generica_a_cavallo_del_400() {
+        for chiave in [format!("sk-ant-api03-{}", "aB3_".repeat(10)), format!("sk-{}", "aB3_-".repeat(8))] {
+            let testo = format!("{} {chiave} dopo {}", "x".repeat(390), "y ".repeat(2500));
+            let fuori = oscura(&testo, false);
+            assert!(fuori.starts_with(&format!("{} {NASCOSTO}", "x".repeat(390))), "{chiave}: {fuori}");
+            assert!(!fuori.contains("aB3"), "{chiave}: {fuori}");
+        }
+        // Senza uno spazio entro 128 caratteri dopo il 400: taglio a 528, come tagliato.
+        let lungo = format!("a {}", "z".repeat(5000));
+        assert_eq!(oscura(&lungo, false).chars().count(), MASSIMO_RICHIESTA + 128);
+        // Lì il testo vale come tagliato: `ghp_Ab` che arriva al taglio si nasconde anche corto.
+        let prefisso = format!("{}-ghp_Ab12Ab12Ab12 fine", "w".repeat(MASSIMO_RICHIESTA + 121));
+        assert_eq!(oscura(&prefisso, false), format!("{}-{NASCOSTO}", "w".repeat(MASSIMO_RICHIESTA + 121)));
     }
 
     /// H1-bis: il tempo di `oscura` sui casi peggiori di 5000 caratteri (le forme che fanno
