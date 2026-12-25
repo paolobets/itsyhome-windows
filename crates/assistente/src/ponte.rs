@@ -3,8 +3,9 @@
 //! Home Assistant, casa irraggiungibile, batteria, prova) e decide umore e aspetto della pillola.
 
 use crate::arbitro::{Arbitro, Fatto, Mostra};
+use crate::avvisi::{self, ContestoAvviso, FonteNd, Regole, TipoAvviso};
 use crate::attenzione::{
-    self, avanzamento_mostrato, livello_massimo, notifica_sistema, Attese, Avanzamento, Fonte, Livello, SorveglianzaCasa,
+    self, avanzamento_mostrato, livello_massimo, notifica_sistema, Accanto, Attese, Avanzamento, Fonte, Livello, SorveglianzaCasa,
     SorveglianzaBatteria, Voce, ID_BATTERIA, ID_CASA_OFFLINE, ID_CASA_TOKEN, PREFISSO_BT, PREFISSO_NOTIFICA, PREFISSO_SISTEMA,
     PULSANTE_ARCHIVIA, PULSANTE_APRI, PULSANTE_HO_CAPITO, PULSANTE_IMPOSTAZIONI, PULSANTE_RIPROVA,
 };
@@ -44,6 +45,8 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+// Le regole degli avvisi per tipo (H2, Task 3).
+mod con_avvisi;
 pub(crate) mod con_claude;
 mod con_coda;
 pub(crate) mod con_focus;
@@ -941,6 +944,12 @@ pub struct Ponte {
     /// Lo ha acceso l'interruttore (menu «⋯» o vassoio): la capsula «Non disturbare ×» della riga
     /// alta del pannello lo può spegnere. Se è acceso solo da Windows o dallo schermo intero no.
     non_disturbare_manuale: Cell<bool>,
+    /// «Non disturbare» acceso dal solo Focus (H2, D8; lo dicono i servizi): allora valgono le
+    /// regole «anche durante il Focus».
+    nd_solo_focus: Cell<bool>,
+    /// Le regole degli avvisi per tipo (H2, D14): in memoria, ricalcolate dalla configurazione
+    /// all'avvio e a ogni modifica (`regole_avvisi_ricalcola`), mai rilette per ogni voce.
+    regole_avvisi: RefCell<Regole>,
     /// Claude Code (M3, Task 4 e 7A): le sessioni, il tubo protetto (solo se collegato), la
     /// sveglia singola alla prossima scadenza di una sessione, il timer da un secondo del testo di
     /// attività (acceso solo mentre serve: `attivita_serve`).
@@ -1205,6 +1214,8 @@ pub fn collega(
         pillola_mostrata: Cell::new(true),
         non_disturbare: Cell::new(false),
         non_disturbare_manuale: Cell::new(false),
+        nd_solo_focus: Cell::new(false),
+        regole_avvisi: RefCell::new(Regole::default()),
         claude_sessioni: RefCell::new(Sessioni::new()),
         claude_ascolto: RefCell::new(None),
         claude_limiti: RefCell::new(None),
@@ -1275,6 +1286,9 @@ pub fn collega(
         storico,
     });
     PONTE.with(|p| *p.borrow_mut() = Some(ponte.clone()));
+    // Le regole degli avvisi prima di qualunque voce (`aggiorna_casa_offline` qui sotto ne può già
+    // mettere una).
+    ponte.regole_avvisi_ricalcola();
     // I pulsanti della pillola allargata agiscono sulla voce che sta chiamando; «Apri» (un
     // consenso col testo tagliato) apre il pannello come un clic sulla pillola: per un permesso la
     // Panoramica, con la voce nella riga «In attesa».
@@ -1582,15 +1596,20 @@ impl Ponte {
     /// prima: il testo dell'attività non c'era), il bloccante sì. Si calcolano lo stesso, perché
     /// un'attività nata mentre dorme sostituisce il fatto più vecchio (Minor T6 m4).
     fn scegli_pillola(&self, umore: Umore, ora: Instant) -> (VistaPillola, Option<Duration>) {
-        let tutti = self.attivita_e_fatti(ora);
-        let (attivita, fatti) = if umore == Umore::Dorme { Default::default() } else { tutti };
+        let (attivita, mut fatti) = self.attivita_e_fatti(ora);
+        // H2, D11: i fatti che la regola del loro tipo tiene fuori dalla pillola non arrivano
+        // all'arbitro (né al suo `prossimo_cambio`).
+        let regole = self.regole_avvisi.borrow();
+        fatti.retain(|f| avvisi::fatto_in_pillola(&regole, f.modulo));
+        let (attivita, fatti) = if umore == Umore::Dorme { Default::default() } else { (attivita, fatti) };
         let attese = self.attese.borrow();
         let mut arbitro = self.arbitro.borrow_mut();
         let ordine = self.registro.borrow().ordine_id();
         // D25, C9: il Focus passa il suo stesso Non disturbare con una corsa o col «Focus finito»
-        // non ancora visto.
-        let passa = Self::focus_passa(&attivita, &fatti);
-        let m = arbitro.scegli_con(&attese, &attivita, &fatti, &ordine, self.non_disturbare.get(), passa, ora);
+        // non ancora visto; H2, D9: col solo Focus passano anche i tipi «anche durante il Focus».
+        let ammessi = avvisi::ammessi(&regole, self.fonte_nd(), Self::focus_passa(&attivita, &fatti).is_some());
+        drop(regole);
+        let m = arbitro.scegli_con(&attese, &attivita, &fatti, &ordine, self.non_disturbare.get(), &ammessi, ora);
         let tra = arbitro.prossimo_cambio(&attese, &fatti, ora);
         let mut vista = pillola::da_mostra(umore, &m, &attese, &attivita, &fatti);
         vista.non_disturbare = self.non_disturbare.get();
@@ -1615,6 +1634,26 @@ impl Ponte {
             if let Some(p) = self.pannello.borrow().upgrade() {
                 self.scrivi_non_disturbare(&p);
             }
+        }
+    }
+
+    /// «Non disturbare» acceso dal solo Focus (H2, D8): lo dicono i servizi di sistema prima di
+    /// `non_disturbare_manuale` e `non_disturbare`. Ripassa dall'arbitro solo se cambia.
+    pub fn non_disturbare_solo_focus(&self, solo: bool) {
+        if self.nd_solo_focus.replace(solo) != solo {
+            self.aggiorna_umore();
+        }
+    }
+
+    /// Da dove viene il Non disturbare (D8): nessuno se spento; `Focus` se il Focus è l'unica
+    /// fonte; altrimenti `Altro` (passa solo il bloccante).
+    pub(crate) fn fonte_nd(&self) -> Option<FonteNd> {
+        if !self.non_disturbare.get() {
+            None
+        } else if self.nd_solo_focus.get() {
+            Some(FonteNd::Focus)
+        } else {
+            Some(FonteNd::Altro)
         }
     }
 
@@ -2868,17 +2907,29 @@ impl Ponte {
     /// salvo `avvisa` falso (notifiche di HA già presenti alla connessione) o pannello aperto (la
     /// voce compare subito nella riga «In attesa»). Un bloccante nuovo fa uscire dalla ritirata.
     pub fn metti_voce(&self, v: Voce, avvisa: bool) {
+        self.metti_voce_tipo(v, None, avvisa);
+    }
+
+    /// Come `metti_voce`, col tipo dell'avviso detto da chi mette la voce (H2, D1: vince su quello
+    /// che `avvisi::tipo_di` ricava dall'id). L'esito delle regole decide se parte il toast, per
+    /// quanto si allarga la pillola e se la voce è nascosta («Niente»); lo calcola sempre, ma
+    /// `Attese::metti_con` lo tiene solo per una novità o per un livello che scende (D2, P18).
+    pub fn metti_voce_tipo(&self, v: Voce, tipo: Option<TipoAvviso>, avvisa: bool) {
         // Novità = voce mai vista o che sale di livello con lo stesso id (19% → 9%): la notifica e
-        // il suono valgono come per una voce appena arrivata (`Attese::metti` ne azzera i 20 s).
+        // il suono valgono come per una voce appena arrivata (`Attese::metti_con` ne azzera l'ora).
+        let tipo = tipo.or_else(|| avvisi::tipo_di(&v));
         let nuova = self.attese.borrow().e_novita(&v);
         let pannello_aperto = self.pannello.borrow().upgrade().is_some();
-        if nuova && avvisa && attenzione::toast(&v, pannello_aperto) {
+        let contesto = ContestoAvviso { pannello_aperto, non_disturbare: self.fonte_nd(), suoni_possibili: cfg!(any(windows, test)) };
+        let e = avvisi::esito(tipo, v.livello, &self.regole_avvisi.borrow(), &contesto);
+        let accanto = Accanto::da_esito(tipo, &e, tipo.is_some_and(TipoAvviso::e_fatto));
+        if nuova && avvisa && e.windows {
             notifica_sistema(&v);
         }
         let livello = v.livello;
-        self.attese.borrow_mut().metti(v);
+        self.attese.borrow_mut().metti_con(v, accanto);
         self.attese_cambiate();
-        if nuova {
+        if nuova && !accanto.nascosta {
             servizi::voce_arrivata(livello);
         }
     }
@@ -3316,51 +3367,14 @@ impl Ponte {
         }
     }
 
-    fn togli_voci_bt(&self, da_togliere: impl Fn(&str) -> bool) {
-        let ids: Vec<String> = self
-            .attese
-            .borrow()
-            .ordinate()
-            .iter()
-            .filter(|v| v.id.starts_with(PREFISSO_BT) && da_togliere(&v.id))
-            .map(|v| v.id.clone())
-            .collect();
-        for id in ids {
-            self.togli_voce(&id);
-        }
-    }
-
     /// Una lettura periodica: via le voci non più valide, avviso (e data salvata) per chi è
     /// scarico e non è stato avvisato oggi. Dopo lo spegnimento dell'interruttore si ignora.
     fn bt_lette(&self, letture: &[batterie_bt::LetturaBt]) {
         if self.sorveglia_bt.borrow().is_none() {
             return;
         }
-        let presenti: Vec<String> = self
-            .attese
-            .borrow()
-            .ordinate()
-            .iter()
-            .filter(|v| v.id.starts_with(PREFISSO_BT))
-            .map(|v| v.id.clone())
-            .collect();
-        let via = batterie_bt::da_togliere(letture, &presenti);
-        self.togli_voci_bt(|id| via.iter().any(|x| x == id));
         let oggi = chrono::Local::now().format("%Y-%m-%d").to_string();
-        let nuovi = self.casa.con_config(|c| batterie_bt::da_avvisare(letture, &c.bt_avvisati, &oggi));
-        if nuovi.is_empty() {
-            return;
-        }
-        let ora = Instant::now();
-        for l in &nuovi {
-            self.metti_voce(batterie_bt::voce_bt(l, ora), true);
-        }
-        self.casa.aggiorna_config(|c| {
-            for l in &nuovi {
-                c.bt_avvisati.insert(l.impronta.clone(), oggi.clone());
-            }
-            batterie_bt::pota_avvisati(&mut c.bt_avvisati, &oggi);
-        });
+        self.bt_applica(letture, &oggi, Instant::now());
     }
 
     /// La lettura fatta entrando nella vista PC: le cuffie nella riga del Bluetooth. Arrivata dopo
@@ -3371,6 +3385,41 @@ impl Ponte {
         }
         *self.cuffie.borrow_mut() = batterie_bt::riga_cuffie(letture);
         self.scrivi_pagina_pc();
+    }
+}
+
+/// Le voci delle cuffie come stato (H2, D3 e P5): solo Windows, e nei test ovunque. Le voci si
+/// enumerano con `ids_con_prefisso`, che vede anche le nascoste («Niente» su «Cuffie scariche»):
+/// con `ordinate` una voce nascosta non si toglierebbe mai.
+#[cfg(any(windows, test))]
+impl Ponte {
+    fn togli_voci_bt(&self, da_togliere: impl Fn(&str) -> bool) {
+        let ids = self.attese.borrow().ids_con_prefisso(PREFISSO_BT);
+        for id in ids.into_iter().filter(|id| da_togliere(id)) {
+            self.togli_voce(&id);
+        }
+    }
+
+    /// Il corpo di una lettura (`bt_lette`), con `oggi` e `ora` dati dal chiamante: via le voci non
+    /// più valide, avviso (e data salvata) per chi è scarico e non è stato avvisato oggi.
+    fn bt_applica(&self, letture: &[crate::sistema::batterie_bt::LetturaBt], oggi: &str, ora: Instant) {
+        use crate::sistema::batterie_bt;
+        let presenti = self.attese.borrow().ids_con_prefisso(PREFISSO_BT);
+        let via = batterie_bt::da_togliere(letture, &presenti);
+        self.togli_voci_bt(|id| via.iter().any(|x| x == id));
+        let nuovi = self.casa.con_config(|c| batterie_bt::da_avvisare(letture, &c.bt_avvisati, oggi));
+        if nuovi.is_empty() {
+            return;
+        }
+        for l in &nuovi {
+            self.metti_voce(batterie_bt::voce_bt(l, ora), true);
+        }
+        self.casa.aggiorna_config(|c| {
+            for l in &nuovi {
+                c.bt_avvisati.insert(l.impronta.clone(), oggi.to_owned());
+            }
+            batterie_bt::pota_avvisati(&mut c.bt_avvisati, oggi);
+        });
     }
 }
 

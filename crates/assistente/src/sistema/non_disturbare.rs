@@ -52,6 +52,12 @@ impl NonDisturbare {
         self.manuale || self.windows || self.schermo_intero || self.focus
     }
 
+    /// Acceso dal solo Focus (H2, D8): le regole «anche durante il Focus» valgono solo allora; col
+    /// Focus più un'altra fonte passa solo il bloccante.
+    pub fn solo_focus(&self) -> bool {
+        self.focus && !self.manuale && !self.windows && !self.schermo_intero
+    }
+
     /// L'interruttore del menu (solo Windows: fuori non c'è menu).
     #[cfg_attr(not(windows), allow(dead_code))]
     pub fn imposta_manuale(&mut self, acceso: bool) {
@@ -238,6 +244,28 @@ mod test {
         nd.da_lettura_windows(None);
         nd.da_schermo_intero(false);
         assert!(nd.attivo());
+    }
+
+    /// H2, D8: «solo il Focus» è vero solo se il Focus è l'unica fonte accesa.
+    #[test]
+    fn solo_focus_solo_col_focus() {
+        let mut nd = NonDisturbare::default();
+        assert!(!nd.solo_focus(), "nessuna fonte");
+        nd.da_focus(true);
+        assert!(nd.solo_focus());
+        for altra in 0..3 {
+            let mut x = nd;
+            match altra {
+                0 => x.imposta_manuale(true),
+                1 => x.da_windows(true),
+                _ => x.da_schermo_intero(true),
+            }
+            assert!(x.attivo() && !x.solo_focus(), "Focus più la fonte {altra}");
+        }
+        let mut senza = NonDisturbare::default();
+        senza.imposta_manuale(true);
+        senza.da_schermo_intero(true);
+        assert!(!senza.solo_focus(), "acceso, ma non dal Focus");
     }
 
     /// m1: una lettura fallita dopo un «acceso» non lascia acceso «Non disturbare» di Windows

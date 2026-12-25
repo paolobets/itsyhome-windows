@@ -12,9 +12,10 @@
 //! (attenzione, «Riprova»), token di Home Assistant rifiutato o mancante (attenzione, subito,
 //! «Impostazioni»), e `--prova-avviso <livello>`.
 
+use crate::avvisi::{EsitoAvviso, Larga, TipoAvviso};
 use crate::pc_stats::{LetturaBatteria, SOGLIA_BATTERIA_INFO, SOGLIA_BATTERIA_INFO_FINE};
 use casa_core::eventi::StatoConnessione;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::time::{Duration, Instant};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -146,31 +147,94 @@ pub const RAGGRUPPA_SCORCIATOIA: &str = "sistema.scorciatoia";
 /// Pulsanti di una voce: stanno anche nella pillola, quindi al massimo due.
 pub const MASSIMO_PULSANTI: usize = 2;
 
+/// Ciò che sta accanto a una voce in attesa (H2, D1): il suo tipo, per quanto allarga la pillola
+/// (`None` = mai) e se è nascosta (regola «Niente», D3: resta come stato ma non si mostra). Si
+/// calcola quando la voce arriva come novità; non porta contenuti (il `Debug` derivato non dice
+/// nulla della voce).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Accanto {
+    pub tipo: Option<TipoAvviso>,
+    pub larga: Option<Duration>,
+    pub nascosta: bool,
+}
+
+impl Accanto {
+    /// La regola di prima di H2: il tipo da `tipo_di`, `ALLARGATA_PER` per l'attenzione, niente per
+    /// gli altri livelli, mai nascosta. Riferimento del comportamento di prima (H2): lo usa
+    /// `Attese::metti` e lo confronta `accanto_di_serie_uguale_a_oggi`.
+    #[cfg(test)]
+    pub fn di_oggi(v: &Voce) -> Accanto {
+        Accanto {
+            tipo: crate::avvisi::tipo_di(v),
+            larga: (v.livello == Livello::Attenzione).then_some(crate::arbitro::ALLARGATA_PER),
+            nascosta: false,
+        }
+    }
+
+    /// Dall'esito: `larga` = `Per(d)` → `Some(d)`, altrimenti `None`; la voce di un fatto non si
+    /// allarga (la pillola mostra il fatto, D11). `nascosta` = la voce non va in Coda.
+    pub fn da_esito(tipo: Option<TipoAvviso>, e: &EsitoAvviso, fatto: bool) -> Accanto {
+        let larga = match e.pillola {
+            Larga::Per(d) if !fatto => Some(d),
+            _ => None,
+        };
+        Accanto { tipo, larga, nascosta: !e.coda }
+    }
+}
+
 /// Le voci in attesa. `metti` con un id già presente aggiorna la voce e ne tiene l'ora di
 /// creazione (un aggiornamento non fa ripartire i 20 s della pillola larga); ma se il livello
 /// **sale** (informazione → attenzione, attenzione → bloccante) la voce conta come nuova: riparte
 /// l'ora di creazione e non è più «vista», così pillola larga, notifica e suono valgono come per
 /// una voce appena arrivata (vale per ogni fonte che riusa lo stesso id fra livelli diversi).
+///
+/// H2: accanto a ogni voce c'è il suo `Accanto` (tipo, durata della pillola larga, nascosta). Le
+/// voci nascoste stanno qui come stato (`voce`, `contiene`, `e_novita`, `ids_con_prefisso` le
+/// vedono) ma `ordinate` le salta: così spariscono da Coda, conteggi, puntino, pillola e umore.
 #[derive(Debug, Default)]
 pub struct Attese {
     voci: Vec<Voce>,
     /// Voci viste aprendo il pannello: un'attenzione vista non allarga più la pillola.
     viste: HashSet<String>,
+    /// Ciò che sta accanto a ogni voce, per id.
+    accanto: HashMap<String, Accanto>,
 }
 
 impl Attese {
-    pub fn metti(&mut self, mut v: Voce) {
+    /// Mette la voce con l'accanto di prima di H2 (`Accanto::di_oggi`). Riferimento del
+    /// comportamento di prima (H2): lo usano i test, protetti compresi; il ponte usa `metti_con`.
+    #[cfg(test)]
+    pub fn metti(&mut self, v: Voce) {
+        let a = Accanto::di_oggi(&v);
+        self.metti_con(v, a);
+    }
+
+    /// Mette (o aggiorna) la voce. Una novità (id nuovo o livello che sale) prende `a`; un
+    /// aggiornamento allo stesso livello tiene l'accanto di prima (D2: una regola cambiata vale
+    /// dalla voce successiva). Un livello che scende rifà l'accanto per il tipo nuovo, ma non è una
+    /// novità: ora di creazione e «vista» restano (P18). Un bloccante non è mai nascosto (H2-1).
+    pub fn metti_con(&mut self, mut v: Voce, mut a: Accanto) {
         v.pulsanti.truncate(MASSIMO_PULSANTI);
+        if v.livello == Livello::Bloccante {
+            a.nascosta = false;
+        }
         match self.voci.iter_mut().find(|x| x.id == v.id) {
             Some(x) => {
-                if v.livello.peso() > x.livello.peso() {
+                let (nuovo, vecchio) = (v.livello.peso(), x.livello.peso());
+                if nuovo > vecchio {
                     self.viste.remove(&v.id);
                 } else {
                     v.creata = x.creata;
                 }
+                if nuovo != vecchio {
+                    self.accanto.insert(v.id.clone(), a);
+                }
                 *x = v;
             }
-            None => self.voci.push(v),
+            None => {
+                self.accanto.insert(v.id.clone(), a);
+                self.voci.push(v);
+            }
         }
     }
 
@@ -182,13 +246,37 @@ impl Attese {
     pub fn togli(&mut self, id: &str) {
         self.voci.retain(|v| v.id != id);
         self.viste.remove(id);
+        self.accanto.remove(id);
     }
 
-    /// Bloccanti, poi attenzione, poi informazione; a pari livello la più recente prima.
+    /// Le voci che si mostrano: bloccanti, poi attenzione, poi informazione; a pari livello la più
+    /// recente prima. Le nascoste (D3) non ci sono: chi cerca la propria voce come stato usa
+    /// `voce`, `contiene` o `ids_con_prefisso`.
     pub fn ordinate(&self) -> Vec<&Voce> {
-        let mut v: Vec<&Voce> = self.voci.iter().collect();
+        let mut v: Vec<&Voce> = self.voci.iter().filter(|v| !self.nascosta(&v.id)).collect();
         v.sort_by(|a, b| b.livello.peso().cmp(&a.livello.peso()).then(b.creata.cmp(&a.creata)));
         v
+    }
+
+    fn nascosta(&self, id: &str) -> bool {
+        self.accanto.get(id).is_some_and(|a| a.nascosta)
+    }
+
+    /// Il tipo della voce (dal suo accanto).
+    pub fn tipo(&self, id: &str) -> Option<TipoAvviso> {
+        self.accanto.get(id).and_then(|a| a.tipo)
+    }
+
+    /// Per quanto la voce allarga la pillola dalla sua creazione; `None` = mai (D10).
+    pub fn larga(&self, id: &str) -> Option<Duration> {
+        self.accanto.get(id).and_then(|a| a.larga)
+    }
+
+    /// Gli id delle voci che cominciano per `prefisso`, nascoste comprese (D3: chi tiene le proprie
+    /// voci come stato, come le cuffie, deve vederle tutte per toglierle).
+    #[cfg(any(windows, test))]
+    pub fn ids_con_prefisso(&self, prefisso: &str) -> Vec<String> {
+        self.voci.iter().filter(|v| v.id.starts_with(prefisso)).map(|v| v.id.clone()).collect()
     }
 
     pub fn piu_urgente(&self) -> Option<&Voce> {
@@ -563,13 +651,17 @@ pub fn testo_notifica(v: &Voce) -> (String, String) {
 }
 
 /// La notifica di sistema spetta a bloccante e attenzione, e alle notifiche di Home Assistant
-/// (come ItsyHome v2); non alle altre informazioni.
+/// (come ItsyHome v2); non alle altre informazioni. Riferimento del comportamento di prima (H2):
+/// lo confronta `predefinite_come_oggi`; il ponte decide con `avvisi::esito`.
+#[cfg(test)]
 pub fn merita_notifica_di_sistema(v: &Voce) -> bool {
     v.livello != Livello::Informazione || v.id.starts_with(PREFISSO_NOTIFICA)
 }
 
 /// Una voce nuova fa il toast se lo merita e se il pannello è chiuso: a pannello aperto la voce
-/// compare subito nella riga «In attesa», che si sta già guardando.
+/// compare subito nella riga «In attesa», che si sta già guardando. Riferimento del comportamento
+/// di prima (H2): lo confronta `predefinite_come_oggi`; il ponte decide con `avvisi::esito`.
+#[cfg(test)]
 pub fn toast(v: &Voce, pannello_aperto: bool) -> bool {
     !pannello_aperto && merita_notifica_di_sistema(v)
 }
@@ -1063,5 +1155,123 @@ pub(crate) mod test {
         assert!(s.osserva(&scarica(21.5), Some(Livello::Informazione), t).is_some());
         assert_eq!(s.osserva(&scarica(22.0), Some(Livello::Informazione), t), None);
         assert_eq!(s.osserva(&scarica(21.0), None, t), None);
+    }
+
+    // ─── H2, Task 3: ciò che sta accanto alla voce ──────────────────────────
+
+    use crate::avvisi::{self, TipoAvviso};
+
+    fn accanto(tipo: Option<TipoAvviso>, larga: Option<Duration>, nascosta: bool) -> Accanto {
+        Accanto { tipo, larga, nascosta }
+    }
+
+    /// D3: una voce nascosta («Niente») resta come stato (`voce`, `contiene`) ma non si mostra:
+    /// `ordinate`, `piu_urgente` e `livello_massimo` non la vedono; `togli` la toglie tutta.
+    #[test]
+    fn nascosta_fuori_da_ordinate_ma_presente() {
+        let t = Instant::now();
+        let mut a = Attese::default();
+        a.metti(voce("info", Livello::Informazione, t));
+        a.metti_con(voce("n", Livello::Attenzione, t + S(1)), accanto(Some(TipoAvviso::ClaudeErrore), Some(S(20)), true));
+        assert_eq!(ids(&a), ["info"]);
+        assert_eq!(a.piu_urgente().map(|v| v.id.as_str()), Some("info"));
+        assert_eq!(livello_massimo(&a), Some(Livello::Informazione));
+        assert!(a.contiene("n"));
+        assert_eq!(a.voce("n").map(|v| v.livello), Some(Livello::Attenzione));
+        assert_eq!(a.tipo("n"), Some(TipoAvviso::ClaudeErrore), "lo stato tiene anche il tipo");
+        a.togli("n");
+        assert!(!a.contiene("n"));
+        assert_eq!((a.tipo("n"), a.larga("n")), (None, None), "via anche ciò che stava accanto");
+        // Tornata dopo essere stata tolta è una novità e prende la regola di adesso.
+        let v = voce("n", Livello::Attenzione, t + S(2));
+        assert!(a.e_novita(&v));
+        a.metti_con(v, accanto(None, None, false));
+        assert_eq!(ids(&a), ["n", "info"]);
+        // Solo nascoste: nulla da mostrare.
+        let mut b = Attese::default();
+        b.metti_con(voce("x", Livello::Attenzione, t), accanto(None, Some(S(20)), true));
+        assert!(b.ordinate().is_empty() && b.piu_urgente().is_none() && livello_massimo(&b).is_none());
+    }
+
+    /// D2: un aggiornamento con lo stesso id e lo stesso livello tiene l'accanto di prima (la regola
+    /// cambiata vale dalla voce successiva); un livello che sale prende quello nuovo.
+    #[test]
+    fn aggiornamento_tiene_l_accanto() {
+        let t = Instant::now();
+        let mut a = Attese::default();
+        a.metti_con(voce("x", Livello::Informazione, t), accanto(Some(TipoAvviso::ClaudeErrore), Some(S(5)), false));
+        let mut agg = voce("x", Livello::Informazione, t + S(3));
+        agg.titolo = "Aggiornata".into();
+        a.metti_con(agg, accanto(None, None, true));
+        assert_eq!((a.tipo("x"), a.larga("x")), (Some(TipoAvviso::ClaudeErrore), Some(S(5))));
+        assert_eq!(ids(&a), ["x"], "resta visibile");
+        assert_eq!(a.voce("x").map(|v| (v.titolo.as_str(), v.creata)), Some(("Aggiornata", t)));
+        // Il livello sale: vale il nuovo, e l'ora riparte.
+        a.metti_con(voce("x", Livello::Attenzione, t + S(4)), accanto(Some(TipoAvviso::ClaudeAspetta), Some(S(10)), false));
+        assert_eq!((a.tipo("x"), a.larga("x")), (Some(TipoAvviso::ClaudeAspetta), Some(S(10))));
+        assert_eq!(a.voce("x").map(|v| v.creata), Some(t + S(4)));
+        a.metti_con(voce("x", Livello::Attenzione, t + S(5)), accanto(Some(TipoAvviso::ClaudeAspetta), None, true));
+        assert_eq!(ids(&a), ["x"]);
+        // Sale nascosta: vale anche questo (la regola di adesso è «Niente»).
+        a.metti_con(voce("y", Livello::Informazione, t), accanto(None, None, false));
+        a.metti_con(voce("y", Livello::Attenzione, t + S(6)), accanto(Some(TipoAvviso::ClaudeErrore), None, true));
+        assert!(a.contiene("y") && !ids(&a).contains(&"y"));
+    }
+
+    /// P18: un livello che scende con lo stesso id (la batteria dal 9 % al 15 %) rifà l'accanto per
+    /// il tipo nuovo, ma non è una novità: l'ora di creazione e «vista» restano.
+    #[test]
+    fn livello_che_scende_rifa_l_accanto_senza_novita() {
+        let t = Instant::now();
+        let mut a = Attese::default();
+        a.metti_con(voce(ID_BATTERIA, Livello::Attenzione, t), accanto(Some(TipoAvviso::BatteriaScarica), Some(S(20)), true));
+        assert!(ids(&a).is_empty(), "«Niente» su «Batteria quasi scarica»");
+        a.segna_viste();
+        let giu = voce(ID_BATTERIA, Livello::Informazione, t + S(30));
+        assert!(!a.e_novita(&giu));
+        a.metti_con(giu, accanto(Some(TipoAvviso::BatteriaBassa), None, false));
+        assert_eq!((a.tipo(ID_BATTERIA), a.larga(ID_BATTERIA)), (Some(TipoAvviso::BatteriaBassa), None));
+        assert_eq!(ids(&a), [ID_BATTERIA], "«Batteria bassa» segue la sua regola: Solo Coda");
+        assert_eq!(a.voce(ID_BATTERIA).map(|v| v.creata), Some(t), "l'ora resta");
+        assert!(a.vista(ID_BATTERIA), "vista resta");
+        // Al contrario: scende verso un tipo su «Niente».
+        let mut b = Attese::default();
+        b.metti_con(voce("z", Livello::Attenzione, t), accanto(Some(TipoAvviso::BatteriaScarica), Some(S(20)), false));
+        b.metti_con(voce("z", Livello::Informazione, t + S(1)), accanto(Some(TipoAvviso::BatteriaBassa), None, true));
+        assert!(b.contiene("z") && ids(&b).is_empty());
+        assert_eq!(b.larga("z"), None, "la voce che scende non resta larga coi 20 s dell'attenzione");
+    }
+
+    /// H2-1 (difesa in più): un bloccante non è mai nascosto, qualunque accanto arrivi.
+    #[test]
+    fn bloccante_mai_nascosto() {
+        let t = Instant::now();
+        let mut a = Attese::default();
+        a.metti_con(voce("b", Livello::Bloccante, t), accanto(None, None, true));
+        assert_eq!(ids(&a), ["b"]);
+        a.metti_con(voce("i", Livello::Informazione, t), accanto(None, None, true));
+        a.metti_con(voce("i", Livello::Bloccante, t + S(1)), accanto(None, None, true));
+        assert_eq!(ids(&a), ["i", "b"]);
+    }
+
+    /// `metti` senza accanto è la regola di prima: tipo da `tipo_di`, 20 s per l'attenzione.
+    #[test]
+    fn accanto_di_serie_uguale_a_oggi() {
+        let mut voci = avvisi::test::voci_vere();
+        let t = Instant::now();
+        for l in [Livello::Bloccante, Livello::Attenzione, Livello::Informazione] {
+            voci.push(voce("ignoto.x", l, t));
+        }
+        let regole = avvisi::Regole::default();
+        let c = avvisi::ContestoAvviso { pannello_aperto: false, non_disturbare: None, suoni_possibili: true };
+        for v in &voci {
+            let tipo = avvisi::tipo_di(v);
+            let e = avvisi::esito(tipo, v.livello, &regole, &c);
+            assert_eq!(Accanto::da_esito(tipo, &e, tipo.is_some_and(TipoAvviso::e_fatto)), Accanto::di_oggi(v), "{}", v.id);
+        }
+        let di_oggi = |l| Accanto::di_oggi(&voce("ignoto.x", l, t));
+        assert_eq!(di_oggi(Livello::Attenzione), accanto(None, Some(S(20)), false));
+        assert_eq!(di_oggi(Livello::Informazione), accanto(None, None, false));
+        assert_eq!(di_oggi(Livello::Bloccante), accanto(None, None, false));
     }
 }

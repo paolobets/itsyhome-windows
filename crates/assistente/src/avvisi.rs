@@ -191,7 +191,6 @@ impl TipoAvviso {
     }
 
     /// Il tipo è un fatto (un lavoro finito) e non solo una voce.
-    #[allow(dead_code)] // tolto in H2, Task 6
     pub fn e_fatto(self) -> bool {
         matches!(self, TipoAvviso::ClaudeFinito | TipoAvviso::FocusFinito)
     }
@@ -370,7 +369,6 @@ impl Regole {
     /// scelta che il tipo non offre, vale la predefinita di quel campo (H2-3). Il permesso è fisso:
     /// qualunque cosa dica il file, resta «Pillola e Windows» e passa sempre (H2-1); anche «Focus
     /// finito» passa sempre durante il Focus.
-    #[allow(dead_code)] // tolto in H2, Task 3
     pub fn da_config(c: &ConfigAvvisi) -> Regole {
         let per_tipo = TUTTI.map(|t| {
             let d = predefinita(t);
@@ -393,14 +391,12 @@ impl Regole {
         Regole { notifiche_windows: c.notifiche_windows, suoni: c.suoni, per_tipo }
     }
 
-    #[allow(dead_code)] // tolto in H2, Task 3
     pub fn regola(&self, t: TipoAvviso) -> Regola {
         self.per_tipo[t.indice()]
     }
 
     /// La regola di una voce: quella del suo tipo; senza tipo, quella del suo livello (il bloccante
     /// vale come il permesso, l'attenzione come di sempre, l'informazione resta in Coda).
-    #[allow(dead_code)] // tolto in H2, Task 3
     pub fn regola_per(&self, t: Option<TipoAvviso>, l: Livello) -> Regola {
         if let Some(t) = t {
             return self.regola(t);
@@ -434,7 +430,6 @@ impl Regole {
 
 /// Da dove viene il Non disturbare: `Focus` solo se il Focus è l'unica fonte (D8).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[allow(dead_code)] // tolto in H2, Task 3
 pub enum FonteNd {
     Focus,
     Altro,
@@ -442,7 +437,6 @@ pub enum FonteNd {
 
 /// Ciò che `esito` deve sapere del momento.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[allow(dead_code)] // tolto in H2, Task 3
 pub struct ContestoAvviso {
     pub pannello_aperto: bool,
     pub non_disturbare: Option<FonteNd>,
@@ -452,7 +446,6 @@ pub struct ContestoAvviso {
 
 /// Cosa fa la pillola con la voce.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[allow(dead_code)] // tolto in H2, Task 3
 pub enum Larga {
     Niente,
     /// Larga per questo tempo, poi il puntino.
@@ -463,7 +456,6 @@ pub enum Larga {
 
 /// Cosa fare di una voce nuova.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[allow(dead_code)] // tolto in H2, Task 3
 pub struct EsitoAvviso {
     pub coda: bool,
     pub pillola: Larga,
@@ -475,7 +467,6 @@ pub struct EsitoAvviso {
 
 /// Il tipo di una voce di oggi, dal suo id: l'unico punto in cui il prefisso dice il tipo, ed è un
 /// elenco chiuso. Mai uno dei tipi di H3, H4 e H5 (D6): quelle voci portano il tipo esplicito.
-#[allow(dead_code)] // tolto in H2, Task 3
 pub fn tipo_di(v: &Voce) -> Option<TipoAvviso> {
     use TipoAvviso::*;
     let id = v.id.as_str();
@@ -506,7 +497,6 @@ pub fn tipo_di(v: &Voce) -> Option<TipoAvviso> {
 }
 
 /// Il tipo del fatto di un modulo: «Claude ha finito» per Agenti, «Focus finito» per il Focus.
-#[allow(dead_code)] // tolto in H2, Task 3
 pub fn tipo_di_fatto(modulo: &str) -> Option<TipoAvviso> {
     match modulo {
         "agenti" => Some(TipoAvviso::ClaudeFinito),
@@ -523,7 +513,6 @@ pub fn tipo_di_fatto(modulo: &str) -> Option<TipoAvviso> {
 /// - per il resto: Coda sempre; pillola e notifica secondo «Dove». Il Non disturbare di isola non
 ///   spegne la notifica di Windows (D7: oggi non lo fa, e il Non disturbare di Windows la tiene già
 ///   nel Centro notifiche); per la pillola lo applica l'arbitro (D9); per il suono qui.
-#[allow(dead_code)] // tolto in H2, Task 3
 pub fn esito(tipo: Option<TipoAvviso>, livello: Livello, regole: &Regole, c: &ContestoAvviso) -> EsitoAvviso {
     let r = regole.regola_per(tipo, livello);
     let suono_scelto = r.suono && regole.suoni && c.suoni_possibili && !c.pannello_aperto;
@@ -556,7 +545,6 @@ pub fn esito(tipo: Option<TipoAvviso>, livello: Livello, regole: &Regole, c: &Co
 
 /// Il fatto di un modulo va in pillola? Solo se la regola del suo tipo ha la pillola; un modulo
 /// senza tipo come prima.
-#[allow(dead_code)] // tolto in H2, Task 3
 pub fn fatto_in_pillola(regole: &Regole, modulo: &str) -> bool {
     tipo_di_fatto(modulo).is_none_or(|t| regole.regola(t).dove.in_pillola())
 }
@@ -565,7 +553,6 @@ pub fn fatto_in_pillola(regole: &Regole, modulo: &str) -> bool {
 /// la sua attività e il suo «Focus finito»; col Non disturbare del solo Focus passano in più i tipi
 /// con «anche durante il Focus» (mai il permesso, che passa dal passo 1 dell'arbitro, e mai un tipo
 /// su «Niente»).
-#[allow(dead_code)] // tolto in H2, Task 3
 pub fn ammessi(regole: &Regole, nd: Option<FonteNd>, focus_passa: bool) -> Ammessi {
     let mut a = Ammessi::default();
     if focus_passa {
