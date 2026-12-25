@@ -66,6 +66,7 @@ fn togli_segreti(c: &mut Config) {
     }
     c.focus.modalita.iter_mut().for_each(|m| togli(&mut m.extra));
     togli(&mut c.avvisi.extra);
+    c.avvisi.regole.retain(|k, _| !CHIAVI_SEGRETE.contains(&k.as_str()));
     c.avvisi.regole.values_mut().for_each(|r| togli(&mut r.extra));
 }
 
@@ -1218,6 +1219,35 @@ mod test {
         assert_eq!(v["avvisi"]["futuro"], json!(1));
         assert_eq!(v["avvisi"]["regole"]["claude-aspetta"]["futuro"], json!(2));
         assert_eq!(v["avvisi"]["regole"]["claude-aspetta"]["dove"], json!("pillola"));
+    }
+
+    /// Revisione finale H2 (m0): una chiave segreta usata come id di regola non diventa una
+    /// regola: né la chiave né i valori restano in memoria o su disco dopo lettura e salvataggio.
+    #[test]
+    fn chiave_segreta_non_diventa_una_regola() {
+        let d = tempfile::tempdir().unwrap();
+        let file = d.path().join("assistente.json");
+        std::fs::write(
+            &file,
+            json!({
+                "avvisi": { "regole": {
+                    "notifRegistration": { "webhookId": "wh-finto", "pushSecret": "push-finto" },
+                    "haToken": { "dove": "pillola", "futuro": "tok-finto" },
+                    "claude-aspetta": { "dove": "pillola" }
+                } }
+            })
+            .to_string(),
+        )
+        .unwrap();
+        let st = ConfigStore::apri(d.path());
+        let c = st.leggi();
+        assert!(!c.avvisi.regole.contains_key("notifRegistration") && !c.avvisi.regole.contains_key("haToken"));
+        st.salva(&c).unwrap();
+        let testo = std::fs::read_to_string(&file).unwrap();
+        for vietata in ["notifRegistration", "haToken", "wh-finto", "push-finto", "tok-finto"] {
+            assert!(!testo.contains(vietata), "file: {vietata}\n{testo}");
+        }
+        assert!(testo.contains("claude-aspetta"));
     }
 
     /// H1-bis (AP1): una chiave segreta messa in `extra` in memoria (a ogni livello) non si scrive
