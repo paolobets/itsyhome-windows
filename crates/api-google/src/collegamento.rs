@@ -734,6 +734,27 @@ mod test {
         assert_eq!(p.filo.join().unwrap().err(), Some(ErroreCollegamento::Rifiutato));
     }
 
+    /// Una richiesta con la forma di quelle di un browser: i controlli stretti non la fermano.
+    #[test]
+    fn richiesta_di_un_browser() {
+        let scope = TUTTI.replace(' ', "%20");
+        for scope in [scope.clone(), scope.replace("%20", "+")] {
+            let p = Prova::avvia(limiti(1));
+            let richiesta = format!(
+                "GET /?state={}&iss=https://accounts.google.com&code=4/0Afinto-_x&scope={scope}&authuser=0&prompt=consent HTTP/1.1\r\n\
+                 Host: 127.0.0.1:{}\r\nConnection: keep-alive\r\n\
+                 sec-ch-ua: \"Chromium\";v=\"143\", \"Not A(Brand\";v=\"24\"\r\nsec-ch-ua-mobile: ?0\r\nsec-ch-ua-platform: \"Windows\"\r\n\
+                 Upgrade-Insecure-Requests: 1\r\nUser-Agent: Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36\r\n\
+                 Accept: text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8\r\nSec-Fetch-Site: cross-site\r\n\
+                 Sec-Fetch-Mode: navigate\r\nReferer: https://accounts.google.com/\r\nAccept-Encoding: gzip, deflate, br, zstd\r\n\
+                 Accept-Language: it-IT,it;q=0.9\r\nCookie: a=b; c=\"d:e\"\r\n\r\n",
+                p.state, p.porta
+            );
+            assert_eq!(p.manda(richiesta), risposta("200 OK", PAGINA_COLLEGATO));
+            assert_eq!(p.filo.join().unwrap().unwrap().codice.testo(), Some("4/0Afinto-_x"));
+        }
+    }
+
     /// H3-2. La porta liberata può prenderla subito un'altra prova: si ripete, e basta che una volta
     /// il secondo giro trovi chiuso.
     #[test]
