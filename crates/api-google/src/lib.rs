@@ -39,10 +39,21 @@ mod test {
             concat!(".req", "uest("),
             concat!(".he", "ad("),
             concat!(".opt", "ions("),
+            // Le funzioni libere del crate HTTP userebbero la sua configurazione di serie:
+            // reindirizzamenti seguiti e proxy dall'ambiente.
+            concat!("::g", "et("),
+            concat!("::po", "st("),
+            concat!("::p", "ut("),
+            concat!("::pa", "tch("),
+            concat!("::del", "ete("),
+            concat!("::r", "un("),
+            concat!("::ag", "ent("),
+            concat!("with_def", "aults("),
+            concat!(".se", "nd_"),
         ] {
             assert!(!sorgente.contains(vietata), "client.rs contiene {vietata}");
         }
-        for unica in [concat!(".g", "et("), concat!(".po", "st(")] {
+        for unica in [concat!(".g", "et("), concat!(".po", "st("), concat!(".ca", "ll("), concat!(".se", "nd(")] {
             assert_eq!(sorgente.matches(unica).count(), 1, "{unica} in client.rs");
         }
         let mut visti = 0;

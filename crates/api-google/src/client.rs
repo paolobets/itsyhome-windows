@@ -36,6 +36,8 @@ pub enum ErroreGoogle {
     TroppeRichieste,
     Rete,
     Servizio(u16),
+    /// La risposta non torna, oppure la richiesta non è mai partita: un segreto che non può stare in
+    /// un'intestazione o in un modulo, o una chiamata che non è di `token`.
     Formato,
 }
 
@@ -132,6 +134,7 @@ impl ClientGoogle {
         modello::leggi_token(&self.manda(c)?)
     }
 
+    /// Basta il codice 2xx: il corpo non si legge, l'accesso è già revocato.
     pub fn revoca(&self, token: &Segreto) -> Result<(), ErroreGoogle> {
         self.manda(&Chiamata::Revoca { token }).map(|_| ())
     }
@@ -162,7 +165,7 @@ impl ClientGoogle {
         modello::leggi_non_lette(&self.manda(&Chiamata::Etichetta { accesso, quale: e })?)
     }
 
-    /// L'unico punto di rete. Restituisce il corpo di una risposta 2xx.
+    /// L'unico punto di rete. Restituisce il corpo di una risposta 2xx (vuoto per la revoca).
     fn manda(&self, c: &Chiamata) -> Result<Zeroizing<Vec<u8>>, ErroreGoogle> {
         let r = c.richiesta().ok_or(ErroreGoogle::Formato)?;
         let indirizzo = self.dove(&r.indirizzo);
@@ -179,6 +182,9 @@ impl ClientGoogle {
         let mut risposta = esito.map_err(|_| ErroreGoogle::Rete)?;
         let codice = risposta.status().as_u16();
         let riuscita = (200..=299).contains(&codice);
+        if riuscita && matches!(c, Chiamata::Revoca { .. }) {
+            return Ok(Zeroizing::default());
+        }
         let tetto = if riuscita { r.tetto } else { TETTO };
         let corpo = risposta.body_mut().with_config().limit(tetto).read_to_vec().map(Zeroizing::new);
         if !riuscita {
@@ -219,4 +225,36 @@ fn pagine<T>(una: impl Fn(Option<&str>) -> Result<Pagina<T>, ErroreGoogle>) -> R
         }
     }
     Ok(tutti)
+}
+
+#[cfg(test)]
+mod test {
+    use super::*;
+
+    /// H3-8: la configurazione del client vero, che le prove col server finto non toccano.
+    #[test]
+    fn client_vero_configurato() {
+        let g = google();
+        let c = g.agente.config();
+        assert!(c.https_only(), "solo HTTPS");
+        assert!(c.proxy().is_none(), "nessun proxy, nemmeno dall'ambiente");
+        assert_eq!((c.max_redirects(), c.max_redirects_will_error()), (0, false));
+        assert!(!c.http_status_as_error());
+        assert_eq!(c.timeouts().global, Some(Duration::from_secs(15)));
+        let u = Url::parse("https://www.googleapis.com/calendar/v3/x?a=b%20c").unwrap();
+        assert_eq!(g.dove(&u), "https://www.googleapis.com/calendar/v3/x?a=b%20c", "mai verso il server finto");
+    }
+
+    /// Senza un proxy nell'ambiente la prova qui sopra passerebbe anche con la configurazione di serie:
+    /// la si ripete in un processo che ne ha uno.
+    #[test]
+    fn proxy_dell_ambiente_ignorato() {
+        let esito = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "client::test::client_vero_configurato"])
+            .envs(["ALL_PROXY", "HTTPS_PROXY", "HTTP_PROXY"].map(|n| (n, "http://127.0.0.1:9")))
+            .output()
+            .unwrap();
+        let testo = String::from_utf8_lossy(&esito.stdout);
+        assert!(esito.status.success() && testo.contains("1 passed"), "{testo}");
+    }
 }

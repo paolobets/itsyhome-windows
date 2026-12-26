@@ -12,7 +12,7 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 ### Added (H3, Task 2: il client di Google)
 - **`api-google`** (crate nuovo, non ancora usato dall'app): l'elenco chiuso di ciò che isola può chiedere a Google. Letture (`GET`): calendari, eventi di un calendario, conversazioni non lette di quattro etichette di Gmail. Scritture (`POST`): solo scambio, rinnovo e revoca dei token. Metodo, host, percorso, parametri e tetto li costruisce il crate; un test sul sorgente controlla che la rete si usi in un punto solo.
 - **Difese**: solo HTTPS con le radici del sistema, nessun reindirizzamento seguito, nessun proxy dall'ambiente, 15 s al massimo, risposte fino a 2 MB (eventi) o 64 KB (resto). Il token sta solo in `Authorization`, mai nell'indirizzo; l'id di un calendario resta un solo segmento del percorso.
-- **Letture**: al più 10 calendari (quelli accesi in Google Calendar, il principale sempre compreso) e 4 pagine per elenco; esclusi gli eventi annullati, quelli rifiutati e i luoghi di lavoro (D13). Un elemento rotto si scarta da solo; un numero che manca è «non si sa», mai zero.
+- **Letture**: al più 10 calendari (quelli accesi in Google Calendar, il principale per primo, se è acceso) e 4 pagine per elenco; esclusi gli eventi annullati, quelli rifiutati e i luoghi di lavoro (D13). Un elemento rotto si scarta da solo; un numero che manca è «non si sa», mai zero.
 - **`Segreto`** ora sta in `api-google`, e la cassaforte lo usa da lì. Nessun pacchetto nuovo nel `Cargo.lock` oltre al crate.
 
 ### Added (H3, Task 1: la cassaforte dei segreti)

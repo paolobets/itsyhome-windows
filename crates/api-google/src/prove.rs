@@ -238,11 +238,11 @@ fn risposta_oltre_il_tetto() {
     for server in con_e_senza_lunghezza(lungo(&uno, MB2 + 1)) {
         assert_eq!(eventi(&server), Err(ErroreGoogle::Formato));
     }
-    // Gli altri: il tetto piccolo vale anche per token, calendari e revoca.
+    // Gli altri: il tetto piccolo vale anche per token e calendari. Alla revoca basta il codice.
     for server in con_e_senza_lunghezza(lungo(r#""access_token":"nuovo""#, KB64 + 1)) {
         assert_eq!(rinnova(&server).err(), Some(ErroreGoogle::Formato));
         assert_eq!(rete(&server).calendari(&s(ACCESSO)), Err(ErroreGoogle::Formato));
-        assert_eq!(rete(&server).revoca(&s("t")), Err(ErroreGoogle::Formato));
+        assert_eq!(rete(&server).revoca(&s("t")), Ok(()));
     }
     // Un errore dal corpo enorme resta l'errore del suo codice.
     let server = fisso(403, lungo(r#""error":{"errors":[{"reason":"rateLimitExceeded"}]}"#, KB64 + 1));
@@ -254,8 +254,11 @@ fn risposta_oltre_il_tetto() {
 fn risposta_interrotta() {
     let server = ServerFinto::avvia(|_| Risposta { lunghezza: Some(100), ..Risposta::ok(r#"{"threadsUnread":5}"#) });
     assert_eq!(non_lette(&server), Err(ErroreGoogle::Rete));
-    // Una porta aperta e subito richiusa: nessuno ascolta.
-    let porta = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+    assert_eq!(rete(&server).revoca(&s("t")), Ok(()), "già revocato: il corpo non conta");
+    // Chi risponde chiude subito. La porta resta occupata: nessun'altra prova può prenderla.
+    let ascolto = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let porta = ascolto.local_addr().unwrap().port();
+    std::thread::spawn(move || ascolto.incoming().for_each(drop));
     let g = finto(&format!("http://127.0.0.1:{porta}")).unwrap();
     assert_eq!(g.non_lette(&s(ACCESSO), Etichetta::Inbox), Err(ErroreGoogle::Rete));
 }
@@ -265,24 +268,26 @@ fn risposta_interrotta() {
 fn json_ostile_senza_panico() {
     let annidato = format!("{}{}", "[".repeat(10_000), "]".repeat(10_000));
     let oggetti = format!("{}1{}", r#"{"a":"#.repeat(10_000), "}".repeat(10_000));
-    for corpo in [
+    // Sbagliati per tutti.
+    let per_tutti = [
         "", " ", "null", "[]", "5", "\"x\"", "{", r#"{"items":["#, "\u{0}", "non json",
-        r#"{"items":{}}"#, r#"{"items":"x"}"#, r#"{"items":null}"#, r#"{"items":[],"nextPageToken":7}"#,
         r#"{"threadsUnread":"5","items":5,"access_token":5}"#,
         r#"{"threadsUnread":-1,"items":5,"access_token":""}"#,
         r#"{"threadsUnread":4294967296,"items":5,"access_token":"a b"}"#,
         r#"{"threadsUnread":1.5,"items":5,"access_token":null}"#,
         &annidato, &oggetti, &format!(r#"{{"items":{annidato}}}"#),
-    ] {
+    ];
+    // Sbagliati solo come elenchi: delle etichette dicono soltanto che il numero manca.
+    let solo_elenchi =
+        [r#"{"items":{}}"#, r#"{"items":"x"}"#, r#"{"items":null}"#, r#"{"items":[],"nextPageToken":7}"#];
+    let casi = per_tutti.map(|c| (c, Err(ErroreGoogle::Formato))).into_iter().chain(solo_elenchi.map(|c| (c, Ok(None))));
+    for (corpo, etichette) in casi {
         let server = fisso(200, corpo);
         let inizio: String = corpo.chars().take(40).collect();
         assert_eq!(eventi(&server), Err(ErroreGoogle::Formato), "{inizio}");
         assert_eq!(rete(&server).calendari(&s(ACCESSO)), Err(ErroreGoogle::Formato), "{inizio}");
         assert_eq!(rinnova(&server).err(), Some(ErroreGoogle::Formato), "{inizio}");
-        // Gli elenchi non dicono nulla di sbagliato sulle etichette.
-        if !inizio.starts_with(r#"{"items""#) || corpo == r#"{"items":["# || inizio.contains("[[") {
-            assert_eq!(non_lette(&server), Err(ErroreGoogle::Formato), "{inizio}");
-        }
+        assert_eq!(non_lette(&server), etichette, "{inizio}");
     }
     // Il resto della risposta del token, sbagliato: nessun accesso a metà.
     for campo in [r#""expires_in":"3600""#, r#""expires_in":-1"#, r#""refresh_token":7"#, r#""refresh_token":"""#, r#""scope":[]"#, r#""id_token":{}"#] {

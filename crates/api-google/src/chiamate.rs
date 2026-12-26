@@ -334,7 +334,7 @@ mod test {
         let t = s("finto");
         let stampabili: String = (' '..='~').collect();
         for id in [
-            "a/b", "a?b=c", "a#b", "a%2Fb", "../../users/me", "..%2f..", "x/..", "a\\b", "paolo@example.com",
+            "a/b", "a?b=c", "a#b", "a%2Fb", "../../users/me", "..%2f..", "%2e", "%2e%2e", ".%2E", "x/..", "a\\b", "paolo@example.com",
             "//evil.it/x", "https://evil.it", "a\u{202E}b", "è 日本", "...", stampabili.as_str(),
         ] {
             let cal = IdCalendario::nuovo(id).unwrap_or_else(|| panic!("{id}"));
