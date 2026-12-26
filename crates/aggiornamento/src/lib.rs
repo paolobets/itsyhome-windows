@@ -4,20 +4,31 @@
 //! - `manifest`: il manifest del rilascio, letto solo dopo la verifica della firma.
 //! - `chiavi`: le chiavi pubbliche incorporate.
 //! - `impronta`: lo SHA-256 di un file, con la dimensione attesa come tetto.
+//! - `client`: l'unico punto che usa la rete, con l'elenco chiuso delle richieste a GitHub.
+//! - `scarica`: i file del rilascio su disco, verificati mentre arrivano.
 
 pub mod chiavi;
+pub mod client;
 pub mod impronta;
 pub mod manifest;
+pub mod scarica;
 pub mod versione;
 
 pub use chiavi::CHIAVI;
+pub use client::{finto, github, Client, ErroreAggiornamento, ErroreRete};
 pub use impronta::{impronta_file, ErroreFile};
 pub use manifest::{ammessa, verifica, ErroreManifest, FileManifest, Firmato, Manifest, NonAmmessa};
+pub use scarica::scarica;
 pub use versione::{nome_zip, Versione, FILE, FIRMA, MANIFEST, TETTO_FILE, TETTO_MANIFEST, TETTO_TOTALE};
 
-/// La coppia di chiavi di prova, da un seme fisso: esiste solo nei test.
+#[cfg(test)]
+mod server_finto;
+
+/// La coppia di chiavi di prova, da un seme fisso, e un rilascio finto: esistono solo nei test.
 #[cfg(test)]
 pub(crate) mod prova {
+    use crate::server_finto::Risposta;
+    use crate::versione::{nome_zip, Versione, FILE, FIRMA, MANIFEST};
     use base64::Engine;
     use ring::signature::{Ed25519KeyPair, KeyPair};
 
@@ -34,5 +45,104 @@ pub(crate) mod prova {
 
     pub fn firma(seme: &[u8; 32], byte: &[u8]) -> String {
         base64::engine::general_purpose::STANDARD.encode(coppia(seme).sign(byte))
+    }
+
+    /// Un rilascio finto, firmato con `SEME`: tre eseguibili e lo zip, tutti diversi.
+    #[derive(Clone)]
+    pub struct Rilascio {
+        pub versione: Versione,
+        /// Nell'ordine di `FILE`.
+        pub file: [Vec<u8>; 3],
+        pub zip: Vec<u8>,
+        pub manifest: Vec<u8>,
+        pub firma: Vec<u8>,
+    }
+
+    impl Rilascio {
+        pub fn nuovo(versione: &str) -> Rilascio {
+            let versione = Versione::leggi(versione).unwrap();
+            // Il terzo supera un pezzo di lettura (64 KB).
+            let file = [vec![1; 10], (0..5_000u32).map(|n| n as u8).collect(), (0..200_000u32).map(|n| (n / 7) as u8).collect()];
+            let zip = vec![9; 3_000];
+            let voce = |nome: &str, byte: &[u8]| {
+                let impronta: String = ring::digest::digest(&ring::digest::SHA256, byte).as_ref().iter().map(|b| format!("{b:02x}")).collect();
+                serde_json::json!({ "nome": nome, "dimensione": byte.len(), "sha256": impronta })
+            };
+            let manifest = serde_json::json!({
+                "formato": 1, "prodotto": "isola", "piattaforma": "windows-x86_64",
+                "versione": versione.to_string(), "pubblicata": "2026-12-20", "minima": "3.0.0",
+                "file": [voce(FILE[0], &file[0]), voce(FILE[1], &file[1]), voce(FILE[2], &file[2])],
+                "zip": voce(&nome_zip(versione), &zip),
+                "note": "Prova."
+            })
+            .to_string()
+            .into_bytes();
+            let firma = format!("{}\n", firma(&SEME, &manifest)).into_bytes();
+            Rilascio { versione, file, zip, manifest, firma }
+        }
+
+        /// Il percorso su GitHub di un file di questo rilascio.
+        pub fn percorso(&self, nome: &str) -> String {
+            format!("/paolobets/itsyhome-windows/releases/download/v{}/{nome}", self.versione)
+        }
+
+        /// Il file a quel percorso di GitHub, o 404.
+        pub fn risposta(&self, percorso: &str) -> Risposta {
+            let zip = nome_zip(self.versione);
+            let nomi = [(FILE[0], &self.file[0]), (FILE[1], &self.file[1]), (FILE[2], &self.file[2]), (MANIFEST, &self.manifest), (FIRMA, &self.firma), (&zip, &self.zip)];
+            match nomi.iter().find(|(nome, _)| self.percorso(nome) == percorso) {
+                Some((_, byte)) => Risposta::ok(byte.as_slice()),
+                None => Risposta::nuova(404, "Not Found"),
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod test {
+    /// Spec §1.4: in `client.rs` c'è una sola lettura e nessun altro metodo, e nessun altro file del
+    /// crate usa il client HTTP. Le parole cercate sono composte con `concat!` così questo file non
+    /// le contiene.
+    #[test]
+    fn sorgente_una_sola_lettura() {
+        let sorgente = include_str!("client.rs");
+        for vietata in [
+            concat!(".po", "st("),
+            concat!(".p", "ut("),
+            concat!(".pa", "tch("),
+            concat!(".del", "ete("),
+            concat!(".he", "ad("),
+            concat!(".opt", "ions("),
+            concat!(".r", "un("),
+            concat!(".req", "uest("),
+            concat!(".se", "nd"),
+            concat!("Meth", "od"),
+            // Le funzioni libere del crate HTTP userebbero la sua configurazione di serie:
+            // reindirizzamenti seguiti e proxy dall'ambiente.
+            concat!("::g", "et("),
+            concat!("::po", "st("),
+            concat!("::p", "ut("),
+            concat!("::pa", "tch("),
+            concat!("::del", "ete("),
+            concat!("::r", "un("),
+            concat!("::ag", "ent("),
+            concat!("with_def", "aults("),
+        ] {
+            assert!(!sorgente.contains(vietata), "client.rs contiene {vietata}");
+        }
+        for unica in [concat!(".g", "et("), concat!(".ca", "ll(")] {
+            assert_eq!(sorgente.matches(unica).count(), 1, "{unica} in client.rs");
+        }
+        let mut visti = 0;
+        for voce in std::fs::read_dir(concat!(env!("CARGO_MANIFEST_DIR"), "/src")).unwrap() {
+            let file = voce.unwrap().path();
+            if file.file_name().unwrap() == "client.rs" {
+                continue;
+            }
+            let testo = std::fs::read_to_string(&file).unwrap();
+            assert!(!testo.contains(concat!("ur", "eq")), "{} usa la rete", file.display());
+            visti += 1;
+        }
+        assert!(visti >= 7, "gli altri file del crate: {visti}");
     }
 }

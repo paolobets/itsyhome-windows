@@ -150,9 +150,13 @@ dependencies = [
  "base64",
  "gestione-protocollo",
  "ring",
+ "rustls",
+ "rustls-native-certs",
  "serde",
  "serde_json",
  "tempfile",
+ "ureq",
+ "url",
 ]
 
 [[package]]

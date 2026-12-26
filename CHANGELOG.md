@@ -9,6 +9,12 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 > **Nota sul trasporto di M3.** Le sezioni «Task 1», «Task 2», «Task 4», «Task 6» e «Task 7» qui sotto raccontano il primo giro, con hook HTTP su `127.0.0.1`, porta, codice segreto, variabile `ISOLA_HOOK_TOKEN`, `assistente --barra-stato` e «Rigenera il codice». **Nulla di tutto ciò è mai stato rilasciato**: i Task 7A/7B (18/11) lo hanno sostituito con l'aiutante `isola-hook.exe` e un tubo con nome riservato all'utente (spec M3 §10). Le sezioni restano come storia.
 
+### Added (H4, Task 2: rete e scaricamento)
+- **Client a elenco chiuso** in `aggiornamento`: solo letture, solo verso GitHub (elenco dei rilasci, manifest, firma, i tre eseguibili e lo zip), indirizzi costruiti da noi. HTTPS, nessun proxy, nessun token; reindirizzamenti al più 3, solo verso i tre host ammessi. Elenco fino a 1 MB, scadenza 20 s; 15 minuti per tutti i file.
+- **Un manifest autentico sotto il tag di un'altra versione si rifiuta.**
+- **Scaricamento verificato**: spazio su disco controllato prima, ogni file scritto a pezzi con dimensione e SHA-256 controllati mentre arriva; prende il suo nome solo se tornano. Un contenuto diverso svuota la cartella della versione; una connessione caduta tiene i file già buoni e si riprende da lì.
+- **Isola non lo usa ancora**: nessuna richiesta a GitHub in questo passo.
+
 ### Added (H4, Task 1: manifest firmato e versioni)
 - **Crate nuovo `aggiornamento`**: versioni `X.Y.Z` (tag `v3.X.Y`), manifest del rilascio letto solo dopo la verifica della firma Ed25519 sui byte esatti (`ring`), elenco chiuso dei file, tetti di dimensione, note ripulite senza collegamenti, impronta SHA-256 di un file.
 - **Nessuna chiave pubblica ancora** (`CHIAVI` vuoto): l'aggiornamento non è attivo, e nessun manifest si può verificare. Nessuna richiesta di rete in questo passo.

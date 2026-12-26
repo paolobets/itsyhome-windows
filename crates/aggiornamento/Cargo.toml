@@ -4,14 +4,21 @@ version = "0.1.0"
 edition = "2021"
 
 # L'aggiornamento firmato di isola (H4, D2): versioni, manifest, chiavi pubbliche e impronte. Lo
-# stesso codice serve a isola, a chi firma il rilascio e alla CI. Rete e scambio dei file arrivano
-# coi Task 2 e 3.
+# stesso codice serve a isola, a chi firma il rilascio e alla CI. La rete è solo in `client.rs`; lo
+# scambio dei file arriva col Task 3.
 [dependencies]
 # Ed25519 (D1) e SHA-256: già nel Cargo.lock, stesse versioni di `api-google` e `assistente`.
 ring = "0.17"
 base64 = "0.23"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+# Come `api-google`: rustls senza `webpki-roots` e senza `gzip`; provider (ring) e radici del
+# sistema li passa `client.rs`. Stesse versioni, già nel Cargo.lock.
+ureq = { version = "3", default-features = false, features = ["rustls-no-provider"] }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+rustls-native-certs = "0.8"
+# Indirizzi e reindirizzamenti: già nel Cargo.lock, stessa versione di `assistente`.
+url = "=2.5.8"
 # Solo `testo_pulito`, per le note del rilascio.
 gestione-protocollo = { path = "../gestione-protocollo" }
 
