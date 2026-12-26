@@ -16,7 +16,7 @@
 //! memoria. Né loro né l'email o l'indirizzo del consenso (ha lo `state`) vanno in log, `Debug`,
 //! Diagnosi o messaggi: le frasi qui sotto sono fisse. Nessun tipo di questo file ha `Debug`.
 
-use super::google_revoche::{decidi, Decisione, Motivo, Revoche};
+use super::google_revoche::{decidi, Decisione, EsitoRevoca, Motivo, Revoche};
 use super::Ponte;
 use crate::attenzione::{voce_google_ricollega, ID_GOOGLE_RICOLLEGA};
 use crate::avvisi::TipoAvviso;
@@ -72,8 +72,7 @@ pub enum LavoroGoogle {
 pub enum EsitoGoogle {
     /// Se non è riuscito, che cosa dire e l'accesso che Google ha dato lo stesso.
     Collegato(Result<Collegato, (FraseErrore, Option<Scartato>)>),
-    /// Vero se l'accesso non vale più.
-    Revocato(bool),
+    Revocato(EsitoRevoca),
 }
 
 /// Fa partire un lavoro; l'esito torna **sempre**, una volta, a `Ponte::google_arrivato` con lo stesso
@@ -159,9 +158,13 @@ fn frase_dello_scambio(e: ErroreGoogle) -> &'static str {
     }
 }
 
-/// Un token che Google non conosce più (400) è già revocato.
-fn revocato(esito: Result<(), ErroreGoogle>) -> bool {
-    matches!(esito, Ok(()) | Err(ErroreGoogle::Servizio(400) | ErroreGoogle::ConcessioneScaduta))
+/// Un token che Google non conosce più (400) non vale già più.
+fn revocato(esito: Result<(), ErroreGoogle>) -> EsitoRevoca {
+    match esito {
+        Ok(()) => EsitoRevoca::Revocato,
+        Err(ErroreGoogle::Servizio(400) | ErroreGoogle::ConcessioneScaduta) => EsitoRevoca::GiaNonValido,
+        Err(_) => EsitoRevoca::NonRiuscita,
+    }
 }
 
 /// Una lettura fallita così vuole che Paolo si ricolleghi; ogni altro errore può passare da solo.
@@ -202,7 +205,7 @@ impl<F: FnOnce(EsitoGoogle)> Consegna<F> {
     fn nuova(lavoro: &LavoroGoogle, consegna: F) -> Consegna<F> {
         let riserva = match lavoro {
             LavoroGoogle::Collega { .. } => EsitoGoogle::Collegato(Err((FraseErrore(INTERROTTO), None))),
-            LavoroGoogle::Revoca { .. } => EsitoGoogle::Revocato(false),
+            LavoroGoogle::Revoca { .. } => EsitoGoogle::Revocato(EsitoRevoca::NonRiuscita),
         };
         Consegna(Some((consegna, riserva)))
     }
@@ -267,11 +270,11 @@ fn riga_account(c: &ConfigGoogle, browser: bool, da_ricollegare: bool) -> String
 }
 
 impl Ponte {
-    /// Da `main` (solo Windows) coi mezzi veri; dai test coi finti. Senza un account collegato in
-    /// cassaforte non deve restare un accesso: può averlo lasciato uno
-    /// «Scollega» che non è riuscito a cancellarlo.
+    /// Da `main` (solo Windows) coi mezzi veri; dai test coi finti. Toglie l'accesso che uno «Scollega»
+    /// non è riuscito a cancellare. «Scollega» lascia l'id del client: se manca, la configurazione può
+    /// essere di serie perché `assistente.json` non si è letto, e l'accesso può servire ancora.
     pub fn google_usa(&self, cassaforte: Arc<dyn Cassaforte>, scegli: Box<ScegliFile>, avvia: Box<AvviaLavoro>) {
-        if !self.casa.con_config(|c| c.google.collegato) {
+        if self.casa.con_config(|c| !c.google.collegato && !c.google.client_id.is_empty()) {
             let _ = cassaforte.cancella(NomeSegreto::GoogleRefresh);
         }
         *self.google.mezzi.borrow_mut() = Some(Rc::new(Mezzi { cassaforte, scegli, avvia }));
@@ -492,7 +495,7 @@ impl Ponte {
     pub(crate) fn google_arrivato(&self, numero: u64, esito: EsitoGoogle, _ora: Instant) {
         let Some(m) = self.google_mezzi() else { return };
         let esito = match esito {
-            EsitoGoogle::Revocato(riuscita) => return self.google_revocato(&m, numero, riuscita),
+            EsitoGoogle::Revocato(esito) => return self.google_revocato(&m, numero, esito),
             EsitoGoogle::Collegato(esito) => esito,
         };
         let adesso = numero == self.google.generazione.get();
@@ -513,11 +516,11 @@ impl Ponte {
 
     /// Una revoca è finita. Se è quella di «Scollega» e nient'altro è successo, l'esito è il suo;
     /// altrimenti si parla solo se non è riuscita, negli avvisi.
-    fn google_revocato(&self, m: &Mezzi, numero: u64, riuscita: bool) {
-        let finita = self.google.revoche.borrow_mut().finita(numero, riuscita);
+    fn google_revocato(&self, m: &Mezzi, numero: u64, esito: EsitoRevoca) {
+        let finita = self.google.revoche.borrow_mut().finita(numero, esito);
         let Some(motivo) = finita else { return };
         if motivo == Motivo::Scollega(self.google.generazione.get()) {
-            match (riuscita, self.google.file_rimasto.get()) {
+            match (esito != EsitoRevoca::NonRiuscita, self.google.file_rimasto.get()) {
                 (true, false) => self.google_dice(SCOLLEGATO, false),
                 (true, true) => self.google_dice(SCOLLEGATO_FILE_RIMASTO, true),
                 (false, _) => self.google_dice_file_rimasto(),
@@ -574,6 +577,11 @@ impl Ponte {
         });
         self.google.da_ricollegare.set(false);
         self.togli_voce(ID_GOOGLE_RICOLLEGA);
+        // Un accesso senza account (configurazione andata persa) non si sa di chi è. Quello rimasto dopo
+        // uno «Scollega» invece è già stato revocato, o detto.
+        if !prima.collegato && vecchio.is_some() && !self.google.file_rimasto.get() {
+            self.google.revoche.borrow_mut().forse();
+        }
         if prima.collegato {
             match (decisione, vecchio) {
                 (Decisione::Revoca, Some(token)) => self.google_revoca(m, Motivo::Scarto, Some(prima.sub), token),
@@ -1008,7 +1016,7 @@ mod test {
         assert!(!s.google().collegato && s.google().email.is_empty());
         let revoche = s.revoche();
         assert_eq!(revoche.iter().map(|r| r.1.as_str()).collect::<Vec<_>>(), ["fresco"]);
-        s.arriva(revoche[0].0, EsitoGoogle::Revocato(true));
+        s.arriva(revoche[0].0, EsitoGoogle::Revocato(EsitoRevoca::Revocato));
         assert_eq!(s.sezione().1, ACCESSO_NON_SALVATO, "la revoca non copre l'errore");
     }
 
@@ -1026,7 +1034,7 @@ mod test {
         assert_eq!(foto.refresh, None, "cassaforte vuota prima della revoca");
         assert_eq!((foto.google.collegato, foto.google.email.as_str(), foto.google.agenda, foto.google.mail), (false, "", false, false));
         assert_eq!((s.sezione().0.as_str(), s.sezione().1.as_str()), ("Non collegato", REVOCO));
-        s.arriva(g, EsitoGoogle::Revocato(false));
+        s.arriva(g, EsitoGoogle::Revocato(EsitoRevoca::NonRiuscita));
         assert_eq!(
             s.rimasto(),
             "Scollegato da isola. Non sono riuscito a revocare l'accesso: toglilo da myaccount.google.com › Sicurezza › App di terze parti."
@@ -1037,7 +1045,7 @@ mod test {
         s.collega("r2");
         s.f.invoke_google_scollega();
         let g = s.revoche()[0].0;
-        s.arriva(g, EsitoGoogle::Revocato(true));
+        s.arriva(g, EsitoGoogle::Revocato(EsitoRevoca::Revocato));
         assert_eq!((s.sezione().1.as_str(), s.sezione().2), ("Scollegato.", false));
 
         // Il file non si cancella: si dice, ma l'accesso non vale più.
@@ -1046,7 +1054,7 @@ mod test {
         s.f.invoke_google_scollega();
         s.cassaforte.fallisci_cancella(None);
         let g = s.revoche()[0].0;
-        s.arriva(g, EsitoGoogle::Revocato(true));
+        s.arriva(g, EsitoGoogle::Revocato(EsitoRevoca::Revocato));
         assert_eq!((s.sezione().1.as_str(), s.google().collegato), (SCOLLEGATO_FILE_RIMASTO, false));
 
         // Né il file si cancella né la revoca riesce: si dicono tutt'e due.
@@ -1054,7 +1062,7 @@ mod test {
         s.cassaforte.fallisci_cancella(Some(ErroreCassaforte::Disco));
         s.f.invoke_google_scollega();
         s.cassaforte.fallisci_cancella(None);
-        s.arriva(s.revoche()[0].0, EsitoGoogle::Revocato(false));
+        s.arriva(s.revoche()[0].0, EsitoGoogle::Revocato(EsitoRevoca::NonRiuscita));
         assert_eq!((s.sezione().1.as_str(), s.sezione().2, s.rimasto().as_str()), (FILE_RIMASTO, true, SCOLLEGATO_NO));
 
         // Il token non si legge: nessuna revoca possibile, e non si dice che è andata bene.
@@ -1077,13 +1085,13 @@ mod test {
         let revoche = s.revoche();
         assert_eq!(revoche.iter().map(|r| r.1.as_str()).collect::<Vec<_>>(), ["r1"]);
         assert_eq!(revoche[0].2.refresh.as_deref(), Some("r2"), "si revoca dopo aver salvato");
-        s.arriva(revoche[0].0, EsitoGoogle::Revocato(true));
+        s.arriva(revoche[0].0, EsitoGoogle::Revocato(EsitoRevoca::Revocato));
         assert_eq!((s.sezione().1.as_str(), s.rimasto().as_str(), s.google().collegato), ("", "", true));
 
         // Se non riesce si dice, accanto a ciò che manca all'account nuovo (D6).
         let (g, _) = s.parte();
         s.arriva(g, EsitoGoogle::Collegato(Ok(collegato("r3", true, false))));
-        s.arriva(s.revoche()[0].0, EsitoGoogle::Revocato(false));
+        s.arriva(s.revoche()[0].0, EsitoGoogle::Revocato(EsitoRevoca::NonRiuscita));
         assert_eq!((s.sezione().1.as_str(), s.rimasto().as_str()), (MAIL_NO, RIMASTO));
         assert!(s.google().collegato);
     }
@@ -1104,7 +1112,7 @@ mod test {
         con(SUB_ALTRO, ALTRO, "r3");
         let revoche = s.revoche();
         assert_eq!(revoche.iter().map(|r| r.1.as_str()).collect::<Vec<_>>(), ["r2"], "stessa email, altro `sub`");
-        s.arriva(revoche[0].0, EsitoGoogle::Revocato(true));
+        s.arriva(revoche[0].0, EsitoGoogle::Revocato(EsitoRevoca::Revocato));
 
         // Una configurazione senza `sub`: non si revoca mai, e nel dubbio si avvisa.
         for (email, avviso) in [("ALTRO@example.com", ""), (EMAIL, FORSE)] {
@@ -1188,7 +1196,7 @@ mod test {
             if poi == "annulla" {
                 s.f.invoke_google_annulla();
             }
-            s.arriva(g, EsitoGoogle::Revocato(false));
+            s.arriva(g, EsitoGoogle::Revocato(EsitoRevoca::NonRiuscita));
             assert_eq!(s.rimasto(), RIMASTO, "{poi}");
         }
         // Una revoca in silenzio: un accesso tardivo.
@@ -1196,7 +1204,7 @@ mod test {
         let (g, _) = s.parte();
         s.f.invoke_google_annulla();
         s.arriva(g, di(EMAIL, "tardivo"));
-        s.arriva(s.revoche()[0].0, EsitoGoogle::Revocato(false));
+        s.arriva(s.revoche()[0].0, EsitoGoogle::Revocato(EsitoRevoca::NonRiuscita));
         assert_eq!((s.sezione().1.as_str(), s.rimasto().as_str()), (ANNULLATO, RIMASTO));
         // Cambio di account e subito «Scollega»: l'esito del secondo non copre l'avviso del primo.
         let s = scena(CON_CLIENT);
@@ -1206,8 +1214,8 @@ mod test {
         let primo = s.revoche()[0].0;
         s.f.invoke_google_scollega();
         let secondo = s.revoche()[0].0;
-        s.arriva(primo, EsitoGoogle::Revocato(false));
-        s.arriva(secondo, EsitoGoogle::Revocato(true));
+        s.arriva(primo, EsitoGoogle::Revocato(EsitoRevoca::NonRiuscita));
+        s.arriva(secondo, EsitoGoogle::Revocato(EsitoRevoca::Revocato));
         assert_eq!((s.sezione().1.as_str(), s.rimasto().as_str()), (SCOLLEGATO, RIMASTO));
     }
 
@@ -1253,7 +1261,7 @@ mod test {
     /// Una revoca in corso toglierebbe anche un consenso dato intanto: il browser si apre dopo.
     #[test]
     fn collega_aspetta_la_revoca_in_corso() {
-        for riuscita in [true, false] {
+        for esito in [EsitoRevoca::Revocato, EsitoRevoca::NonRiuscita] {
             let s = scena(CON_CLIENT);
             s.collega("r1");
             s.f.invoke_google_scollega();
@@ -1263,11 +1271,11 @@ mod test {
             assert_eq!(s.aperti.borrow().len(), prima, "il browser aspetta");
             assert_eq!(s.sezione(), ("Non collegato".into(), "Finisco di togliere l'accesso di prima…".into(), false, true));
             s.f.invoke_google_collega();
-            s.arriva(g, EsitoGoogle::Revocato(riuscita));
+            s.arriva(g, EsitoGoogle::Revocato(esito));
             assert_eq!(s.aperti.borrow().len(), prima + 1, "poi parte da solo");
             assert!(matches!(s.lavori.borrow().last(), Some((_, LavoroGoogle::Collega { .. }, _))));
             assert_eq!(s.sezione(), ("In attesa del browser…".into(), String::new(), false, true));
-            assert_eq!(s.rimasto(), if riuscita { "" } else { RIMASTO });
+            assert_eq!(s.rimasto(), if esito == EsitoRevoca::Revocato { "" } else { RIMASTO });
         }
         // «Annulla» anche lì: il browser non si apre più.
         let s = scena(CON_CLIENT);
@@ -1277,7 +1285,7 @@ mod test {
         s.f.invoke_google_collega();
         s.f.invoke_google_annulla();
         assert_eq!(s.sezione(), ("Non collegato".into(), ANNULLATO.into(), false, false));
-        s.arriva(g, EsitoGoogle::Revocato(true));
+        s.arriva(g, EsitoGoogle::Revocato(EsitoRevoca::Revocato));
         assert_eq!((s.aperti.borrow().len(), s.sezione().1.as_str()), (1, ANNULLATO));
         // Con due revoche in corso si aspetta l'ultima, di qualunque tipo siano.
         let s = scena(CON_CLIENT);
@@ -1287,9 +1295,9 @@ mod test {
         s.f.invoke_google_scollega();
         let revoche = s.revoche();
         s.f.invoke_google_collega();
-        s.arriva(revoche[1].0, EsitoGoogle::Revocato(true));
+        s.arriva(revoche[1].0, EsitoGoogle::Revocato(EsitoRevoca::Revocato));
         assert_eq!(s.aperti.borrow().len(), 2);
-        s.arriva(revoche[0].0, EsitoGoogle::Revocato(true));
+        s.arriva(revoche[0].0, EsitoGoogle::Revocato(EsitoRevoca::Revocato));
         assert_eq!(s.aperti.borrow().len(), 3);
     }
 
@@ -1345,7 +1353,7 @@ mod test {
         let s = scena(CON_CLIENT);
         s.collega("r1");
         s.f.invoke_google_scollega();
-        s.arriva(s.revoche()[0].0, EsitoGoogle::Revocato(false));
+        s.arriva(s.revoche()[0].0, EsitoGoogle::Revocato(EsitoRevoca::NonRiuscita));
         for (sezione, resta) in [(SEZIONE_GOOGLE - 1, SCOLLEGATO_NO), (SEZIONE_GOOGLE, "")] {
             s.f.set_sezione(sezione);
             *s.p.finestra.borrow_mut() = s.f.as_weak();
@@ -1398,15 +1406,80 @@ mod test {
         }
     }
 
-    /// All'avvio un accesso senza account è un avanzo di uno «Scollega»: si toglie. Quello in uso resta.
+    /// All'avvio si toglie l'accesso rimasto dopo uno «Scollega». Quello in uso resta, e resta anche se
+    /// la configurazione è di serie perché `assistente.json` manca, è rovinato o non si legge.
     #[test]
     fn all_avvio_via_l_accesso_senza_account() {
-        for collegato in [false, true] {
-            let s = scena(CON_CLIENT);
+        let riavvia = |s: &Scena| s.p.google_usa(s.cassaforte.clone(), Box::new(|_| {}), Box::new(|_, _| {}));
+        let s = scena(CON_CLIENT);
+        s.collega("r1");
+        riavvia(&s);
+        assert_eq!(s.refresh().as_deref(), Some("r1"), "in uso");
+        s.cassaforte.fallisci_cancella(Some(ErroreCassaforte::Disco));
+        s.f.invoke_google_scollega();
+        s.cassaforte.fallisci_cancella(None);
+        assert_eq!(s.refresh().as_deref(), Some("r1"), "rimasto");
+        riavvia(&s);
+        assert_eq!(s.refresh(), None, "dopo uno «Scollega»");
+
+        for config in ["{}", "{ rovinato"] {
+            let s = scena(config);
             s.cassaforte.salva(NomeSegreto::GoogleRefresh, &segreto("r1")).unwrap();
-            s.p.casa.aggiorna_config(|c| c.google.collegato = collegato);
-            s.p.google_usa(s.cassaforte.clone(), Box::new(|_| {}), Box::new(|_, _| {}));
-            assert_eq!(s.refresh().is_some(), collegato);
+            riavvia(&s);
+            assert_eq!(s.refresh().as_deref(), Some("r1"), "{config}");
+        }
+        // Il file c'è ma dal disco non si legge: al suo posto una cartella.
+        let cartella = tempfile::tempdir().unwrap();
+        std::fs::create_dir(cartella.path().join("assistente.json")).unwrap();
+        let letta = casa_core::config::ConfigStore::apri(cartella.path()).leggi();
+        let s = scena(CON_CLIENT);
+        s.cassaforte.salva(NomeSegreto::GoogleRefresh, &segreto("r1")).unwrap();
+        s.p.casa.aggiorna_config(|c| *c = letta);
+        riavvia(&s);
+        assert_eq!(s.refresh().as_deref(), Some("r1"), "file illeggibile");
+    }
+
+    /// Un accesso trovato in cassaforte senza un account collegato non si sovrascrive in silenzio. Con la
+    /// cassaforte vuota, o dopo uno «Scollega», non c'è nulla da dire.
+    #[test]
+    fn accesso_senza_account_sovrascritto_si_dice() {
+        let s = scena(CON_CLIENT);
+        s.cassaforte.salva(NomeSegreto::GoogleRefresh, &segreto("ignoto")).unwrap();
+        s.collega("r1");
+        assert!(s.lavori.borrow().is_empty(), "di chi è non si sa: niente revoca");
+        assert_eq!(s.rimasto(), FORSE);
+
+        let s = scena(CON_CLIENT);
+        s.collega("r1");
+        assert_eq!(s.rimasto(), "", "cassaforte vuota");
+        for file_resta in [false, true] {
+            s.cassaforte.fallisci_cancella(file_resta.then_some(ErroreCassaforte::Disco));
+            s.f.invoke_google_scollega();
+            s.cassaforte.fallisci_cancella(None);
+            s.arriva(s.revoche()[0].0, EsitoGoogle::Revocato(revocato(Ok(()))));
+            assert_eq!(s.refresh().is_some(), file_resta);
+            s.collega("r1");
+            assert_eq!(s.rimasto(), "", "dopo «Scollega», file rimasto: {file_resta}");
+        }
+    }
+
+    /// Un 400 dice solo che quel token non vale: l'avviso di un altro token dello stesso account resta.
+    /// Un 200 toglie tutta la concessione, quindi anche l'avviso.
+    #[test]
+    fn token_gia_non_valido_non_toglie_l_avviso_di_un_altro() {
+        for (risposta, resta) in [(Err(ErroreGoogle::Servizio(400)), RIMASTO), (Ok(()), "")] {
+            let s = scena(CON_CLIENT);
+            s.collega("r1");
+            s.p.google_da_ricollegare(Instant::now());
+            let (g, _) = s.parte();
+            s.f.invoke_google_annulla();
+            s.arriva(g, di(EMAIL, "r2"));
+            let r2 = s.revoche()[0].0;
+            s.f.invoke_google_scollega();
+            let r1 = s.revoche()[0].0;
+            s.arriva(r2, EsitoGoogle::Revocato(revocato(Err(ErroreGoogle::Rete))));
+            s.arriva(r1, EsitoGoogle::Revocato(revocato(risposta)));
+            assert_eq!((s.sezione().1.as_str(), s.rimasto().as_str()), (SCOLLEGATO, resta));
         }
     }
 
@@ -1427,11 +1500,11 @@ mod test {
             let filo = std::thread::spawn(move || consegna.fatto(esegui(lavoro, || panic!("prova: revoca caduta"))));
             assert!(filo.join().is_err());
         });
-        assert!(matches!(in_panico[..], [EsitoGoogle::Revocato(false)]));
+        assert!(matches!(in_panico[..], [EsitoGoogle::Revocato(EsitoRevoca::NonRiuscita)]));
         let mai_nato = prova(revoca(), |consegna, _| drop(consegna));
-        assert!(matches!(mai_nato[..], [EsitoGoogle::Revocato(false)]));
-        let riuscito = prova(revoca(), |consegna, _| consegna.fatto(EsitoGoogle::Revocato(true)));
-        assert!(matches!(riuscito[..], [EsitoGoogle::Revocato(true)]));
+        assert!(matches!(mai_nato[..], [EsitoGoogle::Revocato(EsitoRevoca::NonRiuscita)]));
+        let riuscito = prova(revoca(), |consegna, _| consegna.fatto(EsitoGoogle::Revocato(EsitoRevoca::Revocato)));
+        assert!(matches!(riuscito[..], [EsitoGoogle::Revocato(EsitoRevoca::Revocato)]));
         let client = Client { id: ID.into(), segreto: None };
         let collega = LavoroGoogle::Collega { client, attesa: Attesa::apri(ID).unwrap(), ferma: Arc::default() };
         let mai_nato = prova(collega, |consegna, _| drop(consegna));
@@ -1455,7 +1528,7 @@ mod test {
         nulla_di_scritto(&s);
         let revoche = s.revoche();
         assert_eq!(revoche.iter().map(|r| r.1.as_str()).collect::<Vec<_>>(), ["tardivo"]);
-        s.arriva(revoche[0].0, EsitoGoogle::Revocato(true));
+        s.arriva(revoche[0].0, EsitoGoogle::Revocato(EsitoRevoca::Revocato));
         assert_eq!(s.sezione().1, ANNULLATO, "la revoca di un accesso scartato non si racconta");
 
         // Un errore tardivo non tocca il collegamento che è partito dopo.
@@ -1472,7 +1545,7 @@ mod test {
         nulla_di_scritto(&s);
         let revoche = s.revoche();
         assert_eq!(revoche[0].1, "del client vecchio");
-        s.arriva(revoche[0].0, EsitoGoogle::Revocato(true));
+        s.arriva(revoche[0].0, EsitoGoogle::Revocato(EsitoRevoca::Revocato));
 
         // «Annulla» senza nulla in corso non dice nulla.
         s.collega("r1");
@@ -1646,7 +1719,12 @@ mod test {
         assert_eq!(frase, api_google::ErroreCollegamento::Annullato.frase());
 
         // La revoca: 400 = Google non lo conosce più, quindi non vale più.
-        for (stato, atteso) in [(200, true), (400, true), (500, false), (429, false)] {
+        for (stato, atteso) in [
+            (200, EsitoRevoca::Revocato),
+            (400, EsitoRevoca::GiaNonValido),
+            (500, EsitoRevoca::NonRiuscita),
+            (429, EsitoRevoca::NonRiuscita),
+        ] {
             let (base, google) = server(1, stato, "{}");
             let esito = esegui(LavoroGoogle::Revoca { token: segreto("r1") }, || api_google::finto(&base).unwrap());
             assert!(matches!(esito, EsitoGoogle::Revocato(v) if v == atteso), "{stato}");
@@ -1657,7 +1735,7 @@ mod test {
             format!("http://{}", ascolto.local_addr().unwrap())
         };
         let esito = esegui(LavoroGoogle::Revoca { token: segreto("r1") }, || api_google::finto(&morta).unwrap());
-        assert!(matches!(esito, EsitoGoogle::Revocato(false)));
+        assert!(matches!(esito, EsitoGoogle::Revocato(EsitoRevoca::NonRiuscita)));
     }
 
     /// Una finestra di scelta alla volta; se il thread non nasce (richiamo buttato) si può riprovare.

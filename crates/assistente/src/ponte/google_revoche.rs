@@ -33,6 +33,16 @@ pub(super) fn decidi(protetto: Option<&str>, account: Option<&str>) -> Decisione
     }
 }
 
+/// Com'è finita una revoca.
+#[derive(Clone, Copy, PartialEq)]
+pub enum EsitoRevoca {
+    /// Google ha tolto tutta la concessione dell'account.
+    Revocato,
+    /// Google non riconosce quel token: non vale più, ma di altri dello stesso account non dice nulla.
+    GiaNonValido,
+    NonRiuscita,
+}
+
 /// Perché si revoca.
 #[derive(Clone, Copy, PartialEq)]
 pub(super) enum Motivo {
@@ -65,15 +75,15 @@ impl Revoche {
         self.ultima
     }
 
-    /// L'esito di una revoca, una volta sola: il suo motivo, `None` se il numero non è in corso. Se è
-    /// riuscita, cade anche l'avviso di una precedente sullo stesso account.
-    pub(super) fn finita(&mut self, numero: u64, riuscita: bool) -> Option<Motivo> {
+    /// L'esito di una revoca, una volta sola: il suo motivo, `None` se il numero non è in corso. Se
+    /// Google ha revocato, cade anche l'avviso di una precedente sullo stesso account.
+    pub(super) fn finita(&mut self, numero: u64, esito: EsitoRevoca) -> Option<Motivo> {
         let i = self.in_corso.iter().position(|r| r.numero == numero)?;
         let Revoca { motivo, account, .. } = self.in_corso.swap_remove(i);
-        if riuscita {
-            self.risolta(account.as_deref());
-        } else {
-            self.rimasta(motivo, account);
+        match esito {
+            EsitoRevoca::Revocato => self.risolta(account.as_deref()),
+            EsitoRevoca::GiaNonValido => {}
+            EsitoRevoca::NonRiuscita => self.rimasta(motivo, account),
         }
         Some(motivo)
     }
@@ -146,10 +156,10 @@ mod test {
         let mut r = Revoche::default();
         let a = r.parte(Motivo::Scollega(3), None);
         let b = r.parte(Motivo::Scarto, None);
-        assert!(r.finita(a, false) == Some(Motivo::Scollega(3)));
+        assert!(r.finita(a, EsitoRevoca::NonRiuscita) == Some(Motivo::Scollega(3)));
         assert!(r.in_corso());
-        assert!(r.finita(a, false).is_none() && r.finita(99, true).is_none());
-        assert!(r.finita(b, true) == Some(Motivo::Scarto));
+        assert!(r.finita(a, EsitoRevoca::NonRiuscita).is_none() && r.finita(99, EsitoRevoca::Revocato).is_none());
+        assert!(r.finita(b, EsitoRevoca::Revocato) == Some(Motivo::Scarto));
         assert!(!r.in_corso());
         assert_eq!(r.frasi(3), SCOLLEGATO_NO);
         assert_eq!(r.frasi(4), RIMASTO, "dopo, «Scollegato da isola» può non essere vero");
@@ -168,7 +178,7 @@ mod test {
         // Una revoca riuscita dello stesso account li risolve; di un altro o ignoto no.
         for (account, resta) in [(None, true), (conto(""), true), (conto("2"), true), (conto("1"), false)] {
             let n = r.parte(Motivo::Scarto, account);
-            r.finita(n, true);
+            r.finita(n, EsitoRevoca::Revocato);
             assert_eq!(r.frasi(0).contains(RIMASTO), resta);
         }
         assert_eq!(r.frasi(0), FORSE);
