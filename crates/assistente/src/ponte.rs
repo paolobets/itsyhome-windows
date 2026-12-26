@@ -5,9 +5,9 @@
 use crate::arbitro::{Arbitro, Fatto, Mostra};
 use crate::avvisi::{self, FonteNd, Regole, Suonatore, TipoAvviso};
 use crate::attenzione::{
-    self, avanzamento_mostrato, livello_massimo, notifica_sistema_con, Accanto, Attese, Avanzamento, Fonte, Livello, SorveglianzaCasa,
+    self, avanzamento_mostrato, livello_massimo, notifica_sistema_con, Accanto, Attese, Avanzamento, Fonte, ImpostazioniPerse, Livello, SorveglianzaCasa,
     SorveglianzaBatteria, Voce, ID_BATTERIA, ID_CASA_OFFLINE, ID_CASA_TOKEN, PREFISSO_BT, PREFISSO_NOTIFICA, PREFISSO_PROVA, PREFISSO_SISTEMA,
-    PULSANTE_ARCHIVIA, PULSANTE_APRI, PULSANTE_HO_CAPITO, PULSANTE_IMPOSTAZIONI, PULSANTE_RIPROVA,
+    ID_IMPOSTAZIONI, PULSANTE_ARCHIVIA, PULSANTE_APRI, PULSANTE_HO_CAPITO, PULSANTE_IMPOSTAZIONI, PULSANTE_RIPROVA,
 };
 use crate::claude::PREFISSO_CLAUDE;
 use crate::lati::{self, Lato};
@@ -31,7 +31,7 @@ use crate::{
     AmbienteUi, CardUi, CollegamentoUi, FiltroUi, FinestraImpostazioni, GenereUi, ModuloUi, MisuraUi, Pannello, PermessoUi, Pillola,
     RigaCodaUi, RigaDispositivoUi, RigaMisuraUi, RigaModuloUi, RisultatoUi, SchedaBarraUi, TipoRigaUi, TonoUi, VoceAttesaUi,
 };
-use casa_core::config::Config;
+use casa_core::config::{Config, FRASE_NON_LETTA};
 use casa_core::diagnosi::Contatore;
 use claude_hook::sessioni::Sessioni;
 use casa_core::eventi::{Ascoltatore, CasaEvento, StatoConnessione};
@@ -926,6 +926,8 @@ pub struct Ponte {
     errore_connessione: RefCell<Option<String>>,
     errore_import: Option<String>,
     errore_config: RefCell<Option<String>>,
+    /// La voce «Impostazioni non lette» c'è già stata.
+    non_lette_dette: Cell<bool>,
     /// Conta le «Prova connessione»: vale solo l'esito dell'ultima (un modulo chiuso o una prova
     /// rifatta scartano quelle ancora in volo).
     prova: Cell<u64>,
@@ -1234,6 +1236,7 @@ pub fn collega(
         errore_connessione: RefCell::new(None),
         errore_import,
         errore_config: RefCell::new(None),
+        non_lette_dette: Cell::new(false),
         prova: Cell::new(0),
         finestra: RefCell::new(slint::Weak::default()),
         apri_impostazioni: RefCell::new(None),
@@ -1555,8 +1558,32 @@ impl Ponte {
                 *self.errore_config.borrow_mut() = Some(format!("{} · {e}", adesso_hh_mm()));
                 self.aggiorna_pannello();
             }
+            CasaEvento::ImpostazioniNonLette => {
+                self.impostazioni_non_lette();
+                self.aggiorna_pannello();
+            }
+            CasaEvento::ImpostazioniRovinate => {
+                eprintln!("impostazioni rovinate: messe da parte");
+                self.metti_voce(attenzione::voce_impostazioni(ImpostazioniPerse::Rovinate, ora), true);
+            }
         }
         self.aggiorna_umore();
+    }
+
+    /// Da chiedere prima di toccare portachiavi, cassaforte o rete per un comando di Paolo: se le
+    /// impostazioni non si sono lette il comando si ferma e risponde `FRASE_NON_LETTA`. La prima volta
+    /// mette anche la voce in Coda; archiviata, non torna.
+    fn impostazioni_non_lette(&self) -> bool {
+        if !self.casa.impostazioni_non_lette() {
+            return false;
+        }
+        if !self.non_lette_dette.replace(true) {
+            eprintln!("{FRASE_NON_LETTA}");
+            // Se c'è quella delle impostazioni rovinate questa è una notizia nuova, non un aggiornamento.
+            self.togli_voce(ID_IMPOSTAZIONI);
+            self.metti_voce(attenzione::voce_impostazioni(ImpostazioniPerse::NonLette, Instant::now()), true);
+        }
+        true
     }
 
     /// Ricalcola umore e scelta della pillola e li porta alla pillola e, se aperto, al pannello.
@@ -1927,13 +1954,16 @@ impl Ponte {
         if p.get_avvisi_bt() != config.avvisi_bt {
             p.set_avvisi_bt(config.avvisi_bt);
         }
-        p.set_config_non_salvata(self.errore_config.borrow().is_some());
+        // Le impostazioni non lette restano scritte per tutta la sessione, accanto a un altro errore.
+        let non_lette = self.casa.impostazioni_non_lette().then(|| FRASE_NON_LETTA.to_owned());
+        let errori_config: Vec<String> = non_lette.into_iter().chain(self.errore_config.borrow().clone()).collect();
+        p.set_config_non_salvata(!errori_config.is_empty());
         self.aggiorna_righe();
         self.riempi_isola(p);
         let dettagli = impostazioni::dettagli_tecnici(
             self.errore_connessione.borrow().as_deref(),
             self.errore_import.as_deref(),
-            self.errore_config.borrow().as_deref(),
+            &errori_config,
             self.errore_collegamento.borrow().as_deref(),
         );
         if p.get_dettagli_tecnici() != dettagli.as_str() {
@@ -2370,6 +2400,9 @@ impl Ponte {
     /// portachiavi; se il portachiavi non lo accetta non si salva nulla (mai token in chiaro).
     /// Restituisce l'errore da mostrare sotto il modulo, vuoto se è andato tutto bene.
     fn salva_ambiente(&self, m: Modulo) -> String {
+        if self.impostazioni_non_lette() {
+            return FRASE_NON_LETTA.into();
+        }
         let config = self.casa.config();
         let a = match impostazioni::prepara(&config, &m) {
             Ok(a) => a,
@@ -2397,6 +2430,9 @@ impl Ponte {
     /// Toglie l'ambiente e il suo token dal portachiavi; se era l'attivo la casa resta senza
     /// ambiente (nessuna voce «non raggiungibile»). Restituisce l'errore, vuoto se tutto bene.
     fn rimuovi_ambiente(&self, id: &str) -> String {
+        if self.impostazioni_non_lette() {
+            return FRASE_NON_LETTA.into();
+        }
         let mut era_attivo = false;
         self.casa.aggiorna_config(|c| era_attivo = impostazioni::togli(c, id));
         if era_attivo {
@@ -3972,28 +4008,128 @@ pub(crate) mod test {
     /// arriva nelle Impostazioni senza che Paolo tocchi nulla.
     #[test]
     fn impostazioni_non_lette_si_dicono() {
-        use casa_core::config::{ConfigStore, FRASE_NON_LETTA};
-        use casa_core::segreti::MemoriaSegreti;
-        crate::test_ui::piattaforma_di_prova();
+        use crate::attenzione::Pulsante;
+        let cartella = cartella_non_letta();
+        let (_spegni, p, _pillola, arrivati) = ponte_su(cartella.path());
+        let toast = || crate::sistema::notifiche::CHIAMATE_PROVA.with(Cell::get);
+        let prima = toast();
+        p.ricevi(arrivati.recv_timeout(Duration::from_secs(5)).expect("l'avviso all'avvio"));
+        assert_eq!(voci_impostazioni(&p), [("Impostazioni non lette".to_owned(), FRASE_NON_LETTA.to_owned())]);
+        assert_eq!(toast() - prima, 1, "anche come notifica di Windows");
+        let v = p.attese.borrow().voce(ID_IMPOSTAZIONI).cloned().unwrap();
+        assert_eq!(v.livello, Livello::Attenzione);
+        assert_eq!(v.pulsanti, [Pulsante::new(PULSANTE_HO_CAPITO, crate::coda::VERBO_TOGLI)]);
+
+        let f = crate::FinestraImpostazioni::new().unwrap();
+        p.riempi_impostazioni(&f);
+        assert!(f.get_config_non_salvata());
+        assert_eq!(f.get_errori_registrati(), 1);
+        assert_eq!(f.get_dettagli_tecnici(), format!("Configurazione: {FRASE_NON_LETTA}"));
+        // Un altro errore (l'interruttore «Avvia con il sistema») le sta accanto, non al suo posto.
+        *p.errore_config.borrow_mut() = Some("14:02 · altro".into());
+        p.riempi_impostazioni(&f);
+        assert_eq!(f.get_dettagli_tecnici(), format!("Configurazione: {FRASE_NON_LETTA}\nConfigurazione: 14:02 · altro"));
+        assert_eq!(f.get_errori_registrati(), 2);
+
+        // Archiviata non torna, qualunque cosa la richieda.
+        p.azione(ID_IMPOSTAZIONI, PULSANTE_HO_CAPITO);
+        assert!(voci_impostazioni(&p).is_empty());
+        p.ricevi(CasaEvento::ImpostazioniNonLette);
+        p.salva_ambiente(modulo("", "nuovo"));
+        assert!(voci_impostazioni(&p).is_empty(), "una sola per sessione");
+    }
+
+    /// Una cartella con impostazioni che non si leggono: al posto di `assistente.json` una cartella.
+    pub(crate) fn cartella_non_letta() -> tempfile::TempDir {
         let cartella = tempfile::tempdir().unwrap();
         std::fs::create_dir(cartella.path().join("assistente.json")).unwrap();
+        cartella
+    }
+
+    /// Un ponte sulla `cartella` com'è, con gli eventi del servizio raccolti (li consegna il test).
+    pub(crate) fn ponte_su(cartella: &std::path::Path) -> (Spegni, Rc<Ponte>, crate::Pillola, std::sync::mpsc::Receiver<CasaEvento>) {
+        use casa_core::config::ConfigStore;
+        use casa_core::segreti::MemoriaSegreti;
+        crate::test_ui::piattaforma_di_prova();
         let segreti: Arc<dyn Segreti> = Arc::new(MemoriaSegreti::new());
         let (manda, arrivati) = std::sync::mpsc::channel();
         let ascolta: casa_core::eventi::Ascoltatore = Arc::new(move |e| {
             let _ = manda.send(e);
         });
-        let casa = Rc::new(CasaService::avvia(Arc::new(ConfigStore::apri(cartella.path())), segreti.clone(), ascolta));
+        let casa = Rc::new(CasaService::avvia(Arc::new(ConfigStore::apri(cartella)), segreti.clone(), ascolta));
         let pillola = crate::Pillola::new().unwrap();
         let cervello = Rc::new(RefCell::new(Cervello::new(Instant::now())));
         let p = collega(casa, segreti, &pillola, cervello, None, None);
-        let _spegni = Spegni;
+        (Spegni, p, pillola, arrivati)
+    }
+
+    /// Titolo e dettaglio delle voci sulle impostazioni in Coda.
+    pub(crate) fn voci_impostazioni(p: &Ponte) -> Vec<(String, String)> {
+        let attese = p.attese.borrow();
+        attese.ordinate().iter().filter(|v| v.id == ID_IMPOSTAZIONI).map(|v| (v.titolo.clone(), v.dettaglio.clone())).collect()
+    }
+
+    fn modulo(id: &str, token: &str) -> Modulo {
+        Modulo { id: id.into(), nome: "Casa".into(), url: "http://192.0.2.10:8123".into(), token: token.into() }
+    }
+
+    /// H3, Task 4b (I1): a impostazioni non lette il token di Home Assistant non si sostituisce né si
+    /// cancella. Al riavvio tornerebbe l'indirizzo vecchio, col token nuovo.
+    #[test]
+    fn non_lette_il_token_della_casa_resta() {
+        let cartella = cartella_non_letta();
+        let (_spegni, p, _pillola, _arrivati) = ponte_su(cartella.path());
+        p.segreti.salva("casa", "vecchio").unwrap();
+        let resta = |cosa: &str| assert_eq!(p.segreti.leggi("casa").unwrap().as_deref(), Some("vecchio"), "{cosa}");
+        let esito = p.salva_ambiente(modulo("", "nuovo"));
+        resta("casa nuova con lo stesso nome");
+        assert_eq!(esito, FRASE_NON_LETTA);
+        assert!(p.casa.config().environments.is_empty());
+
+        // Una casa in memoria (oggi non può esserci): nemmeno modificarla o toglierla.
+        let e = casa_core::types::HaEnvironment { id: "casa".into(), name: "Casa".into(), ha_url: "http://192.0.2.10:8123".into(), extra: Default::default() };
+        p.casa.aggiorna_config(|c| c.environments.push(e));
+        let esito = p.salva_ambiente(modulo("casa", "nuovo"));
+        resta("modificata");
+        assert_eq!(esito, FRASE_NON_LETTA);
+        let esito = p.rimuovi_ambiente("casa");
+        resta("tolta");
+        assert_eq!(esito, FRASE_NON_LETTA);
+        assert_eq!(p.casa.config().environments.len(), 1);
+    }
+
+    /// H3, Task 4b (I3): il file che «non c'era» ricompare. Il primo comando lo scopre prima di toccare
+    /// il portachiavi, il primo salvataggio non lo sovrascrive, e la voce resta una.
+    #[test]
+    fn ricomparse_dopo_l_avvio_non_si_toccano() {
+        let cartella = tempfile::tempdir().unwrap();
+        let (_spegni, p, _pillola, arrivati) = ponte_su(cartella.path());
+        let file = cartella.path().join("assistente.json");
+        std::fs::write(&file, "{}").unwrap();
+        p.segreti.salva("casa", "vecchio").unwrap();
+        let esito = p.salva_ambiente(modulo("", "nuovo"));
+        assert_eq!(p.segreti.leggi("casa").unwrap().as_deref(), Some("vecchio"));
+        assert_eq!(esito, FRASE_NON_LETTA);
+        assert_eq!(voci_impostazioni(&p).len(), 1);
+        p.casa.aggiorna_config(|c| c.lato_destro = "cpu".into());
+        let e = arrivati.recv_timeout(Duration::from_secs(5)).expect("l'avviso del salvataggio");
+        assert!(matches!(e, CasaEvento::ImpostazioniNonLette), "{e:?}");
+        p.ricevi(e);
+        assert_eq!(voci_impostazioni(&p).len(), 1);
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "{}");
+    }
+
+    /// H3, Task 4b (M3): il file rovinato è da parte e Paolo lo sa; qui i segreti si cambiano come sempre.
+    #[test]
+    fn impostazioni_rovinate_si_dicono() {
+        let cartella = tempfile::tempdir().unwrap();
+        std::fs::write(cartella.path().join("assistente.json"), "{ rotto").unwrap();
+        let (_spegni, p, _pillola, arrivati) = ponte_su(cartella.path());
         p.ricevi(arrivati.recv_timeout(Duration::from_secs(5)).expect("l'avviso all'avvio"));
-        let f = crate::FinestraImpostazioni::new().unwrap();
-        p.riempi_impostazioni(&f);
-        assert!(f.get_config_non_salvata());
-        assert_eq!(f.get_errori_registrati(), 1);
-        let dettagli = f.get_dettagli_tecnici();
-        assert!(dettagli.ends_with(FRASE_NON_LETTA), "{dettagli}");
+        let dettaglio = "Riparto da quelle di serie. Le tue sono da parte, in assistente.json.rotto.";
+        assert_eq!(voci_impostazioni(&p), [("Impostazioni rovinate".to_owned(), dettaglio.to_owned())]);
+        assert_eq!(p.salva_ambiente(modulo("", "nuovo")), "");
+        assert_eq!(p.segreti.leggi("casa").unwrap().as_deref(), Some("nuovo"));
     }
 
     /// Task 14g: col registro acceso il ponte conta gli eventi ricevuti, le ricostruzioni e le

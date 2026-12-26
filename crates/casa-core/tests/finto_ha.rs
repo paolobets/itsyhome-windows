@@ -1373,6 +1373,56 @@ async fn config_non_salvata_arriva_come_evento() {
     assert!(p.eventi.try_recv().is_err());
 }
 
+fn eventi_arrivati(p: &mut Prova) -> Vec<String> {
+    std::iter::from_fn(|| p.eventi.try_recv().ok()).map(|e| format!("{e:?}")).collect()
+}
+
+/// H3, Task 4b: un file ricomparso dopo «non c'è» si scopre salvando, e si dice una volta.
+#[tokio::test]
+async fn ricomparso_dopo_l_avvio_si_dice_una_volta() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("assistente.json");
+    let mut p = prepara_con(dir, None, &[]);
+    std::fs::write(&file, "{}").unwrap();
+    for lato in ["cpu", "ram"] {
+        p.servizio.aggiorna_config(|c| c.lato_destro = lato.into());
+    }
+    sleep(Duration::from_millis(300)).await;
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), "{}");
+    assert_eq!(eventi_arrivati(&mut p), ["ImpostazioniNonLette"]);
+}
+
+/// H3, Task 4b: un file rovinato si dice nell'avvio che lo mette da parte, non in quelli dopo; nemmeno
+/// se non si riesce a spostarlo (su Windows un altro programma lo tiene aperto) e resta dov'è.
+#[tokio::test]
+async fn rovinate_si_dicono_solo_quando_si_mettono_da_parte() {
+    for bloccato in [false, cfg!(windows)] {
+        let dir = tempfile::tempdir().unwrap();
+        let cartella = dir.path().to_path_buf();
+        std::fs::write(cartella.join("assistente.json"), "{ rotto").unwrap();
+        #[cfg(windows)]
+        let _altro = bloccato.then(|| {
+            use std::os::windows::fs::OpenOptionsExt;
+            // Gli altri leggono, ma non spostano né cancellano.
+            std::fs::OpenOptions::new().read(true).share_mode(1).open(cartella.join("assistente.json")).unwrap()
+        });
+        let mut p = prepara_con(dir, None, &[]);
+        sleep(Duration::from_millis(200)).await;
+        assert_eq!(eventi_arrivati(&mut p), ["ImpostazioniRovinate"], "bloccato: {bloccato}");
+        assert_eq!(cartella.join("assistente.json").exists(), bloccato);
+        for _ in 0..2 {
+            let store = Arc::new(ConfigStore::apri(&cartella));
+            let (tx, mut eventi) = mpsc::unbounded_channel();
+            let dopo = CasaService::avvia(store, Arc::new(MemoriaSegreti::new()), Arc::new(move |e| {
+                let _ = tx.send(e);
+            }));
+            sleep(Duration::from_millis(200)).await;
+            assert!(eventi.try_recv().is_err(), "al riavvio non si ripete, bloccato: {bloccato}");
+            drop(dopo);
+        }
+    }
+}
+
 /// H3, Task 4b: impostazioni non lette (al posto del file una cartella) si dicono una volta sola,
 /// all'avvio; i salvataggi rifiutati dopo non ripetono l'avviso.
 #[tokio::test]
@@ -1384,14 +1434,7 @@ async fn si_dice_una_volta() {
         p.servizio.aggiorna_config(|c| c.lato_destro = lato.into());
     }
     sleep(Duration::from_millis(300)).await;
-    let mut detti = Vec::new();
-    while let Ok(e) = p.eventi.try_recv() {
-        match e {
-            CasaEvento::ConfigNonSalvata(msg) => detti.push(msg),
-            altro => panic!("evento inatteso: {altro:?}"),
-        }
-    }
-    assert_eq!(detti, [casa_core::config::FRASE_NON_LETTA]);
+    assert_eq!(eventi_arrivati(&mut p), ["ImpostazioniNonLette"]);
     assert_eq!(p.servizio.config().lato_destro, "ora", "la modifica resta in memoria");
 }
 

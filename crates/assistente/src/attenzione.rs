@@ -402,8 +402,10 @@ pub fn prova_di_un_tipo(id: &str) -> bool {
 }
 /// Pulsante della pillola al posto di un consenso col testo tagliato: apre il pannello sulla voce.
 pub const PULSANTE_APRI: &str = "apri";
-/// Voci dei servizi di sistema (scorciatoia occupata): «Archivia» le toglie.
+/// Voci di sistema (scorciatoia occupata, impostazioni non lette): «Archivia» le toglie.
 pub const PREFISSO_SISTEMA: &str = "sistema.";
+/// La voce su `assistente.json` che non si è letto o era rovinato (H3, Task 4b).
+pub const ID_IMPOSTAZIONI: &str = "sistema.impostazioni";
 pub const PULSANTE_HO_CAPITO: &str = "ho-capito";
 /// Prefisso dell'id delle voci dei dispositivi Bluetooth scarichi («pc.bt.<impronta>»).
 pub const PREFISSO_BT: &str = "pc.bt.";
@@ -625,6 +627,36 @@ pub fn voce_google_ricollega(ora: Instant) -> Voce {
         titolo: "Ricollega Google".into(),
         dettaglio: "L'accesso a Google è scaduto o è stato tolto.".into(),
         pulsanti: vec![Pulsante::new(PULSANTE_RICOLLEGA, "Ricollega"), Pulsante::new(PULSANTE_HO_CAPITO, crate::coda::VERBO_TOGLI)],
+        creata: ora,
+        permesso: None,
+        destinazione: "coda",
+        raggruppa_come: None,
+    }
+}
+
+/// Perché le impostazioni non sono quelle di Paolo (H3, Task 4b).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ImpostazioniPerse {
+    /// Sul disco, non lette: fino al riavvio non si salva nulla.
+    NonLette,
+    /// Rovinate e messe da parte.
+    Rovinate,
+}
+
+pub fn voce_impostazioni(perche: ImpostazioniPerse, ora: Instant) -> Voce {
+    let (titolo, dettaglio) = match perche {
+        ImpostazioniPerse::NonLette => ("Impostazioni non lette", casa_core::config::FRASE_NON_LETTA),
+        ImpostazioniPerse::Rovinate => {
+            ("Impostazioni rovinate", "Riparto da quelle di serie. Le tue sono da parte, in assistente.json.rotto.")
+        }
+    };
+    Voce {
+        id: ID_IMPOSTAZIONI.into(),
+        livello: Livello::Attenzione,
+        fonte: Fonte::Pc,
+        titolo: titolo.into(),
+        dettaglio: dettaglio.into(),
+        pulsanti: vec![Pulsante::new(PULSANTE_HO_CAPITO, crate::coda::VERBO_TOGLI)],
         creata: ora,
         permesso: None,
         destinazione: "coda",

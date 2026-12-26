@@ -11,7 +11,10 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ### Fixed (H3, Task 4b: le impostazioni non si perdono se il file non si legge)
 - **Un `assistente.json` che c'è ma non si legge non si sovrascrive più** (bloccato da antivirus, backup o sincronizzazione, permessi, errore del disco). Prima isola partiva con le impostazioni di serie e al primo salvataggio le scriveva sopra quelle vere. Ora riprova per mezzo secondo; se non passa usa quelle di serie in memoria e non salva nulla fino al riavvio, anche se il file torna leggibile. Lo stesso vale per un file rovinato che non si riesce né a rinominare né a copiare in `.rotto`.
-- **Lo dice una volta sola**, all'avvio, dove stanno già gli errori della configurazione (Impostazioni › Sistema e Informazioni): «Non riesco a leggere le impostazioni: uso quelle di serie e non salvo nulla, per non perdere le tue. Chiudi e riapri isola.»
+- **Vale anche per un file che ricompare**: se all'avvio non c'era (o era rovinato ed è stato messo da parte) e c'è di nuovo prima del primo salvataggio, non si sovrascrive.
+- **A impostazioni non lette isola non tocca gli accessi**: aggiungere, cambiare o togliere una casa e i comandi di Account Google si fermano prima di portachiavi, cassaforte, browser e rete, e dicono perché. Altrimenti al riavvio un token nuovo sarebbe finito all'indirizzo di prima. Il prezzo: finché il file non si legge non si può collegare la casa nemmeno per quella sessione.
+- **«Impostazioni rovinate»**: se `assistente.json` è rovinato e finisce in `assistente.json.rotto`, una voce in attesa lo dice, in quell'avvio e non nei seguenti.
+- **Lo dice una volta sola** con la voce in attesa «Impostazioni non lette», in pillola e nelle notifiche di Windows; la frase resta in Impostazioni › Informazioni, e Sistema rimanda lì: «Non riesco a leggere le impostazioni: uso quelle di serie e non salvo nulla, per non perdere le tue. Chiudi e riapri isola.»
 - **L'importazione dalla v2** parte solo se è certo che `assistente.json` e `assistente.json.rotto` non ci sono: un errore nel controllo valeva come «non c'è» e avrebbe riscritto i token nel portachiavi.
 - Il salvataggio arriva sul disco prima di sostituire il file, così uno spegnimento non lascia impostazioni vuote; se non riesce, toglie il suo temporaneo.
 

@@ -610,6 +610,8 @@ pub fn tipo_di(v: &Voce) -> Option<TipoAvviso> {
         attenzione::ID_BATTERIA => Some(BatteriaBassa),
         _ if id.starts_with(attenzione::PREFISSO_NOTIFICA) => Some(NotificheCasa),
         _ if id.starts_with(attenzione::PREFISSO_BT) => Some(Cuffie),
+        // Senza tipo: vale il livello (pillola e notifica). Le regole salvate non si sono lette.
+        attenzione::ID_IMPOSTAZIONI => None,
         _ if id.starts_with(attenzione::PREFISSO_SISTEMA) => Some(Scorciatoia),
         _ => None,
     }
@@ -938,6 +940,18 @@ pub(crate) mod test {
         }
         assert_eq!(tipo_di(&voce_generica("prova.avviso", Livello::Bloccante)), None);
         assert_eq!(tipo_di(&voce_generica("casa.garage", Livello::Informazione)), None);
+    }
+
+    /// H3, Task 4b: la voce sulle impostazioni non è una scorciatoia (solo Coda): senza tipo va in
+    /// pillola e in notifica come ogni attenzione.
+    #[test]
+    fn impostazioni_non_lette_in_pillola_e_in_notifica() {
+        let v = voce_generica(attenzione::ID_IMPOSTAZIONI, Livello::Attenzione);
+        assert_eq!(tipo_di(&v), None);
+        let c = ContestoAvviso { pannello_aperto: false, non_disturbare: None, suoni_possibili: true };
+        let e = esito(tipo_di(&v), v.livello, &Regole::default(), &c);
+        assert!(e.coda && e.windows && !e.suono);
+        assert_eq!(e.pillola, Larga::Per(ALLARGATA_PER));
     }
 
     #[test]

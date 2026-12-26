@@ -36,9 +36,14 @@ pub enum CasaEvento {
     /// l'esito torna al comando giusto anche con due comandi quasi simultanei sulla stessa entità
     /// (ogni comando gira in un suo task e gli esiti possono arrivare in un altro ordine).
     Esito { entity_id: String, numero: u64, ok: bool, errore: Option<String> },
-    /// La configurazione non è stata scritta su disco (resta valida in memoria). All'avvio, una volta:
-    /// le impostazioni non si sono lette e nessun salvataggio le toccherà (`FRASE_NON_LETTA`).
+    /// La configurazione non è stata scritta su disco (resta valida in memoria).
     ConfigNonSalvata(String),
+    /// `assistente.json` c'è ma non si è letto: fino al riavvio nessun salvataggio lo tocca
+    /// (`FRASE_NON_LETTA`). Una volta sola: all'avvio, o quando lo si scopre salvando.
+    ImpostazioniNonLette,
+    /// `assistente.json` era rovinato: è da parte in `assistente.json.rotto` e si riparte di serie.
+    /// All'avvio in cui succede.
+    ImpostazioniRovinate,
 }
 
 /// Callback dell'applicazione: viene chiamata dal thread del servizio.

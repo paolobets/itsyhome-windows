@@ -208,16 +208,14 @@ pub fn esito_prova(r: &TestConnectionResult) -> (String, Tono) {
 pub fn dettagli_tecnici(
     connessione: Option<&str>,
     import: Option<&str>,
-    config: Option<&str>,
+    config: &[String],
     collegamento: Option<&str>,
 ) -> String {
-    [
-        ("Connessione", connessione),
-        ("Import dalla versione precedente", import),
-        ("Configurazione", config),
-        ("Collegamento", collegamento),
-    ]
+    let config = config.iter().map(|e| ("Configurazione", Some(e.as_str())));
+    [("Connessione", connessione), ("Import dalla versione precedente", import)]
         .into_iter()
+        .chain(config)
+        .chain([("Collegamento", collegamento)])
         .filter_map(|(cosa, e)| e.map(|e| format!("{cosa}: {e}")))
         .collect::<Vec<String>>()
         .join("\n")
@@ -350,9 +348,9 @@ Configurazione: b
 
     #[test]
     fn dettagli_tecnici_righe() {
-        assert_eq!(dettagli_tecnici(None, None, None, None), "", "nessun errore: la frase la scrive la finestra");
+        assert_eq!(dettagli_tecnici(None, None, &[], None), "", "nessun errore: la frase la scrive la finestra");
         assert_eq!(
-            dettagli_tecnici(Some("14:02 · token rifiutato"), None, Some("disco pieno"), Some("«NAS» non aperto")),
+            dettagli_tecnici(Some("14:02 · token rifiutato"), None, &["disco pieno".into()], Some("«NAS» non aperto")),
             "Connessione: 14:02 · token rifiutato\nConfigurazione: disco pieno\nCollegamento: «NAS» non aperto"
         );
     }

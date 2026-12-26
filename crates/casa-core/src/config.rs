@@ -9,8 +9,9 @@
 //!   si perderebbe). Fanno eccezione le voci di `focus.modalita`, `focus.corsa` e `focus.oggi`, che
 //!   si scartano intere (regola di G2/G3, T11: una regola o una corsa a metà non vale);
 //! - un file che non è un oggetto JSON si mette da parte come `assistente.json.rotto`;
-//! - un file che c'è ma non si legge, o che è rovinato e non si riesce a mettere da parte, non si
-//!   sovrascrive per tutta la sessione ([`ErroreSalva::NonLetta`]; H3, Task 4b);
+//! - un file che c'è ma non si legge, che è rovinato e non si riesce a mettere da parte, o che
+//!   ricompare dopo che non c'era, non si sovrascrive per tutta la sessione
+//!   ([`ErroreSalva::NonLetta`]; H3, Task 4b);
 //! - le chiavi tolte nel tempo ([`CHIAVI_DISMESSE`], [`CHIAVI_DISMESSE_CLAUDE`]) non entrano in `extra`;
 //! - le chiavi segrete note ([`CHIAVI_SEGRETE`], H1-bis) non stanno in nessun `extra`, né leggendo
 //!   né scrivendo.
@@ -23,6 +24,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Mutex, MutexGuard};
 use std::time::Duration;
 
 /// Le chiavi di una struttura salvata che questa versione non conosce (scritte da una versione
@@ -757,8 +759,14 @@ impl From<io::Error> for ErroreSalva {
 pub struct ConfigStore {
     file: PathBuf,
     lettore: Lettore,
-    /// Acceso da `leggi`, non si spegne più: ciò che sta sul disco vale più di ciò che si ha in memoria.
+    /// Una volta acceso non si spegne più: ciò che sta sul disco vale più di ciò che si ha in memoria.
     non_letta: AtomicBool,
+    /// `leggi` ha lasciato la cartella senza `assistente.json` e nessun salvataggio l'ha ancora scritto:
+    /// se compare, non è nostro. Il primo salvataggio tiene il lucchetto finché non ha finito, così
+    /// `non_letta` non scambia il file appena scritto per uno ricomparso.
+    mancava: Mutex<bool>,
+    /// `leggi` ha messo da parte un file rovinato.
+    rovinata: AtomicBool,
 }
 
 impl ConfigStore {
@@ -767,12 +775,35 @@ impl ConfigStore {
     }
 
     fn apri_con(dir: &Path, lettore: Lettore) -> ConfigStore {
-        ConfigStore { file: dir.join("assistente.json"), lettore, non_letta: AtomicBool::new(false) }
+        ConfigStore {
+            file: dir.join("assistente.json"),
+            lettore,
+            non_letta: AtomicBool::new(false),
+            mancava: Mutex::new(false),
+            rovinata: AtomicBool::new(false),
+        }
     }
 
-    /// Vero se `leggi` ha trovato impostazioni che non ha potuto leggere né mettere da parte: fino al
-    /// riavvio `salva` rifiuta sempre.
+    /// Vero se sul disco ci sono impostazioni che nessuno ha letto né messo da parte: fino al riavvio
+    /// `salva` rifiuta sempre. Lo si scopre in `leggi`, oppure qui se il file ricompare.
     pub fn non_letta(&self) -> bool {
+        self.controlla(&self.mancava())
+    }
+
+    /// Vero se `leggi` ha messo da parte ora, in [`FILE_ROTTO`], un file rovinato.
+    pub fn rovinata(&self) -> bool {
+        self.rovinata.load(Ordering::SeqCst)
+    }
+
+    fn mancava(&self) -> MutexGuard<'_, bool> {
+        self.mancava.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Se il file doveva mancare e c'è (o non si riesce a saperlo) non lo si è letto.
+    fn controlla(&self, mancava: &MutexGuard<'_, bool>) -> bool {
+        if **mancava && !matches!(self.file.try_exists(), Ok(false)) {
+            self.non_letta.store(true, Ordering::SeqCst);
+        }
         self.non_letta.load(Ordering::SeqCst)
     }
 
@@ -800,9 +831,14 @@ impl ConfigStore {
     /// e si riparte di serie (D1); se non si riesce né a rinominarlo né a copiarlo, `salva` rifiuta.
     /// Le chiavi dismesse non entrano in `extra` (D2).
     pub fn leggi(&self) -> Config {
+        let mut mancava = self.mancava();
+        *mancava = false;
         let byte = match self.byte() {
             Ok(Some(b)) => b,
-            Ok(None) => return Config::default(),
+            Ok(None) => {
+                *mancava = true;
+                return Config::default();
+            }
             Err(_) => {
                 self.non_letta.store(true, Ordering::SeqCst);
                 return Config::default();
@@ -816,8 +852,15 @@ impl ConfigStore {
             let rotto = self.file.with_file_name(FILE_ROTTO);
             // Rinomina impedita (file aperto da un altro programma, permessi): almeno una copia,
             // perché il primo salvataggio riscriverà `assistente.json`. Senza copia non lo riscrive.
-            if std::fs::rename(&self.file, &rotto).is_err() && std::fs::copy(&self.file, &rotto).is_err() {
-                self.non_letta.store(true, Ordering::SeqCst);
+            // Un file che non si sposta si ritrova al prossimo avvio: con la copia già fatta non è una
+            // novità, e non la si ridice.
+            let gia_da_parte = std::fs::read(&rotto).is_ok_and(|b| b == byte);
+            if std::fs::rename(&self.file, &rotto).is_ok() {
+                *mancava = true;
+                self.rovinata.store(true, Ordering::SeqCst);
+            } else if !gia_da_parte {
+                let copiata = std::fs::copy(&self.file, &rotto).is_ok();
+                if copiata { &self.rovinata } else { &self.non_letta }.store(true, Ordering::SeqCst);
             }
             return Config::default();
         };
@@ -834,13 +877,21 @@ impl ConfigStore {
         config
     }
 
-    /// Scrittura atomica: `.tmp`, sul disco, poi rename. Dopo una lettura non riuscita non scrive nulla
-    /// ([`ErroreSalva::NonLetta`]). Le [`CHIAVI_SEGRETE`] non si scrivono mai, anche se
-    /// qualcuno le ha messe in `extra` dopo la lettura (si toglie da una copia).
+    /// Scrittura atomica: `.tmp`, sul disco, poi rename. Con impostazioni non lette sul disco
+    /// ([`ConfigStore::non_letta`]) non scrive nulla: [`ErroreSalva::NonLetta`]. Le
+    /// [`CHIAVI_SEGRETE`] non si scrivono mai, anche se qualcuno le ha messe in `extra` dopo la
+    /// lettura (si toglie da una copia).
     pub fn salva(&self, config: &Config) -> Result<(), ErroreSalva> {
-        if self.non_letta() {
+        let mut mancava = self.mancava();
+        if self.controlla(&mancava) {
             return Err(ErroreSalva::NonLetta);
         }
+        self.scrivi(config)?;
+        *mancava = false;
+        Ok(())
+    }
+
+    fn scrivi(&self, config: &Config) -> Result<(), ErroreSalva> {
         if let Some(dir) = self.file.parent() {
             std::fs::create_dir_all(dir)?;
         }
@@ -1297,6 +1348,35 @@ mod test {
         let st = ConfigStore::apri_con(d.path(), lettore);
         assert_eq!(st.leggi(), Config::default());
         rifiuta(&st, d.path(), &byte);
+    }
+
+    /// «Non c'è» alla lettura (primo avvio, o rovinato e messo da parte), ma prima del primo
+    /// salvataggio il file ricompare: è di Paolo e nessuno l'ha letto.
+    #[test]
+    fn ricomparso_prima_del_primo_salvataggio() {
+        for rovinato in [false, true] {
+            let d = tempfile::tempdir().unwrap();
+            let file = d.path().join("assistente.json");
+            if rovinato {
+                std::fs::write(&file, "{ rotto").unwrap();
+            }
+            let st = ConfigStore::apri(d.path());
+            assert_eq!(st.leggi(), Config::default());
+            std::fs::write(&file, "{}").unwrap();
+            rifiuta(&st, d.path(), b"{}");
+        }
+    }
+
+    /// Dopo il primo salvataggio il file è il nostro: si riscrive come sempre.
+    #[test]
+    fn dopo_il_primo_salvataggio_si_continua() {
+        let d = tempfile::tempdir().unwrap();
+        let st = ConfigStore::apri(d.path());
+        st.leggi();
+        for id in ["light.a", "light.b"] {
+            st.salva(&preferita(id)).unwrap();
+            assert_eq!(st.leggi(), preferita(id));
+        }
     }
 
     #[test]

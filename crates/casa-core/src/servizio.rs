@@ -22,6 +22,7 @@
 //! completa (un ricaricamento la rimette). Se HA sta ancora avviandosi (`get_config` → `state`
 //! diverso da «RUNNING») si rilegge di nuovo poco dopo; arrivato a «RUNNING» HA manda comunque
 //! `core_config_updated`, che fa rileggere.
+use std::cell::Cell;
 use std::collections::{BTreeSet, HashMap};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::thread::JoinHandle;
@@ -31,7 +32,7 @@ use serde_json::{json, Value};
 use tokio::sync::mpsc;
 use tokio::time::{sleep_until, Instant};
 
-use crate::config::{Config, ConfigStore, ErroreSalva, FRASE_NON_LETTA};
+use crate::config::{Config, ConfigStore, ErroreSalva};
 use crate::diagnosi::{Contatore, Diagnosi};
 use crate::eventi::{Ascoltatore, CasaEvento, StatoConnessione};
 use crate::ha::client::{self, Client, DalClient, NON_CONNESSO};
@@ -82,6 +83,7 @@ enum Comando {
 pub struct CasaService {
     tx: mpsc::UnboundedSender<Comando>,
     config: Arc<Mutex<Config>>,
+    store: Arc<ConfigStore>,
     thread: Option<JoinHandle<()>>,
     /// Il registro diagnostico (spento di serie): lo usano anche il client e l'interfaccia.
     diagnosi: Arc<Diagnosi>,
@@ -116,7 +118,7 @@ impl CasaService {
         let _ = rustls::crypto::ring::default_provider().install_default();
         let config = Arc::new(Mutex::new(store.leggi()));
         let (tx, rx) = mpsc::unbounded_channel();
-        let motore = Motore::new(store, segreti, ascolta, config.clone(), ritardi, diagnosi.clone());
+        let motore = Motore::new(store.clone(), segreti, ascolta, config.clone(), ritardi, diagnosi.clone());
         let thread = std::thread::Builder::new()
             .name("casa-service".into())
             .spawn(move || {
@@ -127,7 +129,15 @@ impl CasaService {
                 rt.block_on(motore.esegui(rx));
             })
             .expect("thread del servizio casa");
-        CasaService { tx, config, thread: Some(thread), diagnosi }
+        CasaService { tx, config, store, thread: Some(thread), diagnosi }
+    }
+
+    /// Le impostazioni vere sono sul disco e nessuno le ha lette: quelle in memoria non si salvano, e chi
+    /// cambia un segreto (portachiavi, cassaforte) deve prima chiederlo qui. Al riavvio tornano gli
+    /// indirizzi e gli account di prima, che non corrisponderebbero più. Può diventare vero anche dopo
+    /// l'avvio, mai tornare falso.
+    pub fn impostazioni_non_lette(&self) -> bool {
+        self.store.non_letta()
     }
 
     /// Il registro diagnostico (spento se non acceso all'avvio).
@@ -504,6 +514,8 @@ struct Motore {
     ambiente_notifiche: Option<String>,
     /// Il nuovo tentativo armato è per HA in avvio (non per una lettura fallita): per il registro.
     riprova_per_avvio: bool,
+    /// `ImpostazioniNonLette` è già partito.
+    non_lette_dette: Cell<bool>,
     diagnosi: Arc<Diagnosi>,
 }
 
@@ -544,15 +556,18 @@ impl Motore {
             notifiche: BTreeSet::new(),
             ambiente_notifiche: None,
             riprova_per_avvio: false,
+            non_lette_dette: Cell::new(false),
             diagnosi,
         }
     }
 
     async fn esegui(mut self, mut rx: mpsc::UnboundedReceiver<Comando>) {
         let mut interni = self.interni_rx.take().expect("ricevitore interno");
-        // Subito e una volta sola: i salvataggi rifiutati dopo (`salva`) non lo ripetono.
         if self.store.non_letta() {
-            self.emetti(CasaEvento::ConfigNonSalvata(FRASE_NON_LETTA.into()));
+            self.dici_non_lette();
+        }
+        if self.store.rovinata() {
+            self.emetti(CasaEvento::ImpostazioniRovinate);
         }
         loop {
             let (pubblica, registri, riprova) =
@@ -659,11 +674,18 @@ impl Motore {
         }
     }
 
-    /// Un errore di scrittura non annulla la modifica in memoria: lo si segnala. Il rifiuto per le
-    /// impostazioni non lette si è già detto all'avvio (`esegui`).
+    /// Una volta sola: all'avvio, o al salvataggio che scopre il file ricomparso.
+    fn dici_non_lette(&self) {
+        if !self.non_lette_dette.replace(true) {
+            self.emetti(CasaEvento::ImpostazioniNonLette);
+        }
+    }
+
+    /// Un errore di scrittura non annulla la modifica in memoria: lo si segnala.
     fn salva(&self, config: &Config) {
         match self.store.salva(config) {
-            Ok(()) | Err(ErroreSalva::NonLetta) => {}
+            Ok(()) => {}
+            Err(ErroreSalva::NonLetta) => self.dici_non_lette(),
             Err(ErroreSalva::Disco(e)) => self.emetti(CasaEvento::ConfigNonSalvata(format!(
                 "impossibile salvare la configurazione: {e}"
             ))),

@@ -26,7 +26,7 @@ use crate::sistema::cassaforte::{Cassaforte, ErroreCassaforte, NomeSegreto};
 use crate::sistema::scegli_file::ScegliFile;
 use crate::FinestraImpostazioni;
 use api_google::{leggi_file_client, Accesso, Attesa, Client, ClientGoogle, Collegato, ErroreGoogle, Limiti, NonCollegato, Scartato, Segreto};
-use casa_core::config::ConfigGoogle;
+use casa_core::config::{ConfigGoogle, FRASE_NON_LETTA};
 use std::cell::{Cell, RefCell};
 use std::io::Read;
 use std::path::Path;
@@ -294,6 +294,16 @@ impl Ponte {
         (!cassaforte_da_ricollegare(&m.cassaforte.leggi(NomeSegreto::GoogleRefresh))).then_some(sub)
     }
 
+    /// A impostazioni non lette nessun comando tocca cassaforte, browser o rete: al riavvio tornano l'id
+    /// del client e l'account di prima, che non corrisponderebbero più. Vero = fermarsi, è già detto.
+    fn google_bloccato(&self) -> bool {
+        let si = self.impostazioni_non_lette();
+        if si {
+            self.google_dice(FRASE_NON_LETTA, true);
+        }
+        si
+    }
+
     fn google_dice(&self, frase: &'static str, errore: bool) {
         self.google.riga.set((frase, errore));
         self.google_riempi_aperta();
@@ -302,7 +312,7 @@ impl Ponte {
     /// «Scegli il file del client…».
     pub fn google_scegli_file(&self) {
         let Some(m) = self.google_mezzi() else { return };
-        if self.google.scelta_aperta.swap(true, Ordering::SeqCst) {
+        if self.google_bloccato() || self.google.scelta_aperta.swap(true, Ordering::SeqCst) {
             return;
         }
         let aperta = Aperta(self.google.scelta_aperta.clone());
@@ -322,6 +332,9 @@ impl Ponte {
     /// in corso. Uno buono sostituisce id e segreto e scollega l'account (D3); lo stesso di prima no.
     pub fn google_file_scelto(&self, letto: Option<Zeroizing<Vec<u8>>>) {
         let Some(m) = self.google_mezzi() else { return };
+        if self.google_bloccato() {
+            return;
+        }
         let Some(byte) = letto else { return self.google_dice(FILE_NON_LETTO, true) };
         let Client { id, segreto } = match leggi_file_client(&byte) {
             Ok(client) => client,
@@ -363,7 +376,7 @@ impl Ponte {
     /// non finisce il browser non si apre, poi si parte da soli.
     pub fn google_collega(&self) {
         let Some(m) = self.google_mezzi() else { return };
-        if self.google_in_attesa() || self.casa.con_config(|c| c.google.client_id.is_empty()) {
+        if self.google_bloccato() || self.google_in_attesa() || self.casa.con_config(|c| c.google.client_id.is_empty()) {
             return;
         }
         // Chi preme ha davanti gli avvisi: sono letti.
@@ -387,6 +400,9 @@ impl Ponte {
 
     /// La porta si apre prima del browser (spec §4.5). L'account di prima, se c'è, resta com'è finché quello nuovo non è salvato.
     fn google_apri_consenso(&self, m: &Mezzi) {
+        if self.google_bloccato() {
+            return;
+        }
         let id = self.casa.con_config(|c| c.google.client_id.clone());
         let segreto = match m.cassaforte.leggi(NomeSegreto::GoogleClient) {
             Ok(segreto) => segreto,
@@ -440,7 +456,7 @@ impl Ponte {
 
     pub fn google_scollega(&self) {
         let Some(m) = self.google_mezzi() else { return };
-        if !self.casa.con_config(|c| c.google.collegato) {
+        if self.google_bloccato() || !self.casa.con_config(|c| c.google.collegato) {
             return;
         }
         self.google_ferma();
@@ -500,8 +516,13 @@ impl Ponte {
         };
         let adesso = numero == self.google.generazione.get();
         let scartato = match esito {
-            Ok(c) if adesso => self.google_collegato(&m, c),
-            Ok(Collegato { refresh, sub, .. }) => Some(Scartato { token: refresh, sub: Some(sub) }),
+            Ok(c) if adesso && !self.impostazioni_non_lette() => self.google_collegato(&m, c),
+            Ok(Collegato { refresh, sub, .. }) => {
+                if adesso {
+                    self.google.ferma.borrow_mut().take();
+                }
+                Some(Scartato { token: refresh, sub: Some(sub) })
+            }
             Err((FraseErrore(frase), scartato)) => {
                 if adesso {
                     self.google.ferma.borrow_mut().take();
@@ -539,6 +560,11 @@ impl Ponte {
             return;
         }
         let tardivi = self.google.tardivi.take();
+        // Revocarli può spegnere l'account vero, che non si sa quale sia: si dice dove toglierli.
+        if !tardivi.is_empty() && self.google_bloccato() {
+            self.google.revoche.borrow_mut().forse();
+            return self.google_riempi_aperta();
+        }
         for Scartato { token, sub } in tardivi {
             match decidi(self.google_protetto(m).as_deref(), sub.as_deref()) {
                 Decisione::Revoca => self.google_revoca(m, Motivo::Scarto, sub, token),
@@ -773,6 +799,10 @@ mod test {
 
     fn scena(config: &str) -> Scena {
         let (spegni, p, pillola, cartella) = ponte_di_prova_con(Some(config));
+        scena_su(spegni, p, pillola, cartella)
+    }
+
+    fn scena_su(spegni: Spegni, p: Rc<Ponte>, pillola: crate::Pillola, cartella: tempfile::TempDir) -> Scena {
         let cassaforte = Arc::new(CassaforteMemoria::nuova());
         let lavori = Lavori::default();
         let (l, c, ponte) = (lavori.clone(), cassaforte.clone(), Rc::downgrade(&p));
@@ -1437,6 +1467,50 @@ mod test {
         s.p.casa.aggiorna_config(|c| *c = letta);
         riavvia(&s);
         assert_eq!(s.refresh().as_deref(), Some("r1"), "file illeggibile");
+    }
+
+    /// H3, Task 4b (I1): a impostazioni non lette nessun comando tocca cassaforte, browser o rete, e
+    /// ognuno dice perché. L'account in memoria oggi non può esserci: qui si mette a mano.
+    #[test]
+    fn non_lette_nessun_comando_tocca_l_accesso() {
+        let cartella = crate::ponte::test::cartella_non_letta();
+        let (spegni, p, pillola, _arrivati) = crate::ponte::test::ponte_su(cartella.path());
+        let s = scena_su(spegni, p, pillola, tempfile::tempdir().unwrap());
+        s.cassaforte.salva(NomeSegreto::GoogleClient, &segreto("client")).unwrap();
+        s.cassaforte.salva(NomeSegreto::GoogleRefresh, &segreto("r1")).unwrap();
+        s.p.casa.aggiorna_config(|c| {
+            (c.google.collegato, c.google.client_id, c.google.sub, c.google.email) = (true, ID.into(), SUB.into(), EMAIL.into());
+        });
+        let prima = s.google();
+        type Comando = fn(&Scena);
+        let comandi: [(&str, Comando); 8] = [
+            ("scegli il file", |s| s.f.invoke_google_scegli_file()),
+            ("file nuovo", |s| s.sceglie(&file_client("999-altro.apps.googleusercontent.com", Some("nuovo")))),
+            ("file senza segreto", |s| s.sceglie(&file_client(ID, None))),
+            ("collega", |s| s.f.invoke_google_collega()),
+            ("collega dopo una revoca", |s| {
+                let n = s.p.google.revoche.borrow_mut().parte(Motivo::Scarto, None);
+                s.p.google.in_coda.set(true);
+                s.arriva(n, EsitoGoogle::Revocato(EsitoRevoca::Revocato));
+            }),
+            ("collegamento riuscito", |s| {
+                *s.p.google.ferma.borrow_mut() = Some(Arc::default());
+                s.arriva(s.p.google.generazione.get(), di(ALTRO, "r2"));
+                assert_eq!(s.rimasto(), FORSE, "Google l'ha concesso: si dice dove toglierlo");
+            }),
+            ("collegamento tardivo", |s| s.arriva(u64::MAX, di(ALTRO, "r3"))),
+            ("scollega", |s| s.f.invoke_google_scollega()),
+        ];
+        for (nome, comando) in comandi {
+            s.p.google.riga.set(("", false));
+            comando(&s);
+            assert_eq!((s.refresh().as_deref(), s.client().as_deref()), (Some("r1"), Some("client")), "{nome}: cassaforte");
+            assert!(s.lavori.borrow().is_empty() && s.aperti.borrow().is_empty(), "{nome}: nessuna richiesta");
+            assert_eq!(s.google(), prima, "{nome}: configurazione");
+            assert_eq!(s.p.google.riga.get(), (FRASE_NON_LETTA, true), "{nome}");
+            assert!(!s.f.get_google_attesa() && s.f.get_google_esito() == FRASE_NON_LETTA, "{nome}: la sezione");
+        }
+        assert_eq!(crate::ponte::test::voci_impostazioni(&s.p).len(), 1);
     }
 
     /// Un accesso trovato in cassaforte senza un account collegato non si sovrascrive in silenzio. Con la
