@@ -16,7 +16,7 @@ pub mod segreto;
 
 pub use chiamate::{Chiamata, Client, Etichetta, IdCalendario};
 pub use client::{finto, google, ClientGoogle, ErroreGoogle};
-pub use collegamento::{collega, Accesso, Attesa, Codice, Collegato, ErroreCollegamento, Limiti};
+pub use collegamento::{collega, si_puo_revocare, Accesso, Attesa, Codice, Collegato, ErroreCollegamento, Limiti};
 pub use file_client::{leggi_file_client, ErroreFile};
 pub use modello::{CalendarioLetto, EventoLetto, QuandoLetto, RispostaToken};
 pub use segreto::Segreto;

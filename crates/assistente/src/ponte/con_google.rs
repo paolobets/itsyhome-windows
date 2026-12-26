@@ -7,6 +7,10 @@
 //! cambiare file la portano avanti, e un esito di una generazione vecchia si scarta. Se quell'esito
 //! porta un accesso appena concesso, lo si revoca: isola non lo tiene e non deve restare valido.
 //!
+//! **Revocare toglie tutta la concessione di un account**, non un token solo: un accesso scartato o
+//! sostituito si revoca solo se non è dell'account collegato (`api_google::si_puo_revocare`). Così il
+//! cambio di account non lascia vivo quello di prima, e ricollegare lo stesso non lo spegne.
+//!
 //! Segreti (H3-5): refresh token e segreto del client solo nella cassaforte, access token solo in
 //! memoria. Né loro né l'email o l'indirizzo del consenso (ha lo `state`) vanno in log, `Debug`,
 //! Diagnosi o messaggi: le frasi qui sotto sono fisse. Nessun tipo di questo file ha `Debug`.
@@ -19,7 +23,7 @@ use crate::orologio::adesso_unix;
 use crate::sistema::cassaforte::{Cassaforte, ErroreCassaforte, NomeSegreto};
 use crate::sistema::scegli_file::ScegliFile;
 use crate::FinestraImpostazioni;
-use api_google::{leggi_file_client, Accesso, Attesa, Client, ClientGoogle, Collegato, ErroreGoogle, Limiti, Segreto};
+use api_google::{leggi_file_client, si_puo_revocare, Accesso, Attesa, Client, ClientGoogle, Collegato, ErroreGoogle, Limiti, Segreto};
 use casa_core::config::ConfigGoogle;
 use std::cell::{Cell, RefCell};
 use std::io::Read;
@@ -41,6 +45,8 @@ const FILE_NON_LETTO: &str = "Non riesco a leggere il file scelto.";
 const FILE_NON_SALVATO: &str = "Non riesco a salvare il file del client: non è cambiato nulla.";
 const CLIENT_ILLEGGIBILE: &str = "Il file del client salvato non si legge più: sceglilo di nuovo.";
 const ACCESSO_NON_SALVATO: &str = "Non riesco a salvare l'accesso su questo PC: Google non è collegato.";
+const ACCESSO_NON_SALVATO_RESTA: &str = "Non riesco a salvare l'accesso su questo PC: resta collegato l'account di prima.";
+const VECCHIO_RIMASTO: &str = "Collegato. L'accesso dell'account di prima non si è potuto revocare: toglilo da myaccount.google.com › Sicurezza › App di terze parti.";
 const REVOCO: &str = "Scollegato da isola. Tolgo l'accesso anche da Google…";
 const SCOLLEGATO: &str = "Scollegato.";
 const SCOLLEGATO_FILE_RIMASTO: &str = "Scollegato. Il file dell'accesso non si è potuto cancellare, ma non vale più.";
@@ -56,7 +62,8 @@ pub struct FraseErrore(pub &'static str);
 /// Ciò che non si fa sul thread dell'interfaccia.
 pub enum LavoroGoogle {
     /// Aspetta il ritorno del browser (al più 5 minuti, o finché `ferma`) e scambia il codice.
-    Collega { client: Client, attesa: Attesa, ferma: Arc<AtomicBool> },
+    /// `di_prima`: l'account già collegato, per non revocarlo scartando una risposta.
+    Collega { client: Client, attesa: Attesa, ferma: Arc<AtomicBool>, di_prima: Option<String> },
     Revoca { token: Segreto },
 }
 
@@ -89,6 +96,9 @@ pub(crate) struct StatoGoogle {
     da_ricollegare: Cell<bool>,
     /// L'esito dell'ultima azione e se è un errore; vuoto = nulla da dire.
     riga: Cell<(&'static str, bool)>,
+    /// Le generazioni in cui è partita la revoca di un account sostituito: se riesce non si dice nulla,
+    /// se no si dice sempre, anche a generazione passata.
+    sostituiti: RefCell<Vec<u64>>,
     /// Scollegando, la cassaforte non ha cancellato il file dell'accesso.
     file_rimasto: Cell<bool>,
     /// La finestra di scelta del file è aperta: non se ne apre un'altra.
@@ -104,6 +114,7 @@ impl StatoGoogle {
             accesso: RefCell::new(Arc::new(Accesso::vuoto())),
             da_ricollegare: Cell::new(false),
             riga: Cell::new(("", false)),
+            sostituiti: RefCell::new(Vec::new()),
             file_rimasto: Cell::new(false),
             scelta_aperta: Arc::new(AtomicBool::new(false)),
         }
@@ -161,13 +172,13 @@ pub(super) fn cassaforte_da_ricollegare(letto: &Result<Option<Segreto>, ErroreCa
 /// Il lavoro vero, sul thread «google». Il client della rete nasce solo se serve.
 fn esegui(lavoro: LavoroGoogle, rete: impl Fn() -> ClientGoogle) -> EsitoGoogle {
     match lavoro {
-        LavoroGoogle::Collega { client, attesa, ferma } => {
+        LavoroGoogle::Collega { client, attesa, ferma, di_prima } => {
             let esito = attesa.aspetta(Limiti::VERI, &ferma).map_err(|e| e.frase()).and_then(|codice| {
                 // «Annulla» insieme al ritorno buono: il codice non si scambia nemmeno.
                 if ferma.load(Ordering::SeqCst) {
                     return Err(ANNULLATO);
                 }
-                api_google::collega(&client, &rete(), codice, adesso_unix()).map_err(frase_dello_scambio)
+                api_google::collega(&client, &rete(), codice, di_prima.as_deref(), adesso_unix()).map_err(frase_dello_scambio)
             });
             EsitoGoogle::Collegato(esito.map_err(FraseErrore))
         }
@@ -234,6 +245,11 @@ impl Ponte {
 
     fn google_mezzi(&self) -> Option<Rc<Mezzi>> {
         self.google.mezzi.borrow().clone()
+    }
+
+    /// L'email dell'account collegato (vuota se non si sa); `None` se non ce n'è uno.
+    fn google_account(&self) -> Option<String> {
+        self.casa.con_config(|c| c.google.collegato.then(|| c.google.email.clone()))
     }
 
     fn google_dice(&self, frase: &'static str, errore: bool) {
@@ -319,7 +335,8 @@ impl Ponte {
             self.google.avanti();
             return self.google_dice(BROWSER_NO, true);
         }
-        (m.avvia)(generazione, LavoroGoogle::Collega { client: Client { id, segreto }, attesa, ferma });
+        let di_prima = self.google_account();
+        (m.avvia)(generazione, LavoroGoogle::Collega { client: Client { id, segreto }, attesa, ferma, di_prima });
     }
 
     /// Ferma il collegamento in corso; falso se non ce n'era uno.
@@ -375,15 +392,28 @@ impl Ponte {
     }
 
     /// L'esito di un lavoro (thread dell'interfaccia).
-    pub(crate) fn google_arrivato(&self, generazione: u64, esito: EsitoGoogle, ora: Instant) {
+    pub(crate) fn google_arrivato(&self, generazione: u64, esito: EsitoGoogle, _ora: Instant) {
+        if let EsitoGoogle::Revocato(riuscita) = esito {
+            let mut sostituiti = self.google.sostituiti.borrow_mut();
+            if let Some(i) = sostituiti.iter().position(|g| *g == generazione) {
+                sostituiti.swap_remove(i);
+                drop(sostituiti);
+                if !riuscita {
+                    self.google_dice(VECCHIO_RIMASTO, true);
+                }
+                return;
+            }
+        }
         if generazione != self.google.generazione.get() {
             if let EsitoGoogle::Collegato(Ok(c)) = esito {
-                self.google_revoca_in_silenzio(generazione, c.refresh);
+                if si_puo_revocare(self.google_account().as_deref(), Some(&c.email)) {
+                    self.google_revoca_in_silenzio(generazione, c.refresh);
+                }
             }
             return;
         }
         match esito {
-            EsitoGoogle::Collegato(Ok(c)) => self.google_collegato(generazione, c, ora),
+            EsitoGoogle::Collegato(Ok(c)) => self.google_collegato(generazione, c),
             EsitoGoogle::Collegato(Err(FraseErrore(frase))) => {
                 self.google.ferma.borrow_mut().take();
                 self.google_dice(frase, true);
@@ -403,19 +433,20 @@ impl Ponte {
         }
     }
 
-    /// Prima la cassaforte, poi tutto il resto: senza il refresh token salvato non si è collegati.
-    fn google_collegato(&self, generazione: u64, c: Collegato, _ora: Instant) {
+    /// Prima la cassaforte, poi tutto il resto: senza il refresh token salvato l'account nuovo non è
+    /// collegato e quello di prima resta. Se l'account è cambiato, quello di prima si revoca.
+    fn google_collegato(&self, generazione: u64, c: Collegato) {
         let Some(m) = self.google_mezzi() else { return };
         let Collegato { accesso, refresh, email, agenda, mail } = c;
         self.google.ferma.borrow_mut().take();
-        self.google.avanti();
+        let nuova = self.google.avanti();
+        let di_prima = self.google_account();
+        let altro_account = si_puo_revocare(di_prima.as_deref(), Some(&email));
+        let vecchio = m.cassaforte.leggi(NomeSegreto::GoogleRefresh).ok().flatten();
         if m.cassaforte.salva(NomeSegreto::GoogleRefresh, &refresh).is_err() {
-            // L'account di prima, se c'era, se ne va anche lui: per Google è la stessa concessione, e
-            // la revoca la toglie tutta.
-            let di_prima = self.google_dimentica(&m);
-            self.google_dice(ACCESSO_NON_SALVATO, true);
-            for token in std::iter::once(refresh).chain(di_prima) {
-                self.google_revoca_in_silenzio(generazione, token);
+            self.google_dice(if di_prima.is_some() { ACCESSO_NON_SALVATO_RESTA } else { ACCESSO_NON_SALVATO }, true);
+            if altro_account {
+                self.google_revoca_in_silenzio(generazione, refresh);
             }
             return;
         }
@@ -428,6 +459,17 @@ impl Ponte {
         self.togli_voce(ID_GOOGLE_RICOLLEGA);
         self.google_dice("", false);
         self.google_fuoco_alla_finestra();
+        if di_prima.is_none() || !altro_account {
+            return;
+        }
+        match vecchio {
+            Some(v) if v.byte() == refresh.byte() => {}
+            Some(token) => {
+                self.google.sostituiti.borrow_mut().push(nuova);
+                (m.avvia)(nuova, LavoroGoogle::Revoca { token });
+            }
+            None => self.google_dice(VECCHIO_RIMASTO, true),
+        }
     }
 
     /// L'accesso non vale più (H3-13): la voce «Ricollega Google», una volta sola finché non ci si
@@ -540,6 +582,10 @@ mod test {
 
     fn segreto(v: &str) -> Segreto {
         Segreto::nuovo(v.as_bytes().to_vec())
+    }
+
+    fn di(email: &str, refresh: &str) -> EsitoGoogle {
+        EsitoGoogle::Collegato(Ok(Collegato { email: email.into(), ..collegato(refresh, true, true) }))
     }
 
     fn collegato(refresh: &str, agenda: bool, mail: bool) -> Collegato {
@@ -722,9 +768,10 @@ mod test {
         assert_eq!(s.aperti.borrow().len(), 1, "una volta sola");
         assert!(s.aperti.borrow()[0].starts_with("https://accounts.google.com/"));
         let (g, lavoro, _) = s.lavori.borrow_mut().pop().unwrap();
-        let LavoroGoogle::Collega { client, attesa, ferma } = lavoro else { panic!("un collegamento") };
+        let LavoroGoogle::Collega { client, attesa, ferma, di_prima } = lavoro else { panic!("un collegamento") };
         assert_eq!((client.id.as_str(), client.segreto.unwrap().testo()), (ID, Some("finto-segreto")));
         assert_eq!(attesa.indirizzo(), s.aperti.borrow()[0]);
+        assert_eq!(di_prima, None);
         assert!(!ferma.load(Ordering::SeqCst));
 
         s.arriva(g, EsitoGoogle::Collegato(Ok(collegato("1//finto-refresh", true, true))));
@@ -847,12 +894,125 @@ mod test {
         s.arriva(g, EsitoGoogle::Revocato(true));
         assert_eq!((s.sezione().1.as_str(), s.sezione().2), ("Scollegato.", false));
 
+        // Il file non si cancella: si dice, ma l'accesso non vale più.
+        s.collega("r2");
+        s.cassaforte.fallisci_cancella(Some(ErroreCassaforte::Disco));
+        s.f.invoke_google_scollega();
+        s.cassaforte.fallisci_cancella(None);
+        let g = s.revoche()[0].0;
+        s.arriva(g, EsitoGoogle::Revocato(true));
+        assert_eq!((s.sezione().1.as_str(), s.google().collegato), (SCOLLEGATO_FILE_RIMASTO, false));
+
         // Il token non si legge: nessuna revoca possibile, e non si dice che è andata bene.
         s.collega("r3");
         s.cassaforte.fallisci(Some(ErroreCassaforte::Rotta));
         s.f.invoke_google_scollega();
         assert!(s.lavori.borrow().is_empty());
         assert_eq!((s.sezione().1.as_str(), s.google().collegato), (REVOCA_NO, false));
+    }
+
+    const ALTRO: &str = "altro@example.com";
+
+    /// Collegandosi con un altro account, quello di prima si revoca: in silenzio se riesce, se no la
+    /// sezione dice dove toglierlo (senza l'email), anche se intanto si è fatto altro.
+    #[test]
+    fn cambio_di_account_revoca_quello_di_prima() {
+        let s = scena(CON_CLIENT);
+        s.collega("r1");
+        s.f.invoke_google_collega();
+        let (g, lavoro, _) = s.lavori.borrow_mut().pop().unwrap();
+        assert!(matches!(lavoro, LavoroGoogle::Collega { di_prima: Some(e), .. } if e == EMAIL));
+        s.arriva(g, di(ALTRO, "r2"));
+        assert_eq!((s.refresh().as_deref(), s.google().email.as_str()), (Some("r2"), ALTRO));
+        let revoche = s.revoche();
+        assert_eq!(revoche.iter().map(|r| r.1.as_str()).collect::<Vec<_>>(), ["r1"]);
+        assert_eq!(revoche[0].2.refresh.as_deref(), Some("r2"), "si revoca dopo aver salvato");
+        s.arriva(revoche[0].0, EsitoGoogle::Revocato(true));
+        assert_eq!((s.sezione().1.as_str(), s.google().collegato), ("", true));
+
+        for intanto_altro in [false, true] {
+            let (g, _) = s.parte();
+            s.arriva(g, di(if intanto_altro { ALTRO } else { EMAIL }, "r3"));
+            let revoche = s.revoche();
+            assert_eq!(revoche.len(), 1);
+            if intanto_altro {
+                s.parte();
+            }
+            s.arriva(revoche[0].0, EsitoGoogle::Revocato(false));
+            assert_eq!((s.sezione().1.as_str(), s.sezione().2), (VECCHIO_RIMASTO, true));
+            assert!(!VECCHIO_RIMASTO.contains('@') && s.google().collegato);
+            s.f.invoke_google_annulla();
+            s.cassaforte.salva(NomeSegreto::GoogleRefresh, &segreto("r2")).unwrap();
+        }
+    }
+
+    /// Lo stesso account, o uno che non si sa se è lo stesso: revocare spegnerebbe l'accesso nuovo.
+    #[test]
+    fn stesso_account_non_si_revoca() {
+        let s = scena(CON_CLIENT);
+        s.collega("r1");
+        let (g, _) = s.parte();
+        s.arriva(g, di("Paolo@Example.COM", "r2"));
+        assert!(s.lavori.borrow().is_empty(), "stesso account");
+        assert_eq!((s.refresh().as_deref(), s.sezione().1.as_str()), (Some("r2"), ""));
+        s.p.casa.aggiorna_config(|c| c.google.email.clear());
+        let (g, _) = s.parte();
+        s.arriva(g, di(ALTRO, "r3"));
+        assert!(s.lavori.borrow().is_empty(), "email di prima sconosciuta");
+        assert_eq!((s.refresh().as_deref(), s.sezione().1.as_str()), (Some("r3"), ""));
+    }
+
+    /// L'accesso di prima non si legge: il collegamento nuovo vale, e si dice dove toglierlo.
+    #[test]
+    fn cambio_di_account_con_accesso_di_prima_illeggibile() {
+        for rotta in [true, false] {
+            let s = scena(CON_CLIENT);
+            s.collega("r1");
+            let (g, _) = s.parte();
+            if rotta {
+                s.cassaforte.fallisci_leggi(Some(ErroreCassaforte::Rotta));
+            } else {
+                s.cassaforte.cancella(NomeSegreto::GoogleRefresh).unwrap();
+            }
+            s.arriva(g, di(ALTRO, "r2"));
+            s.cassaforte.fallisci_leggi(None);
+            assert!(s.lavori.borrow().is_empty());
+            assert_eq!((s.refresh().as_deref(), s.google().email.as_str()), (Some("r2"), ALTRO));
+            assert_eq!((s.sezione().1.as_str(), s.sezione().2), (VECCHIO_RIMASTO, true));
+        }
+    }
+
+    /// Il salvataggio fallisce con un account già collegato: quello resta, e il nuovo si revoca solo se
+    /// è di un altro account.
+    #[test]
+    fn cassaforte_che_non_scrive_lascia_l_account_di_prima() {
+        for (prima, nuovo, revocati) in [(EMAIL, EMAIL, vec![]), (EMAIL, ALTRO, vec!["fresco"]), ("", ALTRO, vec![])] {
+            let s = scena(CON_CLIENT);
+            s.collega("r1");
+            s.p.casa.aggiorna_config(|c| c.google.email = prima.into());
+            let (g, _) = s.parte();
+            s.cassaforte.fallisci(Some(ErroreCassaforte::Disco));
+            s.arriva(g, di(nuovo, "fresco"));
+            s.cassaforte.fallisci(None);
+            assert_eq!((s.refresh().as_deref(), s.google().collegato, s.google().email.as_str()), (Some("r1"), true, prima));
+            assert_eq!((s.sezione().1.as_str(), s.sezione().2, s.sezione().3), (ACCESSO_NON_SALVATO_RESTA, true, false));
+            assert_eq!(s.revoche().iter().map(|r| r.1.as_str()).collect::<Vec<_>>(), revocati, "«{prima}» → «{nuovo}»");
+        }
+    }
+
+    /// Un accesso tardivo non spegne l'account rimasto collegato.
+    #[test]
+    fn accesso_tardivo_con_un_account_collegato() {
+        for (prima, tardivo, revocati) in [(EMAIL, EMAIL, vec![]), (EMAIL, ALTRO, vec!["tardivo"]), ("", ALTRO, vec![])] {
+            let s = scena(CON_CLIENT);
+            s.collega("r1");
+            s.p.casa.aggiorna_config(|c| c.google.email = prima.into());
+            let (g, _) = s.parte();
+            s.f.invoke_google_annulla();
+            s.arriva(g, di(tardivo, "tardivo"));
+            assert_eq!(s.revoche().iter().map(|r| r.1.as_str()).collect::<Vec<_>>(), revocati, "«{prima}» → «{tardivo}»");
+            assert_eq!((s.refresh().as_deref(), s.google().collegato), (Some("r1"), true));
+        }
     }
 
     /// H3-9: un esito di una generazione passata non scrive nulla, e il suo accesso si revoca.
@@ -1035,6 +1195,8 @@ mod test {
         let (base, google) = server(1, 200, RISPOSTA);
         let attesa = Attesa::apri(ID).unwrap();
         let indirizzo = attesa.indirizzo();
+        // Il controllo vero degli indirizzi ammette quello del consenso; il lancio nei test non c'è.
+        assert_eq!(crate::sistema::browser::apri(&indirizzo), Err("nessun browser nei test".into()));
         let browser = std::thread::spawn(move || {
             let mut c = TcpStream::connect(("127.0.0.1", porta(&indirizzo))).unwrap();
             let state = parametro(&indirizzo, "state");
@@ -1043,7 +1205,7 @@ mod test {
             let _ = c.read_to_string(&mut pagina);
         });
         let client = Client { id: ID.into(), segreto: None };
-        let lavoro = LavoroGoogle::Collega { client, attesa, ferma: Arc::new(AtomicBool::new(false)) };
+        let lavoro = LavoroGoogle::Collega { client, attesa, ferma: Arc::new(AtomicBool::new(false)), di_prima: None };
         let EsitoGoogle::Collegato(Ok(c)) = esegui(lavoro, || api_google::finto(&base).unwrap()) else { panic!("collegato") };
         assert_eq!((c.refresh.testo(), c.email.as_str(), c.agenda, c.mail), (Some("1//finto"), EMAIL, true, true));
         browser.join().unwrap();
@@ -1054,6 +1216,7 @@ mod test {
             client: Client { id: ID.into(), segreto: None },
             attesa: Attesa::apri(ID).unwrap(),
             ferma: Arc::new(AtomicBool::new(true)),
+            di_prima: None,
         };
         let EsitoGoogle::Collegato(Err(FraseErrore(frase))) = esegui(lavoro, || panic!("niente rete")) else { panic!("fermato") };
         assert_eq!(frase, api_google::ErroreCollegamento::Annullato.frase());

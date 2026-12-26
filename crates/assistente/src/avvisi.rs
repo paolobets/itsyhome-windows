@@ -190,7 +190,7 @@ impl TipoAvviso {
         matches!(self, TipoAvviso::ClaudeFinito | TipoAvviso::FocusFinito)
     }
 
-    /// Falso per i cinque tipi di H3, H4 e H5 (D6) non ancora accesi: finché la loro fetta non li accende: niente riga
+    /// Falso per i cinque tipi di H3, H4 e H5 (D6) non ancora accesi, finché la loro fetta non li accende: niente riga
     /// nelle Impostazioni, nessuna voce. Non guarda il sistema.
     pub fn disponibile(self) -> bool {
         use TipoAvviso::*;

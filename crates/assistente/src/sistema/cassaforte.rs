@@ -290,6 +290,8 @@ pub struct CassaforteMemoria {
     valori: std::sync::Mutex<std::collections::HashMap<&'static str, Zeroizing<Vec<u8>>>>,
     letture: std::sync::atomic::AtomicUsize,
     errore: std::sync::Mutex<Option<ErroreCassaforte>>,
+    solo_lettura: std::sync::Mutex<Option<ErroreCassaforte>>,
+    solo_cancella: std::sync::Mutex<Option<ErroreCassaforte>>,
 }
 
 #[cfg(test)]
@@ -306,6 +308,16 @@ impl CassaforteMemoria {
     /// Con `Some` ogni operazione fallisce così e non cambia nulla; con `None` torna a funzionare.
     pub fn fallisci(&self, errore: Option<ErroreCassaforte>) {
         *self.errore.lock().unwrap() = errore;
+    }
+
+    /// Come `fallisci`, solo per `leggi`.
+    pub fn fallisci_leggi(&self, errore: Option<ErroreCassaforte>) {
+        *self.solo_lettura.lock().unwrap() = errore;
+    }
+
+    /// Come `fallisci`, solo per `cancella`.
+    pub fn fallisci_cancella(&self, errore: Option<ErroreCassaforte>) {
+        *self.solo_cancella.lock().unwrap() = errore;
     }
 
     fn esito(&self) -> Result<(), ErroreCassaforte> {
@@ -325,11 +337,13 @@ impl Cassaforte for CassaforteMemoria {
     fn leggi(&self, nome: NomeSegreto) -> Result<Option<Segreto>, ErroreCassaforte> {
         self.letture.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         self.esito()?;
+        self.solo_lettura.lock().unwrap().map_or(Ok(()), Err)?;
         self.valori.lock().unwrap().get(nome.nome()).map(|c| apri(c)).transpose()
     }
 
     fn cancella(&self, nome: NomeSegreto) -> Result<(), ErroreCassaforte> {
         self.esito()?;
+        self.solo_cancella.lock().unwrap().map_or(Ok(()), Err)?;
         self.valori.lock().unwrap().remove(nome.nome());
         Ok(())
     }
