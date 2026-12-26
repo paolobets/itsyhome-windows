@@ -471,7 +471,7 @@ impl Ponte {
     }
 
     /// Il clic (o Invio) sul corpo di una carta senza pagina (`corpo-carta` del pannello): la
-    /// Musica porta in primo piano l'app che suona (D7), la Mail apre Gmail (H3). Va chiamata solo subito dopo il gesto.
+    /// Musica porta in primo piano l'app che suona (D7), la Mail apre Gmail o, se serve, Account Google (H3). Va chiamata solo subito dopo il gesto.
     pub fn corpo_carta(&self, modulo: &str) {
         if self.dal_velo_inerte(Instant::now()) {
             return;

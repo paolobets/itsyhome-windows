@@ -13,8 +13,9 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 - **Guida al file del client** in Impostazioni › Account Google, finché non c'è: i tre passi su Google Cloud. Le due card sono numerate, e l'account senza file dice «Prima scegli il file del client.».
 - **«Scollega» chiede conferma** e dice che cosa succede; il fuoco nasce su «Annulla», Esc la chiude. Se le impostazioni non si sono lette lo dice prima. Accanto al file scelto si legge che cambiarlo scollega l'account.
 - **«Collegato.»** si legge in isola, solo quando l'accesso è salvato davvero; la pagina nel browser non lo dà più per fatto.
-- **Google che rifiuta (403) non è più «Non raggiungo Google»**: carta e pagina dicono di controllare che l'API sia attiva nel progetto.
-- **Da ricollegare** si dice perché può succedere (i 7 giorni di un'app «in prova») e Google propone l'account di prima.
+- **Google che rifiuta (403) non è più «Non raggiungo Google»**: carta e pagina dicono di controllare che l'API sia attiva nel progetto, senza darlo per certo («Vedi cosa fare ›»). La carta della Mail, se non ha numeri, porta ad Account Google, e la sezione dice quale API controllare finché Google rifiuta.
+- **«Riprova» nella pagina Agenda** non resta più su «Provo…» dopo una lettura della sola Mail.
+- **Da ricollegare** si dice perché può succedere (i 7 giorni di un'app «in prova») e come evitarlo (pubblicare l'app su Google Cloud, poi ricollegare una volta); e Google propone l'account di prima.
 - **Un permesso negato si segnala solo se quel modulo è acceso**, e non è più in rosa; il pulsante dice «Ricollega». Nemmeno il rifiuto nella pagina di Google è più un errore.
 - **Narrator annuncia da solo** l'esito e gli avvisi sugli accessi rimasti. Il dubbio su un altro account sta per conto suo, non fra gli errori.
 - **Testi**: niente percorso preciso nelle pagine di Google per togliere un accesso; attesa e tempo scaduto dicono che cosa fare se Google blocca; l'avviso si chiama «Impegno tra poco», il selettore «Quando avvisarti di un impegno», l'Agenda vuota «nei prossimi giorni».

@@ -8,6 +8,7 @@ use super::agenda::{fuori_senza_dati, perche_fuori};
 use super::registro::MOTIVO_AVVIO;
 use super::{riga, Azione, Riassunto, Tono, R1};
 use crate::ponte::con_google::StatoGoogle;
+use api_google::ErroreGoogle;
 
 /// «Apri Gmail».
 pub const APRI: &str = "mail.apri";
@@ -218,6 +219,8 @@ pub fn con_nota(r: Riassunto, nota: &'static str) -> Riassunto {
 pub fn del_corpo(stato: &StatoGoogle) -> &'static str {
     match stato {
         StatoGoogle::DaCollegare | StatoGoogle::NonAutorizzato | StatoGoogle::DaRicollegare => COLLEGA,
+        // Google rifiuta e non ci sono numeri: che cosa controllare lo dice Account Google.
+        StatoGoogle::Fuori { alle: None, errore: ErroreGoogle::Negato } => COLLEGA,
         _ => APRI,
     }
 }
@@ -233,7 +236,6 @@ pub(crate) mod test {
     use super::*;
     use crate::moduli::misura::{larghezza, Stile};
     use crate::moduli::{controlla, massimo, per_tessera};
-    use api_google::ErroreGoogle;
 
     pub(crate) fn numeri(inbox: Option<u32>, personal: Option<u32>, updates: Option<u32>, promotions: Option<u32>) -> Numeri {
         Numeri { inbox, personal, updates, promotions }
@@ -410,7 +412,7 @@ pub(crate) mod test {
         for (stato, titolo, sec, azione, corpo) in [
             (StatoGoogle::DaCollegare, "—", "Collega Google ›", Some((COLLEGA, "Collega")), COLLEGA),
             (StatoGoogle::NonAutorizzato, "—", "Autorizza la Mail ›", Some((COLLEGA, "Ricollega")), COLLEGA),
-            (rifiuta(None), "Google rifiuta", "API da attivare ›", Some((RIPROVA, "Riprova")), APRI),
+            (rifiuta(None), "Google rifiuta", "Vedi cosa fare ›", Some((RIPROVA, "Riprova")), COLLEGA),
             (rifiuta(Some(0)), "4", "Principale 2 · Aggiorn. 2", Some((RIPROVA, "Riprova")), APRI),
             (StatoGoogle::DaRicollegare, "—", "Ricollega Google ›", Some((COLLEGA, "Ricollega")), COLLEGA),
             (StatoGoogle::PrimaLettura, "—", MOTIVO_AVVIO, None, APRI),

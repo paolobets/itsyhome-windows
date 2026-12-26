@@ -76,6 +76,9 @@ const SCOLLEGATO_FILE_RIMASTO: &str = "Scollegato. Il file dell'accesso non si �
 const FILE_RIMASTO: &str = "Il file dell'accesso su questo PC non si è potuto cancellare: riprovo al prossimo avvio.";
 const MAIL_NO: &str = "Manca il permesso per la Mail. Per averlo, ricollega e lascia spuntata la sua casella.";
 const AGENDA_NO: &str = "Manca il permesso per l'Agenda. Per averlo, ricollega e lascia spuntate le sue caselle.";
+/// Il 403 di un modulo, detto nella sezione: la causa non è certa, si dice solo che cosa controllare.
+pub(crate) const AGENDA_RIFIUTATA: &str = "Google rifiuta la lettura dell'Agenda. Controlla che nel progetto su Google Cloud sia attiva Google Calendar API: isola riprova da sola.";
+pub(crate) const MAIL_RIFIUTATA: &str = "Google rifiuta la lettura della Mail. Controlla che nel progetto su Google Cloud sia attiva Gmail API: isola riprova da sola.";
 const INTERROTTO: &str = "Il collegamento si è interrotto. Riprova.";
 
 /// Una frase da mostrare: solo costanti, mai un testo che arriva da fuori.
@@ -691,6 +694,16 @@ impl Ponte {
             }
             self.mail_segui();
         }
+        // «Provo…» se ne va anche se l'Agenda non era nella lettura; la sezione dice se Google rifiuta.
+        self.scrivi_pagina_agenda();
+        self.google_riempi_aperta();
+    }
+
+    /// I moduli che si leggono e che Google rifiuta (403): che cosa controllare. Vuoto se nessuno.
+    fn google_frase_rifiuto(&self) -> String {
+        let rifiutato = |id| self.google_si_legge(id) && self.google_passate(id).get().errore == Some(ErroreGoogle::Negato);
+        let frasi: Vec<&str> = [(AGENDA.id, AGENDA_RIFIUTATA), (MAIL.id, MAIL_RIFIUTATA)].into_iter().filter(|(id, _)| rifiutato(id)).map(|(_, f)| f).collect();
+        frasi.join(" ")
     }
 
     /// Una lettura non riuscita di un modulo: si riprova prima, o si chiede di ricollegare.
@@ -1209,10 +1222,11 @@ impl Ponte {
         let attesa = self.google_in_attesa();
         let browser = self.google.ferma.borrow().is_some();
         let da_ricollegare = self.google.da_ricollegare.get();
-        // Mentre ci si ricollega il permesso che manca non si ripete.
-        let permessi = if attesa { String::new() } else { permessi };
+        // Mentre ci si ricollega il permesso che manca non si ripete, e il rifiuto nemmeno.
+        let (permessi, rifiuto) = if attesa { Default::default() } else { (permessi, self.google_frase_rifiuto()) };
+        let da_fare = [permessi.as_str(), rifiuto.as_str()].join(" ");
         let (frase, errore) = match self.google.riga.get() {
-            ("" | COLLEGATO, _) if !permessi.is_empty() => (permessi.as_str(), false),
+            ("" | COLLEGATO, _) if !da_fare.trim().is_empty() => (da_fare.trim(), false),
             riga => riga,
         };
         let client = match (c.client_id.is_empty(), c.collegato) {
@@ -2261,7 +2275,7 @@ pub(crate) mod test {
         {
             let attese = s.p.attese.borrow();
             let v = attese.voce(ID_GOOGLE_RICOLLEGA).unwrap();
-            assert_eq!((v.titolo.as_str(), v.dettaglio.as_str()), ("Ricollega Google", "L'accesso a Google è scaduto o è stato tolto."));
+            assert_eq!((v.titolo.as_str(), v.dettaglio.as_str()), ("Ricollega Google", "isola non riesce più a usare l'accesso a Google."));
             assert_eq!((v.livello, v.fonte.modulo(), v.destinazione), (crate::attenzione::Livello::Attenzione, "google", "coda"));
         }
         assert!(s.f.get_google_ricollega());

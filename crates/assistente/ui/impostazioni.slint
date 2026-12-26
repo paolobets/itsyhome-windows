@@ -887,7 +887,7 @@ export component FinestraImpostazioni inherits Window {
     in property <string> google-rimasto;
     // Il dubbio su un accesso di un altro account: non è un errore.
     in property <string> google-forse;
-    // L'accesso è scaduto o tolto (non solo un permesso che manca).
+    // L'accesso non si può più usare (non solo un permesso che manca).
     in property <bool> google-scaduto;
     // La conferma di «Scollega» è aperta: la apre Rust, se si può scollegare.
     in-out property <bool> google-conferma;
@@ -3014,7 +3014,7 @@ export component FinestraImpostazioni inherits Window {
                         }
 
                         if google-con-collega && google-scaduto: Text {
-                            text: "L'accesso è scaduto o è stato tolto. Se l'app su Google Cloud è «in prova» scade ogni 7 giorni.";
+                            text: "isola non riesce più a usare l'accesso a Google. Se l'app su Google Cloud è «in prova», scade ogni 7 giorni: pubblicala, poi ricollega.";
                             wrap: word-wrap;
                             font-size: Tema.testo-corpo;
                             color: Tema.testo-2;

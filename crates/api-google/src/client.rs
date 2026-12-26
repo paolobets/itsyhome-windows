@@ -2,8 +2,9 @@
 //! `chiamate::Chiamata`. Il test `sorgente_senza_scritture` (in `lib.rs`) controlla che in questo
 //! file ci siano una sola lettura e una sola POST, e che la rete non si usi altrove.
 //!
-//! Solo HTTPS, certificato verificato con le radici del sistema, nessun reindirizzamento seguito,
-//! nessun proxy dall'ambiente, tetto a ogni risposta. Il client si crea per un giro di letture e si
+//! Solo HTTPS, certificato verificato con le radici del sistema (o con quelle di `SSL_CERT_FILE` e
+//! `SSL_CERT_DIR`, se impostate), nessun reindirizzamento seguito, nessun proxy dall'ambiente, tetto a
+//! ogni risposta. Il client si crea per un giro di letture e si
 //! lascia andare subito dopo.
 
 use crate::chiamate::{Chiamata, Etichetta, IdCalendario, Invio, TETTO};
@@ -72,7 +73,9 @@ impl std::fmt::Debug for ClientGoogle {
     }
 }
 
-/// Le radici dei certificati del sistema (come `api-claude`); quelle illeggibili si saltano.
+/// Le radici dei certificati del sistema (come `api-claude`); quelle illeggibili si saltano. Se
+/// `SSL_CERT_FILE` o `SSL_CERT_DIR` sono impostate, `load_native_certs` legge quelle **al posto**
+/// dell'archivio del sistema.
 fn radici_del_sistema() -> ureq::tls::RootCerts {
     let trovate = rustls_native_certs::load_native_certs();
     let certificati: Vec<ureq::tls::Certificate<'static>> =
@@ -246,6 +249,10 @@ mod test {
         assert_eq!((c.max_redirects(), c.max_redirects_will_error()), (0, false));
         assert!(!c.http_status_as_error());
         assert_eq!(c.timeouts().global, Some(Duration::from_secs(15)));
+        assert!(!c.tls_config().disable_verification(), "il certificato si verifica");
+        // Le radici dipendono dall'archivio della macchina: si pretendono solo dove gira isola.
+        #[cfg(windows)]
+        assert!(matches!(c.tls_config().root_certs(), ureq::tls::RootCerts::Specific(r) if !r.is_empty()), "nessuna radice");
         let u = Url::parse("https://www.googleapis.com/calendar/v3/x?a=b%20c").unwrap();
         assert_eq!(g.dove(&u), "https://www.googleapis.com/calendar/v3/x?a=b%20c", "mai verso il server finto");
     }

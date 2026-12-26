@@ -16697,7 +16697,7 @@ mod avvisi {
     /// Da ricollegare si dice perché, al posto delle spiegazioni del primo collegamento.
     #[test]
     fn google_scaduto_dice_perche() {
-        let scaduto = "L'accesso è scaduto o è stato tolto. Se l'app su Google Cloud è «in prova» scade ogni 7 giorni.";
+        let scaduto = "isola non riesce più a usare l'accesso a Google. Se l'app su Google Cloud è «in prova», scade ogni 7 giorni: pubblicala, poi ricollega.";
         let spiega = "Si apre il browser: scegli l'account e consenti. isola non legge le tue mail: solo quante sono da leggere.";
         for (e_scaduto, ce, non_ce) in [(true, scaduto, spiega), (false, spiega, scaduto)] {
             let f = scheda_google((600.0, 900.0), |f| {
@@ -16718,7 +16718,7 @@ mod avvisi {
         let Some(cartella) = std::env::var_os("FOTO_GOOGLE") else { return };
         super::piattaforma_che_disegna();
         type Prepara = fn(&FinestraImpostazioni);
-        let stati: [(&str, Prepara); 8] = [
+        let stati: [(&str, Prepara); 9] = [
             ("senza-file", |f| {
                 f.set_google_client("Nessuno. È il file JSON che scarichi da Google Cloud.".into());
                 f.set_google_account("Prima scegli il file del client.".into());
@@ -16750,6 +16750,11 @@ mod avvisi {
                 f.set_google_account("paolo@example.com · da ricollegare".into());
                 f.set_google_ricollega(true);
                 f.set_google_scaduto(true);
+            }),
+            ("google-rifiuta", |f| {
+                collegata(f);
+                f.set_google_client("Scelto. Se ne scegli un altro, l'account si scollega.".into());
+                f.set_google_esito(format!("{} {}", crate::ponte::con_google::AGENDA_RIFIUTATA, crate::ponte::con_google::MAIL_RIFIUTATA).into());
             }),
             ("avviso-di-revoca", |f| {
                 f.set_google_con_client(true);

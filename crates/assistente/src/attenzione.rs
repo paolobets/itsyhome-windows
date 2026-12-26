@@ -625,7 +625,7 @@ pub fn voce_google_ricollega(ora: Instant) -> Voce {
         livello: Livello::Attenzione,
         fonte: Fonte::Google,
         titolo: "Ricollega Google".into(),
-        dettaglio: "L'accesso a Google è scaduto o è stato tolto.".into(),
+        dettaglio: "isola non riesce più a usare l'accesso a Google.".into(),
         pulsanti: vec![Pulsante::new(PULSANTE_RICOLLEGA, "Ricollega"), Pulsante::new(PULSANTE_HO_CAPITO, crate::coda::VERBO_TOGLI)],
         creata: ora,
         permesso: None,

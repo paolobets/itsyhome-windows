@@ -75,7 +75,7 @@ pub(super) fn fuori_senza_dati(errore: &ErroreGoogle, api: &str, riprova: &'stat
         return r;
     }
     let intera = che_cosa_controllare(errore, api).trim_end_matches('.').to_owned();
-    Riassunto { titolo: "Google rifiuta".into(), sec: "API da attivare ›".into(), sec_intera: intera, ..r }
+    Riassunto { titolo: "Google rifiuta".into(), sec: "Vedi cosa fare ›".into(), sec_intera: intera, ..r }
 }
 const DA_RICOLLEGARE: &str = "Google da ricollegare";
 
@@ -589,7 +589,7 @@ pub(crate) mod test {
         let fuori = |alle| StatoGoogle::Fuori { alle, errore: ErroreGoogle::Rete };
         let rifiuta = |alle| StatoGoogle::Fuori { alle, errore: ErroreGoogle::Negato };
         for (stato, e, titolo, sec, azione) in [
-            (rifiuta(None), &[][..], "Google rifiuta", "API da attivare ›", Some((RIPROVA, "Riprova"))),
+            (rifiuta(None), &[][..], "Google rifiuta", "Vedi cosa fare ›", Some((RIPROVA, "Riprova"))),
             (rifiuta(Some(adesso)), &pieno, "15:00", "Riunione SAL", Some((RIPROVA, "Riprova"))),
             (StatoGoogle::DaCollegare, &[][..], "—", "Collega Google ›", Some((COLLEGA, "Collega"))),
             (StatoGoogle::NonAutorizzato, &[], "—", "Autorizza l'Agenda ›", Some((COLLEGA, "Ricollega"))),

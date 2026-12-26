@@ -155,7 +155,7 @@ impl Ponte {
         }
     }
 
-    /// Il clic sulla carta, fuori dal pulsante: Gmail, o l'account se è da collegare.
+    /// Il clic sulla carta, fuori dal pulsante: Gmail, o Account Google se è da collegare o se Google rifiuta.
     pub(super) fn mail_corpo(&self) {
         let azione = self.mail().map(|m| mail::del_corpo(&m.stato));
         if let Some(azione) = azione {
@@ -464,6 +464,88 @@ pub(crate) mod test {
             assert_eq!(punto_in_attesa(), Some(PUNTO_GOOGLE));
         }
         assert!(s.aperti.borrow().is_empty());
+    }
+
+    /// Google rifiuta (403): la carta della Mail porta alla sezione, e la sezione dice che cosa controllare,
+    /// a finestra aperta, finché è vero e solo per un modulo acceso.
+    #[test]
+    fn google_rifiuta_si_dice_nella_sezione() {
+        use slint::ComponentHandle;
+        const RIFIUTO_AGENDA: &str = "Google rifiuta la lettura dell'Agenda. Controlla che nel progetto su Google Cloud sia attiva Google Calendar API: isola riprova da sola.";
+        const RIFIUTO_MAIL: &str = "Google rifiuta la lettura della Mail. Controlla che nel progetto su Google Cloud sia attiva Gmail API: isola riprova da sola.";
+        let s = con_mail(COLLEGATO);
+        let f = crate::FinestraImpostazioni::new().unwrap();
+        *s.p.finestra.borrow_mut() = f.as_weak();
+        s.p.collega_google(&f);
+        let t = s.adesso.get();
+        let legge = |unix, agenda: Result<(), ErroreGoogle>, mail: Result<Numeri, ErroreGoogle>| {
+            s.p.google_ricomincia();
+            s.giro(unix);
+            let g = s.partita().expect("una lettura");
+            let esito = EsitoLettura { agenda: Some(agenda.map(|()| Impegni::default())), rotta: false, mail: Some(LetturaMail::Letta(mail)) };
+            s.p.google_arrivato(g, EsitoGoogle::Letto(esito), Instant::now());
+        };
+        let sezione = || {
+            assert!(!f.get_google_esito_errore() && !f.get_google_ricollega(), "non è un errore, e ricollegare non serve");
+            f.get_google_esito().to_string()
+        };
+        let quattro = || Ok(numeri(Some(4), None, None, None));
+        assert_eq!(sezione(), "");
+
+        legge(t, Ok(()), Err(ErroreGoogle::Negato));
+        assert_eq!(sezione(), RIFIUTO_MAIL);
+        s.p.su_apri_impostazioni(|| {});
+        punto_in_attesa();
+        s.p.corpo_carta("mail");
+        assert_eq!((punto_in_attesa(), s.aperti.borrow().len()), (Some(PUNTO_GOOGLE), 0), "la carta porta alla spiegazione");
+
+        legge(t + 60, Err(ErroreGoogle::Negato), Err(ErroreGoogle::Negato));
+        assert_eq!(sezione(), format!("{RIFIUTO_AGENDA} {RIFIUTO_MAIL}"));
+        s.p.cambia_modulo_attivo("mail", false);
+        assert_eq!(sezione(), RIFIUTO_AGENDA, "modulo spento");
+        s.p.cambia_modulo_attivo("mail", true);
+        legge(t + 120, Ok(()), quattro());
+        assert_eq!(sezione(), "", "letti: la frase se ne va");
+        legge(t + 180, Ok(()), Err(ErroreGoogle::Rete));
+        assert_eq!(sezione(), "", "non è un rifiuto");
+
+        // Coi numeri di prima il clic apre ancora Gmail, ma la sezione lo dice lo stesso.
+        legge(t + 240, Ok(()), quattro());
+        legge(t + 300, Ok(()), Err(ErroreGoogle::Negato));
+        assert_eq!(sezione(), RIFIUTO_MAIL);
+        s.p.corpo_carta("mail");
+        assert_eq!(*s.aperti.borrow(), [GMAIL]);
+
+        // Dopo il permesso che manca; e mentre ci si ricollega non si dice.
+        s.p.casa.aggiorna_config(|c| c.google.agenda = false);
+        s.p.google_riempi_aperta();
+        let esito = f.get_google_esito().to_string();
+        assert!(esito.starts_with("Manca il permesso per l'Agenda.") && esito.ends_with(&format!(" {RIFIUTO_MAIL}")), "{esito}");
+        f.invoke_google_collega();
+        assert!(f.get_google_attesa());
+        assert_eq!(f.get_google_esito(), "");
+    }
+
+    /// Con la pagina dell'Agenda aperta, una lettura della sola Mail non lascia «Provo…» appeso.
+    #[test]
+    fn la_sola_mail_non_lascia_provo_sulla_pagina() {
+        use crate::ponte::con_agenda::test::sulla_pagina;
+        let s = con_mail(COLLEGATO);
+        let p = sulla_pagina(&s);
+        for (minuti, errore) in [(0, ErroreGoogle::Rete), (60, ErroreGoogle::Negato)] {
+            s.giro(s.adesso.get() + minuti * 60);
+            let g = s.partita().unwrap();
+            s.arriva(g, Err(errore));
+            let azione = || (p.get_agenda_stato().azione_testo.to_string(), p.get_agenda_stato().azione_occupata);
+            assert_eq!(azione(), ("Riprova".into(), false));
+            for esito in [LetturaMail::Letta(Ok(numeri(Some(4), None, None, None))), LetturaMail::Letta(Err(ErroreGoogle::Rete)), LetturaMail::Saltata] {
+                s.p.google_leggi_adesso("mail");
+                assert_eq!(azione(), ("Provo…".into(), true));
+                let g = s.partita().unwrap();
+                arriva(&s, g, esito);
+                assert_eq!(azione(), ("Riprova".into(), false), "{errore:?}");
+            }
+        }
     }
 
     /// D17, D18: la voce segue il numero, e porta solo quello.
