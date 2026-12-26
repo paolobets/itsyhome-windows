@@ -30,6 +30,10 @@ sysinfo = { version = "0.38", default-features = false, features = ["system", "d
 starship-battery = "0.12"
 # Notifiche di sistema (toast su Windows): errori solo nel log.
 notify-rust = "4"
+# Cassaforte dei segreti nuovi (H3, Task 1): SHA-256 per il controllo d'integrità (`std` non lo ha)
+# e azzeramento che il compilatore non toglie. Già nel Cargo.lock (rustls), stesse versioni.
+ring = "0.17"
+zeroize = "1"
 
 [target.'cfg(windows)'.dependencies]
 # Stessa versione usata da winit 0.30 (HMONITOR = isize): area di lavoro del monitor, ritaglio e procedura della pillola.
@@ -50,6 +54,8 @@ windows-sys = { version = "0.52", features = [
     # Percorso corto 8.3 dell'exe (comando della barra di stato di Claude Code, M3 Task 7).
     "Win32_Storage_FileSystem",
     "Win32_Security",
+    # DPAPI per la cassaforte (H3, Task 1): CryptProtectData, CryptUnprotectData.
+    "Win32_Security_Cryptography",
     "Win32_UI_Accessibility",
     # Batteria dei dispositivi Bluetooth (M2, Task 9): SetupAPI e proprietà dei dispositivi.
     "Win32_Devices_DeviceAndDriverInstallation",

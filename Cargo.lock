@@ -303,6 +303,7 @@ dependencies = [
  "i-slint-core",
  "image",
  "notify-rust",
+ "ring",
  "serde",
  "serde_json",
  "slint",
@@ -318,6 +319,7 @@ dependencies = [
  "windows-future",
  "windows-registry",
  "windows-sys 0.52.0",
+ "zeroize",
 ]
 
 [[package]]

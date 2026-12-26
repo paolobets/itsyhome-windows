@@ -18,6 +18,11 @@ pub mod autoavvio;
 #[cfg(any(windows, test))]
 pub mod batterie_bt;
 pub mod browser;
+// La cassaforte dei segreti (H3, Task 1): solo Windows; fuori da Windows c'è solo nei test, col
+// finto e il controllo d'integrità.
+#[cfg(any(windows, test))]
+#[allow(dead_code)] // tolto in H3, Task 4
+pub mod cassaforte;
 pub mod inattivita;
 pub mod istanza;
 // Il servizio media: solo Windows; fuori da Windows c'è solo nei test (la parte pura).

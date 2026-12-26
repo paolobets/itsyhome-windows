@@ -9,6 +9,11 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 > **Nota sul trasporto di M3.** Le sezioni «Task 1», «Task 2», «Task 4», «Task 6» e «Task 7» qui sotto raccontano il primo giro, con hook HTTP su `127.0.0.1`, porta, codice segreto, variabile `ISOLA_HOOK_TOKEN`, `assistente --barra-stato` e «Rigenera il codice». **Nulla di tutto ciò è mai stato rilasciato**: i Task 7A/7B (18/11) lo hanno sostituito con l'aiutante `isola-hook.exe` e un tubo con nome riservato all'utente (spec M3 §10). Le sezioni restano come storia.
 
+### Added (H3, Task 1: la cassaforte dei segreti)
+- **`sistema::cassaforte`** (solo Windows, non ancora usata: la collega il Task 4): i segreti nuovi (`google.refresh`, `google.client`) stanno in `<dati locali>\segreti\<nome>.bin`, un file ciascuno, cifrati con DPAPI nell'ambito dell'utente e legati al proprio nome (l'entropia). Se DPAPI non cifra non si scrive nulla: mai un ripiego in chiaro. Scrittura atomica (temporaneo e rinomina); al più 8 KB per segreto e 16 KB per file. Token di Home Assistant e chiave da amministratore restano nel portachiavi.
+- **Un file rovinato non dà mai un valore** (D1): dentro il cifrato ci sono intestazione e SHA-256 del segreto; in testa al file c'è anche lo SHA-256 del cifrato, perché DPAPI ignora 16 byte della sua stessa uscita. Se qualcosa non torna l'errore è `Rotta`.
+- **`Segreto`**: byte azzerati al rilascio, `Debug` senza il valore, niente `Clone` né `Display`. Dipendenze dirette nuove `ring` e `zeroize`, già nel `Cargo.lock`.
+
 ### Changed (H2, chiusura: misure a riposo)
 
 - **A riposo** (pannello chiuso; Claude collegato nella configurazione finta: tubo `-prova` aperto, `settings.json` finto con le voci giuste, nessuna sessione; 4 giri da 3 corse di 60 s, ordine che ruota, medie dal secondo 10, cartella finta nuova per corsa): RAM privata BASE `6230b25` (ultimo commit di H1-bis) **9,16 MB**, H2 di serie (regole predefinite, Suoni spenti) **9,17 MB**, H2 con «Suoni» acceso e il suono su «Claude ti aspetta» **9,19 MB**. CPU 0,0025 %, 0,0031 %, 0,0025 %; picco di 1 s al più 0,21 %.
