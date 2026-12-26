@@ -39,11 +39,20 @@ const CHIAVI_DISMESSE_CLAUDE: &[&str] = &["porta"];
 /// della v2 Tauri: `haToken` (il token di Home Assistant, in un ambiente o alla radice con la
 /// regola legacy, che `importa_v2` legge da sé: sta nel portachiavi) e `notifRegistration`
 /// (`webhookId` e `pushSecret` delle notifiche della v2, che la v3 non usa); per l'account Google
-/// (H3) i nomi che un token o il segreto del client avrebbero qui: stanno solo nella cassaforte,
-/// l'access token solo in memoria. Le altre chiavi
+/// (H3) i nomi che un token o il segreto del client avrebbero qui, anche come li scrive Google
+/// (`client_secret`): stanno solo nella cassaforte, l'access token solo in memoria. Le altre chiavi
 /// segrete della v3 (la chiave da amministratore, il segreto degli hook) stanno solo nel
 /// portachiavi e non hanno mai avuto una chiave in questo file.
-const CHIAVI_SEGRETE: &[&str] = &["haToken", "notifRegistration", "refreshToken", "accessToken", "clientSecret"];
+const CHIAVI_SEGRETE: &[&str] = &[
+    "haToken",
+    "notifRegistration",
+    "refreshToken",
+    "accessToken",
+    "clientSecret",
+    "refresh_token",
+    "access_token",
+    "client_secret",
+];
 
 /// Toglie le [`CHIAVI_SEGRETE`] da ogni `extra` della configurazione.
 fn togli_segreti(c: &mut Config) {
@@ -465,6 +474,10 @@ pub struct ConfigGoogle {
     /// Solo per mostrarla; vuota se scollegato.
     #[serde(deserialize_with = "o_predefinito")]
     pub email: String,
+    /// Chi è l'account per Google (il `sub` dell'`id_token`): decide se un accesso si può revocare. Mai
+    /// mostrato né nei log; vuoto = non si sa.
+    #[serde(deserialize_with = "o_predefinito")]
+    pub sub: String,
     /// Ciò che Google ha concesso davvero (D6).
     #[serde(deserialize_with = "o_predefinito")]
     pub agenda: bool,
@@ -495,6 +508,7 @@ impl Default for ConfigGoogle {
             client_id: String::new(),
             collegato: false,
             email: String::new(),
+            sub: String::new(),
             agenda: false,
             mail: false,
             collegato_il: 0,
@@ -504,7 +518,7 @@ impl Default for ConfigGoogle {
     }
 }
 
-/// A mano (H3, D20): l'email è un dato personale, e in `extra` non si sa che cosa ci sia.
+/// A mano (H3, D20): email e `sub` sono dati personali, e in `extra` non si sa che cosa ci sia.
 impl std::fmt::Debug for ConfigGoogle {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("ConfigGoogle")
@@ -1067,7 +1081,7 @@ mod test {
             ])
         );
         assert_eq!(chiavi(&v["avvisi"]), attese(&["notificheWindows", "suoni", "regole"]));
-        assert_eq!(chiavi(&v["google"]), attese(&["clientId", "collegato", "email", "agenda", "mail", "collegatoIl", "avvisoMin"]));
+        assert_eq!(chiavi(&v["google"]), attese(&["clientId", "collegato", "email", "sub", "agenda", "mail", "collegatoIl", "avvisoMin"]));
         assert_eq!(
             chiavi(&v["claude"]),
             attese(&[
@@ -1375,7 +1389,7 @@ mod test {
         assert_eq!(c.google, ConfigGoogle::default());
         assert_eq!((c.google.avviso_min, c.google.collegato, c.google.client_id.as_str()), (10, false, ""));
         let (c, salvato) = giro(&json!({ "google": {
-            "clientId": 7, "collegato": "si", "email": ["x"], "agenda": 1, "mail": true, "collegatoIl": "ieri",
+            "clientId": 7, "collegato": "si", "email": ["x"], "sub": 12, "agenda": 1, "mail": true, "collegatoIl": "ieri",
             "avvisoMin": 7, "futuro": futuro()
         } }));
         assert_eq!(c.google, ConfigGoogle { mail: true, extra: c.google.extra.clone(), ..ConfigGoogle::default() });
@@ -1393,14 +1407,15 @@ mod test {
     fn google_senza_chiavi_segrete() {
         let (_, salvato) = giro(&json!({ "google": {
             "clientId": "123.apps.googleusercontent.com", "refreshToken": "tok-finto", "accessToken": "tok-finto",
-            "clientSecret": "tok-finto", "futuro": 1
+            "clientSecret": "tok-finto", "refresh_token": "tok-finto", "access_token": "tok-finto",
+            "client_secret": "tok-finto", "futuro": 1
         } }));
         assert!(!salvato.to_string().contains("tok-finto"), "{salvato:#}");
         assert_eq!(salvato.pointer("/google/futuro"), Some(&json!(1)));
         assert_eq!(salvato.pointer("/google/clientId"), Some(&json!("123.apps.googleusercontent.com")));
         // Messe in memoria dopo la lettura.
         let mut c = Config::default();
-        for chiave in ["refreshToken", "accessToken", "clientSecret"] {
+        for chiave in ["refreshToken", "accessToken", "clientSecret", "refresh_token", "access_token", "client_secret"] {
             c.google.extra.insert(chiave.into(), json!("tok-finto"));
         }
         let d = tempfile::tempdir().unwrap();
@@ -1408,15 +1423,15 @@ mod test {
         assert!(!std::fs::read_to_string(d.path().join("assistente.json")).unwrap().contains("tok-finto"));
     }
 
-    /// H3, D20: l'email non esce dal `Debug`, né da sola né con tutta la configurazione.
+    /// H3, D20: email e `sub` non escono dal `Debug`, né da soli né con tutta la configurazione.
     #[test]
     fn debug_config_senza_email() {
-        let google = ConfigGoogle { email: "paolo@example.com".into(), client_id: "123-finto".into(), collegato: true, ..ConfigGoogle::default() };
+        let google = ConfigGoogle { email: "paolo@example.com".into(), sub: "sub-finto".into(), client_id: "123-finto".into(), collegato: true, ..ConfigGoogle::default() };
         let mut c = Config { google, ..Config::default() };
         c.google.extra.insert("futuro".into(), json!("ignoto-finto"));
         for testo in [format!("{c:?}"), format!("{:#?}", c.google)] {
             assert!(testo.contains("ConfigGoogle") && testo.contains("collegato: true"), "{testo}");
-            for no in ["paolo", "example.com", "123-finto", "ignoto-finto"] {
+            for no in ["paolo", "example.com", "sub-finto", "123-finto", "ignoto-finto"] {
                 assert!(!testo.contains(no), "{no}");
             }
         }

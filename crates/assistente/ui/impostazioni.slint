@@ -860,16 +860,31 @@ export component FinestraImpostazioni inherits Window {
     in property <bool> google-attesa;
     in property <string> google-esito;
     in property <bool> google-esito-errore;
+    // Gli accessi che può aver lasciato su Google una revoca non riuscita; vuoto = nessuno.
+    in property <string> google-rimasto;
     in property <int> google-avviso: 2;
     callback google-scegli-file();
     callback google-collega();
     callback google-annulla();
     callback google-scollega();
     callback google-cambia-avviso(int);
-    // Il pulsante col fuoco è sparito (collegato, scollegato): il fuoco torna alla finestra.
+    // Quali pulsanti dell'account ci sono, e quale ha il fuoco («scollega», «collega», vuoto).
+    property <bool> google-con-scollega: google-collegato && !google-attesa;
+    property <bool> google-con-collega: google-attesa || google-ricollega || !google-collegato;
+    property <string> google-fuoco-su;
+    // Se il pulsante col fuoco è sparito (collegato, scollegato), il fuoco torna alla finestra.
     public function google-fuoco() {
-        if (sezione == 9) {
+        if (sezione == 9 && ((google-fuoco-su == "scollega" && !google-con-scollega)
+            || (google-fuoco-su == "collega" && !google-con-collega))) {
             radice.focus();
+            google-fuoco-su = "";
+        }
+    }
+    function google-segna-fuoco(quale: string, ha: bool) {
+        if (ha) {
+            google-fuoco-su = quale;
+        } else if (google-fuoco-su == quale) {
+            google-fuoco-su = "";
         }
     }
     // Impostazioni › Avvisi (H2, Task 5, D18): le righe per tipo (le scrive Rust da
@@ -2799,18 +2814,23 @@ export component FinestraImpostazioni inherits Window {
                             VerticalLayout {
                                 spacing: 6px;
 
-                                if google-collegato && !google-attesa: HorizontalLayout {
+                                if google-con-scollega: HorizontalLayout {
                                     alignment: end;
 
                                     Bottone {
                                         testo: "Scollega";
-                                        premuto => { root.google-scollega(); }
+                                        // Anche premendo: nato col fuoco, `changed` non lo direbbe.
+                                        changed has-focus => { google-segna-fuoco("scollega", self.has-focus); }
+                                        premuto => {
+                                            google-segna-fuoco("scollega", self.has-focus);
+                                            root.google-scollega();
+                                        }
                                         fuoco-preso => { google.porta-in-vista(card-account.y, card-account.height); }
                                     }
                                 }
 
                                 // Un pulsante solo che cambia testo: premuto, tiene il fuoco.
-                                if google-attesa || google-ricollega || !google-collegato: HorizontalLayout {
+                                if google-con-collega: HorizontalLayout {
                                     alignment: end;
 
                                     Bottone {
@@ -2819,7 +2839,9 @@ export component FinestraImpostazioni inherits Window {
                                         inerte: !google-con-client;
                                         focalizzabile: google-con-client;
                                         chiede-fuoco: campo-chiesto == "collega-google" && google-con-client;
+                                        changed has-focus => { google-segna-fuoco("collega", self.has-focus); }
                                         premuto => {
+                                            google-segna-fuoco("collega", self.has-focus);
                                             if (google-attesa) {
                                                 root.google-annulla();
                                             } else {
@@ -2843,7 +2865,14 @@ export component FinestraImpostazioni inherits Window {
                             color: google-esito-errore ? Tema.errore : Tema.testo-2;
                         }
 
-                        if google-attesa || google-ricollega || !google-collegato: VerticalLayout {
+                        if google-rimasto != "": Text {
+                            text: google-rimasto;
+                            wrap: word-wrap;
+                            font-size: Tema.testo-corpo;
+                            color: Tema.errore;
+                        }
+
+                        if google-con-collega: VerticalLayout {
                             spacing: 6px;
 
                             Text {

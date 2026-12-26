@@ -45,6 +45,8 @@ const PASSO: Duration = Duration::from_millis(20);
 const MAX_CODICE: usize = 2048;
 const MAX_ID_TOKEN: usize = 16 * 1024;
 const MAX_EMAIL: usize = 254;
+/// OpenID Connect Core §2: al più 255 caratteri ASCII.
+const MAX_SUB: usize = 255;
 /// Un token che scade entro tanti secondi si rinnova prima di usarlo.
 const MARGINE: i64 = 60;
 
@@ -144,6 +146,8 @@ impl std::fmt::Debug for Codice {
 pub struct Collegato {
     pub accesso: Accesso,
     pub refresh: Segreto,
+    /// Chi è l'account: l'email può cambiare, questo no. Non si mostra e non si scrive nei log.
+    pub sub: String,
     pub email: String,
     pub agenda: bool,
     pub mail: bool,
@@ -383,45 +387,47 @@ fn unico(query: &str, nome: &str) -> Option<Option<Segreto>> {
     trovati.next().is_none().then_some(primo)
 }
 
-/// Scambia il codice e controlla la risposta: tutto o niente. Se la risposta si scarta ma Google un
-/// token l'ha dato, si prova una volta a revocarlo se [`si_puo_revocare`], e l'errore resta quello di
-/// prima. `di_prima` è l'account già collegato (vedi lì); `adesso` in secondi Unix.
-pub fn collega(
-    client: &Client,
-    rete: &ClientGoogle,
-    codice: Codice,
-    di_prima: Option<&str>,
-    adesso: i64,
-) -> Result<Collegato, ErroreGoogle> {
-    let Codice { codice, verifier, porta } = codice;
-    let scarta = |errore, resto: Option<&Segreto>, email: Option<&str>| {
-        if let Some(token) = resto.filter(|_| si_puo_revocare(di_prima, email)) {
-            let _ = rete.revoca(token);
-        }
-        Err(errore)
-    };
-    let mut r = match rete.token_o_resto(&Chiamata::Scambio { client, codice: &codice, verifier: &verifier, porta }) {
-        Ok(r) => r,
-        Err((errore, resto)) => return scarta(errore, resto.as_ref(), None),
-    };
-    let email = r.id_token.take().and_then(|t| email_da(&t, &client.id, adesso));
-    match (r.refresh.take(), email) {
-        (Some(refresh), Some(email)) => {
-            let (agenda, mail) = concessi(r.scope.as_deref());
-            Ok(Collegato { accesso: Accesso(Mutex::new(Some(con_scadenza(r, adesso)))), refresh, email, agenda, mail })
-        }
-        (refresh, email) => scarta(ErroreGoogle::Formato, Some(refresh.as_ref().unwrap_or(&r.accesso)), email.as_deref()),
+/// Un collegamento non riuscito. `scartato`: Google un accesso l'ha dato e isola non lo tiene; lo revoca
+/// chi chiama, che sa quale account deve restare collegato.
+pub struct NonCollegato {
+    pub errore: ErroreGoogle,
+    pub scartato: Option<Scartato>,
+}
+
+/// Un token concesso e non tenuto, col `sub` del suo account se si sa.
+pub struct Scartato {
+    pub token: Segreto,
+    pub sub: Option<String>,
+}
+
+impl std::fmt::Debug for NonCollegato {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("NonCollegato").field("errore", &self.errore).field("scartato", &self.scartato).finish()
     }
 }
 
-/// Se revocare un token di `account` lascia stare quello di `collegato` (`None` = nessun account
-/// collegato). Google revoca tutta la concessione dell'account, non il solo token: sullo stesso account
-/// cadrebbe anche l'accesso in uso. Un'email vuota o sconosciuta può essere la stessa: allora no.
-pub fn si_puo_revocare(collegato: Option<&str>, account: Option<&str>) -> bool {
-    match (collegato, account) {
-        (None, _) => true,
-        (Some(c), Some(a)) => !c.is_empty() && !a.is_empty() && c.to_lowercase() != a.to_lowercase(),
-        (Some(_), None) => false,
+impl std::fmt::Debug for Scartato {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Scartato(…)")
+    }
+}
+
+/// Scambia il codice e controlla la risposta: tutto o niente. `adesso` in secondi Unix.
+pub fn collega(client: &Client, rete: &ClientGoogle, codice: Codice, adesso: i64) -> Result<Collegato, NonCollegato> {
+    let Codice { codice, verifier, porta } = codice;
+    let mut r = rete
+        .token_o_resto(&Chiamata::Scambio { client, codice: &codice, verifier: &verifier, porta })
+        .map_err(|(errore, resto)| NonCollegato { errore, scartato: resto.map(|token| Scartato { token, sub: None }) })?;
+    let chi = r.id_token.take().and_then(|t| identita(&t, &client.id, adesso));
+    match (r.refresh.take(), chi) {
+        (Some(refresh), Some((sub, email))) => {
+            let (agenda, mail) = concessi(r.scope.as_deref());
+            Ok(Collegato { accesso: Accesso(Mutex::new(Some(con_scadenza(r, adesso)))), refresh, sub, email, agenda, mail })
+        }
+        (refresh, chi) => {
+            let scartato = Scartato { token: refresh.unwrap_or(r.accesso), sub: chi.map(|(sub, _)| sub) };
+            Err(NonCollegato { errore: ErroreGoogle::Formato, scartato: Some(scartato) })
+        }
     }
 }
 
@@ -431,9 +437,9 @@ fn concessi(scope: Option<&str>) -> (bool, bool) {
     (SCOPE_CALENDARIO.iter().all(|s| ha(s)), ha(SCOPE_MAIL))
 }
 
-/// L'email dell'`id_token`, se il token è per noi e non è scaduto. La firma non si verifica: arriva
+/// `sub` ed email dell'`id_token`, se il token è per noi e non è scaduto. La firma non si verifica: arriva
 /// dal token endpoint su TLS (vedi in testa al file).
-fn email_da(id_token: &Segreto, client_id: &str, adesso: i64) -> Option<String> {
+fn identita(id_token: &Segreto, client_id: &str, adesso: i64) -> Option<(String, String)> {
     let mut parti = id_token.testo()?.split('.');
     let (Some(_), Some(corpo), Some(_), None) = (parti.next(), parti.next(), parti.next(), parti.next()) else {
         return None;
@@ -455,10 +461,11 @@ fn email_da(id_token: &Segreto, client_id: &str, adesso: i64) -> Option<String> 
     if !per_noi || dati.get("exp")?.as_i64()? <= adesso.saturating_sub(60) {
         return None;
     }
+    let sub = dati.get("sub")?.as_str().filter(|s| (1..=MAX_SUB).contains(&s.len()) && s.bytes().all(|b| b.is_ascii_graphic()))?;
     // Solo per mostrarla: via spazi, controlli e caratteri invisibili di direzione o larghezza zero.
     let email: String =
         dati.get("email")?.as_str()?.chars().filter(|c| c.is_ascii_graphic() || (!c.is_ascii() && c.is_alphanumeric())).collect();
-    (1..=MAX_EMAIL).contains(&email.chars().count()).then_some(email)
+    (1..=MAX_EMAIL).contains(&email.chars().count()).then(|| (sub.to_owned(), email))
 }
 
 /// L'access token con l'ora in cui scade.
@@ -656,7 +663,7 @@ mod test {
 
     /// Le voci di un `id_token` buono, con un campo cambiato (`null` lo toglie).
     fn voci(campo: &str, valore: Value) -> Value {
-        let mut v = json!({ "iss": "https://accounts.google.com", "aud": ID, "azp": ID, "exp": ADESSO + 3600, "email": "paolo@example.com" });
+        let mut v = json!({ "iss": "https://accounts.google.com", "aud": ID, "azp": ID, "exp": ADESSO + 3600, "sub": "10987654321", "email": "paolo@example.com" });
         if valore.is_null() {
             v.as_object_mut().unwrap().remove(campo);
         } else {
@@ -687,7 +694,7 @@ mod test {
     fn scambia(risposta: String) -> Result<Collegato, ErroreGoogle> {
         let server = ServerFinto::avvia(move |_| Risposta::ok(risposta.clone()));
         let codice = Codice { codice: s("c"), verifier: s("v"), porta: 1 };
-        collega(&client(), &crate::finto(&server.base()).unwrap(), codice, None, ADESSO)
+        collega(&client(), &crate::finto(&server.base()).unwrap(), codice, ADESSO).map_err(|e| e.errore)
     }
 
     /// H3-1: il server finto fa ciò che fa Google, col `code_challenge` letto dall'indirizzo.
@@ -711,7 +718,7 @@ mod test {
                 if torna { Risposta::ok(token("x", 1.into())) } else { Risposta::nuova(400, r#"{"error":"invalid_grant"}"#) }
             });
             let codice = cambia(prova.riesce());
-            let esito = collega(&client(), &crate::finto(&server.base()).unwrap(), codice, None, ADESSO);
+            let esito = collega(&client(), &crate::finto(&server.base()).unwrap(), codice, ADESSO);
             assert_eq!(server.richieste().len(), 1);
             if buono {
                 let c = esito.unwrap();
@@ -720,7 +727,7 @@ mod test {
                 let letto = c.accesso.con(ADESSO, || panic!("vale ancora"), |t| Ok(t.testo() == Some("finto-accesso")));
                 assert_eq!(letto, Ok(true));
             } else {
-                assert_eq!(esito.err(), Some(ErroreGoogle::ConcessioneScaduta));
+                assert_eq!(esito.err().map(|e| e.errore), Some(ErroreGoogle::ConcessioneScaduta));
             }
         }
     }
@@ -1065,7 +1072,7 @@ mod test {
 
             let server = ServerFinto::avvia(|_| Risposta::ok(token("x", 1.into())));
             let codice = Codice { codice: s("c"), verifier: s("v"), porta: 51234 };
-            collega(&Client { id, segreto }, &crate::finto(&server.base()).unwrap(), codice, None, ADESSO).unwrap();
+            collega(&Client { id, segreto }, &crate::finto(&server.base()).unwrap(), codice, ADESSO).unwrap();
             let r = server.richieste();
             assert_eq!((r.len(), r[0].bersaglio.as_str()), (1, "/token"));
             visti.push((nomi, r[0].corpo.clone()));
@@ -1084,6 +1091,8 @@ mod test {
         assert_eq!(con("aud", json!(["altro", ID])), paolo());
         assert_eq!(con("azp", Value::Null), paolo(), "con un solo destinatario è facoltativo");
         assert_eq!(con("exp", (ADESSO - 59).into()), paolo());
+        assert_eq!(con("sub", "1".repeat(255).into()), paolo());
+        assert_eq!(scambia(token("x", 1.into())).unwrap().sub, "10987654321");
         for (campo, v) in [
             ("iss", Value::Null),
             ("iss", "https://evil.it".into()),
@@ -1101,6 +1110,12 @@ mod test {
             ("exp", (ADESSO - 60).into()),
             ("exp", 0.into()),
             ("exp", (ADESSO + 3600).to_string().into()),
+            ("sub", Value::Null),
+            ("sub", 7.into()),
+            ("sub", "".into()),
+            ("sub", "1 2".into()),
+            ("sub", "è".into()),
+            ("sub", "1".repeat(256).into()),
             ("email", Value::Null),
             ("email", 7.into()),
             ("email", "".into()),
@@ -1228,83 +1243,40 @@ mod test {
         assert_eq!(letto, Ok("t2".into()), "il token in uso durante il panico non si riusa");
     }
 
-    /// Google ha concesso l'accesso ma la risposta si scarta: il token avuto si revoca, una volta sola,
-    /// e l'errore resta quello dello scambio comunque vada la revoca.
+    /// Google ha concesso l'accesso ma la risposta si scarta: il token avuto torna a chi chiama, col
+    /// `sub` se si sa, e qui non si revoca nulla.
     #[test]
-    fn risposta_scartata_si_revoca() {
-        let refresh = Some("1//finto-refresh");
-        let accesso = Some("finto-accesso");
-        let casi = [
+    fn risposta_scartata_rende_il_token() {
+        let refresh = Some(("1//finto-refresh", None));
+        for (corpo, atteso) in [
             (token("id_token", Value::Null), refresh),
             (token("id_token", id_token(voci("aud", "altro".into())).into()), refresh),
             (token("id_token", id_token(voci("exp", 0.into())).into()), refresh),
-            (token("refresh_token", Value::Null), accesso),
+            (token("id_token", id_token(voci("sub", Value::Null)).into()), refresh),
+            (token("refresh_token", Value::Null), Some(("finto-accesso", Some("10987654321")))),
             // Scartate già alla lettura.
-            (token("refresh_token", 7.into()), accesso),
+            (token("refresh_token", 7.into()), Some(("finto-accesso", None))),
             (token("access_token", Value::Null), refresh),
             (token("expires_in", "3599".into()), refresh),
             (token("scope", 7.into()), refresh),
             (token("id_token", 7.into()), refresh),
-            // Niente da revocare.
+            // Nessun token.
             ("{}".into(), None),
             ("non json".into(), None),
-        ];
-        for (corpo, revocato) in casi {
-            for stato_revoca in [200, 400, 503] {
-                let c = corpo.clone();
-                let server = ServerFinto::avvia(move |r| match r.percorso.as_str() {
-                    "/token" => Risposta::ok(c.clone()),
-                    _ => Risposta::nuova(stato_revoca, r#"{"error":"invalid_token"}"#),
-                });
-                let codice = Codice { codice: s("c"), verifier: s("v"), porta: 1 };
-                let esito = collega(&client(), &crate::finto(&server.base()).unwrap(), codice, None, ADESSO);
-                assert_eq!(esito.err(), Some(ErroreGoogle::Formato), "{corpo}");
-                let revoche: Vec<_> = server.richieste().into_iter().filter(|r| r.percorso == "/revoke").map(|r| r.modulo()).collect();
-                let attese: Vec<_> = revocato.iter().map(|t| vec![("token".to_owned(), (*t).to_owned())]).collect();
-                assert_eq!(revoche, attese, "{corpo}, revoca {stato_revoca}");
-            }
-        }
-        // Senza una risposta buona di Google non si revoca nulla, e una buona non si revoca.
-        for (stato, corpo) in [(400, r#"{"error":"invalid_grant"}"#.to_owned()), (200, token("x", 1.into()))] {
-            let server = ServerFinto::avvia(move |_| Risposta::nuova(stato, corpo.clone()));
-            let codice = Codice { codice: s("c"), verifier: s("v"), porta: 1 };
-            let _ = collega(&client(), &crate::finto(&server.base()).unwrap(), codice, None, ADESSO);
-            assert_eq!(server.richieste().len(), 1, "{stato}");
-        }
-    }
-
-    /// Con un account già collegato si revoca ciò che si scarta solo se è di un altro account.
-    #[test]
-    fn risposta_scartata_non_tocca_l_account_collegato() {
-        for (collegato, account, atteso) in [
-            (None, None, true),
-            (None, Some("io@example.com"), true),
-            (Some("io@example.com"), Some("altro@example.com"), true),
-            (Some("io@example.com"), Some("IO@Example.com"), false),
-            (Some("io@example.com"), None, false),
-            (Some("io@example.com"), Some(""), false),
-            (Some(""), Some("io@example.com"), false),
-        ] {
-            assert_eq!(si_puo_revocare(collegato, account), atteso, "{collegato:?} {account:?}");
-        }
-        let senza_refresh = |email: &str| {
-            let mut corpo: Value = serde_json::from_str(&token("refresh_token", Value::Null)).unwrap();
-            corpo["id_token"] = id_token(voci("email", email.into())).into();
-            corpo.to_string()
-        };
-        for (corpo, revoche) in [
-            (senza_refresh("io@example.com"), 0),
-            (senza_refresh("altro@example.com"), 1),
-            (token("id_token", Value::Null), 0),
-            (token("scope", 7.into()), 0),
         ] {
             let c = corpo.clone();
-            let server = ServerFinto::avvia(move |r| Risposta::ok(if r.percorso == "/token" { c.clone() } else { "{}".into() }));
+            let server = ServerFinto::avvia(move |_| Risposta::ok(c.clone()));
             let codice = Codice { codice: s("c"), verifier: s("v"), porta: 1 };
-            let esito = collega(&client(), &crate::finto(&server.base()).unwrap(), codice, Some("io@example.com"), ADESSO);
-            assert_eq!(esito.err(), Some(ErroreGoogle::Formato));
-            assert_eq!(server.richieste().iter().filter(|r| r.percorso == "/revoke").count(), revoche, "{corpo}");
+            let e = collega(&client(), &crate::finto(&server.base()).unwrap(), codice, ADESSO).err().unwrap();
+            assert_eq!(e.errore, ErroreGoogle::Formato, "{corpo}");
+            let scartato = e.scartato.as_ref().map(|s| (s.token.testo().unwrap(), s.sub.as_deref()));
+            assert_eq!(scartato, atteso, "{corpo}");
+            assert_eq!(server.richieste().len(), 1, "solo lo scambio");
         }
+        let server = ServerFinto::avvia(|_| Risposta::nuova(400, r#"{"error":"invalid_grant"}"#));
+        let codice = Codice { codice: s("c"), verifier: s("v"), porta: 1 };
+        let e = collega(&client(), &crate::finto(&server.base()).unwrap(), codice, ADESSO).err().unwrap();
+        assert!(e.errore == ErroreGoogle::ConcessioneScaduta && e.scartato.is_none());
     }
 
     /// H3-5 e §1.5.
@@ -1316,8 +1288,17 @@ mod test {
         assert!(testo.contains("Attesa") && !vietati.iter().any(|v| testo.contains(v.as_str())), "{testo}");
 
         let codice = Codice { codice: s("RISERVATO"), verifier: s("RISERVATO"), porta: 51234 };
-        let collegato = scambia(token("id_token", id_token(voci("email", "RISERVATO@x.it".into())).into())).unwrap();
+        let collegato = scambia(token("id_token", id_token({
+            let mut v = voci("email", "RISERVATO@x.it".into());
+            v["sub"] = "RISERVATO".into();
+            v
+        }).into())).unwrap();
+        let non_collegato = NonCollegato {
+            errore: ErroreGoogle::Formato,
+            scartato: Some(Scartato { token: s("RISERVATO"), sub: Some("RISERVATO".into()) }),
+        };
         for (testo, nome) in [
+            (format!("{non_collegato:?}"), "Scartato"),
             (format!("{codice:?}"), "Codice"),
             (format!("{collegato:?}"), "Collegato"),
             (format!("{:?}", collegato.accesso), "Accesso"),

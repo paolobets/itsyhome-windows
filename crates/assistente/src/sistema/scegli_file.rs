@@ -2,6 +2,10 @@
 //! Google. `IFileOpenDialog` blocca chi lo mostra e vuole COM a thread singolo: sta su un thread suo,
 //! e il ponte lo vede solo come [`ScegliFile`], così i test non aprono nessuna finestra.
 //!
+//! La finestra non ha una madre (`Show(None)`), quindi può aprirsi dietro le Impostazioni. Con una madre
+//! di un altro thread Windows unisce le code dei messaggi dei due thread: una cartella di rete che non
+//! risponde, aperta qui, fermerebbe anche tutta isola.
+//!
 //! Fonti, lette il 26/12/2026:
 //! - https://learn.microsoft.com/windows/win32/shell/common-file-dialog: `CoCreateInstance` di
 //!   `FileOpenDialog`, opzioni, filtri, `Show`, `GetResult`;
@@ -9,8 +13,8 @@
 
 use std::path::PathBuf;
 
-/// Mostra la scelta e richiama, da un altro thread, col file scelto; `None` se si annulla o se la
-/// finestra non si apre.
+/// Mostra la scelta e richiama, sul thread della scelta (dove si può leggere il file), col
+/// file scelto; `None` se si annulla o se la finestra non si apre.
 pub type ScegliFile = dyn Fn(Box<dyn FnOnce(Option<PathBuf>) + Send>);
 
 /// La finestra vera. Se il thread non nasce, `fatto` si butta senza chiamarlo.

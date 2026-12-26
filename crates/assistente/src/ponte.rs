@@ -57,6 +57,8 @@ pub(crate) mod con_guardiano;
 // scelta del file e lavori finti.
 #[cfg(any(windows, test))]
 pub mod con_google;
+#[cfg(any(windows, test))]
+mod google_revoche;
 mod con_moduli;
 // La Musica (G1, Task 4): solo su Windows; nei test si compila ovunque, col servizio media finto.
 #[cfg(any(windows, test))]
@@ -2354,12 +2356,12 @@ impl Ponte {
 
     /// La finestra delle Impostazioni si è chiusa: nessuna prova in volo vale più.
     pub fn finestra_chiusa(&self) {
+        #[cfg(any(windows, test))]
+        self.google_finestra_chiusa();
         *self.finestra.borrow_mut() = slint::Weak::default();
         self.prova.set(self.prova.get() + 1);
         // Riaperta, la finestra mostra le righe degli avvisi tutte chiuse.
         self.avviso_aperto.set(None);
-        #[cfg(any(windows, test))]
-        self.google_finestra_chiusa();
     }
 
     // ─── Impostazioni: ambienti di Home Assistant ────────────────────────────

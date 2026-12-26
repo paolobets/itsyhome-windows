@@ -1105,7 +1105,7 @@ fn errori_in_rosa() {
     // Tredici testi d'errore (elenco, conferma di rimozione, modulo, due righe dei collegamenti, il
     // loro esito, avvisi e esiti di Claude e della chiave, le due soglie, il file non salvato,
     // «Cancella lo storico» non riuscita: H1 Task 8, SG2, l'esito di Account Google: H3 Task 4) e il pallino di `Stato`.
-    assert_eq!(codice.matches("Tema.errore").count(), 15, "i punti d'errore");
+    assert_eq!(codice.matches("Tema.errore").count(), 16, "i punti d'errore");
     assert_eq!(codice.matches("Tema.aspetta").count(), 1, "il pallino «attesa»");
     assert!(codice.matches("Tema.fatto").count() >= 2, "il pallino «ok» e l'esito della prova");
     assert!(
@@ -16554,6 +16554,7 @@ mod avvisi {
         f.set_google_attesa(false);
         collegata(&f);
         f.invoke_google_fuoco();
+        assert_eq!(etichetta_col_fuoco(&f), "");
         assert!(dice(&f, "paolo@example.com · Agenda ✓ · Mail ✓"));
         assert!(pulsante(&f, "Collega Google").is_none() && pulsante(&f, "Annulla").is_none() && pulsante(&f, "Ricollega").is_none());
         pulsante(&f, "Scollega").expect("«Scollega»").invoke_accessible_default_action();
@@ -16565,17 +16566,35 @@ mod avvisi {
         tasto(&f, Key::Escape);
         assert_eq!(std::mem::take(&mut *detti.borrow_mut()), ["scollega", "chiudi"]);
 
+        // Il fuoco altrove non si sposta quando i pulsanti cambiano; su «Scollega», che sparisce, sì.
+        let g = scheda_google(grande, collegata);
+        for atteso in ["Account Google", "Scegli il file del client…", "Scollega"] {
+            tasto(&g, Key::Tab);
+            assert_eq!(etichetta_col_fuoco(&g), atteso);
+            if atteso != "Scollega" {
+                g.set_google_collegato(false);
+                g.invoke_google_fuoco();
+                assert_eq!(etichetta_col_fuoco(&g), atteso, "il fuoco non si sposta");
+                g.set_google_collegato(true);
+            }
+        }
+        g.set_google_collegato(false);
+        g.invoke_google_fuoco();
+        assert_ne!(etichetta_col_fuoco(&g), "Scollega");
+
         // L'esito, anche il più lungo, sta intero nella sezione; e nessun pulsante è tagliato.
         let lungo = "Scollegato da isola. Non sono riuscito a revocare l'accesso: toglilo da myaccount.google.com › Sicurezza › App di terze parti.";
+        let rimasto = "Non sono riuscito a revocare un accesso di prima: toglilo da myaccount.google.com › Sicurezza › App di terze parti.";
         for (larga, alta) in [(720.0, 900.0), (600.0, 900.0)] {
             let g = scheda_google((larga, alta), |f| {
                 collegata(f);
                 f.set_google_ricollega(true);
                 f.set_google_esito(lungo.into());
                 f.set_google_esito_errore(true);
+                f.set_google_rimasto(rimasto.into());
             });
             assert!(pulsante(&g, "Ricollega").is_some() && pulsante(&g, "Scollega").is_some());
-            for testo in [lungo, "paolo@example.com · Agenda ✓ · Mail ✓", "File del client"] {
+            for testo in [lungo, rimasto, "paolo@example.com · Agenda ✓ · Mail ✓", "File del client"] {
                 let e = di_ruolo(&g, testo, AccessibleRole::Text).unwrap_or_else(|| panic!("«{testo}» a {larga}"));
                 let (a, d) = (e.absolute_position(), e.size());
                 assert!(d.width > 0.0 && d.height > 0.0 && a.x > 200.0 && a.x + d.width <= larga - 28.0 + 0.5, "«{testo}» a {larga}: {a:?} {d:?}");
