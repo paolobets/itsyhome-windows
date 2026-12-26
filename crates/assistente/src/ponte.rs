@@ -2351,8 +2351,7 @@ impl Ponte {
         });
         f.on_connetti_ambiente(|id| {
             if let Some(p) = ponte() {
-                p.azione_utente();
-                p.casa.connetti(&id);
+                p.connetti_ambiente(&id);
             }
         });
         f.on_disconnetti_casa(|| {
@@ -2449,10 +2448,22 @@ impl Ponte {
         }
     }
 
+    /// «Connetti» di una casa.
+    fn connetti_ambiente(&self, id: &str) {
+        if self.impostazioni_non_lette() {
+            return;
+        }
+        self.azione_utente();
+        self.casa.connetti(id);
+    }
+
     /// «Prova connessione» col modulo: in modifica, senza un token nuovo, si prova quello salvato.
     fn prova_connessione(&self, id: &str, url: &str, token: &str) {
         let numero = self.prova.get() + 1;
         self.prova.set(numero);
+        if self.impostazioni_non_lette() {
+            return self.esito_prova(numero, FRASE_NON_LETTA.into(), Tono::Errore);
+        }
         let url = match impostazioni::valida_url(url) {
             Ok(u) => u,
             Err(e) => return self.esito_prova(numero, e, Tono::Errore),
@@ -4096,6 +4107,38 @@ pub(crate) mod test {
         resta("tolta");
         assert_eq!(esito, FRASE_NON_LETTA);
         assert_eq!(p.casa.config().environments.len(), 1);
+    }
+
+    /// H3, Task 4b (N1): «Prova connessione» e «Connetti» non chiamano la casa, nemmeno con un token
+    /// appena scritto: la prova riuscirebbe e «Salva» poi rifiuterebbe.
+    #[test]
+    fn non_lette_nessuna_richiesta_alla_casa() {
+        let ascolta = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        ascolta.set_nonblocking(true).unwrap();
+        let url = format!("http://{}", ascolta.local_addr().unwrap());
+        let chiamata = || {
+            (0..25).any(|_| {
+                std::thread::sleep(Duration::from_millis(20));
+                ascolta.accept().is_ok()
+            })
+        };
+        let cartella = cartella_non_letta();
+        let (_spegni, p, _pillola, _arrivati) = ponte_su(cartella.path());
+        p.segreti.salva("casa", "vecchio").unwrap();
+        let e = casa_core::types::HaEnvironment { id: "casa".into(), name: "Casa".into(), ha_url: url.clone(), extra: Default::default() };
+        p.casa.aggiorna_config(|c| c.environments.push(e));
+        let f = crate::FinestraImpostazioni::new().unwrap();
+        *p.finestra.borrow_mut() = f.as_weak();
+        for (id, token) in [("", "nuovo"), ("casa", "")] {
+            f.set_esito_prova("".into());
+            p.prova_connessione(id, &url, token);
+            assert_eq!((f.get_esito_prova().as_str(), f.get_tono_prova()), (FRASE_NON_LETTA, TonoUi::Errore), "«{id}»");
+            assert!(!chiamata(), "prova «{id}»");
+        }
+        p.connetti_ambiente("casa");
+        assert!(!chiamata(), "connetti");
+        assert_eq!(p.casa.config().active_env_id, None);
+        assert_eq!(voci_impostazioni(&p).len(), 1);
     }
 
     /// H3, Task 4b (I3): il file che «non c'era» ricompare. Il primo comando lo scopre prima di toccare

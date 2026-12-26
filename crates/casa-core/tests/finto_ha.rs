@@ -1423,6 +1423,28 @@ async fn rovinate_si_dicono_solo_quando_si_mettono_da_parte() {
     }
 }
 
+/// H3, Task 4b: rovinate e messe da parte, e poi il file ricompare. Le due voci hanno lo stesso id: resta
+/// l'ultima, che dev'essere «non lette», perché è quella che vale fino al riavvio.
+#[tokio::test]
+async fn rovinate_e_ricomparse_l_ultima_parola_e_non_lette() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("assistente.json");
+    std::fs::write(&file, "{ rotto").unwrap();
+    let store = Arc::new(ConfigStore::apri(dir.path()));
+    store.leggi();
+    std::fs::write(&file, "{}").unwrap();
+    assert!(store.non_letta() && store.rovinata());
+    let (tx, mut eventi) = mpsc::unbounded_channel();
+    let _servizio = CasaService::avvia(store, Arc::new(MemoriaSegreti::new()), Arc::new(move |e| {
+        let _ = tx.send(format!("{e:?}"));
+    }));
+    let mut arrivati = Vec::new();
+    for _ in 0..2 {
+        arrivati.push(timeout(Duration::from_secs(5), eventi.recv()).await.expect("due avvisi").unwrap());
+    }
+    assert_eq!(arrivati, ["ImpostazioniRovinate", "ImpostazioniNonLette"]);
+}
+
 /// H3, Task 4b: impostazioni non lette (al posto del file una cartella) si dicono una volta sola,
 /// all'avvio; i salvataggi rifiutati dopo non ripetono l'avviso.
 #[tokio::test]

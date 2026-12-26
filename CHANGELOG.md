@@ -9,6 +9,11 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 > **Nota sul trasporto di M3.** Le sezioni «Task 1», «Task 2», «Task 4», «Task 6» e «Task 7» qui sotto raccontano il primo giro, con hook HTTP su `127.0.0.1`, porta, codice segreto, variabile `ISOLA_HOOK_TOKEN`, `assistente --barra-stato` e «Rigenera il codice». **Nulla di tutto ciò è mai stato rilasciato**: i Task 7A/7B (18/11) lo hanno sostituito con l'aiutante `isola-hook.exe` e un tubo con nome riservato all'utente (spec M3 §10). Le sezioni restano come storia.
 
+### Fixed (H3, Task 4b: rilievi minori della revisione)
+- **«Prova connessione» e «Connetti»** si fermano anche loro a impostazioni non lette, prima di portachiavi e rete, e la prova dice perché: prima poteva riuscire e «Salva» poi rifiutava.
+- **I salvataggi non fanno più aspettare l'interfaccia**: solo il primo dopo «il file non c'era» tiene il lucchetto mentre scrive.
+- **«Impostazioni non lette» e «Impostazioni rovinate» insieme**: in Coda resta la prima, che vale fino al riavvio. «Impostazioni rovinate» non si ripete più se la copia c'era già da un avvio prima.
+
 ### Fixed (H3, Task 4b: le impostazioni non si perdono se il file non si legge)
 - **Un `assistente.json` che c'è ma non si legge non si sovrascrive più** (bloccato da antivirus, backup o sincronizzazione, permessi, errore del disco). Prima isola partiva con le impostazioni di serie e al primo salvataggio le scriveva sopra quelle vere. Ora riprova per mezzo secondo; se non passa usa quelle di serie in memoria e non salva nulla fino al riavvio, anche se il file torna leggibile. Lo stesso vale per un file rovinato che non si riesce né a rinominare né a copiare in `.rotto`.
 - **Vale anche per un file che ricompare**: se all'avvio non c'era (o era rovinato ed è stato messo da parte) e c'è di nuovo prima del primo salvataggio, non si sovrascrive.

@@ -767,6 +767,9 @@ pub struct ConfigStore {
     mancava: Mutex<bool>,
     /// `leggi` ha messo da parte un file rovinato.
     rovinata: AtomicBool,
+    /// Chiamata all'inizio di ogni scrittura: dice al test se il lucchetto di `mancava` è libero.
+    #[cfg(test)]
+    in_scrittura: Option<Box<dyn Fn(bool) + Send + Sync>>,
 }
 
 impl ConfigStore {
@@ -781,6 +784,8 @@ impl ConfigStore {
             non_letta: AtomicBool::new(false),
             mancava: Mutex::new(false),
             rovinata: AtomicBool::new(false),
+            #[cfg(test)]
+            in_scrittura: None,
         }
     }
 
@@ -857,7 +862,9 @@ impl ConfigStore {
             let gia_da_parte = std::fs::read(&rotto).is_ok_and(|b| b == byte);
             if std::fs::rename(&self.file, &rotto).is_ok() {
                 *mancava = true;
-                self.rovinata.store(true, Ordering::SeqCst);
+                if !gia_da_parte {
+                    self.rovinata.store(true, Ordering::SeqCst);
+                }
             } else if !gia_da_parte {
                 let copiata = std::fs::copy(&self.file, &rotto).is_ok();
                 if copiata { &self.rovinata } else { &self.non_letta }.store(true, Ordering::SeqCst);
@@ -880,11 +887,17 @@ impl ConfigStore {
     /// Scrittura atomica: `.tmp`, sul disco, poi rename. Con impostazioni non lette sul disco
     /// ([`ConfigStore::non_letta`]) non scrive nulla: [`ErroreSalva::NonLetta`]. Le
     /// [`CHIAVI_SEGRETE`] non si scrivono mai, anche se qualcuno le ha messe in `extra` dopo la
-    /// lettura (si toglie da una copia).
+    /// lettura (si toglie da una copia). Due salvataggi insieme userebbero lo stesso temporaneo: salva
+    /// solo il thread del servizio.
     pub fn salva(&self, config: &Config) -> Result<(), ErroreSalva> {
         let mut mancava = self.mancava();
         if self.controlla(&mancava) {
             return Err(ErroreSalva::NonLetta);
+        }
+        if !*mancava {
+            // Il file è già il nostro: chi chiede `non_letta` non aspetta il disco.
+            drop(mancava);
+            return self.scrivi(config);
         }
         self.scrivi(config)?;
         *mancava = false;
@@ -892,6 +905,10 @@ impl ConfigStore {
     }
 
     fn scrivi(&self, config: &Config) -> Result<(), ErroreSalva> {
+        #[cfg(test)]
+        if let Some(dillo) = &self.in_scrittura {
+            dillo(self.mancava.try_lock().is_ok());
+        }
         if let Some(dir) = self.file.parent() {
             std::fs::create_dir_all(dir)?;
         }
@@ -1376,6 +1393,38 @@ mod test {
         for id in ["light.a", "light.b"] {
             st.salva(&preferita(id)).unwrap();
             assert_eq!(st.leggi(), preferita(id));
+        }
+    }
+
+    /// Solo il primo salvataggio dopo «non c'è» tiene il lucchetto: `non_letta` si chiede dal thread
+    /// dell'interfaccia, che non deve aspettare il disco a ogni salvataggio.
+    #[test]
+    fn solo_il_primo_salvataggio_tiene_il_lucchetto() {
+        let d = tempfile::tempdir().unwrap();
+        let libero = std::sync::Arc::new(Mutex::new(Vec::new()));
+        let visto = libero.clone();
+        let mut st = ConfigStore::apri(d.path());
+        st.in_scrittura = Some(Box::new(move |l| visto.lock().unwrap().push(l)));
+        st.leggi();
+        for id in ["light.a", "light.b", "light.c"] {
+            st.salva(&preferita(id)).unwrap();
+        }
+        assert_eq!(*libero.lock().unwrap(), [false, true, true]);
+    }
+
+    /// La copia era già riuscita e detta in un avvio di prima, dove il file non si spostava: quando
+    /// finalmente si sposta non è una novità.
+    #[test]
+    fn rovinato_gia_da_parte_non_si_ridice() {
+        for (rotto, novita) in [(&b"{ rotto"[..], false), (b"{ di un'altra volta", true)] {
+            let d = tempfile::tempdir().unwrap();
+            let file = d.path().join("assistente.json");
+            std::fs::write(&file, "{ rotto").unwrap();
+            std::fs::write(d.path().join(FILE_ROTTO), rotto).unwrap();
+            let st = ConfigStore::apri(d.path());
+            assert_eq!(st.leggi(), Config::default());
+            assert!(!file.exists(), "messo da parte");
+            assert_eq!(st.rovinata(), novita);
         }
     }
 

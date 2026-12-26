@@ -563,11 +563,12 @@ impl Motore {
 
     async fn esegui(mut self, mut rx: mpsc::UnboundedReceiver<Comando>) {
         let mut interni = self.interni_rx.take().expect("ricevitore interno");
-        if self.store.non_letta() {
-            self.dici_non_lette();
-        }
+        // Le due voci hanno lo stesso id: se valgono tutt'e due resta «non lette», che dura fino al riavvio.
         if self.store.rovinata() {
             self.emetti(CasaEvento::ImpostazioniRovinate);
+        }
+        if self.store.non_letta() {
+            self.dici_non_lette();
         }
         loop {
             let (pubblica, registri, riprova) =
