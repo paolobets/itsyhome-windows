@@ -60,12 +60,13 @@ import { Tema, Movimento, Moto } from "tema.slint";
 import { Occhi } from "faccia.slint";
 import { Anello, Fuoco, Fuochi, Inerzia, CasellaTesto, CampoTesto } from "componenti.slint";
 import { ContornoIsola, RigaAlta, Barra } from "guscio/cornice.slint";
-import { SchedaBarraUi, PulsanteUi, VoceAttesaUi, RigaCodaUi, RisultatoUi, UmoreUi, VoceMenuUi, SchermoMenuUi, ModuloUi, CompattoUi, TonoModuloUi, LivelloUi, RigaModuloUi, RispostaUi, DettaglioValoreUi, SintesiUi, StatoPaginaUi, TipoStatoPaginaUi, CardUi, FiltroUi, MisuraUi, RigaMisuraUi, TipoRigaMisuraUi } from "voci.slint";
+import { SchedaBarraUi, PulsanteUi, VoceAttesaUi, RigaCodaUi, RisultatoUi, UmoreUi, VoceMenuUi, SchermoMenuUi, ModuloUi, CompattoUi, TonoModuloUi, LivelloUi, RigaModuloUi, RispostaUi, DettaglioValoreUi, SintesiUi, StatoPaginaUi, TipoStatoPaginaUi, CardUi, FiltroUi, MisuraUi, RigaMisuraUi, TipoRigaMisuraUi, RigaAgendaUi } from "voci.slint";
 import { ImpiantoElenco } from "impianti/elenco.slint";
 import { ImpiantoElencoDettaglio, GeometriaElencoDettaglio } from "impianti/elenco_dettaglio.slint";
 import { ImpiantoComandi } from "impianti/comandi.slint";
 import { ImpiantoConversazione } from "impianti/conversazione.slint";
 import { ImpiantoMisure, GeometriaMisure } from "impianti/misure.slint";
+import { ImpiantoAgenda } from "impianti/agenda.slint";
 import { TestataPagina, StatoPagina } from "guscio/pagina.slint";
 import { Permesso, Permessi } from "guscio/permesso.slint";
 import { MenuScuro } from "menu.slint";
@@ -175,6 +176,16 @@ export component Pannello inherits Window {
     // Il bersaglio col fuoco da tastiera: riga × 2 + comando (0 il comando della riga, 1 il secondo
     // rimando), -1 l'azione della testata. Si legge sempre in `misure-fuoco-valido`.
     in-out property <int> misure-fuoco: 0;
+    // La pagina Agenda (H3, Task 6): tutto già pronto da `moduli::pagina_agenda`, scritto da Rust solo a
+    // pagina aperta e solo se cambia. `agenda-nota`: i calendari che non si leggono, in fondo.
+    in property <SintesiUi> agenda-sintesi;
+    in property <StatoPaginaUi> agenda-stato;
+    in property <[RigaAgendaUi]> agenda-righe;
+    in property <string> agenda-nota;
+    // La riga col fuoco (con uno stato al posto delle righe: il suo pulsante), -1 l'azione della testata.
+    // Si legge sempre in `agenda-fuoco-valido`. Rust la sposta quando le righe cambiano, perché resti
+    // sullo stesso impegno.
+    in-out property <int> agenda-fuoco: 1;
     // La pagina Agenti sull'impianto Elenco + dettaglio (ridisegno F2, Task 6): tutto già pronto da
     // `moduli::pagina_agenti`, scritto da Rust solo a pagina aperta e solo se cambia. La sintesi
     // della testata (titolo, limiti, spesa, «Dettagli»), lo stato della pagina (l'elenco o una
@@ -1065,6 +1076,20 @@ export component Pannello inherits Window {
     height: altezza-pannello;
     forward-focus: tasti;
 
+    // La pagina Agenda (H3, Task 6): il corpo ha le righe o il pulsante dello stato.
+    property <bool> agenda-pieno: agenda-stato.tipo == TipoStatoPaginaUi.pieno && agenda-righe.length > 0;
+    property <bool> agenda-stato-azione: !agenda-pieno && agenda-stato.azione-testo != "";
+    property <bool> agenda-testata: agenda-sintesi.azione-testo != "";
+    // Il fuoco che vale: -1 l'azione della testata, -2 nulla; mai un'intestazione (sotto c'è sempre un
+    // impegno).
+    property <int> agenda-fuoco-valido: agenda-fuoco < 0 && agenda-testata ? -1
+        : agenda-pieno ? agenda-impegno(max(0, min(agenda-fuoco, agenda-righe.length - 1)))
+        : agenda-stato-azione ? 0
+        : agenda-testata ? -1 : -2;
+    pure function agenda-impegno(i: int) -> int {
+        return agenda-righe[i].genere == 0 ? i + 1 : i;
+    }
+
     // Pagina PC: il bersaglio `b` (riga × 2 + comando) c'è e si può azionare. Una radio assente
     // («Non presente») o non ancora letta no, la riga della rete (solo stato) no; il secondo
     // comando solo nei rimandi.
@@ -1120,7 +1145,9 @@ export component Pannello inherits Window {
                 || (pagina-comandi && (!comandi-qui || n-filtri > 0 || n-card > 0 || n-scene > 0 || comandi-stato-azione || comandi-testata))
                 || (vista == "agenti" && (elenco-pieno || elenco-stato-azione || elenco-testata || elenco-testata2
                     || storico-cerca-mostrato))
-                || (vista == "pc" && misure-fuoco-valido > -2);
+                || (vista == "pc" && misure-fuoco-valido > -2)
+                // (Senza titolo Rust non ha ancora scritto la pagina: come per i Comandi, sopra.)
+                || (vista == "agenda" && (agenda-sintesi.titolo == "" || agenda-fuoco-valido > -2));
         }
         if (z == Zona.volume) {
             // Senza uscita audio il pulsante non c'è.
@@ -1167,6 +1194,17 @@ export component Pannello inherits Window {
             let n = avanti ? misure-dopo(f) : f < 0 ? -2 : misure-prima(f) >= 0 ? misure-prima(f) : misure-testata ? -1 : -2;
             if (n > -2) {
                 misure-fuoco = n;
+                return;
+            }
+        }
+        // Agenda: Maiusc+Tab dal corpo all'azione della testata, Tab da lì al corpo.
+        if (zona == Zona.contenuto && vista == "agenda") {
+            if (!avanti && agenda-fuoco-valido >= 0 && agenda-testata) {
+                agenda-fuoco = -1;
+                return;
+            }
+            if (avanti && agenda-fuoco-valido == -1 && (agenda-pieno || agenda-stato-azione)) {
+                agenda-fuoco = 1;
                 return;
             }
         }
@@ -1321,6 +1359,10 @@ export component Pannello inherits Window {
             // Si entra dai filtri (se ci sono) andando avanti, dalle righe tornando indietro.
             coda-lato = avanti && filtri-coda.length > 0 ? 0 : 1;
             fuoco-filtro-coda = filtro-coda;
+        }
+        // Agenda: si entra sempre dal corpo, sull'impegno lasciato.
+        if (zona == Zona.contenuto && vista == "agenda" && agenda-fuoco < 0) {
+            agenda-fuoco = 1;
         }
         if (zona == Zona.contenuto && vista == "agenti" && !elenco-pieno) {
             fuoco-stato = !avanti && elenco-stato-azione2 ? 1 : 0;
@@ -1910,6 +1952,7 @@ export component Pannello inherits Window {
         fuoco-filtro = 0;
         fuoco-scena = 0;
         misure-fuoco = 0;
+        agenda-fuoco = 1;
         fuoco-coda-riga = 0;
         // Il fuoco si posa sulla prima riga entrando: l'àncora è lei (non una di una visita prima).
         ancora-fuoco-coda();
@@ -2155,6 +2198,38 @@ export component Pannello inherits Window {
         }
     }
 
+    // ↑/↓ fra gli impegni, saltando le intestazioni; ai bordi si resta. ↓ dalla testata va al corpo.
+    function freccia-agenda(k: string) {
+        let f = agenda-fuoco-valido;
+        if (f == -1 && k == Key.DownArrow) {
+            agenda-fuoco = 1;
+        } else if (agenda-pieno && f >= 0) {
+            if (k == Key.DownArrow && f + 1 < agenda-righe.length) {
+                agenda-fuoco = agenda-impegno(f + 1);
+            } else if (k == Key.UpArrow && f >= 2) {
+                agenda-fuoco = agenda-righe[f - 1].genere == 0 ? f - 2 : f - 1;
+            }
+        }
+    }
+
+    function attiva-agenda() {
+        let f = agenda-fuoco-valido;
+        if (f == -1) {
+            root.azione-pagina("agenda", agenda-sintesi.azione-id, "");
+        } else if (f >= 0 && !agenda-pieno) {
+            attiva-stato-agenda();
+        } else if (f >= 0 && agenda-righe[f].apribile) {
+            root.azione-pagina("agenda", "agenda.impegno", agenda-righe[f].id);
+        }
+    }
+
+    // «Provo…» c'è ma non si preme.
+    function attiva-stato-agenda() {
+        if (agenda-stato-azione && !agenda-stato.azione-occupata) {
+            root.azione-pagina("agenda", agenda-stato.azione-id, "");
+        }
+    }
+
     function freccia(k: string) {
         if (zona == Zona.dock) {
             dal-dock = false;
@@ -2210,6 +2285,8 @@ export component Pannello inherits Window {
             freccia-comandi(k);
         } else if (zona == Zona.contenuto && vista == "pc") {
             freccia-misure(k);
+        } else if (zona == Zona.contenuto && vista == "agenda") {
+            freccia-agenda(k);
         } else if (zona == Zona.contenuto && vista == "agenti") {
             freccia-agenti(k);
         } else if (zona == Zona.contenuto && vista == "focus") {
@@ -2282,6 +2359,8 @@ export component Pannello inherits Window {
             }
         } else if (vista == "pc") {
             attiva-misure();
+        } else if (vista == "agenda") {
+            attiva-agenda();
         } else if (vista == "hiris") {
             // L'unico bersaglio è «Torna alla Panoramica».
             fuoco-dock = 0;
@@ -3180,6 +3259,57 @@ export component Pannello inherits Window {
                         con-fuoco: false;
                     }
                 }
+
+                // La pagina Agenda (H3, Task 6): la testata, poi gli impegni o lo stato; in fondo i
+                // calendari che non si leggono.
+                if vista == "agenda": Rectangle {
+                    width: parent.width;
+                    height: parent.height;
+
+                    TestataPagina {
+                        x: 0;
+                        y: 0;
+                        width: parent.width;
+                        titolo: root.agenda-sintesi.titolo;
+                        sotto: root.agenda-sintesi.sotto;
+                        tono: root.agenda-sintesi.tono;
+                        azione-testo: root.agenda-sintesi.azione-testo;
+                        azione-icona: root.agenda-sintesi.azione-icona;
+                        fuoco-azione: da-tastiera && zona == Zona.contenuto && vista == "agenda" && root.agenda-fuoco-valido == -1;
+                        azione => {
+                            da-tastiera = false;
+                            root.azione-pagina("agenda", root.agenda-sintesi.azione-id, "");
+                        }
+                    }
+
+                    if !root.agenda-pieno: StatoPagina {
+                        x: 0;
+                        y: 48px;
+                        width: parent.width;
+                        height: parent.height - self.y;
+                        stato: root.agenda-stato;
+                        con-fuoco: da-tastiera && zona == Zona.contenuto && vista == "agenda" && root.agenda-fuoco-valido == 0;
+                        azione => {
+                            da-tastiera = false;
+                            attiva-stato-agenda();
+                        }
+                    }
+
+                    ImpiantoAgenda {
+                        x: 0;
+                        y: 48px;
+                        width: parent.width;
+                        height: parent.height - self.y;
+                        righe: root.agenda-righe;
+                        nota: root.agenda-nota;
+                        fuoco-riga: root.agenda-fuoco-valido;
+                        con-fuoco: da-tastiera && zona == Zona.contenuto && vista == "agenda" && root.agenda-pieno;
+                        scelta(id) => {
+                            da-tastiera = false;
+                            root.azione-pagina("agenda", "agenda.impegno", id);
+                        }
+                    }
+                }
             }
 
 
@@ -3305,7 +3435,7 @@ export component Pannello inherits Window {
     // sparita, pagina svuotata) il fuoco torna a `tasti`, che tiene comunque la tastiera.
     property <bool> bersaglio: zona == Zona.silenzio ? ha-zona(Zona.silenzio)
         : zona == Zona.attesa ? ha-zona(Zona.attesa)
-        : zona == Zona.contenuto ? ha-zona(Zona.contenuto) && (vista == "panoramica" || vista == "agenti" || vista == "pc" || vista == "coda"
+        : zona == Zona.contenuto ? ha-zona(Zona.contenuto) && (vista == "panoramica" || vista == "agenti" || vista == "pc" || vista == "coda" || vista == "agenda"
             || pagina-comandi || (vista == "focus" && focus-pieno))
         : zona == Zona.volume ? volume-disponibile
         : true;

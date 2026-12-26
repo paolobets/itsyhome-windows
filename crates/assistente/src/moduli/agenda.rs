@@ -33,6 +33,8 @@ const DIECI_MINUTI: i64 = 10 * 60;
 /// Con «Avvisami all'inizio»: l'avviso non parte oltre questo ritardo, e la voce resta fino a `VOCE_DOPO`.
 const RITARDO_ALL_INIZIO: i64 = 2 * 60;
 const VOCE_DOPO: i64 = 5 * 60;
+/// I giorni che si leggono e che la pagina mostra, oggi compreso.
+pub const GIORNI: u64 = 6;
 /// Gli eventi tenuti e la lunghezza dei testi che arrivano da Google.
 const MAX_EVENTI: usize = 200;
 const MAX_TITOLO: usize = 200;
@@ -42,7 +44,7 @@ const MAX_SEC: usize = 22;
 const MAX_PILLOLA: usize = 24;
 const MAX_LINK: usize = 2048;
 
-const NON_RAGGIUNGO: &str = "Non raggiungo Google";
+pub(super) const NON_RAGGIUNGO: &str = "Non raggiungo Google";
 const DA_RICOLLEGARE: &str = "Google da ricollegare";
 
 /// Un impegno, ripulito. `n` è il numero con cui lo nominano voci e carte (D19): resta lo stesso fra
@@ -173,10 +175,22 @@ impl Evento {
     }
 
     /// Inizio e fine di un impegno con l'ora; `None` se dura tutto il giorno.
-    fn ore(&self) -> Option<(i64, i64)> {
+    pub(super) fn ore(&self) -> Option<(i64, i64)> {
         match self.quando {
             QuandoLetto::Ore { inizio, fine } => Some((inizio, fine.max(inizio))),
             QuandoLetto::Giorni { .. } => None,
+        }
+    }
+
+    /// Sta (anche) in quel giorno locale, e non è finito.
+    pub(super) fn nel_giorno(&self, giorno: NaiveDate, adesso: i64, l: Locale) -> bool {
+        match self.quando {
+            QuandoLetto::Ore { .. } => self.ore().is_some_and(|(inizio, fine)| {
+                // La fine non è compresa: chi finisce a mezzanotte non arriva al giorno dopo.
+                let ultimo = (fine - 1).max(inizio);
+                ultimo >= adesso && (l(inizio).date()..=l(ultimo).date()).contains(&giorno)
+            }),
+            QuandoLetto::Giorni { dal, al } => (dal..al).contains(&giorno),
         }
     }
 
@@ -192,16 +206,26 @@ impl Evento {
     }
 }
 
-fn hh_mm(t: NaiveDateTime) -> String {
+pub(super) fn hh_mm(t: NaiveDateTime) -> String {
     format!("{:02}:{:02}", t.hour(), t.minute())
 }
 
 /// D14: giorno per giorno, prima quelli con l'ora (non finiti, né iniziati da più di 10 minuti), poi uno
 /// di tutto il giorno.
 pub fn della_carta<'a>(e: &'a [Evento], adesso: i64, l: Locale) -> Option<&'a Evento> {
+    primo(e.iter(), adesso, l)
+}
+
+/// Il prossimo impegno per la pagina e la ricerca: quello della carta, ma uno di tutto il giorno già
+/// cominciato non è «prossimo».
+pub(super) fn prossimo<'a>(e: &'a [Evento], adesso: i64, l: Locale) -> Option<&'a Evento> {
     let oggi = l(adesso).date();
-    e.iter()
-        .filter_map(|e| e.giorno_in_carta(adesso, oggi, l).map(|g| ((g, e.ore().is_none(), e.chiave.inizio), e)))
+    primo(e.iter().filter(|e| !matches!(e.quando, QuandoLetto::Giorni { dal, .. } if dal <= oggi)), adesso, l)
+}
+
+fn primo<'a>(e: impl Iterator<Item = &'a Evento>, adesso: i64, l: Locale) -> Option<&'a Evento> {
+    let oggi = l(adesso).date();
+    e.filter_map(|e| e.giorno_in_carta(adesso, oggi, l).map(|g| ((g, e.ore().is_none(), e.chiave.inizio), e)))
         .min_by_key(|(posto, _)| *posto)
         .map(|(_, e)| e)
 }
@@ -277,15 +301,11 @@ pub fn prossimo_cambio(e: &[Evento], minuti: u32, adesso: i64, l: Locale) -> Opt
         .min()
 }
 
-/// Quanti impegni ha oggi, per la testata della pagina.
+/// Quanti impegni restano oggi, per la testata della pagina: tanti quante le sue righe.
 fn fatto_di_oggi(e: &[Evento], adesso: i64, l: Locale) -> String {
     let oggi = l(adesso).date();
-    let di_oggi = e.iter().filter(|e| match e.quando {
-        QuandoLetto::Ore { inizio, .. } => l(inizio).date() == oggi,
-        QuandoLetto::Giorni { dal, al } => (dal..al).contains(&oggi),
-    });
-    match di_oggi.count() {
-        0 => "Niente oggi".into(),
+    match e.iter().filter(|e| e.nel_giorno(oggi, adesso, l)).count() {
+        0 => "Nessun impegno oggi".into(),
         1 => "1 impegno oggi".into(),
         n => format!("{n} impegni oggi"),
     }
@@ -295,30 +315,38 @@ fn azione(id: &'static str, testo: &str, icona: &'static str) -> Option<Azione> 
     Some(Azione { id, testo: testo.into(), icona, delicata: false })
 }
 
-/// «oggi», «domani», «lun».
-fn nome_del_giorno(giorno: NaiveDate, oggi: NaiveDate) -> &'static str {
+/// «oggi», «domani», «lunedì».
+pub(super) fn giorno_intero(giorno: NaiveDate, oggi: NaiveDate) -> &'static str {
     match (giorno - oggi).num_days() {
         ..=0 => "oggi",
         1 => "domani",
-        _ => ["lun", "mar", "mer", "gio", "ven", "sab", "dom"][giorno.weekday().num_days_from_monday() as usize],
+        _ => ["lunedì", "martedì", "mercoledì", "giovedì", "venerdì", "sabato", "domenica"][giorno.weekday().num_days_from_monday() as usize],
+    }
+}
+
+/// «oggi», «domani», «lun».
+fn nome_del_giorno(giorno: NaiveDate, oggi: NaiveDate) -> &'static str {
+    match giorno_intero(giorno, oggi) {
+        g @ ("oggi" | "domani") => g,
+        g => &g[..3],
     }
 }
 
 /// La carta (spec §4.7). A Google non raggiungibile restano i dati di prima, con «Riprova»; da
-/// ricollegare anche, finché ci sono (`con_agenda` li toglie a mezzanotte), con «Collega».
+/// ricollegare anche, finché ci sono (`con_agenda` li toglie a mezzanotte), con «Ricollega».
 pub fn riassunto(stato: &StatoGoogle, e: &[Evento], adesso: i64, l: Locale) -> Riassunto {
-    let da_collegare = |invito: &str, intero: &str| Riassunto {
+    let da_collegare = |invito: &str, intero: &str, verbo: &str| Riassunto {
         sec: invito.into(),
-        azione: azione(COLLEGA, "Collega", "spina"),
+        azione: azione(COLLEGA, verbo, "spina"),
         ..Riassunto::primo_avvio(intero)
     };
     let scelto = della_carta(e, adesso, l);
     // Perché i dati sono vecchi, e che cosa si può fare.
     let vecchi = match stato {
-        StatoGoogle::DaCollegare => return da_collegare("Collega Google ›", "Google da collegare"),
-        StatoGoogle::NonAutorizzato => return da_collegare("Autorizza l'Agenda ›", "Agenda da autorizzare"),
-        StatoGoogle::DaRicollegare if scelto.is_none() => return da_collegare("Ricollega Google ›", DA_RICOLLEGARE),
-        StatoGoogle::DaRicollegare => Some((DA_RICOLLEGARE, azione(COLLEGA, "Collega", "spina"))),
+        StatoGoogle::DaCollegare => return da_collegare("Collega Google ›", "Google da collegare", "Collega"),
+        StatoGoogle::NonAutorizzato => return da_collegare("Autorizza l'Agenda ›", "Agenda da autorizzare", "Collega"),
+        StatoGoogle::DaRicollegare if scelto.is_none() => return da_collegare("Ricollega Google ›", DA_RICOLLEGARE, "Ricollega"),
+        StatoGoogle::DaRicollegare => Some((DA_RICOLLEGARE, azione(COLLEGA, "Ricollega", "spina"))),
         StatoGoogle::PrimaLettura => return Riassunto::primo_avvio(MOTIVO_AVVIO),
         StatoGoogle::Fuori { alle: None, .. } => {
             return Riassunto {
@@ -492,7 +520,7 @@ pub(crate) mod test {
         let e = eventi(vec![mercoledi]);
         let r = carta(&e, adesso);
         assert_eq!((testi(&r), r.sec_intera.as_str()), (("mer", "Corso", false), "Corso, alle 09:00"));
-        assert_eq!(r.r1.fatto, "Niente oggi");
+        assert_eq!(r.r1.fatto, "Nessun impegno oggi");
         assert_eq!(testi(&carta(&[], adesso)), ("Niente in agenda", "oggi e domani", false));
 
         // Iniziato da 9 minuti resta, da 11 no: sulla carta passa al prossimo, nella pillola resta.
@@ -530,19 +558,19 @@ pub(crate) mod test {
         let pieno = eventi(vec![ore("sal", "Riunione SAL", utc(2027, 1, 11, 14, 0), 60)]);
         let fuori = |alle| StatoGoogle::Fuori { alle, errore: ErroreGoogle::Rete };
         for (stato, e, titolo, sec, azione) in [
-            (StatoGoogle::DaCollegare, &[][..], "—", "Collega Google ›", Some(COLLEGA)),
-            (StatoGoogle::NonAutorizzato, &[], "—", "Autorizza l'Agenda ›", Some(COLLEGA)),
-            (StatoGoogle::DaRicollegare, &[], "—", "Ricollega Google ›", Some(COLLEGA)),
-            (StatoGoogle::DaRicollegare, &pieno, "15:00", "Riunione SAL", Some(COLLEGA)),
+            (StatoGoogle::DaCollegare, &[][..], "—", "Collega Google ›", Some((COLLEGA, "Collega"))),
+            (StatoGoogle::NonAutorizzato, &[], "—", "Autorizza l'Agenda ›", Some((COLLEGA, "Collega"))),
+            (StatoGoogle::DaRicollegare, &[], "—", "Ricollega Google ›", Some((COLLEGA, "Ricollega"))),
+            (StatoGoogle::DaRicollegare, &pieno, "15:00", "Riunione SAL", Some((COLLEGA, "Ricollega"))),
             (StatoGoogle::PrimaLettura, &[], "—", MOTIVO_AVVIO, None),
-            (fuori(None), &[], "Non raggiungibile", NON_RAGGIUNGO, Some(RIPROVA)),
-            (fuori(Some(adesso)), &pieno, "15:00", "Riunione SAL", Some(RIPROVA)),
-            (fuori(Some(adesso)), &[], "Niente in agenda", "oggi e domani", Some(RIPROVA)),
+            (fuori(None), &[], "Non raggiungibile", NON_RAGGIUNGO, Some((RIPROVA, "Riprova"))),
+            (fuori(Some(adesso)), &pieno, "15:00", "Riunione SAL", Some((RIPROVA, "Riprova"))),
+            (fuori(Some(adesso)), &[], "Niente in agenda", "oggi e domani", Some((RIPROVA, "Riprova"))),
         ] {
             let r = riassunto(&stato, e, adesso, &roma);
             controlla("agenda", &r).unwrap_or_else(|x| panic!("{stato:?}: {x}"));
             controlla("agenda", &crate::moduli::per_tessera(r.clone())).unwrap_or_else(|x| panic!("{stato:?} in tessera: {x}"));
-            assert_eq!((r.titolo.as_str(), r.sec.as_str(), r.azione.as_ref().map(|a| a.id)), (titolo, sec, azione), "{stato:?}");
+            assert_eq!((r.titolo.as_str(), r.sec.as_str(), r.azione.as_ref().map(|a| (a.id, a.testo.as_str()))), (titolo, sec, azione), "{stato:?}");
             if matches!(stato, StatoGoogle::Fuori { .. }) {
                 assert_eq!((r.tono, r.r1.fatto.as_str()), (Tono::Fermo, NON_RAGGIUNGO));
             }

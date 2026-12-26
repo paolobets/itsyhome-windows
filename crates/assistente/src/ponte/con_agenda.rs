@@ -7,24 +7,27 @@
 //! spariscono con le loro voci. Voci e carte portano solo il numero dell'impegno; al clic si ritrova
 //! l'evento e se ne ricontrolla il link (D19).
 
-use super::Ponte;
+use super::{aggiorna_modello, scrivi_se_cambia, Ponte};
 use crate::arbitro::Attivita;
 use crate::attenzione::{voce_agenda, PREFISSO_AGENDA, PULSANTE_APRI_EVENTO};
 use crate::avvisi::TipoAvviso;
 use crate::finestra_impostazioni::{apri_al_punto, PUNTO_GOOGLE};
-use crate::moduli::agenda::{self, Avviso, Chiave, Evento};
+use crate::moduli::agenda::{self, Avviso, Chiave, Evento, GIORNI};
 use crate::moduli::modulo::{attivo, Modulo};
-use crate::moduli::{Identita, Riassunto, AGENDA};
+use crate::moduli::{pagina_agenda, Identita, Riassunto, AGENDA};
 use crate::ponte::con_google::StatoGoogle;
 use api_google::{CalendarioLetto, EventoLetto};
+use casa_core::diagnosi::Contatore;
 use chrono::{DateTime, Days, NaiveDateTime, Utc};
+use slint::{Model, SharedString};
 use std::any::Any;
 use std::cell::RefMut;
 use std::collections::HashSet;
 use std::time::{Duration, Instant};
 
-/// I giorni che si leggono, oggi compreso.
-const GIORNI: u64 = 6;
+/// Perché un link non si è aperto, nella testata della pagina.
+const NON_SI_APRE: &str = "Il browser non si apre";
+const IN_PROVA: &str = "In prova non si apre";
 
 /// L'ora e il fuso: quelli del PC in produzione, finti nei test.
 pub struct Tempo {
@@ -222,6 +225,8 @@ impl Ponte {
             None => return,
         }
         self.agenda_voci(ora);
+        self.scrivi_pagina_agenda();
+        self.ricerca_aggiorna();
         self.moduli_aggiorna(AGENDA.id);
         self.aggiorna_umore_a(ora);
         self.arma_sveglia_moduli(ora);
@@ -247,6 +252,93 @@ impl Ponte {
         }
     }
 
+    /// La pagina coi dati di adesso, solo se è aperta e solo ciò che cambia. Se le righe cambiano il fuoco
+    /// resta sul suo impegno: Invio non deve aprirne un altro.
+    pub fn scrivi_pagina_agenda(&self) {
+        if self.pagina_aperta.get() != Some(AGENDA.id) {
+            return;
+        }
+        let (righe, mut sintesi, mut stato, nota) = {
+            let Some(m) = self.agenda() else { return };
+            let (adesso, l) = ((m.tempo.adesso)(), &*m.tempo.locale);
+            (
+                pagina_agenda::righe(&m.eventi, adesso, l),
+                pagina_agenda::sintesi(&m.stato, &m.eventi, adesso, l),
+                pagina_agenda::stato(&m.stato, &m.eventi, adesso, l),
+                pagina_agenda::nota(&m.stato),
+            )
+        };
+        if self.google_in_lettura() {
+            pagina_agenda::provo(&mut sintesi, &mut stato);
+        }
+        if !self.agenda_errore.get().is_empty() {
+            sintesi.sotto = format!("· {}", self.agenda_errore.get()).into();
+        }
+        let Some(p) = self.pannello.borrow().upgrade() else { return };
+        let prima: Vec<_> = self.agenda_righe.iter().collect();
+        let fuoco = usize::try_from(p.get_agenda_fuoco()).ok().and_then(|f| pagina_agenda::fuoco_dopo(&prima, f, &righe));
+        let scritte = aggiorna_modello(&self.agenda_righe, righe);
+        self.casa.diagnosi().conta_n(Contatore::ui_righe, scritte);
+        if let Some(f) = fuoco {
+            scrivi_se_cambia(p.get_agenda_fuoco(), f as i32, |v| p.set_agenda_fuoco(v));
+        }
+        scrivi_se_cambia(p.get_agenda_sintesi(), sintesi, |v| p.set_agenda_sintesi(v));
+        scrivi_se_cambia(p.get_agenda_stato(), stato, |v| p.set_agenda_stato(v));
+        scrivi_se_cambia(p.get_agenda_nota(), SharedString::from(nota), |v| p.set_agenda_nota(v));
+    }
+
+    /// Il pannello ha cambiato pagina: quella lasciata si svuota, quella aperta si scrive.
+    pub(super) fn agenda_pagina_da_capo(&self) {
+        self.agenda_errore.set("");
+        if self.agenda_righe.row_count() > 0 {
+            self.agenda_righe.set_vec(Vec::new());
+        }
+        if let Some(p) = self.pannello.borrow().upgrade().filter(|p| !p.get_agenda_sintesi().titolo.is_empty()) {
+            p.set_agenda_sintesi(Default::default());
+            p.set_agenda_stato(Default::default());
+            p.set_agenda_nota(Default::default());
+        }
+        self.scrivi_pagina_agenda();
+    }
+
+    pub(super) fn risposte_agenda(&self) -> Vec<crate::ricerca::Risposta> {
+        let m = self.agenda().filter(|m| m.acceso);
+        m.map_or_else(Vec::new, |m| pagina_agenda::risposte(&m.stato, &m.eventi, (m.tempo.adesso)(), &*m.tempo.locale))
+    }
+
+    /// Un gesto nella pagina: la testata, lo stato o una riga (`riga`: il numero dell'impegno).
+    pub(super) fn agenda_azione_pagina(&self, azione: &str, riga: &str) {
+        match azione {
+            pagina_agenda::IMPEGNO => {
+                if let Ok(n) = riga.parse() {
+                    self.agenda_e_chiudi(|| self.agenda_apri(n));
+                }
+            }
+            pagina_agenda::CALENDARIO => {
+                let email = self.casa.con_config(|c| c.google.email.clone());
+                self.agenda_e_chiudi(|| pagina_agenda::indirizzo_calendario(&email).is_some_and(|u| self.agenda_link(&u)));
+            }
+            _ => self.agenda_azione(azione),
+        }
+    }
+
+    /// Come un collegamento: se il browser parte il pannello si chiude, e un secondo clic intanto non apre
+    /// di nuovo; se non parte la pagina dice perché.
+    fn agenda_e_chiudi(&self, apri: impl FnOnce() -> bool) {
+        if self.collegamento_aperto.get() {
+            return;
+        }
+        self.agenda_errore.set("");
+        let aperto = apri();
+        self.scrivi_pagina_agenda();
+        if aperto {
+            self.collegamento_aperto.set(true);
+            if let Some(chiudi) = self.chiudi_pannello.borrow().as_ref() {
+                chiudi();
+            }
+        }
+    }
+
     #[cfg(test)]
     pub(super) fn agenda_vuota(&self) -> bool {
         self.agenda().is_none_or(|m| m.eventi.is_empty())
@@ -259,12 +351,7 @@ impl Ponte {
             agenda::RIPROVA => self.google_leggi_adesso(AGENDA.id),
             agenda::APRI => {
                 let n = self.agenda().and_then(|m| agenda::della_carta(&m.eventi, (m.tempo.adesso)(), &*m.tempo.locale).map(|e| e.n));
-                // Come un collegamento: se il browser parte il pannello si chiude.
-                if n.is_some_and(|n| self.agenda_apri(n)) {
-                    if let Some(chiudi) = self.chiudi_pannello.borrow().as_ref() {
-                        chiudi();
-                    }
-                }
+                self.agenda_e_chiudi(|| n.is_some_and(|n| self.agenda_apri(n)));
             }
             _ => eprintln!("azione dell'Agenda sconosciuta"),
         }
@@ -282,10 +369,19 @@ impl Ponte {
     /// parte. L'errore non si ripete: può nominare l'indirizzo.
     fn agenda_apri(&self, n: u32) -> bool {
         let link = self.agenda().and_then(|m| m.eventi.iter().find(|e| e.n == n).and_then(Evento::link));
-        let Some(link) = link else { return false };
+        link.is_some_and(|l| self.agenda_link(&l))
+    }
+
+    /// Il solo punto dell'Agenda che apre il browser; riceve solo link già passati da `link_ammesso`.
+    fn agenda_link(&self, link: &url::Url) -> bool {
+        if self.google_in_prova() {
+            self.agenda_errore.set(IN_PROVA);
+            return false;
+        }
         let apri = self.apri_url.borrow().clone();
         let aperto = apri(link.as_str()).is_ok();
         if !aperto {
+            self.agenda_errore.set(NON_SI_APRE);
             eprintln!("agenda: il browser non parte");
         }
         aperto
@@ -446,7 +542,7 @@ pub(crate) mod test {
         {
             let attese = s.p.attese.borrow();
             let v = attese.voce(&voci[0].0).unwrap();
-            assert_eq!((v.livello, v.dettaglio.as_str(), v.destinazione), (Livello::Attenzione, "Alle 15:00 · Calendario segreto", "panoramica"));
+            assert_eq!((v.livello, v.dettaglio.as_str(), v.destinazione), (Livello::Attenzione, "Alle 15:00 · Calendario segreto", "agenda"));
             let pulsanti: Vec<(&str, &str)> = v.pulsanti.iter().map(|b| (b.id.as_str(), b.testo.as_str())).collect();
             assert_eq!(pulsanti, [(PULSANTE_APRI_EVENTO, "Apri"), (PULSANTE_HO_CAPITO, "Archivia")]);
             assert_eq!(attese.tipo(&voci[0].0), Some(TipoAvviso::AgendaEvento));
@@ -685,9 +781,309 @@ pub(crate) mod test {
         assert_eq!(s.partita(), None, "ce n'è già una");
         s.arriva(g, Ok(vec![ore("sal", "SAL", t - 1200, 60)]));
         assert!(matches!(s.mostra(), Mostra::Attivita { .. }));
-        assert_eq!(s.p.apertura_dalla_pillola(true), super::super::DallaPillola::Panoramica);
+        assert_eq!(s.p.apertura_dalla_pillola(true), super::super::DallaPillola::Vista("agenda"));
         let pannello = crate::Pannello::new().unwrap();
         s.p.riempi(&pannello);
         assert!(pannello.get_moduli().iter().any(|m| m.id == "agenda"));
+    }
+
+    // ─── La pagina (H3, Task 6) ───
+
+    /// Il pannello sulla pagina Agenda, che segue il ponte come quello vero.
+    fn sulla_pagina(s: &Prova) -> crate::Pannello {
+        use slint::ComponentHandle;
+        crate::test_ui::piattaforma_di_prova();
+        let p = crate::Pannello::new().unwrap();
+        crate::pannello::collega_fuoco(&p);
+        p.set_aperto(true);
+        p.show().unwrap();
+        p.window().dispatch_event(slint::platform::WindowEvent::WindowActiveChanged(true));
+        p.global::<crate::Fuochi>().set_pronti(true);
+        s.p.riempi(&p);
+        s.p.pannello_aperto(&p);
+        let (ponte, debole) = (s.p.clone(), p.as_weak());
+        p.on_vista_cambiata(move || ponte.vista_cambiata(&debole.upgrade().unwrap()));
+        p.set_vista("agenda".into());
+        slint::platform::update_timers_and_animations();
+        // Aperto, il pannello fa rileggere: qui le letture le decidono i test.
+        s.p.google_fine_lettura_di_prova();
+        s.lavori.borrow_mut().clear();
+        p
+    }
+
+    fn titoli(p: &crate::Pannello) -> Vec<String> {
+        p.get_agenda_righe().iter().map(|r| r.titolo.to_string()).collect()
+    }
+
+    fn testata(p: &crate::Pannello) -> String {
+        let s = p.get_agenda_sintesi();
+        format!("{} {} [{}]", s.titolo, s.sotto, s.azione_testo)
+    }
+
+    /// Dalla lettura alla pagina, e la pagina segue l'ora, gli errori e i calendari saltati.
+    #[test]
+    fn la_pagina_segue_le_letture() {
+        let s = prova(COLLEGATO);
+        let t = s.adesso.get();
+        let p = sulla_pagina(&s);
+        s.giro(t);
+        let g = s.partita().unwrap();
+        s.esito(g, Ok(Impegni { letti: letti("Lavoro", vec![ore("a", "SAL", t + 3600, 60), ore("b", "Poi", t + 9000, 60)]), saltati: 2 }), false);
+        assert_eq!(titoli(&p), ["OGGI", "SAL", "Poi"]);
+        assert_eq!(testata(&p), "2 impegni oggi · prossimo alle 15:00 [Apri Google Calendar]");
+        assert_eq!(p.get_agenda_nota(), "2 calendari non si leggono");
+        // In corso, poi finito: basta la sveglia dei moduli.
+        s.sveglia(t + 3600);
+        assert_eq!(p.get_agenda_righe().row_data(1).map(|r| r.in_corso), Some(true));
+        s.sveglia(t + 7200);
+        assert_eq!(titoli(&p), ["OGGI", "Poi"]);
+        // Google non risponde: le righe restano, la nota no; l'età segue i minuti.
+        s.giro(t + 7200);
+        let g = s.partita().unwrap();
+        s.arriva(g, Err(ErroreGoogle::Rete));
+        assert_eq!((titoli(&p).len(), testata(&p).as_str()), (2, "Non raggiungo Google · 2 h fa [Riprova]"));
+        assert_eq!(p.get_agenda_nota(), "");
+        s.adesso.set(t + 7200 + 60);
+        crate::pannello::aggiorna_ora(&s.p, &p);
+        assert_eq!(testata(&p), "Non raggiungo Google · 2 h 1 min fa [Riprova]");
+        // «Riprova» dice che sta provando.
+        s.p.azione_pagina("agenda", agenda::RIPROVA, "");
+        assert_eq!(testata(&p), "Non raggiungo Google · 2 h 1 min fa [Provo…]");
+        let g = s.partita().unwrap();
+        s.arriva(g, Err(ErroreGoogle::ConcessioneScaduta));
+        assert_eq!((titoli(&p).len(), testata(&p).as_str()), (2, "Google da ricollegare  [Ricollega]"));
+        // Passata la mezzanotte non si sa più: via le righe.
+        s.sveglia(t + 10 * 3600);
+        assert_eq!((titoli(&p).len(), p.get_agenda_stato().azione_testo.as_str()), (0, "Ricollega"));
+        // Spento il modulo la pagina non resta.
+        s.p.cambia_modulo_attivo("agenda", false);
+        assert_eq!(p.get_vista(), "panoramica");
+    }
+
+    /// Un ponte con due impegni letti e la pagina aperta.
+    fn pagina_con(eventi: Vec<EventoLetto>) -> (Prova, crate::Pannello) {
+        let s = prova(COLLEGATO);
+        s.legge(s.adesso.get(), eventi);
+        let p = sulla_pagina(&s);
+        (s, p)
+    }
+
+    /// D19, H3-9: la riga porta solo un numero; il link si ritrova e si ricontrolla al clic.
+    #[test]
+    fn la_pagina_apre_solo_i_link_ammessi() {
+        let t = utc(2020, 1, 13, 13, 0);
+        let senza = |id: &str, link: Option<&str>| EventoLetto { link: link.map(Into::into), ..ore(id, id, t + 7200, 60) };
+        let (s, p) = pagina_con(vec![ore("sal", "SAL", t + 3600, 60), senza("x-estraneo", Some("https://evil.it/x")), senza("y-senza", None)]);
+        let chiusure = Rc::new(Cell::new(0));
+        let c = chiusure.clone();
+        s.p.su_chiudi_pannello(move || c.set(c.get() + 1));
+        let righe: Vec<_> = p.get_agenda_righe().iter().filter(|r| r.genere == 1).collect();
+        assert_eq!(righe.iter().map(|r| r.apribile).collect::<Vec<_>>(), [true, false, false]);
+        assert!(p.get_agenda_righe().iter().all(|r| !format!("{r:?}").contains("http")), "nessun link nelle righe");
+        for id in [righe[1].id.as_str(), righe[2].id.as_str(), "99", "x", "", "https://evil.it"] {
+            s.p.azione_pagina("agenda", crate::moduli::pagina_agenda::IMPEGNO, id);
+        }
+        assert!(s.aperti.borrow().is_empty() && chiusure.get() == 0);
+        // Il browser non parte: il pannello resta e lo dice, finché non si apre o si cambia pagina.
+        s.p.su_apri_url(|_| Err("ShellExecuteW: 2".into()));
+        s.p.azione_pagina("agenda", crate::moduli::pagina_agenda::IMPEGNO, &righe[0].id);
+        assert_eq!((testata(&p).as_str(), chiusure.get()), ("3 impegni oggi · Il browser non si apre [Apri Google Calendar]", 0));
+        let a = s.aperti.clone();
+        s.p.su_apri_url(move |url| {
+            a.borrow_mut().push(url.to_owned());
+            Ok(())
+        });
+        // Un doppio clic apre una volta sola.
+        s.p.azione_pagina("agenda", crate::moduli::pagina_agenda::IMPEGNO, &righe[0].id);
+        s.p.azione_pagina("agenda", crate::moduli::pagina_agenda::IMPEGNO, &righe[0].id);
+        assert_eq!(*s.aperti.borrow(), ["https://www.google.com/calendar/event?eid=sal"]);
+        assert_eq!((testata(&p).as_str(), chiusure.get()), ("3 impegni oggi · prossimo alle 15:00 [Apri Google Calendar]", 1));
+    }
+
+    #[test]
+    fn la_pagina_apre_google_calendar() {
+        let (s, _p) = pagina_con(vec![]);
+        s.p.casa.aggiorna_config(|c| c.google.email = "a&b=c@example.com".into());
+        s.p.azione_pagina("agenda", crate::moduli::pagina_agenda::CALENDARIO, "");
+        assert_eq!(*s.aperti.borrow(), ["https://calendar.google.com/calendar/?authuser=a%26b%3Dc%40example.com"]);
+        // «Ricollega» e «Collega» della pagina portano alle Impostazioni, come dalla carta.
+        s.p.su_apri_impostazioni(|| ());
+        let _ = punto_in_attesa();
+        s.p.azione_pagina("agenda", agenda::COLLEGA, "");
+        assert_eq!(punto_in_attesa(), Some(PUNTO_GOOGLE));
+    }
+
+    /// Con Google finto nessun link arriva al browser: da carta, voce, riga e testata.
+    #[test]
+    fn in_prova_nessun_link_si_apre() {
+        let t = utc(2020, 1, 13, 13, 0);
+        let (s, p) = pagina_con(vec![ore("sal", "SAL", t + 300, 60)]);
+        s.p.google_usa_ambiente(|n| match n {
+            "ITSYHOME_GOOGLE_BASE" => Some("http://127.0.0.1:9".into()),
+            "ITSYHOME_GOOGLE_TOKEN" => Some("finta-1".into()),
+            crate::avvio::VAR_CARTELLA => Some("C:/prova".into()),
+            _ => None,
+        });
+        let voce = s.voci()[0].0.clone();
+        let id = p.get_agenda_righe().row_data(1).unwrap().id;
+        s.p.azione(&voce, PULSANTE_APRI_EVENTO);
+        s.p.azione_modulo("agenda", agenda::APRI);
+        s.p.azione_pagina("agenda", crate::moduli::pagina_agenda::IMPEGNO, &id);
+        s.p.azione_pagina("agenda", crate::moduli::pagina_agenda::CALENDARIO, "");
+        assert!(s.aperti.borrow().is_empty());
+        assert_eq!(testata(&p), "1 impegno oggi · In prova non si apre [Apri Google Calendar]");
+    }
+
+    /// H3-7: a pagina chiusa titoli e calendari non restano nel pannello.
+    #[test]
+    fn pagina_chiusa_svuota_i_modelli() {
+        let t = utc(2020, 1, 13, 13, 0);
+        for chiudi in [&(|s: &Prova, p: &crate::Pannello| {
+            p.set_vista("panoramica".into());
+            slint::platform::update_timers_and_animations();
+            s.p.vista_cambiata(p);
+        }) as &dyn Fn(&Prova, &crate::Pannello), &|s, _| s.p.pannello_chiuso()] {
+            let (s, p) = pagina_con(vec![ore("sal", "SAL", t + 3600, 60)]);
+            assert_eq!(titoli(&p), ["OGGI", "SAL"]);
+            chiudi(&s, &p);
+            assert_eq!(p.get_agenda_righe().row_count(), 0);
+            assert_eq!(p.get_agenda_sintesi().titolo, "");
+            // Una lettura che arriva adesso non le riscrive.
+            s.p.agenda_segui(s.ora);
+            assert_eq!(p.get_agenda_righe().row_count(), 0);
+        }
+    }
+
+    #[test]
+    fn righe_invariate_non_si_riscrivono() {
+        use super::super::{PROPRIETA_SCRITTE, RIGHE_SCRITTE};
+        let t = utc(2020, 1, 13, 13, 0);
+        let eventi = || vec![ore("sal", "SAL", t + 3600, 60), ore("poi", "Poi", t + 9000, 60)];
+        let (s, p) = pagina_con(eventi());
+        let scritte = || (RIGHE_SCRITTE.replace(0), PROPRIETA_SCRITTE.replace(0));
+        s.p.scrivi_pagina_agenda();
+        scritte();
+        s.p.scrivi_pagina_agenda();
+        s.p.scrivi_pagina_agenda();
+        assert_eq!(scritte(), (0, 0));
+        s.legge(t, eventi());
+        assert_eq!(scritte(), (0, 0), "riletta uguale");
+        // Un titolo cambiato: una riga.
+        s.p.google_ricomincia();
+        s.legge(t, vec![ore("sal", "SAL nuovo", t + 3600, 60), ore("poi", "Poi", t + 9000, 60)]);
+        assert_eq!((scritte().0 >= 1, titoli(&p)), (true, vec!["OGGI".to_owned(), "SAL nuovo".into(), "Poi".into()]));
+    }
+
+    /// Righe nuove davanti: il fuoco resta sull'impegno, e Invio apre quello.
+    #[test]
+    fn il_fuoco_della_pagina_segue_l_impegno() {
+        use crate::test_ui::{etichetta_col_fuoco, tasto};
+        use slint::platform::Key;
+        let t = utc(2020, 1, 13, 13, 0);
+        let (s, p) = pagina_con(vec![ore("a", "A", t + 3600, 60), ore("b", "B", t + 9000, 60)]);
+        tasto(&p, Key::DownArrow);
+        assert!(etichetta_col_fuoco(&p).starts_with("B, oggi"), "{}", etichetta_col_fuoco(&p));
+        s.legge(t, vec![ore("0", "Prima", t + 1800, 10), ore("a", "A", t + 3600, 60), ore("b", "B", t + 9000, 60)]);
+        // La riga in più nasce quando la pagina si disegna (qui: si visita).
+        assert_eq!(i_slint_backend_testing::ElementHandle::find_by_element_id(&p, "RigaImpegno::titolo-el").count(), 3);
+        slint::platform::update_timers_and_animations();
+        assert!(etichetta_col_fuoco(&p).starts_with("B, oggi"), "{}", etichetta_col_fuoco(&p));
+        tasto(&p, Key::Return);
+        assert_eq!(*s.aperti.borrow(), ["https://www.google.com/calendar/event?eid=b"]);
+    }
+
+    /// Review 1, §1.6: a pagina aperta arriva un permesso. L'isola lo dice, nessun tasto della pagina lo
+    /// consente, e dalla Panoramica si nega come da ogni altra pagina; poi la pagina è com'era.
+    #[test]
+    fn permesso_copre_la_pagina_agenda() {
+        use crate::test_ui::{etichetta_col_fuoco, tasto};
+        use claude_hook::Decisione;
+        use slint::platform::{Key, WindowEvent};
+        use slint::ComponentHandle;
+        use std::sync::mpsc::TryRecvError::Empty;
+        let t = utc(2020, 1, 13, 13, 0);
+        let (s, p) = pagina_con(vec![EventoLetto { link: None, ..ore("sal", "SAL", t + 3600, 60) }, ore("poi", "Poi", t + 9000, 60)]);
+        // Il fuoco su una riga senza link: Invio non deve fare nulla.
+        tasto(&p, Key::DownArrow);
+        tasto(&p, Key::UpArrow);
+        assert!(etichetta_col_fuoco(&p).starts_with("SAL"));
+        let prima = titoli(&p);
+        let decisione = s.p.permesso_di_prova(1, "s1", 1);
+        i_slint_backend_testing::mock_elapsed_time(Duration::from_secs(2));
+        slint::platform::update_timers_and_animations();
+        assert_eq!(p.get_tono_isola(), crate::TonoModuloUi::Aspetta, "l'isola dice che un permesso aspetta");
+        assert!(matches!(s.mostra(), Mostra::Bloccante { .. }));
+        assert_eq!(p.get_in_attesa(), 1);
+        assert_eq!((p.get_vista().as_str(), titoli(&p)), ("agenda", prima.clone()), "la pagina non cambia sotto le dita");
+        let ctrl_invio = || {
+            p.window().dispatch_event(WindowEvent::KeyPressed { text: Key::Control.into() });
+            tasto(&p, Key::Return);
+            p.window().dispatch_event(WindowEvent::KeyReleased { text: Key::Control.into() });
+        };
+        s.p.arma_di_prova();
+        tasto(&p, Key::Return);
+        tasto(&p, Key::Space);
+        ctrl_invio();
+        assert_eq!(decisione.try_recv(), Err(Empty), "dalla pagina non si consente");
+        assert!(s.aperti.borrow().is_empty());
+        // Nella Panoramica il fuoco è su «Nega», inerte per 600 ms.
+        tasto(&p, Key::Backspace);
+        slint::platform::update_timers_and_animations();
+        assert_eq!((p.get_vista().as_str(), etichetta_col_fuoco(&p).as_str()), ("panoramica", "Nega"));
+        tasto(&p, Key::Return);
+        assert_eq!(decisione.try_recv(), Err(Empty), "nei 600 ms neanche «Nega»");
+        i_slint_backend_testing::mock_elapsed_time(Duration::from_millis(700));
+        slint::platform::update_timers_and_animations();
+        s.p.arma_di_prova();
+        // Nella riga il consenso è «Apri»: porta al permesso intero, di nuovo su «Nega». Lì Invio da solo su
+        // «Consenti» non consente.
+        tasto(&p, Key::RightArrow);
+        assert_eq!(etichetta_col_fuoco(&p), "Apri");
+        tasto(&p, Key::Return);
+        for _ in 0..2 {
+            let _ = i_slint_backend_testing::ElementHandle::find_by_element_id(&p, "Permesso::riquadro").count();
+            i_slint_backend_testing::mock_elapsed_time(Duration::from_millis(700));
+            slint::platform::update_timers_and_animations();
+        }
+        s.p.arma_di_prova();
+        assert_eq!(etichetta_col_fuoco(&p), "Nega");
+        tasto(&p, Key::RightArrow);
+        assert_eq!(etichetta_col_fuoco(&p), "Consenti");
+        tasto(&p, Key::Return);
+        assert_eq!(decisione.try_recv(), Err(Empty), "Invio da solo non consente");
+        tasto(&p, Key::LeftArrow);
+        tasto(&p, Key::Return);
+        assert_eq!(decisione.try_recv(), Ok(Decisione::Nega));
+        // Risolto, la pagina è com'era.
+        p.set_vista("agenda".into());
+        slint::platform::update_timers_and_animations();
+        assert_eq!(titoli(&p), prima);
+        assert_ne!(p.get_tono_isola(), crate::TonoModuloUi::Aspetta);
+    }
+
+    /// La ricerca: solo con dati buoni, e porta alla pagina.
+    #[test]
+    fn ricerca_prossimo_impegno() {
+        let t = utc(2020, 1, 13, 13, 0);
+        let (s, p) = pagina_con(vec![ore("sal", "SAL", t + 3600, 60)]);
+        let trova = |testo: &str| {
+            s.p.cerca(testo);
+            p.get_risultati().iter().map(|r| r.titolo.to_string()).filter(|r| r.starts_with("Prossimo impegno")).collect::<Vec<_>>()
+        };
+        assert_eq!(trova("prossimo impegno"), ["Prossimo impegno alle 15:00"]);
+        assert_eq!(trova("impegni"), ["Prossimo impegno alle 15:00"]);
+        assert!(trova("luci").is_empty());
+        p.set_vista("panoramica".into());
+        let id = p.get_risultati().iter().find(|r| r.titolo.starts_with("Prossimo")).map(|r| r.id);
+        assert!(id.is_none(), "«luci» non la mostra");
+        s.p.cerca("impegno");
+        let id = p.get_risultati().iter().find(|r| r.titolo.starts_with("Prossimo")).unwrap().id;
+        s.p.apri_risultato(&id, false);
+        assert_eq!(p.get_vista(), "agenda");
+        // Google non risponde: gli ultimi dati possono essere vecchi, la risposta non c'è.
+        s.giro(t + 60);
+        let g = s.partita().unwrap();
+        s.arriva(g, Err(ErroreGoogle::Rete));
+        assert!(trova("impegno").is_empty());
     }
 }

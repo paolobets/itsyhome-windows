@@ -16766,3 +16766,318 @@ mod avvisi {
         assert_eq!(*prove.borrow(), ["casa-irraggiungibile"]);
     }
 }
+
+/// La pagina Agenda (H3, Task 6).
+mod agenda {
+    use super::{etichetta_col_fuoco, tasto};
+    use crate::moduli::agenda::test::{giorni, letti, ore, roma, utc};
+    use crate::moduli::agenda::{eventi_da, Evento};
+    use crate::moduli::pagina_agenda;
+    use crate::moduli::registro::Registro;
+    use crate::moduli::{AGENDA, AGENTI, CASA, COLLEGAMENTI, FOCUS, PC};
+    use crate::ponte::con_google::StatoGoogle;
+    use crate::{Pannello, RigaAgendaUi};
+    use api_google::{ErroreGoogle, EventoLetto};
+    use i_slint_backend_testing::{AccessibleRole, ElementHandle};
+    use slint::platform::Key;
+    use slint::{ComponentHandle, Model, ModelRc, VecModel};
+    use std::cell::RefCell;
+    use std::rc::Rc;
+
+    /// Giovedì 17/12/2026, ore 15:05 a Roma.
+    fn adesso() -> i64 {
+        utc(2026, 12, 17, 14, 5)
+    }
+
+    fn buono() -> StatoGoogle {
+        StatoGoogle::Buono { alle: adesso(), saltati: 0 }
+    }
+
+    const LUNGO: &str = "Riunione trimestrale di allineamento fra progettazione, produzione e assistenza, con la revisione dei tempi di consegna";
+
+    /// Lo schizzo di §4.7, con un titolo lungo in più e un impegno senza link.
+    fn schizzo() -> Vec<Evento> {
+        let l = |nome, v| letti(nome, v).remove(0);
+        eventi_da(
+            vec![
+                l("Lavoro", vec![ore("sal", "Riunione SAL", utc(2026, 12, 17, 14, 0), 60), ore("marco", "Chiamata con Marco", utc(2026, 12, 17, 16, 30), 30)]),
+                l("Famiglia", vec![giorni("viola", "Compleanno di Viola", (2026, 12, 17), 1)]),
+                l("Calendario delle riunioni di progetto", vec![ore("lungo", LUNGO, utc(2026, 12, 18, 8, 0), 30)]),
+            ],
+            &roma,
+        )
+    }
+
+    /// 60 impegni, uno ogni due ore: 65 righe con le intestazioni.
+    fn sessanta() -> Vec<Evento> {
+        eventi_da(letti("Lavoro", (0..60).map(|i| ore(&format!("{i}"), &format!("Impegno {i}"), adesso() + 60 + i * 7200, 45)).collect::<Vec<EventoLetto>>()), &roma)
+    }
+
+    /// Scrive la pagina come farebbe il ponte.
+    fn scrivi(p: &Pannello, stato: &StatoGoogle, e: &[Evento]) {
+        p.set_agenda_righe(ModelRc::new(VecModel::from(pagina_agenda::righe(e, adesso(), &roma))));
+        p.set_agenda_sintesi(pagina_agenda::sintesi(stato, e, adesso(), &roma));
+        p.set_agenda_stato(pagina_agenda::stato(stato, e, adesso(), &roma));
+        p.set_agenda_nota(pagina_agenda::nota(stato).into());
+    }
+
+    fn registro() -> Registro {
+        Registro::con_moduli(&[], &[&AGENTI, &FOCUS, &CASA, &PC, &COLLEGAMENTI, &AGENDA])
+    }
+
+    fn pagina(stato: &StatoGoogle, e: &[Evento]) -> (Pannello, Rc<RefCell<Vec<String>>>) {
+        let (p, eventi) = super::pannello_comandi("agenda", vec![], vec![], vec![]);
+        p.set_schede(ModelRc::new(VecModel::from(crate::pannello::schede_ui(&registro(), "agenda"))));
+        let ev = eventi.clone();
+        p.on_azione_pagina(move |m, a, r| ev.borrow_mut().push(format!("{m} {a} {r}")));
+        scrivi(&p, stato, e);
+        slint::platform::update_timers_and_animations();
+        (p, eventi)
+    }
+
+    fn passa(ms: u64) {
+        i_slint_backend_testing::mock_elapsed_time(std::time::Duration::from_millis(ms));
+        slint::platform::update_timers_and_animations();
+    }
+
+    fn riga(p: &Pannello, titolo: &str) -> RigaAgendaUi {
+        p.get_agenda_righe().iter().find(|r| r.titolo == titolo).unwrap_or_else(|| panic!("«{titolo}»"))
+    }
+
+    /// L'elemento della riga, dal suo nome per Narrator.
+    fn elemento(p: &Pannello, titolo: &str) -> ElementHandle {
+        let nome = riga(p, titolo).narratore;
+        let e = ElementHandle::find_by_accessible_label(p, &nome).next();
+        e.unwrap_or_else(|| panic!("«{nome}»"))
+    }
+
+    fn clic(p: &Pannello, e: &ElementHandle) {
+        use slint::platform::{PointerEventButton, WindowEvent};
+        let (pos, lato) = (e.absolute_position(), e.size());
+        let position = slint::LogicalPosition::new(pos.x + lato.width / 2.0, pos.y + lato.height / 2.0);
+        p.window().dispatch_event(WindowEvent::PointerMoved { position });
+        p.window().dispatch_event(WindowEvent::PointerPressed { position, button: PointerEventButton::Left });
+        p.window().dispatch_event(WindowEvent::PointerReleased { position, button: PointerEventButton::Left });
+    }
+
+    #[test]
+    fn pagina_agenda_tastiera_e_narrator() {
+        let (p, eventi) = pagina(&buono(), &schizzo());
+        // Ruoli e nomi; «N di M» conta solo gli impegni.
+        for (i, titolo) in ["Riunione SAL", "Chiamata con Marco", "Compleanno di Viola", LUNGO].into_iter().enumerate() {
+            let e = elemento(&p, titolo);
+            assert_eq!(e.accessible_role(), Some(AccessibleRole::ListItem), "{titolo}");
+            assert_eq!((e.accessible_item_index(), e.accessible_item_count()), (Some(i), Some(4)), "{titolo}");
+        }
+        let lista = ElementHandle::find_by_accessible_label(&p, "Impegni").next().expect("l'elenco");
+        assert_eq!(lista.accessible_role(), Some(AccessibleRole::List));
+        for giorno in ["Oggi", "Domani"] {
+            let e = ElementHandle::find_by_accessible_label(&p, giorno).next().expect(giorno);
+            assert_eq!(e.accessible_role(), Some(AccessibleRole::Text), "{giorno}");
+        }
+        let fuoco = |p: &Pannello| p.get_agenda_righe().iter().find(|r| r.narratore == etichetta_col_fuoco(p).as_str()).map(|r| r.titolo.to_string()).unwrap_or_else(|| etichetta_col_fuoco(p));
+
+        // ↑/↓ fra gli impegni, senza le intestazioni; ai bordi si resta.
+        tasto(&p, Key::UpArrow);
+        assert_eq!(fuoco(&p), "Riunione SAL");
+        for atteso in ["Chiamata con Marco", "Compleanno di Viola", LUNGO, LUNGO] {
+            tasto(&p, Key::DownArrow);
+            assert_eq!(fuoco(&p), atteso);
+        }
+        // Invio (e Spazio) sulla riga giusta: il suo numero.
+        tasto(&p, Key::Return);
+        assert_eq!(*eventi.borrow(), [format!("agenda agenda.impegno {}", riga(&p, LUNGO).id)]);
+        eventi.borrow_mut().clear();
+        // Senza link non si apre, da tastiera, col clic né da Narrator.
+        tasto(&p, Key::UpArrow);
+        assert_eq!(fuoco(&p), "Compleanno di Viola");
+        tasto(&p, Key::Return);
+        tasto(&p, Key::Space);
+        clic(&p, &elemento(&p, "Compleanno di Viola"));
+        elemento(&p, "Compleanno di Viola").invoke_accessible_default_action();
+        assert!(eventi.borrow().is_empty(), "{:?}", eventi.borrow());
+        // Col clic e da Narrator le altre sì; dopo il clic le frecce ripartono da lì.
+        clic(&p, &elemento(&p, "Chiamata con Marco"));
+        elemento(&p, "Riunione SAL").invoke_accessible_default_action();
+        let apre = |t: &str| format!("agenda agenda.impegno {}", riga(&p, t).id);
+        assert_eq!(*eventi.borrow(), [apre("Chiamata con Marco"), apre("Riunione SAL")]);
+        eventi.borrow_mut().clear();
+        // Maiusc+Tab porta all'azione della testata, Tab ne torna; poi Tab esce verso le schede.
+        tasto(&p, Key::UpArrow);
+        tasto(&p, Key::Backtab);
+        assert_eq!(etichetta_col_fuoco(&p), "Apri Google Calendar");
+        tasto(&p, Key::Return);
+        assert_eq!(*eventi.borrow(), ["agenda agenda.calendario "]);
+        eventi.borrow_mut().clear();
+        tasto(&p, Key::Tab);
+        assert_eq!(fuoco(&p), "Riunione SAL");
+        tasto(&p, Key::Tab);
+        assert_eq!(etichetta_col_fuoco(&p), "Panoramica, scheda 1 di 7");
+        tasto(&p, Key::Backtab);
+        assert_eq!(fuoco(&p), "Riunione SAL");
+        tasto(&p, Key::Escape);
+        assert_eq!(*eventi.borrow(), ["chiudi pannello"]);
+
+        // Un titolo lungo finisce prima del calendario, e questo prima della freccia.
+        let parti = |id: &str| ElementHandle::find_by_element_id(&p, id).map(|e| (e.absolute_position(), e.size())).collect::<Vec<_>>();
+        let (titoli, calendari) = (parti("RigaImpegno::titolo-el"), parti("RigaImpegno::calendario-el"));
+        assert_eq!((titoli.len(), calendari.len()), (4, 4));
+        let destra = lista.absolute_position().x + lista.size().width;
+        for ((tp, ts), (cp, cs)) in titoli.iter().zip(&calendari) {
+            assert!(ts.width > 100.0 && tp.x + ts.width <= cp.x - 8.0, "il titolo copre il calendario: {tp:?} {ts:?} {cp:?}");
+            assert!(cp.x + cs.width <= destra - 24.0, "il calendario copre la freccia");
+        }
+        assert!(titoli.iter().all(|(_, s)| s.width == titoli[0].1.width), "il titolo lungo non sposta le colonne");
+        let sorgente = include_str!("../ui/impianti/agenda.slint");
+        let inizio = sorgente.find("titolo-el := Text").expect("il titolo");
+        assert!(sorgente[inizio..inizio + 400].contains("overflow: elide"), "il titolo lungo finisce con l'ellissi");
+    }
+
+    /// Senza righe: il pulsante dello stato, quello della testata, o nessuno.
+    #[test]
+    fn pagina_agenda_senza_righe() {
+        let fuori = StatoGoogle::Fuori { alle: None, errore: ErroreGoogle::Rete };
+        for (stato, frase, azione, evento) in [
+            (StatoGoogle::DaCollegare, "Collega Google nelle Impostazioni", "Collega", "agenda agenda.collega "),
+            (StatoGoogle::DaRicollegare, "Ricollega Google nelle Impostazioni", "Ricollega", "agenda agenda.collega "),
+            (fuori, "Non raggiungo Google", "Riprova", "agenda agenda.riprova "),
+            (buono(), "Nessun impegno nei prossimi giorni", "Apri Google Calendar", "agenda agenda.calendario "),
+        ] {
+            let (p, eventi) = pagina(&stato, &[]);
+            assert!(ElementHandle::find_by_accessible_label(&p, frase).next().is_some(), "{frase}");
+            tasto(&p, Key::DownArrow);
+            assert_eq!(etichetta_col_fuoco(&p), azione, "{stato:?}");
+            tasto(&p, Key::Return);
+            assert_eq!(*eventi.borrow(), [evento], "{stato:?}");
+            assert_eq!(ElementHandle::find_by_accessible_label(&p, azione).count(), 1, "un pulsante solo: {stato:?}");
+        }
+        // Nulla da premere: Tab va alle schede.
+        let (p, _) = pagina(&StatoGoogle::PrimaLettura, &[]);
+        tasto(&p, Key::Tab);
+        assert!(etichetta_col_fuoco(&p).contains("scheda"), "{}", etichetta_col_fuoco(&p));
+    }
+
+    /// I calendari saltati: una riga in fondo, letta da Narrator, che non copre le righe.
+    #[test]
+    fn pagina_agenda_nota_in_fondo() {
+        for (saltati, nota) in [(1, "Un calendario non si legge"), (3, "3 calendari non si leggono")] {
+            for e in [sessanta(), vec![]] {
+                let (p, _) = pagina(&StatoGoogle::Buono { alle: adesso(), saltati }, &e);
+                let n = ElementHandle::find_by_accessible_label(&p, nota).next().expect(nota);
+                assert_eq!(n.accessible_role(), Some(AccessibleRole::Text));
+                if !e.is_empty() {
+                    let lista = ElementHandle::find_by_accessible_label(&p, "Impegni").next().unwrap();
+                    assert!(lista.absolute_position().y + lista.size().height <= n.absolute_position().y + 0.5);
+                }
+            }
+        }
+        let (p, _) = pagina(&buono(), &sessanta());
+        assert!(ElementHandle::find_by_element_id(&p, "ImpiantoAgenda::nota-el").next().is_none());
+    }
+
+    #[test]
+    fn pagina_agenda_si_scorre() {
+        let (p, _) = pagina(&buono(), &sessanta());
+        let lista = ElementHandle::find_by_accessible_label(&p, "Impegni").next().expect("l'elenco");
+        let (cima, fondo) = (lista.absolute_position().y, lista.absolute_position().y + lista.size().height);
+        let in_vista = |p: &Pannello, atteso: &str| {
+            passa(20);
+            assert_eq!(etichetta_col_fuoco(p), riga(p, atteso).narratore.as_str());
+            let e = elemento(p, atteso);
+            let y = e.absolute_position().y;
+            // La sfumatura (36 px) c'è finché sotto c'è altro (in fondo, con le ultime due, no): la riga col fuoco non ci sta mai sotto.
+            let fondo = if ["Impegno 58", "Impegno 59"].contains(&atteso) { fondo } else { fondo - 36.0 };
+            assert!(y >= cima - 0.5 && y + e.size().height <= fondo + 0.5, "{atteso} fuori vista: {y} fra {cima} e {fondo}");
+        };
+        tasto(&p, Key::UpArrow);
+        in_vista(&p, "Impegno 0");
+        for i in 1..60 {
+            tasto(&p, Key::DownArrow);
+            in_vista(&p, &format!("Impegno {i}"));
+        }
+        for i in (0..59).rev() {
+            tasto(&p, Key::UpArrow);
+            in_vista(&p, &format!("Impegno {i}"));
+        }
+        // Tornati in cima si rivede anche l'intestazione del giorno.
+        let oggi = ElementHandle::find_by_accessible_label(&p, "Oggi").next().unwrap();
+        assert!(oggi.absolute_position().y >= cima - 0.5);
+        // In fondo, col fuoco nella testata, l'elenco si accorcia: le righe rimaste si vedono.
+        for _ in 0..59 {
+            tasto(&p, Key::DownArrow);
+        }
+        tasto(&p, Key::Backtab);
+        scrivi(&p, &buono(), &schizzo());
+        passa(20);
+        assert_eq!(etichetta_col_fuoco(&p), "Apri Google Calendar");
+        let y = elemento(&p, "Riunione SAL").absolute_position().y;
+        assert!(y >= cima - 0.5 && y < fondo, "l'elenco accorciato è vuoto: {y} fra {cima} e {fondo}");
+    }
+
+    /// Nota F6: sette schede, ognuna attiva a turno, fra ricerca e volume.
+    #[test]
+    fn dock_con_agenda_nella_barra() {
+        let (p, _) = pagina(&buono(), &[]);
+        p.set_volume_disponibile(true);
+        p.set_volume(1.0);
+        let registro = registro();
+        let schede = crate::pannello::schede_ui(&registro, "agenda");
+        assert_eq!(schede.len(), 7);
+        assert_eq!(schede[6].nome, "AGENDA");
+        for s in &schede {
+            p.set_schede(ModelRc::new(VecModel::from(crate::pannello::schede_ui(&registro, &s.id))));
+            p.set_vista(s.id.clone());
+            passa(400);
+            let bordi = |nome: &str| {
+                let e = ElementHandle::find_by_accessible_label(&p, nome).next().unwrap_or_else(|| panic!("{nome}"));
+                (e.absolute_position().x, e.absolute_position().x + e.size().width)
+            };
+            let (cerca, volume) = (bordi("Cerca, Ctrl K"), bordi("Volume 100 %"));
+            let posti: Vec<(f32, f32)> = schede.iter().map(|s| bordi(&s.narratore)).collect();
+            assert!(cerca.1 + 8.0 <= posti[0].0, "{}: {cerca:?} {posti:?}", s.id);
+            assert!(posti[6].1 + 8.0 <= volume.0, "{}: {posti:?} {volume:?}", s.id);
+            assert!(posti.windows(2).all(|c| c[0].1 <= c[1].0 + 0.5), "{}: schede sovrapposte {posti:?}", s.id);
+        }
+    }
+
+    /// Le immagini del rapporto, una per stato. Non gira nella suite:
+    /// `FOTO_AGENDA=<cartella> cargo test foto_della_pagina_agenda -- --ignored`.
+    // `image` è una dipendenza solo di Windows (icona della tray).
+    #[cfg(windows)]
+    #[test]
+    #[ignore = "scrive le foto del rapporto: si lancia a mano con FOTO_AGENDA"]
+    fn foto_della_pagina_agenda() {
+        let Some(cartella) = std::env::var_os("FOTO_AGENDA") else { return };
+        super::piattaforma_che_disegna();
+        let (p, _) = pagina(&buono(), &schizzo());
+        let scatta = |nome: &str| {
+            // Il timer dell'arrivo della vista, poi il suo scorrimento.
+            passa(20);
+            passa(1000);
+            let foto = p.window().take_snapshot().expect("il disegno del pannello");
+            let byte: Vec<u8> = foto.as_slice().iter().flat_map(|px| [px.r, px.g, px.b, px.a]).collect();
+            image::save_buffer(std::path::Path::new(&cartella).join(nome), &byte, foto.width(), foto.height(), image::ExtendedColorType::Rgba8).expect("foto scritta");
+        };
+        scatta("agenda-in-corso-e-titolo-lungo.png");
+        tasto(&p, Key::DownArrow);
+        scatta("agenda-fuoco.png");
+        scrivi(&p, &StatoGoogle::Buono { alle: adesso(), saltati: 2 }, &sessanta());
+        scatta("agenda-60-righe-nota.png");
+        for _ in 0..30 {
+            tasto(&p, Key::DownArrow);
+        }
+        scatta("agenda-60-righe-a-meta.png");
+        let fuori = |alle| StatoGoogle::Fuori { alle, errore: ErroreGoogle::Rete };
+        for (stato, e, nome) in [
+            (buono(), vec![], "agenda-vuota.png"),
+            (fuori(Some(adesso() - 720)), schizzo(), "agenda-fuori-servizio-con-dati.png"),
+            (fuori(None), vec![], "agenda-fuori-servizio.png"),
+            (StatoGoogle::DaRicollegare, schizzo(), "agenda-da-ricollegare-con-dati.png"),
+            (StatoGoogle::DaCollegare, vec![], "agenda-da-collegare.png"),
+            (StatoGoogle::PrimaLettura, vec![], "agenda-prima-lettura.png"),
+        ] {
+            scrivi(&p, &stato, &e);
+            scatta(nome);
+        }
+    }
+}

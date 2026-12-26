@@ -193,8 +193,8 @@ impl Ponte {
         voci
     }
 
-    /// Le risposte pronte dei moduli, dagli stessi dati delle carte e delle pagine: Agenti, Casa, PC
-    /// (l'ordine dei moduli). Un dato che manca non ha riga.
+    /// Le risposte pronte dei moduli, dagli stessi dati delle carte e delle pagine: Agenti, Casa, PC,
+    /// Agenda (l'ordine dei moduli). Un dato che manca non ha riga.
     fn risposte_ricerca(&self) -> Vec<Risposta> {
         let mut r = self.risposte_ricerca_agenti();
         {
@@ -203,6 +203,8 @@ impl Ponte {
             r.extend(casa::risposte(&self.stato.borrow(), menu.as_deref(), accese));
         }
         r.extend(self.risposte_pc());
+        #[cfg(any(windows, test))]
+        r.extend(self.risposte_agenda());
         r
     }
 

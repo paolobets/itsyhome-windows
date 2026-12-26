@@ -760,6 +760,11 @@ pub struct Ponte {
     pc_quarto: Cell<crate::moduli::pagina_pc::Quarto>,
     misure_valori: Rc<VecModel<MisuraUi>>,
     misure_righe: Rc<VecModel<RigaMisuraUi>>,
+    /// La pagina Agenda (H3, Task 6): le righe, e perché l'ultimo link non si è aperto.
+    #[cfg(any(windows, test))]
+    agenda_righe: Rc<VecModel<crate::RigaAgendaUi>>,
+    #[cfg(any(windows, test))]
+    agenda_errore: Cell<&'static str>,
     /// Il filtro scelto della pagina Casa (`None`: quello iniziale), quello dei modelli scritti
     /// (un filtro diverso riporta il fuoco sulla prima card) e quello chiesto prima che la pagina si
     /// apra (la carta Casa con le luci accese: «Luci accese»), consumato dalla prima scrittura e
@@ -1171,6 +1176,10 @@ pub fn collega(
         pc_quarto: Cell::new(crate::moduli::pagina_pc::Quarto::DaDecidere),
         misure_valori: Rc::new(VecModel::default()),
         misure_righe: Rc::new(VecModel::default()),
+        #[cfg(any(windows, test))]
+        agenda_righe: Rc::new(VecModel::default()),
+        #[cfg(any(windows, test))]
+        agenda_errore: Cell::new(""),
         filtro_casa: RefCell::new(None),
         filtro_mostrato: RefCell::new(String::new()),
         filtro_richiesto: RefCell::new(None),
@@ -2535,6 +2544,8 @@ impl Ponte {
         self.apri_modelli();
         self.comandi_nel_pannello(p);
         self.misure_nel_pannello(p);
+        #[cfg(any(windows, test))]
+        p.set_agenda_righe(ModelRc::from(self.agenda_righe.clone()));
         self.ricerca_nel_pannello(p);
         p.set_elenco_righe(ModelRc::from(self.elenco_righe.clone()));
         self.focus_nel_pannello(p);
@@ -2729,8 +2740,6 @@ impl Ponte {
             Mostra::Fatto { id, .. } if attivita_visibile && v.modulo == "agenti" && self.claude_aspetta_risposta(id) => {
                 DallaPillola::Risposta(id.clone())
             }
-            // L'Agenda non ha ancora la sua pagina (H3, Task 6): la carta sta nella Panoramica.
-            Mostra::Attivita { .. } if v.modulo == "agenda" => DallaPillola::Panoramica,
             // Un modulo senza pagina (la Musica) apre la Panoramica, dove sta la sua carta.
             Mostra::Fatto { .. } | Mostra::Attivita { .. }
                 if attivita_visibile

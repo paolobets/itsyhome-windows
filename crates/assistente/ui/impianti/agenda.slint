@@ -1,0 +1,205 @@
+// L'impianto della pagina Agenda (H3, Task 6; spec §4.7): gli impegni per giorno, sotto la testata. Non è
+// quello della Coda (`elenco.slint`): qui non passano permessi. Righe alte 32 (segno di quello in corso,
+// ore, titolo, calendario, freccia se si apre) sotto un'intestazione da 24 per giorno; in fondo, se
+// qualche calendario non si legge, una riga che lo dice.
+//
+// Testi, ordine e posizioni li scrive Rust (`moduli::pagina_agenda`). La tastiera la governa il pannello:
+// qui arriva solo l'indice della riga col fuoco.
+import { Tema } from "../tema.slint";
+import { Icone } from "../icone.slint";
+import { Fuoco, EtichettaMono, SfondoRiga } from "../componenti.slint";
+import { RigaAgendaUi, TonoModuloUi } from "../voci.slint";
+
+component IntestazioneGiorno inherits Rectangle {
+    in property <RigaAgendaUi> riga;
+
+    height: 24px;
+    accessible-role: text;
+    accessible-label: root.riga.narratore;
+
+    EtichettaMono {
+        x: 10px;
+        y: parent.height - 4px - self.preferred-height;
+        text: root.riga.titolo;
+        color: Tema.testo-tenue;
+    }
+}
+
+component RigaImpegno inherits Rectangle {
+    in property <RigaAgendaUi> riga;
+    in property <int> totale;
+    in property <bool> con-fuoco;
+    callback scelta();
+
+    height: 32px;
+    border-radius: Tema.raggio-riga;
+    accessible-role: list-item;
+    accessible-label: root.riga.narratore;
+    accessible-description: root.riga.apribile ? "Invio apre in Google Calendar" : "";
+    accessible-item-index: root.riga.posto;
+    accessible-item-count: root.totale;
+    accessible-action-default => { root.scegli(); }
+
+    function scegli() {
+        if (root.riga.apribile) {
+            root.scelta();
+        }
+    }
+
+    SfondoRiga {
+        sopra: area.has-hover && root.riga.apribile;
+        scelta: root.con-fuoco;
+        fuoco: root.con-fuoco;
+    }
+
+    Fuoco { chiede: root.con-fuoco; }
+
+    area := TouchArea {
+        mouse-cursor: root.riga.apribile ? pointer : default;
+        clicked => { root.scegli(); }
+    }
+
+    // In corso: per Narrator lo dice il nome.
+    if root.riga.in-corso: Rectangle {
+        x: 10px;
+        y: (parent.height - self.height) / 2;
+        width: 8px;
+        height: 8px;
+        border-radius: self.height / 2;
+        background: Tema.colore-tono(TonoModuloUi.attivo);
+    }
+
+    Text {
+        x: 28px;
+        width: 96px;
+        height: parent.height;
+        text: root.riga.ora;
+        vertical-alignment: center;
+        overflow: elide;
+        font-size: Tema.testo-corpo;
+        color: Tema.testo-2;
+        accessible-role: none;
+    }
+
+    // Il titolo prende lo spazio fino al calendario, che ha il suo posto fisso.
+    titolo-el := Text {
+        x: 132px;
+        width: calendario-el.x - self.x - 16px;
+        height: parent.height;
+        text: root.riga.titolo;
+        vertical-alignment: center;
+        overflow: elide;
+        font-weight: 700;
+        font-size: Tema.testo-medio;
+        color: Tema.testo;
+        accessible-role: none;
+    }
+
+    calendario-el := Text {
+        x: parent.width - 36px - self.width;
+        width: 140px;
+        height: parent.height;
+        text: root.riga.calendario;
+        vertical-alignment: center;
+        overflow: elide;
+        font-size: Tema.testo-piccolo;
+        color: Tema.testo-tenue;
+        accessible-role: none;
+    }
+
+    if root.riga.apribile: Image {
+        x: parent.width - self.width - 12px;
+        y: (parent.height - self.height) / 2;
+        width: 16px;
+        height: 16px;
+        source: Icone.destra;
+        colorize: Tema.icona;
+        image-rendering: smooth;
+        accessible-role: none;
+    }
+}
+
+export component ImpiantoAgenda inherits Rectangle {
+    in property <[RigaAgendaUi]> righe;
+    // I calendari che non si leggono, vuota se si leggono tutti. Resta anche senza righe.
+    in property <string> nota;
+    // L'indice della riga col fuoco, decisa dal pannello; `con-fuoco`: il fuoco da tastiera è qui.
+    in property <int> fuoco-riga;
+    in property <bool> con-fuoco;
+    // Una riga scelta col clic o da Narrator: il numero dell'impegno.
+    callback scelta(string);
+
+    property <length> alto-righe: root.righe.length > 0 ? root.righe[root.righe.length - 1].y + 32px : 0px;
+    // L'ultima riga è sempre un impegno: il suo posto dice quanti sono.
+    property <int> impegni: root.righe.length > 0 ? root.righe[root.righe.length - 1].posto + 1 : 0;
+
+    // La riga col fuoco fuori vista torna dentro, di quanto basta; la prima di un giorno con la sua
+    // intestazione.
+    changed fuoco-riga => { root.porta-in-vista(); }
+    changed alto-righe => { root.porta-in-vista(); }
+    function porta-in-vista() {
+        if (root.fuoco-riga < 0 || root.fuoco-riga >= root.righe.length) {
+            return;
+        }
+        let riga = root.righe[root.fuoco-riga].y;
+        let cima = root.fuoco-riga > 0 && root.righe[root.fuoco-riga - 1].genere == 0 ? root.righe[root.fuoco-riga - 1].y : riga;
+        if (cima + lista.content-y < 0) {
+            lista.content-y = -cima;
+        } else if (riga + 32px + lista.content-y > lista.height - 36px) {
+            // Fuori anche dalla sfumatura, finché sotto c'è altro.
+            lista.content-y = max(min(0px, lista.height - root.alto-righe), min(lista.content-y, lista.height - 36px - riga - 32px));
+        }
+    }
+
+    lista := Flickable {
+        x: 0;
+        y: 0;
+        width: parent.width;
+        height: parent.height - (root.nota != "" ? 24px : 0px);
+        visible: root.righe.length > 0;
+        content-width: self.width;
+        content-height: max(self.height, root.alto-righe);
+        accessible-role: list;
+        accessible-label: "Impegni";
+
+        for r[i] in root.righe: Rectangle {
+            x: 0;
+            y: r.y;
+            width: lista.width;
+            height: r.genere == 0 ? 24px : 32px;
+
+            if r.genere == 0: IntestazioneGiorno {
+                width: parent.width;
+                riga: r;
+            }
+            if r.genere == 1: RigaImpegno {
+                width: parent.width;
+                riga: r;
+                totale: root.impegni;
+                con-fuoco: root.con-fuoco && i == root.fuoco-riga;
+                scelta => { root.scelta(r.id); }
+            }
+        }
+    }
+
+    // Altro sotto: la stessa sfumatura della Coda.
+    if root.righe.length > 0 && root.alto-righe + lista.content-y > lista.height + 0.5px: Rectangle {
+        x: 0;
+        y: lista.height - 36px;
+        width: lista.width;
+        height: 36px;
+        background: @linear-gradient(180deg, Tema.nero.with-alpha(0) 0%, Tema.nero 100%);
+    }
+
+    if root.nota != "": nota-el := Text {
+        x: 10px;
+        y: parent.height - self.height;
+        width: parent.width - 20px;
+        height: 20px;
+        text: root.nota;
+        vertical-alignment: center;
+        overflow: elide;
+        font-size: Tema.testo-piccolo;
+        color: Tema.testo-tenue;
+    }
+}

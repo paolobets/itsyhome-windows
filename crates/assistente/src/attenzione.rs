@@ -654,8 +654,7 @@ pub fn voce_agenda(n: u32, titolo: String, dettaglio: String, con_link: bool, or
         pulsanti: apri.into_iter().chain([Pulsante::new(PULSANTE_HO_CAPITO, crate::coda::VERBO_TOGLI)]).collect(),
         creata: ora,
         permesso: None,
-        // «agenda» quando ci sarà la pagina (H3, Task 6).
-        destinazione: "panoramica",
+        destinazione: "agenda",
         raggruppa_come: None,
     }
 }

@@ -223,7 +223,7 @@ pub enum StatoGoogle {
     DaRicollegare,
     /// Nessuna lettura è ancora finita.
     PrimaLettura,
-    /// `saltati`: quanti calendari non si leggono. Lo dirà la pagina (H3, Task 6).
+    /// `saltati`: quanti calendari non si leggono: lo dice la pagina Agenda.
     Buono { alle: i64, saltati: usize },
     /// L'ultima lettura non è riuscita; `alle` è l'ora dei dati che ci sono, se ci sono.
     Fuori { alle: Option<i64>, errore: ErroreGoogle },
@@ -597,8 +597,17 @@ impl Ponte {
             },
         };
         self.google.in_lettura.set(Some(unix));
+        // «Provo…», se la pagina è aperta e Google non risponde.
+        self.scrivi_pagina_agenda();
         let accesso = self.google.accesso.borrow().clone();
         (m.avvia)(self.google.generazione.get(), LavoroGoogle::Leggi { lettura, accesso, credenziali });
+    }
+
+    /// La lettura in corso si dimentica, e la prossima può partire subito.
+    #[cfg(test)]
+    pub(super) fn google_fine_lettura_di_prova(&self) {
+        self.google.in_lettura.take();
+        self.google_ricomincia();
     }
 
     /// L'esito di una lettura. Di una generazione vecchia, o di un modulo spento intanto, si butta: se
@@ -606,7 +615,8 @@ impl Ponte {
     fn google_letto(&self, numero: u64, esito: EsitoLettura, ora: Instant) {
         let partita = self.google.in_lettura.take();
         if numero != self.google.generazione.get() {
-            return self.google_ricomincia();
+            self.google_ricomincia();
+            return self.scrivi_pagina_agenda();
         }
         // Windows può rifiutare una volta di aprire la cassaforte e poi riuscirci: la prima `Rotta` è un
         // errore come gli altri, con la sua riprova.
@@ -697,7 +707,7 @@ impl Ponte {
     /// A impostazioni non lette nessun comando tocca cassaforte, browser o rete: al riavvio tornano l'id
     /// del client e l'account di prima, che non corrisponderebbero più. Vero = fermarsi, è già detto.
     fn google_bloccato(&self) -> bool {
-        let frase = if self.google.finta.borrow().is_some() {
+        let frase = if self.google_in_prova() {
             IN_PROVA
         } else if self.impostazioni_non_lette() {
             FRASE_NON_LETTA
@@ -706,6 +716,15 @@ impl Ponte {
         };
         self.google_dice(frase, true);
         true
+    }
+
+    /// Con la finta attiva neanche un link si apre: porterebbe al Google vero.
+    pub(super) fn google_in_prova(&self) -> bool {
+        self.google.finta.borrow().is_some()
+    }
+
+    pub(super) fn google_in_lettura(&self) -> bool {
+        self.google.in_lettura.get().is_some()
     }
 
     fn google_dice(&self, frase: &'static str, errore: bool) {

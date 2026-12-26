@@ -226,6 +226,23 @@ export struct RigaCodaUi {
     fatto: bool,
 }
 
+// Una riga della pagina Agenda (H3, Task 6; `moduli::pagina_agenda`): 0 l'intestazione di un giorno
+// («VEN 18 DIC», alta 24), 1 un impegno (alta 32). `id`: il numero dell'impegno, mai il suo link; lo
+// stesso impegno ha una riga in ogni giorno che copre. `posto`: quale impegno è, da 0, senza contare le
+// intestazioni. `narratore`: il nome intero per Narrator. `y`: dove sta la riga (lo somma Rust).
+export struct RigaAgendaUi {
+    genere: int,
+    id: string,
+    posto: int,
+    ora: string,
+    titolo: string,
+    calendario: string,
+    in-corso: bool,
+    apribile: bool,
+    narratore: string,
+    y: length,
+}
+
 // Un ambiente di Home Assistant nelle Impostazioni (vedi `ponte::aggiorna_ambienti`).
 // `stato`: la parola dello stato («Connesso», «Non attivo»…); `tono`: colore del pallino;
 // `collegato`: connesso o che ci prova (pulsante «Disconnetti»).

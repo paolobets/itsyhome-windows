@@ -9,6 +9,16 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 > **Nota sul trasporto di M3.** Le sezioni «Task 1», «Task 2», «Task 4», «Task 6» e «Task 7» qui sotto raccontano il primo giro, con hook HTTP su `127.0.0.1`, porta, codice segreto, variabile `ISOLA_HOOK_TOKEN`, `assistente --barra-stato` e «Rigenera il codice». **Nulla di tutto ciò è mai stato rilasciato**: i Task 7A/7B (18/11) lo hanno sostituito con l'aiutante `isola-hook.exe` e un tubo con nome riservato all'utente (spec M3 §10). Le sezioni restano come storia.
 
+### Added (H3, Task 6: la pagina Agenda)
+- **Pagina «Agenda»**: gli impegni di oggi e dei prossimi 6 giorni, uno per riga sotto il loro giorno, con ore, titolo e calendario; un pallino segna quello in corso, e quelli finiti spariscono. In testa «3 impegni oggi · prossimo alle 15:00» e «Apri Google Calendar», che si apre sull'account collegato.
+- **Un clic o Invio su un impegno** lo apre nel browser e chiude il pannello. Il link si ricontrolla in quel momento; senza un link ammesso la riga si legge ma non si apre. Se il browser non parte la testata lo dice. In prova (Google finto attivo) non si apre nessun link, neanche da carta e avviso.
+- **Quando Google non risponde** gli impegni letti restano, con «Non raggiungo Google · 12 min fa» e «Riprova». Da ricollegare: «Ricollega», ora anche sulla carta (prima diceva «Collega»). Se un calendario non si legge lo dice una riga in fondo, senza il nome.
+- **Tastiera e Narrator** come le altre pagine: ↑/↓ saltano i giorni, «N di M» conta solo gli impegni. Se una lettura cambia le righe il fuoco resta sullo stesso impegno.
+- **La ricerca** risponde «Prossimo impegno alle 15:00», solo coi dati aggiornati.
+- L'avviso «Evento tra poco» e la pillola portano alla pagina; prima alla Panoramica.
+- La carta senza impegni oggi dice «Nessun impegno oggi» (era «Niente oggi»), e nel conto di oggi entrano solo quelli non ancora finiti.
+- **Privacy**: a pagina chiusa titoli e calendari non restano nel pannello.
+
 ### Fixed (H3, Task 5: rilievi della ri-revisione)
 - **«Ricollega Google»**: ogni collegamento nuovo, anche annullato, ricomincia il conto dei rifiuti di Windows ad aprire la cassaforte.
 - **Un accesso arrivato in ritardo mentre la cassaforte non si apre** non si revoca più: poteva spegnere l'account ancora collegato. La sezione avvisa nel dubbio.
@@ -23,7 +33,7 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 - L'Agenda dice all'arbitro quando comincia l'impegno, non «adesso»: fra le altre attività lette da Narrator non è più sempre la prima.
 
 ### Added (H3, Task 5: l'Agenda)
-- **Modulo «Agenda»** (solo su Windows, in fondo all'ordine; si spegne in Impostazioni › Isola): la carta dice il prossimo impegno di Google Calendar («15:00», «oggi», «domani», «lun») e «Apri» lo mostra nel browser. Un impegno iniziato resta sulla carta 10 minuti. Senza account la carta invita a collegarlo; se Google non risponde restano i dati di prima, con «Riprova». La pagina arriva col Task 6: fino ad allora la scheda «Agenda» è vuota.
+- **Modulo «Agenda»** (solo su Windows, in fondo all'ordine; si spegne in Impostazioni › Isola): la carta dice il prossimo impegno di Google Calendar («15:00», «oggi», «domani», «lun») e «Apri» lo mostra nel browser. Un impegno iniziato resta sulla carta 10 minuti. Senza account la carta invita a collegarlo; se Google non risponde restano i dati di prima, con «Riprova».
 - **In pillola** da 10 minuti prima dell'impegno fino alla fine, con l'ora e senza conto alla rovescia.
 - **Avviso «Evento tra poco»** (tipo `agenda-evento`, con la sua riga in Impostazioni › Avvisi): «Tra 10 min · …», coi minuti scelti in Account Google. Una volta sola per impegno; se l'impegno si sposta è un avviso nuovo. La voce se ne va quando comincia, o se è spostato, cancellato o rifiutato. Mai per gli impegni di tutto il giorno.
 - **Letture** (`ponte::con_google`): ogni 15 minuti, dopo un errore a 1, 2, 4, 8 e 15; anche all'apertura del pannello e al ritorno dalla sospensione, se i dati hanno più di 2 minuti. Una alla volta. Scollegando a lettura in corso il risultato si butta. Senza account, permesso o modulo acceso, e a impostazioni non lette, non parte nulla.

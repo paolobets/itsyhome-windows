@@ -78,6 +78,7 @@ impl Ponte {
             "collegamenti" => Some("collegamenti"),
             "pc" => Some("pc"),
             "focus" => Some("focus"),
+            "agenda" => Some("agenda"),
             _ => None,
         };
         if self.pagina_aperta.get() == nuova {
@@ -118,6 +119,8 @@ impl Ponte {
         self.scrivi_pagina_casa();
         self.scrivi_pagina_collegamenti();
         self.segui_pagina_focus();
+        #[cfg(any(windows, test))]
+        self.agenda_pagina_da_capo();
     }
 
     /// Un dato della casa è cambiato (stato, dati, un tocco, un esito, un'attesa scaduta, la

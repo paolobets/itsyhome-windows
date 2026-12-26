@@ -25,6 +25,8 @@ pub mod modulo;
 // La Musica esiste solo su Windows (G1); nei test si compila ovunque.
 #[cfg(any(windows, test))]
 pub mod musica;
+#[cfg(any(windows, test))]
+pub mod pagina_agenda;
 pub mod pagina_agenti;
 pub mod pagina_casa;
 pub mod pagina_collegamenti;

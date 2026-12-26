@@ -182,6 +182,8 @@ impl Ponte {
         // Gli avvisi dell'Agenda (H3): prima di carte e pillola, che ne dipendono.
         #[cfg(any(windows, test))]
         self.agenda_voci(ora);
+        #[cfg(any(windows, test))]
+        self.scrivi_pagina_agenda();
         for id in self.ids_vivi() {
             self.moduli_aggiorna(id);
         }
@@ -704,6 +706,8 @@ impl Ponte {
             }
             // La pagina del Focus (G2.5): la riga dice la modalità o l'interruttore.
             ("focus", _) => self.focus_esegui(azione, riga, ora),
+            #[cfg(any(windows, test))]
+            ("agenda", _) => self.agenda_azione_pagina(azione, riga),
             _ => eprintln!("azione di pagina sconosciuta: {modulo} {azione}"),
         }
     }
