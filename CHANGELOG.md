@@ -9,6 +9,11 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 > **Nota sul trasporto di M3.** Le sezioni «Task 1», «Task 2», «Task 4», «Task 6» e «Task 7» qui sotto raccontano il primo giro, con hook HTTP su `127.0.0.1`, porta, codice segreto, variabile `ISOLA_HOOK_TOKEN`, `assistente --barra-stato` e «Rigenera il codice». **Nulla di tutto ciò è mai stato rilasciato**: i Task 7A/7B (18/11) lo hanno sostituito con l'aiutante `isola-hook.exe` e un tubo con nome riservato all'utente (spec M3 §10). Le sezioni restano come storia.
 
+### Fixed (H3, Task 5: rilievi della ri-revisione)
+- **«Ricollega Google»**: ogni collegamento nuovo, anche annullato, ricomincia il conto dei rifiuti di Windows ad aprire la cassaforte.
+- **Un accesso arrivato in ritardo mentre la cassaforte non si apre** non si revoca più: poteva spegnere l'account ancora collegato. La sezione avvisa nel dubbio.
+- **Quota di Google finita** (`quotaExceeded`, `dailyLimitExceeded`): vale come gli altri limiti, e si riprova. Prima contava come un calendario negato, e lo si saltava.
+
 ### Fixed (H3, Task 5: rilievi della revisione)
 - **Un calendario che Google nega o non trova più non ferma gli altri**: si salta, e il numero dei saltati è pronto per la pagina del Task 6. Se si saltano tutti, o l'errore è un altro (rete, troppe richieste, guasto), la lettura non è riuscita come prima.
 - **«Ricollega Google» non nasce più da un solo rifiuto di Windows** ad aprire la cassaforte: si riprova dopo un minuto, e si chiede di ricollegare alla seconda lettura di fila. Accesso rifiutato da Google o mancante: subito, come prima.

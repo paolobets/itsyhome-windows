@@ -290,6 +290,7 @@ impl ContoGoogle {
     fn avanti(&self) -> u64 {
         self.generazione.set(self.generazione.get() + 1);
         *self.accesso.borrow_mut() = Arc::new(Accesso::vuoto());
+        self.rotte.set(0);
         self.generazione.get()
     }
 }
@@ -643,7 +644,6 @@ impl Ponte {
     fn google_account_cambiato(&self, stesso: bool) {
         self.google.agenda.take();
         self.google.mail.take();
-        self.google.rotte.set(0);
         if !stesso {
             self.agenda_dimentica();
         }
@@ -678,13 +678,19 @@ impl Ponte {
     }
 
     /// Il `sub` dell'account che una revoca non deve spegnere (vuoto se non si sa). `None` se non ce n'è
-    /// uno, o se il suo accesso non serve già più: va ricollegato, o la cassaforte non lo rende.
+    /// uno, o se il suo accesso non serve già più: va ricollegato, o nella cassaforte non c'è. Una
+    /// cassaforte `Rotta` invece può passare da sola: l'account si tratta come uno di cui non si sa il
+    /// `sub`, e nel dubbio non si revoca nulla.
     fn google_protetto(&self, m: &Mezzi) -> Option<String> {
         if self.google.da_ricollegare.get() {
             return None;
         }
         let sub = self.casa.con_config(|c| c.google.collegato.then(|| c.google.sub.clone()))?;
-        (!cassaforte_da_ricollegare(&m.cassaforte.leggi(NomeSegreto::GoogleRefresh))).then_some(sub)
+        match m.cassaforte.leggi(NomeSegreto::GoogleRefresh) {
+            Ok(None) => None,
+            Err(ErroreCassaforte::Rotta) => Some(String::new()),
+            _ => Some(sub),
+        }
     }
 
     /// Con la finta attiva nessun comando dell'account: si collegherebbe, o revocherebbe, davvero.
@@ -1682,14 +1688,35 @@ mod test {
         let (g, _) = s.parte();
         s.arriva(g, non_collegato("no", Some(("r2", None))));
         assert_eq!((revocati(&s), s.rimasto().as_str()), (vec!["r2".to_owned()], ""));
-        // Lo stesso se è la cassaforte a non rendere più l'accesso.
+        // Lo stesso se nella cassaforte l'accesso non c'è più.
         let s = scena(CON_CLIENT);
         s.collega("r1");
         let (g, _) = s.parte();
         s.f.invoke_google_annulla();
-        s.cassaforte.fallisci_leggi(Some(ErroreCassaforte::Rotta));
+        s.cassaforte.cancella(NomeSegreto::GoogleRefresh).unwrap();
         s.arriva(g, di(EMAIL, "r2"));
         assert_eq!(revocati(&s), ["r2"]);
+    }
+
+    /// Una cassaforte `Rotta` può passare da sola: l'account collegato vale ancora, e un accesso tardivo,
+    /// di chiunque sia, non si revoca. Si avvisa nel dubbio.
+    #[test]
+    fn accesso_tardivo_con_cassaforte_rotta_resta_nel_dubbio() {
+        for (di_chi, da_ricollegare) in [(EMAIL, false), (ALTRO, false), (EMAIL, true)] {
+            let s = scena(CON_CLIENT);
+            s.collega("r1");
+            if da_ricollegare {
+                s.p.google_da_ricollegare(Instant::now());
+            }
+            let (g, _) = s.parte();
+            s.f.invoke_google_annulla();
+            s.cassaforte.fallisci_leggi(Some(ErroreCassaforte::Rotta));
+            s.arriva(g, di(di_chi, "r2"));
+            let revocati: Vec<_> = s.revoche().into_iter().map(|r| r.1).collect();
+            let (attesi, avviso) = if da_ricollegare { (vec!["r2".to_owned()], "") } else { (vec![], FORSE) };
+            assert_eq!((revocati, s.rimasto().as_str()), (attesi, avviso), "{di_chi} {da_ricollegare}");
+            assert!(s.google().collegato);
+        }
     }
 
     /// Una revoca in corso toglierebbe anche un consenso dato intanto: il browser si apre dopo.
@@ -2659,6 +2686,17 @@ mod test {
             rotta(t);
             // Quella prima era `Rotta`: questa è la seconda di fila.
             assert_eq!((s.voci_ricollega(), s.carta().1.as_str()), (1, "Ricollega Google ›"));
+
+            // Una generazione nuova («Collega», poi «Annulla») ricomincia il conto.
+            let s = prova(COLLEGATO);
+            let t = s.adesso.get();
+            for dopo in [0, 900] {
+                s.giro(t + dopo);
+                let g = s.partita().expect("una lettura");
+                s.esito(g, Err(errore), true);
+                assert_eq!(s.voci_ricollega(), 0, "{errore:?}: generazione nuova");
+                s.p.google.avanti();
+            }
 
             // Senza `Rotta` lo stesso errore vale subito.
             let s = prova(COLLEGATO);

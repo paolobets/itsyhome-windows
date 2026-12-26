@@ -480,6 +480,8 @@ fn errori_tradotti() {
         (401, api("authError"), AccessoScaduto),
         (403, api("rateLimitExceeded"), TroppeRichieste),
         (403, api("userRateLimitExceeded"), TroppeRichieste),
+        (403, api("quotaExceeded"), TroppeRichieste),
+        (403, api("dailyLimitExceeded"), TroppeRichieste),
         (403, api("forbidden"), Negato),
         (403, api("nonrateLimitExceededdavvero"), Negato),
         (403, "[".repeat(10_000), Negato),

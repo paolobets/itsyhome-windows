@@ -262,10 +262,13 @@ pub(crate) fn errore(codice: u16, accesso: bool, corpo: &[u8]) -> ErroreGoogle {
     }
 }
 
-/// Un 403 che è solo un limite di frequenza: `error.errors[].reason`.
+/// Un 403 che è solo un limite, di frequenza o di quota: `error.errors[].reason`.
 fn troppe(corpo: &Oggetto) -> bool {
     let motivi = corpo.get("error").and_then(|e| e.get("errors")).and_then(Value::as_array);
     motivi.is_some_and(|m| {
-        m.iter().any(|v| matches!(v.get("reason").and_then(Value::as_str), Some("rateLimitExceeded" | "userRateLimitExceeded")))
+        m.iter().any(|v| {
+            let motivo = v.get("reason").and_then(Value::as_str);
+            matches!(motivo, Some("rateLimitExceeded" | "userRateLimitExceeded" | "quotaExceeded" | "dailyLimitExceeded"))
+        })
     })
 }
