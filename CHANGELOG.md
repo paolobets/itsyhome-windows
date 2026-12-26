@@ -9,6 +9,14 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 > **Nota sul trasporto di M3.** Le sezioni «Task 1», «Task 2», «Task 4», «Task 6» e «Task 7» qui sotto raccontano il primo giro, con hook HTTP su `127.0.0.1`, porta, codice segreto, variabile `ISOLA_HOOK_TOKEN`, `assistente --barra-stato` e «Rigenera il codice». **Nulla di tutto ciò è mai stato rilasciato**: i Task 7A/7B (18/11) lo hanno sostituito con l'aiutante `isola-hook.exe` e un tubo con nome riservato all'utente (spec M3 §10). Le sezioni restano come storia.
 
+### Fixed (H3, Task 5: rilievi della revisione)
+- **Un calendario che Google nega o non trova più non ferma gli altri**: si salta, e il numero dei saltati è pronto per la pagina del Task 6. Se si saltano tutti, o l'errore è un altro (rete, troppe richieste, guasto), la lettura non è riuscita come prima.
+- **«Ricollega Google» non nasce più da un solo rifiuto di Windows** ad aprire la cassaforte: si riprova dopo un minuto, e si chiede di ricollegare alla seconda lettura di fila. Accesso rifiutato da Google o mancante: subito, come prima.
+- **Da ricollegare**: gli impegni già letti valgono fino alla mezzanotte di quel giorno, in carta, pillola e avvisi; poi spariscono.
+- **Un impegno già avvisato che sparisce e ricompare** non avvisa di nuovo.
+- **In prova** (Google finto attivo) «Collega», «Scollega» e la scelta del file si fermano con «In prova non si collega.»: prima andavano da Google davvero.
+- L'Agenda dice all'arbitro quando comincia l'impegno, non «adesso»: fra le altre attività lette da Narrator non è più sempre la prima.
+
 ### Added (H3, Task 5: l'Agenda)
 - **Modulo «Agenda»** (solo su Windows, in fondo all'ordine; si spegne in Impostazioni › Isola): la carta dice il prossimo impegno di Google Calendar («15:00», «oggi», «domani», «lun») e «Apri» lo mostra nel browser. Un impegno iniziato resta sulla carta 10 minuti. Senza account la carta invita a collegarlo; se Google non risponde restano i dati di prima, con «Riprova». La pagina arriva col Task 6: fino ad allora la scheda «Agenda» è vuota.
 - **In pillola** da 10 minuti prima dell'impegno fino alla fine, con l'ora e senza conto alla rovescia.

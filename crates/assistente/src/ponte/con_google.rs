@@ -65,6 +65,7 @@ const CLIENT_NON_LETTO: &str = "Non riesco a leggere il file del client salvato.
 const CLIENT_ILLEGGIBILE: &str = "Il file del client salvato non si legge più: sceglilo di nuovo.";
 const ACCESSO_NON_SALVATO: &str = "Non riesco a salvare l'accesso su questo PC: Google non è collegato.";
 const ACCESSO_NON_SALVATO_RESTA: &str = "Non riesco a salvare l'accesso su questo PC: resta collegato l'account di prima.";
+const IN_PROVA: &str = "In prova non si collega.";
 const ACCESSO_NON_SALVATO_RICOLLEGA: &str = "Non riesco a salvare l'accesso su questo PC: l'account è ancora da ricollegare.";
 const FINISCO: &str = "Finisco di togliere l'accesso di prima…";
 const REVOCO: &str = "Scollegato da isola. Tolgo l'accesso anche da Google…";
@@ -96,11 +97,18 @@ pub struct Lettura {
 }
 
 /// I calendari accesi, ognuno coi suoi eventi.
-pub type Impegni = Vec<(CalendarioLetto, Vec<EventoLetto>)>;
+#[derive(Default)]
+pub struct Impegni {
+    pub letti: Vec<(CalendarioLetto, Vec<EventoLetto>)>,
+    /// Quanti non si sono potuti leggere; quali non si dice (H3-7).
+    pub saltati: usize,
+}
 
 /// `None` = non chiesta.
 pub struct EsitoLettura {
     pub agenda: Option<Result<Impegni, ErroreGoogle>>,
+    /// La cassaforte ha reso `Rotta`: può essere un rifiuto passeggero di Windows.
+    pub rotta: bool,
     pub mail: Option<LetturaMail>,
 }
 
@@ -172,6 +180,8 @@ struct Passate {
     errori: u32,
     /// Quando è partita l'ultima riuscita: l'ora dei dati che si vedono.
     buona: Option<i64>,
+    /// I calendari che quella non ha potuto leggere.
+    saltati: usize,
     errore: Option<ErroreGoogle>,
 }
 
@@ -213,7 +223,8 @@ pub enum StatoGoogle {
     DaRicollegare,
     /// Nessuna lettura è ancora finita.
     PrimaLettura,
-    Buono { alle: i64 },
+    /// `saltati`: quanti calendari non si leggono. Lo dirà la pagina (H3, Task 6).
+    Buono { alle: i64, saltati: usize },
     /// L'ultima lettura non è riuscita; `alle` è l'ora dei dati che ci sono, se ci sono.
     Fuori { alle: Option<i64>, errore: ErroreGoogle },
 }
@@ -245,6 +256,8 @@ pub(crate) struct ContoGoogle {
     in_lettura: Cell<Option<i64>>,
     agenda: Cell<Passate>,
     mail: Cell<Passate>,
+    /// Quante letture di fila hanno trovato la cassaforte `Rotta`.
+    rotte: Cell<u32>,
     /// Quando è passato l'ultimo giro dei servizi, per accorgersi della sospensione.
     giro: Cell<Option<i64>>,
     finta: RefCell<Option<Finta>>,
@@ -267,6 +280,7 @@ impl ContoGoogle {
             in_lettura: Cell::new(None),
             agenda: Cell::default(),
             mail: Cell::default(),
+            rotte: Cell::new(0),
             giro: Cell::new(None),
             finta: RefCell::new(None),
         }
@@ -323,27 +337,51 @@ pub(super) fn cassaforte_da_ricollegare(letto: &Result<Option<Segreto>, ErroreCa
     matches!(letto, Ok(None) | Err(ErroreCassaforte::Rotta))
 }
 
-/// I calendari accesi e i loro eventi nel periodo. Se uno non si legge non si tiene nulla: un'agenda
-/// senza un calendario sembrerebbe intera.
+/// I calendari accesi e i loro eventi nel periodo. Uno che Google nega o non trova più (condivisione
+/// tolta, cancellato) si salta e si conta: fallirebbe sempre, e fermerebbe gli altri. Se si saltano tutti,
+/// o l'errore è un altro, la lettura non è riuscita; l'accesso scaduto deve uscire, o non si rinnova.
 fn leggi_agenda(rete: &ClientGoogle, token: &Segreto, (da, a): (DateTime<Utc>, DateTime<Utc>)) -> Result<Impegni, ErroreGoogle> {
     let calendari = rete.calendari(token)?;
-    calendari.into_iter().map(|c| rete.eventi(token, &c.id, da, a).map(|e| (c, e))).collect()
+    let mut impegni = Impegni::default();
+    let mut ultimo = None;
+    for c in calendari {
+        match rete.eventi(token, &c.id, da, a) {
+            Ok(eventi) => impegni.letti.push((c, eventi)),
+            Err(e @ (ErroreGoogle::Negato | ErroreGoogle::Servizio(404))) => {
+                impegni.saltati += 1;
+                ultimo = Some(e);
+            }
+            Err(e) => return Err(e),
+        }
+    }
+    match ultimo {
+        Some(e) if impegni.letti.is_empty() => Err(e),
+        _ => Ok(impegni),
+    }
 }
 
-/// Un segreto del client che non si legge più non torna da solo: va scelto di nuovo il file.
-fn segreto_del_client(letto: Result<Option<Segreto>, ErroreCassaforte>) -> Result<Option<Segreto>, ErroreGoogle> {
+/// Un segreto del client che non si legge più non torna da solo: va scelto di nuovo il file. `rotta` si
+/// accende se la cassaforte ha reso `Rotta`.
+fn segreto_del_client(letto: Result<Option<Segreto>, ErroreCassaforte>, rotta: &Cell<bool>) -> Result<Option<Segreto>, ErroreGoogle> {
+    rotta.set(rotta.get() || matches!(letto, Err(ErroreCassaforte::Rotta)));
     letto.map_err(|e| if e == ErroreCassaforte::Rotta { ErroreGoogle::ClientRifiutato } else { ErroreGoogle::Rete })
 }
 
 /// Un access token nuovo. Il refresh token si legge qui, e solo qui; se manca o non si legge più è come
 /// se Google lo rifiutasse, un errore del disco invece può passare.
-fn rinnova(rete: &ClientGoogle, client_id: &str, cassaforte: &dyn Cassaforte) -> Result<api_google::RispostaToken, ErroreGoogle> {
+fn rinnova(
+    rete: &ClientGoogle,
+    client_id: &str,
+    cassaforte: &dyn Cassaforte,
+    rotta: &Cell<bool>,
+) -> Result<api_google::RispostaToken, ErroreGoogle> {
     let letto = cassaforte.leggi(NomeSegreto::GoogleRefresh);
+    rotta.set(matches!(letto, Err(ErroreCassaforte::Rotta)));
     if cassaforte_da_ricollegare(&letto) {
         return Err(ErroreGoogle::ConcessioneScaduta);
     }
     let Ok(Some(refresh)) = letto else { return Err(ErroreGoogle::Rete) };
-    let segreto = segreto_del_client(cassaforte.leggi(NomeSegreto::GoogleClient))?;
+    let segreto = segreto_del_client(cassaforte.leggi(NomeSegreto::GoogleClient), rotta)?;
     let client = Client { id: client_id.to_owned(), segreto };
     rete.token(&Chiamata::Rinnovo { client: &client, refresh: &refresh })
 }
@@ -351,6 +389,7 @@ fn rinnova(rete: &ClientGoogle, client_id: &str, cassaforte: &dyn Cassaforte) ->
 /// Una lettura intera, con un client solo. Con le credenziali finte `rete` (Google) non si usa mai: una
 /// base o un token non validi sono un errore.
 fn leggi(lettura: Lettura, accesso: &Accesso, credenziali: &Credenziali, rete: impl Fn() -> ClientGoogle) -> EsitoLettura {
+    let rotta = Cell::new(false);
     let agenda = lettura.agenda.map(|periodo| match credenziali {
         Credenziali::Finte { base, token } => {
             if !token.testo().is_some_and(|t| t.starts_with(TOKEN_FINTO)) {
@@ -361,11 +400,11 @@ fn leggi(lettura: Lettura, accesso: &Accesso, credenziali: &Credenziali, rete: i
         }
         Credenziali::Vere { client_id, cassaforte } => {
             let google = rete();
-            accesso.con(adesso_unix(), || rinnova(&google, client_id, &**cassaforte), |token| leggi_agenda(&google, token, periodo))
+            accesso.con(adesso_unix(), || rinnova(&google, client_id, &**cassaforte, &rotta), |token| leggi_agenda(&google, token, periodo))
         }
     });
     // La Mail si legge dal Task 7: qui nessuna richiesta a Gmail.
-    EsitoLettura { agenda, mail: lettura.mail.then_some(LetturaMail::Saltata) }
+    EsitoLettura { agenda, rotta: rotta.get(), mail: lettura.mail.then_some(LetturaMail::Saltata) }
 }
 
 /// Il lavoro vero, sul thread «google». Il client della rete nasce solo se serve.
@@ -398,6 +437,7 @@ impl<F: FnOnce(EsitoGoogle)> Consegna<F> {
             LavoroGoogle::Revoca { .. } => EsitoGoogle::Revocato(EsitoRevoca::NonRiuscita),
             LavoroGoogle::Leggi { lettura, .. } => EsitoGoogle::Letto(EsitoLettura {
                 agenda: lettura.agenda.map(|_| Err(ErroreGoogle::Rete)),
+                rotta: false,
                 mail: lettura.mail.then_some(LetturaMail::Letta(Err(ErroreGoogle::Rete))),
             }),
         };
@@ -567,14 +607,19 @@ impl Ponte {
         if numero != self.google.generazione.get() {
             return self.google_ricomincia();
         }
+        // Windows può rifiutare una volta di aprire la cassaforte e poi riuscirci: la prima `Rotta` è un
+        // errore come gli altri, con la sua riprova.
+        self.google.rotte.set(if esito.rotta { self.google.rotte.get() + 1 } else { 0 });
+        let passeggera = self.google.rotte.get() == 1;
         if let Some(agenda) = esito.agenda.filter(|_| self.google_si_legge(AGENDA.id)) {
             let prima = self.google.agenda.get();
             match agenda {
                 Ok(letti) => {
-                    self.google.agenda.set(Passate { ultima: partita, errori: 0, buona: partita, errore: None });
-                    self.agenda_letta(letti);
+                    self.google.agenda.set(Passate { ultima: partita, errori: 0, buona: partita, saltati: letti.saltati, errore: None });
+                    self.agenda_letta(letti.letti);
                 }
                 Err(e) => {
+                    let e = if passeggera { ErroreGoogle::Rete } else { e };
                     self.google.agenda.set(Passate { ultima: partita, errori: prima.errori.saturating_add(1), errore: Some(e), ..prima });
                     if errore_da_ricollegare(e) {
                         self.google_da_ricollegare(ora);
@@ -598,6 +643,7 @@ impl Ponte {
     fn google_account_cambiato(&self, stesso: bool) {
         self.google.agenda.take();
         self.google.mail.take();
+        self.google.rotte.set(0);
         if !stesso {
             self.agenda_dimentica();
         }
@@ -612,7 +658,7 @@ impl Ponte {
             _ if !dato => StatoGoogle::NonAutorizzato,
             _ if self.google.da_ricollegare.get() => StatoGoogle::DaRicollegare,
             (Some(errore), alle) => StatoGoogle::Fuori { alle, errore },
-            (None, Some(alle)) => StatoGoogle::Buono { alle },
+            (None, Some(alle)) => StatoGoogle::Buono { alle, saltati: p.saltati },
             (None, None) => StatoGoogle::PrimaLettura,
         }
     }
@@ -641,14 +687,19 @@ impl Ponte {
         (!cassaforte_da_ricollegare(&m.cassaforte.leggi(NomeSegreto::GoogleRefresh))).then_some(sub)
     }
 
+    /// Con la finta attiva nessun comando dell'account: si collegherebbe, o revocherebbe, davvero.
     /// A impostazioni non lette nessun comando tocca cassaforte, browser o rete: al riavvio tornano l'id
     /// del client e l'account di prima, che non corrisponderebbero più. Vero = fermarsi, è già detto.
     fn google_bloccato(&self) -> bool {
-        let si = self.impostazioni_non_lette();
-        if si {
-            self.google_dice(FRASE_NON_LETTA, true);
-        }
-        si
+        let frase = if self.google.finta.borrow().is_some() {
+            IN_PROVA
+        } else if self.impostazioni_non_lette() {
+            FRASE_NON_LETTA
+        } else {
+            return false;
+        };
+        self.google_dice(frase, true);
+        true
     }
 
     fn google_dice(&self, frase: &'static str, errore: bool) {
@@ -1946,7 +1997,7 @@ mod test {
         let mai_nata = prova(leggi, |consegna, _| drop(consegna));
         assert!(matches!(
             mai_nata[..],
-            [EsitoGoogle::Letto(EsitoLettura { agenda: Some(Err(ErroreGoogle::Rete)), mail: Some(LetturaMail::Letta(Err(ErroreGoogle::Rete))) })]
+            [EsitoGoogle::Letto(EsitoLettura { agenda: Some(Err(ErroreGoogle::Rete)), rotta: false, mail: Some(LetturaMail::Letta(Err(ErroreGoogle::Rete))) })]
         ));
     }
 
@@ -2090,11 +2141,17 @@ mod test {
 
     /// Un server che risponde a `quante` richieste e ne dà il testo intero.
     fn server(quante: usize, stato: u16, corpo: &'static str) -> (String, std::thread::JoinHandle<Vec<String>>) {
+        server_a_turno(vec![(stato, corpo); quante])
+    }
+
+    /// Come `server`, con una risposta per ogni richiesta.
+    fn server_a_turno(risposte: Vec<(u16, &'static str)>) -> (String, std::thread::JoinHandle<Vec<String>>) {
         let ascolto = TcpListener::bind("127.0.0.1:0").unwrap();
         let base = format!("http://{}", ascolto.local_addr().unwrap());
         let filo = std::thread::spawn(move || {
-            (0..quante)
-                .map(|_| {
+            risposte
+                .into_iter()
+                .map(|(stato, corpo)| {
                     let (mut c, _) = ascolto.accept().unwrap();
                     c.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
                     let mut letto = Vec::new();
@@ -2219,6 +2276,7 @@ mod test {
             t += minuti * 60;
         }
         assert_eq!(s.voci_ricollega(), 0, "nessuno di questi errori chiede di ricollegare");
+        assert_eq!(s.cassaforte.letture(), 0, "nove letture partite: la cassaforte la legge solo il thread");
 
         // Il pannello che si apre: solo se i dati hanno più di 2 minuti.
         s.giro(t);
@@ -2252,7 +2310,6 @@ mod test {
         let s = prova(COLLEGATO);
         s.p.google_da_ricollegare(Instant::now());
         ferme(&s, "da ricollegare");
-        assert_eq!(s.cassaforte.letture(), 0, "l'interfaccia non legge la cassaforte per leggere Google");
     }
 
     /// Con le impostazioni non lette l'account in memoria non è quello di Paolo.
@@ -2433,7 +2490,7 @@ mod test {
             assert_eq!(s.p.google_inattivo(via), Some(Duration::ZERO));
             let EsitoGoogle::Letto(EsitoLettura { agenda: Some(agenda), .. }) = esegui(lavoro, mai_google) else { panic!("letto") };
             assert_eq!(s.cassaforte.letture(), 0);
-            agenda.map(|a| a.len())
+            agenda.map(|a| a.letti.len())
         };
         let (base, google) = server(1, 200, r#"{"items":[]}"#);
         assert_eq!(esito(tutte(&base, "finta-1")), Ok(0));
@@ -2468,16 +2525,16 @@ mod test {
             };
             let EsitoGoogle::Letto(e) = esegui(lavoro, || api_google::finto(base).unwrap()) else { panic!("letto") };
             assert!(matches!(e.mail, Some(LetturaMail::Saltata)), "nessuna richiesta a Gmail");
-            e.agenda.unwrap().map(|a| a.len())
+            e.agenda.unwrap().map(|a| a.letti.len())
         };
-        const MORTA: &str = "http://127.0.0.1:9";
-        assert_eq!(legge(MORTA), Err(ErroreGoogle::ConcessioneScaduta), "nessun refresh token");
+        let morta = porta_chiusa();
+        assert_eq!(legge(&morta), Err(ErroreGoogle::ConcessioneScaduta), "nessun refresh token");
         c.salva(NomeSegreto::GoogleRefresh, &segreto("1//finto")).unwrap();
         c.fallisci(Some(ErroreCassaforte::Disco));
-        assert_eq!(legge(MORTA), Err(ErroreGoogle::Rete), "il disco può passare");
+        assert_eq!(legge(&morta), Err(ErroreGoogle::Rete), "il disco può passare");
         c.fallisci(None);
         for (errore, atteso) in [(ErroreCassaforte::Rotta, ErroreGoogle::ClientRifiutato), (ErroreCassaforte::Disco, ErroreGoogle::Rete)] {
-            assert_eq!(segreto_del_client(Err(errore)).err(), Some(atteso), "{errore:?}");
+            assert_eq!(segreto_del_client(Err(errore), &Cell::new(false)).err(), Some(atteso), "{errore:?}");
         }
         let (base, google) = server(1, 400, r#"{"error":"invalid_grant"}"#);
         assert_eq!(legge(&base), Err(ErroreGoogle::ConcessioneScaduta));
@@ -2492,6 +2549,225 @@ mod test {
         let richieste = google.join().unwrap();
         assert!(richieste[0].starts_with("POST /token") && richieste[0].contains("grant_type=refresh_token"));
         assert!(richieste[1..].iter().all(|r| r.starts_with("GET /") && r.contains("Bearer ya29.nuovo")));
+    }
+
+    /// Un indirizzo di 127.0.0.1 dove non ascolta nessuno.
+    fn porta_chiusa() -> String {
+        format!("http://{}", TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap())
+    }
+
+    /// I1: un calendario che non si legge (condivisione tolta, cancellato) non ferma gli altri.
+    #[test]
+    fn un_calendario_che_non_si_legge_si_salta() {
+        const DUE: (u16, &str) = (200, r#"{"items":[{"id":"uno@x.it","summary":"Uno","selected":true},{"id":"due@x.it","summary":"Due","selected":true}]}"#);
+        const VUOTO: (u16, &str) = (200, r#"{"items":[]}"#);
+        const TROPPE: (u16, &str) = (403, r#"{"error":{"code":403,"errors":[{"reason":"rateLimitExceeded"}]}}"#);
+        const TOKEN: (u16, &str) = (200, r#"{"access_token":"ya29.nuovo","expires_in":3600,"token_type":"Bearer"}"#);
+        const NO: &str = r#"{"error":{"code":403,"errors":[{"reason":"forbidden"}]}}"#;
+        let da = DateTime::from_timestamp(1_600_000_000, 0).unwrap();
+        // (calendari letti, saltati); il server deve ricevere tutte e sole le richieste previste.
+        let legge = |risposte: Vec<(u16, &'static str)>| {
+            let (base, google) = server_a_turno(risposte);
+            let c = Arc::new(CassaforteMemoria::nuova());
+            c.salva(NomeSegreto::GoogleRefresh, &segreto("1//finto")).unwrap();
+            let lavoro = LavoroGoogle::Leggi {
+                lettura: Lettura { agenda: Some((da, da + Duration::from_secs(3600))), mail: false },
+                accesso: {
+                    let accesso = Accesso::vuoto();
+                    let nuovo = || Ok(api_google::RispostaToken { accesso: segreto("ya29.prima"), scade_fra: Some(3600), refresh: None, scope: None, id_token: None });
+                    accesso.con(adesso_unix(), nuovo, |_| Ok(())).unwrap();
+                    Arc::new(accesso)
+                },
+                credenziali: Credenziali::Vere { client_id: ID.into(), cassaforte: c },
+            };
+            let EsitoGoogle::Letto(e) = esegui(lavoro, || api_google::finto(&base).unwrap()) else { panic!("letto") };
+            // Una richiesta in meno del previsto lascerebbe il server ad aspettare: le si dà noi.
+            let fine = Instant::now() + Duration::from_secs(1);
+            while !google.is_finished() {
+                std::thread::sleep(Duration::from_millis(5));
+                if Instant::now() < fine {
+                    continue;
+                }
+                if let Ok(mut c) = TcpStream::connect(base.trim_start_matches("http://")) {
+                    let _ = c.write_all(b"GET /avanzata HTTP/1.1\r\n\r\n");
+                    let _ = c.read_to_end(&mut Vec::new());
+                }
+            }
+            assert!(google.join().unwrap().iter().all(|r| !r.contains("/avanzata")), "richieste in meno");
+            e.agenda.unwrap().map(|i| (i.letti.iter().map(|(c, _)| c.nome.clone()).collect::<Vec<_>>().join(" "), i.saltati))
+        };
+        let letti = |nomi: &str, saltati| Ok((nomi.to_owned(), saltati));
+        assert_eq!(legge(vec![DUE, VUOTO, VUOTO]), letti("Uno Due", 0));
+        assert_eq!(legge(vec![DUE, (403, NO), VUOTO]), letti("Due", 1));
+        assert_eq!(legge(vec![DUE, VUOTO, (404, "{}")]), letti("Uno", 1));
+        assert_eq!(legge(vec![VUOTO]), letti("", 0), "nessun calendario acceso: vuota e buona");
+        // Tutti saltati, l'elenco stesso, un limite, un guasto: è un errore.
+        assert_eq!(legge(vec![DUE, (403, NO), (404, "{}")]), Err(ErroreGoogle::Servizio(404)));
+        assert_eq!(legge(vec![(403, NO)]), Err(ErroreGoogle::Negato));
+        assert_eq!(legge(vec![(404, "{}")]), Err(ErroreGoogle::Servizio(404)));
+        assert_eq!(legge(vec![DUE, VUOTO, TROPPE]), Err(ErroreGoogle::TroppeRichieste));
+        assert_eq!(legge(vec![DUE, (429, "{}")]), Err(ErroreGoogle::TroppeRichieste));
+        assert_eq!(legge(vec![DUE, VUOTO, (500, "{}")]), Err(ErroreGoogle::Servizio(500)));
+        assert_eq!(legge(vec![DUE, VUOTO, (200, "no")]), Err(ErroreGoogle::Formato));
+        // L'accesso scaduto a metà si rinnova, anche dopo un calendario saltato, e si ricomincia.
+        assert_eq!(legge(vec![DUE, VUOTO, (401, "{}"), TOKEN, DUE, VUOTO, VUOTO]), letti("Uno Due", 0));
+        assert_eq!(legge(vec![DUE, (403, NO), (401, "{}"), TOKEN, DUE, VUOTO, VUOTO]), letti("Uno Due", 0));
+    }
+
+    /// Il conto dei saltati arriva allo stato, per la pagina.
+    #[test]
+    fn i_calendari_saltati_arrivano_allo_stato() {
+        use crate::ponte::con_agenda::test::{prova, COLLEGATO};
+        let s = prova(COLLEGATO);
+        let t = s.adesso.get();
+        for (dopo, saltati) in [(0, 2), (900, 0)] {
+            s.giro(t + dopo);
+            let g = s.partita().unwrap();
+            s.esito(g, Ok(Impegni { letti: vec![], saltati }), false);
+            assert_eq!(s.p.google_stato("agenda"), StatoGoogle::Buono { alle: t + dopo, saltati });
+        }
+    }
+
+    /// M1: Windows può rifiutare di aprire la cassaforte una volta sola. Si ricollega alla seconda di fila.
+    #[test]
+    fn cassaforte_rotta_si_ricollega_alla_seconda() {
+        use crate::ponte::con_agenda::test::{prova, COLLEGATO};
+        for errore in [ErroreGoogle::ConcessioneScaduta, ErroreGoogle::ClientRifiutato] {
+            let s = prova(COLLEGATO);
+            let mut t = s.adesso.get();
+            let rotta = |t: i64| {
+                s.giro(t);
+                let g = s.partita().expect("una lettura");
+                s.esito(g, Err(errore), true);
+            };
+            rotta(t);
+            assert_eq!(s.voci_ricollega(), 0, "{errore:?}: la prima può passare");
+            assert_eq!(s.p.google_stato("agenda"), StatoGoogle::Fuori { alle: None, errore: ErroreGoogle::Rete });
+            // Riprova dopo un minuto; una riuscita, o un altro errore, ricomincia il conto.
+            s.giro(t + 59);
+            assert_eq!(s.partita(), None);
+            t += 60;
+            for esito in [Ok(vec![]), Err(ErroreGoogle::Rete)] {
+                s.giro(t);
+                let g = s.partita().expect("riprova");
+                s.arriva(g, esito);
+                t += 900;
+                rotta(t);
+                assert_eq!(s.voci_ricollega(), 0, "{errore:?}: non di fila");
+                t += 900;
+            }
+            rotta(t);
+            // Quella prima era `Rotta`: questa è la seconda di fila.
+            assert_eq!((s.voci_ricollega(), s.carta().1.as_str()), (1, "Ricollega Google ›"));
+
+            // Senza `Rotta` lo stesso errore vale subito.
+            let s = prova(COLLEGATO);
+            s.giro(s.adesso.get());
+            let g = s.partita().unwrap();
+            s.esito(g, Err(errore), false);
+            assert_eq!(s.voci_ricollega(), 1);
+        }
+    }
+
+    /// M1, dalla parte del thread: `Rotta` si dice, token assente e disco no.
+    #[test]
+    fn la_lettura_dice_se_la_cassaforte_e_rotta() {
+        let da = DateTime::from_timestamp(1_600_000_000, 0).unwrap();
+        let base = porta_chiusa();
+        let legge = |c: &Arc<CassaforteMemoria>| {
+            let lavoro = LavoroGoogle::Leggi {
+                lettura: Lettura { agenda: Some((da, da + Duration::from_secs(3600))), mail: false },
+                accesso: Arc::new(Accesso::vuoto()),
+                credenziali: Credenziali::Vere { client_id: ID.into(), cassaforte: c.clone() },
+            };
+            let EsitoGoogle::Letto(e) = esegui(lavoro, || api_google::finto(&base).unwrap()) else { panic!("letto") };
+            (e.rotta, e.agenda.unwrap().map(|i| i.letti.len()))
+        };
+        let c = Arc::new(CassaforteMemoria::nuova());
+        assert_eq!(legge(&c), (false, Err(ErroreGoogle::ConcessioneScaduta)), "token assente");
+        c.salva(NomeSegreto::GoogleRefresh, &segreto("1//finto")).unwrap();
+        assert_eq!(legge(&c), (false, Err(ErroreGoogle::Rete)));
+        for (errore, atteso) in [
+            (ErroreCassaforte::Rotta, (true, Err(ErroreGoogle::ConcessioneScaduta))),
+            (ErroreCassaforte::Disco, (false, Err(ErroreGoogle::Rete))),
+        ] {
+            c.fallisci_leggi(Some(errore));
+            assert_eq!(legge(&c), atteso, "{errore:?}");
+        }
+        let rotta = Cell::new(false);
+        assert!(segreto_del_client(Err(ErroreCassaforte::Rotta), &rotta).is_err() && rotta.get(), "anche il segreto del client");
+        let rotta = Cell::new(false);
+        assert!(segreto_del_client(Err(ErroreCassaforte::Disco), &rotta).is_err() && !rotta.get());
+    }
+
+    /// M3: con l'accesso morto gli impegni valgono fino alla mezzanotte del giorno in cui si sono letti.
+    #[test]
+    fn da_ricollegare_i_dati_scadono_a_mezzanotte() {
+        use crate::moduli::agenda::test::ore;
+        use crate::ponte::con_agenda::test::{prova, COLLEGATO};
+        let s = prova(COLLEGATO);
+        // Le 14:00 a Roma: la mezzanotte è fra 10 ore.
+        let t = s.adesso.get();
+        let mezzanotte = t + 10 * 3600;
+        let lunga = || vec![ore("oggi", "Oggi", t + 3600, 60), ore("notte", "Notte", mezzanotte - 600, 120)];
+        s.legge(t, lunga());
+        s.giro(t + 900);
+        let g = s.partita().unwrap();
+        s.arriva(g, Err(ErroreGoogle::ConcessioneScaduta));
+        assert_eq!(s.voci_ricollega(), 1);
+        // La carta tiene l'impegno, e invita a ricollegare.
+        assert_eq!(s.carta(), ("15:00".into(), "Oggi".into(), Some(crate::moduli::agenda::COLLEGA)));
+        s.sveglia(t + 3000);
+        assert_eq!(s.voci().len(), 1, "e avvisa ancora");
+        s.sveglia(mezzanotte - 1);
+        assert_eq!((s.voci().len(), s.in_pillola()), (0, true));
+        assert_eq!(s.carta().0, "23:50");
+        s.sveglia(mezzanotte);
+        assert!(s.p.agenda_vuota() && !s.in_pillola());
+        assert_eq!(s.carta(), ("—".into(), "Ricollega Google ›".into(), Some(crate::moduli::agenda::COLLEGA)));
+
+        // Col solo errore di rete restano, anche dopo mezzanotte.
+        let s = prova(COLLEGATO);
+        s.legge(t, lunga());
+        s.giro(t + 900);
+        let g = s.partita().unwrap();
+        s.arriva(g, Err(ErroreGoogle::Rete));
+        s.sveglia(mezzanotte);
+        assert!(s.in_pillola());
+    }
+
+    /// M6: con la finta attiva i comandi dell'account non toccano browser, rete né cassaforte.
+    #[test]
+    fn in_prova_non_si_collega() {
+        let s = scena(crate::ponte::con_agenda::test::COLLEGATO);
+        s.cassaforte.salva(NomeSegreto::GoogleRefresh, &segreto("1//vero")).unwrap();
+        s.p.google_usa_ambiente(|n| match n {
+            VAR_BASE => Some("http://127.0.0.1:9".into()),
+            VAR_TOKEN => Some("finta-1".into()),
+            crate::avvio::VAR_CARTELLA => Some("C:/prova".into()),
+            _ => None,
+        });
+        let letture = s.cassaforte.letture();
+        let prima = s.google();
+        let comandi: [(&str, &dyn Fn()); 4] = [
+            ("collega", &|| s.f.invoke_google_collega()),
+            ("scollega", &|| s.f.invoke_google_scollega()),
+            ("scegli", &|| s.f.invoke_google_scegli_file()),
+            ("file", &|| s.p.google_file_scelto(Some(Zeroizing::new(file_client("999-altro.apps.googleusercontent.com", None).into_bytes())))),
+        ];
+        for (nome, comando) in comandi {
+            s.p.google_dice("", false);
+            comando();
+            assert_eq!(s.sezione().1, "In prova non si collega.", "{nome}");
+            assert!(s.lavori.borrow().is_empty() && s.aperti.borrow().is_empty(), "{nome}");
+            assert!(s.google() == prima, "{nome}: la configurazione resta");
+        }
+        assert_eq!(s.cassaforte.letture(), letture);
+        assert_eq!(s.refresh().as_deref(), Some("1//vero"));
+        // Senza la finta «Scollega» revoca davvero.
+        s.p.google_usa_ambiente(|_| None);
+        s.f.invoke_google_scollega();
+        assert_eq!(s.revoche().len(), 1);
     }
 
     /// Una finestra di scelta alla volta; se il thread non nasce (richiamo buttato) si può riprovare.

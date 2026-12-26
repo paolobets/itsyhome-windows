@@ -39,8 +39,11 @@ pub struct ModuloAgenda {
     minuti: u32,
     stato: StatoGoogle,
     eventi: Vec<Evento>,
+    /// Quando si sono letti.
+    letti_alle: i64,
     ultimo_n: u32,
-    /// Gli impegni già avvisati, finché stanno in agenda: una voce archiviata non torna.
+    /// Gli impegni già avvisati, finché stanno in agenda o devono ancora cominciare: una voce archiviata
+    /// non torna, nemmeno se l'impegno sparisce (un calendario saltato) e ricompare.
     detti: HashSet<Chiave>,
     /// Le voci messe: numero, impegno e quando si tolgono.
     voci: Vec<(u32, Chiave, i64)>,
@@ -54,6 +57,7 @@ impl ModuloAgenda {
             minuti: 0,
             stato: StatoGoogle::DaCollegare,
             eventi: Vec::new(),
+            letti_alle: 0,
             ultimo_n: 0,
             detti: HashSet::new(),
             voci: Vec::new(),
@@ -74,7 +78,17 @@ impl ModuloAgenda {
             };
         }
         self.eventi = nuovi;
-        self.detti.retain(|c| self.eventi.iter().any(|e| e.chiave == *c));
+        self.letti_alle = (self.tempo.adesso)();
+        self.detti.retain(|c| c.inizio > self.letti_alle || self.eventi.iter().any(|e| e.chiave == *c));
+    }
+
+    /// Con l'accesso morto non si sa più se gli impegni ci sono ancora: valgono fino alla mezzanotte del
+    /// giorno in cui si sono letti.
+    fn scadi(&mut self) {
+        let l = &*self.tempo.locale;
+        if self.stato == StatoGoogle::DaRicollegare && l((self.tempo.adesso)()).date() > l(self.letti_alle).date() {
+            self.eventi.clear();
+        }
     }
 
     /// Via gli eventi; le loro voci le toglie il prossimo `voci_finite`.
@@ -217,6 +231,7 @@ impl Ponte {
     pub(super) fn agenda_voci(&self, ora: Instant) {
         let (finite, avvisi) = match self.agenda() {
             Some(mut m) => {
+                m.scadi();
                 let finite = m.voci_finite();
                 let avvisi = m.avvisi();
                 let con_link = |n| m.eventi.iter().any(|e| e.n == n && e.link().is_some());
@@ -286,7 +301,7 @@ pub(crate) mod test {
     use crate::moduli::agenda::test::{giorni, letti, ore, roma, utc};
     use crate::moduli::registro::Registro;
     use crate::moduli::{AGENTI, CASA, COLLEGAMENTI, FOCUS, PC};
-    use crate::ponte::con_google::{EsitoGoogle, EsitoLettura, LavoroGoogle};
+    use crate::ponte::con_google::{EsitoGoogle, EsitoLettura, Impegni, LavoroGoogle};
     use crate::ponte::test::{ponte_di_prova_con, Spegni};
     use crate::sistema::cassaforte::{Cassaforte, CassaforteMemoria, NomeSegreto};
     use api_google::{ErroreGoogle, Segreto};
@@ -357,8 +372,28 @@ pub(crate) mod test {
         }
 
         pub fn arriva(&self, generazione: u64, agenda: Result<Vec<EventoLetto>, ErroreGoogle>) {
-            let agenda = Some(agenda.map(|e| letti("Calendario segreto", e)));
-            self.p.google_arrivato(generazione, EsitoGoogle::Letto(EsitoLettura { agenda, mail: None }), self.ora);
+            self.esito(generazione, agenda.map(|e| Impegni { letti: letti("Calendario segreto", e), saltati: 0 }), false);
+        }
+
+        pub fn esito(&self, generazione: u64, agenda: Result<Impegni, ErroreGoogle>, rotta: bool) {
+            self.p.google_arrivato(generazione, EsitoGoogle::Letto(EsitoLettura { agenda: Some(agenda), rotta, mail: None }), self.ora);
+        }
+
+        /// La sveglia dei moduli scatta all'ora `unix`.
+        pub fn sveglia(&self, unix: i64) {
+            self.adesso.set(unix);
+            self.p.sveglia_moduli_scattata_alle(self.ora);
+        }
+
+        /// Fra quanto scatta la sveglia dei moduli, senza il margine; `None` se è ferma.
+        fn sveglia_fra(&self) -> Option<Duration> {
+            let s = &self.p.sveglia_moduli;
+            s.running().then(|| s.interval() - super::super::MARGINE_SVEGLIA)
+        }
+
+        /// L'attività data all'arbitro: la pillola può mostrare altro (la voce «Ricollega Google»).
+        pub fn in_pillola(&self) -> bool {
+            !self.p.agenda().expect("il modulo").attivita(self.ora).is_empty()
         }
 
         /// Un giro che legge questi eventi.
@@ -426,6 +461,59 @@ pub(crate) mod test {
         assert!(!matches!(s.mostra(), Mostra::Attivita { .. }), "finito");
     }
 
+    /// I2: senza la sveglia l'avviso partirebbe solo alla lettura seguente, o mai.
+    #[test]
+    fn la_sveglia_si_arma() {
+        const MIN: fn(u64) -> Option<Duration> = |m| Some(Duration::from_secs(m * 60));
+        let s = prova(COLLEGATO);
+        let t = s.adesso.get();
+        assert_eq!(s.sveglia_fra(), None, "nessun impegno");
+        s.legge(t, vec![ore("sal", "SAL", t + 3600, 60)]);
+        assert_eq!(s.sveglia_fra(), MIN(50), "10 minuti prima");
+        // «Avvisami prima»: 15 minuti, dalle Impostazioni.
+        let f = crate::FinestraImpostazioni::new().unwrap();
+        s.p.collega_google(&f);
+        f.invoke_google_cambia_avviso(3);
+        assert_eq!(s.sveglia_fra(), MIN(45));
+        f.invoke_google_cambia_avviso(0);
+        assert_eq!(s.sveglia_fra(), MIN(50), "all'inizio: prima entra in pillola");
+        // Scattata si riarma da sé, al cambio dopo.
+        s.sveglia(t + 50 * 60);
+        assert_eq!(s.sveglia_fra(), MIN(10));
+        s.p.cambia_modulo_attivo("agenda", false);
+        assert_eq!(s.sveglia_fra(), None, "spenta");
+        s.p.cambia_modulo_attivo("agenda", true);
+        s.legge(t + 51 * 60, vec![ore("sal", "SAL", t + 3600, 60)]);
+        assert_eq!(s.sveglia_fra(), MIN(9));
+        s.p.google_scollega();
+        assert_eq!(s.sveglia_fra(), None, "scollegato");
+    }
+
+    /// M2: un impegno già avvisato che sparisce e torna (un calendario saltato) non riavvisa.
+    #[test]
+    fn sparito_e_tornato_non_riavvisa() {
+        let s = prova(COLLEGATO);
+        let t = s.adesso.get();
+        let sal = |inizio| vec![ore("sal", "SAL", inizio, 60)];
+        let rilegge = |unix, eventi| {
+            s.p.google_ricomincia();
+            s.legge(unix, eventi);
+        };
+        let prima = toast();
+        s.legge(t, sal(t + 600));
+        assert_eq!((s.voci().len(), toast() - prima), (1, 1));
+        rilegge(t + 60, vec![]);
+        assert!(s.voci().is_empty());
+        rilegge(t + 120, sal(t + 600));
+        assert_eq!((s.voci().len(), toast() - prima), (0, 1), "già detto");
+        // Spostato è un altro impegno, e avvisa.
+        rilegge(t + 180, sal(t + 660));
+        assert_eq!(toast() - prima, 2);
+        // Passato l'inizio le chiavi si dimenticano.
+        rilegge(t + 5000, vec![]);
+        assert!(s.p.agenda().unwrap().detti.is_empty());
+    }
+
     /// Archiviata non torna; spostato, cancellato o spento il modulo, la voce se ne va. Il numero segue
     /// l'impegno, non il posto.
     #[test]
@@ -460,14 +548,14 @@ pub(crate) mod test {
         assert!(s.voci().is_empty(), "cancellato");
         // Spento il modulo: via voci, eventi e attività, e un esito tardivo non li rimette.
         s.p.google_ricomincia();
-        s.legge(t + 8510, vec![sal(t + 9000)]);
+        s.legge(t + 8510, vec![sal(t + 9060)]);
         assert_eq!(s.voci().len(), 1);
         s.p.google_ricomincia();
         s.giro(t + 8515);
         let g = s.partita().unwrap();
         s.p.cambia_modulo_attivo("agenda", false);
         assert!(s.voci().is_empty() && !matches!(s.mostra(), Mostra::Attivita { .. }));
-        s.arriva(g, Ok(vec![sal(t + 9000)]));
+        s.arriva(g, Ok(vec![sal(t + 9060)]));
         assert!(s.voci().is_empty() && s.p.agenda().unwrap().eventi.is_empty());
         s.p.cambia_modulo_attivo("agenda", true);
         s.giro(t + 8520);
