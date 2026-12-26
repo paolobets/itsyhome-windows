@@ -19,7 +19,7 @@ rustls-native-certs = "0.8"
 url = "=2.5.8"
 # Azzera i segreti senza che il compilatore lo tolga: già nel Cargo.lock.
 zeroize = "1"
-# Per il collegamento OAuth (li usa il Task 3), già nel Cargo.lock: casuale e SHA-256; base64url di
+# Per il collegamento OAuth (`collegamento`), già nel Cargo.lock: casuale e SHA-256; base64url di
 # state, challenge e `id_token`; confronto dello state a tempo costante.
 ring = "0.17"
 base64 = "0.23"

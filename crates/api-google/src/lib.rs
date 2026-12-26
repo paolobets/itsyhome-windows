@@ -4,14 +4,20 @@
 //! - `chiamate`: l'elenco chiuso delle richieste: metodo, host, percorso, parametri e tetto.
 //! - `client`: l'unico punto che usa la rete.
 //! - `modello`: le risposte, nei soli campi che servono.
+//! - `file_client`: il file JSON del client, scelto da Paolo.
+//! - `collegamento`: il consenso nel browser, il ritorno su 127.0.0.1 e l'access token in memoria.
 
 pub mod chiamate;
 pub mod client;
+pub mod collegamento;
+pub mod file_client;
 pub mod modello;
 pub mod segreto;
 
 pub use chiamate::{Chiamata, Client, Etichetta, IdCalendario};
 pub use client::{finto, google, ClientGoogle, ErroreGoogle};
+pub use collegamento::{collega, Accesso, Attesa, Codice, Collegato, ErroreCollegamento, Limiti};
+pub use file_client::{leggi_file_client, ErroreFile};
 pub use modello::{CalendarioLetto, EventoLetto, QuandoLetto, RispostaToken};
 pub use segreto::Segreto;
 
