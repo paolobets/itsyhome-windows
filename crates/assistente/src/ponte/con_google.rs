@@ -330,6 +330,11 @@ fn leggi_agenda(rete: &ClientGoogle, token: &Segreto, (da, a): (DateTime<Utc>, D
     calendari.into_iter().map(|c| rete.eventi(token, &c.id, da, a).map(|e| (c, e))).collect()
 }
 
+/// Un segreto del client che non si legge più non torna da solo: va scelto di nuovo il file.
+fn segreto_del_client(letto: Result<Option<Segreto>, ErroreCassaforte>) -> Result<Option<Segreto>, ErroreGoogle> {
+    letto.map_err(|e| if e == ErroreCassaforte::Rotta { ErroreGoogle::ClientRifiutato } else { ErroreGoogle::Rete })
+}
+
 /// Un access token nuovo. Il refresh token si legge qui, e solo qui; se manca o non si legge più è come
 /// se Google lo rifiutasse, un errore del disco invece può passare.
 fn rinnova(rete: &ClientGoogle, client_id: &str, cassaforte: &dyn Cassaforte) -> Result<api_google::RispostaToken, ErroreGoogle> {
@@ -337,9 +342,8 @@ fn rinnova(rete: &ClientGoogle, client_id: &str, cassaforte: &dyn Cassaforte) ->
     if cassaforte_da_ricollegare(&letto) {
         return Err(ErroreGoogle::ConcessioneScaduta);
     }
-    let (Ok(Some(refresh)), Ok(segreto)) = (letto, cassaforte.leggi(NomeSegreto::GoogleClient)) else {
-        return Err(ErroreGoogle::Rete);
-    };
+    let Ok(Some(refresh)) = letto else { return Err(ErroreGoogle::Rete) };
+    let segreto = segreto_del_client(cassaforte.leggi(NomeSegreto::GoogleClient))?;
     let client = Client { id: client_id.to_owned(), segreto };
     rete.token(&Chiamata::Rinnovo { client: &client, refresh: &refresh })
 }
@@ -481,6 +485,7 @@ impl Ponte {
     }
 
     /// Dal giro da 5 s dei servizi (D11). `inattivo`: da quanto Paolo non tocca il PC, se si sa.
+    #[cfg_attr(not(windows), allow(dead_code))] // la chiama solo `servizi`, su Windows
     pub fn google_controlla(&self, inattivo: Option<Duration>) {
         self.google_controlla_alle(adesso_unix(), Instant::now(), inattivo);
     }
@@ -962,8 +967,9 @@ impl Ponte {
                 _ => {}
             }
         }
-        // Ricollegando lo stesso account gli impegni restano, e quelli già avvisati non si ripetono.
-        self.google_account_cambiato(stesso);
+        // Ricollegando lo stesso account gli impegni restano, e quelli già avvisati non si ripetono; senza
+        // più il permesso dell'Agenda no.
+        self.google_account_cambiato(stesso && agenda);
         self.google_dice("", false);
         self.google_fuoco_alla_finestra();
         None
@@ -2372,6 +2378,13 @@ mod test {
             s.p.google_collegato(&s.p.google_mezzi().unwrap(), c);
             assert_eq!((s.voci().len(), !s.p.agenda_vuota(), toast() - prima), (usize::from(restano), restano, 0), "{email}");
         }
+        // Lo stesso account, ma questa volta senza il permesso dell'Agenda.
+        let s = prova(COLLEGATO);
+        let t = s.adesso.get();
+        s.legge(t, vec![ore("sal", "SAL", t + 300, 60)]);
+        s.p.google_collegato(&s.p.google_mezzi().unwrap(), collegato("r2", false, true));
+        assert!(s.voci().is_empty() && s.p.agenda_vuota());
+        assert_eq!(s.carta().1, "Autorizza l'Agenda ›");
     }
 
     /// Review 4, test di sicurezza: il server finto vale solo in prova, non riceve mai un token vero e non
@@ -2463,6 +2476,9 @@ mod test {
         c.fallisci(Some(ErroreCassaforte::Disco));
         assert_eq!(legge(MORTA), Err(ErroreGoogle::Rete), "il disco può passare");
         c.fallisci(None);
+        for (errore, atteso) in [(ErroreCassaforte::Rotta, ErroreGoogle::ClientRifiutato), (ErroreCassaforte::Disco, ErroreGoogle::Rete)] {
+            assert_eq!(segreto_del_client(Err(errore)).err(), Some(atteso), "{errore:?}");
+        }
         let (base, google) = server(1, 400, r#"{"error":"invalid_grant"}"#);
         assert_eq!(legge(&base), Err(ErroreGoogle::ConcessioneScaduta));
         google.join().unwrap();
