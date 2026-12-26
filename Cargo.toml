@@ -8,3 +8,11 @@ opt-level = "s"
 lto = true
 codegen-units = 1
 strip = true
+
+# Compilazioni di sviluppo leggere sul disco: restano file e righe negli errori,
+# non le variabili nel debugger; niente simboli per le dipendenze.
+[profile.dev]
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+debug = false

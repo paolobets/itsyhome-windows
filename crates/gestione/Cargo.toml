@@ -12,7 +12,9 @@ path = "src/main.rs"
 
 [dependencies]
 gestione-protocollo = { path = "../gestione-protocollo" }
-slint = { version = "=1.18.1", features = ["renderer-skia", "unstable-winit-030", "raw-window-handle-06"] }
+# Le funzioni di serie di Slint meno `renderer-femtovg`: qui disegna solo Skia software, e femtovg
+# porterebbe wgpu e naga (compilazioni ed eseguibile più grandi) senza essere mai usato.
+slint = { version = "=1.18.1", default-features = false, features = ["std", "backend-default", "renderer-software", "accessibility", "compat-1-2", "system-tray", "renderer-skia", "unstable-winit-030", "raw-window-handle-06"] }
 wry = "=0.57.2"
 
 [build-dependencies]
