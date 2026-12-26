@@ -1,5 +1,5 @@
 //! L'Agenda nel ponte (H3, Task 5; spec §4.7): il modulo con una vita sua ([`ModuloAgenda`], che
-//! implementa `moduli::modulo::Modulo`), le voci «Evento tra poco» e le azioni di carta e voci. Quando
+//! implementa `moduli::modulo::Modulo`), le voci «Impegno tra poco» e le azioni di carta e voci. Quando
 //! e come si legge lo decide `con_google`; che cosa si mostra lo dicono le funzioni pure di
 //! `moduli::agenda`.
 //!
@@ -38,7 +38,7 @@ pub struct Tempo {
 pub struct ModuloAgenda {
     tempo: Tempo,
     acceso: bool,
-    /// «Avvisami prima di un impegno»: 0 = all'inizio.
+    /// «Quando avvisarti di un impegno»: 0 = all'inizio.
     minuti: u32,
     stato: StatoGoogle,
     eventi: Vec<Evento>,

@@ -8,9 +8,12 @@
 //! Un account è il `sub` di Google, confrontato esatto: l'email può cambiare. Non esce mai di qui, e
 //! nessun tipo di questo file ha `Debug`.
 
-pub(super) const SCOLLEGATO_NO: &str = "Scollegato da isola. Non sono riuscito a revocare l'accesso: toglilo da myaccount.google.com › Sicurezza › App di terze parti.";
-pub(super) const RIMASTO: &str = "Non sono riuscito a revocare un accesso di prima: toglilo da myaccount.google.com › Sicurezza › App di terze parti.";
-pub(super) const FORSE: &str = "Se hai usato un altro account Google, il suo accesso può essere rimasto: toglilo da myaccount.google.com › Sicurezza › App di terze parti.";
+pub(super) const SCOLLEGATO_NO: &str =
+    "Scollegato da isola, ma l'accesso su Google può essere rimasto. Toglilo dalla pagina del tuo account Google, fra le app collegate.";
+pub(super) const RIMASTO: &str =
+    "L'accesso di prima può essere rimasto su Google. Toglilo dalla pagina del tuo account Google, fra le app collegate.";
+pub(super) const FORSE: &str =
+    "Se hai usato un altro account Google, il suo accesso può essere rimasto. Toglilo dalla pagina del tuo account Google, fra le app collegate.";
 
 /// Che cosa fare di un accesso che isola non tiene.
 #[derive(PartialEq)]
@@ -115,14 +118,18 @@ impl Revoche {
         self.forse = false;
     }
 
-    /// Che cosa dire adesso, vuoto se nulla: ogni frase una volta. Quella di «Scollega» solo finché la
+    /// Se può essere rimasto un accesso di un altro account; vuoto se no. Non è un errore: sta per conto suo.
+    pub(super) fn dubbio(&self) -> &'static str {
+        if self.forse { FORSE } else { "" }
+    }
+
+    /// Quali revoche non sono riuscite, vuoto se nessuna: ogni frase una volta. Quella di «Scollega» solo finché la
     /// sua generazione è quella di adesso; dopo, «Scollegato da isola» potrebbe non essere più vero.
     pub(super) fn frasi(&self, generazione: u64) -> String {
         let di_adesso = |m: &Motivo| *m == Motivo::Scollega(generazione);
         let quali = [
             (self.rimaste.iter().any(|(m, _)| di_adesso(m)), SCOLLEGATO_NO),
             (self.rimaste.iter().any(|(m, _)| !di_adesso(m)), RIMASTO),
-            (self.forse, FORSE),
         ];
         let frasi: Vec<&str> = quali.iter().filter(|(si, _)| *si).map(|(_, f)| *f).collect();
         frasi.join(" ")
@@ -165,6 +172,20 @@ mod test {
         assert_eq!(r.frasi(4), RIMASTO, "dopo, «Scollegato da isola» può non essere vero");
     }
 
+    /// Il dubbio sta per conto suo: non è un errore.
+    #[test]
+    fn frasi_degli_accessi_rimasti() {
+        let dove = "Toglilo dalla pagina del tuo account Google, fra le app collegate.";
+        assert_eq!(SCOLLEGATO_NO, format!("Scollegato da isola, ma l'accesso su Google può essere rimasto. {dove}"));
+        assert_eq!(RIMASTO, format!("L'accesso di prima può essere rimasto su Google. {dove}"));
+        assert_eq!(FORSE, format!("Se hai usato un altro account Google, il suo accesso può essere rimasto. {dove}"));
+        let mut r = Revoche::default();
+        r.forse();
+        assert_eq!((r.frasi(0).as_str(), r.dubbio()), ("", FORSE));
+        r.lette();
+        assert_eq!(r.dubbio(), "");
+    }
+
     #[test]
     fn avvisi_letti_o_risolti() {
         let conto = |c: &str| Some(c.to_owned());
@@ -174,14 +195,14 @@ mod test {
         assert_eq!(r.frasi(0), RIMASTO, "una volta sola");
         r.rimasta(Motivo::Scollega(0), conto("2"));
         r.forse();
-        assert_eq!(r.frasi(0), format!("{SCOLLEGATO_NO} {RIMASTO} {FORSE}"));
+        assert_eq!((r.frasi(0), r.dubbio()), (format!("{SCOLLEGATO_NO} {RIMASTO}"), FORSE));
         // Una revoca riuscita dello stesso account li risolve; di un altro o ignoto no.
         for (account, resta) in [(None, true), (conto(""), true), (conto("2"), true), (conto("1"), false)] {
             let n = r.parte(Motivo::Scarto, account);
             r.finita(n, EsitoRevoca::Revocato);
             assert_eq!(r.frasi(0).contains(RIMASTO), resta);
         }
-        assert_eq!(r.frasi(0), FORSE);
+        assert_eq!((r.frasi(0).as_str(), r.dubbio()), ("", FORSE));
         r.lette();
         assert_eq!(r.frasi(0), "");
     }

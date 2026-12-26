@@ -130,6 +130,9 @@ impl Ponte {
                 self.google_modulo_da_capo(id);
                 self.mail_segui();
             }
+            // Un permesso che manca conta solo per un modulo acceso.
+            #[cfg(any(windows, test))]
+            self.google_riempi_aperta();
             // Spento, le sue attività spariscono dalla pillola e la sua sveglia non serve più.
             let ora = Instant::now();
             self.aggiorna_umore_a(ora);

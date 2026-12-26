@@ -634,7 +634,7 @@ pub fn voce_google_ricollega(ora: Instant) -> Voce {
     }
 }
 
-/// Le voci «Evento tra poco» (H3, D18): `agenda.evento.<n>`, col numero dell'impegno e nient'altro (D19).
+/// Le voci «Impegno tra poco» (H3, D18): `agenda.evento.<n>`, col numero dell'impegno e nient'altro (D19).
 #[cfg(any(windows, test))]
 pub const PREFISSO_AGENDA: &str = "agenda.evento.";
 /// «Apri» l'impegno in Google Calendar. Non è [`PULSANTE_APRI`], che dalla pillola apre il pannello.

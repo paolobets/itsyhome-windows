@@ -42,7 +42,7 @@ use api_google::{
     leggi_file_client, Accesso, Attesa, CalendarioLetto, Chiamata, Client, ClientGoogle, Collegato, ErroreGoogle, Etichetta, EventoLetto, Limiti,
     NonCollegato, Scartato, Segreto,
 };
-use casa_core::config::{ConfigGoogle, FRASE_NON_LETTA};
+use casa_core::config::{Config, ConfigGoogle, FRASE_NON_LETTA};
 use chrono::{DateTime, Utc};
 use std::cell::{Cell, RefCell};
 use std::io::Read;
@@ -53,13 +53,13 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 use zeroize::Zeroizing;
 
-/// I minuti di «Avvisami prima di un impegno», nell'ordine del selettore.
+/// I minuti di «Quando avvisarti di un impegno», nell'ordine del selettore.
 const MINUTI: [u32; 4] = [0, 5, 10, 15];
 /// Quanto si legge al più del file scelto: un byte oltre il tetto di `leggi_file_client`, che lo rifiuta.
 const LETTURA_FILE: u64 = 64 * 1024 + 1;
 
 const BROWSER_NO: &str = "Non riesco ad aprire il browser.";
-const ANNULLATO: &str = "Hai annullato il collegamento.";
+const ANNULLATO: &str = "Collegamento annullato.";
 const FILE_NON_LETTO: &str = "Non riesco a leggere il file scelto.";
 const FILE_NON_SALVATO: &str = "Non riesco a salvare il file del client: non è cambiato nulla.";
 const CLIENT_NON_LETTO: &str = "Non riesco a leggere il file del client salvato. Riprova.";
@@ -69,12 +69,13 @@ const ACCESSO_NON_SALVATO_RESTA: &str = "Non riesco a salvare l'accesso su quest
 const IN_PROVA: &str = "In prova non si collega.";
 const ACCESSO_NON_SALVATO_RICOLLEGA: &str = "Non riesco a salvare l'accesso su questo PC: l'account è ancora da ricollegare.";
 const FINISCO: &str = "Finisco di togliere l'accesso di prima…";
+const COLLEGATO: &str = "Collegato.";
 const REVOCO: &str = "Scollegato da isola. Tolgo l'accesso anche da Google…";
 const SCOLLEGATO: &str = "Scollegato.";
 const SCOLLEGATO_FILE_RIMASTO: &str = "Scollegato. Il file dell'accesso non si è potuto cancellare, ma non vale più.";
 const FILE_RIMASTO: &str = "Il file dell'accesso su questo PC non si è potuto cancellare: riprovo al prossimo avvio.";
-const MAIL_NO: &str = "La Mail non è stata autorizzata: ricollega e lascia la casella spuntata.";
-const AGENDA_NO: &str = "L'Agenda non è stata autorizzata: ricollega e lascia le caselle spuntate.";
+const MAIL_NO: &str = "Manca il permesso per la Mail. Per averlo, ricollega e lascia spuntata la sua casella.";
+const AGENDA_NO: &str = "Manca il permesso per l'Agenda. Per averlo, ricollega e lascia spuntate le sue caselle.";
 const INTERROTTO: &str = "Il collegamento si è interrotto. Riprova.";
 
 /// Una frase da mostrare: solo costanti, mai un testo che arriva da fuori.
@@ -538,19 +539,19 @@ fn permesso(c: &ConfigGoogle, modulo: &str) -> bool {
     }
 }
 
-/// Collegato, ma manca un permesso (D6): che cosa fare. Vuoto se non manca nulla.
-fn frase_permessi(c: &ConfigGoogle) -> String {
-    let mancano = [(c.agenda, AGENDA_NO), (c.mail, MAIL_NO)];
-    let frasi: Vec<&str> = mancano.iter().filter(|(dato, _)| c.collegato && !dato).map(|(_, f)| *f).collect();
+/// Collegato, ma a un modulo acceso manca il permesso (D6): che cosa fare. Vuoto se non manca nulla.
+fn frase_permessi(c: &Config) -> String {
+    let mancano = [(c.google.agenda, AGENDA.id, AGENDA_NO), (c.google.mail, MAIL.id, MAIL_NO)];
+    let frasi: Vec<&str> = mancano.iter().filter(|(dato, id, _)| c.google.collegato && !dato && attivo(&c.moduli, id)).map(|(_, _, f)| *f).collect();
     frasi.join(" ")
 }
 
 fn riga_account(c: &ConfigGoogle, browser: bool, da_ricollegare: bool) -> String {
     if browser {
-        return "In attesa del browser…".into();
+        return "In attesa del browser… Se Google mostra un errore, premi Annulla.".into();
     }
     if !c.collegato {
-        return "Non collegato".into();
+        return if c.client_id.is_empty() { "Prima scegli il file del client." } else { "Non collegato" }.into();
     }
     if da_ricollegare {
         return format!("{} · da ricollegare", c.email);
@@ -908,7 +909,7 @@ impl Ponte {
         if self.google_bloccato() {
             return;
         }
-        let id = self.casa.con_config(|c| c.google.client_id.clone());
+        let (id, email) = self.casa.con_config(|c| (c.google.client_id.clone(), c.google.email.clone()));
         let segreto = match m.cassaforte.leggi(NomeSegreto::GoogleClient) {
             Ok(segreto) => segreto,
             Err(ErroreCassaforte::Rotta) => return self.google_dice(CLIENT_ILLEGGIBILE, true),
@@ -923,7 +924,9 @@ impl Ponte {
         *self.google.ferma.borrow_mut() = Some(ferma.clone());
         self.google_dice("", false);
         let apri = self.apri_url.borrow().clone();
-        let aperto = apri(&attesa.indirizzo());
+        // Ricollegando, Google propone l'account di prima; per usarne un altro c'è «Scollega».
+        let indirizzo = if self.google.da_ricollegare.get() { attesa.indirizzo_per(&email) } else { attesa.indirizzo() };
+        let aperto = apri(&indirizzo);
         // Aprendo il browser Windows può far girare altri eventi: un «Annulla» arrivato lì vale.
         if generazione != self.google.generazione.get() {
             return;
@@ -1033,7 +1036,8 @@ impl Ponte {
             Err((FraseErrore(frase), scartato)) => {
                 if adesso {
                     self.google.ferma.borrow_mut().take();
-                    self.google_dice(frase, true);
+                    // Il rifiuto è una scelta di Paolo, come «Annulla».
+                    self.google_dice(frase, frase != ANNULLATO);
                 }
                 scartato
             }
@@ -1128,7 +1132,7 @@ impl Ponte {
         // Ricollegando lo stesso account impegni e numeri restano, e ciò che è già avvisato non si ripete;
         // senza più il loro permesso no.
         self.google_account_cambiato(stesso && agenda, stesso && mail);
-        self.google_dice("", false);
+        self.google_dice(COLLEGATO, false);
         self.google_fuoco_alla_finestra();
         None
     }
@@ -1138,6 +1142,9 @@ impl Ponte {
     pub(super) fn google_da_ricollegare(&self, ora: Instant) {
         if !self.casa.con_config(|c| c.google.collegato) || self.google.da_ricollegare.replace(true) {
             return;
+        }
+        if self.google.riga.get().0 == COLLEGATO {
+            self.google.riga.set(("", false));
         }
         self.metti_voce_tipo_alle(voce_google_ricollega(ora), Some(TipoAvviso::GoogleRicollega), true, ora);
         self.agenda_segui(ora);
@@ -1168,6 +1175,7 @@ impl Ponte {
         f.on_google_scegli_file(col_ponte(Ponte::google_scegli_file));
         f.on_google_collega(col_ponte(Ponte::google_collega));
         f.on_google_annulla(col_ponte(Ponte::google_annulla));
+        f.on_google_chiedi_scollega(col_ponte(Ponte::google_chiedi_scollega));
         f.on_google_scollega(col_ponte(Ponte::google_scollega));
         f.on_google_cambia_avviso(|i| {
             if let Some(p) = super::ponte() {
@@ -1176,7 +1184,7 @@ impl Ponte {
         });
     }
 
-    /// «Avvisami prima di un impegno»: una posizione fuori elenco si ignora.
+    /// «Quando avvisarti di un impegno»: una posizione fuori elenco si ignora.
     fn google_cambia_avviso(&self, posizione: i32) {
         if let Some(minuti) = usize::try_from(posizione).ok().and_then(|i| MINUTI.get(i)) {
             self.casa.aggiorna_config(|c| c.google.avviso_min = *minuti);
@@ -1185,30 +1193,52 @@ impl Ponte {
         self.google_riempi_aperta();
     }
 
+    /// «Scollega»: prima la conferma, se si può scollegare.
+    pub fn google_chiedi_scollega(&self) {
+        if self.google_bloccato() || !self.casa.con_config(|c| c.google.collegato) {
+            return;
+        }
+        if let Some(f) = self.finestra.borrow().upgrade() {
+            f.set_google_conferma(true);
+        }
+    }
+
+    /// Ridisegna la sezione. Dopo ogni cambiamento dell'account: chiude anche una conferma che non vale più.
     fn google_riempi(&self, f: &FinestraImpostazioni) {
-        let c = self.casa.con_config(|c| c.google.clone());
+        let (c, permessi) = self.casa.con_config(|c| (c.google.clone(), frase_permessi(c)));
         let attesa = self.google_in_attesa();
         let browser = self.google.ferma.borrow().is_some();
         let da_ricollegare = self.google.da_ricollegare.get();
         // Mentre ci si ricollega il permesso che manca non si ripete.
-        let permessi = if attesa { String::new() } else { frase_permessi(&c) };
+        let permessi = if attesa { String::new() } else { permessi };
         let (frase, errore) = match self.google.riga.get() {
-            ("", _) => (permessi.as_str(), !permessi.is_empty()),
+            ("" | COLLEGATO, _) if !permessi.is_empty() => (permessi.as_str(), false),
             riga => riga,
         };
-        f.set_google_client(if c.client_id.is_empty() { "Nessuno" } else { "Scelto" }.into());
+        let client = match (c.client_id.is_empty(), c.collegato) {
+            (true, _) => "Nessuno. È il file JSON che scarichi da Google Cloud.",
+            (false, false) => "Scelto",
+            (false, true) => "Scelto. Se ne scegli un altro, l'account si scollega.",
+        };
+        f.set_google_client(client.into());
         f.set_google_con_client(!c.client_id.is_empty());
         f.set_google_account(riga_account(&c, browser, da_ricollegare).into());
         f.set_google_collegato(c.collegato);
         f.set_google_ricollega(da_ricollegare || !permessi.is_empty());
+        f.set_google_scaduto(da_ricollegare);
         f.set_google_attesa(attesa);
+        if !c.collegato || attesa {
+            f.set_google_conferma(false);
+        }
         f.set_google_esito(frase.into());
         f.set_google_esito_errore(errore);
-        f.set_google_rimasto(self.google.revoche.borrow().frasi(self.google.generazione.get()).into());
+        let revoche = self.google.revoche.borrow();
+        f.set_google_rimasto(revoche.frasi(self.google.generazione.get()).into());
+        f.set_google_forse(revoche.dubbio().into());
         f.set_google_avviso(MINUTI.iter().position(|m| *m == c.avviso_min).unwrap_or(2) as i32);
     }
 
-    fn google_riempi_aperta(&self) {
+    pub(super) fn google_riempi_aperta(&self) {
         if let Some(f) = self.finestra.borrow().upgrade() {
             self.google_riempi(&f);
         }
@@ -1229,6 +1259,9 @@ impl Ponte {
         if self.finestra.borrow().upgrade().is_some_and(|f| f.get_sezione() == SEZIONE_GOOGLE) {
             self.google.revoche.borrow_mut().lette();
         }
+        if let Some(f) = self.finestra.borrow().upgrade() {
+            f.set_google_conferma(false);
+        }
         self.google.riga.set(("", false));
     }
 }
@@ -1236,6 +1269,7 @@ impl Ponte {
 #[cfg(test)]
 pub(crate) mod test {
     use super::*;
+    use api_google::ErroreCollegamento;
     use crate::attenzione::{PULSANTE_HO_CAPITO, PULSANTE_RICOLLEGA};
     use crate::finestra_impostazioni::punto_in_attesa;
     use crate::ponte::google_revoche::{FORSE, RIMASTO, SCOLLEGATO_NO};
@@ -1376,8 +1410,9 @@ pub(crate) mod test {
             (f.get_google_account().into(), f.get_google_esito().into(), f.get_google_esito_errore(), f.get_google_attesa())
         }
 
+        /// Gli avvisi delle revoche: prima gli errori, poi il dubbio.
         fn rimasto(&self) -> String {
-            self.f.get_google_rimasto().into()
+            format!("{} {}", self.f.get_google_rimasto(), self.f.get_google_forse()).trim().to_owned()
         }
 
         /// L'access token in memoria, se c'è.
@@ -1415,6 +1450,13 @@ pub(crate) mod test {
                     _ => panic!("non è una revoca"),
                 })
                 .collect()
+        }
+
+        /// Le revoche partite riescono tutte.
+        fn revoca_tutto(&self) {
+            for (n, ..) in self.revoche() {
+                self.arriva(n, EsitoGoogle::Revocato(EsitoRevoca::Revocato));
+            }
         }
 
         /// Un file del client scritto nella cartella di prova e scelto.
@@ -1463,7 +1505,7 @@ pub(crate) mod test {
             s.p.righe_avvisi.iter().any(|r| r.id.as_str() == "google-ricollega")
         };
         assert!(!riga_avviso(&s));
-        assert_eq!((s.f.get_google_client().as_str(), s.f.get_google_con_client()), ("Nessuno", false));
+        assert_eq!((s.f.get_google_client().as_str(), s.f.get_google_con_client()), ("Nessuno. È il file JSON che scarichi da Google Cloud.", false));
         s.f.invoke_google_collega();
         assert!(s.lavori.borrow().is_empty() && s.aperti.borrow().is_empty(), "senza file del client non parte");
 
@@ -1473,7 +1515,7 @@ pub(crate) mod test {
         assert_eq!(riga_avviso(&s), cfg!(windows), "con un client «Ricollega Google» ha la sua riga in Avvisi");
 
         s.f.invoke_google_collega();
-        assert_eq!(s.sezione(), ("In attesa del browser…".into(), String::new(), false, true));
+        assert_eq!(s.sezione(), ("In attesa del browser… Se Google mostra un errore, premi Annulla.".into(), String::new(), false, true));
         s.f.invoke_google_collega();
         assert_eq!(s.aperti.borrow().len(), 1, "una volta sola");
         assert!(s.aperti.borrow()[0].starts_with("https://accounts.google.com/"));
@@ -1488,7 +1530,7 @@ pub(crate) mod test {
         let c = s.google();
         assert_eq!((c.collegato, c.email.as_str(), c.agenda, c.mail), (true, EMAIL, true, true));
         assert!(c.collegato_il > 0);
-        assert_eq!(s.sezione(), (format!("{EMAIL} · Agenda ✓ · Mail ✓"), String::new(), false, false));
+        assert_eq!(s.sezione(), (format!("{EMAIL} · Agenda ✓ · Mail ✓"), "Collegato.".into(), false, false));
         assert!(s.f.get_google_collegato() && !s.f.get_google_ricollega());
         assert!(s.lavori.borrow().is_empty(), "nessuna revoca");
         let file = s.file_con(EMAIL);
@@ -1590,7 +1632,7 @@ pub(crate) mod test {
         s.arriva(g, EsitoGoogle::Revocato(EsitoRevoca::NonRiuscita));
         assert_eq!(
             s.rimasto(),
-            "Scollegato da isola. Non sono riuscito a revocare l'accesso: toglilo da myaccount.google.com › Sicurezza › App di terze parti."
+            SCOLLEGATO_NO
         );
         assert_eq!(s.sezione().1, "", "una frase sola");
         assert_eq!((s.google().client_id.as_str(), s.client().as_deref()), (ID, Some("finto-segreto")), "il client resta");
@@ -1639,7 +1681,7 @@ pub(crate) mod test {
         assert_eq!(revoche.iter().map(|r| r.1.as_str()).collect::<Vec<_>>(), ["r1"]);
         assert_eq!(revoche[0].2.refresh.as_deref(), Some("r2"), "si revoca dopo aver salvato");
         s.arriva(revoche[0].0, EsitoGoogle::Revocato(EsitoRevoca::Revocato));
-        assert_eq!((s.sezione().1.as_str(), s.rimasto().as_str(), s.google().collegato), ("", "", true));
+        assert_eq!((s.sezione().1.as_str(), s.rimasto().as_str(), s.google().collegato), ("Collegato.", "", true));
 
         // Se non riesce si dice, accanto a ciò che manca all'account nuovo (D6).
         let (g, _) = s.parte();
@@ -1693,7 +1735,7 @@ pub(crate) mod test {
             s.cassaforte.fallisci_leggi(None);
             assert!(s.lavori.borrow().is_empty());
             assert_eq!((s.refresh().as_deref(), s.google().email.as_str()), (Some("r2"), ALTRO));
-            assert_eq!((s.sezione().1.as_str(), s.rimasto().as_str()), ("", RIMASTO));
+            assert_eq!((s.sezione().1.as_str(), s.rimasto().as_str()), ("Collegato.", RIMASTO));
         }
     }
 
@@ -1848,7 +1890,7 @@ pub(crate) mod test {
             s.arriva(g, EsitoGoogle::Revocato(esito));
             assert_eq!(s.aperti.borrow().len(), prima + 1, "poi parte da solo");
             assert!(matches!(s.lavori.borrow().last(), Some((_, LavoroGoogle::Collega { .. }, _))));
-            assert_eq!(s.sezione(), ("In attesa del browser…".into(), String::new(), false, true));
+            assert_eq!(s.sezione(), ("In attesa del browser… Se Google mostra un errore, premi Annulla.".into(), String::new(), false, true));
             assert_eq!(s.rimasto(), if esito == EsitoRevoca::Revocato { "" } else { RIMASTO });
         }
         // «Annulla» anche lì: il browser non si apre più.
@@ -2027,7 +2069,7 @@ pub(crate) mod test {
         });
         let prima = s.google();
         type Comando = fn(&Scena);
-        let comandi: [(&str, Comando); 8] = [
+        let comandi: [(&str, Comando); 9] = [
             ("scegli il file", |s| s.f.invoke_google_scegli_file()),
             ("file nuovo", |s| s.sceglie(&file_client("999-altro.apps.googleusercontent.com", Some("nuovo")))),
             ("file senza segreto", |s| s.sceglie(&file_client(ID, None))),
@@ -2043,6 +2085,10 @@ pub(crate) mod test {
                 assert_eq!(s.rimasto(), FORSE, "Google l'ha concesso: si dice dove toglierlo");
             }),
             ("collegamento tardivo", |s| s.arriva(u64::MAX, di(ALTRO, "r3"))),
+            ("chiedi di scollegare", |s| {
+                s.f.invoke_google_chiedi_scollega();
+                assert!(!s.f.get_google_conferma(), "la frase esce prima della conferma");
+            }),
             ("scollega", |s| s.f.invoke_google_scollega()),
         ];
         for (nome, comando) in comandi {
@@ -2153,7 +2199,7 @@ pub(crate) mod test {
         let (g, ferma) = s.parte();
         s.f.invoke_google_annulla();
         assert!(ferma.load(Ordering::SeqCst));
-        assert_eq!(s.sezione(), ("Non collegato".into(), "Hai annullato il collegamento.".into(), false, false));
+        assert_eq!(s.sezione(), ("Non collegato".into(), "Collegamento annullato.".into(), false, false));
         s.arriva(g, EsitoGoogle::Collegato(Ok(collegato("tardivo", true, true))));
         nulla_di_scritto(&s);
         let revoche = s.revoche();
@@ -2166,7 +2212,7 @@ pub(crate) mod test {
         s.f.invoke_google_annulla();
         let (nuova, ferma) = s.parte();
         s.arriva(vecchia, non_collegato(ANNULLATO, None));
-        assert_eq!(s.sezione(), ("In attesa del browser…".into(), String::new(), false, true));
+        assert_eq!(s.sezione(), ("In attesa del browser… Se Google mostra un errore, premi Annulla.".into(), String::new(), false, true));
 
         // Un file nuovo a metà.
         s.sceglie(&file_client("999-altro.apps.googleusercontent.com", None));
@@ -2180,7 +2226,7 @@ pub(crate) mod test {
         // «Annulla» senza nulla in corso non dice nulla.
         s.collega("r1");
         s.f.invoke_google_annulla();
-        assert_eq!((s.sezione().1.as_str(), s.google().collegato), ("", true));
+        assert_eq!((s.sezione().1.as_str(), s.google().collegato), ("Collegato.", true));
     }
 
     /// Un collegamento che non riesce lascia l'account di prima e lo dice nella sezione.
@@ -2262,8 +2308,8 @@ pub(crate) mod test {
 
     #[test]
     fn permesso_non_dato_si_dice() {
-        let mail = "La Mail non è stata autorizzata: ricollega e lascia la casella spuntata.";
-        let agenda = "L'Agenda non è stata autorizzata: ricollega e lascia le caselle spuntate.";
+        let mail = "Manca il permesso per la Mail. Per averlo, ricollega e lascia spuntata la sua casella.";
+        let agenda = "Manca il permesso per l'Agenda. Per averlo, ricollega e lascia spuntate le sue caselle.";
         let s = scena(CON_CLIENT);
         for (a, m, esito, riga) in [
             (true, false, mail.to_owned(), "Agenda ✓ · Mail non autorizzata"),
@@ -2272,11 +2318,134 @@ pub(crate) mod test {
         ] {
             let (g, _) = s.parte();
             s.arriva(g, EsitoGoogle::Collegato(Ok(collegato("r1", a, m))));
-            assert_eq!(s.sezione(), (format!("{EMAIL} · {riga}"), esito, true, false));
+            assert_eq!(s.sezione(), (format!("{EMAIL} · {riga}"), esito, false, false), "non è un errore");
             assert!(s.f.get_google_ricollega() && s.f.get_google_collegato());
         }
         s.collega("r2");
-        assert_eq!(s.sezione().1, "");
+        assert_eq!(s.sezione().1, "Collegato.");
+    }
+
+    /// Un permesso negato apposta, col modulo spento, non si rimprovera: niente frase né «Ricollega». Se il
+    /// modulo si riaccende la frase torna, anche sopra «Collegato.».
+    #[test]
+    fn permesso_di_un_modulo_spento() {
+        let s = scena(CON_CLIENT);
+        s.p.usa_registro(crate::moduli::registro::Registro::con_moduli(&[], &[&crate::moduli::AGENTI, &AGENDA, &MAIL]));
+        s.p.cambia_modulo_attivo("mail", false);
+        let (g, _) = s.parte();
+        s.arriva(g, EsitoGoogle::Collegato(Ok(collegato("r1", true, false))));
+        assert_eq!(s.sezione(), (format!("{EMAIL} · Agenda ✓ · Mail non autorizzata"), "Collegato.".into(), false, false));
+        assert!(!s.f.get_google_ricollega());
+        s.p.cambia_modulo_attivo("mail", true);
+        assert_eq!((s.sezione().1.as_str(), s.f.get_google_ricollega()), (MAIL_NO, true));
+        s.p.cambia_modulo_attivo("agenda", false);
+        assert_eq!(s.sezione().1, MAIL_NO, "l'Agenda il permesso ce l'ha");
+        s.p.cambia_modulo_attivo("mail", false);
+        assert!(!s.f.get_google_ricollega());
+    }
+
+    /// «Collegato.» solo a salvataggio riuscito, e solo finché è vero.
+    #[test]
+    fn collegato_si_dice_solo_se_e_vero() {
+        let s = scena(CON_CLIENT);
+        let (g, _) = s.parte();
+        s.cassaforte.fallisci(Some(ErroreCassaforte::Disco));
+        s.arriva(g, di(EMAIL, "r1"));
+        assert_ne!(s.sezione().1, "Collegato.");
+        s.cassaforte.fallisci(None);
+        s.revoca_tutto();
+        s.collega("r1");
+        assert_eq!((s.sezione().1.as_str(), s.sezione().2), ("Collegato.", false));
+        s.p.google_da_ricollegare(Instant::now());
+        assert_eq!(s.sezione().1, "", "da ricollegare: non lo è più");
+    }
+
+    /// Ricollegando, Google propone l'account di prima; dopo «Scollega», o senza bisogno di ricollegare, no.
+    #[test]
+    fn ricollega_propone_l_account() {
+        let s = scena(CON_CLIENT);
+        s.collega("r1");
+        s.parte();
+        s.f.invoke_google_annulla();
+        s.p.google_da_ricollegare(Instant::now());
+        assert!(s.f.get_google_scaduto());
+        s.parte();
+        s.f.invoke_google_annulla();
+        s.f.invoke_google_scollega();
+        assert!(!s.f.get_google_scaduto());
+        let revoca = s.revoche()[0].0;
+        s.arriva(revoca, EsitoGoogle::Revocato(EsitoRevoca::Revocato));
+        s.parte();
+        let con: Vec<bool> = s.aperti.borrow().iter().map(|u| u.contains("login_hint")).collect();
+        assert_eq!(con, [false, false, true, false]);
+        let indirizzo = s.aperti.borrow()[2].clone();
+        assert_eq!(parametro(&indirizzo, "login_hint"), "paolo%40example.com");
+        assert_eq!(crate::sistema::browser::apri(&indirizzo), Err("nessun browser nei test".into()), "il controllo degli indirizzi lo ammette");
+
+        // Se il browser non si apre, l'errore di Windows può ripetere l'indirizzo: isola non lo ripete.
+        s.p.google_annulla();
+        s.collega("r2");
+        s.p.google_da_ricollegare(Instant::now());
+        s.p.su_apri_url(|u| Err(format!("non si apre {u}")));
+        s.f.invoke_google_collega();
+        assert_eq!((s.sezione().1.as_str(), s.sezione().2), (BROWSER_NO, true));
+    }
+
+    /// Un rifiuto nella pagina di Google non è un errore; il tempo scaduto sì.
+    #[test]
+    fn rifiuto_senza_rosa() {
+        let s = scena(CON_CLIENT);
+        for (e, errore) in [(ErroreCollegamento::Rifiutato, false), (ErroreCollegamento::Scaduto, true)] {
+            let (g, _) = s.parte();
+            s.arriva(g, non_collegato(e.frase(), None));
+            assert_eq!((s.sezione().1.as_str(), s.sezione().2), (e.frase(), errore));
+        }
+    }
+
+    /// «Scollega» chiede conferma. A impostazioni non lette, o in prova, la frase fissa esce prima.
+    #[test]
+    fn scollega_chiede_conferma() {
+        let s = scena(CON_CLIENT);
+        s.f.invoke_google_chiedi_scollega();
+        assert!(!s.f.get_google_conferma(), "nulla da scollegare");
+        s.collega("r1");
+        s.f.invoke_google_chiedi_scollega();
+        assert!(s.f.get_google_conferma() && s.google().collegato && s.lavori.borrow().is_empty());
+        assert_eq!(s.f.get_google_client(), "Scelto. Se ne scegli un altro, l'account si scollega.");
+        s.f.invoke_google_scollega();
+        assert!(!s.f.get_google_conferma() && !s.google().collegato);
+        assert_eq!((s.lavori.borrow().len(), s.f.get_google_client().as_str()), (1, "Scelto"));
+
+        s.revoca_tutto();
+        // Un file nuovo scollega da sé: la conferma aperta non resta in sospeso.
+        s.collega("r2");
+        s.f.invoke_google_chiedi_scollega();
+        s.sceglie(&file_client("999-altro.apps.googleusercontent.com", None));
+        assert!(!s.f.get_google_conferma());
+        // Chiusa la finestra, nemmeno.
+        s.revoca_tutto();
+        s.collega("r3");
+        s.f.invoke_google_chiedi_scollega();
+        s.p.google_finestra_chiusa();
+        assert!(!s.f.get_google_conferma());
+
+        s.p.google_usa_ambiente(|n| match n {
+            VAR_BASE => Some("http://127.0.0.1:9".into()),
+            VAR_TOKEN => Some("finta-1".into()),
+            crate::avvio::VAR_CARTELLA => Some("C:/prova".into()),
+            _ => None,
+        });
+        s.f.invoke_google_chiedi_scollega();
+        assert_eq!((s.f.get_google_conferma(), s.sezione().1.as_str()), (false, IN_PROVA));
+    }
+
+    /// Senza file del client l'account dice che cosa fare prima.
+    #[test]
+    fn prima_il_file() {
+        let s = scena("{}");
+        assert_eq!(s.sezione().0, "Prima scegli il file del client.");
+        s.sceglie(&file_client(ID, None));
+        assert_eq!(s.sezione().0, "Non collegato");
     }
 
     /// Un server che risponde a `quante` richieste e ne dà il testo intero.

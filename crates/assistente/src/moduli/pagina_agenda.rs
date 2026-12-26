@@ -4,7 +4,10 @@
 //! Le righe portano il numero dell'impegno, mai il suo link: al clic lo ritrova e lo ricontrolla il ponte
 //! (D19).
 
-use super::agenda::{giorno_intero, hh_mm, link_ammesso, prossimo, riassunto, Evento, Locale, COLLEGA, GIORNI, NON_RAGGIUNGO, RIPROVA};
+use super::agenda::{
+    che_cosa_controllare, giorno_intero, hh_mm, link_ammesso, perche_fuori, prossimo, riassunto, Evento, Locale, CALENDAR_API, COLLEGA, GIORNI,
+    RIPROVA,
+};
 use super::fuori_servizio::{self, da_quanto, Quadro};
 use super::registro::tono_ui;
 use crate::pannello::icona;
@@ -130,8 +133,8 @@ pub fn sintesi(stato: &StatoGoogle, e: &[Evento], adesso: i64, l: Locale) -> Sin
             (eta.map(|d| format!("· {} fa", d.trim_start_matches("da "))), (RIPROVA, "Riprova"))
         }
         _ if senza_righe(e, adesso, l) => (None, ("", "")),
-        StatoGoogle::DaCollegare | StatoGoogle::NonAutorizzato => (None, (COLLEGA, "Collega")),
-        StatoGoogle::DaRicollegare => (None, (COLLEGA, "Ricollega")),
+        StatoGoogle::DaCollegare => (None, (COLLEGA, "Collega")),
+        StatoGoogle::NonAutorizzato | StatoGoogle::DaRicollegare => (None, (COLLEGA, "Ricollega")),
         StatoGoogle::Fuori { .. } => (None, (RIPROVA, "Riprova")),
         StatoGoogle::PrimaLettura => (None, ("", "")),
     };
@@ -162,12 +165,12 @@ pub fn stato(stato: &StatoGoogle, e: &[Evento], adesso: i64, l: Locale) -> Stato
     match stato {
         _ if !senza_righe(e, adesso, l) => StatoPaginaUi { tipo: TipoStatoPaginaUi::Pieno, ..Default::default() },
         StatoGoogle::DaCollegare => da_collegare("Collega Google nelle Impostazioni", "Collega"),
-        StatoGoogle::NonAutorizzato => da_collegare("Autorizza l'Agenda nelle Impostazioni", "Collega"),
+        StatoGoogle::NonAutorizzato => da_collegare("Autorizza l'Agenda nelle Impostazioni", "Ricollega"),
         StatoGoogle::PrimaLettura => frase(TipoStatoPaginaUi::PrimoAvvio, "Leggo gli impegni", "", ("", "")),
-        StatoGoogle::Fuori { alle: None, .. } => fuori_servizio::pagina(Quadro {
-            cosa: NON_RAGGIUNGO,
+        StatoGoogle::Fuori { alle: None, errore } => fuori_servizio::pagina(Quadro {
+            cosa: perche_fuori(errore),
             eta: None,
-            sotto: String::new(),
+            sotto: che_cosa_controllare(errore, CALENDAR_API),
             azione: (RIPROVA, "Riprova"),
             occupata: false,
             riprova: true,
@@ -374,11 +377,14 @@ pub(crate) mod test {
         let fuori = |alle| StatoGoogle::Fuori { alle, errore: ErroreGoogle::Rete };
         type Caso<'a> = (StatoGoogle, &'a [Evento], &'a str, &'a str, TipoStatoPaginaUi, &'a str, (&'a str, &'a str));
         let vuoto = "Nessun impegno nei prossimi giorni";
-        let casi: [Caso; 17] = [
+        let rifiuta = |alle| StatoGoogle::Fuori { alle, errore: ErroreGoogle::Negato };
+        let casi: [Caso; 19] = [
             (buono, &e, "3 impegni oggi · prossimo alle 15:00", apri, Pieno, "", ("", "")),
             (buono, &[], "Nessun impegno oggi", apri, Vuoto, vuoto, ("", "")),
             (StatoGoogle::DaCollegare, &[], "Google da collegare", "", Vuoto, "Collega Google nelle Impostazioni", (COLLEGA, "Collega")),
-            (StatoGoogle::NonAutorizzato, &[], "Agenda da autorizzare", "", Vuoto, "Autorizza l'Agenda nelle Impostazioni", (COLLEGA, "Collega")),
+            (StatoGoogle::NonAutorizzato, &[], "Agenda da autorizzare", "", Vuoto, "Autorizza l'Agenda nelle Impostazioni", (COLLEGA, "Ricollega")),
+            (rifiuta(None), &[], "Google rifiuta la lettura", "", FuoriServizio, "Google rifiuta la lettura", (RIPROVA, "Riprova")),
+            (rifiuta(Some(adesso - 720)), &e, "Google rifiuta la lettura · 12 min fa", "Riprova", Pieno, "", ("", "")),
             (StatoGoogle::DaRicollegare, &[], "Google da ricollegare", "", Vuoto, "Ricollega Google nelle Impostazioni", (COLLEGA, "Ricollega")),
             (StatoGoogle::DaRicollegare, &e, "Google da ricollegare", "Ricollega", Pieno, "", ("", "")),
             (StatoGoogle::PrimaLettura, &[], "In attesa di dati", "", PrimoAvvio, "Leggo gli impegni", ("", "")),
@@ -391,7 +397,7 @@ pub(crate) mod test {
             (fuori(Some(adesso - 120)), &[], "Non raggiungo Google · 2 min fa", "Riprova", Vuoto, vuoto, ("", "")),
             // Con impegni la pagina è sempre piena, e il pulsante sta nella testata.
             (StatoGoogle::DaCollegare, &e, "Google da collegare", "Collega", Pieno, "", ("", "")),
-            (StatoGoogle::NonAutorizzato, &e, "Agenda da autorizzare", "Collega", Pieno, "", ("", "")),
+            (StatoGoogle::NonAutorizzato, &e, "Agenda da autorizzare", "Ricollega", Pieno, "", ("", "")),
             (StatoGoogle::PrimaLettura, &e, "In attesa di dati", "", Pieno, "", ("", "")),
             (fuori(None), &e, "Non raggiungo Google", "Riprova", Pieno, "", ("", "")),
         ];
@@ -400,6 +406,9 @@ pub(crate) mod test {
             let p = stato(&s, e, adesso, &roma);
             assert_eq!((p.tipo, p.frase.as_str(), p.azione_id.as_str(), p.azione_testo.as_str()), (tipo, frase, id, testo), "{s:?}");
         }
+        // Se il permesso c'è ma l'API no, che cosa controllare.
+        let sotto = "Controlla che nel progetto su Google Cloud sia attiva Google Calendar API, poi riprova.";
+        assert_eq!((stato(&rifiuta(None), &[], adesso, &roma).sotto.as_str(), stato(&fuori(None), &[], adesso, &roma).sotto.as_str()), (sotto, ""));
         // Gli impegni ci sono ma sono finiti: è vuota.
         assert_eq!(stato(&buono, &e[..1], utc(2026, 12, 19, 13, 0), &roma).tipo, Vuoto);
     }

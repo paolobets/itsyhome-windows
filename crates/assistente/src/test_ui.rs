@@ -16513,10 +16513,12 @@ mod avvisi {
         assert_eq!(voce.accessible_item_selected(), Some(true));
         for testo in [
             "Agenda e numeri della Mail, in sola lettura.",
-            "File del client",
-            "Nessuno",
-            "Account",
-            "Non collegato",
+            "Su console.cloud.google.com, una volta sola:",
+            "1. Crea un progetto e attiva Google Calendar API e Gmail API.",
+            "2. Prepara la schermata di consenso, di tipo «Esterno», e aggiungi il tuo indirizzo agli utenti di test.",
+            "3. Crea un client «App desktop» e scarica subito il file JSON: dopo, Google non mostra più il segreto.",
+            "1 · File del client",
+            "2 · Account",
             "Si apre il browser: scegli l'account e consenti. isola non legge le tue mail: solo quante sono da leggere.",
             "Google scriverà che isola può modificare le etichette: è il permesso più piccolo che dà i numeri. isola le legge e basta.",
         ] {
@@ -16524,7 +16526,7 @@ mod avvisi {
         }
         assert_eq!(pulsante(&f, "Collega Google").expect("«Collega Google»").accessible_enabled(), Some(false), "prima il file");
         assert!(pulsante(&f, "Scollega").is_none());
-        assert!(di_ruolo(&f, "Avvisami prima di un impegno", AccessibleRole::Combobox).is_none());
+        assert!(di_ruolo(&f, "Quando avvisarti di un impegno", AccessibleRole::Combobox).is_none());
 
         // I comandi, da tastiera: Tab porta al file, poi a «Collega Google»; Invio e Spazio premono.
         let detti = std::rc::Rc::new(std::cell::RefCell::new(Vec::<String>::new()));
@@ -16538,6 +16540,8 @@ mod avvisi {
             let d = detti.clone();
             f.on_google_scollega(move || d.borrow_mut().push("scollega".into()));
             let d = detti.clone();
+            f.on_google_chiedi_scollega(move || d.borrow_mut().push("chiedi".into()));
+            let d = detti.clone();
             f.on_google_cambia_avviso(move |i| d.borrow_mut().push(format!("avviso {i}")));
             let d = detti.clone();
             f.on_chiudi(move || d.borrow_mut().push("chiudi".into()));
@@ -16546,6 +16550,7 @@ mod avvisi {
         f.set_google_con_client(true);
         f.set_google_client("Scelto".into());
         assert!(dice(&f, "Scelto"));
+        assert!(!dice(&f, "Su console.cloud.google.com, una volta sola:"), "col file la guida non serve più");
         tasto(&f, Key::Tab);
         assert_eq!(etichetta_col_fuoco(&f), "Account Google");
         tasto(&f, Key::Tab);
@@ -16556,7 +16561,7 @@ mod avvisi {
         tasto(&f, Key::Space);
         // In attesa lo stesso pulsante dice «Annulla» e tiene il fuoco.
         f.set_google_attesa(true);
-        f.set_google_account("In attesa del browser…".into());
+        f.set_google_account("In attesa del browser… Se Google mostra un errore, premi Annulla.".into());
         assert!(pulsante(&f, "Annulla").is_some() && pulsante(&f, "Collega Google").is_none());
         assert_eq!(etichetta_col_fuoco(&f), "Annulla");
         tasto(&f, Key::Return);
@@ -16570,13 +16575,13 @@ mod avvisi {
         assert!(dice(&f, "paolo@example.com · Agenda ✓ · Mail ✓"));
         assert!(pulsante(&f, "Collega Google").is_none() && pulsante(&f, "Annulla").is_none() && pulsante(&f, "Ricollega").is_none());
         pulsante(&f, "Scollega").expect("«Scollega»").invoke_accessible_default_action();
-        let minuti = di_ruolo(&f, "Avvisami prima di un impegno", AccessibleRole::Combobox).expect("la scelta dei minuti");
+        let minuti = di_ruolo(&f, "Quando avvisarti di un impegno", AccessibleRole::Combobox).expect("la scelta dei minuti");
         for (i, nome) in ["All'inizio", "5 min", "10 min", "15 min"].into_iter().enumerate() {
             f.set_google_avviso(i as i32);
             assert_eq!(minuti.accessible_value().as_deref(), Some(nome));
         }
         tasto(&f, Key::Escape);
-        assert_eq!(std::mem::take(&mut *detti.borrow_mut()), ["scollega", "chiudi"]);
+        assert_eq!(std::mem::take(&mut *detti.borrow_mut()), ["chiedi", "chiudi"]);
 
         // Il fuoco altrove non si sposta quando i pulsanti cambiano; su «Scollega», che sparisce, sì.
         let g = scheda_google(grande, collegata);
@@ -16595,8 +16600,8 @@ mod avvisi {
         assert_ne!(etichetta_col_fuoco(&g), "Scollega");
 
         // L'esito, anche il più lungo, sta intero nella sezione; e nessun pulsante è tagliato.
-        let lungo = "Scollegato da isola. Non sono riuscito a revocare l'accesso: toglilo da myaccount.google.com › Sicurezza › App di terze parti.";
-        let rimasto = "Non sono riuscito a revocare un accesso di prima: toglilo da myaccount.google.com › Sicurezza › App di terze parti.";
+        let lungo = "Scollegato da isola, ma l'accesso su Google può essere rimasto. Toglilo dalla pagina del tuo account Google, fra le app collegate.";
+        let rimasto = "L'accesso di prima può essere rimasto su Google. Toglilo dalla pagina del tuo account Google, fra le app collegate.";
         for (larga, alta) in [(720.0, 900.0), (600.0, 900.0)] {
             let g = scheda_google((larga, alta), |f| {
                 collegata(f);
@@ -16606,7 +16611,7 @@ mod avvisi {
                 f.set_google_rimasto(rimasto.into());
             });
             assert!(pulsante(&g, "Ricollega").is_some() && pulsante(&g, "Scollega").is_some());
-            for testo in [lungo, rimasto, "paolo@example.com · Agenda ✓ · Mail ✓", "File del client"] {
+            for testo in [lungo, rimasto, "paolo@example.com · Agenda ✓ · Mail ✓", "1 · File del client"] {
                 let e = di_ruolo(&g, testo, AccessibleRole::Text).unwrap_or_else(|| panic!("«{testo}» a {larga}"));
                 let (a, d) = (e.absolute_position(), e.size());
                 assert!(d.width > 0.0 && d.height > 0.0 && a.x > 200.0 && a.x + d.width <= larga - 28.0 + 0.5, "«{testo}» a {larga}: {a:?} {d:?}");
@@ -16654,6 +16659,198 @@ mod avvisi {
         assert_eq!(schede_mostrate(&g).len(), 8);
         g.set_sezione(SEZIONE_GOOGLE);
         assert!(pulsante(&g, "Collega Google").is_none());
+    }
+
+    /// Esito e avvisi si annunciano da soli: i loro testi ci sono sempre, vuoti, e non lasciano buchi.
+    #[test]
+    fn esiti_di_google_annunciati() {
+        use i_slint_backend_testing::AccessibleLiveness;
+        let y = |f: &FinestraImpostazioni| di_ruolo(f, "Quando avvisarti di un impegno", AccessibleRole::Combobox).expect("la scelta dei minuti").absolute_position().y;
+        let vivi = |f: &FinestraImpostazioni| -> Vec<(String, f32)> {
+            i_slint_backend_testing::ElementQuery::from_root(f)
+                .match_descendants()
+                .match_accessible_role(AccessibleRole::Text)
+                .find_all()
+                .into_iter()
+                .filter(|e| e.accessible_live_region() == Some(AccessibleLiveness::Polite))
+                .map(|e| (e.accessible_label().unwrap_or_default().to_string(), e.size().height))
+                .collect()
+        };
+        let f = scheda_google((600.0, 900.0), collegata);
+        let vuoti = vivi(&f);
+        // La ricerca rende più volte lo stesso elemento: il numero serve solo a vedere che non cambia.
+        assert!(vuoti.len() >= 3);
+        assert!(vuoti.iter().all(|(t, h)| t.is_empty() && *h == 0.0), "{vuoti:?}");
+        let card = di_ruolo(&f, "paolo@example.com · Agenda ✓ · Mail ✓", AccessibleRole::Text).unwrap();
+        assert!(y(&f) - (card.absolute_position().y + card.size().height) < 60.0, "nessun buco dove non si dice nulla");
+        let prima = y(&f);
+        f.set_google_esito("Collegato.".into());
+        f.set_google_rimasto("Rimasto.".into());
+        f.set_google_forse("Forse.".into());
+        let mut detti = vivi(&f);
+        assert_eq!(detti.len(), vuoti.len(), "sono gli stessi testi, non nuovi");
+        detti.truncate(3);
+        assert_eq!(detti.iter().map(|(t, _)| t.as_str()).collect::<Vec<_>>(), ["Collegato.", "Rimasto.", "Forse."]);
+        assert!(detti.iter().all(|(_, h)| *h > 10.0) && y(&f) > prima + 30.0, "{detti:?}");
+    }
+
+    /// Da ricollegare si dice perché, al posto delle spiegazioni del primo collegamento.
+    #[test]
+    fn google_scaduto_dice_perche() {
+        let scaduto = "L'accesso è scaduto o è stato tolto. Se l'app su Google Cloud è «in prova» scade ogni 7 giorni.";
+        let spiega = "Si apre il browser: scegli l'account e consenti. isola non legge le tue mail: solo quante sono da leggere.";
+        for (e_scaduto, ce, non_ce) in [(true, scaduto, spiega), (false, spiega, scaduto)] {
+            let f = scheda_google((600.0, 900.0), |f| {
+                collegata(f);
+                f.set_google_ricollega(true);
+                f.set_google_scaduto(e_scaduto);
+            });
+            assert!(di_ruolo(&f, ce, AccessibleRole::Text).is_some() && di_ruolo(&f, non_ce, AccessibleRole::Text).is_none(), "{e_scaduto}");
+        }
+    }
+
+    /// Le immagini di Impostazioni › Account Google, una per stato, alla larghezza minima. Non gira nella
+    /// suite: `FOTO_GOOGLE=<cartella> cargo test foto_dell_account_google -- --ignored`.
+    #[cfg(windows)]
+    #[test]
+    #[ignore = "scrive le foto del rapporto: si lancia a mano con FOTO_GOOGLE"]
+    fn foto_dell_account_google() {
+        let Some(cartella) = std::env::var_os("FOTO_GOOGLE") else { return };
+        super::piattaforma_che_disegna();
+        type Prepara = fn(&FinestraImpostazioni);
+        let stati: [(&str, Prepara); 8] = [
+            ("senza-file", |f| {
+                f.set_google_client("Nessuno. È il file JSON che scarichi da Google Cloud.".into());
+                f.set_google_account("Prima scegli il file del client.".into());
+            }),
+            ("pronta", |f| {
+                f.set_google_con_client(true);
+                f.set_google_client("Scelto".into());
+                f.set_google_account("Non collegato".into());
+            }),
+            ("in-attesa", |f| {
+                f.set_google_con_client(true);
+                f.set_google_client("Scelto".into());
+                f.set_google_attesa(true);
+                f.set_google_account("In attesa del browser… Se Google mostra un errore, premi Annulla.".into());
+            }),
+            ("collegata", |f| {
+                collegata(f);
+                f.set_google_client("Scelto. Se ne scegli un altro, l'account si scollega.".into());
+                f.set_google_esito("Collegato.".into());
+            }),
+            ("permesso-mancante", |f| {
+                collegata(f);
+                f.set_google_account("paolo@example.com · Agenda ✓ · Mail non autorizzata".into());
+                f.set_google_ricollega(true);
+                f.set_google_esito("Manca il permesso per la Mail. Per averlo, ricollega e lascia spuntata la sua casella.".into());
+            }),
+            ("da-ricollegare", |f| {
+                collegata(f);
+                f.set_google_account("paolo@example.com · da ricollegare".into());
+                f.set_google_ricollega(true);
+                f.set_google_scaduto(true);
+            }),
+            ("avviso-di-revoca", |f| {
+                f.set_google_con_client(true);
+                f.set_google_client("Scelto".into());
+                f.set_google_account("Non collegato".into());
+                f.set_google_rimasto("Scollegato da isola, ma l'accesso su Google può essere rimasto. Toglilo dalla pagina del tuo account Google, fra le app collegate.".into());
+                f.set_google_forse("Se hai usato un altro account Google, il suo accesso può essere rimasto. Toglilo dalla pagina del tuo account Google, fra le app collegate.".into());
+            }),
+            ("conferma", |f| {
+                collegata(f);
+                f.set_google_conferma(true);
+            }),
+        ];
+        for (nome, prepara) in stati {
+            let f = scheda_google((600.0, 640.0), prepara);
+            slint::platform::update_timers_and_animations();
+            // La sezione appena scelta chiude le conferme: si riapre dopo.
+            prepara(&f);
+            slint::platform::update_timers_and_animations();
+            let foto = f.window().take_snapshot().expect("il disegno delle Impostazioni");
+            let byte: Vec<u8> = foto.as_slice().iter().flat_map(|px| [px.r, px.g, px.b, px.a]).collect();
+            let dove = std::path::Path::new(&cartella).join(format!("google-{nome}.png"));
+            image::save_buffer(dove, &byte, foto.width(), foto.height(), image::ExtendedColorType::Rgba8).expect("foto scritta");
+        }
+    }
+
+    /// La conferma di «Scollega»: il fuoco nasce su «Annulla»; Esc e «Annulla» la chiudono e il fuoco torna
+    /// su «Scollega»; cambiando sezione non resta in sospeso; se la chiude isola la tastiera non si perde.
+    #[test]
+    fn conferma_di_scollega_google() {
+        use slint::platform::Key;
+        let gira = |f: &FinestraImpostazioni| {
+            for _ in 0..3 {
+                slint::platform::update_timers_and_animations();
+                let _ = di_ruolo(f, "Scollega", AccessibleRole::Button);
+            }
+        };
+        let gruppo = |f: &FinestraImpostazioni| di_ruolo(f, "Conferma: scollegare Google", AccessibleRole::Groupbox);
+        let f = scheda_google((600.0, 900.0), collegata);
+        let detti = std::rc::Rc::new(std::cell::RefCell::new(Vec::<&str>::new()));
+        let (d, w) = (detti.clone(), f.as_weak());
+        f.on_google_chiedi_scollega(move || {
+            d.borrow_mut().push("chiedi");
+            w.unwrap().set_google_conferma(true);
+        });
+        let (d, w) = (detti.clone(), f.as_weak());
+        f.on_google_scollega(move || {
+            d.borrow_mut().push("scollega");
+            w.unwrap().set_google_conferma(false);
+            w.unwrap().set_google_collegato(false);
+        });
+        let d = detti.clone();
+        f.on_chiudi(move || d.borrow_mut().push("chiudi"));
+        for _ in 0..3 {
+            tasto(&f, Key::Tab);
+        }
+        for chiude in [Key::Escape, Key::Return] {
+            assert_eq!(etichetta_col_fuoco(&f), "Scollega");
+            tasto(&f, Key::Return);
+            gira(&f);
+            assert!(gruppo(&f).is_some());
+            for testo in ["Scollegare Google?", "Agenda e Mail si svuotano e isola toglie l'accesso anche da Google."] {
+                assert!(di_ruolo(&f, testo, AccessibleRole::Text).is_some(), "{testo}");
+            }
+            assert_eq!(etichetta_col_fuoco(&f), "Annulla");
+            assert!(super::accessibilita::pulsanti_tagliati(&f, 600.0).is_empty());
+            tasto(&f, chiude);
+            gira(&f);
+            assert!(gruppo(&f).is_none());
+        }
+        assert_eq!(etichetta_col_fuoco(&f), "Scollega");
+        assert_eq!(std::mem::take(&mut *detti.borrow_mut()), ["chiedi", "chiedi"], "Esc non chiude la finestra");
+
+        // Cambiando sezione si chiude.
+        tasto(&f, Key::Return);
+        gira(&f);
+        f.set_sezione(0);
+        gira(&f);
+        assert!(!f.get_google_conferma());
+        f.set_sezione(crate::finestra_impostazioni::SEZIONE_GOOGLE);
+        gira(&f);
+
+        // La chiude isola (un file nuovo): Esc arriva ancora alla finestra.
+        f.set_google_conferma(true);
+        gira(&f);
+        assert_eq!(etichetta_col_fuoco(&f), "Annulla");
+        f.set_google_conferma(false);
+        gira(&f);
+        detti.borrow_mut().clear();
+        tasto(&f, Key::Escape);
+        assert_eq!(std::mem::take(&mut *detti.borrow_mut()), ["chiudi"]);
+
+        // Confermato: scollega, e la tastiera non si perde.
+        f.set_google_conferma(true);
+        gira(&f);
+        tasto(&f, Key::Tab);
+        assert_eq!(etichetta_col_fuoco(&f), "Scollega");
+        tasto(&f, Key::Return);
+        gira(&f);
+        tasto(&f, Key::Escape);
+        assert_eq!(*detti.borrow(), ["scollega", "chiudi"]);
     }
 
     /// H2, D18: Invio sul «›» apre la riga sul posto e Tab ci entra (Dove, Per quanto, Suono,
@@ -17186,6 +17383,7 @@ mod agenda {
             (buono(), vec![], "agenda-vuota.png"),
             (fuori(Some(adesso() - 720)), schizzo(), "agenda-fuori-servizio-con-dati.png"),
             (fuori(None), vec![], "agenda-fuori-servizio.png"),
+            (StatoGoogle::Fuori { alle: None, errore: ErroreGoogle::Negato }, vec![], "agenda-google-rifiuta.png"),
             (StatoGoogle::DaRicollegare, schizzo(), "agenda-da-ricollegare-con-dati.png"),
             // Dopo «Ricollega», prima lettura fallita: l'ora è quella degli impegni di prima. Poi lo stesso
             // senza un'ora, come lo dava il ponte prima della correzione (I1).
@@ -17227,6 +17425,7 @@ mod agenda {
             (buono(), numeri(None, None, None, None), "non-si-sa"),
             (fuori(Some(adesso() - 720)), pieno, "fuori-servizio-con-numeri"),
             (fuori(None), pieno, "fuori-servizio"),
+            (StatoGoogle::Fuori { alle: None, errore: ErroreGoogle::Negato }, pieno, "google-rifiuta"),
             (StatoGoogle::PrimaLettura, pieno, "prima-lettura"),
             (StatoGoogle::DaCollegare, pieno, "da-collegare"),
             (StatoGoogle::NonAutorizzato, pieno, "da-autorizzare"),

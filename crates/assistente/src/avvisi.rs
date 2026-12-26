@@ -132,7 +132,7 @@ impl TipoAvviso {
             AggiornamentoPronto => "Aggiornamento pronto",
             AggiornamentoFallito => "Aggiornamento non riuscito",
             GoogleRicollega => "Ricollega Google",
-            AgendaEvento => "Evento tra poco",
+            AgendaEvento => "Impegno tra poco",
             MailNuove => "Nuove mail",
             DocumentiRevisione => "Revisione pronta",
         }

@@ -10,7 +10,7 @@ use super::registro::MOTIVO_AVVIO;
 use super::{azione_sul_testo, riga, Azione, Riassunto, Tono, AGENDA, R1};
 use crate::arbitro::Attivita;
 use crate::ponte::con_google::StatoGoogle;
-use api_google::{CalendarioLetto, EventoLetto, QuandoLetto};
+use api_google::{CalendarioLetto, ErroreGoogle, EventoLetto, QuandoLetto};
 use chrono::{Datelike, NaiveDate, NaiveDateTime, Timelike};
 use gestione_protocollo::testo_pulito;
 use std::collections::HashSet;
@@ -45,6 +45,38 @@ const MAX_PILLOLA: usize = 24;
 const MAX_LINK: usize = 2048;
 
 pub(super) const NON_RAGGIUNGO: &str = "Non raggiungo Google";
+/// L'accesso vale e il permesso c'è, ma Google risponde 403: di solito l'API non è attiva nel progetto.
+const RIFIUTA: &str = "Google rifiuta la lettura";
+pub(super) const CALENDAR_API: &str = "Google Calendar API";
+
+/// Perché Google non dà i dati.
+pub(super) fn perche_fuori(errore: &ErroreGoogle) -> &'static str {
+    if *errore == ErroreGoogle::Negato { RIFIUTA } else { NON_RAGGIUNGO }
+}
+
+/// Che cosa controllare quando Google rifiuta; vuoto per gli altri errori.
+pub(super) fn che_cosa_controllare(errore: &ErroreGoogle, api: &str) -> String {
+    if *errore != ErroreGoogle::Negato {
+        return String::new();
+    }
+    format!("Controlla che nel progetto su Google Cloud sia attiva {api}, poi riprova.")
+}
+
+/// La carta senza nemmeno i dati di prima, col «Riprova» del modulo. `api`: quella da cui dipende.
+pub(super) fn fuori_senza_dati(errore: &ErroreGoogle, api: &str, riprova: &'static str) -> Riassunto {
+    let perche = perche_fuori(errore);
+    let r = Riassunto {
+        tono: Tono::Fermo,
+        titolo: "Non raggiungibile".into(),
+        azione: azione(riprova, "Riprova", "collegamenti"),
+        ..Riassunto::primo_avvio(perche)
+    };
+    if *errore != ErroreGoogle::Negato {
+        return r;
+    }
+    let intera = che_cosa_controllare(errore, api).trim_end_matches('.').to_owned();
+    Riassunto { titolo: "Google rifiuta".into(), sec: "API da attivare ›".into(), sec_intera: intera, ..r }
+}
 const DA_RICOLLEGARE: &str = "Google da ricollegare";
 
 /// Un impegno, ripulito. `n` è il numero con cui lo nominano voci e carte (D19): resta lo stesso fra
@@ -349,24 +381,17 @@ pub fn riassunto(stato: &StatoGoogle, e: &[Evento], adesso: i64, l: Locale) -> R
     // Perché i dati sono vecchi, e che cosa si può fare.
     let vecchi = match stato {
         StatoGoogle::DaCollegare => return da_collegare("Collega Google ›", "Google da collegare", "Collega"),
-        StatoGoogle::NonAutorizzato => return da_collegare("Autorizza l'Agenda ›", "Agenda da autorizzare", "Collega"),
+        StatoGoogle::NonAutorizzato => return da_collegare("Autorizza l'Agenda ›", "Agenda da autorizzare", "Ricollega"),
         StatoGoogle::DaRicollegare if scelto.is_none() => return da_collegare("Ricollega Google ›", DA_RICOLLEGARE, "Ricollega"),
         StatoGoogle::DaRicollegare => Some((DA_RICOLLEGARE, azione(COLLEGA, "Ricollega", "spina"))),
         StatoGoogle::PrimaLettura => return Riassunto::primo_avvio(MOTIVO_AVVIO),
-        StatoGoogle::Fuori { alle: None, .. } => {
-            return Riassunto {
-                tono: Tono::Fermo,
-                titolo: "Non raggiungibile".into(),
-                azione: azione(RIPROVA, "Riprova", "collegamenti"),
-                ..Riassunto::primo_avvio(NON_RAGGIUNGO)
-            }
-        }
-        StatoGoogle::Fuori { .. } => Some((NON_RAGGIUNGO, azione(RIPROVA, "Riprova", "collegamenti"))),
+        StatoGoogle::Fuori { alle: None, errore } => return fuori_senza_dati(errore, CALENDAR_API, RIPROVA),
+        StatoGoogle::Fuori { errore, .. } => Some((perche_fuori(errore), azione(RIPROVA, "Riprova", "collegamenti"))),
         StatoGoogle::Buono { .. } => None,
     };
     let oggi = l(adesso).date();
     let (titolo, numerico, sec, intera) = match scelto {
-        None => ("Niente in agenda".to_owned(), false, "oggi e domani".to_owned(), "oggi e domani".to_owned()),
+        None => ("Niente in agenda".to_owned(), false, "nei prossimi giorni".to_owned(), "nei prossimi giorni".to_owned()),
         Some(e) => {
             let inizio = l(e.chiave.inizio);
             let di_oggi = inizio.date() <= oggi;
@@ -404,7 +429,7 @@ pub fn riassunto(stato: &StatoGoogle, e: &[Evento], adesso: i64, l: Locale) -> R
 pub(crate) mod test {
     use super::*;
     use crate::moduli::controlla;
-    use api_google::{ErroreGoogle, IdCalendario};
+    use api_google::IdCalendario;
     use chrono::{DateTime, Duration, TimeZone, Utc};
 
     /// Un istante UTC.
@@ -526,7 +551,7 @@ pub(crate) mod test {
         let r = carta(&e, adesso);
         assert_eq!((testi(&r), r.sec_intera.as_str()), (("mer", "Corso", false), "Corso, alle 09:00"));
         assert_eq!(r.r1.fatto, "Nessun impegno oggi");
-        assert_eq!(testi(&carta(&[], adesso)), ("Niente in agenda", "oggi e domani", false));
+        assert_eq!(testi(&carta(&[], adesso)), ("Niente in agenda", "nei prossimi giorni", false));
 
         // Iniziato da 9 minuti resta, da 11 no: sulla carta passa al prossimo, nella pillola resta.
         let e = eventi(vec![sal, ore("dopo", "Chiamata", utc(2027, 1, 11, 16, 30), 30)]);
@@ -562,22 +587,29 @@ pub(crate) mod test {
         let adesso = utc(2027, 1, 11, 13, 0);
         let pieno = eventi(vec![ore("sal", "Riunione SAL", utc(2027, 1, 11, 14, 0), 60)]);
         let fuori = |alle| StatoGoogle::Fuori { alle, errore: ErroreGoogle::Rete };
+        let rifiuta = |alle| StatoGoogle::Fuori { alle, errore: ErroreGoogle::Negato };
         for (stato, e, titolo, sec, azione) in [
+            (rifiuta(None), &[][..], "Google rifiuta", "API da attivare ›", Some((RIPROVA, "Riprova"))),
+            (rifiuta(Some(adesso)), &pieno, "15:00", "Riunione SAL", Some((RIPROVA, "Riprova"))),
             (StatoGoogle::DaCollegare, &[][..], "—", "Collega Google ›", Some((COLLEGA, "Collega"))),
-            (StatoGoogle::NonAutorizzato, &[], "—", "Autorizza l'Agenda ›", Some((COLLEGA, "Collega"))),
+            (StatoGoogle::NonAutorizzato, &[], "—", "Autorizza l'Agenda ›", Some((COLLEGA, "Ricollega"))),
             (StatoGoogle::DaRicollegare, &[], "—", "Ricollega Google ›", Some((COLLEGA, "Ricollega"))),
             (StatoGoogle::DaRicollegare, &pieno, "15:00", "Riunione SAL", Some((COLLEGA, "Ricollega"))),
             (StatoGoogle::PrimaLettura, &[], "—", MOTIVO_AVVIO, None),
             (fuori(None), &[], "Non raggiungibile", NON_RAGGIUNGO, Some((RIPROVA, "Riprova"))),
             (fuori(Some(adesso)), &pieno, "15:00", "Riunione SAL", Some((RIPROVA, "Riprova"))),
-            (fuori(Some(adesso)), &[], "Niente in agenda", "oggi e domani", Some((RIPROVA, "Riprova"))),
+            (fuori(Some(adesso)), &[], "Niente in agenda", "nei prossimi giorni", Some((RIPROVA, "Riprova"))),
         ] {
             let r = riassunto(&stato, e, adesso, &roma);
             controlla("agenda", &r).unwrap_or_else(|x| panic!("{stato:?}: {x}"));
             controlla("agenda", &crate::moduli::per_tessera(r.clone())).unwrap_or_else(|x| panic!("{stato:?} in tessera: {x}"));
             assert_eq!((r.titolo.as_str(), r.sec.as_str(), r.azione.as_ref().map(|a| (a.id, a.testo.as_str()))), (titolo, sec, azione), "{stato:?}");
             if matches!(stato, StatoGoogle::Fuori { .. }) {
-                assert_eq!((r.tono, r.r1.fatto.as_str()), (Tono::Fermo, NON_RAGGIUNGO));
+                let negato = matches!(stato, StatoGoogle::Fuori { errore: ErroreGoogle::Negato, .. });
+                assert_eq!((r.tono, r.r1.fatto.as_str()), (Tono::Fermo, if negato { "Google rifiuta la lettura" } else { NON_RAGGIUNGO }));
+            }
+            if stato == rifiuta(None) {
+                assert_eq!(r.sec_intera, "Controlla che nel progetto su Google Cloud sia attiva Google Calendar API, poi riprova");
             }
         }
     }

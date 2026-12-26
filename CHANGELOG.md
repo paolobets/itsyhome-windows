@@ -9,6 +9,17 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 > **Nota sul trasporto di M3.** Le sezioni «Task 1», «Task 2», «Task 4», «Task 6» e «Task 7» qui sotto raccontano il primo giro, con hook HTTP su `127.0.0.1`, porta, codice segreto, variabile `ISOLA_HOOK_TOKEN`, `assistente --barra-stato` e «Rigenera il codice». **Nulla di tutto ciò è mai stato rilasciato**: i Task 7A/7B (18/11) lo hanno sostituito con l'aiutante `isola-hook.exe` e un tubo con nome riservato all'utente (spec M3 §10). Le sezioni restano come storia.
 
+### Changed (H3, revisione UX: il primo collegamento a Google)
+- **Guida al file del client** in Impostazioni › Account Google, finché non c'è: i tre passi su Google Cloud. Le due card sono numerate, e l'account senza file dice «Prima scegli il file del client.».
+- **«Scollega» chiede conferma** e dice che cosa succede; il fuoco nasce su «Annulla», Esc la chiude. Se le impostazioni non si sono lette lo dice prima. Accanto al file scelto si legge che cambiarlo scollega l'account.
+- **«Collegato.»** si legge in isola, solo quando l'accesso è salvato davvero; la pagina nel browser non lo dà più per fatto.
+- **Google che rifiuta (403) non è più «Non raggiungo Google»**: carta e pagina dicono di controllare che l'API sia attiva nel progetto.
+- **Da ricollegare** si dice perché può succedere (i 7 giorni di un'app «in prova») e Google propone l'account di prima.
+- **Un permesso negato si segnala solo se quel modulo è acceso**, e non è più in rosa; il pulsante dice «Ricollega». Nemmeno il rifiuto nella pagina di Google è più un errore.
+- **Narrator annuncia da solo** l'esito e gli avvisi sugli accessi rimasti. Il dubbio su un altro account sta per conto suo, non fra gli errori.
+- **Testi**: niente percorso preciso nelle pagine di Google per togliere un accesso; attesa e tempo scaduto dicono che cosa fare se Google blocca; l'avviso si chiama «Impegno tra poco», il selettore «Quando avvisarti di un impegno», l'Agenda vuota «nei prossimi giorni».
+- Nelle Impostazioni i titoli delle righe con una scelta vanno a capo a finestra stretta, invece di tagliarsi.
+
 ### Fixed (H3, Task 7: rilievi della revisione)
 - **La riga sotto il numero della Mail ora torna**: se le categorie scritte non fanno il totale dice «Principale 2 · altre 3». Se una supera il totale (può contare anche mail archiviate) la carta non ne mostra nessuna. Narrator dice tutti i numeri.
 - **Se Gmail non si apre lo dice la carta** («Il browser non si apre»), fino al clic o alla lettura dopo.

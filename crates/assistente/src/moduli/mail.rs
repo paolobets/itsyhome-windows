@@ -4,7 +4,7 @@
 //!
 //! Un numero che Gmail non dà resta «non si sa»: non diventa mai zero.
 
-use super::agenda::NON_RAGGIUNGO;
+use super::agenda::{fuori_senza_dati, perche_fuori};
 use super::registro::MOTIVO_AVVIO;
 use super::{riga, Azione, Riassunto, Tono, R1};
 use crate::ponte::con_google::StatoGoogle;
@@ -159,19 +159,12 @@ pub fn riassunto(stato: &StatoGoogle, n: &Numeri) -> Riassunto {
     };
     let fuori = match stato {
         StatoGoogle::DaCollegare => return da_collegare("Collega Google ›", "Google da collegare", "Collega"),
-        StatoGoogle::NonAutorizzato => return da_collegare("Autorizza la Mail ›", "Mail da autorizzare", "Collega"),
+        StatoGoogle::NonAutorizzato => return da_collegare("Autorizza la Mail ›", "Mail da autorizzare", "Ricollega"),
         StatoGoogle::DaRicollegare => return da_collegare("Ricollega Google ›", "Google da ricollegare", "Ricollega"),
         StatoGoogle::PrimaLettura => return Riassunto::primo_avvio(MOTIVO_AVVIO),
-        StatoGoogle::Fuori { alle: None, .. } => {
-            return Riassunto {
-                tono: Tono::Fermo,
-                titolo: "Non raggiungibile".into(),
-                azione: azione(RIPROVA, "Riprova", "collegamenti"),
-                ..Riassunto::primo_avvio(NON_RAGGIUNGO)
-            }
-        }
-        StatoGoogle::Fuori { .. } => true,
-        StatoGoogle::Buono { .. } => false,
+        StatoGoogle::Fuori { alle: None, errore } => return fuori_senza_dati(errore, "Gmail API", RIPROVA),
+        StatoGoogle::Fuori { errore, .. } => Some(perche_fuori(errore)),
+        StatoGoogle::Buono { .. } => None,
     };
     let mut r = match n.da_leggere() {
         None => Riassunto::primo_avvio("Gmail non dice quante"),
@@ -208,9 +201,9 @@ pub fn riassunto(stato: &StatoGoogle, n: &Numeri) -> Riassunto {
         r.sec = riga_delle_categorie(n).unwrap_or(r.sec);
     }
     r.azione = azione(APRI, "Apri Gmail", "collegamenti");
-    if fuori {
+    if let Some(perche) = fuori {
         r.tono = Tono::Fermo;
-        r.r1.fatto = NON_RAGGIUNGO.into();
+        r.r1.fatto = perche.into();
         r.azione = azione(RIPROVA, "Riprova", "collegamenti");
     }
     r
@@ -413,9 +406,12 @@ pub(crate) mod test {
     fn carta_per_ogni_stato() {
         let pieno = numeri(Some(4), Some(2), Some(2), None);
         let fuori = |alle| StatoGoogle::Fuori { alle, errore: ErroreGoogle::Rete };
+        let rifiuta = |alle| StatoGoogle::Fuori { alle, errore: ErroreGoogle::Negato };
         for (stato, titolo, sec, azione, corpo) in [
             (StatoGoogle::DaCollegare, "—", "Collega Google ›", Some((COLLEGA, "Collega")), COLLEGA),
-            (StatoGoogle::NonAutorizzato, "—", "Autorizza la Mail ›", Some((COLLEGA, "Collega")), COLLEGA),
+            (StatoGoogle::NonAutorizzato, "—", "Autorizza la Mail ›", Some((COLLEGA, "Ricollega")), COLLEGA),
+            (rifiuta(None), "Google rifiuta", "API da attivare ›", Some((RIPROVA, "Riprova")), APRI),
+            (rifiuta(Some(0)), "4", "Principale 2 · Aggiorn. 2", Some((RIPROVA, "Riprova")), APRI),
             (StatoGoogle::DaRicollegare, "—", "Ricollega Google ›", Some((COLLEGA, "Ricollega")), COLLEGA),
             (StatoGoogle::PrimaLettura, "—", MOTIVO_AVVIO, None, APRI),
             (fuori(None), "Non raggiungibile", "Non raggiungo Google", Some((RIPROVA, "Riprova")), APRI),
@@ -427,7 +423,11 @@ pub(crate) mod test {
             assert_eq!((r.titolo.as_str(), r.sec.as_str(), r.azione.as_ref().map(|a| (a.id, a.testo.as_str()))), (titolo, sec, azione), "{stato:?}");
             assert_eq!(del_corpo(&stato), corpo, "{stato:?}");
             if matches!(stato, StatoGoogle::Fuori { .. }) {
-                assert_eq!((r.tono, r.r1.fatto.as_str()), (Tono::Fermo, "Non raggiungo Google"));
+                let negato = matches!(stato, StatoGoogle::Fuori { errore: ErroreGoogle::Negato, .. });
+                assert_eq!((r.tono, r.r1.fatto.as_str()), (Tono::Fermo, if negato { "Google rifiuta la lettura" } else { "Non raggiungo Google" }));
+            }
+            if stato == rifiuta(None) {
+                assert_eq!(r.sec_intera, "Controlla che nel progetto su Google Cloud sia attiva Gmail API, poi riprova");
             }
         }
     }

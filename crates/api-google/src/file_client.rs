@@ -40,8 +40,9 @@ impl ErroreFile {
             ErroreFile::TroppoGrande => "Il file è troppo grande per essere quello del client.",
             ErroreFile::NonJson => "Il file non è un JSON leggibile.",
             ErroreFile::NonDesktop => "Non è il file di un client «App desktop»: creane uno di quel tipo nella Console di Google.",
-            ErroreFile::IdNonValido => "L'id del client nel file non è valido.",
-            ErroreFile::NonDiGoogle => "Gli indirizzi nel file non sono quelli di Google.",
+            ErroreFile::IdNonValido | ErroreFile::NonDiGoogle => {
+                "Non sembra il file del client di Google: scaricalo di nuovo da Google Cloud."
+            }
         }
     }
 }
@@ -195,7 +196,8 @@ mod test {
         use ErroreFile::*;
         let frasi = [TroppoGrande, NonJson, NonDesktop, IdNonValido, NonDiGoogle].map(|e| e.to_string());
         for (i, f) in frasi.iter().enumerate() {
-            assert!(!f.is_empty() && !frasi[..i].contains(f), "{f}");
+            assert!(!f.is_empty() && (i == 4 || !frasi[..i].contains(f)), "{f}");
         }
+        assert_eq!((frasi[3].as_str(), &frasi[4]), ("Non sembra il file del client di Google: scaricalo di nuovo da Google Cloud.", &frasi[3]));
     }
 }

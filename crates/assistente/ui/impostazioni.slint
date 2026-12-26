@@ -714,7 +714,8 @@ component RigaScelta inherits Rectangle {
                 horizontal-stretch: 1;
                 text: titolo;
                 vertical-alignment: center;
-                overflow: elide;
+                // A finestra stretta va a capo: tagliata non direbbe che cosa si sceglie.
+                wrap: word-wrap;
                 font-weight: 500;
                 font-size: Tema.testo-medio;
                 color: Tema.testo;
@@ -730,6 +731,28 @@ component RigaScelta inherits Rectangle {
                 scelto(i) => { root.scelto(i); }
                 fuoco-preso => { root.fuoco-preso(); }
             }
+        }
+    }
+}
+
+// Un esito che Narrator annuncia da solo: il testo c'è sempre, perché si annuncia ciò che cambia. Vuoto non
+// occupa spazio. Senza `clip`: nasconderebbe a Narrator il testo alto zero.
+component EsitoVivo inherits VerticalLayout {
+    in property <string> testo;
+    in property <color> colore;
+    padding-top: testo == "" ? 0px : 8px;
+
+    Rectangle {
+        height: testo == "" ? 0px : scritta.preferred-height;
+
+        scritta := Text {
+            width: parent.width;
+            height: parent.height;
+            text: testo;
+            wrap: word-wrap;
+            font-size: Tema.testo-corpo;
+            color: colore;
+            accessible-live-region: polite;
         }
     }
 }
@@ -852,7 +875,7 @@ export component FinestraImpostazioni inherits Window {
     // Impostazioni › Account Google (H3, Task 4, D8): c'è dove c'è `con-focus` (Windows). Rust scrive
     // testi e stato; i comandi non portano dati. `google-ricollega`: collegato, ma l'accesso non vale
     // più o manca un permesso. `google-avviso`: posizione fra 0, 5, 10 e 15 minuti.
-    in property <string> google-client: "Nessuno";
+    in property <string> google-client;
     in property <bool> google-con-client;
     in property <string> google-account: "Non collegato";
     in property <bool> google-collegato;
@@ -862,6 +885,13 @@ export component FinestraImpostazioni inherits Window {
     in property <bool> google-esito-errore;
     // Gli accessi che può aver lasciato su Google una revoca non riuscita; vuoto = nessuno.
     in property <string> google-rimasto;
+    // Il dubbio su un accesso di un altro account: non è un errore.
+    in property <string> google-forse;
+    // L'accesso è scaduto o tolto (non solo un permesso che manca).
+    in property <bool> google-scaduto;
+    // La conferma di «Scollega» è aperta: la apre Rust, se si può scollegare.
+    in-out property <bool> google-conferma;
+    callback google-chiedi-scollega();
     in property <int> google-avviso: 2;
     callback google-scegli-file();
     callback google-collega();
@@ -875,10 +905,22 @@ export component FinestraImpostazioni inherits Window {
     // Se il pulsante col fuoco è sparito (collegato, scollegato), il fuoco torna alla finestra.
     public function google-fuoco() {
         if (sezione == 9 && ((google-fuoco-su == "scollega" && !google-con-scollega)
-            || (google-fuoco-su == "collega" && !google-con-collega))) {
+            || (google-fuoco-su == "collega" && !google-con-collega)
+            || (google-fuoco-su == "conferma" && !google-conferma))) {
             radice.focus();
             google-fuoco-su = "";
         }
+    }
+    // «Scollega» rinasce col fuoco quando si annulla la sua conferma.
+    property <bool> google-fuoco-scollega;
+    function google-chiudi-conferma() {
+        google-fuoco-su = "";
+        google-conferma = false;
+        google-fuoco-scollega = true;
+    }
+    // Chiusa da Rust (confermata, o non vale più): la tastiera non resta su un pulsante sparito.
+    changed google-conferma => {
+        google-fuoco();
     }
     function google-segna-fuoco(quale: string, ha: bool) {
         if (ha) {
@@ -1291,6 +1333,8 @@ export component FinestraImpostazioni inherits Window {
         api-conferma-togli = false;
         fuoco-togli = false;
         fuoco-chiave = false;
+        google-conferma = false;
+        google-fuoco-scollega = false;
         if (claude-passo != 0) {
             chiudi-claude();
         }
@@ -1358,6 +1402,8 @@ export component FinestraImpostazioni inherits Window {
                     chiudi-claude();
                 } else if (sezione == 4 && api-conferma-togli) {
                     chiudi-togli();
+                } else if (sezione == 9 && google-conferma) {
+                    google-chiudi-conferma();
                 } else if (sezione == 2 && conferma-c-id != "") {
                     annulla-elimina-collegamento();
                 } else if (sezione == 0 && conferma-id != "") {
@@ -2790,8 +2836,24 @@ export component FinestraImpostazioni inherits Window {
                             spiegazione: "Agenda e numeri della Mail, in sola lettura.";
                         }
 
+                        if !google-con-client: VerticalLayout {
+                            spacing: 6px;
+
+                            for riga in [
+                                "Su console.cloud.google.com, una volta sola:",
+                                "1. Crea un progetto e attiva Google Calendar API e Gmail API.",
+                                "2. Prepara la schermata di consenso, di tipo «Esterno», e aggiungi il tuo indirizzo agli utenti di test.",
+                                "3. Crea un client «App desktop» e scarica subito il file JSON: dopo, Google non mostra più il segreto.",
+                            ]: Text {
+                                text: riga;
+                                wrap: word-wrap;
+                                font-size: Tema.testo-corpo;
+                                color: Tema.testo-2;
+                            }
+                        }
+
                         card-client := CardRiga {
-                            titolo: "File del client";
+                            titolo: "1 · File del client";
                             descrizione: google-client;
 
                             Bottone {
@@ -2806,73 +2868,159 @@ export component FinestraImpostazioni inherits Window {
                             }
                         }
 
-                        card-account := CardRiga {
-                            titolo: "Account";
-                            descrizione: google-account;
+                        // Un blocco solo: gli esiti vuoti non lasciano lo spazio fra una card e l'altra.
+                        blocco-account := VerticalLayout {
+                            card-account := CardRiga {
+                                titolo: "2 · Account";
+                                descrizione: google-account;
 
-                            // Uno sotto l'altro: a finestra stretta l'account resta leggibile.
-                            VerticalLayout {
-                                spacing: 6px;
+                                // Uno sotto l'altro: a finestra stretta l'account resta leggibile.
+                                VerticalLayout {
+                                    spacing: 6px;
 
-                                if google-con-scollega: HorizontalLayout {
-                                    alignment: end;
+                                    if google-con-scollega: HorizontalLayout {
+                                        alignment: end;
 
-                                    Bottone {
-                                        testo: "Scollega";
-                                        // Anche premendo: nato col fuoco, `changed` non lo direbbe.
-                                        changed has-focus => { google-segna-fuoco("scollega", self.has-focus); }
-                                        premuto => {
-                                            google-segna-fuoco("scollega", self.has-focus);
-                                            root.google-scollega();
-                                        }
-                                        fuoco-preso => { google.porta-in-vista(card-account.y, card-account.height); }
-                                    }
-                                }
-
-                                // Un pulsante solo che cambia testo: premuto, tiene il fuoco.
-                                if google-con-collega: HorizontalLayout {
-                                    alignment: end;
-
-                                    Bottone {
-                                        testo: google-attesa ? "Annulla" : google-ricollega ? "Ricollega" : "Collega Google";
-                                        tipo: google-attesa ? TipoPulsante.neutro : TipoPulsante.azione;
-                                        inerte: !google-con-client;
-                                        focalizzabile: google-con-client;
-                                        chiede-fuoco: campo-chiesto == "collega-google" && google-con-client;
-                                        changed has-focus => { google-segna-fuoco("collega", self.has-focus); }
-                                        premuto => {
-                                            google-segna-fuoco("collega", self.has-focus);
-                                            if (google-attesa) {
-                                                root.google-annulla();
-                                            } else {
-                                                root.google-collega();
+                                        Bottone {
+                                            testo: "Scollega";
+                                            chiede-fuoco: google-fuoco-scollega;
+                                            // Anche premendo: nato col fuoco, `changed` non lo direbbe.
+                                            changed has-focus => { google-segna-fuoco("scollega", self.has-focus); }
+                                            premuto => {
+                                                google-segna-fuoco("scollega", self.has-focus);
+                                                root.google-chiedi-scollega();
+                                            }
+                                            fuoco-preso => {
+                                                google-fuoco-scollega = false;
+                                                google.porta-in-vista(blocco-account.y + card-account.y, card-account.height);
                                             }
                                         }
-                                        fuoco-preso => {
-                                            campo-chiesto = "";
-                                            google.porta-in-vista(card-account.y, card-account.height);
+                                    }
+
+                                    // Un pulsante solo che cambia testo: premuto, tiene il fuoco.
+                                    if google-con-collega: HorizontalLayout {
+                                        alignment: end;
+
+                                        Bottone {
+                                            testo: google-attesa ? "Annulla" : google-ricollega ? "Ricollega" : "Collega Google";
+                                            tipo: google-attesa ? TipoPulsante.neutro : TipoPulsante.azione;
+                                            inerte: !google-con-client;
+                                            focalizzabile: google-con-client;
+                                            chiede-fuoco: campo-chiesto == "collega-google" && google-con-client;
+                                            changed has-focus => { google-segna-fuoco("collega", self.has-focus); }
+                                            premuto => {
+                                                google-segna-fuoco("collega", self.has-focus);
+                                                if (google-attesa) {
+                                                    root.google-annulla();
+                                                } else {
+                                                    root.google-collega();
+                                                }
+                                            }
+                                            fuoco-preso => {
+                                                campo-chiesto = "";
+                                                google.porta-in-vista(blocco-account.y + card-account.y, card-account.height);
+                                            }
                                         }
                                     }
                                 }
                             }
+
+                            // La conferma di «Scollega», come quella di Claude Code.
+                            if google-conferma: VerticalLayout {
+                                padding-top: 8px;
+
+                                conferma-google := Rectangle {
+                                    height: corpo-google.preferred-height;
+                                    border-radius: Tema.raggio-xl;
+                                    background: Tema.g1;
+                                    border-width: Tema.filo-1;
+                                    border-color: Tema.pericolo-filo;
+                                    init => {
+                                        annulla-google.focus();
+                                        // «Annulla» nasce col fuoco: `changed` non lo direbbe.
+                                        google-segna-fuoco("conferma", true);
+                                    }
+                                    accessible-role: groupbox;
+                                    accessible-label: "Conferma: scollegare Google";
+
+                                    corpo-google := VerticalLayout {
+                                        padding: 16px;
+                                        spacing: 8px;
+
+                                        Text {
+                                            text: "Scollegare Google?";
+                                            font-weight: 500;
+                                            font-size: Tema.testo-medio;
+                                            color: Tema.testo;
+                                        }
+
+                                        Text {
+                                            text: "Agenda e Mail si svuotano e isola toglie l'accesso anche da Google.";
+                                            wrap: word-wrap;
+                                            font-size: Tema.testo-corpo;
+                                            color: Tema.testo-tenue;
+                                        }
+
+                                        HorizontalLayout {
+                                            height: 32px;
+                                            spacing: 10px;
+                                            alignment: end;
+
+                                            annulla-google := Bottone {
+                                                testo: "Annulla";
+                                                premuto => { google-chiudi-conferma(); }
+                                                changed has-focus => {
+                                                    google-segna-fuoco("conferma", self.has-focus);
+                                                    if (self.has-focus) {
+                                                        google.porta-in-vista(blocco-account.y + card-account.y, blocco-account.height);
+                                                    }
+                                                }
+                                            }
+
+                                            Bottone {
+                                                testo: "Scollega";
+                                                tipo: TipoPulsante.pericolo;
+                                                premuto => {
+                                                    google-segna-fuoco("conferma", true);
+                                                    root.google-scollega();
+                                                }
+                                                changed has-focus => {
+                                                    google-segna-fuoco("conferma", self.has-focus);
+                                                    if (self.has-focus) {
+                                                        google.porta-in-vista(blocco-account.y + card-account.y, blocco-account.height);
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+
+                            // Sotto la card che li ha prodotti, prima delle spiegazioni.
+                            EsitoVivo {
+                                testo: google-esito;
+                                colore: google-esito-errore ? Tema.errore : Tema.testo-2;
+                            }
+
+                            EsitoVivo {
+                                testo: google-rimasto;
+                                colore: Tema.errore;
+                            }
+
+                            EsitoVivo {
+                                testo: google-forse;
+                                colore: Tema.testo-2;
+                            }
                         }
 
-                        // Sotto la card che l'ha prodotto, prima delle spiegazioni.
-                        if google-esito != "": Text {
-                            text: google-esito;
+                        if google-con-collega && google-scaduto: Text {
+                            text: "L'accesso è scaduto o è stato tolto. Se l'app su Google Cloud è «in prova» scade ogni 7 giorni.";
                             wrap: word-wrap;
                             font-size: Tema.testo-corpo;
-                            color: google-esito-errore ? Tema.errore : Tema.testo-2;
+                            color: Tema.testo-2;
                         }
 
-                        if google-rimasto != "": Text {
-                            text: google-rimasto;
-                            wrap: word-wrap;
-                            font-size: Tema.testo-corpo;
-                            color: Tema.errore;
-                        }
-
-                        if google-con-collega: VerticalLayout {
+                        if google-con-collega && !google-scaduto: VerticalLayout {
                             spacing: 6px;
 
                             Text {
@@ -2891,7 +3039,7 @@ export component FinestraImpostazioni inherits Window {
                         }
 
                         if google-collegato: RigaScelta {
-                            titolo: "Avvisami prima di un impegno";
+                            titolo: "Quando avvisarti di un impegno";
                             voci: ["All'inizio", "5 min", "10 min", "15 min"];
                             indice: google-avviso;
                             scelto(i) => { root.google-cambia-avviso(i); }

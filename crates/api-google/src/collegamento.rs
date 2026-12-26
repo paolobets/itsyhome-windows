@@ -51,9 +51,9 @@ const MAX_SUB: usize = 255;
 const MARGINE: i64 = 60;
 
 const PAGINA_COLLEGATO: &str = "<!doctype html>\n<html lang=\"it\"><head><meta charset=\"utf-8\"><title>isola</title></head>\
-<body><p>Collegato. Puoi chiudere questa scheda.</p></body></html>\n";
+<body><p>Google ha risposto. Torna a isola per vedere se il collegamento è riuscito. Puoi chiudere questa scheda.</p></body></html>\n";
 const PAGINA_RIFIUTATO: &str = "<!doctype html>\n<html lang=\"it\"><head><meta charset=\"utf-8\"><title>isola</title></head>\
-<body><p>Hai annullato il collegamento. Puoi chiudere questa scheda.</p></body></html>\n";
+<body><p>Collegamento annullato. Puoi chiudere questa scheda.</p></body></html>\n";
 const PAGINA_NON_COMPLETATO: &str = "<!doctype html>\n<html lang=\"it\"><head><meta charset=\"utf-8\"><title>isola</title></head>\
 <body><p>Google non ha completato il collegamento. Puoi chiudere questa scheda e riprovare da isola.</p></body></html>\n";
 const PAGINA_NO: &str = "<!doctype html>\n<html lang=\"it\"><head><meta charset=\"utf-8\"><title>isola</title></head>\
@@ -78,14 +78,17 @@ impl ErroreCollegamento {
     pub fn frase(self) -> &'static str {
         match self {
             ErroreCollegamento::Annullato => "Collegamento interrotto.",
-            ErroreCollegamento::Rifiutato => "Hai annullato il collegamento.",
+            ErroreCollegamento::Rifiutato => "Collegamento annullato.",
             ErroreCollegamento::NonCompletato => "Google non ha completato il collegamento. Riprova.",
-            ErroreCollegamento::Scaduto => "Il tempo per il collegamento è finito: riprova.",
+            ErroreCollegamento::Scaduto => {
+                "Dal browser non è arrivata risposta. Se Google ha bloccato l'accesso, aggiungi il tuo indirizzo agli utenti di test del progetto, poi riprova."
+            }
             ErroreCollegamento::TroppeConnessioni => {
                 "Troppe richieste estranee durante il collegamento: l'ho interrotto. Riprova."
             }
-            ErroreCollegamento::Porta => "Non riesco ad aprire una porta locale per il collegamento.",
-            ErroreCollegamento::Casuale => "Il sistema non mi dà numeri casuali: non posso collegare l'account.",
+            ErroreCollegamento::Porta | ErroreCollegamento::Casuale => {
+                "Non riesco a preparare il collegamento. Riprova; se succede ancora, riavvia il PC."
+            }
         }
     }
 }
@@ -199,6 +202,15 @@ impl Attesa {
             // Per avere il refresh token, anche ricollegando.
             .append_pair("access_type", "offline")
             .append_pair("prompt", "consent");
+        u.into()
+    }
+
+    /// Come [`Attesa::indirizzo`], per ricollegare l'account `email`: anche questo mai in un log.
+    pub fn indirizzo_per(&self, email: &str) -> String {
+        let mut u = Url::parse(&self.indirizzo()).expect("indirizzo costante");
+        if !email.is_empty() {
+            u.query_pairs_mut().append_pair("login_hint", email);
+        }
         u.into()
     }
 
@@ -648,6 +660,15 @@ mod test {
         // RFC 7636, appendice B.
         assert_eq!(sfida(b"dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk"), "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM");
 
+        // Per ricollegare: lo stesso indirizzo, con l'account in fondo. È un parametro solo, qualunque cosa contenga.
+        for email in ["paolo@example.com", "a&b=c#d@x.it", "x&state=1&redirect_uri=https://evil.it", "è @z.it"] {
+            let per = a.indirizzo_per(email);
+            assert!(per.starts_with(&format!("{indirizzo}&login_hint=")) && !per.contains('#') && !per.contains(' '), "{email}");
+            let trovati = parametri(&per);
+            assert_eq!((trovati.len(), trovati[9].1.as_str()), (10, email));
+        }
+        assert_eq!(a.indirizzo_per(""), indirizzo);
+
         assert_ne!(a.state.byte(), b.state.byte());
         assert_ne!(a.verifier.byte(), b.verifier.byte());
         assert_ne!(a.porta(), b.porta());
@@ -1043,8 +1064,8 @@ mod test {
         let p = Prova::avvia(limiti(1));
         let r = p.manda(p.con_query(&format!("state={}&error={script}&code={script}", p.state)));
         corpo_atteso(&r, "200 OK", PAGINA_NON_COMPLETATO);
-        assert!(PAGINA_COLLEGATO.contains("Collegato. Puoi chiudere questa scheda."));
-        assert!(PAGINA_RIFIUTATO.contains("Hai annullato il collegamento."));
+        assert!(PAGINA_COLLEGATO.contains("Google ha risposto. Torna a isola per vedere se il collegamento è riuscito. Puoi chiudere questa scheda."));
+        assert!(PAGINA_RIFIUTATO.contains("Collegamento annullato."));
         for pagina in [PAGINA_COLLEGATO, PAGINA_RIFIUTATO, PAGINA_NON_COMPLETATO, PAGINA_NO] {
             assert!(!pagina.contains("<script") && !pagina.contains("http") && !pagina.contains("style"));
         }
@@ -1315,9 +1336,11 @@ mod test {
         use ErroreCollegamento::*;
         let frasi = [Annullato, Rifiutato, NonCompletato, Scaduto, TroppeConnessioni, Porta, Casuale].map(|e| e.to_string());
         for (i, f) in frasi.iter().enumerate() {
-            assert!(!f.is_empty() && !f.contains("127.0.0.1") && !frasi[..i].contains(f), "{f}");
+            assert!(!f.is_empty() && !f.contains("127.0.0.1") && (i == 6 || !frasi[..i].contains(f)), "{f}");
         }
-        assert_eq!(frasi[1], "Hai annullato il collegamento.");
+        assert_eq!(frasi[1], "Collegamento annullato.");
+        assert_eq!(frasi[3], "Dal browser non è arrivata risposta. Se Google ha bloccato l'accesso, aggiungi il tuo indirizzo agli utenti di test del progetto, poi riprova.");
+        assert_eq!((frasi[5].as_str(), &frasi[6]), ("Non riesco a preparare il collegamento. Riprova; se succede ancora, riavvia il PC.", &frasi[5]));
         assert_eq!(frasi[2], "Google non ha completato il collegamento. Riprova.");
     }
 }
