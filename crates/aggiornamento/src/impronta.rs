@@ -22,12 +22,15 @@ impl std::error::Error for ErroreFile {}
 
 /// L'impronta di un file di `dimensione` byte esatti. Oltre quella misura la lettura si ferma.
 pub fn impronta_file(p: &Path, dimensione: u64) -> Result<[u8; 32], ErroreFile> {
-    let mut file = std::fs::File::open(p).map_err(|_| ErroreFile::Lettura)?;
+    impronta(std::fs::File::open(p).map_err(|_| ErroreFile::Lettura)?, dimensione)
+}
+
+fn impronta(mut lettore: impl Read, dimensione: u64) -> Result<[u8; 32], ErroreFile> {
     let mut conto = ring::digest::Context::new(&ring::digest::SHA256);
     let mut pezzo = vec![0; 64 * 1024];
     let mut letti = 0u64;
     loop {
-        let n = match file.read(&mut pezzo) {
+        let n = match lettore.read(&mut pezzo) {
             Ok(0) => break,
             Ok(n) => n,
             Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
@@ -64,6 +67,26 @@ mod test {
         assert_eq!(impronta_file(&file, 2), Err(ErroreFile::Dimensione));
         assert_eq!(impronta_file(&file, 4), Err(ErroreFile::Dimensione));
         assert_eq!(impronta_file(&cartella.path().join("manca.bin"), 3), Err(ErroreFile::Lettura));
+    }
+
+    /// Dà i suoi byte in una lettura sola; ogni lettura dopo è un errore.
+    struct UnaVolta(&'static [u8]);
+
+    impl Read for UnaVolta {
+        fn read(&mut self, dove: &mut [u8]) -> std::io::Result<usize> {
+            if self.0.is_empty() {
+                return Err(std::io::Error::other("letto ancora"));
+            }
+            std::mem::take(&mut self.0).read(dove)
+        }
+    }
+
+    /// Superata la dimensione non si legge più: un file smisurato non si scorre fino in fondo.
+    #[test]
+    fn oltre_la_dimensione_non_legge_piu() {
+        assert_eq!(impronta(UnaVolta(b"abcd"), 3), Err(ErroreFile::Dimensione));
+        // Il lettore di prova l'errore lo sa dare: entro la dimensione si legge ancora, e si vede.
+        assert_eq!(impronta(UnaVolta(b"abc"), 3), Err(ErroreFile::Lettura));
     }
 
     /// Più di un giro di lettura: il conto e l'impronta valgono su tutto il file.

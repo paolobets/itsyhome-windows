@@ -191,14 +191,14 @@ fn data(s: &str) -> bool {
 }
 
 /// Le note pronte da mostrare: su una riga, senza caratteri invisibili, senza le parole con un
-/// collegamento, al più `NOTE_MASSIME` caratteri. La pulizia viene prima della ricerca dei
+/// collegamento (`://` di qualunque schema, o `www.`), al più `NOTE_MASSIME` caratteri. La pulizia viene prima della ricerca dei
 /// collegamenti: un carattere invisibile in mezzo a `http` non deve nasconderlo.
 fn ripulite(note: &str) -> String {
     let parole: Vec<String> = gestione_protocollo::testo_pulito(note)
         .split(' ')
         .filter(|p| {
             let p = p.to_lowercase();
-            !["http://", "https://", "www."].iter().any(|c| p.contains(c))
+            !["://", "www."].iter().any(|c| p.contains(c))
         })
         .map(str::to_owned)
         .collect();
@@ -501,6 +501,7 @@ mod test {
         assert_eq!(note(&"è".repeat(600)), "è".repeat(500));
         assert_eq!(note(&format!("{} {}", "a".repeat(499), "b".repeat(10))), "a".repeat(499));
         assert_eq!(note("http://solo.un.collegamento"), "");
+        assert_eq!(note("apri ftp://a.b, file:///C:/x MS-Settings://y (steam://run/1) o :// ora: qui"), "apri o ora: qui");
     }
 
     #[test]
