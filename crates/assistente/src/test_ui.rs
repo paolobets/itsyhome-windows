@@ -16102,12 +16102,12 @@ mod accessibilita {
         #[test]
         fn informazioni_chi_sono() {
             let f = finestra(6);
-            f.set_versione("0.1.0".into());
+            f.set_versione("3.0.0".into());
             f.set_data_versione("05/12/2026".into());
             f.set_versione_slint("1.18.1".into());
             let ordine: Vec<(&str, ElementHandle)> = [
                 "isola",
-                "versione 0.1.0 · 05/12/2026",
+                "versione 3.0.0 · 05/12/2026",
                 "© Paolo Bets",
                 "Dettagli tecnici · nessun errore registrato",
                 "Fatto con Slint 1.18.1 · slint.dev",
@@ -16126,7 +16126,7 @@ mod accessibilita {
             assert!(occhi.iter().all(|o| (o.size().width, o.size().height) == (12.0, 20.0)), "occhi di scala 2: 12 × 20");
             assert!(occhi[0].absolute_position().y + 20.0 <= ordine[0].1.absolute_position().y, "sopra «isola»");
             // La pagina vecchia non c'è più.
-            assert!(testo(&f, "ItsyHome assistente · versione 0.1.0").is_none());
+            assert!(testo(&f, "ItsyHome assistente · versione 3.0.0").is_none());
             // Il badge richiesto dalla licenza resta, piccolo e in fondo.
             let badge = ElementHandle::find_by_element_type_name(&f, "AboutSlint").next().expect("il badge di Slint (licenza)");
             let (alto, largo) = (badge.size().height, badge.size().width);

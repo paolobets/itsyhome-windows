@@ -144,6 +144,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "aggiornamento"
+version = "0.1.0"
+dependencies = [
+ "base64",
+ "gestione-protocollo",
+ "ring",
+ "serde",
+ "serde_json",
+ "tempfile",
+]
+
+[[package]]
 name = "ahash"
 version = "0.8.12"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -306,7 +318,7 @@ dependencies = [
 
 [[package]]
 name = "assistente"
-version = "0.1.0"
+version = "3.0.0"
 dependencies = [
  "api-claude",
  "api-google",

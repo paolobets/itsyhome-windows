@@ -9,6 +9,11 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 > **Nota sul trasporto di M3.** Le sezioni «Task 1», «Task 2», «Task 4», «Task 6» e «Task 7» qui sotto raccontano il primo giro, con hook HTTP su `127.0.0.1`, porta, codice segreto, variabile `ISOLA_HOOK_TOKEN`, `assistente --barra-stato` e «Rigenera il codice». **Nulla di tutto ciò è mai stato rilasciato**: i Task 7A/7B (18/11) lo hanno sostituito con l'aiutante `isola-hook.exe` e un tubo con nome riservato all'utente (spec M3 §10). Le sezioni restano come storia.
 
+### Added (H4, Task 1: manifest firmato e versioni)
+- **Crate nuovo `aggiornamento`**: versioni `X.Y.Z` (tag `v3.X.Y`), manifest del rilascio letto solo dopo la verifica della firma Ed25519 sui byte esatti (`ring`), elenco chiuso dei file, tetti di dimensione, note ripulite senza collegamenti, impronta SHA-256 di un file.
+- **Nessuna chiave pubblica ancora** (`CHIAVI` vuoto): l'aggiornamento non è attivo, e nessun manifest si può verificare. Nessuna richiesta di rete in questo passo.
+- **`assistente` è la versione 3.0.0** (era 0.1.0): è la versione del prodotto.
+
 ### Changed (H3, chiusura: misure a riposo)
 
 - **A riposo** (pannello chiuso; Claude collegato nella configurazione finta, nessuna sessione; 4 giri da 3 corse da 60 campioni, ordine che ruota, medie dal secondo 10): RAM privata BASE `2f00f88` **9,23 MB**, H3 senza account **9,08 MB**, H3 collegato a un Google finto (3 calendari, 40 impegni, 4 etichette) **9,84 MB**. CPU 0,002 %, 0,002 %, 0,004 %; picco di 1 s al più 0,22 %.

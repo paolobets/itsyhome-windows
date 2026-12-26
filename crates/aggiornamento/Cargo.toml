@@ -1,0 +1,19 @@
+[package]
+name = "aggiornamento"
+version = "0.1.0"
+edition = "2021"
+
+# L'aggiornamento firmato di isola (H4, D2): versioni, manifest, chiavi pubbliche e impronte. Lo
+# stesso codice serve a isola, a chi firma il rilascio e alla CI. Rete e scambio dei file arrivano
+# coi Task 2 e 3.
+[dependencies]
+# Ed25519 (D1) e SHA-256: già nel Cargo.lock, stesse versioni di `api-google` e `assistente`.
+ring = "0.17"
+base64 = "0.23"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+# Solo `testo_pulito`, per le note del rilascio.
+gestione-protocollo = { path = "../gestione-protocollo" }
+
+[dev-dependencies]
+tempfile = "3"
