@@ -16896,7 +16896,7 @@ mod agenda {
         clic(&p, &elemento(&p, "Compleanno di Viola"));
         elemento(&p, "Compleanno di Viola").invoke_accessible_default_action();
         assert!(eventi.borrow().is_empty(), "{:?}", eventi.borrow());
-        // Col clic e da Narrator le altre sì; dopo il clic le frecce ripartono da lì.
+        // Col clic e da Narrator le altre sì. Il fuoco da tastiera resta dov'era.
         clic(&p, &elemento(&p, "Chiamata con Marco"));
         elemento(&p, "Riunione SAL").invoke_accessible_default_action();
         let apre = |t: &str| format!("agenda agenda.impegno {}", riga(&p, t).id);
@@ -16910,11 +16910,11 @@ mod agenda {
         assert_eq!(*eventi.borrow(), ["agenda agenda.calendario "]);
         eventi.borrow_mut().clear();
         tasto(&p, Key::Tab);
-        assert_eq!(fuoco(&p), "Riunione SAL");
+        assert_eq!(fuoco(&p), "Chiamata con Marco");
         tasto(&p, Key::Tab);
         assert_eq!(etichetta_col_fuoco(&p), "Panoramica, scheda 1 di 7");
         tasto(&p, Key::Backtab);
-        assert_eq!(fuoco(&p), "Riunione SAL");
+        assert_eq!(fuoco(&p), "Chiamata con Marco");
         tasto(&p, Key::Escape);
         assert_eq!(*eventi.borrow(), ["chiudi pannello"]);
 
@@ -16931,6 +16931,100 @@ mod agenda {
         let sorgente = include_str!("../ui/impianti/agenda.slint");
         let inizio = sorgente.find("titolo-el := Text").expect("il titolo");
         assert!(sorgente[inizio..inizio + 400].contains("overflow: elide"), "il titolo lungo finisce con l'ellissi");
+    }
+
+    /// I1: lo stato a pagina e gli impegni non si vedono mai insieme, neanche se Rust li desse entrambi;
+    /// con impegni la tastiera li raggiunge.
+    #[test]
+    fn pagina_agenda_mai_stato_e_righe_insieme() {
+        let fuori = |alle| StatoGoogle::Fuori { alle, errore: ErroreGoogle::Rete };
+        let vede = |p: &Pannello| {
+            let nome = |n: &str| ElementHandle::find_by_accessible_label(p, n).next().is_some();
+            (nome("Impegni"), nome("PROVA DELLO STATO"))
+        };
+        for stato in [
+            StatoGoogle::DaCollegare,
+            StatoGoogle::NonAutorizzato,
+            StatoGoogle::DaRicollegare,
+            StatoGoogle::PrimaLettura,
+            buono(),
+            fuori(None),
+            fuori(Some(adesso())),
+        ] {
+            for e in [schizzo(), vec![]] {
+                let (p, _) = pagina(&stato, &e);
+                // Uno stato qualunque, anche contrario alle righe.
+                let mut s = p.get_agenda_stato();
+                (s.tipo, s.frase) = (crate::TipoStatoPaginaUi::FuoriServizio, "PROVA DELLO STATO".into());
+                p.set_agenda_stato(s);
+                slint::platform::update_timers_and_animations();
+                assert_eq!(vede(&p), (!e.is_empty(), e.is_empty()), "{stato:?}, {} impegni", e.len());
+                if !e.is_empty() {
+                    tasto(&p, Key::UpArrow);
+                    assert_eq!(etichetta_col_fuoco(&p), riga(&p, "Riunione SAL").narratore.as_str(), "{stato:?}");
+                }
+            }
+        }
+    }
+
+    /// M4: dalla testata e dalle schede si torna sulla riga lasciata.
+    #[test]
+    fn pagina_agenda_torna_alla_riga_lasciata() {
+        let (p, _) = pagina(&buono(), &schizzo());
+        tasto(&p, Key::DownArrow);
+        tasto(&p, Key::DownArrow);
+        let lasciata = riga(&p, "Compleanno di Viola").narratore;
+        assert_eq!(etichetta_col_fuoco(&p), lasciata.as_str());
+        for ritorno in [Key::Tab, Key::DownArrow] {
+            tasto(&p, Key::Backtab);
+            assert_eq!(etichetta_col_fuoco(&p), "Apri Google Calendar");
+            tasto(&p, ritorno);
+            assert_eq!(etichetta_col_fuoco(&p), lasciata.as_str());
+        }
+        tasto(&p, Key::Tab);
+        assert!(etichetta_col_fuoco(&p).contains("scheda"));
+        tasto(&p, Key::Backtab);
+        assert_eq!(etichetta_col_fuoco(&p), lasciata.as_str());
+        // Una pagina riaperta riparte dal primo.
+        for vista in ["pc", "agenda"] {
+            p.invoke_vai_alla_vista(vista.into());
+            passa(400);
+        }
+        tasto(&p, Key::UpArrow);
+        assert_eq!(etichetta_col_fuoco(&p), riga(&p, "Riunione SAL").narratore.as_str());
+    }
+
+    /// M2: chi scorre col mouse resta dov'è quando un impegno finisce; coi tasti si torna alla riga scelta.
+    #[test]
+    fn pagina_agenda_il_mouse_non_si_perde() {
+        use slint::platform::WindowEvent;
+        let (p, _) = pagina(&buono(), &sessanta());
+        let lista = ElementHandle::find_by_accessible_label(&p, "Impegni").next().unwrap();
+        let pos = lista.absolute_position();
+        let position = slint::LogicalPosition::new(pos.x + 200.0, pos.y + 60.0);
+        p.window().dispatch_event(WindowEvent::PointerMoved { position });
+        p.window().dispatch_event(WindowEvent::PointerScrolled { position, delta_x: 0.0, delta_y: -600.0 });
+        passa(500);
+        // La prima riga che si vede tutta, e dove.
+        let in_cima = |p: &Pannello| {
+            let righe = p.get_agenda_righe();
+            let trovata = righe.iter().filter(|r| r.genere == 1).find_map(|r| {
+                let y = ElementHandle::find_by_accessible_label(p, &r.narratore).next()?.absolute_position().y;
+                (y >= pos.y - 0.5).then(|| (r.titolo.to_string(), y))
+            });
+            trovata.expect("una riga in vista")
+        };
+        let prima = in_cima(&p);
+        assert_ne!(prima.0, "Impegno 0", "ha scorso");
+        // L'ultimo impegno sparisce: sotto gli occhi non cambia nulla.
+        scrivi(&p, &buono(), &sessanta()[..59]);
+        passa(500);
+        assert_eq!(in_cima(&p), prima);
+        // Il primo tasto riporta alla riga col fuoco.
+        tasto(&p, Key::UpArrow);
+        passa(500);
+        assert_eq!(etichetta_col_fuoco(&p), riga(&p, "Impegno 0").narratore.as_str());
+        assert_eq!(in_cima(&p).0, "Impegno 0");
     }
 
     /// Senza righe: il pulsante dello stato, quello della testata, o nessuno.
@@ -17073,6 +17167,10 @@ mod agenda {
             (fuori(Some(adesso() - 720)), schizzo(), "agenda-fuori-servizio-con-dati.png"),
             (fuori(None), vec![], "agenda-fuori-servizio.png"),
             (StatoGoogle::DaRicollegare, schizzo(), "agenda-da-ricollegare-con-dati.png"),
+            // Dopo «Ricollega», prima lettura fallita: l'ora è quella degli impegni di prima. Poi lo stesso
+            // senza un'ora, come lo dava il ponte prima della correzione (I1).
+            (fuori(Some(adesso() - 1080)), schizzo(), "agenda-ricollegato-lettura-fallita.png"),
+            (fuori(None), schizzo(), "agenda-ricollegato-lettura-fallita-senza-ora.png"),
             (StatoGoogle::DaCollegare, vec![], "agenda-da-collegare.png"),
             (StatoGoogle::PrimaLettura, vec![], "agenda-prima-lettura.png"),
         ] {

@@ -182,9 +182,9 @@ export component Pannello inherits Window {
     in property <StatoPaginaUi> agenda-stato;
     in property <[RigaAgendaUi]> agenda-righe;
     in property <string> agenda-nota;
-    // La riga col fuoco (con uno stato al posto delle righe: il suo pulsante), -1 l'azione della testata.
-    // Si legge sempre in `agenda-fuoco-valido`. Rust la sposta quando le righe cambiano, perché resti
-    // sullo stesso impegno.
+    // La riga col fuoco, che resta quella anche mentre il fuoco è nella testata (`agenda-su-testata`). Si
+    // legge sempre in `agenda-fuoco-valido`. Rust la sposta quando le righe cambiano, perché resti sullo
+    // stesso impegno.
     in-out property <int> agenda-fuoco: 1;
     // La pagina Agenti sull'impianto Elenco + dettaglio (ridisegno F2, Task 6): tutto già pronto da
     // `moduli::pagina_agenti`, scritto da Rust solo a pagina aperta e solo se cambia. La sintesi
@@ -1076,13 +1076,16 @@ export component Pannello inherits Window {
     height: altezza-pannello;
     forward-focus: tasti;
 
-    // La pagina Agenda (H3, Task 6): il corpo ha le righe o il pulsante dello stato.
-    property <bool> agenda-pieno: agenda-stato.tipo == TipoStatoPaginaUi.pieno && agenda-righe.length > 0;
+    // La pagina Agenda (H3, Task 6): il corpo ha le righe o il pulsante dello stato, mai tutti e due. Se ci
+    // sono righe si vedono quelle, qualunque sia lo stato.
+    property <bool> agenda-pieno: agenda-righe.length > 0;
     property <bool> agenda-stato-azione: !agenda-pieno && agenda-stato.azione-testo != "";
     property <bool> agenda-testata: agenda-sintesi.azione-testo != "";
-    // Il fuoco che vale: -1 l'azione della testata, -2 nulla; mai un'intestazione (sotto c'è sempre un
+    property <bool> agenda-su-testata;
+    // Il fuoco che vale: -1 l'azione della testata, -2 nulla; 0 il pulsante dello stato, se non ci sono
+    // righe; mai un'intestazione (sotto c'è sempre un
     // impegno).
-    property <int> agenda-fuoco-valido: agenda-fuoco < 0 && agenda-testata ? -1
+    property <int> agenda-fuoco-valido: agenda-su-testata && agenda-testata ? -1
         : agenda-pieno ? agenda-impegno(max(0, min(agenda-fuoco, agenda-righe.length - 1)))
         : agenda-stato-azione ? 0
         : agenda-testata ? -1 : -2;
@@ -1200,11 +1203,11 @@ export component Pannello inherits Window {
         // Agenda: Maiusc+Tab dal corpo all'azione della testata, Tab da lì al corpo.
         if (zona == Zona.contenuto && vista == "agenda") {
             if (!avanti && agenda-fuoco-valido >= 0 && agenda-testata) {
-                agenda-fuoco = -1;
+                agenda-su-testata = true;
                 return;
             }
             if (avanti && agenda-fuoco-valido == -1 && (agenda-pieno || agenda-stato-azione)) {
-                agenda-fuoco = 1;
+                agenda-su-testata = false;
                 return;
             }
         }
@@ -1361,8 +1364,8 @@ export component Pannello inherits Window {
             fuoco-filtro-coda = filtro-coda;
         }
         // Agenda: si entra sempre dal corpo, sull'impegno lasciato.
-        if (zona == Zona.contenuto && vista == "agenda" && agenda-fuoco < 0) {
-            agenda-fuoco = 1;
+        if (zona == Zona.contenuto && vista == "agenda") {
+            agenda-su-testata = false;
         }
         if (zona == Zona.contenuto && vista == "agenti" && !elenco-pieno) {
             fuoco-stato = !avanti && elenco-stato-azione2 ? 1 : 0;
@@ -1953,6 +1956,7 @@ export component Pannello inherits Window {
         fuoco-scena = 0;
         misure-fuoco = 0;
         agenda-fuoco = 1;
+        agenda-su-testata = false;
         fuoco-coda-riga = 0;
         // Il fuoco si posa sulla prima riga entrando: l'àncora è lei (non una di una visita prima).
         ancora-fuoco-coda();
@@ -2198,11 +2202,11 @@ export component Pannello inherits Window {
         }
     }
 
-    // ↑/↓ fra gli impegni, saltando le intestazioni; ai bordi si resta. ↓ dalla testata va al corpo.
+    // ↑/↓ fra gli impegni, saltando le intestazioni; ai bordi si resta. ↓ dalla testata torna alla riga lasciata.
     function freccia-agenda(k: string) {
         let f = agenda-fuoco-valido;
         if (f == -1 && k == Key.DownArrow) {
-            agenda-fuoco = 1;
+            agenda-su-testata = false;
         } else if (agenda-pieno && f >= 0) {
             if (k == Key.DownArrow && f + 1 < agenda-righe.length) {
                 agenda-fuoco = agenda-impegno(f + 1);

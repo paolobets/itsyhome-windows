@@ -86,12 +86,14 @@ impl ModuloAgenda {
     }
 
     /// Con l'accesso morto non si sa più se gli impegni ci sono ancora: valgono fino alla mezzanotte del
-    /// giorno in cui si sono letti.
-    fn scadi(&mut self) {
+    /// giorno in cui si sono letti. Vero se sono scaduti, adesso o prima.
+    fn scadi(&mut self) -> bool {
         let l = &*self.tempo.locale;
-        if self.stato == StatoGoogle::DaRicollegare && l((self.tempo.adesso)()).date() > l(self.letti_alle).date() {
+        let scaduti = self.stato == StatoGoogle::DaRicollegare && l((self.tempo.adesso)()).date() > l(self.letti_alle).date();
+        if scaduti {
             self.eventi.clear();
         }
+        scaduti
     }
 
     /// Via gli eventi; le loro voci le toglie il prossimo `voci_finite`.
@@ -216,6 +218,12 @@ impl Ponte {
         }
     }
 
+    /// Gli impegni non valgono più (da ricollegare, passata la mezzanotte). Da chiedere prima di
+    /// `agenda_segui`, che porta al modulo lo stato nuovo.
+    pub(super) fn agenda_scaduta(&self) -> bool {
+        self.agenda().is_some_and(|mut m| m.scadi())
+    }
+
     /// Qualcosa è cambiato (lettura, account, minuti, interruttore): voci, carta, pillola e sveglia.
     pub(super) fn agenda_segui(&self, ora: Instant) {
         let stato = self.google_stato(AGENDA.id);
@@ -253,7 +261,7 @@ impl Ponte {
     }
 
     /// La pagina coi dati di adesso, solo se è aperta e solo ciò che cambia. Se le righe cambiano il fuoco
-    /// resta sul suo impegno: Invio non deve aprirne un altro.
+    /// resta sul suo impegno; se quello è sparito va all'impegno che ne prende il posto.
     pub fn scrivi_pagina_agenda(&self) {
         if self.pagina_aperta.get() != Some(AGENDA.id) {
             return;
@@ -790,7 +798,7 @@ pub(crate) mod test {
     // ─── La pagina (H3, Task 6) ───
 
     /// Il pannello sulla pagina Agenda, che segue il ponte come quello vero.
-    fn sulla_pagina(s: &Prova) -> crate::Pannello {
+    pub fn sulla_pagina(s: &Prova) -> crate::Pannello {
         use slint::ComponentHandle;
         crate::test_ui::piattaforma_di_prova();
         let p = crate::Pannello::new().unwrap();
@@ -811,11 +819,11 @@ pub(crate) mod test {
         p
     }
 
-    fn titoli(p: &crate::Pannello) -> Vec<String> {
+    pub fn titoli(p: &crate::Pannello) -> Vec<String> {
         p.get_agenda_righe().iter().map(|r| r.titolo.to_string()).collect()
     }
 
-    fn testata(p: &crate::Pannello) -> String {
+    pub fn testata(p: &crate::Pannello) -> String {
         let s = p.get_agenda_sintesi();
         format!("{} {} [{}]", s.titolo, s.sotto, s.azione_testo)
     }
@@ -990,6 +998,42 @@ pub(crate) mod test {
         assert!(etichetta_col_fuoco(&p).starts_with("B, oggi"), "{}", etichetta_col_fuoco(&p));
         tasto(&p, Key::Return);
         assert_eq!(*s.aperti.borrow(), ["https://www.google.com/calendar/event?eid=b"]);
+    }
+
+    /// M1: sparito l'impegno, il fuoco è di quello che si vede scelto, e segue lui da lì in poi.
+    #[test]
+    fn sparito_l_impegno_il_fuoco_segue_quello_mostrato() {
+        use crate::test_ui::{etichetta_col_fuoco, tasto};
+        use slint::platform::Key;
+        let t = utc(2020, 1, 13, 13, 0);
+        let (a, b, c) = (ore("a", "A", t + 3600, 60), ore("b", "B", t + 9000, 60), ore("c", "C", t + 86400, 60));
+        let (s, p) = pagina_con(vec![a.clone(), b, c.clone()]);
+        tasto(&p, Key::DownArrow);
+        assert!(etichetta_col_fuoco(&p).starts_with("B, oggi"));
+        let rilegge = |eventi| {
+            s.p.google_ricomincia();
+            s.legge(t, eventi);
+            let _ = i_slint_backend_testing::ElementHandle::find_by_element_id(&p, "RigaImpegno::titolo-el").count();
+            slint::platform::update_timers_and_animations();
+            etichetta_col_fuoco(&p)
+        };
+        assert!(rilegge(vec![a.clone(), c.clone()]).starts_with("C, domani"));
+        let dopo = rilegge(vec![a, ore("x", "X", t + 7200, 30), c]);
+        assert!(dopo.starts_with("C, domani"), "{dopo}");
+    }
+
+    /// M5, D19: il link si ricontrolla al clic, anche se uno non ammesso fosse entrato fra gli impegni.
+    #[test]
+    fn il_link_si_ricontrolla_al_clic() {
+        let t = utc(2020, 1, 13, 13, 0);
+        let (s, p) = pagina_con(vec![ore("sal", "SAL", t + 3600, 60)]);
+        let id = p.get_agenda_righe().row_data(1).unwrap().id;
+        for estraneo in ["https://evil.it/x", "http://www.google.com/x", "file:///C:/Windows/notepad.exe"] {
+            s.p.agenda().unwrap().eventi[0].metti_link_di_prova(estraneo);
+            s.p.azione_pagina("agenda", crate::moduli::pagina_agenda::IMPEGNO, &id);
+            s.p.azione_modulo("agenda", agenda::APRI);
+            assert!(s.aperti.borrow().is_empty(), "{estraneo}: {:?}", s.aperti.borrow());
+        }
     }
 
     /// Review 1, §1.6: a pagina aperta arriva un permesso. L'isola lo dice, nessun tasto della pagina lo

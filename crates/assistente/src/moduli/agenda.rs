@@ -174,6 +174,11 @@ impl Evento {
         self.link.as_ref().and_then(|u| link_ammesso(u.as_str()))
     }
 
+    #[cfg(test)]
+    pub(crate) fn metti_link_di_prova(&mut self, link: &str) {
+        self.link = Url::parse(link).ok();
+    }
+
     /// Inizio e fine di un impegno con l'ora; `None` se dura tutto il giorno.
     pub(super) fn ore(&self) -> Option<(i64, i64)> {
         match self.quando {

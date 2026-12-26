@@ -129,8 +129,11 @@ pub fn sintesi(stato: &StatoGoogle, e: &[Evento], adesso: i64, l: Locale) -> Sin
             let eta = da_quanto(Duration::from_secs(u64::try_from(adesso - alle).unwrap_or(0)));
             (eta.map(|d| format!("· {} fa", d.trim_start_matches("da "))), (RIPROVA, "Riprova"))
         }
-        StatoGoogle::DaRicollegare if !senza_righe(e, adesso, l) => (None, (COLLEGA, "Ricollega")),
-        _ => (None, ("", "")),
+        _ if senza_righe(e, adesso, l) => (None, ("", "")),
+        StatoGoogle::DaCollegare | StatoGoogle::NonAutorizzato => (None, (COLLEGA, "Collega")),
+        StatoGoogle::DaRicollegare => (None, (COLLEGA, "Ricollega")),
+        StatoGoogle::Fuori { .. } => (None, (RIPROVA, "Riprova")),
+        StatoGoogle::PrimaLettura => (None, ("", "")),
     };
     SintesiUi {
         tono: tono_ui(r.tono),
@@ -144,7 +147,8 @@ pub fn sintesi(stato: &StatoGoogle, e: &[Evento], adesso: i64, l: Locale) -> Sin
     }
 }
 
-/// Lo stato al posto delle righe. Finché ci sono righe la pagina è piena, anche coi dati di prima.
+/// Lo stato al posto delle righe. Finché ci sono righe la pagina è piena, qualunque sia lo stato di Google:
+/// lo dice la testata.
 pub fn stato(stato: &StatoGoogle, e: &[Evento], adesso: i64, l: Locale) -> StatoPaginaUi {
     let frase = |tipo, frase: &str, sotto: &str, (azione_id, azione_testo): (&str, &str)| StatoPaginaUi {
         tipo,
@@ -156,6 +160,7 @@ pub fn stato(stato: &StatoGoogle, e: &[Evento], adesso: i64, l: Locale) -> Stato
     };
     let da_collegare = |testo: &str, verbo| frase(TipoStatoPaginaUi::Vuoto, testo, "Qui vedrai gli impegni di Google Calendar.", (COLLEGA, verbo));
     match stato {
+        _ if !senza_righe(e, adesso, l) => StatoPaginaUi { tipo: TipoStatoPaginaUi::Pieno, ..Default::default() },
         StatoGoogle::DaCollegare => da_collegare("Collega Google nelle Impostazioni", "Collega"),
         StatoGoogle::NonAutorizzato => da_collegare("Autorizza l'Agenda nelle Impostazioni", "Collega"),
         StatoGoogle::PrimaLettura => frase(TipoStatoPaginaUi::PrimoAvvio, "Leggo gli impegni", "", ("", "")),
@@ -168,7 +173,6 @@ pub fn stato(stato: &StatoGoogle, e: &[Evento], adesso: i64, l: Locale) -> Stato
             riprova: true,
             impostazioni: None,
         }),
-        _ if !senza_righe(e, adesso, l) => StatoPaginaUi { tipo: TipoStatoPaginaUi::Pieno, ..Default::default() },
         StatoGoogle::DaRicollegare => da_collegare("Ricollega Google nelle Impostazioni", "Ricollega"),
         StatoGoogle::Buono { .. } | StatoGoogle::Fuori { .. } => {
             frase(TipoStatoPaginaUi::Vuoto, "Nessun impegno nei prossimi giorni", "", ("", ""))
@@ -205,14 +209,24 @@ pub fn indirizzo_calendario(email: &str) -> Option<Url> {
     link_ammesso(u.as_str())
 }
 
+/// L'impegno che il pannello mostra scelto per `fuoco` (`agenda-fuoco-valido`): non oltre la fine, e
+/// da un'intestazione quello sotto. `None` senza righe.
+fn mostrato(righe: &[RigaAgendaUi], fuoco: usize) -> Option<usize> {
+    let i = fuoco.min(righe.len().checked_sub(1)?);
+    Some(if righe[i].genere == 0 { i + 1 } else { i })
+}
+
 /// Dove va il fuoco quando le righe cambiano: lo stesso impegno, e se ha più righe la stessa fra le sue.
-/// `None` se non c'è più, o se il fuoco non era su un impegno.
+/// Se non c'è più, quello che ne prende il posto. `None` se non restano righe.
 pub fn fuoco_dopo(prima: &[RigaAgendaUi], fuoco: usize, dopo: &[RigaAgendaUi]) -> Option<usize> {
-    let r = prima.get(fuoco).filter(|r| r.genere == 1)?;
-    let quale = prima[..fuoco].iter().filter(|p| p.id == r.id).count();
-    let mut sue = dopo.iter().enumerate().filter(|(_, d)| d.genere == 1 && d.id == r.id).map(|(i, _)| i);
-    let prima_sua = sue.next()?;
-    Some(if quale == 0 { prima_sua } else { sue.take(quale).last().unwrap_or(prima_sua) })
+    let suo = mostrato(prima, fuoco).and_then(|f| {
+        let r = &prima[f];
+        let quale = prima[..f].iter().filter(|p| p.id == r.id).count();
+        let mut sue = dopo.iter().enumerate().filter(|(_, d)| d.genere == 1 && d.id == r.id).map(|(i, _)| i);
+        let prima_sua = sue.next()?;
+        Some(if quale == 0 { prima_sua } else { sue.take(quale).last().unwrap_or(prima_sua) })
+    });
+    suo.or_else(|| mostrato(dopo, fuoco))
 }
 
 /// La risposta pronta per la ricerca, solo coi dati buoni. Il titolo non c'è: [`Risposta`] ha un `Debug`
@@ -360,7 +374,7 @@ pub(crate) mod test {
         let fuori = |alle| StatoGoogle::Fuori { alle, errore: ErroreGoogle::Rete };
         type Caso<'a> = (StatoGoogle, &'a [Evento], &'a str, &'a str, TipoStatoPaginaUi, &'a str, (&'a str, &'a str));
         let vuoto = "Nessun impegno nei prossimi giorni";
-        let casi: [Caso; 13] = [
+        let casi: [Caso; 17] = [
             (buono, &e, "3 impegni oggi · prossimo alle 15:00", apri, Pieno, "", ("", "")),
             (buono, &[], "Nessun impegno oggi", apri, Vuoto, vuoto, ("", "")),
             (StatoGoogle::DaCollegare, &[], "Google da collegare", "", Vuoto, "Collega Google nelle Impostazioni", (COLLEGA, "Collega")),
@@ -375,6 +389,11 @@ pub(crate) mod test {
             // L'orologio del PC è tornato indietro.
             (fuori(Some(adesso + 500)), &e, "Non raggiungo Google", "Riprova", Pieno, "", ("", "")),
             (fuori(Some(adesso - 120)), &[], "Non raggiungo Google · 2 min fa", "Riprova", Vuoto, vuoto, ("", "")),
+            // Con impegni la pagina è sempre piena, e il pulsante sta nella testata.
+            (StatoGoogle::DaCollegare, &e, "Google da collegare", "Collega", Pieno, "", ("", "")),
+            (StatoGoogle::NonAutorizzato, &e, "Agenda da autorizzare", "Collega", Pieno, "", ("", "")),
+            (StatoGoogle::PrimaLettura, &e, "In attesa di dati", "", Pieno, "", ("", "")),
+            (fuori(None), &e, "Non raggiungo Google", "Riprova", Pieno, "", ("", "")),
         ];
         for (s, e, t, azione, tipo, frase, (id, testo)) in casi {
             assert_eq!(testata(&s, e, adesso), attesa(t, azione), "{s:?}");
@@ -418,9 +437,14 @@ pub(crate) mod test {
         let dentista = r.iter().position(|r| r.titolo == "Dentista").unwrap();
         let dopo = righe(&schizzo(), utc(2026, 12, 17, 15, 0), &roma);
         assert_eq!(fuoco_dopo(&r, dentista, &dopo).map(|i| dopo[i].titolo.as_str()), Some("Dentista"));
-        assert_eq!(fuoco_dopo(&r, 1, &dopo), None, "finito");
-        assert_eq!(fuoco_dopo(&r, 0, &dopo), None, "un'intestazione");
-        assert_eq!(fuoco_dopo(&r, 99, &dopo), None);
+        let va = |f, dopo: &[RigaAgendaUi]| fuoco_dopo(&r, f, dopo).map(|i| dopo[i].titolo.to_string());
+        assert_eq!(va(1, &dopo).as_deref(), Some("Chiamata con Marco"), "finito: quello al suo posto");
+        assert_eq!(va(0, &r).as_deref(), Some("Riunione SAL"), "un'intestazione: l'impegno sotto");
+        assert_eq!(va(99, &dopo), va(r.len() - 1, &dopo), "oltre la fine: l'ultimo");
+        // Al posto di quello sparito c'è un'intestazione: l'impegno sotto, mai l'intestazione.
+        let corta = [r[0].clone(), r[1].clone(), r[4].clone(), r[5].clone()];
+        assert_eq!((corta[2].genere, fuoco_dopo(&r, 2, &corta)), (0, Some(3)));
+        assert_eq!(fuoco_dopo(&r, 1, &[]), None);
         let fiera = righe(&eventi(vec![giorni("f", "Fiera", (2026, 12, 17), 3)]), adesso, &roma);
         assert_eq!(fuoco_dopo(&fiera, 3, &fiera), Some(3));
     }

@@ -650,12 +650,16 @@ impl Ponte {
         }
     }
 
-    /// Un account nuovo, o nessuno: letture da capo e, se non è più lo stesso, via gli eventi.
+    /// Un account nuovo, o nessuno: letture da capo e, se non è più lo stesso, via gli eventi. Con lo
+    /// stesso gli eventi che valgono ancora tengono la loro ora: senza, la pagina direbbe «In attesa di
+    /// dati» sopra gli impegni. Se intanto sono scaduti l'ora va via con loro.
     fn google_account_cambiato(&self, stesso: bool) {
-        self.google.agenda.take();
+        let prima = self.google.agenda.take();
         self.google.mail.take();
         if !stesso {
             self.agenda_dimentica();
+        } else if !self.agenda_scaduta() {
+            self.google.agenda.set(Passate { buona: prima.buona, saltati: prima.saltati, ..Passate::default() });
         }
         self.agenda_segui(Instant::now());
     }
@@ -2488,6 +2492,63 @@ mod test {
         s.p.google_collegato(&s.p.google_mezzi().unwrap(), collegato("r2", false, true));
         assert!(s.voci().is_empty() && s.p.agenda_vuota());
         assert_eq!(s.carta().1, "Autorizza l'Agenda ›");
+    }
+
+    /// I1: ricollegando lo stesso account a pagina aperta gli impegni tengono la loro ora, e la pagina non
+    /// mostra uno stato insieme a loro. La rilettura parte subito; se fallisce si dice, con «Riprova».
+    #[test]
+    fn ricollegato_la_pagina_tiene_gli_impegni() {
+        use crate::moduli::agenda::test::{letti, ore};
+        use crate::ponte::con_agenda::test::{prova, sulla_pagina, testata, titoli, COLLEGATO};
+        use crate::TipoStatoPaginaUi::{Pieno, PrimoAvvio};
+        let ricollega = |s: &crate::ponte::con_agenda::test::Prova| {
+            let EsitoGoogle::Collegato(Ok(c)) = di(EMAIL, "r2") else { panic!("collegato") };
+            s.p.google_collegato(&s.p.google_mezzi().unwrap(), c);
+        };
+        // Letti alle 14:00 di Roma, accesso rifiutato alle 14:15, pagina aperta.
+        let da_ricollegare = || {
+            let s = prova(COLLEGATO);
+            let t = s.adesso.get();
+            s.giro(t);
+            let g = s.partita().unwrap();
+            s.esito(g, Ok(Impegni { letti: letti("Lavoro", vec![ore("sal", "SAL", t + 3600, 60), ore("poi", "Poi", t + 20 * 3600, 60)]), saltati: 2 }), false);
+            s.giro(t + 900);
+            let g = s.partita().unwrap();
+            s.arriva(g, Err(ErroreGoogle::ConcessioneScaduta));
+            let p = sulla_pagina(&s);
+            assert_eq!(testata(&p), "Google da ricollegare  [Ricollega]");
+            (s, p, t)
+        };
+        let (s, p, t) = da_ricollegare();
+        ricollega(&s);
+        assert_eq!((testata(&p).as_str(), p.get_agenda_stato().tipo), ("1 impegno oggi · prossimo alle 15:00 [Apri Google Calendar]", Pieno));
+        assert_eq!(p.get_agenda_nota(), "2 calendari non si leggono");
+        assert_eq!(s.p.google_stato("agenda"), StatoGoogle::Buono { alle: t, saltati: 2 });
+        s.giro(t + 905);
+        let g = s.partita().expect("ricollegato si rilegge al primo giro");
+        s.arriva(g, Err(ErroreGoogle::Rete));
+        assert_eq!((testata(&p).as_str(), p.get_agenda_stato().tipo), ("Non raggiungo Google · 15 min fa [Riprova]", Pieno));
+        assert_eq!(titoli(&p), ["OGGI", "SAL", "DOMANI", "Poi"]);
+        assert_eq!(s.carta(), ("15:00".into(), "SAL".into(), Some(crate::moduli::agenda::RIPROVA)));
+        // Il conto degli errori era ripartito: un minuto, non di più.
+        s.giro(t + 965);
+        assert!(s.partita().is_some());
+
+        // Ricollegare non allunga la vita dei dati (M3): dopo la mezzanotte non valgono più, che la sveglia
+        // li abbia già tolti o no, e non si dice «Nessun impegno» senza saperlo.
+        for sveglia in [true, false] {
+            let (s, p, t) = da_ricollegare();
+            let mezzanotte = t + 10 * 3600;
+            s.adesso.set(mezzanotte);
+            if sveglia {
+                s.sveglia(mezzanotte);
+            }
+            ricollega(&s);
+            assert_eq!((titoli(&p).len(), p.get_agenda_stato().tipo), (0, PrimoAvvio), "sveglia {sveglia}");
+            assert_eq!((s.p.google_stato("agenda"), s.p.agenda_vuota()), (StatoGoogle::PrimaLettura, true));
+            s.giro(mezzanotte + 5);
+            assert!(s.partita().is_some());
+        }
     }
 
     /// Review 4, test di sicurezza: il server finto vale solo in prova, non riceve mai un token vero e non

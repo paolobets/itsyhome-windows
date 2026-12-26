@@ -134,11 +134,13 @@ export component ImpiantoAgenda inherits Rectangle {
     property <int> impegni: root.righe.length > 0 ? root.righe[root.righe.length - 1].posto + 1 : 0;
 
     // La riga col fuoco fuori vista torna dentro, di quanto basta; la prima di un giorno con la sua
-    // intestazione.
+    // intestazione. Solo col fuoco da tastiera: le righe cambiano anche da sole (un impegno finisce), e chi
+    // scorre col mouse deve restare dov'è.
     changed fuoco-riga => { root.porta-in-vista(); }
     changed alto-righe => { root.porta-in-vista(); }
+    changed con-fuoco => { root.porta-in-vista(); }
     function porta-in-vista() {
-        if (root.fuoco-riga < 0 || root.fuoco-riga >= root.righe.length) {
+        if (!root.con-fuoco || root.fuoco-riga < 0 || root.fuoco-riga >= root.righe.length) {
             return;
         }
         let riga = root.righe[root.fuoco-riga].y;
