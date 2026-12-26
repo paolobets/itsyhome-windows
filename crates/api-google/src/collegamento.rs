@@ -361,23 +361,45 @@ fn esamina(testa: &[u8], porta: u16, state: &Segreto) -> Option<Ritorno> {
         .map(Ritorno::Codice)
 }
 
-/// Un parametro: `Some(None)` se manca, `None` se c'è più di una volta.
+/// Un parametro: `Some(None)` se manca, `None` se c'è più di una volta. Si decodifica il valore solo se
+/// il nome è quello: cercando `state` non si lascia in memoria una copia del codice.
 fn unico(query: &str, nome: &str) -> Option<Option<Segreto>> {
-    let mut trovati = form_urlencoded::parse(query.as_bytes())
-        .filter(|(n, _)| n == nome)
-        .map(|(_, v)| Segreto::nuovo(v.into_owned().into_bytes()));
+    let decodifica = |pezzo: &str| form_urlencoded::parse(pezzo.as_bytes()).next().map(|(n, v)| (n.into_owned(), v.into_owned()));
+    let mut trovati = query
+        .split('&')
+        .filter(|pezzo| {
+            let nome_scritto = pezzo.split_once('=').map_or(*pezzo, |(n, _)| n);
+            decodifica(nome_scritto).is_some_and(|(n, _)| n == nome)
+        })
+        .filter_map(decodifica)
+        .map(|(_, v)| Segreto::nuovo(v.into_bytes()));
     let primo = trovati.next();
     trovati.next().is_none().then_some(primo)
 }
 
-/// Scambia il codice e controlla la risposta: tutto o niente. `adesso` in secondi Unix.
+/// Scambia il codice e controlla la risposta: tutto o niente. Se la risposta si scarta ma Google un
+/// token l'ha dato, si prova una volta a revocarlo, e l'errore resta quello di prima. `adesso` in
+/// secondi Unix.
 pub fn collega(client: &Client, rete: &ClientGoogle, codice: Codice, adesso: i64) -> Result<Collegato, ErroreGoogle> {
     let Codice { codice, verifier, porta } = codice;
-    let mut r = rete.token(&Chiamata::Scambio { client, codice: &codice, verifier: &verifier, porta })?;
-    let refresh = r.refresh.take().ok_or(ErroreGoogle::Formato)?;
-    let email = r.id_token.take().and_then(|t| email_da(&t, &client.id, adesso)).ok_or(ErroreGoogle::Formato)?;
-    let (agenda, mail) = concessi(r.scope.as_deref());
-    Ok(Collegato { accesso: Accesso(Mutex::new(Some(con_scadenza(r, adesso)))), refresh, email, agenda, mail })
+    let scarta = |errore, resto: Option<&Segreto>| {
+        if let Some(token) = resto {
+            let _ = rete.revoca(token);
+        }
+        Err(errore)
+    };
+    let mut r = match rete.token_o_resto(&Chiamata::Scambio { client, codice: &codice, verifier: &verifier, porta }) {
+        Ok(r) => r,
+        Err((errore, resto)) => return scarta(errore, resto.as_ref()),
+    };
+    let email = r.id_token.take().and_then(|t| email_da(&t, &client.id, adesso));
+    match (r.refresh.take(), email) {
+        (Some(refresh), Some(email)) => {
+            let (agenda, mail) = concessi(r.scope.as_deref());
+            Ok(Collegato { accesso: Accesso(Mutex::new(Some(con_scadenza(r, adesso)))), refresh, email, agenda, mail })
+        }
+        (refresh, _) => scarta(ErroreGoogle::Formato, Some(refresh.as_ref().unwrap_or(&r.accesso))),
+    }
 }
 
 /// Agenda e Mail concesse (D6): se `scope` manca non si sa, quindi nessuna delle due.
@@ -737,7 +759,6 @@ mod test {
         let lungo = "a".repeat(2048);
         assert_eq!(p.manda(p.giusta(&lungo)), risposta("200 OK", PAGINA_COLLEGATO));
         assert_eq!(p.filo.join().unwrap().unwrap().codice.testo(), Some(lungo.as_str()));
-
     }
 
     /// Un `error` con lo state giusto viene da Google: l'attesa finisce subito, benché i limiti ne
@@ -783,20 +804,35 @@ mod test {
         }
     }
 
-    /// H3-2. La porta liberata può prenderla subito un'altra prova: si ripete, e basta che una volta
-    /// il secondo giro trovi chiuso.
+    /// H3-2. Dopo il codice buono la porta è chiusa. Che si chiuda prima della risposta lo dice l'ordine
+    /// in `aspetta`: qui la differenza sono pochi istanti e non si vedrebbe. La porta liberata può
+    /// riprenderla un'altra prova (raro): per questo un giro su cinque può trovarla aperta.
     #[test]
     fn secondo_callback_senza_ascoltatore() {
-        let chiusa = (0..5).any(|_| {
-            let p = Prova::avvia(limiti(20));
-            let (porta, giusta) = (p.porta, p.giusta("4%2Fbuono"));
-            // Senza aspettare la fine di `aspetta`: la porta è già chiusa quando arriva la pagina.
-            assert_eq!(p.manda(&giusta), risposta("200 OK", PAGINA_COLLEGATO));
-            let chiusa = connetti(porta).is_err();
-            p.filo.join().unwrap().unwrap();
-            chiusa
-        });
-        assert!(chiusa, "la porta è rimasta aperta");
+        let giri: Vec<JoinHandle<bool>> = (0..5)
+            .map(|_| {
+                std::thread::spawn(|| {
+                    let p = Prova::avvia(limiti(20));
+                    let (porta, giusta) = (p.porta, p.giusta("4%2Fbuono"));
+                    assert_eq!(p.manda(&giusta), risposta("200 OK", PAGINA_COLLEGATO));
+                    let chiusa = connetti(porta).is_err();
+                    p.filo.join().unwrap().unwrap();
+                    chiusa
+                })
+            })
+            .collect();
+        let chiuse = giri.into_iter().map(|g| g.join().unwrap()).filter(|c| *c).count();
+        assert!(chiuse >= 4, "porta chiusa in {chiuse} giri su 5");
+    }
+
+    /// H3-2: lo `state` si confronta a tempo costante. Un `==` darebbe gli stessi esiti: si guarda il
+    /// sorgente.
+    #[test]
+    fn state_a_tempo_costante() {
+        let sorgente = include_str!("collegamento.rs");
+        let confronto = concat!("unico(query, \"state\")??.byte().ct", "_eq(state.byte())");
+        assert_eq!(sorgente.matches(confronto).count(), 1);
+        assert_eq!(sorgente.matches(concat!("unico(query, \"st", "ate\")")).count(), 1, "un solo punto lo legge");
     }
 
     /// H3-3: ogni richiesta è quella giusta con una cosa sola sbagliata.
@@ -1154,6 +1190,64 @@ mod test {
         let vuoto = Accesso::vuoto();
         assert_eq!(vuoto.con(0, || Err(ConcessioneScaduta), |_| -> Result<(), _> { panic!("nessun token") }), Err(ConcessioneScaduta));
         assert_eq!(a.con(0, || Err(ConcessioneScaduta), sempre), Err(ConcessioneScaduta));
+    }
+
+    /// Un panico durante una lettura non toglie l'accesso alle successive.
+    #[test]
+    fn accesso_dopo_un_panico() {
+        let a = Accesso::vuoto();
+        let caduta = std::thread::scope(|s| {
+            s.spawn(|| a.con(0, || Ok(nuovo("t1", Some(3600))), |_| -> Result<(), _> { panic!("prova: lettura caduta") })).join()
+        });
+        assert!(caduta.is_err());
+        assert!(a.0.is_poisoned());
+        let letto = a.con(0, || Ok(nuovo("t2", Some(3600))), |t| Ok(t.testo().unwrap().to_owned()));
+        assert_eq!(letto, Ok("t2".into()), "il token in uso durante il panico non si riusa");
+    }
+
+    /// Google ha concesso l'accesso ma la risposta si scarta: il token avuto si revoca, una volta sola,
+    /// e l'errore resta quello dello scambio comunque vada la revoca.
+    #[test]
+    fn risposta_scartata_si_revoca() {
+        let refresh = Some("1//finto-refresh");
+        let accesso = Some("finto-accesso");
+        let casi = [
+            (token("id_token", Value::Null), refresh),
+            (token("id_token", id_token(voci("aud", "altro".into())).into()), refresh),
+            (token("id_token", id_token(voci("exp", 0.into())).into()), refresh),
+            (token("refresh_token", Value::Null), accesso),
+            // Scartate già alla lettura.
+            (token("refresh_token", 7.into()), accesso),
+            (token("access_token", Value::Null), refresh),
+            (token("expires_in", "3599".into()), refresh),
+            (token("scope", 7.into()), refresh),
+            (token("id_token", 7.into()), refresh),
+            // Niente da revocare.
+            ("{}".into(), None),
+            ("non json".into(), None),
+        ];
+        for (corpo, revocato) in casi {
+            for stato_revoca in [200, 400, 503] {
+                let c = corpo.clone();
+                let server = ServerFinto::avvia(move |r| match r.percorso.as_str() {
+                    "/token" => Risposta::ok(c.clone()),
+                    _ => Risposta::nuova(stato_revoca, r#"{"error":"invalid_token"}"#),
+                });
+                let codice = Codice { codice: s("c"), verifier: s("v"), porta: 1 };
+                let esito = collega(&client(), &crate::finto(&server.base()).unwrap(), codice, ADESSO);
+                assert_eq!(esito.err(), Some(ErroreGoogle::Formato), "{corpo}");
+                let revoche: Vec<_> = server.richieste().into_iter().filter(|r| r.percorso == "/revoke").map(|r| r.modulo()).collect();
+                let attese: Vec<_> = revocato.iter().map(|t| vec![("token".to_owned(), (*t).to_owned())]).collect();
+                assert_eq!(revoche, attese, "{corpo}, revoca {stato_revoca}");
+            }
+        }
+        // Senza una risposta buona di Google non si revoca nulla, e una buona non si revoca.
+        for (stato, corpo) in [(400, r#"{"error":"invalid_grant"}"#.to_owned()), (200, token("x", 1.into()))] {
+            let server = ServerFinto::avvia(move |_| Risposta::nuova(stato, corpo.clone()));
+            let codice = Codice { codice: s("c"), verifier: s("v"), porta: 1 };
+            let _ = collega(&client(), &crate::finto(&server.base()).unwrap(), codice, ADESSO);
+            assert_eq!(server.richieste().len(), 1, "{stato}");
+        }
     }
 
     /// H3-5 e §1.5.

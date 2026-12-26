@@ -128,10 +128,15 @@ pub fn finto(base: &str) -> Result<ClientGoogle, String> {
 impl ClientGoogle {
     /// Scambio del codice o rinnovo. Ogni altra chiamata è `Formato`, e non parte.
     pub fn token(&self, c: &Chiamata) -> Result<RispostaToken, ErroreGoogle> {
+        self.token_o_resto(c).map_err(|(e, _)| e)
+    }
+
+    /// Come [`ClientGoogle::token`]; con l'errore torna il token di una risposta scartata, se c'era.
+    pub(crate) fn token_o_resto(&self, c: &Chiamata) -> Result<RispostaToken, (ErroreGoogle, Option<Segreto>)> {
         if !matches!(c, Chiamata::Scambio { .. } | Chiamata::Rinnovo { .. }) {
-            return Err(ErroreGoogle::Formato);
+            return Err((ErroreGoogle::Formato, None));
         }
-        modello::leggi_token(&self.manda(c)?)
+        modello::leggi_token(&self.manda(c).map_err(|e| (e, None))?)
     }
 
     /// Basta il codice 2xx: il corpo non si legge, l'accesso è già revocato.

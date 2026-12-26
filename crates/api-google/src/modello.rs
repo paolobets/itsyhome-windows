@@ -144,17 +144,17 @@ fn token(o: &mut Oggetto, nome: &str) -> Result<Option<Segreto>, ErroreGoogle> {
     }
 }
 
-/// Tutto o niente: un campo del tipo sbagliato non lascia un accesso a metà.
-pub(crate) fn leggi_token(corpo: &[u8]) -> Result<RispostaToken, ErroreGoogle> {
-    use ErroreGoogle::Formato;
-    let mut o = oggetto(corpo)?;
-    Ok(RispostaToken {
-        accesso: token(&mut o, "access_token")?.ok_or(Formato)?,
-        scade_fra: intero(&o, "expires_in").ok_or(Formato)?,
-        refresh: token(&mut o, "refresh_token")?,
-        scope: testo(&o, "scope").ok_or(Formato)?.map(str::to_owned),
-        id_token: token(&mut o, "id_token")?,
-    })
+/// Tutto o niente: un campo del tipo sbagliato non lascia un accesso a metà. Con l'errore torna il
+/// token che c'era comunque (il refresh, se c'è): chi ha appena scambiato un codice lo revoca.
+pub(crate) fn leggi_token(corpo: &[u8]) -> Result<RispostaToken, (ErroreGoogle, Option<Segreto>)> {
+    let mut o = oggetto(corpo).map_err(|e| (e, None))?;
+    let tre = ["access_token", "refresh_token", "id_token"].map(|nome| token(&mut o, nome));
+    match (tre, intero(&o, "expires_in"), testo(&o, "scope")) {
+        ([Ok(Some(accesso)), Ok(refresh), Ok(id_token)], Some(scade_fra), Some(scope)) => {
+            Ok(RispostaToken { accesso, scade_fra, refresh, scope: scope.map(str::to_owned), id_token })
+        }
+        ([accesso, refresh, _], ..) => Err((ErroreGoogle::Formato, refresh.ok().flatten().or(accesso.ok().flatten()))),
+    }
 }
 
 /// Un elenco assente è vuoto (con `fields` Google può non mandarlo); di un altro tipo è `Formato`.
