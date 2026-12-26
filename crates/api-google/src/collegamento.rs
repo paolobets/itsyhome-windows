@@ -52,6 +52,8 @@ const PAGINA_COLLEGATO: &str = "<!doctype html>\n<html lang=\"it\"><head><meta c
 <body><p>Collegato. Puoi chiudere questa scheda.</p></body></html>\n";
 const PAGINA_RIFIUTATO: &str = "<!doctype html>\n<html lang=\"it\"><head><meta charset=\"utf-8\"><title>isola</title></head>\
 <body><p>Hai annullato il collegamento. Puoi chiudere questa scheda.</p></body></html>\n";
+const PAGINA_NON_COMPLETATO: &str = "<!doctype html>\n<html lang=\"it\"><head><meta charset=\"utf-8\"><title>isola</title></head>\
+<body><p>Google non ha completato il collegamento. Puoi chiudere questa scheda e riprovare da isola.</p></body></html>\n";
 const PAGINA_NO: &str = "<!doctype html>\n<html lang=\"it\"><head><meta charset=\"utf-8\"><title>isola</title></head>\
 <body><p>Richiesta non valida.</p></body></html>\n";
 
@@ -62,6 +64,8 @@ pub enum ErroreCollegamento {
     Annullato,
     /// Negato nella pagina di Google.
     Rifiutato,
+    /// Google è tornato con un altro errore. Quale, non si dice: il valore arriva da fuori.
+    NonCompletato,
     Scaduto,
     TroppeConnessioni,
     Porta,
@@ -73,6 +77,7 @@ impl std::fmt::Display for ErroreCollegamento {
         f.write_str(match self {
             ErroreCollegamento::Annullato => "Collegamento interrotto.",
             ErroreCollegamento::Rifiutato => "Hai annullato il collegamento.",
+            ErroreCollegamento::NonCompletato => "Google non ha completato il collegamento. Riprova.",
             ErroreCollegamento::Scaduto => "Il tempo per il collegamento è finito: riprova.",
             ErroreCollegamento::TroppeConnessioni => {
                 "Troppe richieste estranee durante il collegamento: l'ho interrotto. Riprova."
@@ -188,7 +193,7 @@ impl Attesa {
     }
 
     /// Aspetta il browser. Una richiesta estranea riceve 400, si conta, e si continua. Consuma
-    /// l'attesa: la porta si chiude prima ancora di rispondere al codice valido.
+    /// l'attesa: la porta si chiude prima ancora di rispondere al codice valido o all'errore di Google.
     pub fn aspetta(self, limiti: Limiti, ferma: &AtomicBool) -> Result<Codice, ErroreCollegamento> {
         let Attesa { ascolto, porta, state, verifier, .. } = self;
         let fine = Instant::now() + limiti.in_tutto;
@@ -205,6 +210,11 @@ impl Attesa {
                     drop(ascolto);
                     c.rispondi("200 OK", PAGINA_RIFIUTATO);
                     return Err(ErroreCollegamento::Rifiutato);
+                }
+                Some(Ritorno::NonCompletato) => {
+                    drop(ascolto);
+                    c.rispondi("200 OK", PAGINA_NON_COMPLETATO);
+                    return Err(ErroreCollegamento::NonCompletato);
                 }
                 None => c.rispondi("400 Bad Request", PAGINA_NO),
             }
@@ -309,10 +319,11 @@ fn risposta(stato: &str, pagina: &'static str) -> String {
     )
 }
 
-/// Le sole due richieste che chiudono l'attesa.
+/// Le sole richieste che chiudono l'attesa: hanno tutte lo `state` giusto.
 enum Ritorno {
     Codice(Segreto),
     Rifiutato,
+    NonCompletato,
 }
 
 /// `None`: una richiesta estranea. L'ordine conta: forma, `Host`, `state`, e solo allora il resto.
@@ -341,13 +352,13 @@ fn esamina(testa: &[u8], porta: u16, state: &Segreto) -> Option<Ritorno> {
     if !bool::from(unico(query, "state")??.byte().ct_eq(state.byte())) {
         return None;
     }
-    match (unico(query, "error")?, unico(query, "code")?) {
-        (Some(e), None) if e.byte() == b"access_denied" => Some(Ritorno::Rifiutato),
-        (None, Some(c)) if (1..=MAX_CODICE).contains(&c.byte().len()) && c.byte().iter().all(u8::is_ascii_graphic) => {
-            Some(Ritorno::Codice(c))
-        }
-        _ => None,
+    // Con lo `state` giusto un errore viene da Google: si chiude qui, e un `code` accanto non conta.
+    if let Some(e) = unico(query, "error")? {
+        return Some(if e.byte() == b"access_denied" { Ritorno::Rifiutato } else { Ritorno::NonCompletato });
     }
+    unico(query, "code")?
+        .filter(|c| (1..=MAX_CODICE).contains(&c.byte().len()) && c.byte().iter().all(u8::is_ascii_graphic))
+        .map(Ritorno::Codice)
 }
 
 /// Un parametro: `Some(None)` se manca, `None` se c'è più di una volta.
@@ -672,7 +683,7 @@ mod test {
     /// H3-2.
     #[test]
     fn state_sbagliato_continua_ad_aspettare() {
-        let p = Prova::avvia(limiti(30));
+        let p = Prova::avvia(limiti(40));
         let state = p.state.clone();
         let altro = Attesa::apri(ID).unwrap().state;
         let mut quasi = state.clone().into_bytes();
@@ -698,6 +709,7 @@ mod test {
             assert_eq!(p.manda(p.con_query(&format!("{query}&code=no-{i}"))), no(), "caso {i}");
             // Nemmeno un rifiuto vale, senza lo state giusto.
             assert_eq!(p.manda(p.con_query(&format!("{query}&error=access_denied"))), no(), "caso {i}");
+            assert_eq!(p.manda(p.con_query(&format!("{query}&error=server_error"))), no(), "caso {i}");
         }
         p.riesce();
     }
@@ -717,10 +729,8 @@ mod test {
             "&code=%C3%A8".into(),
             "&code=%FF".into(),
             format!("&code={}", "a".repeat(2049)),
-            "&code=a&error=access_denied".into(),
             "&error=access_denied&error=access_denied".into(),
-            "&error=server_error".into(),
-            "&error=".into(),
+            "&error=server_error&error=access_denied".into(),
         ] {
             assert_eq!(p.manda(p.con_query(&format!("state={state}{query}"))), no(), "{:.40}", query);
         }
@@ -728,10 +738,28 @@ mod test {
         assert_eq!(p.manda(p.giusta(&lungo)), risposta("200 OK", PAGINA_COLLEGATO));
         assert_eq!(p.filo.join().unwrap().unwrap().codice.testo(), Some(lungo.as_str()));
 
-        let p = Prova::avvia(limiti(1));
-        let rifiuto = p.con_query(&format!("error=access_denied&state={}", p.state));
-        assert_eq!(p.manda(rifiuto), risposta("200 OK", PAGINA_RIFIUTATO));
-        assert_eq!(p.filo.join().unwrap().err(), Some(ErroreCollegamento::Rifiutato));
+    }
+
+    /// Un `error` con lo state giusto viene da Google: l'attesa finisce subito, benché i limiti ne
+    /// lascino ancora, e un `code` accanto non conta. Il valore non esce da nessuna parte.
+    #[test]
+    fn errore_di_google_chiude_l_attesa() {
+        use ErroreCollegamento::{NonCompletato, Rifiutato};
+        for (query, atteso, pagina) in [
+            ("error=access_denied", Rifiutato, PAGINA_RIFIUTATO),
+            ("error=access_denied&code=a", Rifiutato, PAGINA_RIFIUTATO),
+            ("error=server_error", NonCompletato, PAGINA_NON_COMPLETATO),
+            ("error=server_error&code=a", NonCompletato, PAGINA_NON_COMPLETATO),
+            ("error=Access_denied", NonCompletato, PAGINA_NON_COMPLETATO),
+            ("error=RISERVATO%0A&error_description=RISERVATO", NonCompletato, PAGINA_NON_COMPLETATO),
+            ("error=", NonCompletato, PAGINA_NON_COMPLETATO),
+        ] {
+            let p = Prova::avvia(limiti(20));
+            assert_eq!(p.manda(p.con_query(&format!("{query}&state={}", p.state))), risposta("200 OK", pagina), "{query}");
+            let e = p.filo.join().unwrap().unwrap_err();
+            assert_eq!(e, atteso, "{query}");
+            assert!(!format!("{e} {e:?}").contains("RISERVATO"));
+        }
     }
 
     /// Una richiesta con la forma di quelle di un browser: i controlli stretti non la fermano.
@@ -933,8 +961,8 @@ mod test {
         let state = p.state.clone();
         for query in [
             format!("state={script}&code=a"),
-            format!("state={state}&error={script}"),
-            format!("state={state}&error=access_denied&code={script}"),
+            format!("state={script}&error={script}"),
+            format!("state={state}&error={script}&error={script}"),
             format!("{script}={script}"),
         ] {
             corpo_atteso(&p.manda(p.con_query(&query)), "400 Bad Request", PAGINA_NO);
@@ -946,9 +974,12 @@ mod test {
         let p = Prova::avvia(limiti(1));
         let r = p.manda(p.con_query(&format!("state={}&error=access_denied&error_description={script}", p.state)));
         corpo_atteso(&r, "200 OK", PAGINA_RIFIUTATO);
+        let p = Prova::avvia(limiti(1));
+        let r = p.manda(p.con_query(&format!("state={}&error={script}&code={script}", p.state)));
+        corpo_atteso(&r, "200 OK", PAGINA_NON_COMPLETATO);
         assert!(PAGINA_COLLEGATO.contains("Collegato. Puoi chiudere questa scheda."));
         assert!(PAGINA_RIFIUTATO.contains("Hai annullato il collegamento."));
-        for pagina in [PAGINA_COLLEGATO, PAGINA_RIFIUTATO, PAGINA_NO] {
+        for pagina in [PAGINA_COLLEGATO, PAGINA_RIFIUTATO, PAGINA_NON_COMPLETATO, PAGINA_NO] {
             assert!(!pagina.contains("<script") && !pagina.contains("http") && !pagina.contains("style"));
         }
     }
@@ -1150,10 +1181,11 @@ mod test {
     #[test]
     fn frasi_degli_errori_del_collegamento() {
         use ErroreCollegamento::*;
-        let frasi = [Annullato, Rifiutato, Scaduto, TroppeConnessioni, Porta, Casuale].map(|e| e.to_string());
+        let frasi = [Annullato, Rifiutato, NonCompletato, Scaduto, TroppeConnessioni, Porta, Casuale].map(|e| e.to_string());
         for (i, f) in frasi.iter().enumerate() {
             assert!(!f.is_empty() && !f.contains("127.0.0.1") && !frasi[..i].contains(f), "{f}");
         }
         assert_eq!(frasi[1], "Hai annullato il collegamento.");
+        assert_eq!(frasi[2], "Google non ha completato il collegamento. Riprova.");
     }
 }

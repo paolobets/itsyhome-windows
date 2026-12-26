@@ -9,12 +9,19 @@ use serde_json::{Map, Value};
 
 const TETTO_FILE: usize = 64 * 1024;
 const FINE_ID: &str = ".apps.googleusercontent.com";
-/// L'indirizzo del consenso: nei file scaricati è quello senza «v2»; vale anche quello che usa isola.
-/// NON verificato su un file vero né su una pagina di Google (Task 3): da guardare nel test finale.
+// Gli indirizzi ammessi nel file, esatti. Fonte, letta il 26/12/2026:
+// https://googleapis.github.io/google-api-python-client/docs/client-secrets.html (esempi
+// «installed»). Nessuna pagina letta mostra un file scaricato davvero: si controlla nel test finale.
+
+/// Il primo è nella pagina; il secondo è quello che usa isola.
 const CONSENSO: [&str; 2] =
     ["https://accounts.google.com/o/oauth2/auth", "https://accounts.google.com/o/oauth2/v2/auth"];
-/// Come sopra: da guardare nel test finale.
-const TOKEN: &str = "https://oauth2.googleapis.com/token";
+/// Il primo è quello che usa isola; il secondo è nella pagina; il terzo non è verificato su una pagina.
+const TOKEN: [&str; 3] = [
+    "https://oauth2.googleapis.com/token",
+    "https://accounts.google.com/o/oauth2/token",
+    "https://www.googleapis.com/oauth2/v3/token",
+];
 
 /// Perché il file non va bene. Frasi fisse: mai il contenuto del file.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -49,7 +56,8 @@ pub fn leggi_file_client(byte: &[u8]) -> Result<Client, ErroreFile> {
     let mut radice: Value = serde_json::from_slice(byte).map_err(|_| ErroreFile::NonJson)?;
     let app = radice.get_mut("installed").and_then(Value::as_object_mut).ok_or(ErroreFile::NonDesktop)?;
     let id = app.get("client_id").and_then(Value::as_str).filter(|id| id_valido(id)).ok_or(ErroreFile::IdNonValido)?.to_owned();
-    if !testo(app, "auth_uri").is_some_and(|u| CONSENSO.contains(&u)) || testo(app, "token_uri") != Some(TOKEN) {
+    let ammesso = |campo: &str, elenco: &[&str]| testo(app, campo).is_some_and(|u| elenco.contains(&u));
+    if !ammesso("auth_uri", &CONSENSO) || !ammesso("token_uri", &TOKEN) {
         return Err(ErroreFile::NonDiGoogle);
     }
     // Spostato, non copiato.
@@ -138,6 +146,29 @@ mod test {
                 assert_eq!(errore(&file(campo, v.clone())), Some(NonDiGoogle), "{campo} {v}");
             }
         }
+        // Gli indirizzi ammessi, tutti e soli.
+        let token = [
+            "https://oauth2.googleapis.com/token",
+            "https://accounts.google.com/o/oauth2/token",
+            "https://www.googleapis.com/oauth2/v3/token",
+        ];
+        let consenso = ["https://accounts.google.com/o/oauth2/auth", "https://accounts.google.com/o/oauth2/v2/auth"];
+        for (campo, ammessi) in [("token_uri", &token[..]), ("auth_uri", &consenso[..])] {
+            for si in ammessi {
+                assert_eq!(errore(&file(campo, (*si).into())), None, "{campo} {si}");
+                for no in [
+                    si.replace("https://", "http://"), format!("{si}/"), format!("{si}?x=1"), format!("{si}#x"), format!(" {si}"),
+                    si.replace(".com/", ".com.evil.it/"), si.replace("https://", "https://evil.it/"), si.replace("https://", "https://x@"),
+                    si.to_uppercase(),
+                ] {
+                    assert_eq!(errore(&file(campo, no.clone().into())), Some(NonDiGoogle), "{campo} {no}");
+                }
+            }
+        }
+        for (campo, altro) in [("auth_uri", token[1]), ("token_uri", consenso[0])] {
+            assert_eq!(errore(&file(campo, altro.into())), Some(NonDiGoogle), "scambiati: {campo}");
+        }
+
         // Il segreto è facoltativo (D2), ma se c'è è un testo.
         for v in [Value::Null, "".into()] {
             assert!(leggi_file_client(&file("client_secret", v)).unwrap().segreto.is_none());
