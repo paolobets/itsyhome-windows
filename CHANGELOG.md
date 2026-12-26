@@ -9,6 +9,15 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 > **Nota sul trasporto di M3.** Le sezioni «Task 1», «Task 2», «Task 4», «Task 6» e «Task 7» qui sotto raccontano il primo giro, con hook HTTP su `127.0.0.1`, porta, codice segreto, variabile `ISOLA_HOOK_TOKEN`, `assistente --barra-stato` e «Rigenera il codice». **Nulla di tutto ciò è mai stato rilasciato**: i Task 7A/7B (18/11) lo hanno sostituito con l'aiutante `isola-hook.exe` e un tubo con nome riservato all'utente (spec M3 §10). Le sezioni restano come storia.
 
+### Added (H3, Task 5: l'Agenda)
+- **Modulo «Agenda»** (solo su Windows, in fondo all'ordine; si spegne in Impostazioni › Isola): la carta dice il prossimo impegno di Google Calendar («15:00», «oggi», «domani», «lun») e «Apri» lo mostra nel browser. Un impegno iniziato resta sulla carta 10 minuti. Senza account la carta invita a collegarlo; se Google non risponde restano i dati di prima, con «Riprova». La pagina arriva col Task 6: fino ad allora la scheda «Agenda» è vuota.
+- **In pillola** da 10 minuti prima dell'impegno fino alla fine, con l'ora e senza conto alla rovescia.
+- **Avviso «Evento tra poco»** (tipo `agenda-evento`, con la sua riga in Impostazioni › Avvisi): «Tra 10 min · …», coi minuti scelti in Account Google. Una volta sola per impegno; se l'impegno si sposta è un avviso nuovo. La voce se ne va quando comincia, o se è spostato, cancellato o rifiutato. Mai per gli impegni di tutto il giorno.
+- **Letture** (`ponte::con_google`): ogni 15 minuti, dopo un errore a 1, 2, 4, 8 e 15; anche all'apertura del pannello e al ritorno dalla sospensione, se i dati hanno più di 2 minuti. Una alla volta. Scollegando a lettura in corso il risultato si butta. Senza account, permesso o modulo acceso, e a impostazioni non lette, non parte nulla.
+- **«Ricollega Google»** ora nasce davvero, quando Google rifiuta l'accesso salvato, o il file dell'accesso manca o è illeggibile. Un errore di rete o del servizio non la fa nascere.
+- **Privacy**: titoli, calendari e link stanno solo in memoria, mai su disco, nei log o nel `Debug`. I titoli sono ripuliti e accorciati; si aprono solo link `https` di `www.google.com` e `calendar.google.com`, ricontrollati al clic.
+- **Prove con un Google finto**: `ITSYHOME_GOOGLE_BASE`, `ITSYHOME_GOOGLE_TOKEN` (deve cominciare con `finta-`) e `ITSYHOME_GOOGLE_PRESENTE` valgono solo con `ITSYHOME_ASSISTENTE_DIR`. Il server finto sta su 127.0.0.1; la cassaforte non si legge, e un valore sbagliato è un errore, mai una richiesta a Google.
+
 ### Fixed (H3, Task 4b: rilievi minori della revisione)
 - **«Prova connessione» e «Connetti»** si fermano anche loro a impostazioni non lette, prima di portachiavi e rete, e la prova dice perché: prima poteva riuscire e «Salva» poi rifiutava.
 - **I salvataggi non fanno più aspettare l'interfaccia**: solo il primo dopo «il file non c'era» tiene il lucchetto mentre scrive.

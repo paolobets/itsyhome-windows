@@ -964,8 +964,8 @@ mod test {
         });
         assert!(r.moduli_ui().iter().any(|m| m.id == "musica"), "la carta resta");
         assert_eq!(r.ordine_id()[1], "musica", "e l'ordine dell'utente (pillola, ricerca)");
-        // Il registro vero: su Windows c'è la Musica, ma le schede restano sei (col Focus, G2.5).
-        assert_eq!(schede_ui(&Registro::nuovo(&[]), "panoramica").len(), 6);
+        // Il registro vero: sei schede col Focus (G2.5); su Windows la Musica non ne aggiunge, l'Agenda sì.
+        assert_eq!(schede_ui(&Registro::nuovo(&[]), "panoramica").len(), if cfg!(windows) { 7 } else { 6 });
     }
 
     #[test]
@@ -974,11 +974,13 @@ mod test {
         let ids: Vec<String> = voci.iter().map(|v| v.id.to_string()).collect();
         // Sulla scheda il nome breve maiuscolo, per Narrator il nome intero.
         let nomi: Vec<String> = voci.iter().map(|v| v.nome.to_string()).collect();
-        // Su ogni sistema le stesse schede: la Musica di Windows non ha una pagina, quindi nemmeno
-        // una scheda (`modulo_senza_pagina_senza_scheda`); il Focus sì (G2.5).
-        assert_eq!(ids, ["panoramica", "agenti", "focus", "casa", "pc", "collegamenti"]);
-        assert_eq!(nomi, ["PANORAMICA", "AGENTI", "FOCUS", "CASA", "PC", "COLLEG."]);
-        assert_eq!(voci[5].narratore, "Collegamenti, scheda 6 di 6");
+        // La Musica di Windows non ha una pagina, quindi nemmeno una scheda
+        // (`modulo_senza_pagina_senza_scheda`); il Focus sì (G2.5) e, solo su Windows, l'Agenda (H3).
+        assert_eq!(ids[..6], ["panoramica", "agenti", "focus", "casa", "pc", "collegamenti"]);
+        assert_eq!(nomi[..6], ["PANORAMICA", "AGENTI", "FOCUS", "CASA", "PC", "COLLEG."]);
+        let agenda: &[&str] = if cfg!(windows) { &["agenda"] } else { &[] };
+        assert_eq!(ids[6..], *agenda);
+        assert_eq!(voci[5].narratore, format!("Collegamenti, scheda 6 di {}", ids.len()));
         for app in voci.iter() {
             let dimensioni = app.icona.size();
             assert!(dimensioni.width > 0 && dimensioni.height > 0, "icona di {}", app.id);

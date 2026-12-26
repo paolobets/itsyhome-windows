@@ -63,7 +63,7 @@ pub enum Fonte {
     /// L'account Google (H3, D18): solo su Windows, come Agenda e Mail.
     #[cfg_attr(not(windows), allow(dead_code))]
     Google,
-    #[allow(dead_code)] // tolto in H3, Task 5
+    #[cfg_attr(not(windows), allow(dead_code))]
     Agenda,
     #[allow(dead_code)] // tolto in H3, Task 7
     Mail,
@@ -630,6 +630,32 @@ pub fn voce_google_ricollega(ora: Instant) -> Voce {
         creata: ora,
         permesso: None,
         destinazione: "coda",
+        raggruppa_come: None,
+    }
+}
+
+/// Le voci «Evento tra poco» (H3, D18): `agenda.evento.<n>`, col numero dell'impegno e nient'altro (D19).
+#[cfg(any(windows, test))]
+pub const PREFISSO_AGENDA: &str = "agenda.evento.";
+/// «Apri» l'impegno in Google Calendar. Non è [`PULSANTE_APRI`], che dalla pillola apre il pannello.
+#[cfg(any(windows, test))]
+pub const PULSANTE_APRI_EVENTO: &str = "apri-evento";
+
+/// Un impegno sta per cominciare; il tipo lo dice chi la mette (`TipoAvviso::AgendaEvento`).
+#[cfg(any(windows, test))]
+pub fn voce_agenda(n: u32, titolo: String, dettaglio: String, con_link: bool, ora: Instant) -> Voce {
+    let apri = con_link.then(|| Pulsante::new(PULSANTE_APRI_EVENTO, "Apri"));
+    Voce {
+        id: format!("{PREFISSO_AGENDA}{n}"),
+        livello: Livello::Attenzione,
+        fonte: Fonte::Agenda,
+        titolo,
+        dettaglio,
+        pulsanti: apri.into_iter().chain([Pulsante::new(PULSANTE_HO_CAPITO, crate::coda::VERBO_TOGLI)]).collect(),
+        creata: ora,
+        permesso: None,
+        // «agenda» quando ci sarà la pagina (H3, Task 6).
+        destinazione: "panoramica",
         raggruppa_come: None,
     }
 }

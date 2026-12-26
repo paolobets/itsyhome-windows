@@ -12,6 +12,15 @@
 //! revoca in corso «Collega» aspetta ad aprire il browser, e con un collegamento in corso un accesso
 //! tardivo aspetta che quello finisca.
 //!
+//! **Le letture** (Task 5, D11 e D12) partono dal giro da 5 s dei servizi, quando la loro scadenza è
+//! passata, all'apertura del pannello, al ritorno dalla sospensione e con «Riprova». Ne corre una sola
+//! alla volta, qualunque sia la generazione: [`Accesso::con`] tiene il lucchetto durante la rete. Il
+//! thread legge la cassaforte solo per rinnovare e non la scrive mai; il risultato di una generazione
+//! vecchia si butta.
+//!
+//! **In prova** `ITSYHOME_GOOGLE_BASE` e `ITSYHOME_GOOGLE_TOKEN` mettono al posto di Google un server su
+//! 127.0.0.1 ([`Credenziali::Finte`]): quel lavoro non ha con sé né la cassaforte né l'accesso vero.
+//!
 //! Segreti (H3-5): refresh token e segreto del client solo nella cassaforte, access token solo in
 //! memoria. Né loro né l'email o l'indirizzo del consenso (ha lo `state`) vanno in log, `Debug`,
 //! Diagnosi o messaggi: le frasi qui sotto sono fisse. Nessun tipo di questo file ha `Debug`.
@@ -21,19 +30,26 @@ use super::Ponte;
 use crate::attenzione::{voce_google_ricollega, ID_GOOGLE_RICOLLEGA};
 use crate::avvisi::TipoAvviso;
 use crate::finestra_impostazioni::{apri_al_punto, PUNTO_GOOGLE, SEZIONE_GOOGLE};
+use crate::moduli::modulo::attivo;
+use crate::moduli::AGENDA;
 use crate::orologio::adesso_unix;
 use crate::sistema::cassaforte::{Cassaforte, ErroreCassaforte, NomeSegreto};
 use crate::sistema::scegli_file::ScegliFile;
+use crate::umore::DORME_DOPO;
 use crate::FinestraImpostazioni;
-use api_google::{leggi_file_client, Accesso, Attesa, Client, ClientGoogle, Collegato, ErroreGoogle, Limiti, NonCollegato, Scartato, Segreto};
+use api_google::{
+    leggi_file_client, Accesso, Attesa, CalendarioLetto, Chiamata, Client, ClientGoogle, Collegato, ErroreGoogle, EventoLetto, Limiti,
+    NonCollegato, Scartato, Segreto,
+};
 use casa_core::config::{ConfigGoogle, FRASE_NON_LETTA};
+use chrono::{DateTime, Utc};
 use std::cell::{Cell, RefCell};
 use std::io::Read;
 use std::path::Path;
 use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 use zeroize::Zeroizing;
 
 /// I minuti di «Avvisami prima di un impegno», nell'ordine del selettore.
@@ -67,16 +83,118 @@ pub enum LavoroGoogle {
     /// Aspetta il ritorno del browser (al più 5 minuti, o finché `ferma`) e scambia il codice.
     Collega { client: Client, attesa: Attesa, ferma: Arc<AtomicBool> },
     Revoca { token: Segreto },
+    /// Al più uno alla volta. `accesso` è quello della generazione in cui parte (D5).
+    Leggi { lettura: Lettura, accesso: Arc<Accesso>, credenziali: Credenziali },
+}
+
+/// Che cosa leggere in un giro.
+#[derive(Clone, Copy)]
+pub struct Lettura {
+    /// Il periodo degli eventi.
+    pub agenda: Option<(DateTime<Utc>, DateTime<Utc>)>,
+    pub mail: bool,
+}
+
+/// I calendari accesi, ognuno coi suoi eventi.
+pub type Impegni = Vec<(CalendarioLetto, Vec<EventoLetto>)>;
+
+/// `None` = non chiesta.
+pub struct EsitoLettura {
+    pub agenda: Option<Result<Impegni, ErroreGoogle>>,
+    pub mail: Option<LetturaMail>,
+}
+
+/// I numeri della Mail (H3, Task 7): per ora nessuno li chiede.
+pub enum LetturaMail {
+    /// Schermo bloccato: non è un errore.
+    Saltata,
+    /// Nell'ordine di `api_google::Etichetta`.
+    Letta(#[allow(dead_code)] Result<[Option<u32>; 4], ErroreGoogle>), // tolto in H3, Task 7
+}
+
+/// Con che cosa si presenta una lettura.
+pub enum Credenziali {
+    /// A Google: la cassaforte si legge solo se l'access token va rinnovato.
+    Vere { client_id: String, cassaforte: Arc<dyn Cassaforte> },
+    /// Al server finto, solo in prova.
+    Finte { base: String, token: Arc<Segreto> },
+}
+
+/// Il server finto della prova.
+struct Finta {
+    base: String,
+    token: Arc<Segreto>,
+    /// Paolo vale «presente», anche a schermo bloccato (la misura a riposo del Task 8).
+    presente: bool,
+}
+
+const VAR_BASE: &str = "ITSYHOME_GOOGLE_BASE";
+const VAR_TOKEN: &str = "ITSYHOME_GOOGLE_TOKEN";
+const VAR_PRESENTE: &str = "ITSYHOME_GOOGLE_PRESENTE";
+/// Come comincia un token finto: ogni altro non parte, può essere uno vero incollato per sbaglio.
+const TOKEN_FINTO: &str = "finta-";
+
+/// Il server finto, solo in prova. Basta una delle due variabili: metà configurazione è un errore della
+/// lettura, non un motivo per andare da Google.
+fn finta(in_prova: bool, base: Option<String>, token: Option<String>) -> Option<(String, Segreto)> {
+    let (base, token) = (base.unwrap_or_default(), token.unwrap_or_default());
+    (in_prova && !(base.is_empty() && token.is_empty())).then(|| (base, Segreto::nuovo(token.into_bytes())))
+}
+
+/// Ogni quanto si legge.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Passo {
+    Agenda,
+    MailAttivo,
+    MailInattivo,
+}
+
+/// Quando rileggere (D12), in secondi Unix: dopo `errori` di fila si riprova prima, poi sempre più di rado.
+pub fn scadenza(ultima: i64, errori: u32, passo: Passo) -> i64 {
+    let minuti: &[i64] = match passo {
+        Passo::Agenda => &[15, 1, 2, 4, 8, 15],
+        Passo::MailAttivo => &[2, 2, 4, 8, 10],
+        Passo::MailInattivo => &[10],
+    };
+    ultima + 60 * minuti[(errori as usize).min(minuti.len() - 1)]
+}
+
+/// Un salto più lungo di così fra due giri da 5 s: il PC era sospeso.
+const SALTO: i64 = 60;
+/// Al ritorno dalla sospensione e all'apertura del pannello si rilegge se i dati sono più vecchi di così.
+const FRESCA: i64 = 2 * 60;
+
+/// Com'è andata finora la lettura di un modulo.
+#[derive(Clone, Copy, Default)]
+struct Passate {
+    /// Quando è partita l'ultima.
+    ultima: Option<i64>,
+    errori: u32,
+    /// Quando è partita l'ultima riuscita: l'ora dei dati che si vedono.
+    buona: Option<i64>,
+    errore: Option<ErroreGoogle>,
+}
+
+impl Passate {
+    /// Va riletta: scaduta, mai letta, o l'orologio del PC è tornato indietro.
+    fn dovuta(&self, unix: i64, passo: Passo) -> bool {
+        self.ultima.is_none_or(|u| unix < u || unix >= scadenza(u, self.errori, passo))
+    }
+
+    fn vecchia(&self, unix: i64) -> bool {
+        self.ultima.is_none_or(|u| unix < u || unix - u > FRESCA)
+    }
 }
 
 pub enum EsitoGoogle {
     /// Se non è riuscito, che cosa dire e l'accesso che Google ha dato lo stesso.
     Collegato(Result<Collegato, (FraseErrore, Option<Scartato>)>),
     Revocato(EsitoRevoca),
+    Letto(EsitoLettura),
 }
 
 /// Fa partire un lavoro; l'esito torna **sempre**, una volta, a `Ponte::google_arrivato` con lo stesso
-/// numero: la generazione di un collegamento, o il numero della revoca.
+/// numero: la generazione di un collegamento o di una lettura, o il numero della revoca.
 pub type AvviaLavoro = dyn Fn(u64, LavoroGoogle);
 
 /// Ciò che il ponte usa del mondo fuori: vero da `main`, finto nei test.
@@ -86,7 +204,21 @@ struct Mezzi {
     avvia: Box<AvviaLavoro>,
 }
 
-pub(crate) struct StatoGoogle {
+/// Com'è un modulo di Google: la sua carta dipende da qui.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StatoGoogle {
+    DaCollegare,
+    /// Collegato, ma senza il permesso di questo modulo (D6).
+    NonAutorizzato,
+    DaRicollegare,
+    /// Nessuna lettura è ancora finita.
+    PrimaLettura,
+    Buono { alle: i64 },
+    /// L'ultima lettura non è riuscita; `alle` è l'ora dei dati che ci sono, se ci sono.
+    Fuori { alle: Option<i64>, errore: ErroreGoogle },
+}
+
+pub(crate) struct ContoGoogle {
     /// `None` finché nessuno chiama `google_usa` (ogni test che non lo fa): nessun comando fa nulla.
     mezzi: RefCell<Option<Rc<Mezzi>>>,
     generazione: Cell<u64>,
@@ -108,11 +240,19 @@ pub(crate) struct StatoGoogle {
     file_rimasto: Cell<bool>,
     /// La finestra di scelta del file è aperta: non se ne apre un'altra.
     scelta_aperta: Arc<AtomicBool>,
+    /// Quando è partita la lettura di cui si aspetta l'esito: un'altra non parte, nemmeno per un account
+    /// nuovo.
+    in_lettura: Cell<Option<i64>>,
+    agenda: Cell<Passate>,
+    mail: Cell<Passate>,
+    /// Quando è passato l'ultimo giro dei servizi, per accorgersi della sospensione.
+    giro: Cell<Option<i64>>,
+    finta: RefCell<Option<Finta>>,
 }
 
-impl StatoGoogle {
-    pub(crate) fn nuovo() -> StatoGoogle {
-        StatoGoogle {
+impl ContoGoogle {
+    pub(crate) fn nuovo() -> ContoGoogle {
+        ContoGoogle {
             mezzi: RefCell::new(None),
             generazione: Cell::new(0),
             ferma: RefCell::new(None),
@@ -124,6 +264,11 @@ impl StatoGoogle {
             riga: Cell::new(("", false)),
             file_rimasto: Cell::new(false),
             scelta_aperta: Arc::new(AtomicBool::new(false)),
+            in_lettura: Cell::new(None),
+            agenda: Cell::default(),
+            mail: Cell::default(),
+            giro: Cell::new(None),
+            finta: RefCell::new(None),
         }
     }
 
@@ -168,7 +313,6 @@ fn revocato(esito: Result<(), ErroreGoogle>) -> EsitoRevoca {
 }
 
 /// Una lettura fallita così vuole che Paolo si ricolleghi; ogni altro errore può passare da solo.
-#[allow(dead_code)] // tolto in H3, Task 5
 pub(super) fn errore_da_ricollegare(e: ErroreGoogle) -> bool {
     matches!(e, ErroreGoogle::ConcessioneScaduta | ErroreGoogle::ClientRifiutato)
 }
@@ -177,6 +321,47 @@ pub(super) fn errore_da_ricollegare(e: ErroreGoogle) -> bool {
 /// dov'è (può dipendere dal profilo Windows): lo sostituisce solo un collegamento riuscito.
 pub(super) fn cassaforte_da_ricollegare(letto: &Result<Option<Segreto>, ErroreCassaforte>) -> bool {
     matches!(letto, Ok(None) | Err(ErroreCassaforte::Rotta))
+}
+
+/// I calendari accesi e i loro eventi nel periodo. Se uno non si legge non si tiene nulla: un'agenda
+/// senza un calendario sembrerebbe intera.
+fn leggi_agenda(rete: &ClientGoogle, token: &Segreto, (da, a): (DateTime<Utc>, DateTime<Utc>)) -> Result<Impegni, ErroreGoogle> {
+    let calendari = rete.calendari(token)?;
+    calendari.into_iter().map(|c| rete.eventi(token, &c.id, da, a).map(|e| (c, e))).collect()
+}
+
+/// Un access token nuovo. Il refresh token si legge qui, e solo qui; se manca o non si legge più è come
+/// se Google lo rifiutasse, un errore del disco invece può passare.
+fn rinnova(rete: &ClientGoogle, client_id: &str, cassaforte: &dyn Cassaforte) -> Result<api_google::RispostaToken, ErroreGoogle> {
+    let letto = cassaforte.leggi(NomeSegreto::GoogleRefresh);
+    if cassaforte_da_ricollegare(&letto) {
+        return Err(ErroreGoogle::ConcessioneScaduta);
+    }
+    let (Ok(Some(refresh)), Ok(segreto)) = (letto, cassaforte.leggi(NomeSegreto::GoogleClient)) else {
+        return Err(ErroreGoogle::Rete);
+    };
+    let client = Client { id: client_id.to_owned(), segreto };
+    rete.token(&Chiamata::Rinnovo { client: &client, refresh: &refresh })
+}
+
+/// Una lettura intera, con un client solo. Con le credenziali finte `rete` (Google) non si usa mai: una
+/// base o un token non validi sono un errore.
+fn leggi(lettura: Lettura, accesso: &Accesso, credenziali: &Credenziali, rete: impl Fn() -> ClientGoogle) -> EsitoLettura {
+    let agenda = lettura.agenda.map(|periodo| match credenziali {
+        Credenziali::Finte { base, token } => {
+            if !token.testo().is_some_and(|t| t.starts_with(TOKEN_FINTO)) {
+                return Err(ErroreGoogle::Formato);
+            }
+            let finto = api_google::finto(base).map_err(|_| ErroreGoogle::Formato)?;
+            leggi_agenda(&finto, token, periodo)
+        }
+        Credenziali::Vere { client_id, cassaforte } => {
+            let google = rete();
+            accesso.con(adesso_unix(), || rinnova(&google, client_id, &**cassaforte), |token| leggi_agenda(&google, token, periodo))
+        }
+    });
+    // La Mail si legge dal Task 7: qui nessuna richiesta a Gmail.
+    EsitoLettura { agenda, mail: lettura.mail.then_some(LetturaMail::Saltata) }
 }
 
 /// Il lavoro vero, sul thread «google». Il client della rete nasce solo se serve.
@@ -194,6 +379,7 @@ fn esegui(lavoro: LavoroGoogle, rete: impl Fn() -> ClientGoogle) -> EsitoGoogle 
             EsitoGoogle::Collegato(esito)
         }
         LavoroGoogle::Revoca { token } => EsitoGoogle::Revocato(revocato(rete().revoca(&token))),
+        LavoroGoogle::Leggi { lettura, accesso, credenziali } => EsitoGoogle::Letto(leggi(lettura, &accesso, &credenziali, rete)),
     }
 }
 
@@ -206,6 +392,10 @@ impl<F: FnOnce(EsitoGoogle)> Consegna<F> {
         let riserva = match lavoro {
             LavoroGoogle::Collega { .. } => EsitoGoogle::Collegato(Err((FraseErrore(INTERROTTO), None))),
             LavoroGoogle::Revoca { .. } => EsitoGoogle::Revocato(EsitoRevoca::NonRiuscita),
+            LavoroGoogle::Leggi { lettura, .. } => EsitoGoogle::Letto(EsitoLettura {
+                agenda: lettura.agenda.map(|_| Err(ErroreGoogle::Rete)),
+                mail: lettura.mail.then_some(LetturaMail::Letta(Err(ErroreGoogle::Rete))),
+            }),
         };
         Consegna(Some((consegna, riserva)))
     }
@@ -248,6 +438,18 @@ fn leggi_scelto(file: &Path) -> Option<Zeroizing<Vec<u8>>> {
     Some(byte)
 }
 
+/// L'id del modulo Mail (H3, Task 7): finché non c'è nessuno legge Gmail.
+const MAIL: &str = "mail";
+
+/// Il permesso di quel modulo è stato dato (D6).
+fn permesso(c: &ConfigGoogle, modulo: &str) -> bool {
+    match modulo {
+        "agenda" => c.agenda,
+        MAIL => c.mail,
+        _ => false,
+    }
+}
+
 /// Collegato, ma manca un permesso (D6): che cosa fare. Vuoto se non manca nulla.
 fn frase_permessi(c: &ConfigGoogle) -> String {
     let mancano = [(c.agenda, AGENDA_NO), (c.mail, MAIL_NO)];
@@ -270,6 +472,146 @@ fn riga_account(c: &ConfigGoogle, browser: bool, da_ricollegare: bool) -> String
 }
 
 impl Ponte {
+    /// Il server finto della prova, dalle variabili d'ambiente. Fuori dalla prova non contano.
+    pub fn google_usa_ambiente(&self, var: impl Fn(&str) -> Option<String>) {
+        let in_prova = var(crate::avvio::VAR_CARTELLA).is_some_and(|v| !v.is_empty());
+        let finta = finta(in_prova, var(VAR_BASE), var(VAR_TOKEN));
+        let presente = var(VAR_PRESENTE).as_deref() == Some("1");
+        *self.google.finta.borrow_mut() = finta.map(|(base, token)| Finta { base, token: Arc::new(token), presente });
+    }
+
+    /// Dal giro da 5 s dei servizi (D11). `inattivo`: da quanto Paolo non tocca il PC, se si sa.
+    pub fn google_controlla(&self, inattivo: Option<Duration>) {
+        self.google_controlla_alle(adesso_unix(), Instant::now(), inattivo);
+    }
+
+    pub(crate) fn google_controlla_alle(&self, unix: i64, ora: Instant, inattivo: Option<Duration>) {
+        if !self.casa.con_config(|c| c.google.collegato) {
+            return;
+        }
+        let sospeso = self.google.giro.replace(Some(unix)).is_some_and(|prima| unix - prima > SALTO);
+        if sospeso {
+            // La sveglia singola può essere rimasta indietro col PC.
+            self.agenda_segui(ora);
+        }
+        let mail = if self.google_inattivo(inattivo).is_some_and(|d| d >= DORME_DOPO) { Passo::MailInattivo } else { Passo::MailAttivo };
+        let da_leggere = |p: &Cell<Passate>, passo| p.get().dovuta(unix, passo) || sospeso && p.get().vecchia(unix);
+        self.google_leggi(unix, da_leggere(&self.google.agenda, Passo::Agenda), da_leggere(&self.google.mail, mail));
+    }
+
+    /// Da quanto Paolo è via, per le letture: con la finta può valere sempre presente.
+    fn google_inattivo(&self, inattivo: Option<Duration>) -> Option<Duration> {
+        let presente = self.google.finta.borrow().as_ref().is_some_and(|f| f.presente);
+        if presente { Some(Duration::ZERO) } else { inattivo }
+    }
+
+    /// Il pannello si è aperto: si rilegge ciò che ha più di 2 minuti.
+    pub(super) fn google_pannello_aperto(&self, unix: i64) {
+        if self.casa.con_config(|c| c.google.collegato) {
+            self.google_leggi(unix, self.google.agenda.get().vecchia(unix), self.google.mail.get().vecchia(unix));
+        }
+    }
+
+    /// «Riprova»: subito, senza aspettare la scadenza.
+    pub fn google_leggi_adesso(&self, modulo: &str) {
+        self.google_leggi(adesso_unix(), modulo == AGENDA.id, modulo == MAIL);
+    }
+
+    /// Il modulo si può leggere: account collegato, permesso dato, accesso ancora buono, modulo acceso.
+    fn google_si_legge(&self, modulo: &str) -> bool {
+        !self.google.da_ricollegare.get()
+            && self.casa.con_config(|c| c.google.collegato && permesso(&c.google, modulo) && attivo(&c.moduli, modulo))
+            && self.moduli_vivi.borrow().iter().any(|m| m.identita().id == modulo)
+    }
+
+    /// Fa partire una lettura di ciò che è chiesto e si può leggere; niente se ce n'è già una in corso o
+    /// se le impostazioni non si sono lette (l'account in memoria non sarebbe quello di Paolo).
+    fn google_leggi(&self, unix: i64, agenda: bool, mail: bool) {
+        if !(agenda || mail) || self.google.in_lettura.get().is_some() {
+            return;
+        }
+        let lettura = Lettura {
+            agenda: (agenda && self.google_si_legge(AGENDA.id)).then(|| self.agenda_finestra(unix)).flatten(),
+            mail: mail && self.google_si_legge(MAIL),
+        };
+        if lettura.agenda.is_none() && !lettura.mail || self.casa.impostazioni_non_lette() {
+            return;
+        }
+        let Some(m) = self.google_mezzi() else { return };
+        for (chiesta, p) in [(lettura.agenda.is_some(), &self.google.agenda), (lettura.mail, &self.google.mail)] {
+            if chiesta {
+                p.set(Passate { ultima: Some(unix), ..p.get() });
+            }
+        }
+        let credenziali = match &*self.google.finta.borrow() {
+            Some(f) => Credenziali::Finte { base: f.base.clone(), token: f.token.clone() },
+            None => Credenziali::Vere {
+                client_id: self.casa.con_config(|c| c.google.client_id.clone()),
+                cassaforte: m.cassaforte.clone(),
+            },
+        };
+        self.google.in_lettura.set(Some(unix));
+        let accesso = self.google.accesso.borrow().clone();
+        (m.avvia)(self.google.generazione.get(), LavoroGoogle::Leggi { lettura, accesso, credenziali });
+    }
+
+    /// L'esito di una lettura. Di una generazione vecchia, o di un modulo spento intanto, si butta: se
+    /// l'account c'è ancora, il prossimo giro rilegge.
+    fn google_letto(&self, numero: u64, esito: EsitoLettura, ora: Instant) {
+        let partita = self.google.in_lettura.take();
+        if numero != self.google.generazione.get() {
+            return self.google_ricomincia();
+        }
+        if let Some(agenda) = esito.agenda.filter(|_| self.google_si_legge(AGENDA.id)) {
+            let prima = self.google.agenda.get();
+            match agenda {
+                Ok(letti) => {
+                    self.google.agenda.set(Passate { ultima: partita, errori: 0, buona: partita, errore: None });
+                    self.agenda_letta(letti);
+                }
+                Err(e) => {
+                    self.google.agenda.set(Passate { ultima: partita, errori: prima.errori.saturating_add(1), errore: Some(e), ..prima });
+                    if errore_da_ricollegare(e) {
+                        self.google_da_ricollegare(ora);
+                    }
+                }
+            }
+            self.agenda_segui(ora);
+        }
+        // I numeri della Mail arrivano nel Task 7.
+        let _ = esito.mail;
+    }
+
+    /// Il prossimo giro rilegge tutto. I dati che si vedono, se restano, tengono la loro ora.
+    pub(super) fn google_ricomincia(&self) {
+        for p in [&self.google.agenda, &self.google.mail] {
+            p.set(Passate { ultima: None, ..p.get() });
+        }
+    }
+
+    /// Un account nuovo, o nessuno: letture da capo e, se non è più lo stesso, via gli eventi.
+    fn google_account_cambiato(&self, stesso: bool) {
+        self.google.agenda.take();
+        self.google.mail.take();
+        if !stesso {
+            self.agenda_dimentica();
+        }
+        self.agenda_segui(Instant::now());
+    }
+
+    pub(super) fn google_stato(&self, modulo: &str) -> StatoGoogle {
+        let (collegato, dato) = self.casa.con_config(|c| (c.google.collegato, permesso(&c.google, modulo)));
+        let p = if modulo == MAIL { self.google.mail.get() } else { self.google.agenda.get() };
+        match (p.errore, p.buona) {
+            _ if !collegato => StatoGoogle::DaCollegare,
+            _ if !dato => StatoGoogle::NonAutorizzato,
+            _ if self.google.da_ricollegare.get() => StatoGoogle::DaRicollegare,
+            (Some(errore), alle) => StatoGoogle::Fuori { alle, errore },
+            (None, Some(alle)) => StatoGoogle::Buono { alle },
+            (None, None) => StatoGoogle::PrimaLettura,
+        }
+    }
+
     /// Da `main` (solo Windows) coi mezzi veri; dai test coi finti. Toglie l'accesso che uno «Scollega»
     /// non è riuscito a cancellare. «Scollega» lascia l'id del client: se manca, la configurazione può
     /// essere di serie perché `assistente.json` non si è letto, e l'accesso può servire ancora.
@@ -504,14 +846,16 @@ impl Ponte {
         });
         self.google.da_ricollegare.set(false);
         self.togli_voce(ID_GOOGLE_RICOLLEGA);
+        self.google_account_cambiato(false);
         token
     }
 
     /// L'esito di un lavoro (thread dell'interfaccia).
-    pub(crate) fn google_arrivato(&self, numero: u64, esito: EsitoGoogle, _ora: Instant) {
+    pub(crate) fn google_arrivato(&self, numero: u64, esito: EsitoGoogle, ora: Instant) {
         let Some(m) = self.google_mezzi() else { return };
         let esito = match esito {
             EsitoGoogle::Revocato(esito) => return self.google_revocato(&m, numero, esito),
+            EsitoGoogle::Letto(esito) => return self.google_letto(numero, esito, ora),
             EsitoGoogle::Collegato(esito) => esito,
         };
         let adesso = numero == self.google.generazione.get();
@@ -597,6 +941,7 @@ impl Ponte {
         self.google.revoche.borrow_mut().risolta(Some(&sub));
         let stessa_email = prima.email.to_lowercase() == email.to_lowercase();
         let decisione = decidi(Some(&sub), Some(&prima.sub));
+        let stesso = prima.collegato && !prima.sub.is_empty() && prima.sub == sub;
         self.casa.aggiorna_config(|c| {
             let g = &mut c.google;
             (g.collegato, g.sub, g.email, g.agenda, g.mail, g.collegato_il) = (true, sub, email, agenda, mail, adesso_unix());
@@ -617,6 +962,8 @@ impl Ponte {
                 _ => {}
             }
         }
+        // Ricollegando lo stesso account gli impegni restano, e quelli già avvisati non si ripetono.
+        self.google_account_cambiato(stesso);
         self.google_dice("", false);
         self.google_fuoco_alla_finestra();
         None
@@ -624,12 +971,12 @@ impl Ponte {
 
     /// L'accesso non vale più (H3-13): la voce «Ricollega Google», una volta sola finché non ci si
     /// ricollega, anche se Paolo la archivia.
-    #[cfg_attr(not(test), allow(dead_code))] // tolto in H3, Task 5
     pub(super) fn google_da_ricollegare(&self, ora: Instant) {
         if !self.casa.con_config(|c| c.google.collegato) || self.google.da_ricollegare.replace(true) {
             return;
         }
         self.metti_voce_tipo_alle(voce_google_ricollega(ora), Some(TipoAvviso::GoogleRicollega), true, ora);
+        self.agenda_segui(ora);
         self.google_riempi_aperta();
     }
 
@@ -668,6 +1015,7 @@ impl Ponte {
     fn google_cambia_avviso(&self, posizione: i32) {
         if let Some(minuti) = usize::try_from(posizione).ok().and_then(|i| MINUTI.get(i)) {
             self.casa.aggiorna_config(|c| c.google.avviso_min = *minuti);
+            self.agenda_segui(Instant::now());
         }
         self.google_riempi_aperta();
     }
@@ -732,7 +1080,6 @@ mod test {
     use std::io::Write;
     use std::net::{TcpListener, TcpStream};
     use std::path::PathBuf;
-    use std::time::Duration;
 
     const ID: &str = "123-finto.apps.googleusercontent.com";
     const EMAIL: &str = "paolo@example.com";
@@ -889,7 +1236,7 @@ mod test {
                 .into_iter()
                 .map(|(g, l, foto)| match l {
                     LavoroGoogle::Revoca { token } => (g, token.testo().unwrap().to_owned(), foto),
-                    LavoroGoogle::Collega { .. } => panic!("un collegamento, non una revoca"),
+                    _ => panic!("non è una revoca"),
                 })
                 .collect()
         }
@@ -1583,6 +1930,18 @@ mod test {
         let collega = LavoroGoogle::Collega { client, attesa: Attesa::apri(ID).unwrap(), ferma: Arc::default() };
         let mai_nato = prova(collega, |consegna, _| drop(consegna));
         assert!(matches!(mai_nato[..], [EsitoGoogle::Collegato(Err((FraseErrore(INTERROTTO), None)))]));
+        // Una lettura senza esito fermerebbe tutte le altre.
+        let da = DateTime::from_timestamp(0, 0).unwrap();
+        let leggi = LavoroGoogle::Leggi {
+            lettura: Lettura { agenda: Some((da, da)), mail: true },
+            accesso: Arc::new(Accesso::vuoto()),
+            credenziali: Credenziali::Vere { client_id: ID.into(), cassaforte: Arc::new(CassaforteMemoria::nuova()) },
+        };
+        let mai_nata = prova(leggi, |consegna, _| drop(consegna));
+        assert!(matches!(
+            mai_nata[..],
+            [EsitoGoogle::Letto(EsitoLettura { agenda: Some(Err(ErroreGoogle::Rete)), mail: Some(LetturaMail::Letta(Err(ErroreGoogle::Rete))) })]
+        ));
     }
 
     /// Un esito di una generazione passata non scrive nulla, e il suo accesso si revoca.
@@ -1810,6 +2169,313 @@ mod test {
         };
         let esito = esegui(LavoroGoogle::Revoca { token: segreto("r1") }, || api_google::finto(&morta).unwrap());
         assert!(matches!(esito, EsitoGoogle::Revocato(EsitoRevoca::NonRiuscita)));
+    }
+
+    /// D11 e D12: ogni 15 minuti, prima dopo un errore, una alla volta; senza un account, un permesso o il
+    /// modulo non parte nulla.
+    #[test]
+    fn letture_alla_scadenza() {
+        use crate::ponte::con_agenda::test::{prova, COLLEGATO};
+        assert_eq!([0, 1, 2, 3, 4, 5, 99].map(|e| scadenza(0, e, Passo::Agenda) / 60), [15, 1, 2, 4, 8, 15, 15]);
+        assert_eq!([0, 1, 2, 3, 4, 99].map(|e| scadenza(0, e, Passo::MailAttivo) / 60), [2, 2, 4, 8, 10, 10]);
+        assert_eq!([0, 1, 99].map(|e| scadenza(600, e, Passo::MailInattivo) / 60), [20, 20, 20]);
+
+        let s = prova(COLLEGATO);
+        let mut t = s.adesso.get();
+        s.giro(t);
+        let g = s.partita().expect("mai letta: subito");
+        for minuti in 1..=60 {
+            s.giro(t + minuti * 60 - 30);
+            s.p.google_leggi_adesso("agenda");
+            s.p.google_pannello_aperto(t + minuti * 60 - 30);
+            assert_eq!(s.partita(), None, "mai due insieme");
+        }
+        s.arriva(g, Ok(vec![]));
+        t += 7200;
+        for (esito, minuti) in [
+            (Ok(vec![]), 15),
+            (Err(ErroreGoogle::Rete), 1),
+            (Err(ErroreGoogle::TroppeRichieste), 2),
+            (Err(ErroreGoogle::Servizio(500)), 4),
+            (Err(ErroreGoogle::Negato), 8),
+            (Err(ErroreGoogle::Formato), 15),
+            (Err(ErroreGoogle::Rete), 15),
+            (Ok(vec![]), 15),
+        ] {
+            // Un giro ogni 5 s, come i servizi: la prima lettura è quella dovuta a `t`.
+            s.giro(t);
+            let g = s.partita().expect("alla scadenza");
+            s.arriva(g, esito);
+            for unix in (t + 5..t + minuti * 60).step_by(5) {
+                s.giro(unix);
+                assert_eq!(s.partita(), None, "{minuti} min: presto a {}", unix - t);
+            }
+            t += minuti * 60;
+        }
+        assert_eq!(s.voci_ricollega(), 0, "nessuno di questi errori chiede di ricollegare");
+
+        // Il pannello che si apre: solo se i dati hanno più di 2 minuti.
+        s.giro(t);
+        let g = s.partita().unwrap();
+        s.arriva(g, Ok(vec![]));
+        s.p.google_pannello_aperto(t + 120);
+        assert_eq!(s.partita(), None);
+        s.p.google_pannello_aperto(t + 121);
+        let g = s.partita().expect("più di 2 minuti");
+        s.arriva(g, Ok(vec![]));
+        let pannello = crate::Pannello::new().unwrap();
+        s.p.pannello_aperto(&pannello);
+        assert!(s.partita().is_some(), "l'apertura vera, coi dati del 2020");
+
+        // Zero lavori in un'ora di giri.
+        let ferme = |s: &crate::ponte::con_agenda::test::Prova, perche: &str| {
+            let t = s.adesso.get();
+            for i in 0..720 {
+                s.giro(t + i * 5);
+            }
+            s.p.google_leggi_adesso("agenda");
+            s.p.google_leggi_adesso("mail");
+            s.p.google_pannello_aperto(t + 7200);
+            assert_eq!(s.partita(), None, "{perche}");
+        };
+        ferme(&prova("{}"), "non collegato");
+        ferme(&prova(&COLLEGATO.replace(r#""agenda":true"#, r#""agenda":false"#)), "non autorizzato");
+        let s = prova(COLLEGATO);
+        s.p.cambia_modulo_attivo("agenda", false);
+        ferme(&s, "spento");
+        let s = prova(COLLEGATO);
+        s.p.google_da_ricollegare(Instant::now());
+        ferme(&s, "da ricollegare");
+        assert_eq!(s.cassaforte.letture(), 0, "l'interfaccia non legge la cassaforte per leggere Google");
+    }
+
+    /// Con le impostazioni non lette l'account in memoria non è quello di Paolo.
+    #[test]
+    fn non_lette_nessuna_lettura() {
+        let cartella = crate::ponte::test::cartella_non_letta();
+        let (spegni, p, pillola, _arrivati) = crate::ponte::test::ponte_su(cartella.path());
+        let s = scena_su(spegni, p, pillola, cartella);
+        s.p.casa.aggiorna_config(|c| (c.google.collegato, c.google.agenda) = (true, true));
+        let tempo = crate::ponte::con_agenda::Tempo { adesso: Box::new(|| 0), locale: Box::new(crate::moduli::agenda::test::roma) };
+        s.p.installa_agenda(tempo);
+        s.p.google_controlla_alle(1_000_000, Instant::now(), None);
+        s.p.google_leggi_adesso("agenda");
+        assert!(s.lavori.borrow().is_empty());
+        assert!(s.p.google_si_legge("agenda"), "le altre condizioni ci sono tutte");
+    }
+
+    /// Review 3: al ritorno una lettura sola, e gli avvisi dovuti una volta.
+    #[test]
+    fn ritorno_dalla_sospensione() {
+        use crate::moduli::agenda::test::ore;
+        use crate::ponte::con_agenda::test::{prova, COLLEGATO};
+        for (dopo, avvisi) in [(5 * 60, 1), (-60, 0)] {
+            let s = prova(COLLEGATO);
+            let t = s.adesso.get();
+            let ritorno = t + 3 * 3600;
+            let evento = || vec![ore("sal", "SAL", ritorno + dopo, 60)];
+            s.legge(t, evento());
+            assert!(s.voci().is_empty());
+            let prima = toast();
+            s.giro(ritorno);
+            assert_eq!(s.voci().len(), avvisi, "prima ancora di rileggere");
+            let g = s.partita().expect("una lettura");
+            for i in 1..5 {
+                s.giro(ritorno + i * 5);
+            }
+            s.arriva(g, Ok(evento()));
+            s.giro(ritorno + 30);
+            assert_eq!((s.partita(), s.voci().len(), toast() - prima), (None, avvisi, avvisi));
+        }
+        // Un salto corto con dati di 3 minuti: si rilegge; con dati di un minuto no.
+        for (salto, legge) in [(180, true), (70, false)] {
+            let s = prova(COLLEGATO);
+            let t = s.adesso.get();
+            s.legge(t, vec![]);
+            s.giro(t + salto);
+            assert_eq!(s.partita().is_some(), legge, "{salto} s");
+        }
+    }
+
+    /// Review 2: scollegato mentre si legge, il risultato non rimette nulla.
+    #[test]
+    fn scollega_a_lettura_in_corso() {
+        use crate::moduli::agenda::test::ore;
+        use crate::ponte::con_agenda::test::{prova, COLLEGATO};
+        let s = prova(COLLEGATO);
+        let t = s.adesso.get();
+        s.legge(t, vec![ore("sal", "SAL", t + 1200, 60)]);
+        s.giro(t + 900);
+        assert_eq!(s.voci().len(), 1);
+        let (g, lavoro) = s.lavori.borrow_mut().pop().unwrap();
+        let LavoroGoogle::Leggi { accesso, .. } = lavoro else { panic!("una lettura") };
+        s.p.google_scollega();
+        assert!(s.voci().is_empty(), "le voci se ne vanno subito");
+        s.lavori.borrow_mut().clear(); // la revoca
+
+        // Il thread rinnova adesso: il token finisce nell'accesso di prima, che non usa più nessuno.
+        let nuovo = || Ok(api_google::RispostaToken { accesso: segreto("ya29.tardi"), scade_fra: Some(3600), refresh: None, scope: None, id_token: None });
+        accesso.con(0, nuovo, |_| Ok(())).unwrap();
+        let ora_accesso = s.p.google.accesso.borrow().clone();
+        assert!(!Arc::ptr_eq(&accesso, &ora_accesso));
+        assert!(ora_accesso.con(0, || Err(ErroreGoogle::Rete), |_| Ok(())).is_err(), "nessun token");
+        s.arriva(g, Ok(vec![ore("sal", "SAL", t + 1200, 60)]));
+        assert!(s.voci().is_empty());
+        assert_eq!(s.carta().1, "Collega Google ›");
+        assert!(s.p.agenda_vuota());
+        s.giro(t + 5000);
+        assert_eq!(s.partita(), None);
+
+        // Ricollegato con una lettura vecchia in volo: aspetta il suo esito, lo butta e rilegge.
+        let s = prova(COLLEGATO);
+        s.giro(t);
+        let g = s.partita().unwrap();
+        s.p.google.avanti();
+        s.giro(t + 1000);
+        assert_eq!(s.partita(), None, "mai due insieme, nemmeno fra generazioni");
+        s.arriva(g, Err(ErroreGoogle::ConcessioneScaduta));
+        assert_eq!(s.voci_ricollega(), 0, "l'errore era dell'account di prima");
+        assert!(s.p.agenda_vuota());
+        assert_eq!(s.carta().1, crate::moduli::registro::MOTIVO_AVVIO, "e nemmeno il suo errore si vede");
+        s.giro(t + 1005);
+        assert!(s.partita().is_some_and(|nuova| nuova != g));
+    }
+
+    /// L'accesso morto trovato da una lettura: una voce sola, letture ferme.
+    #[test]
+    fn lettura_con_concessione_scaduta() {
+        use crate::ponte::con_agenda::test::{prova, COLLEGATO};
+        let s = prova(COLLEGATO);
+        let (t, prima) = (s.adesso.get(), toast());
+        s.giro(t);
+        let g = s.partita().unwrap();
+        s.arriva(g, Err(ErroreGoogle::ConcessioneScaduta));
+        for i in 1..=720 {
+            s.giro(t + i * 5);
+        }
+        s.p.google_leggi_adesso("agenda");
+        assert_eq!((s.partita(), s.voci_ricollega(), toast() - prima), (None, 1, 1));
+        assert_eq!(s.carta().1, "Ricollega Google ›");
+    }
+
+    /// Ricollegando lo stesso account gli impegni restano e non si riavvisano; con un altro spariscono.
+    #[test]
+    fn stesso_account_tiene_gli_impegni() {
+        use crate::moduli::agenda::test::ore;
+        use crate::ponte::con_agenda::test::{prova, COLLEGATO};
+        for (email, restano) in [(EMAIL, true), (ALTRO, false)] {
+            let s = prova(COLLEGATO);
+            let t = s.adesso.get();
+            s.legge(t, vec![ore("sal", "SAL", t + 300, 60)]);
+            let prima = toast();
+            let EsitoGoogle::Collegato(Ok(c)) = di(email, "r2") else { panic!("collegato") };
+            s.p.google_collegato(&s.p.google_mezzi().unwrap(), c);
+            assert_eq!((s.voci().len(), !s.p.agenda_vuota(), toast() - prima), (usize::from(restano), restano, 0), "{email}");
+        }
+    }
+
+    /// Review 4, test di sicurezza: il server finto vale solo in prova, non riceve mai un token vero e non
+    /// lascia mai andare da Google.
+    #[test]
+    fn finta_solo_in_prova() {
+        use crate::ponte::con_agenda::test::{prova, COLLEGATO};
+        let testo = |t: &str| Some(t.to_owned());
+        assert!(finta(false, testo("http://127.0.0.1:9"), testo("finta-1")).is_none());
+        assert!(finta(true, None, None).is_none() && finta(true, testo(""), testo("")).is_none());
+        let (base, token) = finta(true, testo("http://127.0.0.1:9"), testo("finta-1")).unwrap();
+        assert_eq!((base.as_str(), token.testo()), ("http://127.0.0.1:9", Some("finta-1")));
+
+        // Le variabili date al ponte; dà il lavoro partito.
+        let parte = |variabili: &[(&str, &str)]| {
+            let s = prova(COLLEGATO);
+            s.p.google_usa_ambiente(|n| variabili.iter().find(|(nome, _)| *nome == n).map(|(_, v)| (*v).to_owned()));
+            s.giro(s.adesso.get());
+            let (_, lavoro) = s.lavori.borrow_mut().pop().expect("una lettura");
+            (s, lavoro)
+        };
+        let finte = |l: &LavoroGoogle| matches!(l, LavoroGoogle::Leggi { credenziali: Credenziali::Finte { .. }, .. });
+        let tutte = |base: &str, token: &str| {
+            [("ITSYHOME_ASSISTENTE_DIR", "C:/prova"), (VAR_BASE, base), (VAR_TOKEN, token), (VAR_PRESENTE, "1")].map(|(n, v)| (n, v.to_owned()))
+        };
+        let via = Some(Duration::from_secs(3600));
+
+        // Fuori dalla prova non contano, nemmeno PRESENTE; con la cartella vuota è come non averla.
+        for cartella in [&[][..], &[("ITSYHOME_ASSISTENTE_DIR", "")]] {
+            let variabili = [cartella, &[(VAR_BASE, "http://127.0.0.1:9"), (VAR_TOKEN, "finta-1"), (VAR_PRESENTE, "1")]].concat();
+            let (s, lavoro) = parte(&variabili);
+            assert!(!finte(&lavoro));
+            assert_eq!(s.p.google_inattivo(via), via);
+        }
+        // In prova, PRESENTE senza la finta non cambia nulla.
+        let (s, lavoro) = parte(&[("ITSYHOME_ASSISTENTE_DIR", "C:/prova"), (VAR_PRESENTE, "1")]);
+        assert!(!finte(&lavoro));
+        assert_eq!(s.p.google_inattivo(via), via);
+
+        // In prova si legge dal server finto, col token finto: mai la cassaforte, mai Google.
+        let mai_google = || -> ClientGoogle { panic!("prova: andato da Google") };
+        let esito = |variabili: [(&str, String); 4]| {
+            let variabili: Vec<(&str, &str)> = variabili.iter().map(|(n, v)| (*n, v.as_str())).collect();
+            let (s, lavoro) = parte(&variabili);
+            assert!(finte(&lavoro));
+            assert_eq!(s.p.google_inattivo(via), Some(Duration::ZERO));
+            let EsitoGoogle::Letto(EsitoLettura { agenda: Some(agenda), .. }) = esegui(lavoro, mai_google) else { panic!("letto") };
+            assert_eq!(s.cassaforte.letture(), 0);
+            agenda.map(|a| a.len())
+        };
+        let (base, google) = server(1, 200, r#"{"items":[]}"#);
+        assert_eq!(esito(tutte(&base, "finta-1")), Ok(0));
+        let richieste = google.join().unwrap();
+        assert!(richieste[0].starts_with("GET /") && richieste[0].contains("Bearer finta-1"));
+
+        // Un token che non è finto non parte: la porta non riceve nessuna connessione.
+        let ascolto = TcpListener::bind("127.0.0.1:0").unwrap();
+        ascolto.set_nonblocking(true).unwrap();
+        let base = format!("http://{}", ascolto.local_addr().unwrap());
+        for token in ["ya29.vero", "", "Finta-1", " finta-1"] {
+            assert_eq!(esito(tutte(&base, token)), Err(ErroreGoogle::Formato), "{token}");
+        }
+        assert!(ascolto.accept().is_err(), "nessuna connessione");
+        // Una base che non è 127.0.0.1 è un errore, non un ripiego su Google.
+        for base in ["https://www.googleapis.com", "https://127.0.0.1:9", "http://example.com", "http://127.0.0.1@evil.it", "", "x"] {
+            assert_eq!(esito(tutte(base, "finta-1")), Err(ErroreGoogle::Formato), "{base}");
+        }
+    }
+
+    /// Con l'account vero: la cassaforte si legge solo per rinnovare, e che cosa ne esce se non va.
+    #[test]
+    fn lettura_vera_rinnova_una_volta() {
+        let da = DateTime::from_timestamp(1_600_000_000, 0).unwrap();
+        let c = Arc::new(CassaforteMemoria::nuova());
+        let accesso = Arc::new(Accesso::vuoto());
+        let legge = |base: &str| {
+            let lavoro = LavoroGoogle::Leggi {
+                lettura: Lettura { agenda: Some((da, da + Duration::from_secs(3600))), mail: true },
+                accesso: accesso.clone(),
+                credenziali: Credenziali::Vere { client_id: ID.into(), cassaforte: c.clone() },
+            };
+            let EsitoGoogle::Letto(e) = esegui(lavoro, || api_google::finto(base).unwrap()) else { panic!("letto") };
+            assert!(matches!(e.mail, Some(LetturaMail::Saltata)), "nessuna richiesta a Gmail");
+            e.agenda.unwrap().map(|a| a.len())
+        };
+        const MORTA: &str = "http://127.0.0.1:9";
+        assert_eq!(legge(MORTA), Err(ErroreGoogle::ConcessioneScaduta), "nessun refresh token");
+        c.salva(NomeSegreto::GoogleRefresh, &segreto("1//finto")).unwrap();
+        c.fallisci(Some(ErroreCassaforte::Disco));
+        assert_eq!(legge(MORTA), Err(ErroreGoogle::Rete), "il disco può passare");
+        c.fallisci(None);
+        let (base, google) = server(1, 400, r#"{"error":"invalid_grant"}"#);
+        assert_eq!(legge(&base), Err(ErroreGoogle::ConcessioneScaduta));
+        google.join().unwrap();
+
+        // Rinnova e legge; la seconda volta il token è ancora buono.
+        let (base, google) = server(3, 200, r#"{"access_token":"ya29.nuovo","expires_in":3600,"token_type":"Bearer","items":[]}"#);
+        assert_eq!(legge(&base), Ok(0));
+        let letture = c.letture();
+        assert_eq!(legge(&base), Ok(0));
+        assert_eq!(c.letture(), letture);
+        let richieste = google.join().unwrap();
+        assert!(richieste[0].starts_with("POST /token") && richieste[0].contains("grant_type=refresh_token"));
+        assert!(richieste[1..].iter().all(|r| r.starts_with("GET /") && r.contains("Bearer ya29.nuovo")));
     }
 
     /// Una finestra di scelta alla volta; se il thread non nasce (richiamo buttato) si può riprovare.

@@ -118,6 +118,12 @@ impl Ponte {
                 // La pagina aperta mostra la corsa tolta; il suo timer si ferma.
                 self.segui_pagina_focus();
             }
+            // L'Agenda spenta toglie anche le sue voci (H3); riaccesa, si legge al prossimo giro.
+            #[cfg(any(windows, test))]
+            if id == crate::moduli::AGENDA.id {
+                self.google_ricomincia();
+                self.agenda_segui(Instant::now());
+            }
             // Spento, le sue attività spariscono dalla pillola e la sua sveglia non serve più.
             let ora = Instant::now();
             self.aggiorna_umore_a(ora);
@@ -173,6 +179,9 @@ impl Ponte {
         // La sveglia d'oblio della Musica: il brano vecchio si dimentica davvero (revisione di G1.4).
         #[cfg(any(windows, test))]
         self.musica_dimentica_alle(ora);
+        // Gli avvisi dell'Agenda (H3): prima di carte e pillola, che ne dipendono.
+        #[cfg(any(windows, test))]
+        self.agenda_voci(ora);
         for id in self.ids_vivi() {
             self.moduli_aggiorna(id);
         }
@@ -628,6 +637,8 @@ impl Ponte {
             ("collegamenti", collegamenti::AGGIUNGI) => apri_al_punto(PUNTO_COLLEGAMENTI, || self.chiedi_impostazioni()),
             // Il Focus (G2.3): l'azione, poi effetti, salvataggio, carta e pillola fuori dal prestito.
             ("focus", _) => self.focus_esegui(azione, "", ora),
+            #[cfg(any(windows, test))]
+            ("agenda", _) => self.agenda_azione(azione),
             // Le azioni dei moduli vivi le esegue il modulo (la Musica: avvia/pausa, solo con una
             // sessione).
             _ => {
@@ -1459,7 +1470,7 @@ mod test {
         // G1 e G2.3: il Focus (ovunque) e su Windows la Musica, che il file di prima non nomina,
         // entrano subito dopo Agenti.
         let atteso: &[&str] = if cfg!(windows) {
-            &["collegamenti", "agenti", "focus", "musica", "casa", "pc"]
+            &["collegamenti", "agenda", "agenti", "focus", "musica", "casa", "pc"]
         } else {
             &["collegamenti", "agenti", "focus", "casa", "pc"]
         };
@@ -1468,7 +1479,8 @@ mod test {
         ponte.moduli_nel_pannello(&p);
         let schede: Vec<String> = p.get_schede().iter().map(|v| v.id.to_string()).collect();
         // Le schede sono dei moduli con una pagina: la Musica no, il Focus sì (C8, G2.5).
-        assert_eq!(schede, ["panoramica", "collegamenti", "agenti", "focus", "casa", "pc"]);
+        let con_pagina: Vec<&str> = std::iter::once("panoramica").chain(atteso.iter().copied().filter(|m| *m != "musica")).collect();
+        assert_eq!(schede, con_pagina);
         let carte: Vec<String> = p.get_moduli().iter().map(|m| m.id.to_string()).collect();
         assert_eq!(carte, atteso);
     }

@@ -43,11 +43,11 @@ pub trait Modulo: Any {
     fn fatti_visti(&mut self) {}
 }
 
-/// I moduli che si possono spegnere (D4): solo i nuovi, Focus e Musica. Agenti, Casa, PC e
+/// I moduli che si possono spegnere (D4): solo i nuovi, Focus, Musica e Agenda. Agenti, Casa, PC e
 /// Collegamenti restano sempre accesi (spegnere Agenti spegnerebbe i permessi di Claude; la loro
 /// gestione è di F6).
 pub fn spegnibile(id: &str) -> bool {
-    matches!(id, "focus" | "musica")
+    matches!(id, "focus" | "musica" | "agenda")
 }
 
 /// Il modulo è acceso secondo la configurazione: quelli che non si spengono sempre; gli altri
@@ -77,6 +77,7 @@ fn descrizione(id: &str) -> &'static str {
     match id {
         "focus" => "Timer e modalità per concentrarti.",
         "musica" => "Cosa suona sul PC, nella Panoramica e nella pillola.",
+        "agenda" => "Il prossimo impegno di Google Calendar, nella Panoramica e nella pillola.",
         _ => "",
     }
 }
@@ -91,6 +92,7 @@ mod test {
     fn spegnibili_solo_i_nuovi() {
         assert!(spegnibile("musica"));
         assert!(spegnibile("focus"));
+        assert!(spegnibile("agenda"));
         for id in ["agenti", "casa", "pc", "collegamenti", "claude", "", "prova1"] {
             assert!(!spegnibile(id), "«{id}» resta sempre acceso");
         }
@@ -107,19 +109,21 @@ mod test {
     }
 
     /// Gli interruttori esistono solo per i moduli spegnibili disponibili, nell'ordine predefinito:
-    /// Focus e Musica su Windows, il solo Focus altrove (D1).
+    /// Focus, Musica e Agenda su Windows, il solo Focus altrove (D1).
     #[test]
     fn interruttori_dei_moduli_spegnibili() {
         let tutti = interruttori(&[], disponibili());
         let spento = interruttori(&[ConfigModulo { id: "musica".into(), fissato: true, attivo: false, extra: Extra::new() }], disponibili());
         let ids: Vec<&str> = tutti.iter().map(|i| i.id.as_str()).collect();
-        assert_eq!(ids, if cfg!(windows) { vec!["focus", "musica"] } else { vec!["focus"] });
+        assert_eq!(ids, if cfg!(windows) { vec!["focus", "musica", "agenda"] } else { vec!["focus"] });
         assert_eq!((tutti[0].nome.as_str(), tutti[0].acceso), ("Focus", true));
         assert_eq!(tutti[0].descrizione, "Timer e modalità per concentrarti.");
         if cfg!(windows) {
             assert_eq!((tutti[1].nome.as_str(), tutti[1].acceso), ("Musica", true));
             assert_eq!(tutti[1].descrizione, "Cosa suona sul PC, nella Panoramica e nella pillola.");
-            assert!(spento[0].acceso && !spento[1].acceso, "spenta solo la Musica");
+            assert_eq!((tutti[2].nome.as_str(), tutti[2].acceso), ("Agenda", true));
+            assert_eq!(tutti[2].descrizione, "Il prossimo impegno di Google Calendar, nella Panoramica e nella pillola.");
+            assert!(spento[0].acceso && !spento[1].acceso && spento[2].acceso, "spenta solo la Musica");
         } else {
             assert!(spento[0].acceso);
         }

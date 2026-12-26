@@ -515,6 +515,9 @@ impl Servizi {
         // D27: la fine del Focus anche se la sveglia singola non è scattata (risveglio dalla
         // sospensione); senza corsa non fa nulla.
         self.ponte.focus_controlla_fine();
+        // Le letture da Google (H3, D11): senza un account collegato è un solo confronto.
+        #[cfg(windows)]
+        self.ponte.google_controlla(inattivita::durata());
     }
 
     fn controlla_schermo_intero(&self) {

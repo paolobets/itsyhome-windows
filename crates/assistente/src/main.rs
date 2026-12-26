@@ -169,6 +169,12 @@ fn main() -> Result<(), slint::PlatformError> {
         Box::new(sistema::scegli_file::scegli_json),
         Box::new(ponte::con_google::avvia_lavoro),
     );
+    // In prova, un Google finto su 127.0.0.1 (H3, Task 5): fuori dalla prova le variabili non contano.
+    #[cfg(windows)]
+    ponte.google_usa_ambiente(|nome| std::env::var(nome).ok());
+    // L'Agenda (H3, Task 5, solo Windows), se è accesa: la prima lettura al primo giro dei servizi.
+    #[cfg(windows)]
+    ponte.avvia_agenda();
     // La Musica (G1.4, solo Windows): il servizio media parte ora se è accesa nelle Impostazioni.
     #[cfg(windows)]
     ponte.avvia_musica();

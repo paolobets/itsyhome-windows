@@ -53,6 +53,9 @@ pub(crate) mod con_focus;
 // Il guardiano (G3, Task 3): solo su Windows; nei test si compila ovunque, coi finti (C13).
 #[cfg(any(windows, test))]
 pub(crate) mod con_guardiano;
+// L'Agenda (H3, Task 5): come l'account Google, qui sotto.
+#[cfg(any(windows, test))]
+mod con_agenda;
 // L'account Google (H3, Task 4): solo su Windows; nei test si compila ovunque, con cassaforte,
 // scelta del file e lavori finti.
 #[cfg(any(windows, test))]
@@ -1117,7 +1120,7 @@ pub struct Ponte {
     /// L'account Google (H3, Task 4): cassaforte, generazione, collegamento in corso, access token
     /// e riga d'esito. Vedi `con_google`.
     #[cfg(any(windows, test))]
-    google: con_google::StatoGoogle,
+    google: con_google::ContoGoogle,
     /// `ITSYHOME_TRACCIA_TOCCO=1`: tempi del tocco sullo stderr (icona cambiata nel modello,
     /// conferma di Home Assistant). Il fotogramma si misura da fuori, sulle foto della zona: il
     /// renderer software di Skia non chiama il notificatore di rendering.
@@ -1327,7 +1330,7 @@ pub fn collega(
         #[cfg(any(windows, test))]
         storico,
         #[cfg(any(windows, test))]
-        google: con_google::StatoGoogle::nuovo(),
+        google: con_google::ContoGoogle::nuovo(),
     });
     PONTE.with(|p| *p.borrow_mut() = Some(ponte.clone()));
     // Le regole degli avvisi prima di qualunque voce (`aggiorna_casa_offline` qui sotto ne può già
@@ -2726,6 +2729,8 @@ impl Ponte {
             Mostra::Fatto { id, .. } if attivita_visibile && v.modulo == "agenti" && self.claude_aspetta_risposta(id) => {
                 DallaPillola::Risposta(id.clone())
             }
+            // L'Agenda non ha ancora la sua pagina (H3, Task 6): la carta sta nella Panoramica.
+            Mostra::Attivita { .. } if v.modulo == "agenda" => DallaPillola::Panoramica,
             // Un modulo senza pagina (la Musica) apre la Panoramica, dove sta la sua carta.
             Mostra::Fatto { .. } | Mostra::Attivita { .. }
                 if attivita_visibile
@@ -2769,6 +2774,8 @@ impl Ponte {
         self.claude_pannello_compare(p, Instant::now());
         *self.mostrato.borrow_mut() = None; // il pannello nuovo non ha ancora l'umore
         self.aggiorna_umore();
+        #[cfg(any(windows, test))]
+        self.google_pannello_aperto(orologio::adesso_unix());
     }
 
     /// Il pannello si è chiuso e la pillola (di nuovo attiva) sta per ricomparire: riprende
@@ -3124,6 +3131,11 @@ impl Ponte {
         #[cfg(any(windows, test))]
         if voce == crate::attenzione::ID_GOOGLE_RICOLLEGA {
             return self.google_azione(pulsante);
+        }
+        // Un impegno (H3): la voce porta solo il suo numero.
+        #[cfg(any(windows, test))]
+        if let Some(n) = voce.strip_prefix(crate::attenzione::PREFISSO_AGENDA) {
+            return self.agenda_azione_voce(voce, n, pulsante);
         }
         if voce == ID_CASA_OFFLINE && pulsante == PULSANTE_RIPROVA {
             self.riprova_casa();

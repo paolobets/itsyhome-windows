@@ -8,6 +8,9 @@
 //! I riassunti dei moduli sono funzioni pure (`agenti`, `casa`, `collegamenti`, `pc`): il ponte le chiama quando
 //! cambia un loro dato (`ponte::con_moduli`).
 
+// L'Agenda esiste solo su Windows (H3), come l'account Google; nei test si compila ovunque.
+#[cfg(any(windows, test))]
+pub mod agenda;
 pub mod agenti;
 pub mod aggiornato;
 pub mod casa;
@@ -135,11 +138,16 @@ pub const MUSICA: Identita = Identita { id: "musica", nome: "Musica", nome_breve
 /// la sua scheda nel dock.
 pub const FOCUS: Identita = Identita { id: "focus", nome: "Focus", nome_breve: "Focus", icona: "focus", pagina: true };
 
+/// L'Agenda (H3, D10): solo su Windows, in fondo all'ordine predefinito, così la Panoramica di chi c'è
+/// già non si sposta.
+#[cfg(any(windows, test))]
+pub const AGENDA: Identita = Identita { id: "agenda", nome: "Agenda", nome_breve: "Agenda", icona: "agenda", pagina: true };
+
 /// I moduli che esistono su questo sistema, nell'ordine predefinito (Agenti → Focus → Musica →
 /// Casa…, decisione di Paolo dell'11/12).
 pub fn disponibili() -> &'static [&'static Identita] {
     #[cfg(windows)]
-    return &[&AGENTI, &FOCUS, &MUSICA, &CASA, &PC, &COLLEGAMENTI];
+    return &[&AGENTI, &FOCUS, &MUSICA, &CASA, &PC, &COLLEGAMENTI, &AGENDA];
     #[cfg(not(windows))]
     return &[&AGENTI, &FOCUS, &CASA, &PC, &COLLEGAMENTI];
 }

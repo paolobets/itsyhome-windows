@@ -52,6 +52,11 @@ impl IdCalendario {
         let valido = (1..=1024).contains(&lungo) && !s.chars().any(char::is_control) && s != "." && s != "..";
         valido.then(|| IdCalendario(s.to_owned()))
     }
+
+    /// L'id com'è, per riconoscere un calendario: spesso è un indirizzo email, mai in un log.
+    pub fn testo(&self) -> &str {
+        &self.0
+    }
 }
 
 impl std::fmt::Debug for IdCalendario {
