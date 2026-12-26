@@ -11,7 +11,7 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ### Added (H3, Task 1: la cassaforte dei segreti)
 - **`sistema::cassaforte`** (solo Windows, non ancora usata: la collega il Task 4): i segreti nuovi (`google.refresh`, `google.client`) stanno in `<dati locali>\segreti\<nome>.bin`, un file ciascuno, cifrati con DPAPI nell'ambito dell'utente e legati al proprio nome (l'entropia). Se DPAPI non cifra non si scrive nulla: mai un ripiego in chiaro. Scrittura atomica (temporaneo e rinomina); al più 8 KB per segreto e 16 KB per file. Token di Home Assistant e chiave da amministratore restano nel portachiavi.
-- **Un file rovinato non dà mai un valore** (D1): dentro il cifrato ci sono intestazione e SHA-256 del segreto; in testa al file c'è anche lo SHA-256 del cifrato, perché DPAPI ignora 16 byte della sua stessa uscita. Se qualcosa non torna l'errore è `Rotta`.
+- **Un file rovinato non dà mai un valore** (D1): dentro il cifrato ci sono intestazione e SHA-256 del segreto; in testa al file c'è anche lo SHA-256 del cifrato, perché DPAPI ignora 16 byte della sua stessa uscita (provato su Windows 11). Se qualcosa non torna l'errore è `Rotta`.
 - **`Segreto`**: byte azzerati al rilascio, `Debug` senza il valore, niente `Clone` né `Display`. Dipendenze dirette nuove `ring` e `zeroize`, già nel `Cargo.lock`.
 
 ### Changed (H2, chiusura: misure a riposo)

@@ -79,7 +79,8 @@ impl NomeSegreto {
 pub enum ErroreCassaforte {
     /// Il segreto non si è potuto cifrare (DPAPI in errore, o più di 8 KB): non è stato scritto.
     NonDisponibile,
-    /// Il file c'è ma non si decifra, o ciò che contiene non torna.
+    /// Il file c'è ma non si decifra, o ciò che contiene non torna. Può dipendere anche dal profilo
+    /// Windows: chi la riceve non cancella il file.
     Rotta,
     /// Lettura, scrittura o cancellazione del file non riuscita.
     Disco,
@@ -256,7 +257,7 @@ mod dpapi {
     }
 
     /// Lega il file al suo nome: quello di un segreto non si apre al posto di un altro.
-    fn entropia(nome: NomeSegreto) -> Vec<u8> {
+    pub(super) fn entropia(nome: NomeSegreto) -> Vec<u8> {
         [b"isola/cassaforte/1/", nome.nome().as_bytes()].concat()
     }
 
@@ -535,6 +536,19 @@ mod test {
             // Un cifrato valido il cui contenuto non è nel nostro formato (D1).
             let estraneo = dpapi::cifra(VALORE, GoogleRefresh).unwrap();
             assert_eq!(dpapi::decifra(&estraneo, GoogleRefresh).err(), Some(ErroreCassaforte::Rotta));
+        }
+
+        /// Entropia e formato del file sono fissati: cambiarli renderebbe illeggibili i segreti già
+        /// salvati, e gli altri test (cifrano e decifrano con lo stesso codice) non lo vedrebbero.
+        #[test]
+        fn entropia_e_formato_fissi() {
+            assert_eq!(dpapi::entropia(GoogleRefresh), b"isola/cassaforte/1/google.refresh");
+            assert_eq!(dpapi::entropia(GoogleClient), b"isola/cassaforte/1/google.client");
+            let (_dir, c, segreti) = cassaforte();
+            c.salva(GoogleRefresh, &segreto(VALORE)).unwrap();
+            let file = std::fs::read(segreti.join("google.refresh.bin")).unwrap();
+            let sha = ring::digest::digest(&ring::digest::SHA256, &file[32..]);
+            assert_eq!(&file[..32], sha.as_ref(), "SHA-256 del resto del file");
         }
 
         #[test]
