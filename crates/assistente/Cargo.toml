@@ -11,6 +11,8 @@ gestione-protocollo = { path = "../gestione-protocollo" }
 claude-hook = { path = "../claude-hook" }
 # Consumi e dati dell'organizzazione Anthropic in sola lettura (M3, Task 8): chiave da amministratore nel portachiavi.
 api-claude = { path = "../api-claude" }
+# Google (H3): calendario, etichette di Gmail e accesso; da qui viene anche il tipo `Segreto`.
+api-google = { path = "../api-google" }
 # Le funzioni di serie di Slint meno `renderer-femtovg`: qui disegna solo Skia software, e femtovg
 # porterebbe wgpu e naga (compilazioni ed eseguibile più grandi) senza essere mai usato.
 slint = { version = "=1.18.1", default-features = false, features = ["std", "backend-default", "renderer-software", "accessibility", "compat-1-2", "system-tray", "renderer-skia", "unstable-winit-030", "raw-window-handle-06"] }

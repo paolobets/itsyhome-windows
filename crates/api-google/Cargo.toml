@@ -1,0 +1,26 @@
+[package]
+name = "api-google"
+version = "0.1.0"
+edition = "2021"
+
+# Google per l'assistente (H3): letture del Calendario e delle etichette di Gmail, più lo scambio,
+# il rinnovo e la revoca dei token. Separato da `api-claude`, che può solo leggere: qui le uniche
+# scritture sono le tre POST dell'accesso (vedi `chiamate` e `client`).
+[dependencies]
+serde_json = "1"
+# Date degli eventi e intervallo richiesto. Niente `wasmbind`/`oldtime`.
+chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
+# Come `api-claude`: rustls senza `webpki-roots` e senza `gzip`; provider (ring) e radici del
+# sistema li passa `client.rs`. Stesse versioni, già nel Cargo.lock.
+ureq = { version = "3", default-features = false, features = ["rustls-no-provider"] }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+rustls-native-certs = "0.8"
+# Codifica di percorsi, query e moduli: già nel Cargo.lock, stessa versione di `assistente`.
+url = "=2.5.8"
+# Azzera i segreti senza che il compilatore lo tolga: già nel Cargo.lock.
+zeroize = "1"
+# Per il collegamento OAuth (li usa il Task 3), già nel Cargo.lock: casuale e SHA-256; base64url di
+# state, challenge e `id_token`; confronto dello state a tempo costante.
+ring = "0.17"
+base64 = "0.23"
+subtle = "2"

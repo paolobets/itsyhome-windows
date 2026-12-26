@@ -22,6 +22,7 @@
 //! segreto giusto. L'impronta fuori non protegge da chi vuole falsificare il file (la può
 //! ricalcolare): dice solo che è rovinato, senza dipendere dal formato interno di DPAPI.
 
+use api_google::Segreto;
 use zeroize::Zeroizing;
 
 /// Il segreto più lungo che si salva.
@@ -34,30 +35,6 @@ const INTESTAZIONE: &[u8] = b"isola1";
 const PRIMA: usize = INTESTAZIONE.len() + IMPRONTA;
 /// I byte di uno SHA-256.
 const IMPRONTA: usize = 32;
-
-/// Byte segreti: azzerati al Drop, `Debug` senza il valore, niente `Display`, niente `Clone`.
-pub struct Segreto(Zeroizing<Vec<u8>>);
-
-impl Segreto {
-    pub fn nuovo(v: Vec<u8>) -> Segreto {
-        Segreto(Zeroizing::new(v))
-    }
-
-    pub fn byte(&self) -> &[u8] {
-        &self.0
-    }
-
-    /// Il segreto come testo; `None` se non è UTF-8.
-    pub fn testo(&self) -> Option<&str> {
-        std::str::from_utf8(&self.0).ok()
-    }
-}
-
-impl std::fmt::Debug for Segreto {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str("Segreto(…)")
-    }
-}
 
 /// I segreti che la cassaforte conosce: elenco chiuso, da qui i nomi dei file.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -393,19 +370,6 @@ mod test {
         assert_eq!(letto(c, GoogleRefresh), None);
         c.cancella(GoogleRefresh).expect("cancellare due volte va bene");
         assert_eq!(letto(c, GoogleClient).as_deref(), Some(&pieno[..]), "l'altro resta");
-    }
-
-    /// H3-5: né il testo né i byte del segreto escono dal `Debug`.
-    #[test]
-    fn segreto_senza_valore_nel_debug() {
-        let byte = format!("{VALORE:?}");
-        let byte = byte.trim_matches(['[', ']']);
-        for testo in [format!("{:?}", segreto(VALORE)), format!("{:?}", Some(segreto(VALORE))), format!("{:#?}", segreto(VALORE))] {
-            assert!(testo.contains("Segreto(…)"), "{testo}");
-            assert!(!testo.contains("finto-refresh") && !testo.contains(byte), "{testo}");
-        }
-        assert_eq!(segreto(VALORE).testo().map(str::as_bytes), Some(VALORE));
-        assert_eq!(segreto(&[0xFF]).testo(), None);
     }
 
     /// D1, senza DPAPI: ciò che si chiude si riapre uguale, e ogni byte cambiato si vede.

@@ -235,6 +235,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "api-google"
+version = "0.1.0"
+dependencies = [
+ "base64",
+ "chrono",
+ "ring",
+ "rustls",
+ "rustls-native-certs",
+ "serde_json",
+ "subtle",
+ "ureq",
+ "url",
+ "zeroize",
+]
+
+[[package]]
 name = "arboard"
 version = "3.7.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -293,6 +309,7 @@ name = "assistente"
 version = "0.1.0"
 dependencies = [
  "api-claude",
+ "api-google",
  "auto-launch",
  "casa-core",
  "chrono",

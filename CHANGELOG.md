@@ -9,6 +9,12 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 > **Nota sul trasporto di M3.** Le sezioni «Task 1», «Task 2», «Task 4», «Task 6» e «Task 7» qui sotto raccontano il primo giro, con hook HTTP su `127.0.0.1`, porta, codice segreto, variabile `ISOLA_HOOK_TOKEN`, `assistente --barra-stato` e «Rigenera il codice». **Nulla di tutto ciò è mai stato rilasciato**: i Task 7A/7B (18/11) lo hanno sostituito con l'aiutante `isola-hook.exe` e un tubo con nome riservato all'utente (spec M3 §10). Le sezioni restano come storia.
 
+### Added (H3, Task 2: il client di Google)
+- **`api-google`** (crate nuovo, non ancora usato dall'app): l'elenco chiuso di ciò che isola può chiedere a Google. Letture (`GET`): calendari, eventi di un calendario, conversazioni non lette di quattro etichette di Gmail. Scritture (`POST`): solo scambio, rinnovo e revoca dei token. Metodo, host, percorso, parametri e tetto li costruisce il crate; un test sul sorgente controlla che la rete si usi in un punto solo.
+- **Difese**: solo HTTPS con le radici del sistema, nessun reindirizzamento seguito, nessun proxy dall'ambiente, 15 s al massimo, risposte fino a 2 MB (eventi) o 64 KB (resto). Il token sta solo in `Authorization`, mai nell'indirizzo; l'id di un calendario resta un solo segmento del percorso.
+- **Letture**: al più 10 calendari (quelli accesi in Google Calendar, il principale sempre compreso) e 4 pagine per elenco; esclusi gli eventi annullati, quelli rifiutati e i luoghi di lavoro (D13). Un elemento rotto si scarta da solo; un numero che manca è «non si sa», mai zero.
+- **`Segreto`** ora sta in `api-google`, e la cassaforte lo usa da lì. Nessun pacchetto nuovo nel `Cargo.lock` oltre al crate.
+
 ### Added (H3, Task 1: la cassaforte dei segreti)
 - **`sistema::cassaforte`** (solo Windows, non ancora usata: la collega il Task 4): i segreti nuovi (`google.refresh`, `google.client`) stanno in `<dati locali>\segreti\<nome>.bin`, un file ciascuno, cifrati con DPAPI nell'ambito dell'utente e legati al proprio nome (l'entropia). Se DPAPI non cifra non si scrive nulla: mai un ripiego in chiaro. Scrittura atomica (temporaneo e rinomina); al più 8 KB per segreto e 16 KB per file. Token di Home Assistant e chiave da amministratore restano nel portachiavi.
 - **Un file rovinato non dà mai un valore** (D1): dentro il cifrato ci sono intestazione e SHA-256 del segreto; in testa al file c'è anche lo SHA-256 del cifrato, perché DPAPI ignora 16 byte della sua stessa uscita (provato su Windows 11). Se qualcosa non torna l'errore è `Rotta`.
