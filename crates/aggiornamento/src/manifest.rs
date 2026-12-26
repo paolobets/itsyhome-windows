@@ -484,6 +484,9 @@ mod test {
         assert!(verifica_testo(testo.as_bytes()).is_ok());
         testo.push(' ');
         assert_eq!(verifica_testo(testo.as_bytes()).unwrap_err(), ErroreManifest::TroppoGrande);
+        // Il tetto viene prima della firma: oltre misura non si verifica nemmeno.
+        let estranea = firma(&ALTRO_SEME, testo.as_bytes());
+        assert_eq!(verifica(testo.as_bytes(), &estranea, &[pubblica(&SEME)]).unwrap_err(), ErroreManifest::TroppoGrande);
     }
 
     fn note(testo: &str) -> String {

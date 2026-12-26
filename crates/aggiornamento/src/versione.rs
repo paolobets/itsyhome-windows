@@ -15,7 +15,8 @@ pub const FIRMA: &str = "isola-manifest.json.sig";
 pub const TETTO_MANIFEST: usize = 64 * 1024;
 /// Il massimo per un file del rilascio.
 pub const TETTO_FILE: u64 = 64 << 20;
-/// Il massimo per i tre eseguibili insieme (lo zip è per le persone: isola non lo scarica).
+/// Il massimo per i tre eseguibili insieme. Lo zip non si conta: la spec (§5.4) lo dà «per le
+/// persone», e isola scarica solo i tre.
 pub const TETTO_TOTALE: u64 = 128 << 20;
 
 /// Lo zip del rilascio.
