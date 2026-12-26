@@ -13,7 +13,7 @@ pub(super) const RIMASTO: &str = "Non sono riuscito a revocare un accesso di pri
 pub(super) const FORSE: &str = "Se hai usato un altro account Google, il suo accesso può essere rimasto: toglilo da myaccount.google.com › Sicurezza › App di terze parti.";
 
 /// Che cosa fare di un accesso che isola non tiene.
-#[derive(PartialEq, Debug)]
+#[derive(PartialEq)]
 pub(super) enum Decisione {
     Revoca,
     /// È dell'account da proteggere: revocarlo lo spegnerebbe.
