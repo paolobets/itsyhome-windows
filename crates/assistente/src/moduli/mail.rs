@@ -102,8 +102,15 @@ impl Sorveglia {
         self.base.letto(letto, in_attesa)
     }
 
-    pub fn vista(&mut self) {
-        self.base.vista(self.ultimo);
+    /// Paolo ha visto quante sono. Se l'ultima lettura non è riuscita (`aggiornato` falso) il numero può
+    /// essere vecchio di ore: la base diventa il prossimo, o isola annuncerebbe mail già viste.
+    pub fn vista(&mut self, aggiornato: bool) {
+        self.base.vista(self.ultimo.filter(|_| aggiornato));
+    }
+
+    /// Dove sono le mail che si contano, per la voce.
+    pub fn dove(&self) -> &'static str {
+        if self.da_personal == Some(false) { "Nella Posta in arrivo." } else { "In Principale." }
     }
 }
 
@@ -116,11 +123,30 @@ fn azione(id: &'static str, testo: &str, icona: &'static str) -> Option<Azione> 
     Some(Azione { id, testo: testo.into(), icona, delicata: false })
 }
 
-/// Le categorie che ci stanno per intero, dalla prima: un numero tagliato a metà sarebbe un altro numero.
-/// Lo spazio è quello della carta a riposo, quando il pulsante non si vede (`controlla`).
-fn quante_ci_stanno(categorie: &[String]) -> String {
-    let intere = (1..=categorie.len()).map(|n| categorie[..n].join(" · ")).take_while(|t| riga(t, false) == *t);
-    intere.last().unwrap_or_default()
+/// La riga sotto il numero grande. Le categorie scritte ne fanno sempre la somma: se non ci stanno, o isola
+/// non le conosce tutte (Social, Forum), la prima e quante sono le altre. `None` se una supera il totale:
+/// conta anche conversazioni che non sono nella Posta in arrivo, e i due numeri si smentirebbero.
+fn riga_delle_categorie(n: &Numeri) -> Option<String> {
+    let categorie = n.categorie();
+    let numeri: Vec<u64> = [n.personal, n.updates, n.promotions].into_iter().flatten().filter(|n| *n > 0).map(u64::from).collect();
+    let tutte = categorie.join(" · ");
+    // Lo spazio è quello della carta a riposo, quando il pulsante non si vede (`controlla`).
+    let ci_sta = |t: String| (!t.is_empty() && riga(&t, false) == t).then_some(t);
+    let Some(totale) = n.da_leggere().map(u64::from) else { return ci_sta(tutte) };
+    if numeri.iter().any(|n| *n > totale) {
+        return None;
+    }
+    if numeri.iter().sum::<u64>() == totale {
+        if let Some(t) = ci_sta(tutte) {
+            return Some(t);
+        }
+    }
+    let prima = categorie.into_iter().next()?;
+    ci_sta(match totale - numeri[0] {
+        0 => prima,
+        1 => format!("{prima} · altra 1"),
+        altre => format!("{prima} · altre {altre}"),
+    })
 }
 
 /// La carta (spec §4.8). A Google non raggiungibile restano i numeri di prima, con «Riprova»; da ricollegare
@@ -147,7 +173,6 @@ pub fn riassunto(stato: &StatoGoogle, n: &Numeri) -> Riassunto {
         StatoGoogle::Fuori { .. } => true,
         StatoGoogle::Buono { .. } => false,
     };
-    let categorie = n.categorie();
     let mut r = match n.da_leggere() {
         None => Riassunto::primo_avvio("Gmail non dice quante"),
         Some(0) => Riassunto {
@@ -177,9 +202,10 @@ pub fn riassunto(stato: &StatoGoogle, n: &Numeri) -> Riassunto {
             }
         }
     };
-    if n.da_leggere() != Some(0) && !categorie.is_empty() {
-        r.sec = quante_ci_stanno(&categorie);
-        r.sec_intera = categorie.join(" · ");
+    if n.da_leggere() != Some(0) {
+        // Narrator le dice tutte, coi numeri che isola conosce.
+        r.sec_intera = Some(n.categorie().join(" · ")).filter(|c| !c.is_empty()).unwrap_or(r.sec_intera);
+        r.sec = riga_delle_categorie(n).unwrap_or(r.sec);
     }
     r.azione = azione(APRI, "Apri Gmail", "collegamenti");
     if fuori {
@@ -188,6 +214,11 @@ pub fn riassunto(stato: &StatoGoogle, n: &Numeri) -> Riassunto {
         r.azione = azione(RIPROVA, "Riprova", "collegamenti");
     }
     r
+}
+
+/// La carta che dice perché Gmail non si è aperto, al posto della riga.
+pub fn con_nota(r: Riassunto, nota: &'static str) -> Riassunto {
+    Riassunto { sec: nota.into(), sec_intera: nota.into(), ..r }
 }
 
 /// Che cosa fa un clic sulla carta fuori dal pulsante.
@@ -207,11 +238,21 @@ pub fn indirizzo_gmail(email: &str) -> String {
 #[cfg(test)]
 pub(crate) mod test {
     use super::*;
-    use crate::moduli::{controlla, per_tessera};
+    use crate::moduli::misura::{larghezza, Stile};
+    use crate::moduli::{controlla, massimo, per_tessera};
     use api_google::ErroreGoogle;
 
     pub(crate) fn numeri(inbox: Option<u32>, personal: Option<u32>, updates: Option<u32>, promotions: Option<u32>) -> Numeri {
         Numeri { inbox, personal, updates, promotions }
+    }
+
+    /// La carta sta nei limiti; in tessera il pulsante si vede sempre, e la riga ci sta anche con quello.
+    fn nei_limiti(r: &Riassunto) {
+        controlla("mail", r).unwrap_or_else(|x| panic!("{x}"));
+        let t = per_tessera(r.clone());
+        controlla("mail", &t).unwrap_or_else(|x| panic!("in tessera: {x}"));
+        let l = larghezza(&t.sec, Stile::Riga);
+        assert!(l <= massimo(t.azione.is_some()), "in tessera «{}»: {l}", t.sec);
     }
 
     const BUONO: StatoGoogle = StatoGoogle::Buono { alle: 0, saltati: 0 };
@@ -268,11 +309,17 @@ pub(crate) mod test {
         s.letti(&con(4), false);
         assert_eq!(s.letti(&con(7), false), Avvisa(3));
         s.letti(&Numeri::default(), true);
-        s.vista();
+        s.vista(true);
         assert_eq!((s.letti(&con(7), false), s.letti(&con(8), false)), (Niente, Avvisa(1)));
+        // Il numero era vecchio: vale il prossimo, che Paolo ha appena visto in Gmail.
+        s.vista(false);
+        assert_eq!((s.letti(&con(12), false), s.letti(&con(13), false)), (Niente, Avvisa(1)));
+        assert_eq!((s.dove(), serie(&[con(2)]).len()), ("In Principale.", 1));
+        s.letti(&senza(9), false);
+        assert_eq!(s.dove(), "Nella Posta in arrivo.");
         // Prima di ogni lettura non inventa una base.
         let mut s = Sorveglia::default();
-        s.vista();
+        s.vista(true);
         assert_eq!(s.letti(&con(7), false), Niente);
 
         assert_eq!([1, 2, 21].map(titolo_avviso), ["1 nuova mail", "2 nuove mail", "21 nuove mail"]);
@@ -301,8 +348,7 @@ pub(crate) mod test {
     fn carta_e_limiti() {
         let carta = |n: Numeri| {
             let r = riassunto(&BUONO, &n);
-            controlla("mail", &r).unwrap_or_else(|x| panic!("{x}"));
-            controlla("mail", &per_tessera(r.clone())).unwrap_or_else(|x| panic!("in tessera: {x}"));
+            nei_limiti(&r);
             assert_eq!(r.azione.as_ref().map(|a| (a.id, a.testo.as_str())), Some((APRI, "Apri Gmail")));
             r
         };
@@ -311,7 +357,28 @@ pub(crate) mod test {
         assert_eq!((r.titolo_intero.as_deref(), r.r1.fatto.as_str()), (Some("4 da leggere"), "4 da leggere"));
         // Ciò che non ci sta lo dice Narrator: un numero non si taglia a metà.
         let r = carta(numeri(Some(5), Some(2), Some(2), Some(1)));
-        assert_eq!((r.sec.as_str(), r.sec_intera.as_str()), ("Principale 2 · Aggiorn. 2", "Principale 2 · Aggiorn. 2 · Promo 1"));
+        assert_eq!((r.sec.as_str(), r.sec_intera.as_str()), ("Principale 2 · altre 3", "Principale 2 · Aggiorn. 2 · Promo 1"));
+        // Le scritte fanno sempre il numero grande: se no la prima, e quante sono le altre.
+        for (n, sec, narratore) in [
+            // Social e Forum isola non li legge.
+            (numeri(Some(5), Some(2), Some(2), None), "Principale 2 · altre 3", "Principale 2 · Aggiorn. 2"),
+            (numeri(Some(5), Some(2), None, None), "Principale 2 · altre 3", "Principale 2"),
+            (numeri(Some(357), Some(12), Some(300), None), "Principale 12 · altre 345", "Principale 12 · Aggiorn. 300"),
+            (numeri(Some(4), Some(0), Some(2), None), "Aggiorn. 2 · altre 2", "Aggiorn. 2"),
+            (numeri(Some(3), Some(2), None, None), "Principale 2 · altra 1", "Principale 2"),
+            (numeri(Some(2), Some(2), Some(0), None), "Principale 2", "Principale 2"),
+            // Nessuna supera il totale, ma insieme sì.
+            (numeri(Some(4), Some(4), Some(2), None), "Principale 4", "Principale 4 · Aggiorn. 2"),
+            // Una categoria oltre il totale conta anche altro (forse le archiviate): sulla carta nessuna.
+            (numeri(Some(3), Some(512), Some(1), None), "da leggere", "Principale 512 · Aggiorn. 1"),
+            (numeri(Some(3), Some(2), Some(0), Some(4)), "da leggere", "Principale 2 · Promo 4"),
+            (numeri(Some(0), Some(512), None, None), "da leggere", ""),
+            // Non ci sta: mai un numero tagliato.
+            (numeri(Some(99_999), Some(40_000), None, None), "da leggere", "Principale 40000"),
+        ] {
+            let r = carta(n);
+            assert_eq!((r.sec.as_str(), r.sec_intera.as_str()), (sec, narratore));
+        }
         assert_eq!(carta(numeri(Some(3), Some(0), None, Some(3))).sec, "Promo 3");
         // Solo la Posta in arrivo.
         assert_eq!(carta(numeri(Some(3), None, None, None)).sec, "da leggere");
@@ -324,6 +391,21 @@ pub(crate) mod test {
         assert_eq!((r.titolo.as_str(), r.sec.as_str()), ("99999", "Principale 99999"));
         let r = carta(numeri(Some(100_000), None, None, None));
         assert_eq!((r.titolo.as_str(), r.titolo_intero.as_deref()), ("99999+", Some("più di 99999 da leggere")));
+    }
+
+    /// Il browser che non parte si dice sulla carta, qualunque cosa mostri.
+    #[test]
+    fn nota_sulla_carta() {
+        let pieno = numeri(Some(4), Some(2), Some(2), None);
+        for (stato, n) in [(BUONO, pieno), (BUONO, numeri(Some(0), None, None, None)), (BUONO, Numeri::default()), (StatoGoogle::PrimaLettura, pieno)] {
+            for nota in ["Il browser non si apre", "In prova non si apre"] {
+                let prima = riassunto(&stato, &n);
+                let r = con_nota(prima.clone(), nota);
+                nei_limiti(&r);
+                assert_eq!((r.sec.as_str(), r.sec_intera.as_str()), (nota, nota));
+                assert_eq!((r.titolo, r.azione), (prima.titolo, prima.azione));
+            }
+        }
     }
 
     /// Gli stati dell'account: la frase, il pulsante e che cosa fa il resto della carta.
@@ -341,8 +423,7 @@ pub(crate) mod test {
             (BUONO, "4", "Principale 2 · Aggiorn. 2", Some((APRI, "Apri Gmail")), APRI),
         ] {
             let r = riassunto(&stato, &pieno);
-            controlla("mail", &r).unwrap_or_else(|x| panic!("{stato:?}: {x}"));
-            controlla("mail", &per_tessera(r.clone())).unwrap_or_else(|x| panic!("{stato:?} in tessera: {x}"));
+            nei_limiti(&r);
             assert_eq!((r.titolo.as_str(), r.sec.as_str(), r.azione.as_ref().map(|a| (a.id, a.testo.as_str()))), (titolo, sec, azione), "{stato:?}");
             assert_eq!(del_corpo(&stato), corpo, "{stato:?}");
             if matches!(stato, StatoGoogle::Fuori { .. }) {

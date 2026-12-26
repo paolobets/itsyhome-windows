@@ -9,6 +9,12 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 > **Nota sul trasporto di M3.** Le sezioni «Task 1», «Task 2», «Task 4», «Task 6» e «Task 7» qui sotto raccontano il primo giro, con hook HTTP su `127.0.0.1`, porta, codice segreto, variabile `ISOLA_HOOK_TOKEN`, `assistente --barra-stato` e «Rigenera il codice». **Nulla di tutto ciò è mai stato rilasciato**: i Task 7A/7B (18/11) lo hanno sostituito con l'aiutante `isola-hook.exe` e un tubo con nome riservato all'utente (spec M3 §10). Le sezioni restano come storia.
 
+### Fixed (H3, Task 7: rilievi della revisione)
+- **La riga sotto il numero della Mail ora torna**: se le categorie scritte non fanno il totale dice «Principale 2 · altre 3». Se una supera il totale (può contare anche mail archiviate) la carta non ne mostra nessuna. Narrator dice tutti i numeri.
+- **Se Gmail non si apre lo dice la carta** («Il browser non si apre»), fino al clic o alla lettura dopo.
+- **L'avviso dice dove sono le mail**: «In Principale.» o «Nella Posta in arrivo.».
+- **Aprendo Gmail o archiviando l'avviso mentre Google non risponde** isola non annuncia più, dopo, le mail già viste: conta dal primo numero che torna a leggere.
+
 ### Added (H3, Task 7: la Mail)
 - **Modulo «Mail»** (solo su Windows, dopo l'Agenda, senza pagina; si spegne in Impostazioni › Isola): la carta dice quante conversazioni sono da leggere in Gmail, con «Principale 2 · Aggiorn. 2» sotto. A zero «Nessuna da leggere»; se Gmail non lo dice «—», mai zero. La carta e «Apri Gmail» aprono Gmail sull'account collegato.
 - **Isola legge solo i numeri**: mai mittenti, oggetti o testi. Serve il permesso «etichette» dell'Account Google; senza, la carta invita ad autorizzarlo.

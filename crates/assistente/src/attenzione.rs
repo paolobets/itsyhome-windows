@@ -666,15 +666,15 @@ pub const ID_MAIL: &str = "mail.nuove";
 #[cfg(any(windows, test))]
 pub const PULSANTE_APRI_GMAIL: &str = "apri-gmail";
 
-/// Sono arrivate mail; il tipo lo dice chi la mette (`TipoAvviso::MailNuove`).
+/// Sono arrivate mail; `dove`: in Principale o nella Posta in arrivo. Il tipo lo dice chi la mette (`TipoAvviso::MailNuove`).
 #[cfg(any(windows, test))]
-pub fn voce_mail(titolo: String, ora: Instant) -> Voce {
+pub fn voce_mail(titolo: String, dove: &str, ora: Instant) -> Voce {
     Voce {
         id: ID_MAIL.into(),
         livello: Livello::Informazione,
         fonte: Fonte::Mail,
         titolo,
-        dettaglio: "Apri Gmail per leggerle.".into(),
+        dettaglio: dove.into(),
         pulsanti: vec![Pulsante::new(PULSANTE_APRI_GMAIL, "Apri Gmail"), Pulsante::new(PULSANTE_HO_CAPITO, crate::coda::VERBO_TOGLI)],
         creata: ora,
         permesso: None,

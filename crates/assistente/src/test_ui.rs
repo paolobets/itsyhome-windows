@@ -17220,7 +17220,9 @@ mod agenda {
             (buono(), pieno, "da-leggere"),
             (buono(), numeri(Some(5), Some(2), Some(2), Some(1)), "tre-categorie"),
             (buono(), numeri(Some(99_999), Some(99_999), Some(99_999), None), "numeri-grandi"),
+            (buono(), numeri(Some(3), Some(512), Some(1), None), "categoria-oltre-il-totale"),
             (buono(), numeri(Some(3), None, None, None), "senza-categorie"),
+            (buono(), pieno, "browser-non-parte"),
             (buono(), numeri(Some(0), Some(0), None, None), "nessuna"),
             (buono(), numeri(None, None, None, None), "non-si-sa"),
             (fuori(Some(adesso() - 720)), pieno, "fuori-servizio-con-numeri"),
@@ -17230,7 +17232,9 @@ mod agenda {
             (StatoGoogle::NonAutorizzato, pieno, "da-autorizzare"),
             (StatoGoogle::DaRicollegare, pieno, "da-ricollegare"),
         ] {
-            registro.aggiorna("mail", mail::riassunto(&stato, &n)).unwrap();
+            let r = mail::riassunto(&stato, &n);
+            let r = if nome == "browser-non-parte" { mail::con_nota(r, "Il browser non si apre") } else { r };
+            registro.aggiorna("mail", r).unwrap();
             p.set_moduli(ModelRc::new(VecModel::from(registro.moduli_ui())));
             passa(20);
             let carta = ElementHandle::find_by_accessible_label(&p, &registro.nome_narrator(7)).next().expect("la carta");

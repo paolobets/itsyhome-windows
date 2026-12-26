@@ -680,6 +680,7 @@ impl Ponte {
         }
         // Se l'Agenda ha appena trovato l'accesso morto la Mail non si legge più, e il suo esito si butta.
         if let Some(LetturaMail::Letta(mail)) = esito.mail.filter(|_| self.google_si_legge(MAIL.id)) {
+            self.mail_nota(None);
             match mail {
                 Ok(numeri) => {
                     self.google.mail.set(Passate { ultima: partita, buona: partita, ..Passate::default() });

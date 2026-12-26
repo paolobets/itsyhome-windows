@@ -26,8 +26,8 @@ use std::collections::HashSet;
 use std::time::{Duration, Instant};
 
 /// Perché un link non si è aperto, nella testata della pagina.
-const NON_SI_APRE: &str = "Il browser non si apre";
-const IN_PROVA: &str = "In prova non si apre";
+pub(super) const NON_SI_APRE: &str = "Il browser non si apre";
+pub(super) const IN_PROVA: &str = "In prova non si apre";
 
 /// L'ora e il fuso: quelli del PC in produzione, finti nei test.
 pub struct Tempo {

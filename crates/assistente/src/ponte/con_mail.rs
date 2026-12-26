@@ -5,6 +5,7 @@
 //! Qui ci sono solo numeri, in memoria: spento il modulo, scollegato o cambiato l'account spariscono con la
 //! loro voce. Voce e carta non portano l'indirizzo di Gmail, che contiene l'email: si compone al clic (D19).
 
+use super::con_agenda::{IN_PROVA, NON_SI_APRE};
 use super::Ponte;
 use crate::attenzione::{voce_mail, ID_MAIL, PULSANTE_APRI_GMAIL};
 use crate::avvisi::TipoAvviso;
@@ -24,16 +25,25 @@ pub struct ModuloMail {
     sorveglia: Sorveglia,
     /// Quante mail nuove dice la voce in attesa; `None` se non c'è.
     dette: Option<u32>,
+    /// Perché l'ultimo clic non ha aperto Gmail; la carta lo dice fino al clic o alla lettura dopo.
+    nota: Option<&'static str>,
 }
 
 impl ModuloMail {
     fn nuovo() -> ModuloMail {
-        ModuloMail { acceso: false, stato: StatoGoogle::DaCollegare, numeri: Numeri::default(), sorveglia: Sorveglia::default(), dette: None }
+        ModuloMail {
+            acceso: false,
+            stato: StatoGoogle::DaCollegare,
+            numeri: Numeri::default(),
+            sorveglia: Sorveglia::default(),
+            dette: None,
+            nota: None,
+        }
     }
 
     /// Via numeri e base; la voce la toglie il prossimo `mail_segui`.
     fn dimentica(&mut self) {
-        (self.numeri, self.sorveglia, self.dette) = (Numeri::default(), Sorveglia::default(), None);
+        (self.numeri, self.sorveglia, self.dette, self.nota) = (Numeri::default(), Sorveglia::default(), None, None);
     }
 }
 
@@ -52,7 +62,11 @@ impl Modulo for ModuloMail {
     }
 
     fn riassunto(&self, _ora: Instant) -> Riassunto {
-        mail::riassunto(&self.stato, &self.numeri)
+        let r = mail::riassunto(&self.stato, &self.numeri);
+        match self.nota {
+            Some(nota) => mail::con_nota(r, nota),
+            None => r,
+        }
     }
 
     /// Le azioni della carta le esegue il ponte (`mail_azione`): servono browser, rete e Impostazioni.
@@ -83,7 +97,7 @@ impl Ponte {
     /// Una lettura riuscita di questa generazione (D17); chi chiama poi fa `mail_segui`. Se il numero sale
     /// ancora la voce si toglie e si rimette, così si fa notare; se scende cambia solo ciò che dice.
     pub(super) fn mail_letta(&self, numeri: &Numeri, ora: Instant) {
-        let (prima, dette) = {
+        let (prima, dette, dove) = {
             let Some(mut m) = self.mail().filter(|m| m.acceso) else { return };
             m.numeri = *numeri;
             let prima = m.dette;
@@ -92,19 +106,26 @@ impl Ponte {
                 CambioMail::Avvisa(n) => m.dette = Some(n),
                 CambioMail::Togli => m.dette = None,
             }
-            (prima, m.dette)
+            (prima, m.dette, m.sorveglia.dove())
         };
         let Some(n) = dette.filter(|_| dette != prima) else { return };
         if Some(n) > prima {
             self.togli_voce(ID_MAIL);
         }
-        self.metti_voce_tipo_alle(voce_mail(mail::titolo_avviso(n), ora), Some(TipoAvviso::MailNuove), true, ora);
+        self.metti_voce_tipo_alle(voce_mail(mail::titolo_avviso(n), dove, ora), Some(TipoAvviso::MailNuove), true, ora);
     }
 
     /// L'account non è più quello: via numeri, base e voce. Chi chiama poi fa `mail_segui`.
     pub(super) fn mail_dimentica(&self) {
         if let Some(mut m) = self.mail() {
             m.dimentica();
+        }
+    }
+
+    /// Perché Gmail non si è aperto, o nulla; chi chiama poi fa `mail_segui`.
+    pub(super) fn mail_nota(&self, nota: Option<&'static str>) {
+        if let Some(mut m) = self.mail() {
+            m.nota = nota;
         }
     }
 
@@ -168,19 +189,24 @@ impl Ponte {
 
     /// Paolo sa quante sono: la base è il numero di adesso, e la voce non serve più.
     fn mail_vista(&self) {
+        let aggiornato = matches!(self.google_stato(MAIL.id), StatoGoogle::Buono { .. });
         if let Some(mut m) = self.mail() {
-            m.sorveglia.vista();
+            m.sorveglia.vista(aggiornato);
             m.dette = None;
         }
         self.mail_segui();
     }
 
-    /// Il solo punto della Mail che apre il browser; in prova non apre nulla. L'errore non si ripete: può
-    /// nominare l'account.
+    /// Il solo punto della Mail che apre il browser; in prova non apre nulla. Se non si apre lo dice la carta.
+    /// L'errore non si ripete: può nominare l'account.
     fn mail_apri(&self) -> bool {
-        if self.google_in_prova() {
-            return false;
-        }
+        let nota = if self.google_in_prova() { Some(IN_PROVA) } else { (!self.mail_al_browser()).then_some(NON_SI_APRE) };
+        self.mail_nota(nota);
+        self.mail_segui();
+        nota.is_none()
+    }
+
+    fn mail_al_browser(&self) -> bool {
         let gmail = self.casa.con_config(|c| mail::indirizzo_gmail(&c.google.email));
         let apri = self.apri_url.borrow().clone();
         let aperto = apri(&gmail).is_ok();
@@ -364,9 +390,26 @@ pub(crate) mod test {
             let (e, _) = dal_server(false, true, || false, risposte);
             assert!(matches!(e.mail, Some(LetturaMail::Letta(Err(x))) if x == errore), "{errore:?}");
         }
-        // L'accesso scaduto a metà si rinnova e si ricomincia.
+        // Un 401 su un accesso appena rinnovato: non si insiste.
         let (e, _) = dal_server(false, true, || false, vec![TOKEN, QUATTRO, (401, "{}")]);
-        assert!(matches!(e.mail, Some(LetturaMail::Letta(Err(ErroreGoogle::AccessoScaduto)))), "appena rinnovato: non si insiste");
+        assert!(matches!(e.mail, Some(LetturaMail::Letta(Err(ErroreGoogle::AccessoScaduto)))));
+        // L'accesso di un giro prima che scade a metà delle quattro: si rinnova e si rileggono tutte.
+        let (base, google) = server_a_turno(vec![TOKEN, QUATTRO, DUE, DUE, DUE, QUATTRO, (401, "{}"), TOKEN, DUE, QUATTRO, DUE, DUE]);
+        let cassaforte = Arc::new(CassaforteMemoria::nuova());
+        cassaforte.salva(NomeSegreto::GoogleRefresh, &segreto("1//finto")).unwrap();
+        let accesso = Arc::new(Accesso::vuoto());
+        for (inbox, personal) in [(4, 2), (2, 4)] {
+            let lavoro = LavoroGoogle::Leggi {
+                lettura: Lettura { agenda: None, mail: true },
+                accesso: accesso.clone(),
+                credenziali: Credenziali::Vere { client_id: "123-finto.apps.googleusercontent.com".into(), cassaforte: cassaforte.clone() },
+            };
+            let EsitoGoogle::Letto(e) = esegui(lavoro, || api_google::finto(&base).unwrap(), || false) else { panic!("letto") };
+            let Some(LetturaMail::Letta(Ok(n))) = e.mail else { panic!("letta") };
+            assert!(n == numeri(Some(inbox), Some(personal), Some(2), Some(2)), "mai numeri di due giri mescolati");
+        }
+        let righe = google.join().unwrap();
+        assert_eq!(righe.iter().filter(|r| r.starts_with("POST /token")).count(), 2);
         // L'errore di una non ferma l'altra.
         let (e, _) = dal_server(true, true, || false, vec![TOKEN, (500, "{}"), QUATTRO, DUE, DUE, DUE]);
         assert!(matches!(e.agenda, Some(Err(ErroreGoogle::Servizio(500)))) && matches!(e.mail, Some(LetturaMail::Letta(Ok(_)))));
@@ -392,7 +435,7 @@ pub(crate) mod test {
         s.p.azione_modulo("mail", mail::RIPROVA);
         let g = s.partita().expect("subito");
         arriva(&s, g, LetturaMail::Letta(Ok(numeri(Some(4), Some(2), None, None))));
-        assert_eq!(carta(&s), ("4".into(), "Principale 2".into(), Some(mail::APRI)));
+        assert_eq!(carta(&s), ("4".into(), "Principale 2 · altre 2".into(), Some(mail::APRI)));
         // Il pannello aperto rilegge tutt'e due: solo l'Agenda non va.
         s.p.google_ricomincia();
         s.giro(t + 60);
@@ -405,7 +448,7 @@ pub(crate) mod test {
         s.giro(t + 120);
         let g = s.partita().unwrap();
         esito(g, Ok(Impegni::default()), Err(ErroreGoogle::Servizio(500)));
-        assert_eq!(carta(&s), ("5".into(), "Principale 2".into(), Some(mail::RIPROVA)));
+        assert_eq!(carta(&s), ("5".into(), "Principale 2 · altre 3".into(), Some(mail::RIPROVA)));
         // L'accesso morto trovato dalla sola Mail ferma tutto, con una voce sola.
         s.p.google_ricomincia();
         s.giro(t + 180);
@@ -457,9 +500,45 @@ pub(crate) mod test {
         let attese = s.p.attese.borrow();
         let v = attese.voce(ID_MAIL).unwrap();
         assert_eq!((v.livello, v.destinazione, v.fonte.modulo()), (Livello::Informazione, "panoramica", "mail"));
+        assert_eq!(v.dettaglio, "In Principale.");
         let pulsanti: Vec<(&str, &str)> = v.pulsanti.iter().map(|b| (b.id.as_str(), b.testo.as_str())).collect();
         assert_eq!(pulsanti, [(PULSANTE_APRI_GMAIL, "Apri Gmail"), (PULSANTE_HO_CAPITO, "Archivia")]);
         assert!(!format!("{v:?}").contains("example.com"), "l'indirizzo non viaggia nella voce");
+    }
+
+    /// Con le categorie spente la voce dice da dove conta.
+    #[test]
+    fn la_voce_senza_categorie() {
+        let s = con_mail(&solo_mail());
+        for (i, n) in [4, 5].into_iter().enumerate() {
+            s.giro(s.adesso.get() + 120 * i as i64);
+            let g = s.partita().unwrap();
+            arriva(&s, g, LetturaMail::Letta(Ok(numeri(Some(n), None, None, None))));
+        }
+        let attese = s.p.attese.borrow();
+        let v = attese.voce(ID_MAIL).unwrap();
+        assert_eq!((v.titolo.as_str(), v.dettaglio.as_str()), ("1 nuova mail", "Nella Posta in arrivo."));
+    }
+
+    /// Con Google che non risponde il numero di isola è vecchio: aperto Gmail, si conta dal prossimo.
+    #[test]
+    fn vista_con_un_numero_vecchio() {
+        for gesto in [&(|s: &Prova| s.p.corpo_carta("mail")) as Gesto, &|s: &Prova| s.p.azione(ID_MAIL, PULSANTE_HO_CAPITO)] {
+            let s = con_mail(&solo_mail());
+            let t = s.adesso.get();
+            legge(&s, t, 4);
+            legge(&s, t + 120, 6);
+            s.giro(t + 240);
+            let g = s.partita().unwrap();
+            arriva(&s, g, LetturaMail::Letta(Err(ErroreGoogle::Rete)));
+            assert_eq!(voce(&s).as_deref(), Some("2 nuove mail"));
+            gesto(&s);
+            assert_eq!(voce(&s), None);
+            legge(&s, t + 1000, 11);
+            assert_eq!(voce(&s), None, "le ha già viste in Gmail");
+            legge(&s, t + 1120, 12);
+            assert_eq!(voce(&s).as_deref(), Some("1 nuova mail"));
+        }
     }
 
     #[test]
@@ -497,7 +576,23 @@ pub(crate) mod test {
         for (_, gesto, _) in gesti {
             gesto(&s);
             assert_eq!(voce(&s).as_deref(), Some("3 nuove mail"));
+            assert_eq!((carta(&s).0.as_str(), carta(&s).1.as_str()), ("17", "Il browser non si apre"));
+            // Fino alla lettura dopo, anche se non riesce; una saltata non è una lettura.
+            s.giro(s.adesso.get() + 1000);
+            let g = s.partita().unwrap();
+            arriva(&s, g, LetturaMail::Saltata);
+            assert_eq!(carta(&s).1, "Il browser non si apre");
+            s.giro(s.adesso.get() + 1000);
+            let g = s.partita().unwrap();
+            arriva(&s, g, LetturaMail::Letta(Err(ErroreGoogle::Rete)));
+            assert_eq!(carta(&s).1, "Principale 7 · altre 10");
         }
+        // O fino al clic che riesce.
+        s.p.corpo_carta("mail");
+        s.p.su_apri_url(|_| Ok(()));
+        s.p.su_chiudi_pannello(|| {});
+        s.p.corpo_carta("mail");
+        assert_eq!(carta(&s).1, "Principale 7 · altre 10");
         // Con la finta attiva non si apre nulla: porterebbe al Gmail vero.
         let s = con_mail(&solo_mail());
         s.p.google_usa_ambiente(|n| match n {
@@ -510,6 +605,7 @@ pub(crate) mod test {
         legge(&s, t + 120, 7);
         for (_, gesto, _) in gesti {
             gesto(&s);
+            assert_eq!(carta(&s).1, "In prova non si apre");
         }
         assert!(s.aperti.borrow().is_empty() && voce(&s).is_some());
     }
@@ -637,12 +733,12 @@ pub(crate) mod test {
         &sorgente[..fine.unwrap_or(sorgente.len())]
     }
 
-    /// Gli argomenti di ogni chiamata a `macro_`, fino alla parentesi che la chiude.
-    fn chiamate<'a>(codice: &'a str, macro_: &str) -> Vec<&'a str> {
+    /// Gli argomenti di ogni chiamata, fino alla parentesi che la chiude.
+    fn chiamate<'a>(codice: &'a str, nome: &str) -> Vec<&'a str> {
         codice
-            .match_indices(macro_)
+            .match_indices(nome)
             .map(|(i, _)| {
-                let resto = &codice[i + macro_.len()..];
+                let resto = &codice[i + nome.len()..];
                 let mut aperte = 0;
                 let fine = resto.find(|c| {
                     aperte += i32::from(c == '(') - i32::from(c == ')');
@@ -653,19 +749,45 @@ pub(crate) mod test {
             .collect()
     }
 
+    /// Ciò che di quegli argomenti è codice: fuori dalle virgolette, o fra le graffe di una frase. Un
+    /// `panic!` con una frase fissa non svela nulla.
+    fn valori(argomenti: &str) -> String {
+        let (mut fuori, mut graffe) = (true, false);
+        argomenti
+            .chars()
+            .filter(|c| {
+                match c {
+                    '"' => fuori = !fuori,
+                    '{' => graffe = true,
+                    '}' => graffe = false,
+                    _ => {}
+                }
+                fuori || graffe
+            })
+            .collect()
+    }
+
+    /// Le parole che stampe e panici di quel codice dicono, con la chiamata.
+    fn dicono(codice: &str, parole: &[&str]) -> Vec<String> {
+        let mut trovate = Vec::new();
+        let mut cerca = |testo: String| trovate.extend(parole.iter().filter(|p| testo.to_lowercase().contains(**p)).map(|p| format!("«{p}» in {testo}")));
+        // `eprintln!` contiene `println!`, e `eprint!` contiene `print!`.
+        ["println!", "print!"].iter().flat_map(|m| chiamate(codice, m)).for_each(|a| cerca(a.to_owned()));
+        // Un panico scrive la sua frase su stderr.
+        ["panic!", "unreachable!", ".expect"].iter().flat_map(|m| chiamate(codice, m)).for_each(|a| cerca(valori(a)));
+        trovate
+    }
+
     /// Ciò che in quel codice potrebbe finire in un log.
     fn colpe(codice: &str) -> Vec<String> {
         const PAROLE: [&str; 11] = ["gmail", "titolo", "url", "link", "indirizzo", "email", "voce", "evento", "token", "codice", "corpo"];
         let codice = codice.replace("\r\n", "\n");
         let mut colpe = Vec::new();
-        for vietato in [":?}", ":#?}", "dbg!"] {
+        // `?}` prende ogni `Debug` in una frase: `{:?}`, `{x:#?}`, `{:02?}`.
+        for vietato in ["?}", "dbg!"] {
             colpe.extend(codice.contains(vietato).then(|| vietato.to_owned()));
         }
-        // `eprintln!` contiene `println!`, e `eprint!` contiene `print!`.
-        for argomenti in ["println!", "print!"].iter().flat_map(|m| chiamate(&codice, m)) {
-            let minuscolo = argomenti.to_lowercase();
-            colpe.extend(PAROLE.iter().filter(|p| minuscolo.contains(**p)).map(|p| format!("«{p}» in {argomenti}")));
-        }
+        colpe.extend(dicono(&codice, &PAROLE));
         colpe
     }
 
@@ -694,10 +816,15 @@ pub(crate) mod test {
             r#"format!("{evento:?}")"#,
             r#"format!("{:#?}", x)"#,
             "dbg!(x)",
+            r#"format!("{:02?}", x)"#,
+            r#"format!("{x:#04x?}")"#,
+            r#"panic!("{email}")"#,
+            r#"panic!("non si apre: {}", e.link)"#,
+            "x.expect(&titolo)",
         ] {
             assert!(!colpe(colpevole).is_empty(), "{colpevole}");
         }
-        assert!(colpe("eprintln!(\"mail: il browser non parte\");\nlet titolo = url(email);").is_empty());
+        assert!(colpe("eprintln!(\"mail: il browser non parte\");\nlet titolo = url(email);\nu.expect(\"indirizzo costante\")?;").is_empty());
         assert_eq!(senza_test("a\n#[cfg(test)]\nmod test {\n dbg!"), "a\n#[cfg(test)]");
 
         let radice = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
@@ -714,11 +841,44 @@ pub(crate) mod test {
             "sistema/schermo_bloccato.rs",
         ];
         let miei = sorgenti(&radice.join("src"), "rs");
+        // I file nati prima di H3 che oggi nominano Google. Uno nuovo va messo di là; di qua si controlla
+        // solo che non stampi nulla di Google, perché altri dati (un tipo, un errore) li stampa.
+        let di_prima = [
+            "arbitro.rs",
+            "attenzione.rs",
+            "avvisi.rs",
+            "coda.rs",
+            "finestra_impostazioni.rs",
+            "main.rs",
+            "moduli/guardiano.rs",
+            "moduli/mod.rs",
+            "moduli/modulo.rs",
+            "moduli/registro.rs",
+            "pannello.rs",
+            "pillola.rs",
+            "ponte.rs",
+            "ponte/con_avvisi.rs",
+            "ponte/con_claude.rs",
+            "ponte/con_guardiano.rs",
+            "ponte/con_moduli.rs",
+            "sistema/browser.rs",
+            "sistema/mod.rs",
+            "sistema/primo_piano.rs",
+            "sistema/servizi.rs",
+            "test_ui.rs",
+        ];
+        for (f, testo) in &miei {
+            let di = |elenco: &[&str]| elenco.iter().any(|h| f.ends_with(&format!("/src/{h}")));
+            if senza_test(testo).to_lowercase().contains("google") && !di(&di_h3) {
+                assert!(di(&di_prima), "{f}: nomina Google e non è in nessun elenco");
+                assert_eq!(dicono(senza_test(testo), &["google", "gmail", "mail", "agenda", "evento"]), Vec::<String>::new(), "{f}");
+            }
+        }
         // Di `api-google` tutto, tranne i due file che esistono solo nei test.
         let api = sorgenti(&radice.join("../api-google/src"), "rs");
         let api = api.iter().filter(|(f, _)| !f.ends_with("/prove.rs") && !f.ends_with("/server_finto.rs"));
         let da_guardare: Vec<_> = miei.iter().filter(|(f, _)| di_h3.iter().any(|h| f.ends_with(&format!("/src/{h}")))).chain(api).collect();
-        assert_eq!(da_guardare.len(), di_h3.len() + 7, "un file di H3 ha cambiato nome, o ce n'è uno nuovo");
+        assert_eq!(da_guardare.len(), di_h3.len() + 7, "un file di H3 ha cambiato nome, o in `api-google` ce n'è uno nuovo");
         for (f, testo) in da_guardare {
             let codice = senza_test(testo);
             assert!(codice.len() > 200, "{f}: vuoto");
