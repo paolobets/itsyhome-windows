@@ -316,3 +316,184 @@ Le decisioni D1–D9 del piano (`docs/superpowers/plans/2026-12-11-assistente-g0
 - La parola dopo `--password`, `--token` e simili si nasconde anche quando è prosa (`usa --token per…` perde «per»): è la lettera del brief.
 - La regola del gettone dopo `Bearer`, `Basic` o `Token`: almeno 8 caratteri dell'alfabeto `b64token` e un segno di gettone (una cifra, `=` come riempimento finale, `+`, o due gobbe minuscola-maiuscola). Restano falsi positivi come «Basic JavaScriptCore» o «Token v1.2.3.45», e in chiaro `Bearer abcdefghijklmnop`.
 - `_` nell'alfabeto del gettone, che il brief non elencava: RFC 6750 lo comprende e i gettoni base64url lo usano. Senza, il resto del gettone resterebbe in chiaro.
+
+## H3 — Account Google, Agenda e Mail (codice fino a 5b79f00)
+
+### Da provare
+
+**A. Il primo collegamento a Google** (una volta sola, circa 20 minuti; si fa nell'ordine). I nomi delle pagine di Google cambiano spesso e non sono stati provati sulla console vera: se una voce non c'è, cercare quella più simile e annotarlo.
+- [ ] 1. In isola aprire Impostazioni › Account Google. Atteso: la guida in tre passi, «1 · File del client» con «Nessuno…», «2 · Account» con «Prima scegli il file del client.» e «Collega Google» spento. Tenere la finestra aperta.
+- [ ] 2. Nel browser aprire `console.cloud.google.com` con l'account da collegare e creare un progetto nuovo (nome a piacere, per esempio «isola»). Controllare in alto che sia quello scelto.
+- [ ] 3. Menu › «API e servizi» › «Libreria»: cercare **Google Calendar API** e premere «Abilita»; poi lo stesso con **Gmail API**. Se se ne dimentica una, il collegamento riesce ma isola dirà «Google rifiuta».
+- [ ] 4. Menu › «Piattaforma di autenticazione Google» (o «Schermata di consenso OAuth»): premere «Inizia», mettere nome dell'app e indirizzo di contatto, scegliere il pubblico **«Esterno»**, finire.
+- [ ] 5. Pagina «Pubblico» › «Utenti di test» › «Aggiungi utenti»: mettere **il proprio indirizzo** e salvare. Senza, Google blocca il consenso.
+- [ ] 6. Pagina «Accesso ai dati» › «Aggiungi o rimuovi ambiti»: scegliere questi cinque, poi salvare. Annotare come Google classifica i due del Calendario (sensibili o no): sulle pagine ufficiali non si è trovato.
+  - `openid`
+  - `email` (può comparire come `…/auth/userinfo.email`)
+  - `https://www.googleapis.com/auth/calendar.events.readonly`
+  - `https://www.googleapis.com/auth/calendar.calendarlist.readonly`
+  - `https://www.googleapis.com/auth/gmail.labels`
+- [ ] 7. Pagina «Client» › «Crea client» › tipo **«App desktop»** › «Crea»: scaricare **subito** il file JSON, perché dopo Google non mostra più il segreto. Il file non va messo in un repository né in una cartella condivisa.
+- [ ] 8. In isola «Scegli il file del client…» e scegliere quel file. Guardare se la finestra di scelta si apre **davanti o dietro** alle Impostazioni. Atteso: «Scelto», la guida sparisce, «Collega Google» si accende. Se isola rifiuta un file appena scaricato, annotare la frase: è un difetto.
+- [ ] 9. «Collega Google». Atteso: si apre il browser e isola dice «In attesa del browser…». La **finestra del firewall di Windows non deve comparire**, né ora né dopo.
+- [ ] 10. Nel browser: scegliere l'account; all'avviso «app non verificata» andare avanti («Continua», oppure «Avanzate» e poi il nome dell'app); lasciare **spuntate tutte le caselle**; «Continua». Google scriverà che isola può vedere e modificare le etichette di Gmail: è atteso.
+- [ ] 11. Atteso nel browser: «Google ha risposto. Torna a isola…». In isola: «Collegato.» e il proprio indirizzo con «Agenda ✓ · Mail ✓». Annotare **data e ora**. Ora il file JSON scaricato si può cancellare o mettere al sicuro.
+- [ ] 12. Entro pochi secondi le carte Agenda e Mail in Panoramica hanno i dati veri.
+- [ ] 13. **Togliere la scadenza di 7 giorni**: pagina «Pubblico» › «Pubblica app» › conferma; lo stato diventa «In produzione». La verifica di Google non serve. Se il pulsante è spento (è capitato ad altri), annotarlo e andare avanti: isola funziona, ma si ricollega ogni 7 giorni.
+- [ ] 14. Subito dopo **ricollegarsi una volta**, perché l'accesso preso «in prova» scade lo stesso: «Scollega», aspettare «Scollegato.», poi «Collega Google». Annotare di nuovo la data.
+- [ ] 15. **Dopo più di 7 giorni** da quella data: Agenda e Mail si aggiornano ancora e «Ricollega Google» non è comparso.
+
+**B. Agenda**
+- [ ] La pagina Agenda ha gli stessi impegni di Google Calendar per oggi e i 5 giorni dopo, dai soli calendari accesi. Se è vuota ma gli impegni ci sono, è un difetto da annotare (un elenco che Google non manda vale «vuoto»).
+- [ ] Creare un impegno fra 20 minuti, chiudere e riaprire il pannello dopo più di 2 minuti: compare in carta e pagina. Aprendolo dalla carta e dalla riga si va in Google Calendar **sull'account giusto**.
+- [ ] 10 minuti prima: pillola larga «Tra 10 min · …», notifica di Windows, voce nella Coda; poi la pillola tiene l'impegno fino alla fine. **Un avviso solo.**
+- [ ] Spostare un impegno già avvisato: dopo la lettura la voce vecchia sparisce e alla nuova ora l'avviso torna. Cancellarne uno: sparisce da carta, pagina e Coda.
+- [ ] Impegno in corso da più di 10 minuti e nient'altro in programma: la carta dice «Niente in agenda» mentre la pillola lo mostra ancora (vedi «Da decidere», 5).
+- [ ] Sospendere il PC per più di 2 minuti e riprendere: i dati si rileggono da soli, nessun avviso doppio.
+- [ ] Con Claude al lavoro e un impegno vicino la pillola mostra Claude (D15); l'avviso arriva lo stesso.
+
+**C. Mail**
+- [ ] Il numero grande è quello delle **conversazioni** non lette nella Posta in arrivo di Gmail.
+- [ ] Confrontare anche Principale, Aggiornamenti e Promozioni, su Gmail e nella carta. Guardare se la riga corta, per esempio «Principale 2 · altre 3», si capisce.
+- [ ] Archiviare in Gmail una mail **non letta** di Principale e aspettare la lettura dopo (2 minuti): il totale scende. Se Principale non scende, le categorie contano anche le archiviate; allora la carta può mostrare solo il totale.
+- [ ] Spegnere le categorie in Gmail (o usare un account senza): la carta mostra il totale senza categorie, e l'avviso dice «Nella Posta in arrivo.».
+- [ ] Farsi mandare una mail: entro 2 minuti «1 nuova mail» per 5 secondi in pillola, senza suono né notifica di Windows.
+- [ ] «Apri Gmail» da carta e avviso apre Gmail **sull'account giusto**, anche con più account nel browser.
+
+**D. Schermo bloccato** (Win+L)
+- [ ] Bloccare per 5 minuti e farsi mandare una mail: al ritorno la pillola la annuncia solo dopo lo sblocco. A schermo bloccato isola non chiede nulla a Gmail.
+- [ ] Con un impegno fra 12 minuti, bloccare e aspettare: guardare **che cosa mostra la notifica** sulla schermata di blocco. Se il titolo non deve vedersi, Impostazioni › Avvisi › «Impegno tra poco» › «Testo nella notifica: Solo la fonte», e riprovare (vedi «Da decidere», 6).
+
+**E. Permessi, account e scollegamento**
+- [ ] «Scollega», poi «Collega Google» **togliendo la casella della Mail** nel consenso: l'Agenda funziona, la carta Mail dice «Autorizza la Mail ›» e la sezione spiega che cosa manca. Spegnendo il modulo Mail la frase sparisce. Poi «Ricollega» con tutte le caselle.
+- [ ] Contare le schermate di Google a un «Ricollega» e vedere se propone già l'account di prima.
+- [ ] **Cambio di account**, se ce n'è un secondo (va aggiunto agli utenti di test se l'app è ancora «in prova»): «Scollega», poi collegare l'altro. I dati di prima spariscono subito e quelli nuovi sono dell'account nuovo. Su `myaccount.google.com`, fra le app collegate, il primo account non ha più isola.
+- [ ] «Scollega»: chiede conferma, le carte si svuotano, compare «Scollegato.». Su `myaccount.google.com` isola non c'è più. Il file del client resta «Scelto»: per ricollegarsi basta «Collega Google».
+- [ ] Facoltativo: spegnere una delle due API nel progetto e aspettare qualche minuto. La carta dice «Google rifiuta» / «Vedi cosa fare ›» e la sezione dice quale API controllare. Riaccenderla.
+- [ ] Facoltativo: collegarsi con un account che non è fra gli utenti di test (solo «in prova»). Google blocca nel browser; in isola si preme «Annulla».
+
+**F. Impostazioni che non si leggono** (con una **cartella di prova**: le impostazioni vere non si toccano). Chiudere prima l'isola in uso. In PowerShell, con il percorso dell'exe di prova al posto di `<exe>`; qui le notifiche escono a nome «Windows PowerShell», è normale:
+```powershell
+$env:ITSYHOME_ASSISTENTE_DIR = "$env:TEMP\isola-prova"
+New-Item -ItemType Directory -Force $env:ITSYHOME_ASSISTENTE_DIR | Out-Null
+$file = "$env:ITSYHOME_ASSISTENTE_DIR\assistente.json"
+```
+- [ ] **«Impostazioni non lette».**
+  ```powershell
+  Set-Content $file '{}'
+  $blocco = [IO.File]::Open($file, 'Open', 'Read', 'None')
+  & '<exe>'
+  ```
+  Atteso: in pillola, nella Coda e in una notifica «Impostazioni non lette»; in Impostazioni › Informazioni la frase intera; «Collega Google» e «Connetti» si fermano con la stessa frase. Uscire da isola, poi `$blocco.Close()` e `Get-Content $file`: deve esserci ancora `{}`.
+- [ ] **«Impostazioni rovinate».**
+  ```powershell
+  Set-Content $file 'non sono impostazioni'
+  & '<exe>'
+  ```
+  Atteso: «Impostazioni rovinate» in pillola, Coda e notifica, e il file `assistente.json.rotto` nella cartella. Uscire e riaprire con `& '<exe>'`: la voce non torna.
+- [ ] Alla fine uscire da isola, `Remove-Item -Recurse $env:ITSYHOME_ASSISTENTE_DIR`, chiudere quella finestra di PowerShell e riaprire isola come al solito.
+
+**G. Narrator e aspetto**
+- [ ] Narrator (Ctrl+Win+Invio) in Account Google: legge da solo «Collegato.», «Scollegato.» e gli avvisi sugli accessi rimasti.
+- [ ] Narrator su carta Mail («5 da leggere…», con tutte le categorie), carta Agenda, righe della pagina («…, oggi, dalle 15:00 alle 16:00, in corso, …») e voci della Coda.
+- [ ] Tastiera nella pagina Agenda: ↑/↓ saltano i nomi dei giorni, Invio apre l'impegno.
+- [ ] Impostazioni alla larghezza minima: nessun testo tagliato in Account Google (l'altezza minima della finestra è salita da 420 a 470).
+- [ ] Pillola larga con un titolo di impegno lungo: si accorcia senza rovinare la pillola.
+- [ ] Leggere le frasi della sezione, delle carte e della pagina: le hanno scritte gli esecutori. L'elenco è in fondo a `.superpowers/sdd/2026-12-26-assistente-h3-agenda-mail-google/task-7-report.md`; dopo sono cambiate «Vedi cosa fare ›», «isola non riesce più a usare l'accesso a Google…» e le due «Google rifiuta la lettura…» della sezione.
+
+**H. Il costo col Google vero**
+- [ ] Isola collegata, pannello chiuso, PC usato normalmente per 10 minuti: in Gestione attività la CPU di isola resta a 0 % salvo un attimo ogni 2 minuti. Le misure qui sotto usano un Google finto senza cifratura, quindi il costo della connessione vera si vede solo qui.
+- [ ] Se il PC ha un antivirus che ispeziona il traffico HTTPS: Agenda e Mail si leggono lo stesso.
+
+### Da sapere
+- **Quando serve ricollegarsi**: dopo un cambio di password dell'account Google, dopo 6 mesi senza uso, se si toglie l'accesso da Google, e ogni 7 giorni finché l'app è «in prova». isola lo dice con «Ricollega Google».
+- **La pubblicazione «In produzione» toglie i 7 giorni, ma poi serve ricollegarsi una volta** (passi 13 e 14).
+- Il segreto del client nel file JSON per Google non è confidenziale nelle app da PC (H3-10): la difesa vera è il codice usa e getta di ogni collegamento (PKCE). isola lo tiene comunque cifrato.
+- Con Claude al lavoro la pillola mostra Claude, non l'impegno (D15). Un secondo avviso dello stesso modulo entro 10 minuti va nella Coda e, per gli impegni, nelle notifiche, ma non riallarga la pillola.
+- **Le notifiche degli impegni restano nel Centro notifiche di Windows** col titolo, anche dopo «Scollega» (M3): lì isola non può toglierle. Con «Solo la fonte» il titolo non ci va.
+- **Dopo «Scollega» aspettare «Scollegato.» prima di chiudere isola** (M5): se si chiude a metà, l'accesso sul PC non c'è più ma può restare su Google, e l'avviso si perde. Nel dubbio si controlla su `myaccount.google.com`.
+- **`SSL_CERT_FILE` e `SSL_CERT_DIR`** (M2): se un altro strumento ha impostato una di queste variabili, isola usa quei certificati al posto di quelli di Windows. Se sono sbagliati, Agenda e Mail dicono «Non raggiungo Google» senza altri segni.
+- **Con «Impostazioni non lette» in quella sessione non si può collegare nulla**, né Google né la casa: isola non tocca gli accessi per non rovinarli. Si chiude e si riapre isola.
+- Le letture: Agenda ogni 15 minuti, Mail ogni 2 (ogni 10 se il PC è fermo da 10), più all'apertura del pannello se i dati hanno più di 2 minuti. Dopo un errore si riprova sempre più di rado; «Riprova» legge subito.
+- Un calendario che Google nega o non trova si salta: gli altri si leggono e la pagina lo dice in fondo.
+- isola non può leggere le mail: chiede a Google solo quattro numeri, e nel programma non esiste nessuna chiamata che cambi etichette o impegni.
+- **Prima di H3, stesso ramo:**
+  - **Build più leggera** (`93f7c86`): tolto da Slint il motore grafico femtovg, mai usato. Rende poco: `assistente.exe` passa da 32,76 a 32,28 milioni di byte (−0,48, cioè −1,5 %) e la finestra di gestione da 19,65 a 19,16 (−0,49). Con H3 `assistente.exe` torna a 33,07. Le compilazioni di sviluppo occupano meno disco. Nulla cambia a vista: se la grafica di isola o della finestra di gestione appare diversa, è un difetto.
+  - **Le impostazioni non si perdono più** (Task 4b, `8e01783`, `7fa4a3f`, `e31a623`): prima, se `assistente.json` c'era ma per un attimo non si leggeva, isola ripartiva da zero e lo sovrascriveva. È un difetto che c'era già prima di H3.
+- **A riposo, rispetto a prima di H3** (`2f00f88`):
+  - senza account Google nessun costo: −0,15 MB, dentro la differenza fra un avvio e l'altro;
+  - con l'account collegato (Google finto) **la soglia di +0,2 MB è superata**: +0,61 MB nel primo minuto, da +0,76 a +1,09 MB in media su 10 minuti. In una prova di 24 minuti oscilla e finisce a +0,68 MB, senza una crescita continua; su ore non è misurata. Il grosso arriva al primo tentativo di collegarsi, anche senza ricevere dati. Il Google finto non usa la connessione cifrata: col Google vero può costare di più, si guarda in questo test;
+  - CPU 0,003 %, molto sotto lo 0,05 %.
+
+### Da decidere
+1. **Il permesso della Mail si chiama «Vedere e modificare le etichette».** È il più piccolo che dà i numeri: gli altri permettono di leggere messaggi o intestazioni. isola le legge e basta. Va bene, o si rinuncia alla Mail? (Si è proceduto col permesso.)
+2. **Ordine di Agenda e Mail**: oggi in fondo, dopo Collegamenti (D10). Salgono?
+3. **Minuti dell'avviso**: 10 di serie (0, 5, 10 o 15 in Account Google).
+4. **Precedenza in pillola** (D15): un impegno vicino deve passare davanti a Claude al lavoro, al Focus e alla musica?
+5. **Impegno in corso da più di 10 minuti** (D14): la carta passa al prossimo o dice «Niente in agenda». Meglio tenerlo fino alla fine, come la pillola?
+6. **Titolo dell'impegno nella notifica di Windows**: oggi intero, come da spec. Meglio «Solo la fonte» di serie per gli impegni?
+7. **«Principale 2 · altre 3»** quando le categorie non ci stanno o non fanno il totale: si capisce, o basta «da leggere»?
+8. **Mail a zero** (UX 9): oggi «Nessuna» / «da leggere»; proposta «Tutto letto» / «Posta in arrivo».
+9. **Età dei dati** (UX 10): «Non raggiungo Google · 12 min fa» sembra l'ora del guasto; proposta «· impegni letti 12 min fa», anche quando è da ricollegare.
+10. **Pallino «in corso»** (UX 11): per 10 minuti lo stesso impegno è «in corso» nella riga e «prossimo» in testata; proposta «· in corso dalle 15:00».
+11. **La memoria con Google collegato**: circa +0,6–1,1 MB invece di +0,2. Si accetta, come già per la Musica (+0,54) e per il «Non disturbare» (+0,44)? Allungare il passo delle letture non la toglie, perché nasce già alla prima; per scendere bisognerebbe probabilmente cambiare il modo di collegarsi a Google (non provato).
+
+### Decisioni prese a nome di Paolo (da confermare)
+- **D1–D21 del piano** `docs/superpowers/plans/2026-12-26-assistente-h3-agenda-mail-google.md`:
+  - D1: ogni segreto cifrato porta un'impronta; se non torna isola lo dà per rovinato, mai un valore sbagliato. In più un'impronta esterna, perché Windows ignora alcuni byte (costo: 32 byte).
+  - D2: vale anche un file del client senza segreto.
+  - D3: «Scollega» cancella prima sul PC, poi revoca su Google; il file del client resta.
+  - D4: collegare, scollegare o cambiare file annulla ciò che era in corso; i risultati vecchi si buttano.
+  - D5: l'accesso breve di Google sta solo in memoria, uno nuovo per collegamento.
+  - D6: se nel consenso si toglie una casella, quel modulo non legge e la sezione lo dice.
+  - D7: il file si sceglie con la finestra normale di Windows, senza programmi in più.
+  - D8: «Account Google» è una sezione sua, dopo Agenti, solo su Windows.
+  - D9: prima del collegamento la sezione spiega il permesso sulle etichette; nell'attesa il pulsante è «Annulla».
+  - D10: Agenda e Mail in fondo all'ordine: la Panoramica di prima non si sposta.
+  - D11: le letture usano il controllo ogni 5 secondi che c'era già, senza sveglie nuove; al ritorno dalla sospensione si rilegge.
+  - D12: una lettura alla volta; dopo gli errori si riprova sempre più di rado.
+  - D13: al più 200 impegni; esclusi annullati, rifiutati e «luogo di lavoro».
+  - D14: la carta tiene un impegno iniziato 10 minuti, la pillola fino alla fine.
+  - D15: in pillola l'Agenda segue l'ordine dei moduli, quindi dopo Agenti, Focus e Musica.
+  - D16: un avviso per impegno; se si sposta è nuovo, se si cancella sparisce; la voce se ne va all'inizio dell'impegno.
+  - D17: il primo numero della Mail non avvisa; poi si contano le arrivate da quando si è aperto Gmail da isola o archiviato l'avviso.
+  - D18: gli avvisi nuovi hanno fonti loro (Google, Agenda, Mail).
+  - D19: i link non viaggiano fra le schermate e si ricontrollano al clic: solo Google Calendar e Gmail.
+  - D20: scostamento dalla spec §1.5: due tipi vecchi che portano un titolo restano stampabili; un test controlla che nessun file di H3 stampi contenuti.
+  - D21: «schermo bloccato» lo dice Windows; vale anche per il salvaschermo.
+- **Scelte della spec §10 che riguardano H3**: (1) segreti nuovi cifrati con Windows, un file per segreto, non nel portachiavi; (6) client Google preso dal file JSON e non dentro il programma, permessi minimi in sola lettura, conversazioni non lette, Mail ogni 2 o 10 minuti, Agenda ogni 15, avviso 10 minuti prima; (7) solo Windows.
+- **Decisioni del controllore durante i task** (tra parentesi il costo se è sbagliata):
+  - Un accesso salvato che non si legge non si cancella: si chiede di ricollegare e si sostituisce solo a collegamento riuscito (costo: un file inutile resta sul PC fino ad allora).
+  - Un segreto oltre 8 KB non si salva (costo nullo: quelli di Google sono molto più corti).
+  - Un elenco che Google non manda vale «vuoto» (costo: un'agenda vuota per sbaglio; si vede nella prova B).
+  - Un errore di Google durante il consenso chiude subito l'attesa, senza aspettare 5 minuti (costo nullo).
+  - Del file del client si accettano solo tre indirizzi noti di Google, uno dei quali scritto a memoria; isola comunque non li usa (costo: un file buono rifiutato; si vede al passo 8).
+  - Un accesso arrivato ma scartato si prova a revocarlo (costo: una chiamata in un caso raro).
+  - Cambiando account si revoca quello di prima, ma solo se è di certo un altro (costo: nel dubbio il permesso vecchio resta su Google, e la sezione lo dice).
+  - «Archivia» invece di «Ho capito» sull'avviso «Ricollega Google», come tutti gli altri (costo: una parola).
+  - La finestra di scelta del file non è legata alle Impostazioni, per non rischiare di bloccare isola (costo: può aprirsi dietro; passo 8).
+  - Impostazioni perse, più file del client scelto di nuovo, più riavvio prima di ricollegarsi: l'accesso vecchio si cancella in silenzio (costo: resta su Google finché non lo si toglie; caso raro).
+  - Il difetto delle impostazioni sovrascritte si corregge in H3 (chiesto da Paolo).
+  - A impostazioni non lette nessun accesso si può cambiare (costo: in quella sessione non si collega nulla).
+  - Anche il file rovinato si dice, con una voce sua (costo: una voce in più).
+  - «Ricollega Google» nasce per accesso scaduto, client rifiutato, accesso mancante o illeggibile (illeggibile: solo alla seconda volta di fila); mai per un errore di rete (costo: una voce in più).
+  - Un calendario negato o sparito si salta e gli altri si mostrano (costo: la voce di un suo impegno già avvisato sparisce).
+  - Da ricollegare, gli impegni già letti restano fino a mezzanotte e il pulsante dice «Ricollega» (costo: per qualche ora dati non aggiornati).
+  - Un limite di richieste finito vale «riprova più tardi», non «negato» (costo nullo).
+  - La notifica di un impegno porta il titolo intero (costo: si può leggere a schermo bloccato; vedi «Da decidere», 6).
+  - Spento e riacceso, il modulo Agenda riparte da «Leggo gli impegni» (costo nullo).
+  - Ricollegando lo stesso account numeri e avviso della Mail restano; con un altro si azzera tutto (costo nullo).
+  - Se una categoria supera il totale la carta non mostra categorie (costo: meno dettaglio; Narrator le dice tutte).
+  - Se l'ultima lettura della Mail non è riuscita, aprire Gmail fa contare dal numero dopo (costo: una mail arrivata in quel momento non si annuncia).
+  - Dalla revisione d'uso si sono fatti i punti 1–8 e 12–15; 9, 10 e 11 cambiano lo schizzo approvato e li decide Paolo (costo: pochi testi).
+  - «Google rifiuta» non dà la causa per certa, e senza numeri la carta della Mail porta ad Account Google (costo nullo).
+  - Le istruzioni per togliere un accesso rimasto non danno un percorso preciso, perché le pagine di Google cambiano (costo: Paolo deve cercare la voce).
+  - La lettura TLS con le variabili `SSL_CERT_*` resta com'è (costo: vedi «Da sapere»).
+  - Il motore grafico tolto e le compilazioni leggere stanno prima della base di H3 (confermato da Paolo il 26/12).
+- **Scelte degli implementatori accettate** (dai rapporti dei task):
+  - In una cartella di prova col Google finto nessun link si apre e «Collega» si ferma.
+  - «Prossimo» in testata segue la carta; il conto di oggi ha solo gli impegni non finiti.
+  - La carta della Mail mostra una categoria intera o niente, mai un numero tagliato.
+  - Se parte delle mail nuove si legge altrove, l'avviso scende di numero senza farsi notare di nuovo.
+  - Da ricollegare, la carta della Mail non mostra i numeri vecchi.
+  - Nelle Impostazioni i titoli lunghi delle righe con una scelta vanno a capo: vale in tutte le sezioni.

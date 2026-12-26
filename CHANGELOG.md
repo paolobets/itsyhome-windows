@@ -9,6 +9,21 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 > **Nota sul trasporto di M3.** Le sezioni «Task 1», «Task 2», «Task 4», «Task 6» e «Task 7» qui sotto raccontano il primo giro, con hook HTTP su `127.0.0.1`, porta, codice segreto, variabile `ISOLA_HOOK_TOKEN`, `assistente --barra-stato` e «Rigenera il codice». **Nulla di tutto ciò è mai stato rilasciato**: i Task 7A/7B (18/11) lo hanno sostituito con l'aiutante `isola-hook.exe` e un tubo con nome riservato all'utente (spec M3 §10). Le sezioni restano come storia.
 
+### Changed (H3, chiusura: misure a riposo)
+
+- **A riposo** (pannello chiuso; Claude collegato nella configurazione finta, nessuna sessione; 4 giri da 3 corse da 60 campioni, ordine che ruota, medie dal secondo 10): RAM privata BASE `2f00f88` **9,23 MB**, H3 senza account **9,08 MB**, H3 collegato a un Google finto (3 calendari, 40 impegni, 4 etichette) **9,84 MB**. CPU 0,002 %, 0,002 %, 0,004 %; picco di 1 s al più 0,22 %.
+- **Senza account H3 non costa nulla**: −0,15 MB (per giro da −0,25 a 0,00), dentro la forbice fra avvii.
+- **Con l'account collegato la soglia della RAM (+0,2 MB) è superata**: +0,61 MB (per giro da +0,49 a +0,79). In due corse lunghe, sui primi 10 minuti (la Mail si rilegge ogni 2 minuti: 5 giri contati nella prima dopo il secondo 10), 10,29 e 9,96 MB contro 9,20 di BASE: **+1,09 e +0,76 MB**. Prolungata a 24 minuti la seconda finisce a 9,87 MB: oscilla fra 9,8 e 10,2 MB, senza una crescita continua in quel tempo. CPU 0,003 %, picco 0,33 %: sotto la soglia dello 0,05 %.
+- **Da dove viene**: togliendo un pezzo per volta, un giro di lettura senza rete non costa nulla (9,15 MB) e con una porta chiusa, quindi senza nessun dato, costa già +0,55 MB (9,70). Il grosso nasce quindi al primo tentativo di collegarsi (client, certificati di Windows, rete: 2 thread e un modulo in più), non dagli impegni o dai numeri; quanto pesi ciascuna parte non è misurato (3 avvii per caso, una lettura a 38 s). Il client nasce già una volta sola per giro. Nessuna correzione in questa fetta: decide Paolo nel test finale.
+- **Il server finto non fa TLS**: il costo della connessione cifrata vera si vede solo nel test finale.
+- **Eseguibile**: `assistente.exe` 33.065.984 byte contro 32.276.480 di BASE (+0,79 milioni, +2,4 %).
+- Schermo bloccato e utente assente in tutte le corse; isola di Paolo mai toccata. Il Google finto è l'esempio `finto_google` di `api-google`.
+
+### Changed (build: Slint senza femtovg, compilazioni di sviluppo leggere)
+
+- **Slint senza il motore grafico femtovg** (`93f7c86`), mai usato: qui disegna solo Skia software. Rispetto a `e38153b`, stesse condizioni: `assistente.exe` da 32.761.344 a 32.276.480 byte (−0,48 milioni, −1,5 %), `itsyhome-gestione.exe` da 19.646.976 a 19.159.040 (−0,49 milioni, −2,5 %).
+- **Profilo di sviluppo**: negli errori restano file e righe; niente variabili nel debugger né simboli delle dipendenze, per occupare meno disco.
+
 ### Changed (H3, revisione UX: il primo collegamento a Google)
 - **Guida al file del client** in Impostazioni › Account Google, finché non c'è: i tre passi su Google Cloud. Le due card sono numerate, e l'account senza file dice «Prima scegli il file del client.».
 - **«Scollega» chiede conferma** e dice che cosa succede; il fuoco nasce su «Annulla», Esc la chiude. Se le impostazioni non si sono lette lo dice prima. Accanto al file scelto si legge che cambiarlo scollega l'account.
