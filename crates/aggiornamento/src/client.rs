@@ -284,11 +284,15 @@ impl Client {
                     return Ok(Corpo { dichiarata: corpo.content_length(), lettore: corpo.into_reader() });
                 }
                 301 | 302 | 303 | 307 | 308 => {
+                    // Si scorrono le intestazioni invece di chiederla per nome: quel metodo si chiama
+                    // come la lettura HTTP, e `sorgente_una_sola_lettura` ne ammette una nel file.
                     let location = risposta.headers().iter().find(|(nome, _)| nome.as_str() == "location");
                     let location = location.and_then(|(_, dove)| dove.to_str().ok()).ok_or(ErroreRete::Reindirizzamento)?;
                     url = prossimo(&url, location)?;
                 }
-                403 | 429 => return Err(ErroreRete::TroppeRichieste),
+                429 => return Err(ErroreRete::TroppeRichieste),
+                // Solo per l'API un 403 vuole dire «limite superato».
+                403 if url.host_str() == Some(API) => return Err(ErroreRete::TroppeRichieste),
                 codice => return Err(ErroreRete::Servizio(codice)),
             }
         }
@@ -449,6 +453,8 @@ mod test {
             // Il corpo è un elenco buono: decide il codice.
             let s = ServerFinto::avvia(move |_| if codice == 204 || codice == 304 { Risposta { lunghezza: None, ..Risposta::nuova(codice, "") } } else { Risposta::nuova(codice, "[]") });
             assert_eq!(cliente(&s).piu_recente(), Err(atteso), "{codice}");
+            // Il limite di richieste è dell'API: un 403 di `github.com` è un rifiuto qualunque.
+            let atteso = if codice == 403 { ErroreRete::Servizio(403) } else { atteso };
             assert_eq!(cliente(&s).manifest(v("3.1.0"), &[pubblica(&SEME)]).unwrap_err(), ErroreAggiornamento::Rete(atteso), "{codice}");
         }
     }
@@ -467,6 +473,17 @@ mod test {
         rotta.firma = vec![0xff; 64];
         let s = ServerFinto::avvia(move |q| rotta.risposta(&q.bersaglio));
         assert_eq!(cliente(&s).manifest(v("3.1.0"), &[pubblica(&SEME)]).unwrap_err(), ErroreAggiornamento::Manifest(ErroreManifest::Firma));
+    }
+
+    #[test]
+    fn eseguibile_fuori_elenco() {
+        let s = ServerFinto::avvia(|_| Risposta::ok("x"));
+        let c = cliente(&s);
+        for nome in ["altro.exe", "Assistente.exe", "../assistente.exe", MANIFEST, ""] {
+            assert_eq!(c.eseguibile(v("3.1.0"), nome, c.entro_lungo()).err(), Some(ErroreRete::Formato), "{nome}");
+        }
+        assert!(s.richieste().is_empty(), "nessuna richiesta parte");
+        assert!(c.eseguibile(v("3.1.0"), FILE[0], c.entro_lungo()).is_ok());
     }
 
     /// Un manifest autentico ma di un altro rilascio, messo sotto il tag `v3.2.0`: la firma è buona,

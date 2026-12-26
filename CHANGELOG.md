@@ -12,7 +12,7 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 ### Added (H4, Task 2: rete e scaricamento)
 - **Client a elenco chiuso** in `aggiornamento`: solo letture, solo verso GitHub (elenco dei rilasci, manifest, firma, i tre eseguibili e lo zip), indirizzi costruiti da noi. HTTPS, nessun proxy, nessun token; reindirizzamenti al più 3, solo verso i tre host ammessi. Elenco fino a 1 MB, scadenza 20 s; 15 minuti per tutti i file.
 - **Un manifest autentico sotto il tag di un'altra versione si rifiuta.**
-- **Scaricamento verificato**: spazio su disco controllato prima, ogni file scritto a pezzi con dimensione e SHA-256 controllati mentre arriva; prende il suo nome solo se tornano. Un contenuto diverso svuota la cartella della versione; una connessione caduta tiene i file già buoni e si riprende da lì.
+- **Scaricamento verificato**: spazio su disco controllato prima (per i soli file che mancano), ogni file scritto a pezzi con dimensione e SHA-256 controllati mentre arriva; prende il suo nome solo se tornano. Un contenuto diverso svuota la cartella della versione; una connessione caduta tiene i file già buoni e si riprende da lì.
 - **Isola non lo usa ancora**: nessuna richiesta a GitHub in questo passo.
 
 ### Added (H4, Task 1: manifest firmato e versioni)

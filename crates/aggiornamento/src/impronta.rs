@@ -1,6 +1,7 @@
-//! Lo SHA-256 di un file, letto a pezzi.
+//! Lo SHA-256 di un file, letto a pezzi: dal disco, o mentre arriva dalla rete.
 
 use std::io::Read;
+use std::convert::Infallible;
 use std::path::Path;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -22,10 +23,31 @@ impl std::error::Error for ErroreFile {}
 
 /// L'impronta di un file di `dimensione` byte esatti. Oltre quella misura la lettura si ferma.
 pub fn impronta_file(p: &Path, dimensione: u64) -> Result<[u8; 32], ErroreFile> {
-    impronta(std::fs::File::open(p).map_err(|_| ErroreFile::Lettura)?, dimensione)
+    let file = std::fs::File::open(p).map_err(|_| ErroreFile::Lettura)?;
+    impronta(file, dimensione, |_| Ok::<(), Infallible>(())).map_err(|e| match e {
+        Interrotta::Lettura => ErroreFile::Lettura,
+        Interrotta::Dimensione => ErroreFile::Dimensione,
+        Interrotta::Pezzo(mai) => match mai {},
+    })
 }
 
-fn impronta(mut lettore: impl Read, dimensione: u64) -> Result<[u8; 32], ErroreFile> {
+/// Perché `impronta` si è fermata.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum Interrotta<E> {
+    Lettura,
+    /// Più byte o meno byte di quelli attesi.
+    Dimensione,
+    /// L'errore di chi riceve i pezzi.
+    Pezzo(E),
+}
+
+/// L'impronta di `dimensione` byte esatti; ogni pezzo letto passa anche a `per_pezzo`, che non ne
+/// vede mai uno oltre la dimensione.
+pub(crate) fn impronta<E>(
+    mut lettore: impl Read,
+    dimensione: u64,
+    mut per_pezzo: impl FnMut(&[u8]) -> Result<(), E>,
+) -> Result<[u8; 32], Interrotta<E>> {
     let mut conto = ring::digest::Context::new(&ring::digest::SHA256);
     let mut pezzo = vec![0; 64 * 1024];
     let mut letti = 0u64;
@@ -34,18 +56,19 @@ fn impronta(mut lettore: impl Read, dimensione: u64) -> Result<[u8; 32], ErroreF
             Ok(0) => break,
             Ok(n) => n,
             Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
-            Err(_) => return Err(ErroreFile::Lettura),
+            Err(_) => return Err(Interrotta::Lettura),
         };
         letti += n as u64;
         if letti > dimensione {
-            return Err(ErroreFile::Dimensione);
+            return Err(Interrotta::Dimensione);
         }
         conto.update(&pezzo[..n]);
+        per_pezzo(&pezzo[..n]).map_err(Interrotta::Pezzo)?;
     }
     if letti != dimensione {
-        return Err(ErroreFile::Dimensione);
+        return Err(Interrotta::Dimensione);
     }
-    conto.finish().as_ref().try_into().map_err(|_| ErroreFile::Lettura)
+    conto.finish().as_ref().try_into().map_err(|_| Interrotta::Lettura)
 }
 
 #[cfg(test)]
@@ -84,9 +107,34 @@ mod test {
     /// Superata la dimensione non si legge più: un file smisurato non si scorre fino in fondo.
     #[test]
     fn oltre_la_dimensione_non_legge_piu() {
-        assert_eq!(impronta(UnaVolta(b"abcd"), 3), Err(ErroreFile::Dimensione));
+        let mut visti = 0;
+        let mut conta = |pezzo: &[u8]| {
+            visti += pezzo.len();
+            Ok::<(), ()>(())
+        };
+        assert_eq!(impronta(UnaVolta(b"abcd"), 3, &mut conta), Err(Interrotta::Dimensione));
         // Il lettore di prova l'errore lo sa dare: entro la dimensione si legge ancora, e si vede.
-        assert_eq!(impronta(UnaVolta(b"abc"), 3), Err(ErroreFile::Lettura));
+        assert_eq!(impronta(UnaVolta(b"abc"), 3, &mut conta), Err(Interrotta::Lettura));
+        assert_eq!(visti, 3, "il pezzo di troppo non si consegna");
+    }
+
+    #[test]
+    fn i_pezzi_passano_a_chi_li_riceve() {
+        let dati = vec![5; 200_000];
+        let mut visti = Vec::new();
+        let esito = impronta(dati.as_slice(), 200_000, |pezzo| {
+            visti.extend_from_slice(pezzo);
+            Ok::<(), ()>(())
+        });
+        assert_eq!(esito.unwrap().as_slice(), ring::digest::digest(&ring::digest::SHA256, &dati).as_ref());
+        assert_eq!(visti, dati);
+        // Il suo errore ferma la lettura e resta distinto dagli altri.
+        let mut volte = 0;
+        let esito = impronta(dati.as_slice(), 200_000, |_| {
+            volte += 1;
+            Err("pieno")
+        });
+        assert_eq!((esito, volte), (Err(Interrotta::Pezzo("pieno")), 1));
     }
 
     /// Più di un giro di lettura: il conto e l'impronta valgono su tutto il file.

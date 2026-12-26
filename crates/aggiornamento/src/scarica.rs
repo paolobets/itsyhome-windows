@@ -1,14 +1,15 @@
 //! I file di un rilascio firmato su disco, verificati mentre arrivano (spec §5.5, punto 2).
 //!
 //! Ogni file si scrive a pezzi in `<nome>.parte` e prende il suo nome solo con la dimensione e lo
-//! SHA-256 del manifest. Manifest e firma si salvano per ultimi, a tre file completi.
+//! SHA-256 del manifest. Manifest e firma si salvano per ultimi: se ci sono, la cartella è
+//! completa.
 
 use crate::client::{Client, Corpo, ErroreAggiornamento, ErroreRete};
-use crate::impronta::impronta_file;
+use crate::impronta::{impronta, impronta_file, Interrotta};
 use crate::manifest::{FileManifest, Firmato};
 use crate::versione::{FILE, FIRMA, MANIFEST};
 use std::fs::File;
-use std::io::{Read, Write};
+use std::io::Write;
 use std::path::{Path, PathBuf};
 
 /// Lo spazio che deve restare oltre ai file.
@@ -21,7 +22,7 @@ const MARGINE: u64 = 32 << 20;
 /// errore i file già buoni restano, per riprendere da lì.
 ///
 /// `spazio_libero` dà i byte liberi dove sta la cartella, che a quel punto esiste; `None` se non si
-/// sa, e allora si prova lo stesso.
+/// sa, e allora si prova lo stesso. Si chiede solo se manca almeno un file.
 pub fn scarica(
     c: &Client,
     m: &Firmato,
@@ -29,24 +30,31 @@ pub fn scarica(
     spazio_libero: &dyn Fn(&Path) -> Option<u64>,
 ) -> Result<(), ErroreAggiornamento> {
     std::fs::create_dir_all(in_cartella).map_err(|_| ErroreAggiornamento::Disco)?;
-    let serve = m.manifest().file.iter().map(|f| f.dimensione).sum::<u64>() + MARGINE;
-    if spazio_libero(in_cartella).is_some_and(|liberi| liberi < serve) {
-        return Err(ErroreAggiornamento::Spazio);
+    let giusto = |f: &&FileManifest| impronta_file(&in_cartella.join(&f.nome), f.dimensione) == Ok(f.sha256);
+    let mancanti: Vec<&FileManifest> = m.manifest().file.iter().filter(|f| !giusto(f)).collect();
+    if !mancanti.is_empty() {
+        // Prima di tutto il resto: una cartella incompleta non ha mai manifest e firma.
+        for nome in [MANIFEST, FIRMA].into_iter().chain(mancanti.iter().map(|f| f.nome.as_str())) {
+            togli(&in_cartella.join(nome))?;
+        }
+        let serve = mancanti.iter().map(|f| f.dimensione).sum::<u64>() + MARGINE;
+        if spazio_libero(in_cartella).is_some_and(|liberi| liberi < serve) {
+            let _ = std::fs::remove_dir(in_cartella); // riesce solo se è vuota
+            return Err(ErroreAggiornamento::Spazio);
+        }
     }
-    let esito = tutti(c, m, in_cartella);
+    let esito = completa(c, m, &mancanti, in_cartella);
     if esito == Err(ErroreAggiornamento::NonValido) {
         svuota(in_cartella);
     }
     esito
 }
 
-fn tutti(c: &Client, m: &Firmato, cartella: &Path) -> Result<(), ErroreAggiornamento> {
+fn completa(c: &Client, m: &Firmato, mancanti: &[&FileManifest], cartella: &Path) -> Result<(), ErroreAggiornamento> {
     let entro = c.entro_lungo();
     let versione = m.manifest().versione;
-    for file in &m.manifest().file {
-        if impronta_file(&cartella.join(&file.nome), file.dimensione) != Ok(file.sha256) {
-            uno(c.eseguibile(versione, &file.nome, entro)?, file, cartella)?;
-        }
+    for file in mancanti {
+        uno(c.eseguibile(versione, &file.nome, entro)?, file, cartella)?;
     }
     salva(cartella, MANIFEST, |f| scrivi(f, m.byte()))?;
     salva(cartella, FIRMA, |f| scrivi(f, m.firma().as_bytes()))
@@ -62,32 +70,17 @@ impl Client {
 }
 
 /// Un file solo: prende il suo nome soltanto se dimensione e impronta sono quelle del manifest.
-fn uno(mut corpo: Corpo, atteso: &FileManifest, cartella: &Path) -> Result<(), ErroreAggiornamento> {
+fn uno(corpo: Corpo, atteso: &FileManifest, cartella: &Path) -> Result<(), ErroreAggiornamento> {
     if corpo.dichiarata().is_some_and(|n| n != atteso.dimensione) {
         return Err(ErroreAggiornamento::NonValido);
     }
     salva(cartella, &atteso.nome, |file| {
-        let mut conto = ring::digest::Context::new(&ring::digest::SHA256);
-        let mut pezzo = vec![0; 64 * 1024];
-        let mut letti = 0u64;
-        loop {
-            let n = match corpo.read(&mut pezzo) {
-                Ok(0) => break,
-                Ok(n) => n,
-                Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
-                Err(_) => return Err(ErroreAggiornamento::Rete(ErroreRete::Rete)),
-            };
-            letti += n as u64;
-            if letti > atteso.dimensione {
-                return Err(ErroreAggiornamento::NonValido);
-            }
-            conto.update(&pezzo[..n]);
-            scrivi(file, &pezzo[..n])?;
+        match impronta(corpo, atteso.dimensione, |pezzo| scrivi(file, pezzo)) {
+            Ok(sua) if sua == atteso.sha256 => Ok(()),
+            Ok(_) | Err(Interrotta::Dimensione) => Err(ErroreAggiornamento::NonValido),
+            Err(Interrotta::Lettura) => Err(ErroreAggiornamento::Rete(ErroreRete::Rete)),
+            Err(Interrotta::Pezzo(e)) => Err(e),
         }
-        if letti != atteso.dimensione || conto.finish().as_ref() != atteso.sha256 {
-            return Err(ErroreAggiornamento::NonValido);
-        }
-        Ok(())
     })
 }
 
@@ -113,6 +106,14 @@ fn salva(
 
 fn scrivi(file: &mut File, byte: &[u8]) -> Result<(), ErroreAggiornamento> {
     file.write_all(byte).map_err(|_| ErroreAggiornamento::Disco)
+}
+
+/// Toglie un file; se non c'è va già bene.
+fn togli(p: &Path) -> Result<(), ErroreAggiornamento> {
+    match std::fs::remove_file(p) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(ErroreAggiornamento::Disco),
+        _ => Ok(()),
+    }
 }
 
 fn parte(cartella: &Path, nome: &str) -> PathBuf {
@@ -308,9 +309,45 @@ mod test {
         assert!(s.richieste().is_empty(), "nessuna richiesta parte");
         // Windows misura lo spazio di una cartella che esiste.
         assert_eq!(*chiesta.lock().unwrap(), [(cartella.clone(), true)]);
+        assert!(!cartella.exists(), "la cartella vuota resta");
         assert_eq!(scarica(&cliente(&s), &firmato(&r), &cartella, &|_| Some(serve)), Ok(()));
         // Spazio sconosciuto: si prova, e un disco pieno darà `Disco`.
         assert_eq!(scarica(&cliente(&s), &firmato(&r), &base.path().join("w"), &|_| None), Ok(()));
+    }
+
+    /// Riprendendo si conta solo quello che manca; se non manca niente lo spazio non si guarda.
+    #[test]
+    fn spazio_dei_soli_file_mancanti() {
+        let r = Rilascio::nuovo("3.1.0");
+        let dato = r.clone();
+        let s = ServerFinto::avvia(move |q| dato.risposta(&q.bersaglio));
+        let base = tempfile::tempdir().unwrap();
+        let cartella = base.path();
+        std::fs::write(cartella.join(FILE[2]), &r.file[2]).unwrap();
+        let serve = 10 + 5_000 + 33_554_432;
+        assert_eq!(scarica(&cliente(&s), &firmato(&r), cartella, &|_| Some(serve - 1)), Err(ErroreAggiornamento::Spazio));
+        assert_eq!(dentro(cartella), ["assistente.exe"], "il file buono resta");
+        assert_eq!(scarica(&cliente(&s), &firmato(&r), cartella, &|_| Some(serve)), Ok(()));
+        s.bersagli();
+        assert_eq!(scarica(&cliente(&s), &firmato(&r), cartella, &|_| Some(0)), Ok(()));
+        assert!(s.bersagli().is_empty());
+    }
+
+    /// Manifest e firma nella cartella vogliono dire che è completa: se un file va riscaricato si
+    /// tolgono prima, col file sbagliato, e una rete che cade non li lascia lì.
+    #[test]
+    fn cartella_incompleta_senza_manifest() {
+        let r = Rilascio::nuovo("3.1.0");
+        let cartella = tempfile::tempdir().unwrap();
+        let dato = r.clone();
+        let s = ServerFinto::avvia(move |q| dato.risposta(&q.bersaglio));
+        assert_eq!(scarica(&cliente(&s), &firmato(&r), cartella.path(), &tanto), Ok(()));
+        std::fs::write(cartella.path().join(FILE[1]), "rovinato").unwrap();
+        let cade = guasto(&r, FILE[1], |_| Risposta { lunghezza: Some(5_000), ..Risposta::ok("") });
+        assert_eq!(scarica(&cliente(&cade), &firmato(&r), cartella.path(), &tanto), Err(ErroreAggiornamento::Rete(ErroreRete::Rete)));
+        assert_eq!(dentro(cartella.path()), ["assistente.exe", "isola-hook.exe"]);
+        assert_eq!(scarica(&cliente(&s), &firmato(&r), cartella.path(), &tanto), Ok(()));
+        assert_eq!(dentro(cartella.path()).len(), 5);
     }
 
     #[test]
