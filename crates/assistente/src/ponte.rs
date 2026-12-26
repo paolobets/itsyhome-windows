@@ -56,6 +56,9 @@ pub(crate) mod con_guardiano;
 // L'Agenda (H3, Task 5): come l'account Google, qui sotto.
 #[cfg(any(windows, test))]
 mod con_agenda;
+// La Mail (H3, Task 7): come l'Agenda.
+#[cfg(any(windows, test))]
+mod con_mail;
 // L'account Google (H3, Task 4): solo su Windows; nei test si compila ovunque, con cassaforte,
 // scelta del file e lavori finti.
 #[cfg(any(windows, test))]
@@ -3145,6 +3148,10 @@ impl Ponte {
         #[cfg(any(windows, test))]
         if let Some(n) = voce.strip_prefix(crate::attenzione::PREFISSO_AGENDA) {
             return self.agenda_azione_voce(voce, n, pulsante);
+        }
+        #[cfg(any(windows, test))]
+        if voce == crate::attenzione::ID_MAIL {
+            return self.mail_azione_voce(pulsante);
         }
         if voce == ID_CASA_OFFLINE && pulsante == PULSANTE_RIPROVA {
             self.riprova_casa();

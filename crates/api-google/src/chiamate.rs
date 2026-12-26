@@ -103,7 +103,7 @@ impl std::fmt::Debug for Chiamata<'_> {
             Chiamata::Revoca { .. } => f.write_str("Revoca"),
             Chiamata::Calendari { .. } => f.write_str("Calendari"),
             Chiamata::Eventi { .. } => f.write_str("Eventi"),
-            Chiamata::Etichetta { quale, .. } => write!(f, "Etichetta({quale:?})"),
+            Chiamata::Etichetta { quale, .. } => f.debug_tuple("Etichetta").field(quale).finish(),
         }
     }
 }

@@ -144,7 +144,7 @@ export component RigaElenco inherits Rectangle {
     accessible-role: list-item;
     accessible-label: voce.titolo + ", " + voce.sotto;
     // Dove porta la riga (clic o Invio) lo dice la descrizione.
-    accessible-description: (root.destinazione != "" ? "Invio apre " + root.voce.modulo + ". " : "") + voce.dettaglio;
+    accessible-description: (root.destinazione != "" ? "Invio apre " + (root.destinazione == "panoramica" ? "la Panoramica" : root.voce.modulo) + ". " : "") + voce.dettaglio;
     accessible-item-index: indice;
     accessible-item-count: totale;
     accessible-action-default => { root.scelta(); }

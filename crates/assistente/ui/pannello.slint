@@ -331,7 +331,7 @@ export component Pannello inherits Window {
     // (`Ponte::azione_modulo`).
     callback azione-modulo(string, string);
     // Il corpo di una carta senza pagina (G1.4): l'id del modulo. Per la Musica Rust porta davanti
-    // l'app che suona (D7, `Ponte::corpo_carta`); se nulla corrisponde il pannello resta aperto.
+    // l'app che suona (D7, `Ponte::corpo_carta`), per la Mail apre Gmail; se non riesce il pannello resta aperto.
     callback corpo-carta(string);
     // L'azione delicata di una carta (ridisegno F5, Task 6): «tieni premuto» premuto, rilasciato o
     // annullato (puntatore uscito, pannello chiuso, azione cambiata), completato dal timer da 4 s
@@ -1546,7 +1546,7 @@ export component Pannello inherits Window {
         } else if (scheda-di(moduli[k].id) >= 0) {
             apri(scheda-di(moduli[k].id), moduli[k].id);
         } else {
-            // Un modulo senza pagina (la Musica): lo decide Rust (D7).
+            // Un modulo senza pagina (Musica, Mail): lo decide Rust (D7).
             root.corpo-carta(moduli[k].id);
         }
     }

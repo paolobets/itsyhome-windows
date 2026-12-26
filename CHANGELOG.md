@@ -9,6 +9,21 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 > **Nota sul trasporto di M3.** Le sezioni «Task 1», «Task 2», «Task 4», «Task 6» e «Task 7» qui sotto raccontano il primo giro, con hook HTTP su `127.0.0.1`, porta, codice segreto, variabile `ISOLA_HOOK_TOKEN`, `assistente --barra-stato` e «Rigenera il codice». **Nulla di tutto ciò è mai stato rilasciato**: i Task 7A/7B (18/11) lo hanno sostituito con l'aiutante `isola-hook.exe` e un tubo con nome riservato all'utente (spec M3 §10). Le sezioni restano come storia.
 
+### Added (H3, Task 7: la Mail)
+- **Modulo «Mail»** (solo su Windows, dopo l'Agenda, senza pagina; si spegne in Impostazioni › Isola): la carta dice quante conversazioni sono da leggere in Gmail, con «Principale 2 · Aggiorn. 2» sotto. A zero «Nessuna da leggere»; se Gmail non lo dice «—», mai zero. La carta e «Apri Gmail» aprono Gmail sull'account collegato.
+- **Isola legge solo i numeri**: mai mittenti, oggetti o testi. Serve il permesso «etichette» dell'Account Google; senza, la carta invita ad autorizzarlo.
+- **Avviso «Nuove mail»** (tipo `mail-nuove`, con la sua riga in Impostazioni › Avvisi): «3 nuove mail» in pillola per 5 secondi, senza notifica di Windows né suono, e non durante il Focus. Conta quelle arrivate in Principale (o nella Posta in arrivo, se le categorie sono spente) dall'ultima volta che hai aperto Gmail da isola o archiviato l'avviso; se le leggi altrove l'avviso si aggiorna o sparisce. Il primo numero dopo l'avvio non avvisa.
+- **Letture** ogni 2 minuti, ogni 10 se il PC è fermo da 10; dopo un errore a 2, 4, 8 e 10. A schermo bloccato nessuna richiesta a Gmail; l'Agenda si legge lo stesso. L'errore di un modulo non ferma l'altro.
+- Ricollegando lo stesso account numeri e avviso restano; con un altro, scollegando, togliendo il permesso o spegnendo il modulo spariscono.
+- **Privacy**: un test controlla che i sorgenti di Google, Agenda e Mail non scrivano titoli, indirizzi, email o accessi nei messaggi.
+
+### Fixed (H3, Task 7)
+- Narrator, su una voce della Coda che porta alla Panoramica, dice «Invio apre la Panoramica», non il nome del modulo.
+
+### Fixed (H3, Task 6: rilievi della ri-revisione)
+- **Pagina Agenda**: chi scorre con la rotella dopo aver usato i tasti resta dov'è quando le righe cambiano.
+- **Modulo Agenda spento e riacceso**: la pagina dice «Leggo gli impegni» finché non ha letto, non «Nessun impegno».
+
 ### Added (H3, Task 6: la pagina Agenda)
 - **Pagina «Agenda»**: gli impegni di 6 giorni, oggi compreso, uno per riga sotto il loro giorno, con ore, titolo e calendario; un pallino segna quello in corso, e quelli finiti spariscono. In testa «3 impegni oggi · prossimo alle 15:00» e «Apri Google Calendar», che si apre sull'account collegato.
 - **Un clic o Invio su un impegno** lo apre nel browser e chiude il pannello. Il link si ricontrolla in quel momento; senza un link ammesso la riga si legge ma non si apre. Se il browser non parte la testata lo dice. In prova (Google finto attivo) non si apre nessun link, neanche da carta e avviso.

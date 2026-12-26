@@ -3530,6 +3530,18 @@ mod accessibilita {
         assert_eq!(*eventi.borrow(), ["azione batteria ok"]);
     }
 
+    /// H3, Task 7: la Mail non ha una pagina, e la sua voce porta alla Panoramica: Narrator dice quella.
+    #[test]
+    fn la_riga_della_mail_porta_alla_panoramica() {
+        let righe = vec![riga_voce("mail.nuove", "3 nuove mail", LivelloUi::Informazione, "Mail", "panoramica", &[("apri-gmail", "Apri Gmail")])];
+        let (p, _, _) = pannello_coda_completa(righe, vec![]);
+        let riga = elemento(&p, "3 nuove mail, Guarda presto · Mail");
+        assert!(riga.accessible_description().is_some_and(|d| d.starts_with("Invio apre la Panoramica.")), "{:?}", riga.accessible_description());
+        riga.invoke_accessible_default_action();
+        slint::platform::update_timers_and_animations();
+        assert_eq!(p.get_vista().as_str(), "panoramica");
+    }
+
     /// F5, Task 5 (D3): Invio sul gruppo dice `apri-gruppo(chiave)` e il fuoco resta sul gruppo, che
     /// si apra (le sue voci compaiono sotto) o si chiuda (spariscono).
     #[test]
@@ -17184,6 +17196,55 @@ mod agenda {
         ] {
             scrivi(&p, &stato, &e);
             scatta(nome);
+        }
+    }
+
+    /// Le immagini della carta Mail (Task 7), una per stato, nella Panoramica con gli otto moduli. Non gira
+    /// nella suite: `FOTO_MAIL=<cartella> cargo test foto_della_carta_mail -- --ignored`.
+    #[cfg(windows)]
+    #[test]
+    #[ignore = "scrive le foto del rapporto: si lancia a mano con FOTO_MAIL"]
+    fn foto_della_carta_mail() {
+        use crate::moduli::mail::{self, test::numeri};
+        use crate::moduli::{MAIL, MUSICA};
+        use i_slint_core::api::LogicalPosition;
+        use slint::platform::WindowEvent;
+        let Some(cartella) = std::env::var_os("FOTO_MAIL") else { return };
+        super::piattaforma_che_disegna();
+        let (p, _) = super::pannello_comandi("panoramica", vec![], vec![], vec![]);
+        let mut registro = Registro::con_moduli(&[], &[&AGENTI, &FOCUS, &MUSICA, &CASA, &PC, &COLLEGAMENTI, &AGENDA, &MAIL]);
+        registro.aggiorna("agenda", crate::moduli::agenda::riassunto(&buono(), &schizzo(), adesso(), &roma)).unwrap();
+        let pieno = numeri(Some(4), Some(2), Some(2), Some(0));
+        let fuori = |alle| StatoGoogle::Fuori { alle, errore: ErroreGoogle::Rete };
+        for (stato, n, nome) in [
+            (buono(), pieno, "da-leggere"),
+            (buono(), numeri(Some(5), Some(2), Some(2), Some(1)), "tre-categorie"),
+            (buono(), numeri(Some(99_999), Some(99_999), Some(99_999), None), "numeri-grandi"),
+            (buono(), numeri(Some(3), None, None, None), "senza-categorie"),
+            (buono(), numeri(Some(0), Some(0), None, None), "nessuna"),
+            (buono(), numeri(None, None, None, None), "non-si-sa"),
+            (fuori(Some(adesso() - 720)), pieno, "fuori-servizio-con-numeri"),
+            (fuori(None), pieno, "fuori-servizio"),
+            (StatoGoogle::PrimaLettura, pieno, "prima-lettura"),
+            (StatoGoogle::DaCollegare, pieno, "da-collegare"),
+            (StatoGoogle::NonAutorizzato, pieno, "da-autorizzare"),
+            (StatoGoogle::DaRicollegare, pieno, "da-ricollegare"),
+        ] {
+            registro.aggiorna("mail", mail::riassunto(&stato, &n)).unwrap();
+            p.set_moduli(ModelRc::new(VecModel::from(registro.moduli_ui())));
+            passa(20);
+            let carta = ElementHandle::find_by_accessible_label(&p, &registro.nome_narrator(7)).next().expect("la carta");
+            let (posto, misure) = (carta.absolute_position(), carta.size());
+            for sopra in [false, true] {
+                let (x, y) = if sopra { (posto.x + misure.width / 2.0, posto.y + misure.height / 2.0) } else { (1.0, 1.0) };
+                p.window().dispatch_event(WindowEvent::PointerMoved { position: LogicalPosition::new(x, y) });
+                passa(1000);
+                let foto = p.window().take_snapshot().expect("il disegno del pannello");
+                let byte: Vec<u8> = foto.as_slice().iter().flat_map(|px| [px.r, px.g, px.b, px.a]).collect();
+                let nome = format!("mail-{nome}{}.png", if sopra { "-sopra" } else { "" });
+                image::save_buffer(std::path::Path::new(&cartella).join(nome), &byte, foto.width(), foto.height(), image::ExtendedColorType::Rgba8).expect("foto scritta");
+            }
+            println!("{} {} {} {}", posto.x, posto.y, misure.width, misure.height);
         }
     }
 }

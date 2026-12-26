@@ -20,6 +20,9 @@ pub mod fuori_servizio;
 // Il guardiano del Focus esiste solo su Windows (G3, C13); nei test si compila ovunque.
 #[cfg(any(windows, test))]
 pub mod guardiano;
+// La Mail esiste solo su Windows (H3), come l'Agenda.
+#[cfg(any(windows, test))]
+pub mod mail;
 pub mod misura;
 pub mod modulo;
 // La Musica esiste solo su Windows (G1); nei test si compila ovunque.
@@ -114,7 +117,7 @@ impl Tono {
 
 /// Chi è un modulo: identificativo fisso, nome (scheda, Narrator), nome breve (etichetta della
 /// carta accanto alla capsula), icona (`pannello::icona`) e se ha una pagina sua. Una scheda del
-/// dock apre una pagina: un modulo senza (la Musica, spec Focus + Musica §5.2) non ha scheda, ma
+/// dock apre una pagina: un modulo senza (la Musica, spec Focus + Musica §5.2, e la Mail) non ha scheda, ma
 /// resta nella Panoramica, nella ricerca e nella pillola.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Identita {
@@ -145,11 +148,15 @@ pub const FOCUS: Identita = Identita { id: "focus", nome: "Focus", nome_breve: "
 #[cfg(any(windows, test))]
 pub const AGENDA: Identita = Identita { id: "agenda", nome: "Agenda", nome_breve: "Agenda", icona: "agenda", pagina: true };
 
+/// La Mail (H3, D10): solo su Windows, dopo l'Agenda. Nessuna pagina: niente scheda nel dock.
+#[cfg(any(windows, test))]
+pub const MAIL: Identita = Identita { id: "mail", nome: "Mail", nome_breve: "Mail", icona: "mail", pagina: false };
+
 /// I moduli che esistono su questo sistema, nell'ordine predefinito (Agenti → Focus → Musica →
 /// Casa…, decisione di Paolo dell'11/12).
 pub fn disponibili() -> &'static [&'static Identita] {
     #[cfg(windows)]
-    return &[&AGENTI, &FOCUS, &MUSICA, &CASA, &PC, &COLLEGAMENTI, &AGENDA];
+    return &[&AGENTI, &FOCUS, &MUSICA, &CASA, &PC, &COLLEGAMENTI, &AGENDA, &MAIL];
     #[cfg(not(windows))]
     return &[&AGENTI, &FOCUS, &CASA, &PC, &COLLEGAMENTI];
 }
@@ -338,6 +345,8 @@ pub fn controlla(id: &'static str, r: &Riassunto) -> Result<(), FuoriMisura> {
             // Il nome del collegamento più usato ha tutto lo spazio a riposo (come nella bozza
             // approvata, «Home Assistant»); col bottone in vista Slint lo accorcia con «…».
             "titolo" if id == "collegamenti" => SPAZIO_PIENO - MARGINE,
+            // Lo stesso per le categorie della Mail («Principale 2 · Aggiorn. 2», H3): intere a riposo.
+            "sec" if id == "mail" => SPAZIO_PIENO - MARGINE,
             // «Non raggiungibile» (18 px, 151,5) è la frase della carta fuori servizio (Task 11a,
             // voce 4): sta nei 154 della carta, senza il margine di 3 (lo prova un test con Slint).
             "titolo" if r.tono == Tono::Fermo && r.azione.is_some() => SPAZIO_PIENO,

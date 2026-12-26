@@ -142,7 +142,7 @@ impl Ponte {
         self.collega_avvisi(f);
     }
 
-    /// Il modulo di un tipo c'è: Agenti, Casa, PC e Sistema sempre; Focus e Agenda solo se accesi.
+    /// Il modulo di un tipo c'è: Agenti, Casa, PC e Sistema sempre; Focus, Agenda e Mail solo se accesi.
     fn modulo_degli_avvisi_presente(&self, t: TipoAvviso) -> bool {
         match t.modulo() {
             "focus" => {
@@ -151,10 +151,10 @@ impl Ponte {
             }
             // L'account Google (H3) c'è da quando Paolo ha scelto il file del client.
             "google" => self.casa.con_config(|c| !c.google.client_id.is_empty()),
-            // Un modulo solo di Windows: altrove il registro non ce l'ha.
-            "agenda" => {
-                let nel_registro = self.registro.borrow().moduli().iter().any(|m| m.id == "agenda");
-                nel_registro && self.casa.con_config(|c| attivo(&c.moduli, "agenda"))
+            // Moduli solo di Windows: altrove il registro non li ha.
+            id @ ("agenda" | "mail") => {
+                let nel_registro = self.registro.borrow().moduli().iter().any(|m| m.id == id);
+                nel_registro && self.casa.con_config(|c| attivo(&c.moduli, id))
             }
             _ => true,
         }
@@ -919,7 +919,7 @@ mod test {
             ("permesso", "dove", 0),
             ("permesso", "dove", 4),
             ("permesso", "focus", 0),
-            ("mail-nuove", "dove", 0),
+            ("documenti-revisione", "dove", 0),
         ];
         for (tipo, campo, indice) in rifiutate {
             p.cambia_avviso(tipo, campo, indice);
@@ -1165,7 +1165,7 @@ mod test {
     fn prova_dalla_finestra_collegata() {
         let (_s, p, _pillola, _d) = ponte_di_prova();
         let f = finestra(&p);
-        f.invoke_prova_avviso("mail-nuove".into());
+        f.invoke_prova_avviso("documenti-revisione".into());
         assert_eq!(p.prova_in_arrivo.get(), None);
         assert!(!p.sveglia_prova.running());
         f.invoke_prova_avviso("casa-irraggiungibile".into());
@@ -1176,13 +1176,14 @@ mod test {
     }
 
     /// H2-3: la «Prova» dalla finestra vale solo per un tipo che ha una riga adesso: un id
-    /// sconosciuto, un tipo non ancora acceso, il Focus o l'Agenda spenti non fanno nulla.
+    /// sconosciuto, un tipo non ancora acceso, il Focus, l'Agenda o la Mail spenti non fanno nulla.
     #[test]
     fn prova_solo_per_i_tipi_con_una_riga() {
         let (_s, p, _pillola, _d) = ponte_di_prova();
         p.cambia_modulo_attivo("focus", false);
         p.cambia_modulo_attivo("agenda", false);
-        for id in ["boh", "", "PERMESSO", "mail-nuove", "agenda-evento", "focus-finito", "prova.permesso"] {
+        p.cambia_modulo_attivo("mail", false);
+        for id in ["boh", "", "PERMESSO", "documenti-revisione", "mail-nuove", "agenda-evento", "focus-finito", "prova.permesso"] {
             p.prova_dalla_finestra(id);
             assert_eq!(p.prova_in_arrivo.get(), None, "{id:?}");
             assert!(!p.sveglia_prova.running(), "{id:?}");

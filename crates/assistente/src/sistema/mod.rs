@@ -37,6 +37,9 @@ pub mod notifiche;
 pub mod primo_piano;
 pub mod radio;
 pub mod ritirata;
+// Lo schermo bloccato (H3, Task 7): lo chiede solo la lettura della Mail, su Windows.
+#[cfg(windows)]
+pub mod schermo_bloccato;
 pub mod schermo_intero;
 // La scelta del file del client di Google (H3, Task 4): solo Windows; nei test c'è solo il tipo, col finto.
 #[cfg(any(windows, test))]

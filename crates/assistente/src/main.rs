@@ -175,6 +175,9 @@ fn main() -> Result<(), slint::PlatformError> {
     // L'Agenda (H3, Task 5, solo Windows), se è accesa: la prima lettura al primo giro dei servizi.
     #[cfg(windows)]
     ponte.avvia_agenda();
+    // La Mail (H3, Task 7, solo Windows): come l'Agenda.
+    #[cfg(windows)]
+    ponte.avvia_mail();
     // La Musica (G1.4, solo Windows): il servizio media parte ora se è accesa nelle Impostazioni.
     #[cfg(windows)]
     ponte.avvia_musica();

@@ -1,0 +1,365 @@
+//! La Mail (H3, Task 7; spec §4.8): quante conversazioni sono da leggere in Gmail, e nient'altro. Mittenti,
+//! oggetti e testi isola non li chiede, e il client di `api-google` non saprebbe chiederli. Tutto puro: le
+//! letture stanno in `ponte::con_google`, la vita del modulo in `ponte::con_mail`.
+//!
+//! Un numero che Gmail non dà resta «non si sa»: non diventa mai zero.
+
+use super::agenda::NON_RAGGIUNGO;
+use super::registro::MOTIVO_AVVIO;
+use super::{riga, Azione, Riassunto, Tono, R1};
+use crate::ponte::con_google::StatoGoogle;
+
+/// «Apri Gmail».
+pub const APRI: &str = "mail.apri";
+/// «Collega» (o «Ricollega»): Impostazioni › Account Google.
+pub const COLLEGA: &str = "mail.collega";
+/// «Riprova»: una lettura subito.
+pub const RIPROVA: &str = "mail.riprova";
+
+/// Il numero più alto che la carta scrive.
+const MASSIMO: u32 = 99_999;
+
+/// Le conversazioni da leggere di ogni etichetta; `None` = Gmail non lo dice.
+#[derive(Clone, Copy, Default, PartialEq)]
+pub struct Numeri {
+    pub inbox: Option<u32>,
+    pub personal: Option<u32>,
+    pub updates: Option<u32>,
+    pub promotions: Option<u32>,
+}
+
+impl Numeri {
+    /// Il numero della carta: la Posta in arrivo.
+    pub fn da_leggere(&self) -> Option<u32> {
+        self.inbox
+    }
+
+    /// Il numero che fa partire l'avviso: Principale, o la Posta in arrivo se le categorie sono spente.
+    pub fn sorvegliato(&self) -> Option<u32> {
+        self.personal.or(self.inbox)
+    }
+
+    /// «Principale 2», «Aggiorn. 2»…: solo le categorie con qualcosa da leggere.
+    fn categorie(&self) -> Vec<String> {
+        [("Principale", self.personal), ("Aggiorn.", self.updates), ("Promo", self.promotions)]
+            .into_iter()
+            .filter_map(|(nome, n)| n.filter(|n| *n > 0).map(|n| format!("{nome} {n}")))
+            .collect()
+    }
+}
+
+/// Il numero da cui si contano le mail nuove (D17); `None` finché non se ne sa uno.
+#[derive(Default)]
+pub struct Base(Option<u32>);
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CambioMail {
+    Niente,
+    /// Tante in più della base.
+    Avvisa(u32),
+    /// La voce in attesa non vale più.
+    Togli,
+}
+
+impl Base {
+    /// Un numero letto; `in_attesa`: la voce c'è già. `Avvisa` dice il totale anche se la voce lo dice già:
+    /// se c'è da rimetterla lo decide chi la tiene.
+    pub fn letto(&mut self, n: Option<u32>, in_attesa: bool) -> CambioMail {
+        let Some(n) = n else { return CambioMail::Niente };
+        match self.0 {
+            Some(base) if n > base => return CambioMail::Avvisa(n - base),
+            _ => self.0 = Some(n),
+        }
+        if in_attesa { CambioMail::Togli } else { CambioMail::Niente }
+    }
+
+    /// Paolo ha visto quante sono: si conta da lì.
+    pub fn vista(&mut self, n: Option<u32>) {
+        self.0 = n;
+    }
+}
+
+/// La base insieme a ciò che serve per non sbagliarla: l'etichetta da cui viene e l'ultimo numero saputo.
+#[derive(Default)]
+pub struct Sorveglia {
+    base: Base,
+    /// L'ultimo numero era di Principale; falso se della Posta in arrivo.
+    da_personal: Option<bool>,
+    ultimo: Option<u32>,
+}
+
+impl Sorveglia {
+    /// Se le categorie si sono accese o spente il numero conta un'altra cosa: diventa la base, senza avviso.
+    pub fn letti(&mut self, n: &Numeri, in_attesa: bool) -> CambioMail {
+        let letto = n.sorvegliato();
+        if letto.is_some() {
+            self.ultimo = letto;
+            let da_personal = Some(n.personal.is_some());
+            if std::mem::replace(&mut self.da_personal, da_personal) != da_personal {
+                self.base = Base::default();
+            }
+        }
+        self.base.letto(letto, in_attesa)
+    }
+
+    pub fn vista(&mut self) {
+        self.base.vista(self.ultimo);
+    }
+}
+
+/// «3 nuove mail».
+pub fn titolo_avviso(nuove: u32) -> String {
+    if nuove == 1 { "1 nuova mail".into() } else { format!("{nuove} nuove mail") }
+}
+
+fn azione(id: &'static str, testo: &str, icona: &'static str) -> Option<Azione> {
+    Some(Azione { id, testo: testo.into(), icona, delicata: false })
+}
+
+/// Le categorie che ci stanno per intero, dalla prima: un numero tagliato a metà sarebbe un altro numero.
+/// Lo spazio è quello della carta a riposo, quando il pulsante non si vede (`controlla`).
+fn quante_ci_stanno(categorie: &[String]) -> String {
+    let intere = (1..=categorie.len()).map(|n| categorie[..n].join(" · ")).take_while(|t| riga(t, false) == *t);
+    intere.last().unwrap_or_default()
+}
+
+/// La carta (spec §4.8). A Google non raggiungibile restano i numeri di prima, con «Riprova»; da ricollegare
+/// no: nessuno li aggiorna più, e un numero vecchio di giorni non dice nulla.
+pub fn riassunto(stato: &StatoGoogle, n: &Numeri) -> Riassunto {
+    let da_collegare = |invito: &str, intero: &str, verbo: &str| Riassunto {
+        sec: invito.into(),
+        azione: azione(COLLEGA, verbo, "spina"),
+        ..Riassunto::primo_avvio(intero)
+    };
+    let fuori = match stato {
+        StatoGoogle::DaCollegare => return da_collegare("Collega Google ›", "Google da collegare", "Collega"),
+        StatoGoogle::NonAutorizzato => return da_collegare("Autorizza la Mail ›", "Mail da autorizzare", "Collega"),
+        StatoGoogle::DaRicollegare => return da_collegare("Ricollega Google ›", "Google da ricollegare", "Ricollega"),
+        StatoGoogle::PrimaLettura => return Riassunto::primo_avvio(MOTIVO_AVVIO),
+        StatoGoogle::Fuori { alle: None, .. } => {
+            return Riassunto {
+                tono: Tono::Fermo,
+                titolo: "Non raggiungibile".into(),
+                azione: azione(RIPROVA, "Riprova", "collegamenti"),
+                ..Riassunto::primo_avvio(NON_RAGGIUNGO)
+            }
+        }
+        StatoGoogle::Fuori { .. } => true,
+        StatoGoogle::Buono { .. } => false,
+    };
+    let categorie = n.categorie();
+    let mut r = match n.da_leggere() {
+        None => Riassunto::primo_avvio("Gmail non dice quante"),
+        Some(0) => Riassunto {
+            tono: Tono::Calmo,
+            titolo: "Nessuna".into(),
+            titolo_intero: Some("Nessuna da leggere".into()),
+            sec: "da leggere".into(),
+            sec_intera: String::new(),
+            r1: R1 { fatto: "Nessuna da leggere".into(), valore: String::new() },
+            ..Riassunto::primo_avvio("")
+        },
+        Some(n) => {
+            let (titolo, intero) = if n > MASSIMO {
+                (format!("{MASSIMO}+"), format!("più di {MASSIMO} da leggere"))
+            } else {
+                (n.to_string(), format!("{n} da leggere"))
+            };
+            Riassunto {
+                tono: Tono::Calmo,
+                titolo,
+                titolo_intero: Some(intero.clone()),
+                titolo_numerico: true,
+                sec: "da leggere".into(),
+                sec_intera: String::new(),
+                r1: R1 { fatto: intero, valore: String::new() },
+                ..Riassunto::primo_avvio("")
+            }
+        }
+    };
+    if n.da_leggere() != Some(0) && !categorie.is_empty() {
+        r.sec = quante_ci_stanno(&categorie);
+        r.sec_intera = categorie.join(" · ");
+    }
+    r.azione = azione(APRI, "Apri Gmail", "collegamenti");
+    if fuori {
+        r.tono = Tono::Fermo;
+        r.r1.fatto = NON_RAGGIUNGO.into();
+        r.azione = azione(RIPROVA, "Riprova", "collegamenti");
+    }
+    r
+}
+
+/// Che cosa fa un clic sulla carta fuori dal pulsante.
+pub fn del_corpo(stato: &StatoGoogle) -> &'static str {
+    match stato {
+        StatoGoogle::DaCollegare | StatoGoogle::NonAutorizzato | StatoGoogle::DaRicollegare => COLLEGA,
+        _ => APRI,
+    }
+}
+
+/// Gmail sull'account collegato. L'email la dice Google: è un parametro solo, qualunque cosa contenga.
+pub fn indirizzo_gmail(email: &str) -> String {
+    let mut parametri = url::form_urlencoded::Serializer::new(String::new());
+    format!("https://mail.google.com/mail/?{}", parametri.append_pair("authuser", email).finish())
+}
+
+#[cfg(test)]
+pub(crate) mod test {
+    use super::*;
+    use crate::moduli::{controlla, per_tessera};
+    use api_google::ErroreGoogle;
+
+    pub(crate) fn numeri(inbox: Option<u32>, personal: Option<u32>, updates: Option<u32>, promotions: Option<u32>) -> Numeri {
+        Numeri { inbox, personal, updates, promotions }
+    }
+
+    const BUONO: StatoGoogle = StatoGoogle::Buono { alle: 0, saltati: 0 };
+
+    /// Gli esiti di una serie di letture. Una voce resta in attesa finché non la si toglie.
+    fn serie(numeri: &[Numeri]) -> Vec<CambioMail> {
+        let (mut s, mut in_attesa) = (Sorveglia::default(), false);
+        let letto = |n: &Numeri| {
+            let c = s.letti(n, in_attesa);
+            in_attesa = match c {
+                CambioMail::Niente => in_attesa,
+                CambioMail::Avvisa(_) => true,
+                CambioMail::Togli => false,
+            };
+            c
+        };
+        numeri.iter().map(letto).collect()
+    }
+
+    /// D17.
+    #[test]
+    fn avviso_solo_quando_sale() {
+        use CambioMail::{Avvisa, Niente, Togli};
+        let principale = |v: &[Option<u32>]| serie(&v.iter().map(|p| numeri(p.map(|p| p + 50), *p, Some(1), None)).collect::<Vec<_>>());
+        let casi: [(&[Option<u32>], &[CambioMail]); 9] = [
+            (&[Some(4)], &[Niente]),
+            (&[Some(4), Some(4)], &[Niente, Niente]),
+            (&[Some(4), Some(7)], &[Niente, Avvisa(3)]),
+            (&[Some(4), Some(7), Some(8)], &[Niente, Avvisa(3), Avvisa(4)]),
+            (&[Some(4), Some(7), Some(4)], &[Niente, Avvisa(3), Togli]),
+            (&[Some(4), Some(7), Some(2), Some(3)], &[Niente, Avvisa(3), Togli, Avvisa(1)]),
+            (&[Some(4), Some(2), Some(3)], &[Niente, Niente, Avvisa(1)]),
+            (&[Some(0), Some(1)], &[Niente, Avvisa(1)]),
+            (&[Some(4), Some(0), Some(2)], &[Niente, Niente, Avvisa(2)]),
+        ];
+        for (letti, attesi) in casi {
+            assert_eq!(principale(letti), attesi, "{letti:?}");
+        }
+        // Un numero che manca non è zero: la base resta, e la voce anche.
+        assert_eq!(serie(&[numeri(Some(4), None, None, None), Numeri::default(), numeri(Some(5), None, None, None)]), [Niente, Niente, Avvisa(1)]);
+        assert_eq!(
+            serie(&[numeri(Some(4), None, None, None), numeri(Some(7), None, None, None), Numeri::default(), numeri(Some(8), None, None, None)]),
+            [Niente, Avvisa(3), Niente, Avvisa(4)]
+        );
+        // Le categorie si spengono, o si accendono: il numero è di un'altra etichetta e si riparte da lì.
+        let (con, senza) = (|p| numeri(Some(9), Some(p), None, None), |i| numeri(Some(i), None, None, None));
+        assert_eq!(serie(&[con(2), senza(9), senza(10)]), [Niente, Niente, Avvisa(1)]);
+        assert_eq!(serie(&[senza(9), con(12), con(13)]), [Niente, Niente, Avvisa(1)]);
+        assert_eq!(serie(&[con(2), con(4), senza(9), senza(9)]), [Niente, Avvisa(2), Togli, Niente], "la voce contava altro");
+        assert_eq!(serie(&[con(2), Numeri::default(), senza(9)]), [Niente, Niente, Niente]);
+
+        // Vista: la base è il numero di adesso, anche se l'ultima lettura non lo diceva.
+        let mut s = Sorveglia::default();
+        s.letti(&con(4), false);
+        assert_eq!(s.letti(&con(7), false), Avvisa(3));
+        s.letti(&Numeri::default(), true);
+        s.vista();
+        assert_eq!((s.letti(&con(7), false), s.letti(&con(8), false)), (Niente, Avvisa(1)));
+        // Prima di ogni lettura non inventa una base.
+        let mut s = Sorveglia::default();
+        s.vista();
+        assert_eq!(s.letti(&con(7), false), Niente);
+
+        assert_eq!([1, 2, 21].map(titolo_avviso), ["1 nuova mail", "2 nuove mail", "21 nuove mail"]);
+    }
+
+    /// Review 5: ciò che Gmail non dice non è zero.
+    #[test]
+    fn mail_non_disponibile() {
+        for stato in [BUONO, StatoGoogle::Fuori { alle: Some(0), errore: ErroreGoogle::Rete }] {
+            let r = riassunto(&stato, &Numeri::default());
+            assert_eq!((r.titolo.as_str(), r.sec.as_str()), ("—", "Gmail non dice quante"));
+            for t in [&r.titolo, &r.sec, &r.sec_intera, &r.r1.fatto, r.titolo_intero.as_ref().unwrap_or(&r.titolo)] {
+                assert!(!t.contains("Nessuna") && !t.contains('0'), "{t}");
+            }
+        }
+        // Le categorie sì, la Posta in arrivo no.
+        let r = riassunto(&BUONO, &numeri(None, Some(2), Some(0), None));
+        assert_eq!((r.titolo.as_str(), r.sec.as_str()), ("—", "Principale 2"));
+        // Zero vero.
+        let r = riassunto(&BUONO, &numeri(Some(0), Some(0), None, None));
+        assert_eq!((r.titolo.as_str(), r.sec.as_str(), r.r1.fatto.as_str()), ("Nessuna", "da leggere", "Nessuna da leggere"));
+        assert_eq!((r.titolo_intero.as_deref(), r.sec_intera.as_str()), (Some("Nessuna da leggere"), ""));
+    }
+
+    #[test]
+    fn carta_e_limiti() {
+        let carta = |n: Numeri| {
+            let r = riassunto(&BUONO, &n);
+            controlla("mail", &r).unwrap_or_else(|x| panic!("{x}"));
+            controlla("mail", &per_tessera(r.clone())).unwrap_or_else(|x| panic!("in tessera: {x}"));
+            assert_eq!(r.azione.as_ref().map(|a| (a.id, a.testo.as_str())), Some((APRI, "Apri Gmail")));
+            r
+        };
+        let r = carta(numeri(Some(4), Some(2), Some(2), Some(0)));
+        assert_eq!((r.titolo.as_str(), r.titolo_numerico, r.sec.as_str(), r.tono), ("4", true, "Principale 2 · Aggiorn. 2", Tono::Calmo));
+        assert_eq!((r.titolo_intero.as_deref(), r.r1.fatto.as_str()), (Some("4 da leggere"), "4 da leggere"));
+        // Ciò che non ci sta lo dice Narrator: un numero non si taglia a metà.
+        let r = carta(numeri(Some(5), Some(2), Some(2), Some(1)));
+        assert_eq!((r.sec.as_str(), r.sec_intera.as_str()), ("Principale 2 · Aggiorn. 2", "Principale 2 · Aggiorn. 2 · Promo 1"));
+        assert_eq!(carta(numeri(Some(3), Some(0), None, Some(3))).sec, "Promo 3");
+        // Solo la Posta in arrivo.
+        assert_eq!(carta(numeri(Some(3), None, None, None)).sec, "da leggere");
+        for n in [1, 9, 10, 99, 100, 999, 1000, 9999, 10_000, 99_999, u32::MAX] {
+            for n in [numeri(Some(n), Some(n), Some(n), Some(n)), numeri(Some(n), None, Some(n), None), numeri(Some(n), None, None, Some(n))] {
+                carta(n);
+            }
+        }
+        let r = carta(numeri(Some(99_999), Some(99_999), Some(99_999), Some(99_999)));
+        assert_eq!((r.titolo.as_str(), r.sec.as_str()), ("99999", "Principale 99999"));
+        let r = carta(numeri(Some(100_000), None, None, None));
+        assert_eq!((r.titolo.as_str(), r.titolo_intero.as_deref()), ("99999+", Some("più di 99999 da leggere")));
+    }
+
+    /// Gli stati dell'account: la frase, il pulsante e che cosa fa il resto della carta.
+    #[test]
+    fn carta_per_ogni_stato() {
+        let pieno = numeri(Some(4), Some(2), Some(2), None);
+        let fuori = |alle| StatoGoogle::Fuori { alle, errore: ErroreGoogle::Rete };
+        for (stato, titolo, sec, azione, corpo) in [
+            (StatoGoogle::DaCollegare, "—", "Collega Google ›", Some((COLLEGA, "Collega")), COLLEGA),
+            (StatoGoogle::NonAutorizzato, "—", "Autorizza la Mail ›", Some((COLLEGA, "Collega")), COLLEGA),
+            (StatoGoogle::DaRicollegare, "—", "Ricollega Google ›", Some((COLLEGA, "Ricollega")), COLLEGA),
+            (StatoGoogle::PrimaLettura, "—", MOTIVO_AVVIO, None, APRI),
+            (fuori(None), "Non raggiungibile", "Non raggiungo Google", Some((RIPROVA, "Riprova")), APRI),
+            (fuori(Some(0)), "4", "Principale 2 · Aggiorn. 2", Some((RIPROVA, "Riprova")), APRI),
+            (BUONO, "4", "Principale 2 · Aggiorn. 2", Some((APRI, "Apri Gmail")), APRI),
+        ] {
+            let r = riassunto(&stato, &pieno);
+            controlla("mail", &r).unwrap_or_else(|x| panic!("{stato:?}: {x}"));
+            controlla("mail", &per_tessera(r.clone())).unwrap_or_else(|x| panic!("{stato:?} in tessera: {x}"));
+            assert_eq!((r.titolo.as_str(), r.sec.as_str(), r.azione.as_ref().map(|a| (a.id, a.testo.as_str()))), (titolo, sec, azione), "{stato:?}");
+            assert_eq!(del_corpo(&stato), corpo, "{stato:?}");
+            if matches!(stato, StatoGoogle::Fuori { .. }) {
+                assert_eq!((r.tono, r.r1.fatto.as_str()), (Tono::Fermo, "Non raggiungo Google"));
+            }
+        }
+    }
+
+    /// Test di sicurezza: l'email arriva da Google e non deve poter aggiungere parametri.
+    #[test]
+    fn indirizzo_con_email_ostile() {
+        assert_eq!(indirizzo_gmail("paolo@example.com"), "https://mail.google.com/mail/?authuser=paolo%40example.com");
+        for email in ["a&b=c#d@x.it", "a?b/../c@x.it", "a b\"<>\n%26@x.it", "è@x.it", ""] {
+            let u = url::Url::parse(&indirizzo_gmail(email)).unwrap();
+            assert_eq!((u.host_str(), u.path(), u.fragment()), (Some("mail.google.com"), "/mail/", None), "{email}");
+            let parametri: Vec<(String, String)> = u.query_pairs().map(|(k, v)| (k.into_owned(), v.into_owned())).collect();
+            assert_eq!(parametri, [("authuser".to_owned(), email.to_owned())]);
+        }
+    }
+}

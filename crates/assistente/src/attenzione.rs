@@ -65,7 +65,7 @@ pub enum Fonte {
     Google,
     #[cfg_attr(not(windows), allow(dead_code))]
     Agenda,
-    #[allow(dead_code)] // tolto in H3, Task 7
+    #[cfg_attr(not(windows), allow(dead_code))]
     Mail,
     Prova,
 }
@@ -655,6 +655,30 @@ pub fn voce_agenda(n: u32, titolo: String, dettaglio: String, con_link: bool, or
         creata: ora,
         permesso: None,
         destinazione: "agenda",
+        raggruppa_come: None,
+    }
+}
+
+/// «3 nuove mail» (H3, D18): una sola, porta solo il numero.
+#[cfg(any(windows, test))]
+pub const ID_MAIL: &str = "mail.nuove";
+/// «Apri Gmail»: l'indirizzo lo compone chi la apre (D19).
+#[cfg(any(windows, test))]
+pub const PULSANTE_APRI_GMAIL: &str = "apri-gmail";
+
+/// Sono arrivate mail; il tipo lo dice chi la mette (`TipoAvviso::MailNuove`).
+#[cfg(any(windows, test))]
+pub fn voce_mail(titolo: String, ora: Instant) -> Voce {
+    Voce {
+        id: ID_MAIL.into(),
+        livello: Livello::Informazione,
+        fonte: Fonte::Mail,
+        titolo,
+        dettaglio: "Apri Gmail per leggerle.".into(),
+        pulsanti: vec![Pulsante::new(PULSANTE_APRI_GMAIL, "Apri Gmail"), Pulsante::new(PULSANTE_HO_CAPITO, crate::coda::VERBO_TOGLI)],
+        creata: ora,
+        permesso: None,
+        destinazione: "panoramica",
         raggruppa_come: None,
     }
 }

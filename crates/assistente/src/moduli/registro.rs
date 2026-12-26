@@ -516,9 +516,9 @@ mod test {
         let nomi: Vec<_> = r.ordine().iter().map(|m| m.nome).collect();
         let di_prima = Registro::nuovo(&config(&["casa", "agenti", "pc", "collegamenti"]));
         if cfg!(windows) {
-            assert_eq!(ids(&r), ["agenti", "focus", "musica", "casa", "pc", "collegamenti", "agenda"]);
-            assert_eq!(nomi, ["Agenti", "Focus", "Musica", "Casa", "PC", "Collegamenti", "Agenda"]);
-            assert_eq!(ids(&di_prima), ["casa", "agenti", "focus", "musica", "pc", "collegamenti", "agenda"]);
+            assert_eq!(ids(&r), ["agenti", "focus", "musica", "casa", "pc", "collegamenti", "agenda", "mail"]);
+            assert_eq!(nomi, ["Agenti", "Focus", "Musica", "Casa", "PC", "Collegamenti", "Agenda", "Mail"]);
+            assert_eq!(ids(&di_prima), ["casa", "agenti", "focus", "musica", "pc", "collegamenti", "agenda", "mail"]);
         } else {
             assert_eq!(ids(&r), ["agenti", "focus", "casa", "pc", "collegamenti"]);
             assert_eq!(nomi, ["Agenti", "Focus", "Casa", "PC", "Collegamenti"]);
@@ -562,9 +562,9 @@ mod test {
     }
 
     /// I moduli di Windows col Focus (G2.3, C4), uguali su ogni sistema.
-    fn con_focus() -> [&'static Identita; 7] {
-        use crate::moduli::{AGENDA, AGENTI, CASA, COLLEGAMENTI, FOCUS, MUSICA, PC};
-        [&AGENTI, &FOCUS, &MUSICA, &CASA, &PC, &COLLEGAMENTI, &AGENDA]
+    fn con_focus() -> [&'static Identita; 8] {
+        use crate::moduli::{AGENDA, AGENTI, CASA, COLLEGAMENTI, FOCUS, MAIL, MUSICA, PC};
+        [&AGENTI, &FOCUS, &MUSICA, &CASA, &PC, &COLLEGAMENTI, &AGENDA, &MAIL]
     }
 
     /// G2.3 (D1, spec §6): una configurazione salvata senza il Focus lo riceve subito dopo Agenti,
@@ -572,16 +572,16 @@ mod test {
     #[test]
     fn focus_entra_dopo_agenti() {
         let r = Registro::con_moduli(&config(&["agenti", "musica", "casa", "pc", "collegamenti"]), &con_focus());
-        assert_eq!(ids(&r), ["agenti", "focus", "musica", "casa", "pc", "collegamenti", "agenda"]);
+        assert_eq!(ids(&r), ["agenti", "focus", "musica", "casa", "pc", "collegamenti", "agenda", "mail"]);
         let r = Registro::con_moduli(&config(&["collegamenti", "claude", "casa", "pc"]), &con_focus());
-        assert_eq!(ids(&r), ["collegamenti", "agenda", "agenti", "focus", "musica", "casa", "pc"]);
+        assert_eq!(ids(&r), ["collegamenti", "agenda", "mail", "agenti", "focus", "musica", "casa", "pc"]);
         // L'ordine predefinito di questo sistema: il Focus dopo Agenti, ovunque.
         assert_eq!(Registro::nuovo(&[]).ordine_id()[..2], ["agenti", "focus"]);
     }
 
     /// C8, G2.5: la pagina del Focus esiste e il Focus ha la sua scheda dopo Agenti; coi moduli di
-    /// Windows le schede dei moduli sono Agenti, Focus, Casa, PC, Collegamenti e Agenda (la Musica non
-    /// ha pagina), dopo la Panoramica.
+    /// Windows le schede dei moduli sono Agenti, Focus, Casa, PC, Collegamenti e Agenda (Musica e Mail
+    /// non hanno pagina), dopo la Panoramica.
     #[test]
     fn dock_con_focus() {
         let r = Registro::con_moduli(&[], &con_focus());

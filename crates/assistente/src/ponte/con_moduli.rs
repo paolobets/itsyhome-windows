@@ -124,6 +124,12 @@ impl Ponte {
                 self.google_modulo_da_capo(id);
                 self.agenda_segui(Instant::now());
             }
+            // Lo stesso per la Mail: i numeri e la voce.
+            #[cfg(any(windows, test))]
+            if id == crate::moduli::MAIL.id {
+                self.google_modulo_da_capo(id);
+                self.mail_segui();
+            }
             // Spento, le sue attività spariscono dalla pillola e la sua sveglia non serve più.
             let ora = Instant::now();
             self.aggiorna_umore_a(ora);
@@ -462,7 +468,7 @@ impl Ponte {
     }
 
     /// Il clic (o Invio) sul corpo di una carta senza pagina (`corpo-carta` del pannello): la
-    /// Musica porta in primo piano l'app che suona (D7). Va chiamata solo subito dopo il gesto.
+    /// Musica porta in primo piano l'app che suona (D7), la Mail apre Gmail (H3). Va chiamata solo subito dopo il gesto.
     pub fn corpo_carta(&self, modulo: &str) {
         if self.dal_velo_inerte(Instant::now()) {
             return;
@@ -470,6 +476,8 @@ impl Ponte {
         #[cfg(any(windows, test))]
         if modulo == crate::moduli::MUSICA.id {
             self.musica_in_primo_piano();
+        } else if modulo == crate::moduli::MAIL.id {
+            self.mail_corpo();
         }
         #[cfg(not(any(windows, test)))]
         let _ = modulo;
@@ -641,6 +649,8 @@ impl Ponte {
             ("focus", _) => self.focus_esegui(azione, "", ora),
             #[cfg(any(windows, test))]
             ("agenda", _) => self.agenda_azione(azione),
+            #[cfg(any(windows, test))]
+            ("mail", _) => self.mail_azione(azione),
             // Le azioni dei moduli vivi le esegue il modulo (la Musica: avvia/pausa, solo con una
             // sessione).
             _ => {
@@ -1474,7 +1484,7 @@ mod test {
         // G1 e G2.3: il Focus (ovunque) e su Windows la Musica, che il file di prima non nomina,
         // entrano subito dopo Agenti.
         let atteso: &[&str] = if cfg!(windows) {
-            &["collegamenti", "agenda", "agenti", "focus", "musica", "casa", "pc"]
+            &["collegamenti", "agenda", "mail", "agenti", "focus", "musica", "casa", "pc"]
         } else {
             &["collegamenti", "agenti", "focus", "casa", "pc"]
         };
@@ -1482,8 +1492,8 @@ mod test {
         let p = Pannello::new().expect("pannello");
         ponte.moduli_nel_pannello(&p);
         let schede: Vec<String> = p.get_schede().iter().map(|v| v.id.to_string()).collect();
-        // Le schede sono dei moduli con una pagina: la Musica no, il Focus sì (C8, G2.5).
-        let con_pagina: Vec<&str> = std::iter::once("panoramica").chain(atteso.iter().copied().filter(|m| *m != "musica")).collect();
+        // Le schede sono dei moduli con una pagina: Musica e Mail no, il Focus sì (C8, G2.5).
+        let con_pagina: Vec<&str> = std::iter::once("panoramica").chain(atteso.iter().copied().filter(|m| !matches!(*m, "musica" | "mail"))).collect();
         assert_eq!(schede, con_pagina);
         let carte: Vec<String> = p.get_moduli().iter().map(|m| m.id.to_string()).collect();
         assert_eq!(carte, atteso);
