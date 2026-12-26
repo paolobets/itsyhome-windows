@@ -50,6 +50,11 @@ pub const SEZIONE_FOCUS: i32 = 7;
 #[cfg(test)]
 pub const SEZIONE_AVVISI: i32 = 8;
 
+/// Impostazioni › Account Google (H3, Task 4, D8): file del client, collega e scollega; dopo Agenti,
+/// solo su Windows (dove c'è la cassaforte: fuori la voce non c'è, `con-focus` falso).
+#[cfg(any(windows, test))]
+pub const SEZIONE_GOOGLE: i32 = 9;
+
 /// La versione di Slint che compare in «Informazioni»; il test la tiene uguale a quella del Cargo.toml.
 pub const VERSIONE_SLINT: &str = "1.18.1";
 
@@ -70,6 +75,10 @@ pub const PUNTO_CHIAVE: Punto = Punto { sezione: SEZIONE_CLAUDE, campo: "chiave"
 /// «Accendilo» dello storico spento (H1, Task 8): l'interruttore «Storico delle attività».
 #[cfg(any(windows, test))]
 pub const PUNTO_STORICO: Punto = Punto { sezione: SEZIONE_CLAUDE, campo: "storico" };
+/// «Ricollega» della voce «Ricollega Google» (H3, Task 4): il pulsante che collega l'account; senza
+/// un file del client, quello che lo fa scegliere.
+#[cfg(any(windows, test))]
+pub const PUNTO_GOOGLE: Punto = Punto { sezione: SEZIONE_GOOGLE, campo: "collega-google" };
 /// «Aggiungi» e «Modifica» di Collegamenti: l'invito ad aggiungere un collegamento.
 pub const PUNTO_COLLEGAMENTI: Punto = Punto { sezione: SEZIONE_COLLEGAMENTI, campo: "aggiungi-collegamento" };
 

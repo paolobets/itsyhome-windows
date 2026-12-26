@@ -344,6 +344,8 @@ pub fn icona_fonte(f: Fonte) -> Image {
         // L'icona di Agenti, `>_`: la stessa della barra, della carta e della pillola (A3);
         // la stella di Claude non identifica più il modulo.
         Fonte::Claude => "agenti",
+        Fonte::Google | Fonte::Mail => "mail",
+        Fonte::Agenda => "agenda",
         Fonte::Prova => "avviso",
     })
 }

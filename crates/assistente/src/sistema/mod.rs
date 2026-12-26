@@ -21,7 +21,6 @@ pub mod browser;
 // La cassaforte dei segreti (H3, Task 1): solo Windows; fuori da Windows c'è solo nei test, col
 // finto e il controllo d'integrità.
 #[cfg(any(windows, test))]
-#[allow(dead_code)] // tolto in H3, Task 4
 pub mod cassaforte;
 pub mod inattivita;
 pub mod istanza;
@@ -39,6 +38,9 @@ pub mod primo_piano;
 pub mod radio;
 pub mod ritirata;
 pub mod schermo_intero;
+// La scelta del file del client di Google (H3, Task 4): solo Windows; nei test c'è solo il tipo, col finto.
+#[cfg(any(windows, test))]
+pub mod scegli_file;
 pub mod scorciatoie;
 pub mod servizi;
 // Il suono di un avviso senza toast (H2, Task 4): `suona()` c'è ovunque, suona solo su Windows.

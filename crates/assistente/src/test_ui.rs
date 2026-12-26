@@ -1102,10 +1102,10 @@ fn errori_in_rosa() {
     for vietato in ["Tema.caldo-", "Tema.presa-accesa", "Tema.luce-accesa", "Tema.attenzione", "Tema.bloccante"] {
         assert!(!codice.contains(vietato), "impostazioni.slint usa ancora «{vietato}»");
     }
-    // Dodici testi d'errore (elenco, conferma di rimozione, modulo, due righe dei collegamenti, il
+    // Tredici testi d'errore (elenco, conferma di rimozione, modulo, due righe dei collegamenti, il
     // loro esito, avvisi e esiti di Claude e della chiave, le due soglie, il file non salvato,
-    // «Cancella lo storico» non riuscita: H1 Task 8, SG2) e il pallino di `Stato`.
-    assert_eq!(codice.matches("Tema.errore").count(), 14, "i punti d'errore");
+    // «Cancella lo storico» non riuscita: H1 Task 8, SG2, l'esito di Account Google: H3 Task 4) e il pallino di `Stato`.
+    assert_eq!(codice.matches("Tema.errore").count(), 15, "i punti d'errore");
     assert_eq!(codice.matches("Tema.aspetta").count(), 1, "il pallino «attesa»");
     assert!(codice.matches("Tema.fatto").count() >= 2, "il pallino «ok» e l'esito della prova");
     assert!(
@@ -11757,7 +11757,7 @@ mod accessibilita {
         ElementHandle::find_by_accessible_label(f, nome).find(|e| e.accessible_role() == Some(ruolo))
     }
 
-    /// G3.5, D21: la voce «Focus» sta dopo «Isola» e «Avvisi» (H2, Task 5: nove sezioni) e
+    /// G3.5, D21: la voce «Focus» sta dopo «Isola» e «Avvisi» (H3, Task 4: dieci sezioni) e
     /// contiene «Guardiano sempre acceso», un interruttore per ognuno dei nove siti della lista, il
     /// campo «Parole tue» con l'etichetta visibile e l'aiuto (sottostringa, 2 caratteri), le scelte
     /// 3/5/10 s e 5/15/30 min. Ogni comando lo dice a Rust. Fuori da Windows (`con-focus` falso) la
@@ -11768,24 +11768,24 @@ mod accessibilita {
         let voce = di_ruolo(&f, "Focus", AccessibleRole::Tab).expect("la voce «Focus»");
         let isola = di_ruolo(&f, "Isola", AccessibleRole::Tab).expect("la voce «Isola»");
         assert_eq!(isola.accessible_item_index(), Some(0));
-        assert_eq!((voce.accessible_item_index(), voce.accessible_item_count()), (Some(2), Some(9)), "dopo Isola e Avvisi, nove sezioni");
+        assert_eq!((voce.accessible_item_index(), voce.accessible_item_count()), (Some(2), Some(10)), "dopo Isola e Avvisi, dieci sezioni");
         assert_eq!(voce.accessible_item_selected(), Some(true));
-        assert_eq!(di_ruolo(&f, "Informazioni", AccessibleRole::Tab).and_then(|e| e.accessible_item_index()), Some(8));
-        // Giro 1, m2: ↑ e ↓ nella colonna seguono l'ordine a nove (`posto-sezione` è l'inverso).
+        assert_eq!(di_ruolo(&f, "Informazioni", AccessibleRole::Tab).and_then(|e| e.accessible_item_index()), Some(9));
+        // Giro 1, m2: ↑ e ↓ nella colonna seguono l'ordine a dieci (`posto-sezione` è l'inverso).
         {
             use slint::platform::Key;
             let g = scheda_focus(true);
             g.set_sezione(3);
             super::tasto(&g, Key::Tab);
             assert_eq!(etichetta_col_fuoco(&g), "Isola");
-            let dopo: Vec<i32> = (0..9)
+            let dopo: Vec<i32> = (0..10)
                 .map(|_| {
                     super::tasto(&g, Key::DownArrow);
                     g.get_sezione()
                 })
                 .collect();
-            assert_eq!(dopo, [8, 7, 4, 0, 1, 2, 5, 6, 6], "↓ da Isola: Avvisi, Focus, Agenti, … fino a Informazioni, l'ultima");
-            for attesa in [5, 2, 1, 0, 4, 7, 8, 3, 3] {
+            assert_eq!(dopo, [8, 7, 4, 9, 0, 1, 2, 5, 6, 6], "↓ da Isola: Avvisi, Focus, Agenti, Account Google, … fino a Informazioni, l'ultima");
+            for attesa in [5, 2, 1, 0, 9, 4, 7, 8, 3, 3] {
                 super::tasto(&g, Key::UpArrow);
                 assert_eq!(g.get_sezione(), attesa, "↑ all'indietro");
             }
@@ -13040,7 +13040,7 @@ mod accessibilita {
 
     /// I pulsanti visibili di una finestra: nessuno esce dalla finestra né ha il testo accorciato.
     /// Il testo di un `Pulsante` è largo al più quanto lui meno 12: se lo tocca, è tagliato.
-    fn pulsanti_tagliati(f: &FinestraImpostazioni, larghezza: f32) -> Vec<String> {
+    pub(super) fn pulsanti_tagliati(f: &FinestraImpostazioni, larghezza: f32) -> Vec<String> {
         use i_slint_backend_testing::ElementRoot;
         let mut tagliati = Vec::new();
         for e in f.root_element().query_descendants().find_all() {
@@ -16392,17 +16392,17 @@ mod avvisi {
     }
 
     /// H2, D18: «Avvisi» sta subito dopo «Isola» e prima del Focus, su ogni sistema; Narrator la
-    /// dice «scheda 2 di 9» (col Focus), ↓ e ↑ la attraversano, `apri_alla_sezione` la apre.
+    /// dice «scheda 2 di 10» (col Focus), ↓ e ↑ la attraversano, `apri_alla_sezione` la apre.
     #[test]
     fn sezione_avvisi_dopo_isola() {
         use crate::finestra_impostazioni::{apri_alla_sezione, mostra_sezione_chiesta, SEZIONE_AVVISI};
         let f = scheda_avvisi(true);
         assert_eq!(
             schede_mostrate(&f),
-            ["Isola", "Avvisi", "Focus", "Agenti", "Casa", "Dispositivi", "Collegamenti", "Sistema", "Informazioni"]
+            ["Isola", "Avvisi", "Focus", "Agenti", "Account Google", "Casa", "Dispositivi", "Collegamenti", "Sistema", "Informazioni"]
         );
         let avvisi = di_ruolo(&f, "Avvisi", AccessibleRole::Tab).expect("la voce «Avvisi»");
-        assert_eq!((avvisi.accessible_item_index(), avvisi.accessible_item_count()), (Some(1), Some(9)), "scheda 2 di 9");
+        assert_eq!((avvisi.accessible_item_index(), avvisi.accessible_item_count()), (Some(1), Some(10)), "scheda 2 di 10");
         assert_eq!(avvisi.accessible_item_selected(), Some(true));
         assert!(avvisi.size().height >= 32.0);
         // Il contenuto: la testata, i due interruttori generali e i gruppi.
@@ -16422,6 +16422,7 @@ mod avvisi {
             "PC",
             "FOCUS",
             "SISTEMA",
+            "ACCOUNT GOOGLE",
         ] {
             assert!(testi.iter().any(|t| t == atteso), "manca «{atteso}»");
         }
@@ -16461,6 +16462,167 @@ mod avvisi {
             true
         });
         assert_eq!(vista, Some(SEZIONE_AVVISI));
+    }
+
+    /// Impostazioni › Account Google, nello stato chiesto da `prepara`, alla misura data.
+    fn scheda_google(misura: (f32, f32), prepara: impl Fn(&FinestraImpostazioni)) -> FinestraImpostazioni {
+        piattaforma_di_prova();
+        let f = FinestraImpostazioni::new().expect("impostazioni");
+        f.set_con_focus(true);
+        f.set_sezione(crate::finestra_impostazioni::SEZIONE_GOOGLE);
+        prepara(&f);
+        f.show().expect("impostazioni mostrate nel backend di prova");
+        f.window().set_size(slint::LogicalSize::new(misura.0, misura.1));
+        f.window().dispatch_event(slint::platform::WindowEvent::WindowActiveChanged(true));
+        f
+    }
+
+    fn collegata(f: &FinestraImpostazioni) {
+        f.set_google_con_client(true);
+        f.set_google_client("Scelto".into());
+        f.set_google_collegato(true);
+        f.set_google_account("paolo@example.com · Agenda ✓ · Mail ✓".into());
+    }
+
+    /// H3, D8: «Account Google» sta subito dopo Agenti e solo dove c'è `con-focus` (Windows);
+    /// testi, ruoli e nomi per Narrator, tastiera, e il pulsante che «Ricollega» chiede in ogni stato.
+    #[test]
+    fn sezione_google_si_vede_e_si_naviga() {
+        use crate::finestra_impostazioni::{PUNTO_GOOGLE, SEZIONE_GOOGLE};
+        use slint::platform::Key;
+        let pulsante = |f: &FinestraImpostazioni, nome: &str| di_ruolo(f, nome, AccessibleRole::Button);
+        let dice = |f: &FinestraImpostazioni, testo: &str| di_ruolo(f, testo, AccessibleRole::Text).is_some();
+        let grande = (720.0, 900.0);
+
+        // Senza file del client.
+        let f = scheda_google(grande, |_| {});
+        let voce = di_ruolo(&f, "Account Google", AccessibleRole::Tab).expect("la voce «Account Google»");
+        assert_eq!((voce.accessible_item_index(), voce.accessible_item_count()), (Some(4), Some(10)), "scheda 5 di 10");
+        assert_eq!(voce.accessible_item_selected(), Some(true));
+        for testo in [
+            "Agenda e numeri della Mail, in sola lettura.",
+            "File del client",
+            "Nessuno",
+            "Account",
+            "Non collegato",
+            "Si apre il browser: scegli l'account e consenti. isola non legge le tue mail: solo quante sono da leggere.",
+            "Google scriverà che isola può modificare le etichette: è il permesso più piccolo che dà i numeri. isola le legge e basta.",
+        ] {
+            assert!(dice(&f, testo), "manca «{testo}»");
+        }
+        assert_eq!(pulsante(&f, "Collega Google").expect("«Collega Google»").accessible_enabled(), Some(false), "prima il file");
+        assert!(pulsante(&f, "Scollega").is_none());
+        assert!(di_ruolo(&f, "Avvisami prima di un impegno", AccessibleRole::Combobox).is_none());
+
+        // I comandi, da tastiera: Tab porta al file, poi a «Collega Google»; Invio e Spazio premono.
+        let detti = std::rc::Rc::new(std::cell::RefCell::new(Vec::<String>::new()));
+        let ascolta = |f: &FinestraImpostazioni| {
+            let d = detti.clone();
+            f.on_google_scegli_file(move || d.borrow_mut().push("file".into()));
+            let d = detti.clone();
+            f.on_google_collega(move || d.borrow_mut().push("collega".into()));
+            let d = detti.clone();
+            f.on_google_annulla(move || d.borrow_mut().push("annulla".into()));
+            let d = detti.clone();
+            f.on_google_scollega(move || d.borrow_mut().push("scollega".into()));
+            let d = detti.clone();
+            f.on_google_cambia_avviso(move |i| d.borrow_mut().push(format!("avviso {i}")));
+            let d = detti.clone();
+            f.on_chiudi(move || d.borrow_mut().push("chiudi".into()));
+        };
+        ascolta(&f);
+        f.set_google_con_client(true);
+        f.set_google_client("Scelto".into());
+        assert!(dice(&f, "Scelto"));
+        tasto(&f, Key::Tab);
+        assert_eq!(etichetta_col_fuoco(&f), "Account Google");
+        tasto(&f, Key::Tab);
+        assert_eq!(etichetta_col_fuoco(&f), "Scegli il file del client…");
+        tasto(&f, Key::Return);
+        tasto(&f, Key::Tab);
+        assert_eq!(etichetta_col_fuoco(&f), "Collega Google");
+        tasto(&f, Key::Space);
+        // In attesa lo stesso pulsante dice «Annulla» e tiene il fuoco.
+        f.set_google_attesa(true);
+        f.set_google_account("In attesa del browser…".into());
+        assert!(pulsante(&f, "Annulla").is_some() && pulsante(&f, "Collega Google").is_none());
+        assert_eq!(etichetta_col_fuoco(&f), "Annulla");
+        tasto(&f, Key::Return);
+        assert_eq!(std::mem::take(&mut *detti.borrow_mut()), ["file", "collega", "annulla"]);
+
+        // Collegato: «Scollega» e i minuti di preavviso; il fuoco rimasto senza pulsante va alla finestra.
+        f.set_google_attesa(false);
+        collegata(&f);
+        f.invoke_google_fuoco();
+        assert!(dice(&f, "paolo@example.com · Agenda ✓ · Mail ✓"));
+        assert!(pulsante(&f, "Collega Google").is_none() && pulsante(&f, "Annulla").is_none() && pulsante(&f, "Ricollega").is_none());
+        pulsante(&f, "Scollega").expect("«Scollega»").invoke_accessible_default_action();
+        let minuti = di_ruolo(&f, "Avvisami prima di un impegno", AccessibleRole::Combobox).expect("la scelta dei minuti");
+        for (i, nome) in ["All'inizio", "5 min", "10 min", "15 min"].into_iter().enumerate() {
+            f.set_google_avviso(i as i32);
+            assert_eq!(minuti.accessible_value().as_deref(), Some(nome));
+        }
+        tasto(&f, Key::Escape);
+        assert_eq!(std::mem::take(&mut *detti.borrow_mut()), ["scollega", "chiudi"]);
+
+        // L'esito, anche il più lungo, sta intero nella sezione; e nessun pulsante è tagliato.
+        let lungo = "Scollegato da isola. Non sono riuscito a revocare l'accesso: toglilo da myaccount.google.com › Sicurezza › App di terze parti.";
+        for (larga, alta) in [(720.0, 900.0), (600.0, 900.0)] {
+            let g = scheda_google((larga, alta), |f| {
+                collegata(f);
+                f.set_google_ricollega(true);
+                f.set_google_esito(lungo.into());
+                f.set_google_esito_errore(true);
+            });
+            assert!(pulsante(&g, "Ricollega").is_some() && pulsante(&g, "Scollega").is_some());
+            for testo in [lungo, "paolo@example.com · Agenda ✓ · Mail ✓", "File del client"] {
+                let e = di_ruolo(&g, testo, AccessibleRole::Text).unwrap_or_else(|| panic!("«{testo}» a {larga}"));
+                let (a, d) = (e.absolute_position(), e.size());
+                assert!(d.width > 0.0 && d.height > 0.0 && a.x > 200.0 && a.x + d.width <= larga - 28.0 + 0.5, "«{testo}» a {larga}: {a:?} {d:?}");
+                assert!(a.y + d.height <= alta - 24.0, "«{testo}» a {larga}: {a:?} {d:?}");
+            }
+            let tagliati = super::accessibilita::pulsanti_tagliati(&g, larga);
+            assert!(tagliati.is_empty(), "{}", tagliati.join("\n"));
+        }
+
+        // «Ricollega» della voce: il fuoco va sul pulsante che serve, in ogni stato.
+        type Prepara = fn(&FinestraImpostazioni);
+        let stati: [(Prepara, &str); 3] = [
+            (|_| {}, "Scegli il file del client…"),
+            (|f| f.set_google_con_client(true), "Collega Google"),
+            (
+                |f| {
+                    collegata(f);
+                    f.set_google_ricollega(true);
+                },
+                "Ricollega",
+            ),
+        ];
+        for (prepara, atteso) in stati {
+            let g = scheda_google(grande, |f| {
+                prepara(f);
+                f.set_campo_chiesto(PUNTO_GOOGLE.campo.into());
+            });
+            slint::platform::update_timers_and_animations();
+            let _ = pulsante(&g, atteso);
+            slint::platform::update_timers_and_animations();
+            assert_eq!(etichetta_col_fuoco(&g), atteso);
+            // Come gli altri punti (`impostazioni_di_apre_il_punto_giusto`): la richiesta si dimentica.
+            i_slint_backend_testing::mock_elapsed_time(std::time::Duration::from_millis(6000));
+            assert_eq!(g.get_campo_chiesto().as_str(), "", "{atteso}: la richiesta si dimentica");
+        }
+
+        // La colonna con dieci voci sta nella finestra più bassa.
+        let bassa = scheda_google((600.0, 470.0), collegata);
+        let ultima = di_ruolo(&bassa, "Informazioni", AccessibleRole::Tab).expect("l'ultima voce");
+        let fine = ultima.absolute_position().y + ultima.size().height;
+        assert!(fine <= 470.0, "l'ultima voce finisce a {fine}");
+
+        // Fuori da Windows la voce non c'è e la sezione nemmeno.
+        let g = scheda_avvisi(false);
+        assert_eq!(schede_mostrate(&g).len(), 8);
+        g.set_sezione(SEZIONE_GOOGLE);
+        assert!(pulsante(&g, "Collega Google").is_none());
     }
 
     /// H2, D18: Invio sul «›» apre la riga sul posto e Tab ci entra (Dove, Per quanto, Suono,

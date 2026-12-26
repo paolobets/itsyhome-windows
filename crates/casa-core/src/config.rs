@@ -38,10 +38,12 @@ const CHIAVI_DISMESSE_CLAUDE: &[&str] = &["porta"];
 /// anche se qualcuno le scrive a mano o le copia dalla v2. Elenco chiuso, dalle chiavi segrete
 /// della v2 Tauri: `haToken` (il token di Home Assistant, in un ambiente o alla radice con la
 /// regola legacy, che `importa_v2` legge da sé: sta nel portachiavi) e `notifRegistration`
-/// (`webhookId` e `pushSecret` delle notifiche della v2, che la v3 non usa). Le altre chiavi
+/// (`webhookId` e `pushSecret` delle notifiche della v2, che la v3 non usa); per l'account Google
+/// (H3) i nomi che un token o il segreto del client avrebbero qui: stanno solo nella cassaforte,
+/// l'access token solo in memoria. Le altre chiavi
 /// segrete della v3 (la chiave da amministratore, il segreto degli hook) stanno solo nel
 /// portachiavi e non hanno mai avuto una chiave in questo file.
-const CHIAVI_SEGRETE: &[&str] = &["haToken", "notifRegistration"];
+const CHIAVI_SEGRETE: &[&str] = &["haToken", "notifRegistration", "refreshToken", "accessToken", "clientSecret"];
 
 /// Toglie le [`CHIAVI_SEGRETE`] da ogni `extra` della configurazione.
 fn togli_segreti(c: &mut Config) {
@@ -68,6 +70,7 @@ fn togli_segreti(c: &mut Config) {
     togli(&mut c.avvisi.extra);
     c.avvisi.regole.retain(|k, _| !CHIAVI_SEGRETE.contains(&k.as_str()));
     c.avvisi.regole.values_mut().for_each(|r| togli(&mut r.extra));
+    togli(&mut c.google.extra);
 }
 
 /// Le voci di un elenco ricostruito da capo (`nuove`) più quelle di `vecchie` che questa versione
@@ -214,6 +217,9 @@ pub struct Config {
     /// Le regole degli avvisi (H2): un file di prima, senza la chiave, si legge di serie.
     #[serde(deserialize_with = "o_predefinito")]
     pub avvisi: ConfigAvvisi,
+    /// L'account Google (H3): un file di prima, senza la chiave, si legge scollegato.
+    #[serde(deserialize_with = "o_predefinito")]
+    pub google: ConfigGoogle,
     /// Le chiavi della radice che questa versione non conosce (H1.a).
     #[serde(flatten)]
     pub extra: Extra,
@@ -446,6 +452,70 @@ pub struct ConfigRegola {
     pub extra: Extra,
 }
 
+/// L'account Google (H3). Nessun segreto: il refresh token e il segreto del client stanno nella
+/// cassaforte, l'access token solo in memoria.
+#[derive(Serialize, Deserialize, Clone, PartialEq)]
+#[serde(rename_all = "camelCase", default)]
+pub struct ConfigGoogle {
+    /// Dal file del client scelto da Paolo; vuoto = nessun file.
+    #[serde(deserialize_with = "o_predefinito")]
+    pub client_id: String,
+    #[serde(deserialize_with = "o_predefinito")]
+    pub collegato: bool,
+    /// Solo per mostrarla; vuota se scollegato.
+    #[serde(deserialize_with = "o_predefinito")]
+    pub email: String,
+    /// Ciò che Google ha concesso davvero (D6).
+    #[serde(deserialize_with = "o_predefinito")]
+    pub agenda: bool,
+    #[serde(deserialize_with = "o_predefinito")]
+    pub mail: bool,
+    /// Secondi Unix dell'ultimo collegamento.
+    #[serde(deserialize_with = "o_predefinito")]
+    pub collegato_il: i64,
+    /// Quanti minuti prima di un impegno si avvisa: 0, 5, 10 o 15; ogni altro valore è 10.
+    #[serde(deserialize_with = "o_avviso_min")]
+    pub avviso_min: u32,
+    /// Le chiavi che questa versione non conosce (H1.a).
+    #[serde(flatten)]
+    pub extra: Extra,
+}
+
+/// I minuti di preavviso di serie, anche quando il valore salvato non è fra quelli ammessi.
+const AVVISO_MIN: u32 = 10;
+
+fn o_avviso_min<'de, D: Deserializer<'de>>(d: D) -> Result<u32, D::Error> {
+    let v = Value::deserialize(d)?;
+    Ok(serde_json::from_value(v).ok().filter(|m| matches!(m, 0 | 5 | 10 | 15)).unwrap_or(AVVISO_MIN))
+}
+
+impl Default for ConfigGoogle {
+    fn default() -> ConfigGoogle {
+        ConfigGoogle {
+            client_id: String::new(),
+            collegato: false,
+            email: String::new(),
+            agenda: false,
+            mail: false,
+            collegato_il: 0,
+            avviso_min: AVVISO_MIN,
+            extra: Extra::new(),
+        }
+    }
+}
+
+/// A mano (H3, D20): l'email è un dato personale, e in `extra` non si sa che cosa ci sia.
+impl std::fmt::Debug for ConfigGoogle {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ConfigGoogle")
+            .field("collegato", &self.collegato)
+            .field("agenda", &self.agenda)
+            .field("mail", &self.mail)
+            .field("avviso_min", &self.avviso_min)
+            .finish_non_exhaustive()
+    }
+}
+
 /// Una mappa id → regola in cui si scarta solo la voce che non è un oggetto; un valore che non è
 /// una mappa vale vuoto.
 fn regole_tolleranti<'de, D: Deserializer<'de>>(d: D) -> Result<BTreeMap<String, ConfigRegola>, D::Error> {
@@ -582,6 +652,7 @@ impl Default for Config {
             panoramica: String::new(),
             focus: ConfigFocus::default(),
             avvisi: ConfigAvvisi::default(),
+            google: ConfigGoogle::default(),
             extra: Extra::new(),
         }
     }
@@ -822,7 +893,8 @@ pub fn importa_v2(v2: &Path, segreti: &dyn Segreti) -> Result<Option<Config>, St
         panoramica: String::new(),
         // Né il Focus: tutto di serie.
         focus: ConfigFocus::default(),
-        // Né le regole degli avvisi: di serie.
+        // Né l'account Google né le regole degli avvisi: di serie.
+        google: ConfigGoogle::default(),
         avvisi: ConfigAvvisi::default(),
         // Nessuna chiave della v2 si porta in `assistente.json` (i token restano fuori).
         extra: Extra::new(),
@@ -874,7 +946,7 @@ mod test {
         v.as_object().unwrap().keys().cloned().collect()
     }
 
-    const LIVELLI: [&str; 11] = [
+    const LIVELLI: [&str; 12] = [
         "",
         "/claude",
         "/claude/ultimoCinqueOre",
@@ -886,6 +958,7 @@ mod test {
         "/focus/oggi",
         "/focus/corsa",
         "/focus/modalita/0",
+        "/google",
     ];
 
     /// H1-15: una versione più nuova ha scritto chiavi che questa non conosce; leggere e salvare
@@ -910,7 +983,8 @@ mod test {
                 "oggi": { "data": "2026-12-16", "fermate": 2 },
                 "corsa": { "id": "studio", "fineMs": 1_000, "durataMs": 500 },
                 "modalita": [{ "id": "lavoro", "minuti": 90, "blocca": true }]
-            }
+            },
+            "google": { "clientId": "123.apps.googleusercontent.com", "collegato": true, "avvisoMin": 15 }
         });
         for livello in LIVELLI {
             json.pointer_mut(livello).unwrap().as_object_mut().unwrap().insert("futuro".into(), futuro());
@@ -989,10 +1063,11 @@ mod test {
                 "environments", "activeEnvId", "favorites", "hiddenEntities", "roomOrder", "deviceOrder",
                 "areaIcons", "camerasEnabled", "launchAtLogin", "mostraIconaBarra", "importataDaV2",
                 "collegamenti", "meteoEntita", "latoSinistro", "latoDestro", "schermo", "volumeRotella",
-                "avvisiBt", "btAvvisati", "claude", "moduli", "panoramica", "focus", "avvisi",
+                "avvisiBt", "btAvvisati", "claude", "moduli", "panoramica", "focus", "avvisi", "google",
             ])
         );
         assert_eq!(chiavi(&v["avvisi"]), attese(&["notificheWindows", "suoni", "regole"]));
+        assert_eq!(chiavi(&v["google"]), attese(&["clientId", "collegato", "email", "agenda", "mail", "collegatoIl", "avvisoMin"]));
         assert_eq!(
             chiavi(&v["claude"]),
             attese(&[
@@ -1083,6 +1158,7 @@ mod test {
                 "corsa": { "id": "studio", "fineMs": 1_000, "durataMs": 500 },
                 "modalita": [{ "id": "lavoro", "minuti": 90 }]
             },
+            "google": { "collegato": true },
             "futuro": futuro()
         });
         for livello in LIVELLI.iter().filter(|l| !l.is_empty()) {
@@ -1274,6 +1350,7 @@ mod test {
             &mut c.focus.guardiano.extra,
             &mut c.focus.oggi.extra,
             &mut c.focus.modalita[0].extra,
+            &mut c.google.extra,
         ];
         for e in &mut livelli {
             e.insert("haToken".into(), segreto());
@@ -1288,6 +1365,61 @@ mod test {
         assert!(!testo.contains("haToken") && !testo.contains("tok-in-memoria"), "{testo}");
         assert!(testo.contains("futuro"), "{testo}");
         assert_eq!(c.extra.get("haToken"), Some(&segreto()), "`salva` non cambia la configurazione in memoria");
+    }
+
+    /// H3, Task 4: ogni campo di `google` si legge da solo, i minuti fuori da 0/5/10/15 valgono 10,
+    /// le chiavi sconosciute restano.
+    #[test]
+    fn google_tollerante_e_conservato() {
+        let (c, _) = giro(&json!({ "favorites": ["light.a"] }));
+        assert_eq!(c.google, ConfigGoogle::default());
+        assert_eq!((c.google.avviso_min, c.google.collegato, c.google.client_id.as_str()), (10, false, ""));
+        let (c, salvato) = giro(&json!({ "google": {
+            "clientId": 7, "collegato": "si", "email": ["x"], "agenda": 1, "mail": true, "collegatoIl": "ieri",
+            "avvisoMin": 7, "futuro": futuro()
+        } }));
+        assert_eq!(c.google, ConfigGoogle { mail: true, extra: c.google.extra.clone(), ..ConfigGoogle::default() });
+        assert_eq!(salvato.pointer("/google/futuro"), Some(&futuro()));
+        assert_eq!(salvato.pointer("/google/avvisoMin"), Some(&json!(10)));
+        for (scritto, letto) in [(json!(0), 0), (json!(5), 5), (json!(10), 10), (json!(15), 15), (json!(-5), 10), (json!("5"), 10), (json!(5.5), 10), (json!(null), 10)] {
+            assert_eq!(giro(&json!({ "google": { "avvisoMin": scritto } })).0.google.avviso_min, letto, "{scritto}");
+        }
+        let (c, _) = giro(&json!({ "google": 5, "favorites": ["light.a"] }));
+        assert_eq!((c.google, c.favorites.len()), (ConfigGoogle::default(), 1));
+    }
+
+    /// H3-5: un token o un segreto scritto a mano in `google` sparisce al salvataggio.
+    #[test]
+    fn google_senza_chiavi_segrete() {
+        let (_, salvato) = giro(&json!({ "google": {
+            "clientId": "123.apps.googleusercontent.com", "refreshToken": "tok-finto", "accessToken": "tok-finto",
+            "clientSecret": "tok-finto", "futuro": 1
+        } }));
+        assert!(!salvato.to_string().contains("tok-finto"), "{salvato:#}");
+        assert_eq!(salvato.pointer("/google/futuro"), Some(&json!(1)));
+        assert_eq!(salvato.pointer("/google/clientId"), Some(&json!("123.apps.googleusercontent.com")));
+        // Messe in memoria dopo la lettura.
+        let mut c = Config::default();
+        for chiave in ["refreshToken", "accessToken", "clientSecret"] {
+            c.google.extra.insert(chiave.into(), json!("tok-finto"));
+        }
+        let d = tempfile::tempdir().unwrap();
+        ConfigStore::apri(d.path()).salva(&c).unwrap();
+        assert!(!std::fs::read_to_string(d.path().join("assistente.json")).unwrap().contains("tok-finto"));
+    }
+
+    /// H3, D20: l'email non esce dal `Debug`, né da sola né con tutta la configurazione.
+    #[test]
+    fn debug_config_senza_email() {
+        let google = ConfigGoogle { email: "paolo@example.com".into(), client_id: "123-finto".into(), collegato: true, ..ConfigGoogle::default() };
+        let mut c = Config { google, ..Config::default() };
+        c.google.extra.insert("futuro".into(), json!("ignoto-finto"));
+        for testo in [format!("{c:?}"), format!("{:#?}", c.google)] {
+            assert!(testo.contains("ConfigGoogle") && testo.contains("collegato: true"), "{testo}");
+            for no in ["paolo", "example.com", "123-finto", "ignoto-finto"] {
+                assert!(!testo.contains(no), "{no}");
+            }
+        }
     }
 
     /// Giro 1 (M5): gli elenchi delle chiavi note di `focus_tollerante` e `guardiano_tollerante`

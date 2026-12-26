@@ -18,6 +18,8 @@
 //   apre la riga sul posto (Dove, Per quanto, Suono, Anche durante il Focus, Testo nella
 //   notifica). Il permesso ha «Dove» fisso («Pillola, sempre»): nessuna scelta lo nasconde.
 // - Agenti (era «Claude»): il collegamento con Claude Code, la chiave da amministratore e gli avvisi.
+// - Account Google (H3, Task 4; solo su Windows): il file del client, «Collega Google» (che in attesa
+//   del browser dice «Annulla»), «Scollega», l'esito e quanto prima avvisare di un impegno.
 // - Sistema: «Avvia con il sistema» e «Mostra l'icona nell'area di notifica» (spenta di serie).
 // - Informazioni: nome, versione, «© Paolo Bets», il riquadro AboutSlint (la licenza Slint
 //   royalty-free 2.0, punto 2(a), chiede proprio quel widget in una schermata «Informazioni») e
@@ -749,7 +751,7 @@ export component FinestraImpostazioni inherits Window {
     // Quanti errori dicono i dettagli tecnici (uno per riga): lo conta Rust.
     in property <int> errori-registrati;
     // Il campo da mettere a fuoco quando la finestra si apre su un punto («Impostazioni di …»):
-    // «aggiungi-casa», «collega-claude», «chiave», «aggiungi-collegamento». Chi lo prende lo azzera.
+    // «aggiungi-casa», «collega-claude», «chiave», «aggiungi-collegamento», «collega-google». Chi lo prende lo azzera.
     in-out property <string> campo-chiesto;
     // Esito di «Prova connessione» e suo tono: lo scrive Rust.
     in-out property <string> esito-prova;
@@ -847,6 +849,29 @@ export component FinestraImpostazioni inherits Window {
     callback cambia-parole(string);
     callback cambia-respiro(int);
     callback cambia-permesso(int);
+    // Impostazioni › Account Google (H3, Task 4, D8): c'è dove c'è `con-focus` (Windows). Rust scrive
+    // testi e stato; i comandi non portano dati. `google-ricollega`: collegato, ma l'accesso non vale
+    // più o manca un permesso. `google-avviso`: posizione fra 0, 5, 10 e 15 minuti.
+    in property <string> google-client: "Nessuno";
+    in property <bool> google-con-client;
+    in property <string> google-account: "Non collegato";
+    in property <bool> google-collegato;
+    in property <bool> google-ricollega;
+    in property <bool> google-attesa;
+    in property <string> google-esito;
+    in property <bool> google-esito-errore;
+    in property <int> google-avviso: 2;
+    callback google-scegli-file();
+    callback google-collega();
+    callback google-annulla();
+    callback google-scollega();
+    callback google-cambia-avviso(int);
+    // Il pulsante col fuoco è sparito (collegato, scollegato): il fuoco torna alla finestra.
+    public function google-fuoco() {
+        if (sezione == 9) {
+            radice.focus();
+        }
+    }
     // Impostazioni › Avvisi (H2, Task 5, D18): le righe per tipo (le scrive Rust da
     // `avvisi::righe`), i due interruttori generali e il «Suoni» solo dove il sistema regge i
     // suoni (Windows). Ogni scelta va a Rust, che la controlla, la salva subito e riscrive le righe.
@@ -945,16 +970,17 @@ export component FinestraImpostazioni inherits Window {
 
     // Gli identificativi delle sezioni (non cambiano): 0 Home Assistant, 1 Dispositivi, 2
     // Collegamenti, 3 Isola, 4 Agenti (Claude Code e le chiavi), 5 Sistema, 6 Informazioni, 7 Focus
-    // (G3.5, solo con `con-focus`), 8 Avvisi (H2, Task 5, D18: ovunque).
+    // (G3.5, solo con `con-focus`), 8 Avvisi (H2, Task 5, D18: ovunque), 9 Account Google (H3, D8:
+    // solo con `con-focus`, cioè su Windows).
     in-out property <int> sezione: 0;
-    property <[string]> nomi-sezioni: ["Casa", "Dispositivi", "Collegamenti", "Isola", "Agenti", "Sistema", "Informazioni", "Focus", "Avvisi"];
+    property <[string]> nomi-sezioni: ["Casa", "Dispositivi", "Collegamenti", "Isola", "Agenti", "Sistema", "Informazioni", "Focus", "Avvisi", "Account Google"];
     // L'ordine in cui si mostrano (Giro grafico, Task 11b, voce 8A: per frequenza): Isola, subito
-    // dopo Avvisi (D18) e, dove c'è, Focus (D21); sotto «MODULI» Agenti, Casa, Dispositivi,
-    // Collegamenti; poi, dopo un filo, Sistema e Informazioni. `posto-sezione` è l'inverso: il
-    // posto di ogni identificativo (senza Focus, il 7 non si mostra mai: il suo posto è quello di
-    // Isola).
-    property <[int]> ordine-sezioni: con-focus ? [3, 8, 7, 4, 0, 1, 2, 5, 6] : [3, 8, 4, 0, 1, 2, 5, 6];
-    property <[int]> posto-sezione: con-focus ? [4, 5, 6, 0, 3, 7, 8, 2, 1] : [3, 4, 5, 0, 2, 6, 7, 0, 1];
+    // dopo Avvisi (D18) e, dove c'è, Focus (D21); sotto «MODULI» Agenti, Account Google
+    // (dove c'è), Casa, Dispositivi, Collegamenti; poi, dopo un filo, Sistema e Informazioni. `posto-sezione` è l'inverso: il
+    // posto di ogni identificativo (senza Focus, 7 e 9 non si mostrano mai: il loro posto è
+    // quello di Isola).
+    property <[int]> ordine-sezioni: con-focus ? [3, 8, 7, 4, 9, 0, 1, 2, 5, 6] : [3, 8, 4, 0, 1, 2, 5, 6];
+    property <[int]> posto-sezione: con-focus ? [5, 6, 7, 0, 3, 8, 9, 2, 1, 4] : [3, 4, 5, 0, 2, 6, 7, 0, 1, 0];
     // Avvisi: la riga da cui il fuoco riparte quando Esc la chiude (il suo «›») e la richiesta.
     property <string> avviso-fuoco;
     property <int> richiesta-avviso;
@@ -1021,7 +1047,8 @@ export component FinestraImpostazioni inherits Window {
     preferred-width: 720px;
     preferred-height: 520px;
     min-width: 600px;
-    min-height: 420px;
+    // La colonna delle sezioni non scorre: con dieci voci (Windows) finisce entro 470.
+    min-height: 470px;
     default-font-family: Tema.carattere;
     default-font-weight: 500;
     background: Tema.nero;
@@ -2730,6 +2757,116 @@ export component FinestraImpostazioni inherits Window {
                             attivo: focus-acceso;
                             scelto(i) => { root.cambia-permesso(i == 1 ? 15 : i == 2 ? 30 : 5); }
                             fuoco-preso => { scheda-focus.porta-in-vista(self.y, self.height); }
+                        }
+                    }
+                }
+
+                // ─── Account Google (H3, Task 4) ───
+                if sezione == 9 && con-focus: google := Scorrevole {
+                    alto-contenuto: colonna-google.preferred-height + 8px;
+
+                    colonna-google := VerticalLayout {
+                        width: parent.width;
+                        alignment: start;
+                        spacing: 8px;
+
+                        Testata {
+                            titolo: "Account Google";
+                            spiegazione: "Agenda e numeri della Mail, in sola lettura.";
+                        }
+
+                        card-client := CardRiga {
+                            titolo: "File del client";
+                            descrizione: google-client;
+
+                            Bottone {
+                                testo: "Scegli il file del client…";
+                                tipo: google-con-client ? TipoPulsante.neutro : TipoPulsante.azione;
+                                chiede-fuoco: campo-chiesto == "collega-google" && !google-con-client;
+                                premuto => { root.google-scegli-file(); }
+                                fuoco-preso => {
+                                    campo-chiesto = "";
+                                    google.porta-in-vista(card-client.y, card-client.height);
+                                }
+                            }
+                        }
+
+                        card-account := CardRiga {
+                            titolo: "Account";
+                            descrizione: google-account;
+
+                            // Uno sotto l'altro: a finestra stretta l'account resta leggibile.
+                            VerticalLayout {
+                                spacing: 6px;
+
+                                if google-collegato && !google-attesa: HorizontalLayout {
+                                    alignment: end;
+
+                                    Bottone {
+                                        testo: "Scollega";
+                                        premuto => { root.google-scollega(); }
+                                        fuoco-preso => { google.porta-in-vista(card-account.y, card-account.height); }
+                                    }
+                                }
+
+                                // Un pulsante solo che cambia testo: premuto, tiene il fuoco.
+                                if google-attesa || google-ricollega || !google-collegato: HorizontalLayout {
+                                    alignment: end;
+
+                                    Bottone {
+                                        testo: google-attesa ? "Annulla" : google-ricollega ? "Ricollega" : "Collega Google";
+                                        tipo: google-attesa ? TipoPulsante.neutro : TipoPulsante.azione;
+                                        inerte: !google-con-client;
+                                        focalizzabile: google-con-client;
+                                        chiede-fuoco: campo-chiesto == "collega-google" && google-con-client;
+                                        premuto => {
+                                            if (google-attesa) {
+                                                root.google-annulla();
+                                            } else {
+                                                root.google-collega();
+                                            }
+                                        }
+                                        fuoco-preso => {
+                                            campo-chiesto = "";
+                                            google.porta-in-vista(card-account.y, card-account.height);
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        // Sotto la card che l'ha prodotto, prima delle spiegazioni.
+                        if google-esito != "": Text {
+                            text: google-esito;
+                            wrap: word-wrap;
+                            font-size: Tema.testo-corpo;
+                            color: google-esito-errore ? Tema.errore : Tema.testo-2;
+                        }
+
+                        if google-attesa || google-ricollega || !google-collegato: VerticalLayout {
+                            spacing: 6px;
+
+                            Text {
+                                text: "Si apre il browser: scegli l'account e consenti. isola non legge le tue mail: solo quante sono da leggere.";
+                                wrap: word-wrap;
+                                font-size: Tema.testo-corpo;
+                                color: Tema.testo-2;
+                            }
+
+                            Text {
+                                text: "Google scriverà che isola può modificare le etichette: è il permesso più piccolo che dà i numeri. isola le legge e basta.";
+                                wrap: word-wrap;
+                                font-size: Tema.testo-corpo;
+                                color: Tema.testo-2;
+                            }
+                        }
+
+                        if google-collegato: RigaScelta {
+                            titolo: "Avvisami prima di un impegno";
+                            voci: ["All'inizio", "5 min", "10 min", "15 min"];
+                            indice: google-avviso;
+                            scelto(i) => { root.google-cambia-avviso(i); }
+                            fuoco-preso => { google.porta-in-vista(self.y, self.height); }
                         }
                     }
                 }

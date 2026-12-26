@@ -161,6 +161,14 @@ fn main() -> Result<(), slint::PlatformError> {
         avvio::cartella_locale(std::env::var_os(avvio::VAR_CARTELLA)),
         Box::new(sistema::appunti::AppuntiWin),
     );
+    // L'account Google (H3, Task 4, solo Windows): cassaforte nei dati locali, scelta del file con la
+    // finestra di Windows, attese e rete su un thread loro.
+    #[cfg(windows)]
+    ponte.google_usa(
+        std::sync::Arc::new(sistema::cassaforte::CassaforteWindows::nuova(&avvio::cartella_locale(std::env::var_os(avvio::VAR_CARTELLA)))),
+        Box::new(sistema::scegli_file::scegli_json),
+        Box::new(ponte::con_google::avvia_lavoro),
+    );
     // La Musica (G1.4, solo Windows): il servizio media parte ora se è accesa nelle Impostazioni.
     #[cfg(windows)]
     ponte.avvia_musica();

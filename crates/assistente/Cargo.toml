@@ -109,6 +109,9 @@ windows = { version = "0.62.2", features = [
     "Media_Control",
     "Storage_Streams",
     "Graphics_Imaging",
+    # La scelta del file del client di Google (H3, Task 4): `IFileOpenDialog` e il filtro `*.json`.
+    "Win32_UI_Shell",
+    "Win32_UI_Shell_Common",
 ] }
 # `#[implement]` (callback COM di Core Audio): la macro scrive `::windows_core`, quindi serve come
 # dipendenza diretta (stessa versione di `windows`, già nel Cargo.lock).

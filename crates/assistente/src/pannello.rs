@@ -73,7 +73,7 @@ thread_local! {
 }
 
 /// Le icone che Rust passa all'interfaccia: un solo elenco, nome e SVG insieme.
-const ICONE_SVG: [(&str, &[u8]); 29] = [
+const ICONE_SVG: [(&str, &[u8]); 31] = [
     ("panoramica", include_bytes!("../assets/icone/panoramica.svg")),
     // Il modulo Agenti (ridisegno F1): il terminale di Lucide (ISC).
     ("agenti", include_bytes!("../assets/icone/lucide/terminal.svg")),
@@ -119,6 +119,9 @@ const ICONE_SVG: [(&str, &[u8]); 29] = [
     // «+» di «Aggiungi» (Lucide «plug» e «plus», ISC), distinte dalla catena dei Collegamenti.
     ("spina", include_bytes!("../assets/icone/lucide/plug.svg")),
     ("piu", include_bytes!("../assets/icone/lucide/plus.svg")),
+    // L'Agenda e la Mail (H3; Lucide «calendar» e «mail», ISC); la busta è anche dell'account Google.
+    ("agenda", include_bytes!("../assets/icone/lucide/calendar.svg")),
+    ("mail", include_bytes!("../assets/icone/lucide/mail.svg")),
     // Un'icona che non disegna nulla, per i posti dove un'azione non ne ha una. Non si lascia
     // l'`Image` vuota: in Slint un'immagine vuota non è uguale a se stessa, e una riga che la
     // contiene risulterebbe sempre cambiata (e sempre riscritta).
@@ -986,6 +989,10 @@ mod test {
         for (nome, _) in ICONE_SVG {
             let dimensioni = icona(nome).size();
             assert!(dimensioni.width > 0 && dimensioni.height > 0, "icona {nome}");
+        }
+        // Le icone delle voci di Google (H3): Agenda e Mail.
+        for nome in ["agenda", "mail"] {
+            assert!(icona(nome).size().width > 0, "icona {nome}");
         }
         // Le icone della pagina Casa (F3) sono ognuna la sua, e nessuna l'icona che non disegna.
         assert!(icona("spegni") != icona("luce") && icona("stella") != icona("luce") && icona("spegni") != icona("nessuna"));

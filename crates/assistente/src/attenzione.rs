@@ -60,18 +60,28 @@ pub enum Fonte {
     Pc,
     /// Claude Code (M3).
     Claude,
+    /// L'account Google (H3, D18): solo su Windows, come Agenda e Mail.
+    #[cfg_attr(not(windows), allow(dead_code))]
+    Google,
+    #[allow(dead_code)] // tolto in H3, Task 5
+    Agenda,
+    #[allow(dead_code)] // tolto in H3, Task 7
+    Mail,
     Prova,
 }
 
 impl Fonte {
     /// Il modulo del pannello a cui la voce appartiene (`moduli::disponibili`): il suo nome va sotto le
-    /// voci «In attesa» («Aspetta te · Agenti») e la voce alza il tono della sua carta. «prova»
-    /// non è un modulo (`Registro::nome` dice «Prova»).
+    /// voci «In attesa» («Aspetta te · Agenti») e la voce alza il tono della sua carta. «google» e
+    /// «prova» non sono moduli (`Registro::nome` dice «Google» e «Prova»).
     pub fn modulo(self) -> &'static str {
         match self {
             Fonte::Casa => "casa",
             Fonte::Pc => "pc",
             Fonte::Claude => "agenti",
+            Fonte::Google => "google",
+            Fonte::Agenda => "agenda",
+            Fonte::Mail => "mail",
             Fonte::Prova => "prova",
         }
     }
@@ -595,6 +605,30 @@ pub fn voce_notifica(id: &str, titolo: &str, messaggio: &str, ora: Instant) -> V
         permesso: None,
         destinazione: "casa",
         raggruppa_come: Some(RAGGRUPPA_NOTIFICA.into()),
+    }
+}
+
+/// La voce «Ricollega Google» (H3, D18): il tipo lo dice chi la mette (`TipoAvviso::GoogleRicollega`).
+#[cfg(any(windows, test))]
+pub const ID_GOOGLE_RICOLLEGA: &str = "google.ricollega";
+/// «Ricollega»: apre Impostazioni › Account Google sul pulsante che collega.
+#[cfg(any(windows, test))]
+pub const PULSANTE_RICOLLEGA: &str = "ricollega";
+
+/// L'accesso a Google non vale più (H3-13): si ricollega dalle Impostazioni.
+#[cfg(any(windows, test))]
+pub fn voce_google_ricollega(ora: Instant) -> Voce {
+    Voce {
+        id: ID_GOOGLE_RICOLLEGA.into(),
+        livello: Livello::Attenzione,
+        fonte: Fonte::Google,
+        titolo: "Ricollega Google".into(),
+        dettaglio: "L'accesso a Google è scaduto o è stato tolto.".into(),
+        pulsanti: vec![Pulsante::new(PULSANTE_RICOLLEGA, "Ricollega"), Pulsante::new(PULSANTE_HO_CAPITO, crate::coda::VERBO_TOGLI)],
+        creata: ora,
+        permesso: None,
+        destinazione: "coda",
+        raggruppa_come: None,
     }
 }
 

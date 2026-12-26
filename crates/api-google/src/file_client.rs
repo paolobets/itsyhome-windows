@@ -34,15 +34,21 @@ pub enum ErroreFile {
     NonDiGoogle,
 }
 
-impl std::fmt::Display for ErroreFile {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(match self {
+impl ErroreFile {
+    pub fn frase(self) -> &'static str {
+        match self {
             ErroreFile::TroppoGrande => "Il file è troppo grande per essere quello del client.",
             ErroreFile::NonJson => "Il file non è un JSON leggibile.",
             ErroreFile::NonDesktop => "Non è il file di un client «App desktop»: creane uno di quel tipo nella Console di Google.",
             ErroreFile::IdNonValido => "L'id del client nel file non è valido.",
             ErroreFile::NonDiGoogle => "Gli indirizzi nel file non sono quelli di Google.",
-        })
+        }
+    }
+}
+
+impl std::fmt::Display for ErroreFile {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.frase())
     }
 }
 

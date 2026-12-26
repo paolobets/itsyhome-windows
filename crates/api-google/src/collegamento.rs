@@ -72,9 +72,9 @@ pub enum ErroreCollegamento {
     Casuale,
 }
 
-impl std::fmt::Display for ErroreCollegamento {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(match self {
+impl ErroreCollegamento {
+    pub fn frase(self) -> &'static str {
+        match self {
             ErroreCollegamento::Annullato => "Collegamento interrotto.",
             ErroreCollegamento::Rifiutato => "Hai annullato il collegamento.",
             ErroreCollegamento::NonCompletato => "Google non ha completato il collegamento. Riprova.",
@@ -84,7 +84,13 @@ impl std::fmt::Display for ErroreCollegamento {
             }
             ErroreCollegamento::Porta => "Non riesco ad aprire una porta locale per il collegamento.",
             ErroreCollegamento::Casuale => "Il sistema non mi dà numeri casuali: non posso collegare l'account.",
-        })
+        }
+    }
+}
+
+impl std::fmt::Display for ErroreCollegamento {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.frase())
     }
 }
 

@@ -26,20 +26,26 @@
 //! (errore, scritto nel log).
 
 /// Apre `url` nel browser predefinito. L'errore è per i dettagli tecnici.
-#[cfg(windows)]
 pub fn apri(url: &str) -> Result<(), String> {
     if !ammesso(url) {
         return Err("indirizzo non ammesso".into());
     }
+    lancia(url)
+}
+
+/// Nei test nessun lancio vero, qualunque sia l'indirizzo (H3, Task 4).
+#[cfg(test)]
+fn lancia(_url: &str) -> Result<(), String> {
+    Err("nessun browser nei test".into())
+}
+
+#[cfg(all(windows, not(test)))]
+fn lancia(url: &str) -> Result<(), String> {
     shell_execute(url)
 }
 
-/// Apre `url` nel browser predefinito. L'errore è per i dettagli tecnici.
-#[cfg(not(windows))]
-pub fn apri(url: &str) -> Result<(), String> {
-    if !ammesso(url) {
-        return Err("indirizzo non ammesso".into());
-    }
+#[cfg(all(not(windows), not(test)))]
+fn lancia(url: &str) -> Result<(), String> {
     let comando = if cfg!(target_os = "macos") { "open" } else { "xdg-open" };
     let mut figlio = std::process::Command::new(comando)
         .arg(url)
@@ -127,11 +133,14 @@ pub fn uri(p: PaginaWindows) -> &'static str {
 /// Apre una pagina di Windows con `ShellExecuteW` sul suo URI fisso. L'errore è per i log.
 #[cfg(windows)]
 pub fn apri_pagina(p: PaginaWindows) -> Result<(), String> {
+    #[cfg(test)]
+    return lancia(uri(p));
+    #[cfg(not(test))]
     shell_execute(uri(p))
 }
 
 /// `ShellExecuteW` col verbo «open» (browser o pagina di Windows).
-#[cfg(windows)]
+#[cfg(all(windows, not(test)))]
 fn shell_execute(cosa: &str) -> Result<(), String> {
     use windows_sys::Win32::UI::Shell::ShellExecuteW;
     use windows_sys::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
@@ -207,6 +216,13 @@ mod test {
         for no in ["ms-settings:bluetooth", "ms-availablenetworks:", "file:///C:/x", "javascript:alert(1)", "calc.exe", "https://a b", "https://a\"b", "HTTPS://maiuscolo"] {
             assert!(!ammesso(no), "{no}");
         }
+    }
+
+    /// H3, Task 4: nei test nessun browser vero, nemmeno per un indirizzo ammesso.
+    #[test]
+    fn nei_test_nessun_browser() {
+        assert_eq!(apri("https://accounts.google.com/"), Err("nessun browser nei test".into()));
+        assert_eq!(apri("ms-settings:bluetooth"), Err("indirizzo non ammesso".into()), "prima il controllo");
     }
 
     #[test]

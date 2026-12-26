@@ -2362,7 +2362,7 @@ mod test {
                 Fonte::Claude => "agenti",
                 Fonte::Casa => "casa",
                 Fonte::Pc => "pc",
-                Fonte::Prova => "coda",
+                Fonte::Google | Fonte::Agenda | Fonte::Mail | Fonte::Prova => "coda",
             },
             raggruppa_come: None,
         }

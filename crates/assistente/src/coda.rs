@@ -446,7 +446,7 @@ mod test {
     /// `VERBO_TOGLI`. L'id del pulsante non cambia (lo ascoltano i gestori).
     #[test]
     fn un_verbo_solo_per_togliere() {
-        use crate::attenzione::{voce_notifica, SorveglianzaBatteria, PULSANTE_ARCHIVIA, PULSANTE_HO_CAPITO};
+        use crate::attenzione::{voce_google_ricollega, voce_notifica, SorveglianzaBatteria, PULSANTE_ARCHIVIA, PULSANTE_HO_CAPITO};
         use crate::claude::{voce_decisione_tardiva, voce_terminale_mancante, voce_terminale_rifiutato};
         use crate::pc_stats::{LetturaBatteria, StatoBatteria};
         use crate::sistema::batterie_bt::{voce_bt, LetturaBt};
@@ -467,6 +467,7 @@ mod test {
             voce_decisione_tardiva(t),
             voce_terminale_rifiutato(t),
             voce_terminale_mancante(t),
+            voce_google_ricollega(t),
         ];
         for v in &voci {
             assert!(v.permesso.is_none(), "{}: non è un permesso", v.id);

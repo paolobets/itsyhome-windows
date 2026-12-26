@@ -53,6 +53,10 @@ pub(crate) mod con_focus;
 // Il guardiano (G3, Task 3): solo su Windows; nei test si compila ovunque, coi finti (C13).
 #[cfg(any(windows, test))]
 pub(crate) mod con_guardiano;
+// L'account Google (H3, Task 4): solo su Windows; nei test si compila ovunque, con cassaforte,
+// scelta del file e lavori finti.
+#[cfg(any(windows, test))]
+pub mod con_google;
 mod con_moduli;
 // La Musica (G1, Task 4): solo su Windows; nei test si compila ovunque, col servizio media finto.
 #[cfg(any(windows, test))]
@@ -1106,6 +1110,10 @@ pub struct Ponte {
     /// cartella e gli appunti. Vedi `con_storico`.
     #[cfg(any(windows, test))]
     storico: con_storico::StatoStorico,
+    /// L'account Google (H3, Task 4): cassaforte, generazione, collegamento in corso, access token
+    /// e riga d'esito. Vedi `con_google`.
+    #[cfg(any(windows, test))]
+    google: con_google::StatoGoogle,
     /// `ITSYHOME_TRACCIA_TOCCO=1`: tempi del tocco sullo stderr (icona cambiata nel modello,
     /// conferma di Home Assistant). Il fotogramma si misura da fuori, sulle foto della zona: il
     /// renderer software di Skia non chiama il notificatore di rendering.
@@ -1313,6 +1321,8 @@ pub fn collega(
         guardiano,
         #[cfg(any(windows, test))]
         storico,
+        #[cfg(any(windows, test))]
+        google: con_google::StatoGoogle::nuovo(),
     });
     PONTE.with(|p| *p.borrow_mut() = Some(ponte.clone()));
     // Le regole degli avvisi prima di qualunque voce (`aggiorna_casa_offline` qui sotto ne può già
@@ -2242,6 +2252,9 @@ impl Ponte {
         // sezione non c'è: `con-focus` resta falso).
         #[cfg(any(windows, test))]
         self.collega_focus(f);
+        // Impostazioni › Account Google (H3, Task 4), solo dove c'è la cassaforte.
+        #[cfg(any(windows, test))]
+        self.collega_google(f);
         // Impostazioni › Avvisi (H2, Task 5): le regole per tipo, su ogni sistema.
         self.collega_avvisi(f);
         // Impostazioni › Isola › Panoramica: Griglia o Orologio.
@@ -2345,6 +2358,8 @@ impl Ponte {
         self.prova.set(self.prova.get() + 1);
         // Riaperta, la finestra mostra le righe degli avvisi tutte chiuse.
         self.avviso_aperto.set(None);
+        #[cfg(any(windows, test))]
+        self.google_finestra_chiusa();
     }
 
     // ─── Impostazioni: ambienti di Home Assistant ────────────────────────────
@@ -3056,6 +3071,11 @@ impl Ponte {
 
     /// Un pulsante di una voce (nella pillola o nel pannello).
     pub fn azione(&self, voce: &str, pulsante: &str) {
+        // «Ricollega Google» (H3): la voce nasce solo dove c'è l'account Google.
+        #[cfg(any(windows, test))]
+        if voce == crate::attenzione::ID_GOOGLE_RICOLLEGA {
+            return self.google_azione(pulsante);
+        }
         if voce == ID_CASA_OFFLINE && pulsante == PULSANTE_RIPROVA {
             self.riprova_casa();
         } else if voce == ID_CASA_TOKEN && pulsante == PULSANTE_IMPOSTAZIONI {
@@ -4692,8 +4712,8 @@ pub(crate) mod test {
     fn sotto_il_titolo_il_nome_per_l_utente_non_l_identificativo() {
         use crate::attenzione::Fonte;
         let r = Registro::nuovo(&[]);
-        let nomi: Vec<_> = [Fonte::Casa, Fonte::Pc, Fonte::Claude, Fonte::Prova].iter().map(|f| r.nome(f.modulo())).collect();
-        assert_eq!(nomi, ["Casa", "PC", "Agenti", "Prova"]);
+        let nomi: Vec<_> = [Fonte::Casa, Fonte::Pc, Fonte::Claude, Fonte::Google, Fonte::Prova].iter().map(|f| r.nome(f.modulo())).collect();
+        assert_eq!(nomi, ["Casa", "PC", "Agenti", "Google", "Prova"]);
         let mut v = attenzione::voce_di_prova(Livello::Informazione, false, Instant::now());
         v.fonte = Fonte::Pc;
         assert_eq!(voce_attesa_ui(&v, &r, false).sotto, "Quando vuoi · PC");

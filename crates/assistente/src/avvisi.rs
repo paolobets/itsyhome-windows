@@ -190,16 +190,17 @@ impl TipoAvviso {
         matches!(self, TipoAvviso::ClaudeFinito | TipoAvviso::FocusFinito)
     }
 
-    /// Falso per i sei tipi di H3, H4 e H5 (D6) finché la loro fetta non li accende: niente riga
+    /// Falso per i cinque tipi di H3, H4 e H5 (D6) non ancora accesi: finché la loro fetta non li accende: niente riga
     /// nelle Impostazioni, nessuna voce. Non guarda il sistema.
     pub fn disponibile(self) -> bool {
         use TipoAvviso::*;
-        !matches!(self, AggiornamentoPronto | AggiornamentoFallito | GoogleRicollega | AgendaEvento | MailNuove | DocumentiRevisione)
+        !matches!(self, AggiornamentoPronto | AggiornamentoFallito | AgendaEvento | MailNuove | DocumentiRevisione)
     }
 
     /// Le sorgenti di questi tipi esistono solo su Windows.
     pub fn solo_windows(self) -> bool {
-        matches!(self, TipoAvviso::Cuffie | TipoAvviso::Scorciatoia)
+        use TipoAvviso::*;
+        matches!(self, Cuffie | Scorciatoia | GoogleRicollega | AgendaEvento | MailNuove)
     }
 }
 
@@ -912,12 +913,15 @@ pub(crate) mod test {
             .map(|t| t.modulo())
             .collect();
         assert_eq!(moduli, ["agenti", "focus", "sistema", "aggiornamento", "google"]);
-        // I fatti sono due; i tipi solo Windows due; i tipi non ancora accesi sei.
+        // I fatti sono due; i tipi solo Windows cinque (H3: Google e i suoi); i tipi non ancora accesi cinque.
         assert_eq!(TUTTI.iter().filter(|t| t.e_fatto()).count(), 2);
         assert!(TipoAvviso::ClaudeFinito.e_fatto() && TipoAvviso::FocusFinito.e_fatto());
         let solo_windows: Vec<TipoAvviso> = TUTTI.iter().copied().filter(|t| t.solo_windows()).collect();
-        assert_eq!(solo_windows, [TipoAvviso::Cuffie, TipoAvviso::Scorciatoia]);
-        assert_eq!(TUTTI.iter().filter(|t| !t.disponibile()).count(), 6);
+        assert_eq!(
+            solo_windows,
+            [TipoAvviso::Cuffie, TipoAvviso::Scorciatoia, TipoAvviso::GoogleRicollega, TipoAvviso::AgendaEvento, TipoAvviso::MailNuove]
+        );
+        assert_eq!(TUTTI.iter().filter(|t| !t.disponibile()).count(), 5);
     }
 
     #[test]
@@ -927,8 +931,9 @@ pub(crate) mod test {
             assert_eq!(tipo_di(v), Some(*atteso), "{}", v.id);
             assert_eq!(v.livello, atteso.livello(), "il livello del tipo è quello della voce: {}", v.id);
         }
-        // Ogni tipo acceso che nasce da una voce è coperto (Focus finito nasce da un fatto).
-        for t in TUTTI.iter().filter(|t| t.disponibile() && **t != TipoAvviso::FocusFinito) {
+        // Ogni tipo acceso che si ricava da una voce è coperto. Focus finito nasce da un fatto; il tipo
+        // di «Ricollega Google» lo dice chi mette la voce (H3, D18).
+        for t in TUTTI.iter().filter(|t| t.disponibile() && !matches!(t, TipoAvviso::FocusFinito | TipoAvviso::GoogleRicollega)) {
             assert!(voci.iter().any(|(_, a)| a == t), "nessuna voce vera per {:?}", t);
         }
         assert_eq!(tipo_di(&voce_generica("prova.avviso", Livello::Bloccante)), None);
@@ -962,9 +967,10 @@ pub(crate) mod test {
                 assert!(tipo.is_none_or(|t| !nuovi.contains(&t)), "{i}: {tipo:?}");
             }
         }
-        for t in nuovi {
+        for t in nuovi.into_iter().filter(|t| *t != TipoAvviso::GoogleRicollega) {
             assert!(!t.disponibile(), "{t:?} si accende nella sua fetta");
         }
+        assert!(TipoAvviso::GoogleRicollega.disponibile(), "acceso in H3, Task 4");
     }
 
     /// C4: nessuna attenzione va di serie «Solo Coda» o «Niente».
@@ -1338,9 +1344,10 @@ pub(crate) mod test {
 
     // ─── Impostazioni › Avvisi (H2, Task 5) ──────────────────────────────────
 
-    /// Le righe di serie: l'ordine di `TUTTI` senza i sei tipi di H3, H4 e H5, l'intestazione solo
-    /// sulla prima riga di ogni gruppo; il Focus spento toglie il suo gruppo; fuori da Windows
-    /// spariscono i due tipi solo Windows (e il gruppo SISTEMA con loro), non «Focus finito».
+    /// Le righe di serie: l'ordine di `TUTTI` senza i cinque tipi non ancora accesi (H3, H4, H5),
+    /// l'intestazione solo sulla prima riga di ogni gruppo; il Focus spento toglie il suo gruppo;
+    /// fuori da Windows spariscono i tipi solo Windows (e i gruppi SISTEMA e ACCOUNT GOOGLE con
+    /// loro), non «Focus finito».
     #[test]
     fn righe_per_gruppo_e_presenza() {
         use TipoAvviso::*;
@@ -1349,22 +1356,29 @@ pub(crate) mod test {
         let righe_su_windows = righe(&r, tutti_presenti, None, true);
         let tipi: Vec<TipoAvviso> = righe_su_windows.iter().map(|x| x.tipo).collect();
         let attesi: Vec<TipoAvviso> = TUTTI.iter().copied().filter(|t| t.disponibile()).collect();
-        assert_eq!(attesi.len(), 16);
+        assert_eq!(attesi.len(), 17);
         assert_eq!(tipi, attesi);
         let intestazioni: Vec<(TipoAvviso, &str)> = righe_su_windows.iter().filter_map(|x| x.intestazione.map(|i| (x.tipo, i))).collect();
         assert_eq!(
             intestazioni,
-            [(Permesso, "AGENTI"), (NotificheCasa, "CASA"), (BatteriaScarica, "PC"), (FocusFinito, "FOCUS"), (Scorciatoia, "SISTEMA")]
+            [
+                (Permesso, "AGENTI"),
+                (NotificheCasa, "CASA"),
+                (BatteriaScarica, "PC"),
+                (FocusFinito, "FOCUS"),
+                (Scorciatoia, "SISTEMA"),
+                (GoogleRicollega, "ACCOUNT GOOGLE")
+            ]
         );
         assert!(righe_su_windows.iter().all(|x| !x.aperta), "nessuna riga aperta");
         // Il Focus spento: niente «Focus finito» né gruppo FOCUS.
         let senza_focus = righe(&r, |t| t.modulo() != "focus", None, true);
         assert!(senza_focus.iter().all(|x| x.tipo != FocusFinito && x.intestazione != Some("FOCUS")));
-        assert_eq!(senza_focus.len(), 15);
-        // Fuori da Windows: niente cuffie né scorciatoia, ma il Focus esiste ovunque.
+        assert_eq!(senza_focus.len(), 16);
+        // Fuori da Windows: niente cuffie, scorciatoia né Google, ma il Focus esiste ovunque.
         let altrove = righe(&r, tutti_presenti, None, false);
         let tipi: Vec<TipoAvviso> = altrove.iter().map(|x| x.tipo).collect();
-        assert!(!tipi.contains(&Cuffie) && !tipi.contains(&Scorciatoia));
+        assert!(!tipi.contains(&Cuffie) && !tipi.contains(&Scorciatoia) && !tipi.contains(&GoogleRicollega));
         assert!(tipi.contains(&FocusFinito));
         assert!(altrove.iter().all(|x| x.intestazione != Some("SISTEMA") && !x.con_suono), "fuori da Windows nessun «Suono»");
         // La riga aperta e i controlli che mostra.

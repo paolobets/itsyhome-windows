@@ -349,8 +349,11 @@ impl Registro {
     }
 
     /// Il nome del modulo per le voci «In attesa» («Aspetta te · Agenti»): un id che non è un
-    /// modulo (le voci di prova) dice «Prova».
+    /// modulo (le voci di prova) dice «Prova»; l'account Google (H3) non è un modulo ma ha un nome.
     pub fn nome(&self, id: &str) -> &'static str {
+        if id == "google" {
+            return "Google";
+        }
         self.identita(id).map_or("Prova", |m| m.nome)
     }
 }
@@ -726,6 +729,7 @@ mod test {
         let r = Registro::nuovo(&[]);
         assert_eq!(r.nome("agenti"), "Agenti");
         assert_eq!(r.nome("pc"), "PC");
+        assert_eq!(r.nome("google"), "Google");
         assert_eq!(r.nome("prova"), "Prova");
     }
 
