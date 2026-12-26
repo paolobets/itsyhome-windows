@@ -16998,33 +16998,41 @@ mod agenda {
     #[test]
     fn pagina_agenda_il_mouse_non_si_perde() {
         use slint::platform::WindowEvent;
-        let (p, _) = pagina(&buono(), &sessanta());
-        let lista = ElementHandle::find_by_accessible_label(&p, "Impegni").next().unwrap();
-        let pos = lista.absolute_position();
-        let position = slint::LogicalPosition::new(pos.x + 200.0, pos.y + 60.0);
-        p.window().dispatch_event(WindowEvent::PointerMoved { position });
-        p.window().dispatch_event(WindowEvent::PointerScrolled { position, delta_x: 0.0, delta_y: -600.0 });
-        passa(500);
-        // La prima riga che si vede tutta, e dove.
-        let in_cima = |p: &Pannello| {
-            let righe = p.get_agenda_righe();
-            let trovata = righe.iter().filter(|r| r.genere == 1).find_map(|r| {
-                let y = ElementHandle::find_by_accessible_label(p, &r.narratore).next()?.absolute_position().y;
-                (y >= pos.y - 0.5).then(|| (r.titolo.to_string(), y))
-            });
-            trovata.expect("una riga in vista")
-        };
-        let prima = in_cima(&p);
-        assert_ne!(prima.0, "Impegno 0", "ha scorso");
-        // L'ultimo impegno sparisce: sotto gli occhi non cambia nulla.
-        scrivi(&p, &buono(), &sessanta()[..59]);
-        passa(500);
-        assert_eq!(in_cima(&p), prima);
-        // Il primo tasto riporta alla riga col fuoco.
-        tasto(&p, Key::UpArrow);
-        passa(500);
-        assert_eq!(etichetta_col_fuoco(&p), riga(&p, "Impegno 0").narratore.as_str());
-        assert_eq!(in_cima(&p).0, "Impegno 0");
+        // Chi non ha ancora toccato i tasti, e chi si è mosso coi tasti prima di scorrere (N1).
+        for frecce in [0, 2] {
+            let (p, _) = pagina(&buono(), &sessanta());
+            for _ in 0..frecce {
+                tasto(&p, Key::DownArrow);
+            }
+            passa(500);
+            let lista = ElementHandle::find_by_accessible_label(&p, "Impegni").next().unwrap();
+            let pos = lista.absolute_position();
+            let position = slint::LogicalPosition::new(pos.x + 200.0, pos.y + 60.0);
+            p.window().dispatch_event(WindowEvent::PointerMoved { position });
+            p.window().dispatch_event(WindowEvent::PointerScrolled { position, delta_x: 0.0, delta_y: -600.0 });
+            passa(500);
+            // La prima riga che si vede tutta, e dove.
+            let in_cima = |p: &Pannello| {
+                let righe = p.get_agenda_righe();
+                let trovata = righe.iter().filter(|r| r.genere == 1).find_map(|r| {
+                    let y = ElementHandle::find_by_accessible_label(p, &r.narratore).next()?.absolute_position().y;
+                    (y >= pos.y - 0.5).then(|| (r.titolo.to_string(), y))
+                });
+                trovata.expect("una riga in vista")
+            };
+            let prima = in_cima(&p);
+            assert_ne!(prima.0, "Impegno 0", "ha scorso");
+            // L'ultimo impegno sparisce: sotto gli occhi non cambia nulla.
+            scrivi(&p, &buono(), &sessanta()[..59]);
+            passa(500);
+            assert_eq!(in_cima(&p), prima);
+            // Il primo tasto riporta alla riga col fuoco.
+            tasto(&p, Key::UpArrow);
+            passa(500);
+            let scelta = format!("Impegno {}", if frecce == 0 { 0 } else { frecce - 1 });
+            assert_eq!(etichetta_col_fuoco(&p), riga(&p, &scelta).narratore.as_str());
+            assert_eq!(in_cima(&p).0, scelta);
+        }
     }
 
     /// Senza righe: il pulsante dello stato, quello della testata, o nessuno.

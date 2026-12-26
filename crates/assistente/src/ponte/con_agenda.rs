@@ -868,6 +868,30 @@ pub(crate) mod test {
         assert_eq!(p.get_vista(), "panoramica");
     }
 
+    /// Spento e riacceso, il modulo non ricorda di aver letto: la pagina non dice «Nessun impegno» finché
+    /// non lo sa, e senza rete dice che non raggiunge Google.
+    #[test]
+    fn riacceso_non_dice_nessun_impegno_senza_saperlo() {
+        use crate::TipoStatoPaginaUi::{FuoriServizio, PrimoAvvio, Vuoto};
+        let s = prova(COLLEGATO);
+        let t = s.adesso.get();
+        s.legge(t, vec![ore("sal", "SAL", t + 3600, 60)]);
+        s.p.cambia_modulo_attivo("agenda", false);
+        s.p.cambia_modulo_attivo("agenda", true);
+        assert_eq!(s.p.google_stato("agenda"), StatoGoogle::PrimaLettura);
+        let p = sulla_pagina(&s);
+        let vista = |p: &crate::Pannello| (p.get_agenda_stato().tipo, p.get_agenda_stato().frase.to_string(), titoli(p).len());
+        assert_eq!(vista(&p), (PrimoAvvio, "Leggo gli impegni".into(), 0));
+        s.giro(t + 5);
+        let g = s.partita().expect("riacceso si rilegge al primo giro");
+        s.arriva(g, Err(ErroreGoogle::Rete));
+        assert_eq!(vista(&p), (FuoriServizio, "Non raggiungo Google".into(), 0));
+        s.giro(t + 65);
+        let g = s.partita().expect("il conto degli errori è ripartito");
+        s.arriva(g, Ok(vec![]));
+        assert_eq!(vista(&p), (Vuoto, "Nessun impegno nei prossimi giorni".into(), 0));
+    }
+
     /// Un ponte con due impegni letti e la pagina aperta.
     fn pagina_con(eventi: Vec<EventoLetto>) -> (Prova, crate::Pannello) {
         let s = prova(COLLEGATO);

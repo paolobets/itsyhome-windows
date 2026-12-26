@@ -121,7 +121,7 @@ impl Ponte {
             // L'Agenda spenta toglie anche le sue voci (H3); riaccesa, si legge al prossimo giro.
             #[cfg(any(windows, test))]
             if id == crate::moduli::AGENDA.id {
-                self.google_ricomincia();
+                self.google_modulo_da_capo(id);
                 self.agenda_segui(Instant::now());
             }
             // Spento, le sue attività spariscono dalla pillola e la sua sveglia non serve più.

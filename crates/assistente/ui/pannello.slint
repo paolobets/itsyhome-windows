@@ -1083,8 +1083,7 @@ export component Pannello inherits Window {
     property <bool> agenda-testata: agenda-sintesi.azione-testo != "";
     property <bool> agenda-su-testata;
     // Il fuoco che vale: -1 l'azione della testata, -2 nulla; 0 il pulsante dello stato, se non ci sono
-    // righe; mai un'intestazione (sotto c'è sempre un
-    // impegno).
+    // righe; mai un'intestazione (sotto c'è sempre un impegno).
     property <int> agenda-fuoco-valido: agenda-su-testata && agenda-testata ? -1
         : agenda-pieno ? agenda-impegno(max(0, min(agenda-fuoco, agenda-righe.length - 1)))
         : agenda-stato-azione ? 0
@@ -3312,6 +3311,8 @@ export component Pannello inherits Window {
                             da-tastiera = false;
                             root.azione-pagina("agenda", "agenda.impegno", id);
                         }
+                        // La riga scelta resta ricordata: il primo tasto la riporta in vista.
+                        scorso => { da-tastiera = false; }
                     }
                 }
             }

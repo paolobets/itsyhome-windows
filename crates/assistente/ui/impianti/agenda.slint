@@ -128,6 +128,8 @@ export component ImpiantoAgenda inherits Rectangle {
     in property <bool> con-fuoco;
     // Una riga scelta col clic o da Narrator: il numero dell'impegno.
     callback scelta(string);
+    // L'elenco si è mosso con la rotella (o trascinandolo): da qui si guarda col mouse.
+    callback scorso();
 
     property <length> alto-righe: root.righe.length > 0 ? root.righe[root.righe.length - 1].y + 32px : 0px;
     // L'ultima riga è sempre un impegno: il suo posto dice quanti sono.
@@ -163,6 +165,7 @@ export component ImpiantoAgenda inherits Rectangle {
         content-height: max(self.height, root.alto-righe);
         accessible-role: list;
         accessible-label: "Impegni";
+        flicked => { root.scorso(); }
 
         for r[i] in root.righe: Rectangle {
             x: 0;

@@ -650,6 +650,16 @@ impl Ponte {
         }
     }
 
+    /// Un modulo di Google acceso o spento: i suoi dati non ci sono più, quindi nemmeno la loro ora. Senza,
+    /// riacceso direbbe «Nessun impegno» prima di aver letto.
+    pub(super) fn google_modulo_da_capo(&self, modulo: &str) {
+        self.google_passate(modulo).take();
+    }
+
+    fn google_passate(&self, modulo: &str) -> &Cell<Passate> {
+        if modulo == MAIL { &self.google.mail } else { &self.google.agenda }
+    }
+
     /// Un account nuovo, o nessuno: letture da capo e, se non è più lo stesso, via gli eventi. Con lo
     /// stesso gli eventi che valgono ancora tengono la loro ora: senza, la pagina direbbe «In attesa di
     /// dati» sopra gli impegni. Se intanto sono scaduti l'ora va via con loro.
@@ -666,7 +676,7 @@ impl Ponte {
 
     pub(super) fn google_stato(&self, modulo: &str) -> StatoGoogle {
         let (collegato, dato) = self.casa.con_config(|c| (c.google.collegato, permesso(&c.google, modulo)));
-        let p = if modulo == MAIL { self.google.mail.get() } else { self.google.agenda.get() };
+        let p = self.google_passate(modulo).get();
         match (p.errore, p.buona) {
             _ if !collegato => StatoGoogle::DaCollegare,
             _ if !dato => StatoGoogle::NonAutorizzato,
@@ -2485,6 +2495,15 @@ mod test {
             s.p.google_collegato(&s.p.google_mezzi().unwrap(), c);
             assert_eq!((s.voci().len(), !s.p.agenda_vuota(), toast() - prima), (usize::from(restano), restano, 0), "{email}");
         }
+        // N2: pochi secondi dopo l'ultima lettura buona si rilegge comunque, al primo giro.
+        let s = prova(COLLEGATO);
+        let t = s.adesso.get();
+        s.legge(t, vec![ore("sal", "SAL", t + 3600, 60)]);
+        s.giro(t + 5);
+        assert_eq!(s.partita(), None, "appena letta");
+        s.p.google_collegato(&s.p.google_mezzi().unwrap(), collegato("r2", true, true));
+        s.giro(t + 10);
+        assert!(s.partita().is_some(), "ricollegato si rilegge subito");
         // Lo stesso account, ma questa volta senza il permesso dell'Agenda.
         let s = prova(COLLEGATO);
         let t = s.adesso.get();
