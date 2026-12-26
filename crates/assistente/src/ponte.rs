@@ -3968,6 +3968,34 @@ pub(crate) mod test {
         (Spegni, p, pillola, cartella)
     }
 
+    /// H3, Task 4b: con `assistente.json` che non si legge (qui una cartella al suo posto) la frase
+    /// arriva nelle Impostazioni senza che Paolo tocchi nulla.
+    #[test]
+    fn impostazioni_non_lette_si_dicono() {
+        use casa_core::config::{ConfigStore, FRASE_NON_LETTA};
+        use casa_core::segreti::MemoriaSegreti;
+        crate::test_ui::piattaforma_di_prova();
+        let cartella = tempfile::tempdir().unwrap();
+        std::fs::create_dir(cartella.path().join("assistente.json")).unwrap();
+        let segreti: Arc<dyn Segreti> = Arc::new(MemoriaSegreti::new());
+        let (manda, arrivati) = std::sync::mpsc::channel();
+        let ascolta: casa_core::eventi::Ascoltatore = Arc::new(move |e| {
+            let _ = manda.send(e);
+        });
+        let casa = Rc::new(CasaService::avvia(Arc::new(ConfigStore::apri(cartella.path())), segreti.clone(), ascolta));
+        let pillola = crate::Pillola::new().unwrap();
+        let cervello = Rc::new(RefCell::new(Cervello::new(Instant::now())));
+        let p = collega(casa, segreti, &pillola, cervello, None, None);
+        let _spegni = Spegni;
+        p.ricevi(arrivati.recv_timeout(Duration::from_secs(5)).expect("l'avviso all'avvio"));
+        let f = crate::FinestraImpostazioni::new().unwrap();
+        p.riempi_impostazioni(&f);
+        assert!(f.get_config_non_salvata());
+        assert_eq!(f.get_errori_registrati(), 1);
+        let dettagli = f.get_dettagli_tecnici();
+        assert!(dettagli.ends_with(FRASE_NON_LETTA), "{dettagli}");
+    }
+
     /// Task 14g: col registro acceso il ponte conta gli eventi ricevuti, le ricostruzioni e le
     /// righe dei modelli davvero riscritte (dati uguali: nessuna).
     #[test]

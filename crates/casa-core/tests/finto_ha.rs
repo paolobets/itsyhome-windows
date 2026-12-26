@@ -1354,9 +1354,9 @@ async fn prova_connessione_conta_le_entita() {
 
 #[tokio::test]
 async fn config_non_salvata_arriva_come_evento() {
-    // al posto del file c'è una cartella: la scrittura (tmp + rename) fallisce
+    // al posto del temporaneo c'è una cartella: la scrittura fallisce
     let dir = tempfile::tempdir().unwrap();
-    std::fs::create_dir(dir.path().join("assistente.json")).unwrap();
+    std::fs::create_dir(dir.path().join("assistente.json.tmp")).unwrap();
     let mut p = prepara_con(dir, None, &[]);
 
     p.servizio.aggiorna_config(|c| c.mostra_icona_barra = true);
@@ -1371,6 +1371,28 @@ async fn config_non_salvata_arriva_come_evento() {
     p.servizio.aggiorna_config(|c| c.mostra_icona_barra = true);
     sleep(Duration::from_millis(300)).await;
     assert!(p.eventi.try_recv().is_err());
+}
+
+/// H3, Task 4b: impostazioni non lette (al posto del file una cartella) si dicono una volta sola,
+/// all'avvio; i salvataggi rifiutati dopo non ripetono l'avviso.
+#[tokio::test]
+async fn si_dice_una_volta() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::create_dir(dir.path().join("assistente.json")).unwrap();
+    let mut p = prepara_con(dir, None, &[]);
+    for lato in ["cpu", "ram", "ora"] {
+        p.servizio.aggiorna_config(|c| c.lato_destro = lato.into());
+    }
+    sleep(Duration::from_millis(300)).await;
+    let mut detti = Vec::new();
+    while let Ok(e) = p.eventi.try_recv() {
+        match e {
+            CasaEvento::ConfigNonSalvata(msg) => detti.push(msg),
+            altro => panic!("evento inatteso: {altro:?}"),
+        }
+    }
+    assert_eq!(detti, [casa_core::config::FRASE_NON_LETTA]);
+    assert_eq!(p.servizio.config().lato_destro, "ora", "la modifica resta in memoria");
 }
 
 #[tokio::test]

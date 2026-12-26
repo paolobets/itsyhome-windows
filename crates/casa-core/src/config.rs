@@ -9,6 +9,8 @@
 //!   si perderebbe). Fanno eccezione le voci di `focus.modalita`, `focus.corsa` e `focus.oggi`, che
 //!   si scartano intere (regola di G2/G3, T11: una regola o una corsa a metà non vale);
 //! - un file che non è un oggetto JSON si mette da parte come `assistente.json.rotto`;
+//! - un file che c'è ma non si legge, o che è rovinato e non si riesce a mettere da parte, non si
+//!   sovrascrive per tutta la sessione ([`ErroreSalva::NonLetta`]; H3, Task 4b);
 //! - le chiavi tolte nel tempo ([`CHIAVI_DISMESSE`], [`CHIAVI_DISMESSE_CLAUDE`]) non entrano in `extra`;
 //! - le chiavi segrete note ([`CHIAVI_SEGRETE`], H1-bis) non stanno in nessun `extra`, né leggendo
 //!   né scrivendo.
@@ -20,6 +22,8 @@ use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::io;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Duration;
 
 /// Le chiavi di una struttura salvata che questa versione non conosce (scritte da una versione
 /// più nuova): si conservano e si riscrivono. L'ordine può cambiare (D3).
@@ -713,33 +717,107 @@ pub struct Collegamento {
     pub extra: Extra,
 }
 
+/// Ciò che Paolo legge quando `assistente.json` c'è ma non si è potuto leggere: fissa, senza percorsi.
+pub const FRASE_NON_LETTA: &str = "Non riesco a leggere le impostazioni: uso quelle di serie e non salvo nulla, per non perdere le tue. Chiudi e riapri isola.";
+
+/// Come si leggono i byte del file: `std::fs::read`; i test ne passano una che fallisce.
+type Lettore = Box<dyn Fn(&Path) -> io::Result<Vec<u8>> + Send + Sync>;
+
+/// Un file che c'è ma non si legge si riprova così tante volte, a questa distanza: mezzo secondo in
+/// tutto, quanto basta a un antivirus o a una sincronizzazione per lasciarlo.
+const RIPROVE: usize = 5;
+const FRA_LE_RIPROVE: Duration = Duration::from_millis(100);
+
+/// Perché un salvataggio non è riuscito.
+#[derive(Debug)]
+pub enum ErroreSalva {
+    /// `assistente.json` c'era ma non si è letto e non ce n'è una copia: non si tocca (vedi
+    /// [`ConfigStore::leggi`]).
+    NonLetta,
+    Disco(io::Error),
+}
+
+impl std::fmt::Display for ErroreSalva {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            ErroreSalva::NonLetta => f.write_str(FRASE_NON_LETTA),
+            ErroreSalva::Disco(e) => e.fmt(f),
+        }
+    }
+}
+
+impl std::error::Error for ErroreSalva {}
+
+impl From<io::Error> for ErroreSalva {
+    fn from(e: io::Error) -> ErroreSalva {
+        ErroreSalva::Disco(e)
+    }
+}
+
 pub struct ConfigStore {
     file: PathBuf,
+    lettore: Lettore,
+    /// Acceso da `leggi`, non si spegne più: ciò che sta sul disco vale più di ciò che si ha in memoria.
+    non_letta: AtomicBool,
 }
 
 impl ConfigStore {
     pub fn apri(dir: &Path) -> ConfigStore {
-        ConfigStore { file: dir.join("assistente.json") }
+        ConfigStore::apri_con(dir, Box::new(|f| std::fs::read(f)))
     }
 
-    /// File assente o non leggibile dal disco: configurazione di default. Un file che non è un
-    /// oggetto JSON si rinomina `assistente.json.rotto` (sovrascrivendo quello di prima) e si
-    /// riparte di serie (D1): il primo salvataggio non lo cancella. Le chiavi dismesse non
-    /// entrano in `extra` (D2).
+    fn apri_con(dir: &Path, lettore: Lettore) -> ConfigStore {
+        ConfigStore { file: dir.join("assistente.json"), lettore, non_letta: AtomicBool::new(false) }
+    }
+
+    /// Vero se `leggi` ha trovato impostazioni che non ha potuto leggere né mettere da parte: fino al
+    /// riavvio `salva` rifiuta sempre.
+    pub fn non_letta(&self) -> bool {
+        self.non_letta.load(Ordering::SeqCst)
+    }
+
+    /// I byte del file; `None` se non c'è. Dopo un errore si riprova, e lì anche «non c'è» è un errore:
+    /// chi sostituisce il file può farlo sparire per un attimo.
+    fn byte(&self) -> io::Result<Option<Vec<u8>>> {
+        let mut errore = match (self.lettore)(&self.file) {
+            Ok(b) => return Ok(Some(b)),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
+            Err(e) => e,
+        };
+        for _ in 0..RIPROVE {
+            std::thread::sleep(FRA_LE_RIPROVE);
+            match (self.lettore)(&self.file) {
+                Ok(b) => return Ok(Some(b)),
+                Err(e) => errore = e,
+            }
+        }
+        Err(errore)
+    }
+
+    /// File assente: configurazione di default. Un file che c'è ma non si legge si riprova per mezzo
+    /// secondo ([`RIPROVE`]); se non passa, configurazione di default e da lì `salva` rifiuta. Un file
+    /// che non è un oggetto JSON si rinomina `assistente.json.rotto` (sovrascrivendo quello di prima)
+    /// e si riparte di serie (D1); se non si riesce né a rinominarlo né a copiarlo, `salva` rifiuta.
+    /// Le chiavi dismesse non entrano in `extra` (D2).
     pub fn leggi(&self) -> Config {
-        let Ok(byte) = std::fs::read(&self.file) else { return Config::default() };
+        let byte = match self.byte() {
+            Ok(Some(b)) => b,
+            Ok(None) => return Config::default(),
+            Err(_) => {
+                self.non_letta.store(true, Ordering::SeqCst);
+                return Config::default();
+            }
+        };
         let letta = serde_json::from_slice::<Value>(&byte)
             .ok()
             .filter(Value::is_object)
             .and_then(|v| serde_json::from_value::<Config>(v).ok());
         let Some(mut config) = letta else {
-            if let Some(dir) = self.file.parent() {
-                let rotto = dir.join(FILE_ROTTO);
-                // Rinomina impedita (file aperto da un altro programma, permessi): almeno una copia,
-                // perché il primo salvataggio riscriverà `assistente.json`.
-                if std::fs::rename(&self.file, &rotto).is_err() {
-                    let _ = std::fs::copy(&self.file, &rotto);
-                }
+            let rotto = self.file.with_file_name(FILE_ROTTO);
+            // Rinomina impedita (file aperto da un altro programma, permessi): almeno una copia,
+            // perché il primo salvataggio riscriverà `assistente.json`. Senza copia non lo riscrive.
+            if std::fs::rename(&self.file, &rotto).is_err() && std::fs::copy(&self.file, &rotto).is_err() {
+                self.non_letta.store(true, Ordering::SeqCst);
             }
             return Config::default();
         };
@@ -756,9 +834,13 @@ impl ConfigStore {
         config
     }
 
-    /// Scrittura atomica: `.tmp` poi rename. Le [`CHIAVI_SEGRETE`] non si scrivono mai, anche se
+    /// Scrittura atomica: `.tmp`, sul disco, poi rename. Dopo una lettura non riuscita non scrive nulla
+    /// ([`ErroreSalva::NonLetta`]). Le [`CHIAVI_SEGRETE`] non si scrivono mai, anche se
     /// qualcuno le ha messe in `extra` dopo la lettura (si toglie da una copia).
-    pub fn salva(&self, config: &Config) -> io::Result<()> {
+    pub fn salva(&self, config: &Config) -> Result<(), ErroreSalva> {
+        if self.non_letta() {
+            return Err(ErroreSalva::NonLetta);
+        }
         if let Some(dir) = self.file.parent() {
             std::fs::create_dir_all(dir)?;
         }
@@ -767,8 +849,20 @@ impl ConfigStore {
         togli_segreti(&mut pulita);
         let json = serde_json::to_string_pretty(&pulita)
             .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
-        std::fs::write(&tmp, json)?;
-        std::fs::rename(&tmp, &self.file)
+        let scrivi = || {
+            use std::io::Write;
+            let mut f = std::fs::File::create(&tmp)?;
+            f.write_all(json.as_bytes())?;
+            // Sul disco prima della rinomina: uno spegnimento non deve lasciare un file vuoto al
+            // posto delle impostazioni di prima.
+            f.sync_all()?;
+            drop(f);
+            std::fs::rename(&tmp, &self.file)
+        };
+        scrivi().map_err(|e| {
+            let _ = std::fs::remove_file(&tmp);
+            ErroreSalva::Disco(e)
+        })
     }
 }
 
@@ -1129,6 +1223,152 @@ mod test {
             assert_eq!(st.leggi(), c);
             assert_eq!(std::fs::read(&rotto).unwrap(), byte, "il salvataggio non tocca `.rotto`");
         }
+    }
+
+    /// Una cartella con impostazioni vere sul disco; restituisce anche i loro byte.
+    fn impostazioni_vere() -> (tempfile::TempDir, Vec<u8>) {
+        let d = tempfile::tempdir().unwrap();
+        ConfigStore::apri(d.path()).salva(&preferita("light.vera")).unwrap();
+        let byte = std::fs::read(d.path().join("assistente.json")).unwrap();
+        (d, byte)
+    }
+
+    fn preferita(id: &str) -> Config {
+        Config { favorites: vec![id.into()], ..Config::default() }
+    }
+
+    /// H3, Task 4b: il salvataggio è rifiutato con la frase per Paolo e nella cartella non cambia nulla.
+    fn rifiuta(st: &ConfigStore, d: &Path, byte: &[u8]) {
+        let esito = st.salva(&preferita("light.nuova"));
+        let ora = std::fs::read(d.join("assistente.json")).unwrap();
+        assert!(ora == byte, "il file non si tocca, ora è: {}", String::from_utf8_lossy(&ora));
+        let errore = esito.expect_err("rifiutato");
+        assert!(matches!(errore, ErroreSalva::NonLetta), "{errore:?}");
+        assert_eq!(errore.to_string(), FRASE_NON_LETTA);
+        assert!(!d.join("assistente.json.tmp").exists(), "nessun temporaneo");
+    }
+
+    /// Una lettura che risponde «accesso negato» le prime `quante` volte.
+    fn negata(quante: usize) -> Lettore {
+        let fatte = std::sync::atomic::AtomicUsize::new(0);
+        Box::new(move |f| match fatte.fetch_add(1, Ordering::SeqCst) < quante {
+            true => Err(io::ErrorKind::PermissionDenied.into()),
+            false => std::fs::read(f),
+        })
+    }
+
+    #[test]
+    fn assente_e_di_serie() {
+        let d = tempfile::tempdir().unwrap();
+        let st = ConfigStore::apri(d.path());
+        assert_eq!(st.leggi(), Config::default());
+        st.salva(&preferita("light.a")).unwrap();
+        assert_eq!(ConfigStore::apri(d.path()).leggi(), preferita("light.a"));
+    }
+
+    #[test]
+    fn illeggibile_non_si_sovrascrive() {
+        let (d, byte) = impostazioni_vere();
+        let st = ConfigStore::apri_con(d.path(), negata(usize::MAX));
+        assert_eq!(st.leggi(), Config::default());
+        rifiuta(&st, d.path(), &byte);
+        assert!(!d.path().join(FILE_ROTTO).exists(), "non è rovinato: non si sposta");
+    }
+
+    #[test]
+    fn blocco_passeggero_si_supera() {
+        let (d, _) = impostazioni_vere();
+        let st = ConfigStore::apri_con(d.path(), negata(2));
+        assert_eq!(st.leggi(), preferita("light.vera"));
+        st.salva(&preferita("light.nuova")).unwrap();
+        assert_eq!(ConfigStore::apri(d.path()).leggi(), preferita("light.nuova"));
+    }
+
+    /// Chi sostituisce il file (sincronizzazione, backup) può farlo sparire per un attimo: dopo un
+    /// errore di lettura «non c'è» non vuol dire primo avvio.
+    #[test]
+    fn sparito_dopo_un_errore_non_e_il_primo_avvio() {
+        let (d, byte) = impostazioni_vere();
+        let prima = AtomicBool::new(true);
+        let lettore: Lettore = Box::new(move |_| {
+            let prima = prima.swap(false, Ordering::SeqCst);
+            Err(if prima { io::ErrorKind::PermissionDenied } else { io::ErrorKind::NotFound }.into())
+        });
+        let st = ConfigStore::apri_con(d.path(), lettore);
+        assert_eq!(st.leggi(), Config::default());
+        rifiuta(&st, d.path(), &byte);
+    }
+
+    #[test]
+    fn resta_bloccata_per_la_sessione() {
+        let (d, byte) = impostazioni_vere();
+        let bloccato = std::sync::Arc::new(AtomicBool::new(true));
+        let b = bloccato.clone();
+        let lettore: Lettore = Box::new(move |f| match b.load(Ordering::SeqCst) {
+            true => Err(io::ErrorKind::PermissionDenied.into()),
+            false => std::fs::read(f),
+        });
+        let st = ConfigStore::apri_con(d.path(), lettore);
+        assert_eq!(st.leggi(), Config::default());
+        bloccato.store(false, Ordering::SeqCst);
+        rifiuta(&st, d.path(), &byte);
+        assert_eq!(st.leggi(), preferita("light.vera"));
+        rifiuta(&st, d.path(), &byte);
+
+        let riavviata = ConfigStore::apri(d.path());
+        assert_eq!(riavviata.leggi(), preferita("light.vera"));
+        riavviata.salva(&preferita("light.nuova")).unwrap();
+        assert_eq!(riavviata.leggi(), preferita("light.nuova"));
+    }
+
+    /// Né rinomina né copia (qui `.rotto` è una cartella): il file rovinato resta l'unica traccia.
+    #[test]
+    fn rovinato_senza_copia_non_si_sovrascrive() {
+        for byte in [&b"{ rotto"[..], b""] {
+            let d = tempfile::tempdir().unwrap();
+            std::fs::write(d.path().join("assistente.json"), byte).unwrap();
+            std::fs::create_dir(d.path().join(FILE_ROTTO)).unwrap();
+            let st = ConfigStore::apri(d.path());
+            assert_eq!(st.leggi(), Config::default());
+            rifiuta(&st, d.path(), byte);
+        }
+    }
+
+    #[test]
+    fn rovinato_con_copia() {
+        for byte in [&b"{ rotto"[..], b""] {
+            let d = tempfile::tempdir().unwrap();
+            std::fs::write(d.path().join("assistente.json"), byte).unwrap();
+            let st = ConfigStore::apri(d.path());
+            assert_eq!(st.leggi(), Config::default());
+            st.salva(&preferita("light.nuova")).unwrap();
+            assert_eq!(st.leggi(), preferita("light.nuova"));
+            assert_eq!(std::fs::read(d.path().join(FILE_ROTTO)).unwrap(), byte);
+        }
+    }
+
+    /// Una rinomina non riuscita (qui al posto del file c'è una cartella) non lascia il temporaneo.
+    #[test]
+    fn salvataggio_non_riuscito_senza_temporaneo() {
+        let d = tempfile::tempdir().unwrap();
+        std::fs::create_dir(d.path().join("assistente.json")).unwrap();
+        assert!(ConfigStore::apri(d.path()).salva(&Config::default()).is_err());
+        assert!(!d.path().join("assistente.json.tmp").exists());
+    }
+
+    /// Il blocco vero di Windows: il file aperto in esclusiva da un altro programma.
+    #[cfg(windows)]
+    #[test]
+    fn aperto_in_esclusiva_non_si_sovrascrive() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let (d, byte) = impostazioni_vere();
+        let altro = std::fs::OpenOptions::new().read(true).share_mode(0).open(d.path().join("assistente.json")).unwrap();
+        let st = ConfigStore::apri(d.path());
+        assert_eq!(st.leggi(), Config::default());
+        // Lasciato: da qui la sostituzione riuscirebbe.
+        drop(altro);
+        rifiuta(&st, d.path(), &byte);
+        assert_eq!(ConfigStore::apri(d.path()).leggi(), preferita("light.vera"));
     }
 
     /// Giro 1 (M3, M4): un ambiente senza `id` leggibile non si tiene (nessuna voce senza nome né

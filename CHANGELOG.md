@@ -9,6 +9,12 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 > **Nota sul trasporto di M3.** Le sezioni «Task 1», «Task 2», «Task 4», «Task 6» e «Task 7» qui sotto raccontano il primo giro, con hook HTTP su `127.0.0.1`, porta, codice segreto, variabile `ISOLA_HOOK_TOKEN`, `assistente --barra-stato` e «Rigenera il codice». **Nulla di tutto ciò è mai stato rilasciato**: i Task 7A/7B (18/11) lo hanno sostituito con l'aiutante `isola-hook.exe` e un tubo con nome riservato all'utente (spec M3 §10). Le sezioni restano come storia.
 
+### Fixed (H3, Task 4b: le impostazioni non si perdono se il file non si legge)
+- **Un `assistente.json` che c'è ma non si legge non si sovrascrive più** (bloccato da antivirus, backup o sincronizzazione, permessi, errore del disco). Prima isola partiva con le impostazioni di serie e al primo salvataggio le scriveva sopra quelle vere. Ora riprova per mezzo secondo; se non passa usa quelle di serie in memoria e non salva nulla fino al riavvio, anche se il file torna leggibile. Lo stesso vale per un file rovinato che non si riesce né a rinominare né a copiare in `.rotto`.
+- **Lo dice una volta sola**, all'avvio, dove stanno già gli errori della configurazione (Impostazioni › Sistema e Informazioni): «Non riesco a leggere le impostazioni: uso quelle di serie e non salvo nulla, per non perdere le tue. Chiudi e riapri isola.»
+- **L'importazione dalla v2** parte solo se è certo che `assistente.json` e `assistente.json.rotto` non ci sono: un errore nel controllo valeva come «non c'è» e avrebbe riscritto i token nel portachiavi.
+- Il salvataggio arriva sul disco prima di sostituire il file, così uno spegnimento non lascia impostazioni vuote; se non riesce, toglie il suo temporaneo.
+
 ### Added (H3, Task 4: Impostazioni › Account Google)
 - **Sezione «Account Google»** (solo su Windows, subito dopo Agenti): si sceglie il file del client, si preme «Collega Google», si consente nel browser. Mentre aspetta, lo stesso pulsante dice «Annulla». Da collegati si vedono email e permessi concessi («Agenda ✓ · Mail ✓»), «Scollega» e «Avvisami prima di un impegno» (all'inizio, 5, 10 o 15 minuti; di serie 10). Un permesso non dato si dice, e «Ricollega» lo richiede. L'altezza minima della finestra passa da 420 a 470, perché le voci sono dieci.
 - **Dove stanno i segreti**: refresh token e segreto del client solo nella cassaforte, access token solo in memoria. In `assistente.json` (`google`) vanno id del client, email, permessi e minuti. Senza il refresh token salvato l'account non risulta collegato.

@@ -36,7 +36,8 @@ pub enum CasaEvento {
     /// l'esito torna al comando giusto anche con due comandi quasi simultanei sulla stessa entità
     /// (ogni comando gira in un suo task e gli esiti possono arrivare in un altro ordine).
     Esito { entity_id: String, numero: u64, ok: bool, errore: Option<String> },
-    /// La configurazione non è stata scritta su disco (resta valida in memoria).
+    /// La configurazione non è stata scritta su disco (resta valida in memoria). All'avvio, una volta:
+    /// le impostazioni non si sono lette e nessun salvataggio le toccherà (`FRASE_NON_LETTA`).
     ConfigNonSalvata(String),
 }
 

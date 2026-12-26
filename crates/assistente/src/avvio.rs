@@ -33,9 +33,11 @@ pub fn cartella_locale(var: Option<OsString>) -> PathBuf {
 /// nulla e si parte con la configurazione vuota (al prossimo avvio l'import si ritenta).
 /// Con `assistente.json.rotto` (un file illeggibile messo da parte) non si importa: la v2
 /// riscriverebbe configurazione e token del portachiavi al posto di quelli buoni (pre-flight P13).
+/// Per lo stesso motivo non si importa se non si riesce a sapere se i due file ci sono.
 pub fn importa_se_serve(dir: &Path, v2: Option<&Path>, segreti: &dyn Segreti) -> Option<String> {
     let v2 = v2?;
-    if dir.join("assistente.json").exists() || dir.join(FILE_ROTTO).exists() {
+    let manca = |nome: &str| matches!(dir.join(nome).try_exists(), Ok(false));
+    if !manca("assistente.json") || !manca(FILE_ROTTO) {
         return None;
     }
     match importa_v2(v2, segreti) {
@@ -90,6 +92,17 @@ mod test {
         assert!(c.importata_da_v2);
         assert_eq!(c.favorites, ["light.a", "switch.b"]);
         assert_eq!(segreti.leggi("env2").unwrap().as_deref(), Some("tok-finto-2"));
+    }
+
+    /// H3, Task 4b: se non si sa se `assistente.json` c'è (qui un percorso che il sistema rifiuta) non
+    /// si importa: la v2 riscriverebbe i token del portachiavi.
+    #[test]
+    fn se_non_si_sa_se_c_e_non_importa() {
+        let dir = tempfile::tempdir().unwrap();
+        let segreti = MemoriaSegreti::new();
+        let esito = importa_se_serve(&dir.path().join("a\0b"), Some(&fixture("v2-completa.json")), &segreti);
+        assert_eq!(segreti.leggi("env2").unwrap(), None);
+        assert_eq!(esito, None);
     }
 
     #[test]

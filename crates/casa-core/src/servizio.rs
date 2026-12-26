@@ -31,7 +31,7 @@ use serde_json::{json, Value};
 use tokio::sync::mpsc;
 use tokio::time::{sleep_until, Instant};
 
-use crate::config::{Config, ConfigStore};
+use crate::config::{Config, ConfigStore, ErroreSalva, FRASE_NON_LETTA};
 use crate::diagnosi::{Contatore, Diagnosi};
 use crate::eventi::{Ascoltatore, CasaEvento, StatoConnessione};
 use crate::ha::client::{self, Client, DalClient, NON_CONNESSO};
@@ -550,6 +550,10 @@ impl Motore {
 
     async fn esegui(mut self, mut rx: mpsc::UnboundedReceiver<Comando>) {
         let mut interni = self.interni_rx.take().expect("ricevitore interno");
+        // Subito e una volta sola: i salvataggi rifiutati dopo (`salva`) non lo ripetono.
+        if self.store.non_letta() {
+            self.emetti(CasaEvento::ConfigNonSalvata(FRASE_NON_LETTA.into()));
+        }
         loop {
             let (pubblica, registri, riprova) =
                 (self.pubblica.scadenza(), self.registri.scadenza(), self.riprova.scadenza());
@@ -655,12 +659,14 @@ impl Motore {
         }
     }
 
-    /// Un errore di scrittura non annulla la modifica in memoria: lo si segnala.
+    /// Un errore di scrittura non annulla la modifica in memoria: lo si segnala. Il rifiuto per le
+    /// impostazioni non lette si è già detto all'avvio (`esegui`).
     fn salva(&self, config: &Config) {
-        if let Err(e) = self.store.salva(config) {
-            self.emetti(CasaEvento::ConfigNonSalvata(format!(
+        match self.store.salva(config) {
+            Ok(()) | Err(ErroreSalva::NonLetta) => {}
+            Err(ErroreSalva::Disco(e)) => self.emetti(CasaEvento::ConfigNonSalvata(format!(
                 "impossibile salvare la configurazione: {e}"
-            )));
+            ))),
         }
     }
 
