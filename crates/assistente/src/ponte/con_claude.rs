@@ -2376,7 +2376,7 @@ pub(crate) mod test {
                 Fonte::Claude => "agenti",
                 Fonte::Casa => "casa",
                 Fonte::Pc => "pc",
-                Fonte::Google | Fonte::Agenda | Fonte::Mail | Fonte::Prova => "coda",
+                Fonte::Google | Fonte::Agenda | Fonte::Mail | Fonte::Isola | Fonte::Prova => "coda",
             },
             raggruppa_come: None,
         }

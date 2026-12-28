@@ -757,7 +757,39 @@ component EsitoVivo inherits VerticalLayout {
     }
 }
 
+// La sezione «Aggiornamenti» di Informazioni (H4), come la scrive Rust (`Ponte::riempi_informazioni`):
+// ogni testo vuoto vuol dire che quella riga non c'è.
+export struct AggiornamentoUi {
+    // Perché questa copia non si aggiorna: allora c'è solo questa frase.
+    inerte: string,
+    // A che punto è: «3.1.0 è pronta», «Scarico la 3.1.0…», «isola è aggiornata.».
+    riga: string,
+    // Le note del rilascio: testo di altri, da mostrare e basta.
+    note: string,
+    // Il testo del pulsante che installa.
+    installa: string,
+    installa-inerte: bool,
+    // Che cosa non va, o perché non si può fare ora.
+    avviso: string,
+    ultimo: string,
+    controlla-inerte: bool,
+    // La versione a cui si può tornare.
+    precedente: string,
+    torna-inerte: bool,
+    // La conferma aperta: la domanda, il pulsante che la fa e se riguarda il ritorno.
+    conferma: string,
+    conferma-fai: string,
+    conferma-inerte: bool,
+    conferma-torna: bool,
+}
+
 export component FinestraImpostazioni inherits Window {
+    in property <AggiornamentoUi> aggiornamento;
+    callback aggiornamento-controlla();
+    callback aggiornamento-installa();
+    callback aggiornamento-torna();
+    callback aggiornamento-conferma();
+    callback aggiornamento-annulla();
     in property <[AmbienteUi]> ambienti;
     in-out property <bool> avvio-con-sistema;
     // L'icona nell'area di notifica (fuori da Windows non c'è: l'interruttore non si mostra).

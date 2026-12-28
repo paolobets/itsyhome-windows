@@ -810,7 +810,7 @@ pub(crate) mod test {
     // ─── I sorgenti di H3 (H3-7, D20) ────────────────────────────────────────
 
     /// Il codice prima del modulo dei test.
-    fn senza_test(sorgente: &str) -> &str {
+    pub(crate) fn senza_test(sorgente: &str) -> &str {
         let fine = ["\nmod test {", "\npub(crate) mod test {"].iter().filter_map(|m| sorgente.find(m)).min();
         &sorgente[..fine.unwrap_or(sorgente.len())]
     }
@@ -850,7 +850,7 @@ pub(crate) mod test {
     }
 
     /// Le parole che stampe e panici di quel codice dicono, con la chiamata.
-    fn dicono(codice: &str, parole: &[&str]) -> Vec<String> {
+    pub(crate) fn dicono(codice: &str, parole: &[&str]) -> Vec<String> {
         let mut trovate = Vec::new();
         let mut cerca = |testo: String| trovate.extend(parole.iter().filter(|p| testo.to_lowercase().contains(**p)).map(|p| format!("«{p}» in {testo}")));
         // `eprintln!` contiene `println!`, e `eprint!` contiene `print!`.
@@ -861,7 +861,7 @@ pub(crate) mod test {
     }
 
     /// Ciò che in quel codice potrebbe finire in un log.
-    fn colpe(codice: &str) -> Vec<String> {
+    pub(crate) fn colpe(codice: &str) -> Vec<String> {
         const PAROLE: [&str; 11] = ["gmail", "titolo", "url", "link", "indirizzo", "email", "voce", "evento", "token", "codice", "corpo"];
         let codice = codice.replace("\r\n", "\n");
         let mut colpe = Vec::new();
@@ -873,7 +873,7 @@ pub(crate) mod test {
         colpe
     }
 
-    fn sorgenti(cartella: &std::path::Path, estensione: &str) -> Vec<(String, String)> {
+    pub(crate) fn sorgenti(cartella: &std::path::Path, estensione: &str) -> Vec<(String, String)> {
         let mut trovati = Vec::new();
         for f in std::fs::read_dir(cartella).unwrap().map(|f| f.unwrap().path()) {
             if f.is_dir() {

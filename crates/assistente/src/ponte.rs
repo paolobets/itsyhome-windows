@@ -65,6 +65,9 @@ mod con_mail;
 pub mod con_google;
 #[cfg(any(windows, test))]
 mod google_revoche;
+// L'aggiornamento di isola (H4, Task 5): solo su Windows; nei test si compila ovunque, col lavoro finto.
+#[cfg(any(windows, test))]
+pub mod con_aggiornamento;
 mod con_moduli;
 // La Musica (G1, Task 4): solo su Windows; nei test si compila ovunque, col servizio media finto.
 #[cfg(any(windows, test))]
@@ -1129,6 +1132,10 @@ pub struct Ponte {
     /// e riga d'esito. Vedi `con_google`.
     #[cfg(any(windows, test))]
     google: con_google::ContoGoogle,
+    /// L'aggiornamento di isola (H4, Task 5): che cosa si può fare, a che punto è, che cosa si è già
+    /// detto. Vedi `con_aggiornamento`.
+    #[cfg(any(windows, test))]
+    aggiornamento: con_aggiornamento::StatoAggiornamento,
     /// `ITSYHOME_TRACCIA_TOCCO=1`: tempi del tocco sullo stderr (icona cambiata nel modello,
     /// conferma di Home Assistant). Il fotogramma si misura da fuori, sulle foto della zona: il
     /// renderer software di Skia non chiama il notificatore di rendering.
@@ -1343,6 +1350,8 @@ pub fn collega(
         storico,
         #[cfg(any(windows, test))]
         google: con_google::ContoGoogle::nuovo(),
+        #[cfg(any(windows, test))]
+        aggiornamento: Default::default(),
     });
     PONTE.with(|p| *p.borrow_mut() = Some(ponte.clone()));
     // Le regole degli avvisi prima di qualunque voce (`aggiorna_casa_offline` qui sotto ne può già
@@ -2313,6 +2322,9 @@ impl Ponte {
         // Impostazioni › Account Google (H3, Task 4), solo dove c'è la cassaforte.
         #[cfg(any(windows, test))]
         self.collega_google(f);
+        // Impostazioni › Informazioni › Aggiornamenti (H4, Task 5); fuori da Windows lo dice Slint.
+        #[cfg(any(windows, test))]
+        self.collega_informazioni(f);
         // Impostazioni › Avvisi (H2, Task 5): le regole per tipo, su ogni sistema.
         self.collega_avvisi(f);
         // Impostazioni › Isola › Panoramica: Griglia o Orologio.
@@ -2413,6 +2425,8 @@ impl Ponte {
     pub fn finestra_chiusa(&self) {
         #[cfg(any(windows, test))]
         self.google_finestra_chiusa();
+        #[cfg(any(windows, test))]
+        self.aggiornamento_annulla();
         *self.finestra.borrow_mut() = slint::Weak::default();
         self.prova.set(self.prova.get() + 1);
         // Riaperta, la finestra mostra le righe degli avvisi tutte chiuse.
@@ -3125,6 +3139,9 @@ impl Ponte {
         // col permesso tiene giusto l'indice della sua voce (`attesa`) anche quando le voci cambiano
         // posto senza che le sessioni cambino (`la_riga_col_permesso_segue_il_posto_della_voce`).
         self.aggiorna_umore();
+        // «Installa» (H4) si spegne con un permesso in attesa e si riaccende da solo.
+        #[cfg(any(windows, test))]
+        self.aggiornamento_segui();
         // Il guardiano (G3.3): un bloccante chiude il velo; risolto l'ultimo, si guarda di nuovo.
         #[cfg(any(windows, test))]
         self.guardiano_voci_cambiate();
@@ -3163,6 +3180,11 @@ impl Ponte {
         #[cfg(any(windows, test))]
         if voce == crate::attenzione::ID_MAIL {
             return self.mail_azione_voce(pulsante);
+        }
+        // L'aggiornamento di isola (H4).
+        #[cfg(any(windows, test))]
+        if matches!(voce, crate::attenzione::ID_AGGIORNAMENTO | crate::attenzione::ID_AGGIORNAMENTO_FALLITO) {
+            return self.aggiornamento_azione_voce(voce, pulsante);
         }
         if voce == ID_CASA_OFFLINE && pulsante == PULSANTE_RIPROVA {
             self.riprova_casa();
@@ -4998,8 +5020,8 @@ pub(crate) mod test {
     fn sotto_il_titolo_il_nome_per_l_utente_non_l_identificativo() {
         use crate::attenzione::Fonte;
         let r = Registro::nuovo(&[]);
-        let nomi: Vec<_> = [Fonte::Casa, Fonte::Pc, Fonte::Claude, Fonte::Google, Fonte::Prova].iter().map(|f| r.nome(f.modulo())).collect();
-        assert_eq!(nomi, ["Casa", "PC", "Agenti", "Google", "Prova"]);
+        let nomi: Vec<_> = [Fonte::Casa, Fonte::Pc, Fonte::Claude, Fonte::Google, Fonte::Isola, Fonte::Prova].iter().map(|f| r.nome(f.modulo())).collect();
+        assert_eq!(nomi, ["Casa", "PC", "Agenti", "Google", "isola", "Prova"]);
         let mut v = attenzione::voce_di_prova(Livello::Informazione, false, Instant::now());
         v.fonte = Fonte::Pc;
         assert_eq!(voce_attesa_ui(&v, &r, false).sotto, "Quando vuoi · PC");

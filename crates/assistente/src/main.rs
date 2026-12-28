@@ -80,12 +80,11 @@ fn main() -> Result<(), slint::PlatformError> {
         return Ok(());
     };
     // L'aggiornamento (H4), prima di ogni finestra: uno scambio rimasto a metà, o la versione lasciata
-    // per questo avvio. `None`: questa copia non si aggiorna, e da qui in poi non cambia niente.
+    // per questo avvio. `Err`: questa copia non si aggiorna, e da qui in poi non cambia niente.
     let aggiornamento = aggiorna::Contesto::di_questa_copia(cartella_prova.as_deref());
     let installa = |v, lascia: &mut dyn FnMut()| aggiornamento.as_ref().expect("si installa solo con un contesto").installa(v, lascia);
     let di_nuovo = |comunque| aggiorna::di_nuovo(&nome_istanza, comunque);
-    // `non_riuscito` lo dirà il ponte (H4, Task 5).
-    let Inizio::Parti { mut istanza, non_riuscito: _ } = aggiorna::inizia(aggiornamento.as_ref(), &argomenti, istanza, installa, di_nuovo) else {
+    let Inizio::Parti { mut istanza, non_riuscito } = aggiorna::inizia(aggiornamento.as_ref().ok(), &argomenti, istanza, installa, di_nuovo) else {
         return Ok(());
     };
     let sano = Rc::new(aggiorna::Sano::nuovo(&argomenti, cartella_prova.as_deref()));
@@ -200,6 +199,31 @@ fn main() -> Result<(), slint::PlatformError> {
     ponte.avvia_api();
     // Se `settings.json` non dice più ciò che serve, una voce informativa: mai scritture da sole.
     ponte.controlla_all_avvio(&ponte::con_claude::Contesto::reale());
+    // L'aggiornamento (H4, Task 5, solo Windows): il primo controllo dopo un minuto, dal giro dei servizi.
+    #[cfg(windows)]
+    {
+        use ponte::con_aggiornamento::{self, Mezzi};
+        let prova = cartella_prova.as_deref().filter(|c| !c.is_empty()).map(std::path::Path::new);
+        let finto = std::env::var(con_aggiornamento::VAR_FINTO).ok();
+        match con_aggiornamento::uso(aggiornamento.as_ref().map_err(|perche| *perche), prova, finto) {
+            Ok(uso) => {
+                let sano = sano.clone();
+                ponte.aggiornamento_usa(Mezzi {
+                    uso: Arc::new(uso),
+                    scrivere: Box::new(move || sano.si_puo_scrivere(Instant::now())),
+                    avvia: Box::new(con_aggiornamento::avvia_lavoro),
+                    chiudi: Box::new(|| {
+                        let _ = slint::quit_event_loop();
+                    }),
+                });
+            }
+            Err(frase) => ponte.aggiornamento_inerte(frase),
+        }
+        ponte.aggiornamento_non_riuscito(non_riuscito);
+    }
+    // Fuori da Windows non ci si aggiorna: non c'è niente che possa non essere riuscito.
+    #[cfg(not(windows))]
+    let _ = non_riuscito;
     let ponte_prova = ponte.clone();
     // `--prova-avviso <bloccante|attenzione|informazione> [--dopo <s>] [--lungo]`: una voce finta
     // con 2 pulsanti finti, subito o dopo `s` secondi (per provarla mentre la pillola è ritirata);
@@ -251,7 +275,17 @@ fn main() -> Result<(), slint::PlatformError> {
     }
     // Un secondo avvio suona il campanello: qui si apre il pannello.
     istanza.su_richiamo(|| {
-        let _ = slint::invoke_from_event_loop(sistema::servizi::apri);
+        let _ = slint::invoke_from_event_loop(|| {
+            sistema::servizi::apri();
+            // Chi suona può essere un'isola che non ha potuto installare e sta uscendo: scrive il perché
+            // subito dopo aver suonato.
+            #[cfg(windows)]
+            slint::Timer::single_shot(std::time::Duration::from_secs(2), || {
+                if let Some(p) = ponte::ponte() {
+                    p.aggiornamento_esito_lasciato();
+                }
+            });
+        });
     });
 
     // `--apri`: pannello aperto all'avvio e fisso, cioè non si chiude perdendo il fuoco
@@ -293,6 +327,9 @@ fn main() -> Result<(), slint::PlatformError> {
     // Il ciclo eventi finisce senza errori solo con «Esci», che durante quella prova vale «sana».
     if esito.is_ok() {
         sano.all_uscita();
+        // Con una versione pronta la si lascia per il prossimo avvio (solo un segno: nessun file cambia).
+        #[cfg(windows)]
+        ponte_focus.aggiornamento_all_uscita();
     }
     // Sempre, anche se mostrare la pillola o il ciclo eventi non sono riusciti. In ordine:
     // servizi (tray, scorciatoie), finestra di gestione (processo raccolto), ponte, pannello; il `CasaService` si chiude qui, con il suo
@@ -316,12 +353,12 @@ fn main() -> Result<(), slint::PlatformError> {
     // «Installa»: può durare più di 90 secondi. Le finestre sono già nascoste e i servizi fermi; qui si
     // lasciano ponte, pillola e casa, e l'istanza unica appena lo scambio è nostro. Se la versione nuova
     // non resta, si riavvia quella che c'è nella cartella.
-    if let (Some(v), Some(aggiornamento)) = (aggiorna::richiesta(), &aggiornamento) {
+    if let (Some(v), Ok(aggiornamento)) = (aggiorna::richiesta(), &aggiornamento) {
         drop(ponte_prova);
         drop(pillola);
         drop(casa);
         let installa = |v, lascia: &mut dyn FnMut()| aggiornamento.installa(v, lascia);
-        aggiorna::installa_all_uscita(v, istanza, installa, |argomenti| aggiornamento.riavvia(argomenti));
+        aggiorna::installa_all_uscita(v, istanza, installa, |v, motivo| aggiornamento.annota(v, motivo), |argomenti| aggiornamento.riavvia(argomenti));
     }
     esito
 }

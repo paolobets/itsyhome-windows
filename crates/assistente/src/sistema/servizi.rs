@@ -518,6 +518,9 @@ impl Servizi {
         // Le letture da Google (H3, D11): senza un account collegato è un solo confronto.
         #[cfg(windows)]
         self.ponte.google_controlla(inattivita::durata());
+        // Il controllo degli aggiornamenti (H4, D7): quasi sempre due confronti.
+        #[cfg(windows)]
+        self.ponte.aggiornamento_giro();
     }
 
     fn controlla_schermo_intero(&self) {

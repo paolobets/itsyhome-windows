@@ -79,6 +79,9 @@ pub const PUNTO_STORICO: Punto = Punto { sezione: SEZIONE_CLAUDE, campo: "storic
 /// un file del client, quello che lo fa scegliere.
 #[cfg(any(windows, test))]
 pub const PUNTO_GOOGLE: Punto = Punto { sezione: SEZIONE_GOOGLE, campo: "collega-google" };
+/// «Note» e «Installa» della voce «isola 3.1.0 è pronta» (H4): il pulsante che installa.
+#[cfg(any(windows, test))]
+pub const PUNTO_AGGIORNAMENTO: Punto = Punto { sezione: SEZIONE_INFORMAZIONI, campo: "installa" };
 /// «Aggiungi» e «Modifica» di Collegamenti: l'invito ad aggiungere un collegamento.
 pub const PUNTO_COLLEGAMENTI: Punto = Punto { sezione: SEZIONE_COLLEGAMENTI, campo: "aggiungi-collegamento" };
 

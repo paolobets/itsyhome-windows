@@ -349,10 +349,13 @@ impl Registro {
     }
 
     /// Il nome del modulo per le voci «In attesa» («Aspetta te · Agenti»): un id che non è un
-    /// modulo (le voci di prova) dice «Prova»; l'account Google (H3) non è un modulo ma ha un nome.
+    /// modulo (le voci di prova) dice «Prova»; l'account Google (H3) e isola stessa (H4) non sono moduli ma hanno un nome.
     pub fn nome(&self, id: &str) -> &'static str {
         if id == "google" {
             return "Google";
+        }
+        if id == "isola" {
+            return "isola";
         }
         self.identita(id).map_or("Prova", |m| m.nome)
     }

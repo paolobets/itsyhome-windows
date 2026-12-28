@@ -152,6 +152,8 @@ impl Ponte {
             // L'account Google (H3) c'è solo su Windows, da quando Paolo ha scelto il file del client:
             // altrove una configurazione portata da un altro PC non basta.
             "google" => cfg!(windows) && self.casa.con_config(|c| !c.google.client_id.is_empty()),
+            // L'aggiornamento di isola (H4, D16) c'è solo su Windows, nelle prove comprese.
+            "isola" => cfg!(windows),
             // Moduli solo di Windows: altrove il registro non li ha.
             id @ ("agenda" | "mail") => {
                 let nel_registro = self.registro.borrow().moduli().iter().any(|m| m.id == id);

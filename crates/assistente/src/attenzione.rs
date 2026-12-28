@@ -67,13 +67,16 @@ pub enum Fonte {
     Agenda,
     #[cfg_attr(not(windows), allow(dead_code))]
     Mail,
+    /// Isola stessa (H4, D16): il suo aggiornamento.
+    #[cfg_attr(not(windows), allow(dead_code))]
+    Isola,
     Prova,
 }
 
 impl Fonte {
     /// Il modulo del pannello a cui la voce appartiene (`moduli::disponibili`): il suo nome va sotto le
-    /// voci «In attesa» («Aspetta te · Agenti») e la voce alza il tono della sua carta. «google» e
-    /// «prova» non sono moduli (`Registro::nome` dice «Google» e «Prova»).
+    /// voci «In attesa» («Aspetta te · Agenti») e la voce alza il tono della sua carta. «google»,
+    /// «isola» e «prova» non sono moduli (`Registro::nome` dice «Google», «isola» e «Prova»).
     pub fn modulo(self) -> &'static str {
         match self {
             Fonte::Casa => "casa",
@@ -82,6 +85,7 @@ impl Fonte {
             Fonte::Google => "google",
             Fonte::Agenda => "agenda",
             Fonte::Mail => "mail",
+            Fonte::Isola => "isola",
             Fonte::Prova => "prova",
         }
     }
@@ -627,6 +631,55 @@ pub fn voce_google_ricollega(ora: Instant) -> Voce {
         titolo: "Ricollega Google".into(),
         dettaglio: "isola non riesce più a usare l'accesso a Google.".into(),
         pulsanti: vec![Pulsante::new(PULSANTE_RICOLLEGA, "Ricollega"), Pulsante::new(PULSANTE_HO_CAPITO, crate::coda::VERBO_TOGLI)],
+        creata: ora,
+        permesso: None,
+        destinazione: "coda",
+        raggruppa_come: None,
+    }
+}
+
+/// L'aggiornamento pronto, o scartato perché non valido (H4).
+#[cfg(any(windows, test))]
+pub const ID_AGGIORNAMENTO: &str = "isola.aggiornamento";
+/// Un aggiornamento che non è rimasto, o una copia che non è quella del rilascio (H4).
+#[cfg(any(windows, test))]
+pub const ID_AGGIORNAMENTO_FALLITO: &str = "isola.aggiornamento-fallito";
+#[cfg(any(windows, test))]
+pub const PULSANTE_INSTALLA: &str = "installa";
+/// «Note»: apre Impostazioni › Informazioni (D15).
+#[cfg(any(windows, test))]
+pub const PULSANTE_NOTE: &str = "note";
+
+/// Una versione è pronta. Senza `installabile` (Claude aspetta un permesso, impostazioni non lette)
+/// resta solo «Note»: il perché lo dice Informazioni.
+#[cfg(any(windows, test))]
+pub fn voce_aggiornamento_pronto(versione: &str, installabile: bool, ora: Instant) -> Voce {
+    let installa = installabile.then(|| Pulsante::new(PULSANTE_INSTALLA, "Installa"));
+    Voce {
+        id: ID_AGGIORNAMENTO.into(),
+        livello: Livello::Informazione,
+        fonte: Fonte::Isola,
+        titolo: format!("isola {versione} è pronta"),
+        dettaglio: String::new(),
+        pulsanti: installa.into_iter().chain([Pulsante::new(PULSANTE_NOTE, "Note")]).collect(),
+        creata: ora,
+        permesso: None,
+        destinazione: "coda",
+        raggruppa_come: None,
+    }
+}
+
+/// Una notizia sull'aggiornamento che si può solo archiviare. `id`: `ID_AGGIORNAMENTO` (informazione) o
+/// `ID_AGGIORNAMENTO_FALLITO` (attenzione).
+#[cfg(any(windows, test))]
+pub fn voce_aggiornamento(id: &str, titolo: String, dettaglio: &str, ora: Instant) -> Voce {
+    Voce {
+        id: id.into(),
+        livello: if id == ID_AGGIORNAMENTO_FALLITO { Livello::Attenzione } else { Livello::Informazione },
+        fonte: Fonte::Isola,
+        titolo,
+        dettaglio: dettaglio.into(),
+        pulsanti: vec![Pulsante::new(PULSANTE_ARCHIVIA, crate::coda::VERBO_TOGLI)],
         creata: ora,
         permesso: None,
         destinazione: "coda",

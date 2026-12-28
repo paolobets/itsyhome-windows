@@ -19,8 +19,8 @@ use super::istanza::{self, Istanza};
 use crate::avvio::cartella_locale;
 use casa_core::config::{cartella_config, ConfigStore};
 use aggiornamento::{
-    di_sviluppo, pulisci, riprendi, Cartelle, ErroreScambio, EsitoInstalla, EventoSano, Installazione,
-    RinominaVera, Ripresa, Stato, Versione, ARGOMENTO, CHIAVI, FILE, FIRMA, MANIFEST,
+    di_sviluppo, pulisci, riprendi, salva_esito, Cartelle, ErroreScambio, EsitoInstalla, EventoSano,
+    Installazione, RinominaVera, Ripresa, Stato, Versione, ARGOMENTO, CHIAVI, FILE, FIRMA, MANIFEST,
 };
 use std::cell::Cell;
 use std::ffi::OsStr;
@@ -76,7 +76,7 @@ fn valore<'a>(argomenti: &'a [String], nome: &str) -> Option<&'a str> {
 
 /// Un aggiornamento che non è rimasto, da dire a Paolo.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-#[allow(dead_code)] // le voci lo leggono: tolto in H4, Task 5
+#[cfg_attr(not(windows), allow(dead_code))] // le voci ci sono solo su Windows
 pub struct NonRiuscito {
     /// Manca se si tratta di uno scambio di un avvio precedente.
     pub versione: Option<Versione>,
@@ -117,7 +117,33 @@ impl Motivo {
             EsitoInstalla::TornatoIndietro { .. } => return Some(Motivo::NonPartita),
             EsitoInstalla::NonFatto(e) => e,
         };
-        Some(match errore {
+        Some(errore.into())
+    }
+
+    fn parola(self) -> &'static str {
+        MOTIVI.iter().find(|(m, _)| *m == self).map_or("", |(_, p)| p)
+    }
+
+    /// Una parola che questa versione non conosce non nasconde la notizia.
+    pub fn da_parola(parola: &str) -> Motivo {
+        MOTIVI.iter().find(|(_, p)| *p == parola).map_or(Motivo::NonPartita, |(m, _)| *m)
+    }
+
+    #[cfg(test)]
+    pub const TUTTI: [Motivo; 8] = {
+        let mut tutti = [Motivo::NonPartita; 8];
+        let mut i = 0;
+        while i < tutti.len() {
+            tutti[i] = MOTIVI[i].0;
+            i += 1;
+        }
+        tutti
+    };
+}
+
+impl From<ErroreScambio> for Motivo {
+    fn from(errore: ErroreScambio) -> Motivo {
+        match errore {
             ErroreScambio::Verifica(_) => Motivo::Verifica,
             ErroreScambio::Registro => Motivo::Registro,
             ErroreScambio::File => Motivo::File,
@@ -125,11 +151,7 @@ impl Motivo {
             ErroreScambio::RitornoIncompleto { .. } => Motivo::Incompleto,
             ErroreScambio::Sorvegliante => Motivo::Sorvegliante,
             ErroreScambio::InCorso => Motivo::InCorso,
-        })
-    }
-
-    fn parola(self) -> &'static str {
-        MOTIVI.iter().find(|(m, _)| *m == self).map_or("", |(_, p)| p)
+        }
     }
 }
 
@@ -143,8 +165,7 @@ fn viva(esito: EsitoInstalla) -> bool {
 /// (il ritorno non è riuscito e lei parte) non c'è niente da dire.
 pub fn detto_da_prima(argomenti: &[String], propria: Versione) -> Option<NonRiuscito> {
     let Avvio::Fallito(v) = avvio(argomenti) else { return None };
-    let parola = valore(argomenti, MOTIVO).unwrap_or_default();
-    let motivo = MOTIVI.iter().find(|(_, p)| *p == parola).map_or(Motivo::NonPartita, |(m, _)| *m);
+    let motivo = Motivo::da_parola(valore(argomenti, MOTIVO).unwrap_or_default());
     (v != propria).then_some(NonRiuscito { versione: Some(v), motivo })
 }
 
@@ -174,10 +195,27 @@ pub fn prendi_istanza(nome: &str, argomenti: &[String], attesa: Duration) -> Opt
     }
 }
 
-/// Se questa copia si aggiorna (D3, D11): solo su Windows, con almeno una chiave, fuori dalla prova e
-/// non da una cartella di compilazione. Il disco si guarda per ultimo.
-fn attivo(chiavi: &[[u8; 32]], in_prova: bool, app: &Path) -> bool {
-    cfg!(windows) && !chiavi.is_empty() && !in_prova && !di_sviluppo(app)
+/// Perché questa copia non si aggiorna.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Inerte {
+    FuoriDaWindows,
+    SenzaChiavi,
+    InProva,
+    DiSviluppo,
+}
+
+/// Il primo motivo che vale (D3, D11); `None`: si aggiorna. Il disco si guarda per ultimo. Le chiavi prima della copia di sviluppo: finché non ce ne sono non è vero
+/// che «si aggiorna solo quella installata», perché non si aggiorna nessuna.
+fn inerte(chiavi: &[[u8; 32]], in_prova: bool, app: &Path) -> Option<Inerte> {
+    if !cfg!(windows) {
+        Some(Inerte::FuoriDaWindows)
+    } else if chiavi.is_empty() {
+        Some(Inerte::SenzaChiavi)
+    } else if in_prova {
+        Some(Inerte::InProva)
+    } else {
+        di_sviluppo(app).then_some(Inerte::DiSviluppo)
+    }
 }
 
 fn in_prova(cartella_prova: Option<&OsStr>) -> bool {
@@ -197,24 +235,34 @@ pub struct Contesto {
     pub dati: PathBuf,
     /// La cartella di `assistente.json`.
     impostazioni: PathBuf,
-    propria: Versione,
-    chiavi: &'static [[u8; 32]],
+    pub propria: Versione,
+    pub chiavi: &'static [[u8; 32]],
     /// `None` se il nome non si può calcolare: allora non si installa.
     evento: Option<String>,
 }
 
 impl Contesto {
-    /// `None` se questa copia non si aggiorna: chi chiama non deve fare niente.
-    pub fn di_questa_copia(cartella_prova: Option<&OsStr>) -> Option<Contesto> {
-        let app = std::env::current_exe().ok()?.parent()?.to_owned();
-        attivo(CHIAVI, in_prova(cartella_prova), &app).then(|| Contesto {
-            cartelle: Cartelle::nuova(app),
-            dati: cartella_locale(None),
-            impostazioni: cartella_config(),
-            propria: propria(),
-            chiavi: CHIAVI,
-            evento: nome_evento_sano(None),
-        })
+    /// `Err` se questa copia non si aggiorna: chi chiama non deve fare niente.
+    pub fn di_questa_copia(cartella_prova: Option<&OsStr>) -> Result<Contesto, Inerte> {
+        // Senza sapere dove sta il programma non si può aggiornare: come una copia fuori posto.
+        let app = std::env::current_exe().ok().and_then(|exe| exe.parent().map(Path::to_owned)).ok_or(Inerte::DiSviluppo)?;
+        match inerte(CHIAVI, in_prova(cartella_prova), &app) {
+            Some(perche) => Err(perche),
+            None => Ok(Contesto {
+                cartelle: Cartelle::nuova(app),
+                dati: cartella_locale(None),
+                impostazioni: cartella_config(),
+                propria: propria(),
+                chiavi: CHIAVI,
+                evento: nome_evento_sano(None),
+            }),
+        }
+    }
+
+    /// Lascia scritto perché `v` non è rimasta, per l'isola che lo potrà dire: chi lo sa ora può dover
+    /// uscire, se l'istanza unica è di un'altra.
+    pub fn annota(&self, v: Versione, motivo: Motivo) {
+        salva_esito(&self.dati, v, motivo.parola());
     }
 
     /// Scambia i file e aspetta l'esito della versione nuova. `lascia` libera l'istanza unica, quando
@@ -260,7 +308,6 @@ pub enum Inizio {
     Esci,
     Parti {
         istanza: Istanza,
-        #[allow(dead_code)] // le voci lo leggono: tolto in H4, Task 5
         non_riuscito: Option<NonRiuscito>,
     },
 }
@@ -312,8 +359,11 @@ pub fn inizia(
     // Questo processo è ancora la versione di prima, qualunque file ci sia sul disco: parte lui.
     match mia.or_else(|| riprendi_istanza(viva(esito))) {
         Some(istanza) => Inizio::Parti { istanza, non_riuscito: Some(NonRiuscito { versione: Some(v), motivo }) },
-        // Nel frattempo Paolo ha aperto isola da sé.
-        None => Inizio::Esci,
+        // Nel frattempo Paolo ha aperto isola da sé: lo dirà lei.
+        None => {
+            c.annota(v, motivo);
+            Inizio::Esci
+        }
     }
 }
 
@@ -329,11 +379,16 @@ pub fn installa_all_uscita(
     v: Versione,
     istanza: Istanza,
     installa: impl FnOnce(Versione, &mut dyn FnMut()) -> EsitoInstalla,
+    annota: impl FnOnce(Versione, Motivo),
     riavvia: impl FnOnce(&[String]),
 ) {
     let mut mia = Some(istanza);
     let esito = installa(v, &mut || lascia(&mut mia));
     lascia(&mut mia);
+    // Prima di riavviare: chi parte può trovare l'istanza presa da un'altra isola, o non partire affatto.
+    if let Some(motivo) = Motivo::di(esito) {
+        annota(v, motivo);
+    }
     if let Some(argomenti) = argomenti_di_riavvio(v, esito) {
         riavvia(&argomenti);
     }
@@ -442,7 +497,7 @@ impl Sano {
     /// Se questa isola può scrivere `aggiornamento.json` e toccare le sue cartelle. Durante la prova lo
     /// fa solo chi sorveglia, e ancora per 5 secondi dopo che la versione nuova si è detta sana e lui
     /// l'ha potuto sentire.
-    #[allow(dead_code)] // tolto in H4, Task 5
+    #[cfg_attr(not(windows), allow(dead_code))] // chi scrive c'è solo su Windows
     pub fn si_puo_scrivere(&self, ora: Instant) -> bool {
         !self.in_prova || self.detto.get().is_some_and(|d| ora.saturating_duration_since(d) >= CHIUDE_LO_SCAMBIO)
     }
@@ -474,7 +529,7 @@ thread_local! {
 }
 
 /// Chiede di installare `v` appena isola si chiude: chi chiama poi ferma il ciclo eventi.
-#[allow(dead_code)] // tolto in H4, Task 5
+#[cfg_attr(not(windows), allow(dead_code))] // lo chiede solo il ponte, su Windows
 pub fn chiedi_installazione(v: Versione) {
     RICHIESTA.set(Some(v));
 }
@@ -511,6 +566,11 @@ pub(crate) mod test {
 
     const NUOVA: &str = "3.99.0";
 
+    /// Un contesto in cartelle dentro `base`, per chi deve solo guardarlo.
+    pub(crate) fn contesto_finto(base: &Path) -> Contesto {
+        Contesto { cartelle: Cartelle::nuova(base.join("isola")), dati: base.join("dati"), impostazioni: base.join("impostazioni"), propria: propria(), chiavi: &[], evento: None }
+    }
+
     impl Banco {
         fn nuovo() -> Banco {
             let base = tempfile::tempdir().unwrap();
@@ -521,7 +581,7 @@ pub(crate) mod test {
                     std::fs::write(dove.join(nome), che_cosa).unwrap();
                 }
             }
-            let c = Contesto { cartelle, dati: base.path().join("dati"), impostazioni: base.path().join("impostazioni"), propria: propria(), chiavi: &[], evento: None };
+            let c = contesto_finto(base.path());
             Stato { pronta: Some(v(NUOVA)), al_prossimo_avvio: Some(v(NUOVA)), ..Stato::default() }.salva(&c.dati).unwrap();
             Banco { c, _base: base }
         }
@@ -675,11 +735,16 @@ pub(crate) mod test {
     fn quando_non_si_aggiorna() {
         let app = tempfile::tempdir().unwrap();
         let chiave = [[1; 32]];
-        assert_eq!(attivo(&chiave, false, app.path()), cfg!(windows));
-        assert!(!attivo(&[], false, app.path()), "senza chiavi");
-        assert!(!attivo(&chiave, true, app.path()), "in prova");
+        assert_eq!(inerte(&chiave, false, app.path()).is_none(), cfg!(windows));
+        assert!(inerte(&[], false, app.path()).is_some(), "senza chiavi");
+        assert!(inerte(&chiave, true, app.path()).is_some(), "in prova");
         std::fs::write(app.path().join(".cargo-lock"), "").unwrap();
-        assert!(!attivo(&chiave, false, app.path()), "copia di sviluppo");
+        assert!(inerte(&chiave, false, app.path()).is_some(), "copia di sviluppo");
+        #[cfg(windows)]
+        assert_eq!(
+            [inerte(&[], false, app.path()), inerte(&chiave, true, app.path()), inerte(&chiave, false, app.path())],
+            [Some(Inerte::SenzaChiavi), Some(Inerte::InProva), Some(Inerte::DiSviluppo)]
+        );
         assert!(in_prova(Some(OsStr::new("x"))) && !in_prova(Some(OsStr::new(""))) && !in_prova(None));
     }
 
@@ -807,6 +872,9 @@ pub(crate) mod test {
             );
             assert!(altrui.is_some());
             assert_eq!(matches!(inizio, Inizio::Parti { .. }), viva);
+            // Chi esce non lo può dire: lo lascia all'isola che c'è (Task 5). Chi parte lo dice da sé.
+            let lasciato = b.stato().ultimo_esito.map(|e| (e.versione, e.motivo));
+            assert_eq!(lasciato, (!viva).then(|| (v(NUOVA), "non-partita".to_owned())));
         }
     }
 
@@ -833,6 +901,7 @@ pub(crate) mod test {
         ] {
             let nome = unico("uscita");
             let mut argomenti = None;
+            let mut annotato = None;
             installa_all_uscita(
                 v(NUOVA),
                 istanza::prendi(&nome).unwrap(),
@@ -846,6 +915,7 @@ pub(crate) mod test {
                     }
                     esito
                 },
+                |quale, motivo| annotato = Some((quale, motivo)),
                 |a| {
                     assert!(istanza::prendi(&nome).is_some(), "l'isola riavviata uscirebbe");
                     argomenti = Some(a.to_vec());
@@ -853,6 +923,8 @@ pub(crate) mod test {
             );
             assert_eq!(argomenti, argomenti_di_riavvio(v(NUOVA), esito));
             assert_eq!(argomenti.is_some(), riavviata);
+            // Se chi viene riavviato non trova libera l'istanza, il motivo non si perde.
+            assert_eq!(annotato, Motivo::di(esito).map(|m| (v(NUOVA), m)));
         }
     }
 
