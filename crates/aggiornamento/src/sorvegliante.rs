@@ -24,13 +24,16 @@ const FERMARSI: Duration = Duration::from_secs(10);
 /// Verifica di nuovo i file pronti, li scambia, avvia la versione nuova e aspetta il suo esito. Dopo
 /// `TornatoIndietro` e `NonFatto` riavviare isola spetta a chi chiama.
 ///
-/// Tiene il lucchetto dello scambio fino alla fine, prova della versione nuova compresa.
-pub fn installa(i: &Installazione) -> EsitoInstalla {
-    installa_con(i, parte)
+/// Tiene il lucchetto dello scambio fino alla fine, prova della versione nuova compresa. `lascia` libera
+/// l'istanza unica di isola per la versione nuova: si chiama al più una volta, quando il lucchetto è già
+/// nostro. Chi prendesse l'istanza da lì in poi troverebbe lo scambio in corso e uscirebbe; lasciata
+/// prima, potrebbe partire davvero e tenerla alla versione nuova, che passerebbe per rotta.
+pub fn installa(i: &Installazione, lascia: &mut dyn FnMut()) -> EsitoInstalla {
+    installa_con(i, lascia, parte)
 }
 
 /// `installa` con l'avvio della versione nuova passato: le prove non avviano niente.
-fn installa_con(i: &Installazione, parte: impl FnOnce(&Installazione, &EventoSano) -> Avvio) -> EsitoInstalla {
+fn installa_con(i: &Installazione, lascia: &mut dyn FnMut(), parte: impl FnOnce(&Installazione, EventoSano) -> Avvio) -> EsitoInstalla {
     // Prima di tutto il resto: chi parte adesso deve trovarlo occupato.
     let _lucchetto = match Lucchetto::prendi(i.dati) {
         Ok(mio) => mio,
@@ -40,8 +43,9 @@ fn installa_con(i: &Installazione, parte: impl FnOnce(&Installazione, &EventoSan
     let Ok(evento) = EventoSano::crea(i.evento) else {
         return EsitoInstalla::NonFatto(ErroreScambio::Sorvegliante);
     };
+    lascia();
     match scambia(i) {
-        Ok(registro) => concludi(i, &registro, parte(i, &evento)),
+        Ok(registro) => concludi(i, &registro, parte(i, evento)),
         Err(e) => EsitoInstalla::NonFatto(e),
     }
 }
@@ -75,7 +79,7 @@ fn concludi(i: &Installazione, registro: &ScambioInCorso, avvio: Avvio) -> Esito
 }
 
 /// Avvia la versione nuova, ne aspetta l'esito e, se non è sana, la ferma.
-fn parte(i: &Installazione, evento: &EventoSano) -> Avvio {
+fn parte(i: &Installazione, evento: EventoSano) -> Avvio {
     let avviata = Command::new(i.cartelle.app().join(FILE[2]))
         .arg(ARGOMENTO)
         .stdin(Stdio::null())
@@ -168,10 +172,20 @@ impl EventoSano {
     }
 
     /// Aspetta che si accenda, che `figlio` esca o che passi `limite`.
-    fn prima_del_processo(&self, figlio: &Child, limite: Duration) -> Attesa {
+    fn prima_del_processo(self, figlio: &Child, limite: Duration) -> Attesa {
         use std::os::windows::io::AsRawHandle;
-        // SAFETY: due maniglie valide per tutta l'attesa: `self` e `figlio` sono in prestito.
-        unsafe { aspetta(self.maniglia, figlio.as_raw_handle() as isize, limite) }
+        // SAFETY: la maniglia di `figlio` è valida per tutta l'attesa: è in prestito.
+        unsafe { self.prima_di(figlio.as_raw_handle() as isize, limite) }
+    }
+
+    /// L'evento finisce con l'attesa, prima che qualcuno fermi o tolga la versione nuova: da lì
+    /// `segnala` le dice falso.
+    ///
+    /// # Safety
+    /// `processo` non si chiude durante l'attesa.
+    unsafe fn prima_di(self, processo: isize, limite: Duration) -> Attesa {
+        // SAFETY: `self` vive fino al ritorno; per `processo` lo assicura chi chiama.
+        unsafe { aspetta(self.maniglia, processo, limite) }
     }
 }
 
@@ -222,7 +236,7 @@ impl EventoSano {
         false
     }
 
-    fn prima_del_processo(&self, _figlio: &Child, _limite: Duration) -> Attesa {
+    fn prima_del_processo(self, _figlio: &Child, _limite: Duration) -> Attesa {
         Attesa::Guasta
     }
 }
@@ -279,15 +293,18 @@ mod test_esito {
         let foto = || (b.app(), b.pronta(), b.precedente());
         let (prima, stato) = (foto(), b.stato());
         let altrui = crate::lucchetto::Lucchetto::prendi(&b.dati).unwrap();
-        let mai = |_: &Installazione, _: &EventoSano| -> Avvio { panic!("avvia la versione nuova") };
-        assert_eq!(installa_con(&i, mai), EsitoInstalla::NonFatto(ErroreScambio::InCorso));
+        let mai = |_: &Installazione, _: EventoSano| -> Avvio { panic!("avvia la versione nuova") };
+        let mut lasciata = false;
+        assert_eq!(installa_con(&i, &mut || lasciata = true, mai), EsitoInstalla::NonFatto(ErroreScambio::InCorso));
+        assert!(!lasciata, "l'istanza serve ancora a chi la tiene");
         assert!(foto() == prima);
         assert_eq!(b.stato(), stato);
         drop(altrui);
         // Se il lucchetto non si può prendere non si comincia.
         let b = Banco::nuovo();
         std::fs::create_dir(b.dati.join("aggiornamento.lock")).unwrap();
-        assert_eq!(installa_con(&b.installazione(&RinominaVera), mai), EsitoInstalla::NonFatto(ErroreScambio::Registro));
+        assert_eq!(installa_con(&b.installazione(&RinominaVera), &mut || lasciata = true, mai), EsitoInstalla::NonFatto(ErroreScambio::Registro));
+        assert!(!lasciata);
         assert!(b.app() == b.vecchi());
     }
 }
@@ -400,7 +417,7 @@ mod test {
         let Some(mut p) = Prova::nuova("sano\nEVENTO") else { return };
         p.b.limite = LARGO;
         let b = &p.b;
-        assert_eq!(installa(&b.installazione(&Paziente)), EsitoInstalla::Sano);
+        assert_eq!(installa(&b.installazione(&Paziente), &mut || ()), EsitoInstalla::Sano);
         assert!(b.app() == di(&b.nuovo));
         assert!(b.precedente() == b.vecchi());
         assert_eq!(b.stato(), Stato { pronta: None, ..b.stato_prima() });
@@ -414,7 +431,7 @@ mod test {
             let Some(mut p) = Prova::nuova(&format!("esce\n{codice}")) else { return };
             p.b.limite = LARGO;
             let inizio = Instant::now();
-            assert_eq!(installa(&p.b.installazione(&Paziente)), NON_PARTITA, "{codice}");
+            assert_eq!(installa(&p.b.installazione(&Paziente), &mut || ()), NON_PARTITA, "{codice}");
             assert!(inizio.elapsed() < LARGO, "{codice}: ha aspettato il limite invece dell'uscita");
             assert_eq!(p.argomenti(), "--dopo-aggiornamento");
             p.tornata_indietro();
@@ -425,7 +442,7 @@ mod test {
     fn nuovo_muto() {
         let Some(p) = Prova::nuova("muto") else { return };
         let inizio = Instant::now();
-        assert_eq!(installa(&p.b.installazione(&Paziente)), NON_PARTITA);
+        assert_eq!(installa(&p.b.installazione(&Paziente), &mut || ()), NON_PARTITA);
         let durata = inizio.elapsed();
         assert!(p.b.limite <= durata && durata < LARGO, "{durata:?}");
         p.tornata_indietro();
@@ -441,7 +458,7 @@ mod test {
         b.limite = LARGO;
         let p = Prova { b };
         let inizio = Instant::now();
-        assert_eq!(installa(&p.b.installazione(&Paziente)), NON_PARTITA);
+        assert_eq!(installa(&p.b.installazione(&Paziente), &mut || ()), NON_PARTITA);
         assert!(inizio.elapsed() < LARGO);
         p.tornata_indietro();
     }
@@ -524,6 +541,7 @@ mod test {
         finito.0.wait().unwrap();
         let evento = EventoSano::crea(&p.b.evento).unwrap();
         assert_eq!(evento.prima_del_processo(&finito.0, LARGO), Attesa::NonSana, "uscito senza dire nulla");
+        let evento = EventoSano::crea(&p.b.evento).unwrap();
         assert!(EventoSano::segnala(&p.b.evento));
         assert_eq!(evento.prima_del_processo(&finito.0, LARGO), Attesa::Sana);
     }
@@ -547,6 +565,21 @@ mod test {
         assert_eq!(attesa(evento.maniglia, LARGO), Attesa::Sana, "sana, e poi uscita (D10)");
     }
 
+    /// Chi ha smesso di aspettare non si lascia più dire «sono sana»: la versione nuova, se risponde mentre
+    /// la si ferma o la si toglie, deve sapere che non la ascolta nessuno.
+    #[test]
+    fn chi_ha_rinunciato_non_ascolta_piu() {
+        let nomi = [evento_unico(), evento_unico()];
+        let [evento, processo] = [&nomi[0], &nomi[1]].map(|n| EventoSano::crea(n).unwrap());
+        // SAFETY: `processo` resta aperto fino alla fine della prova.
+        assert_eq!(unsafe { evento.prima_di(processo.maniglia, Duration::from_millis(30)) }, Attesa::NonSana);
+        assert!(!EventoSano::segnala(&nomi[0]));
+        let evento = EventoSano::crea(&nomi[0]).expect("il nome è libero");
+        assert!(EventoSano::segnala(&nomi[0]));
+        // SAFETY: come sopra.
+        assert_eq!(unsafe { evento.prima_di(processo.maniglia, LARGO) }, Attesa::Sana);
+    }
+
     /// Il lucchetto è preso alla prima rinomina e ancora mentre si aspetta la versione nuova; dopo, no:
     /// chi riavvia la vecchia la farebbe uscire subito.
     #[test]
@@ -564,12 +597,19 @@ mod test {
             b.evento = evento_unico();
             let guarda = Guarda(&b.dati, Default::default());
             let i = b.installazione(&guarda);
-            let esito = installa_con(&i, |_, _| {
+            let mut lasciata = 0;
+            let mut lascia = || {
+                assert_eq!(Lucchetto::prendi(&b.dati).unwrap_err(), NonPreso::Occupato, "l'istanza lasciata prima del lucchetto");
+                assert_eq!(guarda.1.get(), 0, "i file si scambiano a istanza lasciata");
+                lasciata += 1;
+            };
+            let esito = installa_con(&i, &mut lascia, |_, _| {
                 assert_eq!(crate::scambio::riprendi(&b.cartelle, &b.dati, b.nuovo.versione, &RinominaVera), crate::scambio::Ripresa::InCorso);
                 if sana { Avvio::Sana } else { Avvio::Ritirata { sua: true, viva: false } }
             });
             assert_eq!(esito, if sana { EsitoInstalla::Sano } else { NON_PARTITA });
             assert!(guarda.1.get() >= 10);
+            assert_eq!(lasciata, 1);
             assert!(Lucchetto::prendi(&b.dati).is_ok(), "non l'ha lasciato");
         }
     }
@@ -582,7 +622,7 @@ mod test {
         b.evento = evento_unico();
         let i = b.installazione(&RinominaVera);
         scambia(&i).unwrap();
-        assert_eq!(installa_con(&i, |_, _| Avvio::Sana), EsitoInstalla::Sano);
+        assert_eq!(installa_con(&i, &mut || (), |_, _| Avvio::Sana), EsitoInstalla::Sano);
         assert!(b.app() == di(&b.nuovo) && b.precedente() == b.vecchi());
     }
 
@@ -598,7 +638,7 @@ mod test {
         assert!(evento.acceso() && evento.acceso(), "guardarlo non lo spegne");
         let mut b = Banco::nuovo();
         b.evento = nome.clone();
-        assert_eq!(installa(&b.installazione(&RinominaVera)), EsitoInstalla::NonFatto(ErroreScambio::Sorvegliante));
+        assert_eq!(installa(&b.installazione(&RinominaVera), &mut || ()), EsitoInstalla::NonFatto(ErroreScambio::Sorvegliante));
         assert!(b.app() == b.vecchi() && b.precedente() == vuota());
         drop(evento);
         assert!(!EventoSano::segnala(&nome));

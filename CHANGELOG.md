@@ -13,7 +13,9 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 - **All'avvio**, prima di ogni finestra, isola chiude lo scambio rimasto aperto e installa la versione lasciata per il prossimo avvio. Il segnaposto si toglie prima di scambiare: un tentativo solo, mai un ciclo. Se la versione nuova non resta, parte quella di prima.
 - **All'uscita**, se è stato chiesto, installa a servizi spenti e a istanza unica lasciata; se la versione nuova non resta riavvia isola, che dagli argomenti sa quale versione non è rimasta e perché.
 - **L'istanza unica si lascia e si riprende.** Un doppio clic durante uno scambio esce senza toccare niente.
-- **«Sono sana»**: la versione nuova lo dice 20 secondi dopo che si vede la pillola, se ha letto le impostazioni e, con Claude collegato, se il suo tubo è in ascolto. «Esci» in quel tempo vale «sana». Finché è in prova non scrive `aggiornamento.json`.
+- **«Sono sana»**: la versione nuova lo dice 20 secondi dopo che si vede la pillola, se ha letto le impostazioni e, con Claude collegato, se il suo tubo è in ascolto; se no riguarda ogni 5 secondi, fino a 75 secondi dal suo avvio. «Esci» in quel tempo vale «sana». Finché è in prova non scrive `aggiornamento.json`, e nemmeno dopo se nessuno l'ha sentita.
+- **Con le impostazioni rovinate non si installa all'avvio**: isola parte, le mette da parte, e la versione lasciata si installa all'avvio seguente.
+- **Durante l'installazione all'uscita nessuna finestra resta sullo schermo**, e l'istanza unica si lascia solo quando lo scambio è già di chi installa.
 - **Se la versione nuova non si lascia fermare** quella di prima parte lo stesso: per un po' possono esserci due isole, mai nessuna.
 - **Uno scambio per volta**, anche fra processi: un blocco su `aggiornamento.lock`, che il sistema toglie se chi lo tiene muore.
 - **Ancora spento**: senza chiavi pubbliche, in prova e per le copie di sviluppo non si legge e non si scrive niente. Le voci e i pulsanti arrivano col Task 5.

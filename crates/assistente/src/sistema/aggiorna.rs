@@ -17,6 +17,7 @@
 
 use super::istanza::{self, Istanza};
 use crate::avvio::cartella_locale;
+use casa_core::config::{cartella_config, ConfigStore};
 use aggiornamento::{
     di_sviluppo, pulisci, riprendi, Cartelle, ErroreScambio, EsitoInstalla, EventoSano, Installazione,
     RinominaVera, Ripresa, Stato, Versione, ARGOMENTO, CHIAVI, FILE, FIRMA, MANIFEST,
@@ -25,6 +26,7 @@ use std::cell::Cell;
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 /// Con questo la versione vecchia sa che quella nuova non è rimasta, e quale era.
@@ -36,12 +38,16 @@ const NUOVA_VIVA: &str = "--nuova-viva";
 
 /// Quanto si aspetta che la versione nuova si dica sana (spec §5.5, 4f).
 const LIMITE: Duration = Duration::from_secs(90);
-/// Da quando si vede la pillola a quando la versione nuova si dice sana.
-pub const PRIMA_DI_DIRSI_SANA: Duration = Duration::from_secs(20);
+/// Da quando si vede la pillola al primo controllo della versione nuova.
+const PRIMA_DI_DIRSI_SANA: Duration = Duration::from_secs(20);
+/// Se al primo controllo non sta bene si riguarda: il tubo può essere occupato per un momento.
+const FRA_I_CONTROLLI: Duration = Duration::from_secs(5);
+/// Dopo questo tempo dal suo avvio non si controlla più: 15 secondi prima che chi sorveglia rinunci.
+const ULTIMO_CONTROLLO: Duration = Duration::from_secs(LIMITE.as_secs() - 15);
 /// Dopo che si è detta sana, il tempo perché chi la sorveglia chiuda lo scambio e scriva lo stato.
 const CHIUDE_LO_SCAMBIO: Duration = Duration::from_secs(5);
 /// Quanto si aspetta l'istanza unica quando si sa che chi la tiene se ne sta andando.
-const ATTESA_ISTANZA: Duration = Duration::from_secs(5);
+pub const ATTESA_ISTANZA: Duration = Duration::from_secs(5);
 
 /// Perché isola è partita.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -156,11 +162,13 @@ pub fn argomenti_di_riavvio(v: Versione, esito: EsitoInstalla) -> Option<Vec<Str
 ///
 /// Se la nuova non si è lasciata fermare può tenere l'istanza ancora a lungo, o non rispondere più:
 /// allora la vecchia parte comunque. Meglio due isole per un po' che nessuna.
-pub fn prendi_istanza(nome: &str, argomenti: &[String]) -> Option<Istanza> {
+///
+/// `attesa`: `ATTESA_ISTANZA`, più corta nelle prove.
+pub fn prendi_istanza(nome: &str, argomenti: &[String], attesa: Duration) -> Option<Istanza> {
     match avvio(argomenti) {
         Avvio::Normale => istanza::prendi_entro(nome, Duration::ZERO, false),
-        Avvio::DopoAggiornamento => istanza::prendi_entro(nome, ATTESA_ISTANZA, false),
-        Avvio::Fallito(_) => istanza::prendi_entro(nome, ATTESA_ISTANZA, argomenti.iter().any(|a| a == NUOVA_VIVA)),
+        Avvio::DopoAggiornamento => istanza::prendi_entro(nome, attesa, false),
+        Avvio::Fallito(_) => istanza::prendi_entro(nome, attesa, argomenti.iter().any(|a| a == NUOVA_VIVA)),
     }
 }
 
@@ -185,6 +193,8 @@ pub struct Contesto {
     pub cartelle: Cartelle,
     /// La cartella di `aggiornamento.json`.
     pub dati: PathBuf,
+    /// La cartella di `assistente.json`.
+    impostazioni: PathBuf,
     propria: Versione,
     chiavi: &'static [[u8; 32]],
     /// `None` se il nome non si può calcolare: allora non si installa.
@@ -198,16 +208,18 @@ impl Contesto {
         attivo(CHIAVI, in_prova(cartella_prova), &app).then(|| Contesto {
             cartelle: Cartelle::nuova(app),
             dati: cartella_locale(None),
+            impostazioni: cartella_config(),
             propria: propria(),
             chiavi: CHIAVI,
             evento: nome_evento_sano(None),
         })
     }
 
-    /// Scambia i file e aspetta l'esito della versione nuova. L'istanza unica dev'essere già libera.
-    pub fn installa(&self, v: Versione) -> EsitoInstalla {
+    /// Scambia i file e aspetta l'esito della versione nuova. `lascia` libera l'istanza unica, quando
+    /// lo scambio è nostro: vedi `aggiornamento::installa`.
+    pub fn installa(&self, v: Versione, lascia: &mut dyn FnMut()) -> EsitoInstalla {
         let Some(evento) = &self.evento else { return EsitoInstalla::NonFatto(ErroreScambio::Sorvegliante) };
-        aggiornamento::installa(&Installazione {
+        let installazione = Installazione {
             cartelle: &self.cartelle,
             dati: &self.dati,
             da: self.propria,
@@ -216,7 +228,8 @@ impl Contesto {
             evento,
             limite: LIMITE,
             rinomina: &RinominaVera,
-        })
+        };
+        aggiornamento::installa(&installazione, lascia)
     }
 
     /// Avvia l'isola che c'è ora nella cartella. Un file appena rimesso può essere tenuto fermo per un
@@ -253,12 +266,13 @@ pub enum Inizio {
 /// Prima di ogni finestra: riprende lo scambio rimasto aperto e installa la versione lasciata per
 /// questo avvio. Nessun errore impedisce di partire.
 ///
-/// `installa` e `riprendi_istanza` sono gli effetti: il secondo riceve se la versione nuova gira ancora.
+/// `installa` e `riprendi_istanza` sono gli effetti: il primo riceve anche come lasciare l'istanza (se
+/// non la lascia resta nostra), il secondo se la versione nuova gira ancora.
 pub fn inizia(
     c: Option<&Contesto>,
     argomenti: &[String],
     istanza: Istanza,
-    installa: impl FnOnce(Versione) -> EsitoInstalla,
+    installa: impl FnOnce(Versione, &mut dyn FnMut()) -> EsitoInstalla,
     riprendi_istanza: impl FnOnce(bool) -> Option<Istanza>,
 ) -> Inizio {
     let avvio = avvio(argomenti);
@@ -287,17 +301,39 @@ pub fn inizia(
         }
         Err(v) => return Inizio::Parti { istanza, non_riuscito: Some(NonRiuscito { versione: Some(v), motivo: Motivo::Registro }) },
     };
-    istanza.rilascia();
-    let esito = installa(v);
+    let mut mia = Some(istanza);
+    let esito = installa(v, &mut || lascia(&mut mia));
     let motivo = match Motivo::di(esito) {
         None | Some(Motivo::InCorso) => return Inizio::Esci,
         Some(m) => m,
     };
     // Questo processo è ancora la versione di prima, qualunque file ci sia sul disco: parte lui.
-    match riprendi_istanza(viva(esito)) {
+    match mia.or_else(|| riprendi_istanza(viva(esito))) {
         Some(istanza) => Inizio::Parti { istanza, non_riuscito: Some(NonRiuscito { versione: Some(v), motivo }) },
         // Nel frattempo Paolo ha aperto isola da sé.
         None => Inizio::Esci,
+    }
+}
+
+fn lascia(istanza: &mut Option<Istanza>) {
+    if let Some(mia) = istanza.take() {
+        mia.rilascia();
+    }
+}
+
+/// «Installa», a isola già spenta. L'istanza si lascia quando lo dice `installa`, e in ogni caso prima
+/// di riavviare: l'isola nuova la trova libera.
+pub fn installa_all_uscita(
+    v: Versione,
+    istanza: Istanza,
+    installa: impl FnOnce(Versione, &mut dyn FnMut()) -> EsitoInstalla,
+    riavvia: impl FnOnce(&[String]),
+) {
+    let mut mia = Some(istanza);
+    let esito = installa(v, &mut || lascia(&mut mia));
+    lascia(&mut mia);
+    if let Some(argomenti) = argomenti_di_riavvio(v, esito) {
+        riavvia(&argomenti);
     }
 }
 
@@ -309,12 +345,19 @@ pub fn di_nuovo(nome: &str, comunque: bool) -> Option<Istanza> {
 /// Toglie il segnaposto, **prima** di scambiare: se la versione nuova facesse cadere tutto, al prossimo
 /// avvio non si riproverebbe. Dà la versione da installare ora; `Err` se c'era ma il segnaposto non si
 /// lascia togliere, e allora non si installa.
+///
+/// Con le impostazioni rovinate nemmeno si installa: la versione nuova le metterebbe da parte, non si
+/// direbbe sana e resterebbe esclusa senza colpa. Il segnaposto resta, e questo avvio, che è normale,
+/// mette da parte il file rovinato: si installa al prossimo. Non è un ciclo, perché nessuno riavvia.
 fn togli_segnaposto(c: &Contesto) -> Result<Option<Versione>, Versione> {
     let stato = Stato::leggi(&c.dati);
     if stato.al_prossimo_avvio.is_none() {
         return Ok(None);
     }
     let v = da_installare_all_avvio(&stato, c.propria, &c.cartelle);
+    if v.is_some() && !ConfigStore::apri(&c.impostazioni).si_legge() {
+        return Ok(None);
+    }
     match (Stato::aggiorna(&c.dati, |s| s.al_prossimo_avvio = None), v) {
         (Err(_), Some(v)) => Err(v),
         (_, v) => Ok(v),
@@ -375,15 +418,16 @@ impl Sano {
         Sano { evento: Cell::new(evento.filter(|_| in_prova)), segnala, in_prova, detto: Cell::new(None) }
     }
 
-    /// Se questa è la versione nuova e qualcuno aspetta di sapere come sta.
-    pub fn atteso(&self) -> bool {
-        self.in_prova
-    }
-
+    /// Se nessuno ascolta più, da qui in poi questa isola non scrive lo stato per tutta la sessione. Può
+    /// essere stata tolta mentre gira ancora, o chi la sorvegliava può essere morto: l'evento non
+    /// c'è in nessuno dei due casi, e non li distingue. Fra i due si sceglie quello sicuro: una versione
+    /// tolta non deve scrivere insieme a quella di prima. Una buona non resta ferma per sempre: al
+    /// prossimo avvio, che è normale, `riprendi` chiude lo scambio come completato.
     pub fn pronta(&self) {
         if let Some(evento) = self.evento.take() {
-            (self.segnala)(&evento);
-            self.detto.set(Some(Instant::now()));
+            if (self.segnala)(&evento) {
+                self.detto.set(Some(Instant::now()));
+            }
         }
     }
 
@@ -394,11 +438,32 @@ impl Sano {
     }
 
     /// Se questa isola può scrivere `aggiornamento.json` e toccare le sue cartelle. Durante la prova lo
-    /// fa solo chi sorveglia, e ancora per 5 secondi dopo che la versione nuova si è detta sana.
+    /// fa solo chi sorveglia, e ancora per 5 secondi dopo che la versione nuova si è detta sana e lui
+    /// l'ha potuto sentire.
     #[allow(dead_code)] // tolto in H4, Task 5
     pub fn si_puo_scrivere(&self, ora: Instant) -> bool {
         !self.in_prova || self.detto.get().is_some_and(|d| ora.saturating_duration_since(d) >= CHIUDE_LO_SCAMBIO)
     }
+}
+
+/// Con la versione in prova: dopo 20 secondi, e poi ogni 5 finché non sta bene, guarda come sta; appena
+/// sta bene lo dice e non guarda più. Se non sta mai bene tace, e chi sorveglia la toglie. `passato`:
+/// quanto è passato dal suo avvio. In ogni altro avvio non fa niente.
+pub fn controlla(sano: Rc<Sano>, passato: Duration, sta_bene: impl Fn() -> bool + 'static) {
+    if sano.in_prova {
+        controlla_fra(PRIMA_DI_DIRSI_SANA, sano, passato, sta_bene);
+    }
+}
+
+fn controlla_fra(attesa: Duration, sano: Rc<Sano>, passato: Duration, sta_bene: impl Fn() -> bool + 'static) {
+    slint::Timer::single_shot(attesa, move || {
+        let passato = passato + attesa;
+        if sta_bene() {
+            sano.pronta();
+        } else if passato + FRA_I_CONTROLLI <= ULTIMO_CONTROLLO {
+            controlla_fra(FRA_I_CONTROLLI, sano, passato, sta_bene);
+        }
+    });
 }
 
 thread_local! {
@@ -422,7 +487,6 @@ mod test {
     use super::*;
     use aggiornamento::{ErroreAggiornamento, ScambioInCorso};
     use std::cell::RefCell;
-    use std::rc::Rc;
 
     fn v(s: &str) -> Versione {
         Versione::leggi(s).unwrap()
@@ -455,7 +519,7 @@ mod test {
                     std::fs::write(dove.join(nome), che_cosa).unwrap();
                 }
             }
-            let c = Contesto { cartelle, dati: base.path().join("dati"), propria: propria(), chiavi: &[], evento: None };
+            let c = Contesto { cartelle, dati: base.path().join("dati"), impostazioni: base.path().join("impostazioni"), propria: propria(), chiavi: &[], evento: None };
             Stato { pronta: Some(v(NUOVA)), al_prossimo_avvio: Some(v(NUOVA)), ..Stato::default() }.salva(&c.dati).unwrap();
             Banco { c, _base: base }
         }
@@ -484,8 +548,11 @@ mod test {
                 Some(&self.c),
                 &argomenti,
                 mia,
-                |v| {
+                |v, lascia| {
                     installate.push(v);
+                    if esito != EsitoInstalla::NonFatto(ErroreScambio::InCorso) {
+                        lascia();
+                    }
                     esito
                 },
                 |comunque| istanza::prendi_entro(nome, Duration::ZERO, comunque),
@@ -566,11 +633,12 @@ mod test {
     fn con_la_nuova_viva_si_parte_lo_stesso() {
         let nome = unico("viva");
         let _altrui = istanza::prendi(&nome).unwrap();
-        assert!(prendi_istanza(&nome, &parole("--aggiornamento-fallito 3.1.0 --nuova-viva")).is_some());
-        let inizio = Instant::now();
-        assert!(prendi_istanza(&nome, &parole("--nuova-viva")).is_none(), "in un avvio normale non vale");
-        assert!(inizio.elapsed() < ATTESA_ISTANZA, "un doppio clic non aspetta");
-        assert!(prendi_istanza(&nome, &parole("--aggiornamento-fallito 3.1.0")).is_none());
+        let poco = Duration::from_millis(100);
+        assert!(prendi_istanza(&nome, &parole("--aggiornamento-fallito 3.1.0 --nuova-viva"), poco).is_some());
+        let (inizio, molto) = (Instant::now(), Duration::from_secs(10));
+        assert!(prendi_istanza(&nome, &parole("--nuova-viva"), molto).is_none(), "in un avvio normale non vale");
+        assert!(inizio.elapsed() < molto, "un doppio clic non aspetta");
+        assert!(prendi_istanza(&nome, &parole("--aggiornamento-fallito 3.1.0"), poco).is_none());
     }
 
     /// Chi sa che l'altro se ne sta andando lo aspetta: la versione nuova, se no, uscirebbe subito e
@@ -585,7 +653,7 @@ mod test {
                 std::thread::sleep(Duration::from_millis(300));
                 altrui.rilascia();
             });
-            let mia = prendi_istanza(&nome, &parole(argomenti));
+            let mia = prendi_istanza(&nome, &parole(argomenti), Duration::from_secs(20));
             lascia.join().unwrap();
             assert!(mia.is_some(), "{argomenti}");
         }
@@ -615,7 +683,7 @@ mod test {
 
     #[test]
     fn copia_che_non_si_aggiorna_parte_e_basta() {
-        let mai = |_| -> EsitoInstalla { panic!("installa") };
+        let mai = |_, _: &mut dyn FnMut()| -> EsitoInstalla { panic!("installa") };
         let nome = unico("inerte");
         let inizio = inizia(None, &[], istanza::prendi(&nome).unwrap(), mai, |_| panic!("riprende l'istanza"));
         assert_eq!(non_riuscito(&inizio), None);
@@ -683,8 +751,11 @@ mod test {
             Some(&b.c),
             &[],
             istanza::prendi(&nome).unwrap(),
-            |quale| {
+            |quale, lascia| {
                 installata = Some(quale);
+                #[cfg(windows)]
+                assert!(istanza::prendi(&nome).is_none(), "l'istanza è stata lasciata prima che lo scambio fosse nostro");
+                lascia();
                 assert_eq!(b.stato(), Stato { pronta: Some(v(NUOVA)), ..Stato::default() });
                 assert!(istanza::prendi(&nome).is_some(), "la versione nuova uscirebbe subito");
                 EsitoInstalla::Sano
@@ -725,7 +796,8 @@ mod test {
                 Some(&b.c),
                 &[],
                 istanza::prendi(&nome).unwrap(),
-                |_| {
+                |_, lascia| {
+                    lascia();
                     altrui = istanza::prendi(&nome);
                     EsitoInstalla::TornatoIndietro { esclusa: true, viva }
                 },
@@ -734,6 +806,71 @@ mod test {
             assert!(altrui.is_some());
             assert_eq!(matches!(inizio, Inizio::Parti { .. }), viva);
         }
+    }
+
+    /// Lo scambio non è cominciato nemmeno: l'istanza è ancora la nostra e non la si riprende.
+    #[test]
+    fn istanza_mai_lasciata_resta_nostra() {
+        let b = Banco::nuovo();
+        let nome = unico("mai-lasciata");
+        let installa = |_, _: &mut dyn FnMut()| EsitoInstalla::NonFatto(ErroreScambio::Registro);
+        let inizio = inizia(Some(&b.c), &[], istanza::prendi(&nome).unwrap(), installa, |_| panic!("riprende l'istanza"));
+        assert_eq!(non_riuscito(&inizio).unwrap().motivo, Motivo::Registro);
+        #[cfg(windows)]
+        assert!(istanza::prendi(&nome).is_none());
+    }
+
+    /// All'uscita: l'istanza resta nostra finché `installa` non la fa lasciare, ed è libera quando si
+    /// riavvia, che l'abbia lasciata o no.
+    #[test]
+    fn installa_all_uscita_e_istanza() {
+        for (esito, lasciata, riavviata) in [
+            (EsitoInstalla::Sano, true, false),
+            (TORNATO, true, true),
+            (EsitoInstalla::NonFatto(ErroreScambio::InCorso), false, true),
+        ] {
+            let nome = unico("uscita");
+            let mut argomenti = None;
+            installa_all_uscita(
+                v(NUOVA),
+                istanza::prendi(&nome).unwrap(),
+                |quale, lascia| {
+                    assert_eq!(quale, v(NUOVA));
+                    #[cfg(windows)]
+                    assert!(istanza::prendi(&nome).is_none(), "lasciata prima che lo scambio fosse nostro");
+                    if lasciata {
+                        lascia();
+                        assert!(istanza::prendi(&nome).is_some(), "la versione nuova uscirebbe");
+                    }
+                    esito
+                },
+                |a| {
+                    assert!(istanza::prendi(&nome).is_some(), "l'isola riavviata uscirebbe");
+                    argomenti = Some(a.to_vec());
+                },
+            );
+            assert_eq!(argomenti, argomenti_di_riavvio(v(NUOVA), esito));
+            assert_eq!(argomenti.is_some(), riavviata);
+        }
+    }
+
+    /// Le impostazioni ci sono ma sono rovinate: si parte e basta, senza bruciare la versione nuova. Al
+    /// prossimo avvio, coi file a posto, si installa.
+    #[test]
+    fn impostazioni_rovinate_non_si_installa() {
+        let b = Banco::nuovo();
+        std::fs::create_dir_all(&b.c.impostazioni).unwrap();
+        let file = b.c.impostazioni.join("assistente.json");
+        std::fs::write(&file, "{ rotto").unwrap();
+        let stato = b.stato();
+        let (inizio, installate) = b.inizia("", &unico("rovinate"), EsitoInstalla::Sano);
+        assert_eq!((non_riuscito(&inizio), installate), (None, vec![]));
+        assert_eq!(b.stato(), stato, "il segnaposto resta");
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "{ rotto", "le mette da parte chi parte");
+        std::fs::write(&file, "{}").unwrap();
+        let (_, installate) = b.inizia("", &unico("rovinate-dopo"), EsitoInstalla::Sano);
+        assert_eq!(installate, [v(NUOVA)]);
+        assert_eq!(b.stato().al_prossimo_avvio, None);
     }
 
     /// Se il segnaposto non si lascia togliere non si installa: si rifarebbe a ogni avvio.
@@ -840,7 +977,7 @@ mod test {
     #[test]
     fn esci_in_prova_vale_sano() {
         let (sano, accesi) = sano_finto(Avvio::DopoAggiornamento);
-        assert!(sano.atteso() && accesi.borrow().is_empty());
+        assert!(accesi.borrow().is_empty());
         sano.all_uscita();
         assert_eq!(*accesi.borrow(), ["evento"]);
         sano.pronta();
@@ -855,10 +992,65 @@ mod test {
     fn senza_argomento_non_segnala() {
         for avvio in [Avvio::Normale, Avvio::Fallito(v("3.1.0"))] {
             let (sano, accesi) = sano_finto(avvio);
-            assert!(!sano.atteso());
             sano.pronta();
             sano.all_uscita();
             assert!(accesi.borrow().is_empty(), "{avvio:?}");
+        }
+    }
+
+    /// Nessuno ascolta più: la versione è stata tolta mentre rispondeva, o chi la sorvegliava è morto. Non
+    /// scrive per tutta la sessione, e non lo ridice.
+    #[test]
+    fn se_nessuno_ascolta_non_scrive() {
+        for ascoltata in [true, false] {
+            let volte = Rc::new(Cell::new(0));
+            let v = volte.clone();
+            let segnala = move |_: &str| {
+                v.set(v.get() + 1);
+                ascoltata
+            };
+            let sano = Sano::con(Avvio::DopoAggiornamento, Some("evento".into()), Box::new(segnala));
+            sano.pronta();
+            sano.all_uscita();
+            assert_eq!(volte.get(), 1);
+            assert_eq!(sano.si_puo_scrivere(Instant::now() + Duration::from_secs(3600)), ascoltata);
+        }
+    }
+
+    /// I controlli della versione in prova, al secondo: `da` è quando comincia a stare bene.
+    fn controlli(avvio: Avvio, passato: u64, da: Option<u64>) -> (Vec<u64>, usize) {
+        crate::test_ui::piattaforma_di_prova();
+        let (sano, accesi) = sano_finto(avvio);
+        let secondo = Rc::new(Cell::new(0));
+        let quando = Rc::new(RefCell::new(Vec::new()));
+        let (s, q) = (secondo.clone(), quando.clone());
+        controlla(Rc::new(sano), Duration::from_secs(passato), move || {
+            q.borrow_mut().push(s.get());
+            da.is_some_and(|da| s.get() >= da)
+        });
+        for ora in 1..=200 {
+            secondo.set(ora);
+            i_slint_backend_testing::mock_elapsed_time(Duration::from_secs(1));
+        }
+        let accesi = accesi.borrow().len();
+        (quando.take(), accesi)
+    }
+
+    /// Sana subito: un controllo, a 20 secondi. Sana più tardi: lo dice al controllo dopo, e non guarda
+    /// più. Mai sana: tace, e l'ultimo controllo è con margine prima del limite di chi sorveglia, anche
+    /// se l'avvio è stato lento.
+    #[test]
+    fn si_ricontrolla_finche_sta_bene() {
+        assert_eq!(controlli(Avvio::DopoAggiornamento, 0, Some(0)), (vec![20], 1));
+        assert_eq!(controlli(Avvio::DopoAggiornamento, 0, Some(27)), (vec![20, 25, 30], 1));
+        let (quando, accesi) = controlli(Avvio::DopoAggiornamento, 0, None);
+        assert_eq!((quando.first(), quando.last(), quando.len(), accesi), (Some(&20), Some(&75), 12, 0));
+        assert!(LIMITE.as_secs() - 75 >= 15);
+        let (quando, _) = controlli(Avvio::DopoAggiornamento, 12, None);
+        assert_eq!(quando.last(), Some(&60), "da 12 secondi prima: 72");
+        assert_eq!(controlli(Avvio::DopoAggiornamento, 100, None).0, [20], "almeno una volta");
+        for avvio in [Avvio::Normale, Avvio::Fallito(v(NUOVA))] {
+            assert_eq!(controlli(avvio, 0, Some(0)), (vec![], 0), "{avvio:?}");
         }
     }
 

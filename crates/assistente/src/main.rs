@@ -71,17 +71,18 @@ fn umore_forzato(mut argomenti: impl Iterator<Item = String>) -> Option<Umore> {
 
 fn main() -> Result<(), slint::PlatformError> {
     use sistema::aggiorna::{self, Inizio};
+    let avviata = Instant::now();
     let argomenti: Vec<String> = std::env::args().skip(1).collect();
     let cartella_prova = std::env::var_os(avvio::VAR_CARTELLA);
     // Istanza unica: se ce n'è già una, la si avvisa (apre il pannello) e si esce subito.
     let nome_istanza = sistema::istanza::nome(cartella_prova.as_deref());
-    let Some(istanza) = aggiorna::prendi_istanza(&nome_istanza, &argomenti) else {
+    let Some(istanza) = aggiorna::prendi_istanza(&nome_istanza, &argomenti, aggiorna::ATTESA_ISTANZA) else {
         return Ok(());
     };
     // L'aggiornamento (H4), prima di ogni finestra: uno scambio rimasto a metà, o la versione lasciata
     // per questo avvio. `None`: questa copia non si aggiorna, e da qui in poi non cambia niente.
     let aggiornamento = aggiorna::Contesto::di_questa_copia(cartella_prova.as_deref());
-    let installa = |v| aggiornamento.as_ref().expect("si installa solo con un contesto").installa(v);
+    let installa = |v, lascia: &mut dyn FnMut()| aggiornamento.as_ref().expect("si installa solo con un contesto").installa(v, lascia);
     let di_nuovo = |comunque| aggiorna::di_nuovo(&nome_istanza, comunque);
     // `non_riuscito` lo dirà il ponte (H4, Task 5).
     let Inizio::Parti { mut istanza, non_riuscito: _ } = aggiorna::inizia(aggiornamento.as_ref(), &argomenti, istanza, installa, di_nuovo) else {
@@ -285,15 +286,8 @@ fn main() -> Result<(), slint::PlatformError> {
     // Il ciclo eventi vive anche senza finestre visibili (pillola nascosta da uno schermo intero
     // a pannello chiuso): finisce solo con «Esci» (menu «⋯» del pannello o della tray).
     let esito = pillola.show().and_then(|_| {
-        // Dopo un aggiornamento: a 20 secondi da qui la versione nuova dice di essere sana, se lo è.
-        if sano.atteso() {
-            let sano = sano.clone();
-            slint::Timer::single_shot(aggiorna::PRIMA_DI_DIRSI_SANA, move || {
-                if ponte::ponte().is_some_and(|p| p.sta_bene()) {
-                    sano.pronta();
-                }
-            });
-        }
+        // Dopo un aggiornamento: da qui a 20 secondi la versione nuova dice di essere sana, appena lo è.
+        aggiorna::controlla(sano.clone(), avviata.elapsed(), || ponte::ponte().is_some_and(|p| p.sta_bene()));
         slint::run_event_loop_until_quit()
     });
     // Il ciclo eventi finisce senza errori solo con «Esci», che durante quella prova vale «sana».
@@ -326,10 +320,8 @@ fn main() -> Result<(), slint::PlatformError> {
         drop(ponte_prova);
         drop(pillola);
         drop(casa);
-        istanza.rilascia();
-        if let Some(argomenti) = aggiorna::argomenti_di_riavvio(v, aggiornamento.installa(v)) {
-            aggiornamento.riavvia(&argomenti);
-        }
+        let installa = |v, lascia: &mut dyn FnMut()| aggiornamento.installa(v, lascia);
+        aggiorna::installa_all_uscita(v, istanza, installa, |argomenti| aggiornamento.riavvia(argomenti));
     }
     esito
 }

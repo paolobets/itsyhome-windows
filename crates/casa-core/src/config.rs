@@ -723,6 +723,12 @@ pub struct Collegamento {
 pub const FRASE_NON_LETTA: &str = "Non riesco a leggere le impostazioni: uso quelle di serie e non salvo nulla, per non perdere le tue. Chiudi e riapri isola.";
 
 /// Come si leggono i byte del file: `std::fs::read`; i test ne passano una che fallisce.
+/// Una configurazione è un oggetto JSON con i tipi giusti; ogni altra cosa è un file rovinato.
+fn interpreta(byte: &[u8]) -> Option<Config> {
+    let v = serde_json::from_slice::<Value>(byte).ok().filter(Value::is_object)?;
+    serde_json::from_value(v).ok()
+}
+
 type Lettore = Box<dyn Fn(&Path) -> io::Result<Vec<u8>> + Send + Sync>;
 
 /// Un file che c'è ma non si legge si riprova così tante volte, a questa distanza: mezzo secondo in
@@ -830,6 +836,16 @@ impl ConfigStore {
         Err(errore)
     }
 
+    /// Se `leggi` troverebbe le impostazioni di Paolo, o nessun file. Guarda soltanto: un file rovinato
+    /// resta dov'è. Falso anche se il file c'è e non si riesce a leggere.
+    pub fn si_legge(&self) -> bool {
+        match self.byte() {
+            Ok(Some(byte)) => interpreta(&byte).is_some(),
+            Ok(None) => true,
+            Err(_) => false,
+        }
+    }
+
     /// File assente: configurazione di default. Un file che c'è ma non si legge si riprova per mezzo
     /// secondo ([`RIPROVE`]); se non passa, configurazione di default e da lì `salva` rifiuta. Un file
     /// che non è un oggetto JSON si rinomina `assistente.json.rotto` (sovrascrivendo quello di prima)
@@ -849,11 +865,7 @@ impl ConfigStore {
                 return Config::default();
             }
         };
-        let letta = serde_json::from_slice::<Value>(&byte)
-            .ok()
-            .filter(Value::is_object)
-            .and_then(|v| serde_json::from_value::<Config>(v).ok());
-        let Some(mut config) = letta else {
+        let Some(mut config) = interpreta(&byte) else {
             let rotto = self.file.with_file_name(FILE_ROTTO);
             // Rinomina impedita (file aperto da un altro programma, permessi): almeno una copia,
             // perché il primo salvataggio riscriverà `assistente.json`. Senza copia non lo riscrive.
@@ -1341,6 +1353,23 @@ mod test {
         assert_eq!(st.leggi(), Config::default());
         rifiuta(&st, d.path(), &byte);
         assert!(!d.path().join(FILE_ROTTO).exists(), "non è rovinato: non si sposta");
+    }
+
+    /// H4: chi vuole solo sapere se si leggono non tocca niente. Dice lo stesso che direbbe `leggi`.
+    #[test]
+    fn si_legge_guarda_soltanto() {
+        let d = tempfile::tempdir().unwrap();
+        let file = d.path().join("assistente.json");
+        assert!(ConfigStore::apri(d.path()).si_legge(), "non c'è: primo avvio");
+        for (testo, atteso) in [("{}", true), ("{ rotto", false), ("[]", false), ("", false)] {
+            std::fs::write(&file, testo).unwrap();
+            let st = ConfigStore::apri(d.path());
+            assert_eq!(st.si_legge(), atteso, "{testo:?}");
+            assert_eq!(std::fs::read_to_string(&file).unwrap(), testo);
+            assert!(!d.path().join(FILE_ROTTO).exists() && !st.rovinata());
+        }
+        let (d, _) = impostazioni_vere();
+        assert!(!ConfigStore::apri_con(d.path(), negata(usize::MAX)).si_legge(), "c'è e non si legge");
     }
 
     #[test]
