@@ -4,8 +4,9 @@
 //! **Prima tutti i controlli**, poi la compilazione, e solo alla fine la frase segreta: la chiave è aperta
 //! il tempo di una firma. Tutto viene dal commit, non dalla cartella di lavoro: versione, note, chiavi
 //! pubbliche, `LEGGIMI.txt` e sorgenti, questi in un worktree temporaneo con una cartella di compilazione
-//! nuova. Dal lock vengono le dipendenze, e fuori da tutti e due resta solo l'archivio di Skia, confrontato con
-//! un'impronta scritta qui (`esterni.rs`). Gli eseguibili non devono contenere percorsi di questo PC
+//! nuova. Dal lock vengono le dipendenze. Fra ciò che si scarica compilando resta fuori solo l'archivio di Skia,
+//! confrontato con un'impronta scritta qui (`esterni.rs`); fuori da tutto, e di questo PC, sono il compilatore
+//! Rust, il linker e le librerie di Visual Studio e di Windows. Gli eseguibili non devono contenere percorsi di questo PC
 //! (`percorsi.rs`). Prima della domanda sulla frase worktree e compilazione sono già stati tolti: con Ctrl+C in quel
 //! punto resta solo una cartella temporanea coi file del rilascio.
 //!
@@ -564,7 +565,7 @@ pub(crate) mod test {
     use crate::chiave::test::{contiene, FRASE};
     use crate::chiave::{cifra, ChiavePrivata};
     use crate::console::test::ConsoleFinta;
-    use crate::strumenti::test::{sei_nomi, zip_finto, Finto, Mondo, SuGitHub, ALTRO_COMMIT, ARCHIVIO, COMMIT, OGGETTO};
+    use crate::strumenti::test::{sei_nomi, zip_finto, Finto, Mondo, SuGitHub, ALTRO_COMMIT, ARCHIVIO, COMMIT, OGGETTO, REGISTRO};
     use serde_json::json;
     use tempfile::TempDir;
 
@@ -861,6 +862,11 @@ pub(crate) mod test {
         let dove = |n: &str, nome: &str| format!("release/build/skia-bindings/{n}/out/.cache/{nome}");
         for (caso, archivi) in [
             ("nessuno", vec![]),
+            ("compilata dai sorgenti", vec![
+                (dove("1", ARCHIVIO.0), ARCHIVIO.1.to_vec()),
+                ("release/build/skia-bindings/1/run/stdout".into(), REGISTRO.replace("DOWNLOAD AND INSTALL SUCCEEDED", "DOWNLOAD AND INSTALL FAILED: x\nSTARTING A FULL BUILD").into()),
+                ("release/build/skia-bindings/1/run/stderr".into(), Vec::new()),
+            ]),
             ("sostituito", vec![(dove("1", ARCHIVIO.0), b"le librerie di skiA".to_vec())]),
             ("altro nome", vec![(dove("1", "skia-binaries-altro.tar.gz"), ARCHIVIO.1.to_vec())]),
             ("due", vec![(dove("1", ARCHIVIO.0), ARCHIVIO.1.to_vec()), (dove("2", ARCHIVIO.0), ARCHIVIO.1.to_vec())]),

@@ -171,32 +171,39 @@ mod test {
         }
     }
 
-    /// Una cartella si cerca anche con l'altro suo nome: quello corto di Windows, o quello vero dietro un
-    /// collegamento.
+    /// Dal percorso com'è scritto si trovano anche gli altri nomi della stessa cartella: quello vero dietro un
+    /// collegamento, e quello corto di Windows. Il contrario non si può: da quello vero non si sa da dove si
+    /// era partiti, e `tempdir()` può già passare da un collegamento (macOS) o da un nome corto.
     #[test]
     fn anche_l_altro_nome() {
         let base = tempfile::tempdir().unwrap();
         let lunga = base.path().join("una cartella dal nome lungo");
         std::fs::create_dir(&lunga).unwrap();
-        let vera = forme(&lunga);
-        assert!(vera.contains(&lunga));
-        for forma in &vera {
-            for (cercata, scritta) in [(&lunga, forma), (forma, &lunga)] {
-                let privati = [Privato { nome: "la cartella", al_posto: "/x", percorso: cercata.clone() }];
-                assert_eq!(trovato(scritta.to_str().unwrap().as_bytes(), &privati), Ok(Some("la cartella")), "{} {}", cercata.display(), scritta.display());
-                assert!(rimappatura(&privati).unwrap().contains(&format!("={}=/x", scritta.display())), "{}", scritta.display());
+        let vera = std::fs::canonicalize(&lunga).unwrap();
+        // Due modi di scriverla che non sono mai quello vero, su nessun PC.
+        let mut scritte = vec![lunga.clone(), lunga.join("..").join("una cartella dal nome lungo")];
+        let collegamento = base.path().join("un collegamento");
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(&lunga, &collegamento).unwrap();
+        // In Windows ci vuole un permesso che può mancare.
+        #[cfg(windows)]
+        let _ = std::os::windows::fs::symlink_dir(&lunga, &collegamento);
+        scritte.extend(std::fs::symlink_metadata(&collegamento).is_ok().then_some(collegamento));
+        for scritta in scritte {
+            let privati = [Privato { nome: "la cartella", al_posto: "/x", percorso: scritta.clone() }];
+            let regole = rimappatura(&privati).unwrap();
+            let sue = forme(&scritta);
+            assert_eq!(sue[0], scritta);
+            for byte in sue.iter().chain([&vera]).map(|f| f.to_str().unwrap()) {
+                assert_eq!(trovato(byte.as_bytes(), &privati), Ok(Some("la cartella")), "{} {byte}", scritta.display());
+                let come_rustc = byte.trim_start_matches(r"\\?\");
+                assert!(regole.split('\x1f').any(|r| r == format!("--remap-path-prefix={come_rustc}=/x")), "{byte}: {regole}");
             }
         }
-        // Scritta in un altro modo ovunque: si cerca e si sostituisce anche quella vera.
-        let giro = lunga.join("..").join("una cartella dal nome lungo");
-        let dritta = forme(&giro).into_iter().find(|f| !f.iter().any(|c| c == "..")).expect("la forma vera");
-        let privati = [Privato { nome: "la cartella", al_posto: "/x", percorso: giro }];
-        assert_eq!(trovato(dritta.to_str().unwrap().as_bytes(), &privati), Ok(Some("la cartella")));
-        assert!(rimappatura(&privati).unwrap().contains(&format!("={}=/x", dritta.display())));
         // Dove il disco dà i nomi corti (di solito C:, e i runner), la forma corta c'è.
         #[cfg(windows)]
         if let Some(corta) = corta(&lunga) {
-            assert!(vera.contains(&corta));
+            assert!(forme(&lunga).contains(&corta));
         }
     }
 }

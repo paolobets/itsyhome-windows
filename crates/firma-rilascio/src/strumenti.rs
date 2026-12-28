@@ -304,6 +304,10 @@ pub(crate) mod test {
     /// L'archivio che la compilazione finta «scarica»: nome e byte.
     pub const ARCHIVIO: (&str, &[u8]) = ("skia-binaries-finto.tar.gz", b"le librerie di Skia");
 
+    /// Il registro del build script di Skia quando tutto va bene: quello vero della 0.153.3, senza le righe
+    /// `cargo:`.
+    pub const REGISTRO: &str = "cargo:rerun-if-env-changed=DOCS_RS\nTRYING TO DOWNLOAD AND INSTALL SKIA BINARIES: 0.153.3/finto\n  FROM: https://github.com/rust-skia/skia-binaries/releases/download/0.153.3/skia-binaries-finto.tar.gz\nUNPACKING ARCHIVE INTO: C:\\giro\\out\\skia\nDOWNLOAD AND INSTALL SUCCEEDED\ncargo:rustc-link-lib=skia\n";
+
     pub const COMMIT: &str = "c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0";
     pub const ALTRO_COMMIT: &str = "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1";
     /// L'oggetto del tag annotato.
@@ -349,7 +353,7 @@ pub(crate) mod test {
         pub stato_del_worktree: String,
         /// `worktree add` finisce con un errore dopo averlo creato, come con un hook che non riesce.
         pub worktree_a_meta: bool,
-        /// Gli archivi che la compilazione lascia nella sua cartella: percorso e byte.
+        /// Che cosa lascia la compilazione di Skia nella sua cartella, archivio e registro: percorso e byte.
         pub archivi: Vec<(String, Vec<u8>)>,
         /// Se c'è, un percorso della cartella di compilazione finisce nel terzo eseguibile.
         pub scrive_la_cartella: bool,
@@ -418,7 +422,11 @@ pub(crate) mod test {
                 worktree: None,
                 stato_del_worktree: String::new(),
                 worktree_a_meta: false,
-                archivi: vec![(format!("release/build/skia-bindings/ab12/out/.cache/{}", ARCHIVIO.0), ARCHIVIO.1.to_vec())],
+                archivi: vec![
+                    (format!("release/build/skia-bindings/ab12/out/.cache/{}", ARCHIVIO.0), ARCHIVIO.1.to_vec()),
+                    ("release/build/skia-bindings/ab12/run/stdout".into(), REGISTRO.into()),
+                    ("release/build/skia-bindings/ab12/run/stderr".into(), b"fatal: not a git repository\n".to_vec()),
+                ],
                 scrive_la_cartella: false,
                 zip: None,
                 latest_sbagliato: false,
