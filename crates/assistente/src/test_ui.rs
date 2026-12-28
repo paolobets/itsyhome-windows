@@ -16956,7 +16956,6 @@ mod avvisi {
     /// legge (scorrendo, se serve) e il badge di Slint si vede sempre intero.
     #[test]
     fn aggiornamenti_a_ogni_misura() {
-        use i_slint_backend_testing::ElementRoot;
         for (nome, ui) in stati_dell_aggiornamento() {
             for misura in [(620.0, 560.0), (600.0, 470.0)] {
                 for errori in [false, true] {

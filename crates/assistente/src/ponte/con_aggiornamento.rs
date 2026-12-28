@@ -104,8 +104,11 @@ pub fn uso(contesto: Result<&Contesto, Inerte>, prova: Option<&Path>, finto: Opt
     if let Some(prova) = prova {
         // Un indirizzo che non è su questo PC non parte.
         let finto = finto.filter(|base| aggiornamento::finto(base).is_ok()).ok_or(SPENTI_IN_PROVA)?;
+        let app = prova.join(APP_FINTA);
+        // Se non si crea, isola dirà che la cartella non si scrive: è vero.
+        let _ = std::fs::create_dir_all(&app);
         return Ok(Uso {
-            cartelle: Cartelle::nuova(prova.join(APP_FINTA)),
+            cartelle: Cartelle::nuova(app),
             dati: prova.to_owned(),
             chiavi: CHIAVI.to_vec(),
             propria: aggiorna::propria(),
@@ -1109,6 +1112,7 @@ pub(crate) mod test {
         assert!(!u.puo_installare);
         assert_eq!((u.cartelle.app(), u.dati.as_path()), (prova.path().join("isola-finta").as_path(), prova.path()));
         assert_eq!(u.chiavi, CHIAVI);
+        assert!(scrivibile(u.cartelle.app()), "se no in prova non scaricherebbe mai");
         // Senza chiavi, in prova, col finto si controlla lo stesso.
         assert!(uso(Err(Inerte::SenzaChiavi), Some(prova.path()), finto()).is_ok());
         for finto in [None, Some(String::new()), Some("https://github.com".into()), Some("http://192.0.2.1:80".into())] {
@@ -1508,6 +1512,27 @@ pub(crate) mod test {
             b.p.aggiornamento_all_uscita();
             assert_eq!(b.stato().al_prossimo_avvio, None);
         }
+    }
+
+    /// Con una versione pronta davvero, «Esci» non scrive finché non si può, né mentre si prepara il
+    /// ritorno, che scrive lo stesso file dal suo thread.
+    #[test]
+    fn all_uscita_non_scrive_quando_non_deve() {
+        let b = Banco::con(true, |u| metti(&u.cartelle.precedente(), &Rilascio::nuovo("3.0.1")));
+        b.giro(T);
+        let (n, lavoro) = b.partito().unwrap();
+        b.arriva(n, esegui(&b.uso, lavoro), T);
+        b.pronta("3.1.0");
+        let prima = b.stato();
+        b.scrivere.set(false);
+        b.p.aggiornamento_all_uscita();
+        assert_eq!(b.stato(), prima);
+        b.scrivere.set(true);
+        b.p.aggiornamento_torna_indietro();
+        b.p.aggiornamento_conferma();
+        assert!(matches!(b.partito(), Some((_, Lavoro::Ritorno))));
+        b.p.aggiornamento_all_uscita();
+        assert_eq!(b.stato(), prima);
     }
 
     // ─── Ritorno ─────────────────────────────────────────────────────────────
