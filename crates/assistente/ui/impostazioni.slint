@@ -594,6 +594,8 @@ export struct AggiornamentoUi {
     inerte: string,
     // A che punto è: «3.1.0 è pronta», «Scarico la 3.1.0…», «isola è aggiornata.».
     riga: string,
+    // La riga parla di una versione non partita: accanto c'è «Riprova».
+    riprova: bool,
     // Le note del rilascio: testo di altri, da mostrare e basta.
     note: string,
     // Il testo del pulsante che installa.
@@ -710,6 +712,7 @@ component PaginaInformazioni inherits Rectangle {
     // Il pulsante su cui torna il fuoco chiusa la conferma: «installa» o «torna».
     in-out property <string> fuoco-su;
     callback controlla();
+    callback riprova();
     callback installa();
     callback torna();
     callback conferma();
@@ -721,6 +724,7 @@ component PaginaInformazioni inherits Rectangle {
 
     property <bool> con-conferma: aggiornamento.conferma != "";
     property <bool> con-installa: aggiornamento.installa != "";
+    property <bool> con-riprova: aggiornamento.riprova;
     // Quale pulsante che può sparire ha il fuoco: chi sparisce non lo direbbe più.
     property <string> con-fuoco;
     changed con-conferma => {
@@ -734,6 +738,13 @@ component PaginaInformazioni inherits Rectangle {
     }
     changed con-installa => {
         if (!con-installa && con-fuoco == "installa") {
+            con-fuoco = "";
+            root.fuoco-perso();
+        }
+    }
+
+    changed con-riprova => {
+        if (!con-riprova && con-fuoco == "riprova") {
             con-fuoco = "";
             root.fuoco-perso();
         }
@@ -836,6 +847,29 @@ component PaginaInformazioni inherits Rectangle {
                             EsitoVivo {
                                 testo: aggiornamento.avviso;
                                 colore: Tema.testo-2;
+                            }
+
+                            if root.con-riprova: HorizontalLayout {
+                                alignment: end;
+                                padding-top: 10px;
+
+                                Bottone {
+                                    testo: "Riprova";
+                                    nome-accessibile: "Riprova l'aggiornamento";
+                                    inerte: aggiornamento.controlla-inerte;
+                                    premuto => { root.riprova(); }
+                                    changed has-focus => {
+                                        if (self.has-focus) {
+                                            root.con-fuoco = "riprova";
+                                        } else if (root.con-fuoco == "riprova") {
+                                            root.con-fuoco = "";
+                                        }
+                                    }
+                                    fuoco-preso => {
+                                        root.con-fuoco = "riprova";
+                                        alta.porta-in-vista(self.absolute-position.y - colonna-alta.absolute-position.y - 4px, self.height + 8px);
+                                    }
+                                }
                             }
 
                             if root.con-installa: HorizontalLayout {
@@ -1077,6 +1111,7 @@ component RigaScelta inherits Rectangle {
 export component FinestraImpostazioni inherits Window {
     in property <AggiornamentoUi> aggiornamento;
     callback aggiornamento-controlla();
+    callback aggiornamento-riprova();
     callback aggiornamento-installa();
     // Informazioni › «Rifai il giro» di benvenuto (H4, Task 8).
     callback rifai-giro();
@@ -4161,6 +4196,7 @@ export component FinestraImpostazioni inherits Window {
                     chiede-installa: campo-chiesto == "installa";
                     fuoco-su <=> root.aggiornamento-fuoco;
                     controlla => { root.aggiornamento-controlla(); }
+                    riprova => { root.aggiornamento-riprova(); }
                     rifai-giro => { root.rifai-giro(); }
                     installa => { root.aggiornamento-installa(); }
                     torna => { root.aggiornamento-torna(); }

@@ -12,6 +12,10 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 ### Fixed (H4, revisione finale)
 - **Se l'import dalla v2 non riesce, l'avvio dopo lo ritenta davvero**: avviare isola e aprire le Impostazioni non fanno più nascere `assistente.json`. Lo scrive solo una scelta dell'utente (o un avviso di cuffie scariche, che ricorda di averlo dato).
 - **I nomi sono quelli che si vedono**: `LEGGIMI.txt`, README e avvisi mandano a Impostazioni › Agenti (non «Claude»), e l'avvio con Windows si chiama ovunque «Avvia isola con Windows» (altrove «Avvia isola con il sistema»). `LEGGIMI.txt` dice anche di non mettere isola in una cartella che altri utenti possono modificare.
+- **Un rilascio falso non nasconde quelli buoni**: se la versione più alta non è valida isola prova le due sotto, dice quale ha scartato e non scrive «isola è aggiornata». L'elenco chiesto a GitHub passa da 20 a 100 rilasci.
+- **«Riprova» in Informazioni** per una versione che non è partita: può non essere colpa sua. Ripassa da firma, impronte e prova come la prima volta; isola da sola non la ritenta mai, e una versione abbandonata tornando indietro resta saltata senza pulsante.
+- **La versione minima si controlla anche al momento di installare**, non solo quando la si trova; «Torna alla …» avverte che si perdono le correzioni arrivate dopo, anche di sicurezza.
+- **Uno scaricamento che non riesce si dirada**: per la stessa versione l'attesa raddoppia fino a un giorno, mentre i controlli continuano. «Controlla ora» non aspetta.
 
 ### Fixed (H4, Task 8, giro 1)
 - **Spazio tenuto premuto** vale una volta sola in tutto il pannello, come già Invio: non nega più un permesso arrivato nel frattempo e non sceglie una voce del «⋯». «Tieni premuto» funziona come prima.

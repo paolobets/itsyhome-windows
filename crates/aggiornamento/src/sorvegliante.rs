@@ -395,7 +395,7 @@ mod test {
             assert!(entro_poco(|| !posti.iter().any(|p| in_esecuzione(&p.join(FILE[2])))), "la versione nuova gira ancora");
             let mut escluse = b.stato_prima().escluse;
             escluse.push(b.nuovo.versione);
-            assert_eq!(b.stato(), Stato { pronta: None, escluse, ..b.stato_prima() });
+            assert_eq!(b.stato(), Stato { pronta: None, escluse, non_partite: vec![b.nuovo.versione], ..b.stato_prima() });
         }
     }
 

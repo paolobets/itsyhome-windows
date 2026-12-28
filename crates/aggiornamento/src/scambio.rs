@@ -68,7 +68,7 @@
 use crate::client::ErroreAggiornamento;
 use crate::impronta::{impronta_file, ErroreFile};
 use crate::lucchetto::{Lucchetto, NonPreso};
-use crate::manifest::{verifica, ErroreManifest, Firmato};
+use crate::manifest::{ammessa, verifica, ErroreManifest, Firmato, NonAmmessa};
 use crate::stato::{ScambioInCorso, Stato};
 use crate::versione::{Versione, FILE, FIRMA, MANIFEST, TETTO_MANIFEST};
 use std::collections::BTreeMap;
@@ -149,6 +149,8 @@ impl Rinomina for RinominaVera {
 pub enum ErroreScambio {
     /// I file pronti non sono (più) quelli firmati, o non sono della versione chiesta.
     Verifica(ErroreAggiornamento),
+    /// La versione pronta non si installa da una vecchia come quella che c'è: nessun file è stato toccato.
+    TroppoVecchia,
     /// Il registro non si scrive o non si legge: nessun file è stato toccato.
     Registro,
     /// Un file non si è lasciato spostare; quelli di prima sono di nuovo al loro posto.
@@ -172,6 +174,7 @@ impl std::fmt::Display for ErroreScambio {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str(match self {
             ErroreScambio::Verifica(e) => return e.fmt(f),
+            ErroreScambio::TroppoVecchia => "la versione installata è troppo vecchia per quella pronta",
             ErroreScambio::Registro => "non riesco a scrivere lo stato dell'aggiornamento",
             ErroreScambio::File => "un file di isola è in uso o non si può sostituire",
             ErroreScambio::InSospeso => "un aggiornamento di prima è rimasto a metà",
@@ -295,6 +298,11 @@ pub(crate) fn scambia(i: &Installazione) -> Result<ScambioInCorso, ErroreScambio
     if firmato.manifest().versione != i.a || i.a == i.da {
         return Err(ErroreScambio::Verifica(ErroreAggiornamento::NonValido));
     }
+    // Un ritorno voluto non è un aggiornamento, anche verso una versione più alta. Le escluse le ha già
+    // guardate chi chiede: qui conta solo che da questa versione ci si possa arrivare.
+    if stato.ritorno != Some(i.a) && ammessa(firmato.manifest(), i.da, &[]) == Err(NonAmmessa::TroppoVecchiaLaMia) {
+        return Err(ErroreScambio::TroppoVecchia);
+    }
     let impronte = impronte_installate(c.app()).map_err(|_| ErroreScambio::File)?;
     let precedente = precedente_vuota(c).ok_or(ErroreScambio::File)?;
     let registro = ScambioInCorso { da: i.da, a: i.a, impronte, extra: Default::default() };
@@ -354,6 +362,7 @@ fn completato(s: &mut Stato) {
     // Solo a ritorno manuale riuscito la versione abbandonata non si ripropone.
     if let Some(scambio) = s.scambio.take().filter(|x| s.ritorno == Some(x.a)) {
         escludi(s, scambio.da);
+        s.non_partite.retain(|v| *v != scambio.da);
     }
     s.pronta = None;
     s.ritorno = None;
@@ -365,6 +374,10 @@ pub(crate) fn torna_indietro(i: &Installazione, registro: &ScambioInCorso, sua: 
     let ritira = |s: &mut Stato| {
         if !sua {
             return;
+        }
+        // Una già esclusa l'aveva abbandonata Paolo: resta così.
+        if i.a > i.da && !s.escluse.contains(&i.a) && !s.non_partite.contains(&i.a) {
+            s.non_partite.push(i.a);
         }
         escludi(s, i.a);
         for campo in [&mut s.pronta, &mut s.ritorno] {
@@ -895,7 +908,7 @@ mod test {
     use super::banco::{dentro, di, metti, vuota, Banco};
     use super::*;
     use crate::manifest::ErroreManifest;
-    use crate::prova::{pubblica, Rilascio, ALTRO_SEME};
+    use crate::prova::{firma, pubblica, Rilascio, ALTRO_SEME, SEME};
     use crate::stato::{ScambioInCorso, Stato};
     use std::cell::{Cell, RefCell};
     use std::panic::{catch_unwind, resume_unwind, AssertUnwindSafe};
@@ -1289,7 +1302,7 @@ mod test {
             assert!(b.pronta() == vuota() && b.precedente() == vuota());
             let mut escluse = b.stato_prima().escluse;
             escluse.push(b.nuovo.versione);
-            assert_eq!(b.stato(), Stato { pronta: None, escluse, ..b.stato_prima() });
+            assert_eq!(b.stato(), Stato { pronta: None, escluse, non_partite: vec![b.nuovo.versione], ..b.stato_prima() });
         }
     }
 
@@ -1891,6 +1904,45 @@ mod test {
         assert_eq!(b.stato().escluse, [v("2.9.9"), v("3.1.0"), v("3.0.0")]);
     }
 
+    /// `pronta` di nuovo, uguale e firmata, ma che si installa solo da `minima` in poi.
+    fn con_minima(b: &Banco, r: &Rilascio, minima: &str) -> Rilascio {
+        let mut manifest: serde_json::Value = serde_json::from_slice(&r.manifest).unwrap();
+        manifest["minima"] = minima.into();
+        let manifest = manifest.to_string().into_bytes();
+        let r = Rilascio { firma: firma(&SEME, &manifest).into_bytes(), manifest, ..r.clone() };
+        metti(&b.cartelle.pronta(r.versione), &r);
+        r
+    }
+
+    /// La versione minima si guarda anche qui: quella installata può non essere più quella che ha
+    /// scaricato la pronta.
+    #[test]
+    fn da_troppo_vecchia_non_si_installa() {
+        let b = Banco::nuovo();
+        con_minima(&b, &b.nuovo, "3.0.1");
+        assert_eq!(scambia(&b.installazione(&RinominaVera)), Err(ErroreScambio::TroppoVecchia));
+        assert!(b.app() == b.vecchi());
+        assert_eq!(b.stato(), b.stato_prima());
+        let nuovo = con_minima(&b, &b.nuovo, "3.0.0");
+        assert_eq!(scambia(&b.installazione(&RinominaVera)), Ok(()), "la minima stessa basta");
+        assert!(b.app() == di(&nuovo));
+    }
+
+    /// Un ritorno voluto non è un aggiornamento: né la minima né le escluse lo fermano, nemmeno verso una
+    /// versione più alta (dopo un primo ritorno, «Torna alla» propone quella lasciata).
+    #[test]
+    fn ritorno_senza_versione_minima() {
+        let b = aggiornata();
+        con_minima(&b, &b.vecchio, "3.2.0");
+        Stato::aggiorna(&b.dati, |s| s.ritorno = Some(v("3.0.0"))).unwrap();
+        assert_eq!(scambia(&indietro(&b, &RinominaVera)), Ok(()));
+        conferma(&b.dati);
+        assert!(b.stato().escluse.contains(&v("3.1.0")));
+        con_minima(&b, &b.nuovo, "3.0.1");
+        Stato::aggiorna(&b.dati, |s| s.ritorno = Some(v("3.1.0"))).unwrap();
+        assert_eq!(scambia(&b.installazione(&RinominaVera)), Ok(()));
+    }
+
     /// Installata la 3.1.0, con la 3.0.0 in `.precedente`.
     fn aggiornata() -> Banco {
         let b = Banco::nuovo();
@@ -1972,6 +2024,27 @@ mod test {
         assert!(super::torna_indietro(&indietro(&b, &RinominaVera), &registro, true).unwrap());
         assert!(b.app() == di(&b.nuovo));
         assert_eq!((b.stato().ritorno, b.stato().escluse), (None, vec![v("2.9.9"), v("3.0.0")]));
+        assert_eq!(b.stato().non_partite, [], "non era un aggiornamento");
+    }
+
+    /// Non partita, poi riprovata, partita e infine abbandonata: esclusa per volontà, non è più una da
+    /// riprovare.
+    #[test]
+    fn abbandonata_non_e_una_non_partita() {
+        let b = Banco::nuovo();
+        Stato::aggiorna(&b.dati, |s| s.non_partite = vec![v("3.1.0"), v("3.0.5")]).unwrap();
+        assert_eq!(scambia(&b.installazione(&RinominaVera)), Ok(()));
+        conferma(&b.dati);
+        assert_eq!(b.stato().non_partite, [v("3.1.0"), v("3.0.5")], "un aggiornamento riuscito non la cambia");
+        assert_eq!(prepara_ritorno(&b.cartelle, &b.dati, b.chiavi()), Ok(v("3.0.0")));
+        assert_eq!(scambia(&indietro(&b, &RinominaVera)), Ok(()));
+        conferma(&b.dati);
+        assert_eq!((b.stato().escluse, b.stato().non_partite), (vec![v("2.9.9"), v("3.1.0")], vec![v("3.0.5")]));
+        // Nemmeno se poi ci si vuole tornare e non parte.
+        assert_eq!(prepara_ritorno(&b.cartelle, &b.dati, b.chiavi()), Ok(v("3.1.0")));
+        let registro = super::scambia(&b.installazione(&RinominaVera)).unwrap();
+        assert!(super::torna_indietro(&b.installazione(&RinominaVera), &registro, true).unwrap());
+        assert_eq!(b.stato().non_partite, [v("3.0.5")]);
     }
 
     /// Con uno scambio aperto in `.precedente` ci sono i file da rimettere: spostarli lascerebbe

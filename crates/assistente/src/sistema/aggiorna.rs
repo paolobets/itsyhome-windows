@@ -90,6 +90,7 @@ pub enum Motivo {
     NonPartita,
     /// I file scaricati non sono quelli firmati.
     Verifica,
+    TroppoVecchia,
     Registro,
     File,
     InSospeso,
@@ -98,9 +99,10 @@ pub enum Motivo {
     InCorso,
 }
 
-const MOTIVI: [(Motivo, &str); 8] = [
+const MOTIVI: [(Motivo, &str); 9] = [
     (Motivo::NonPartita, "non-partita"),
     (Motivo::Verifica, "verifica"),
+    (Motivo::TroppoVecchia, "troppo-vecchia"),
     (Motivo::Registro, "registro"),
     (Motivo::File, "file"),
     (Motivo::InSospeso, "in-sospeso"),
@@ -130,8 +132,8 @@ impl Motivo {
     }
 
     #[cfg(test)]
-    pub const TUTTI: [Motivo; 8] = {
-        let mut tutti = [Motivo::NonPartita; 8];
+    pub const TUTTI: [Motivo; 9] = {
+        let mut tutti = [Motivo::NonPartita; 9];
         let mut i = 0;
         while i < tutti.len() {
             tutti[i] = MOTIVI[i].0;
@@ -145,6 +147,7 @@ impl From<ErroreScambio> for Motivo {
     fn from(errore: ErroreScambio) -> Motivo {
         match errore {
             ErroreScambio::Verifica(_) => Motivo::Verifica,
+            ErroreScambio::TroppoVecchia => Motivo::TroppoVecchia,
             ErroreScambio::Registro => Motivo::Registro,
             ErroreScambio::File => Motivo::File,
             ErroreScambio::InSospeso => Motivo::InSospeso,
@@ -676,6 +679,7 @@ pub(crate) mod test {
         let casi = [
             (TORNATO, Motivo::NonPartita),
             (EsitoInstalla::NonFatto(ErroreScambio::Verifica(ErroreAggiornamento::NonValido)), Motivo::Verifica),
+            (EsitoInstalla::NonFatto(ErroreScambio::TroppoVecchia), Motivo::TroppoVecchia),
             (EsitoInstalla::NonFatto(ErroreScambio::Registro), Motivo::Registro),
             (EsitoInstalla::NonFatto(ErroreScambio::File), Motivo::File),
             (EsitoInstalla::NonFatto(ErroreScambio::InSospeso), Motivo::InSospeso),

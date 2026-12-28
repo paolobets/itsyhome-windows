@@ -16937,6 +16937,23 @@ mod avvisi {
         vec![
             ("aggiornata", crate::AggiornamentoUi { riga: "isola è aggiornata.".into(), precedente: "3.0.1".into(), ..base.clone() }),
             ("scarico", crate::AggiornamentoUi { riga: "Scarico la 3.1.0…".into(), controlla_inerte: true, ..base.clone() }),
+            (
+                "non-partita",
+                crate::AggiornamentoUi {
+                    riga: "La 3.1.0 non è partita: aspetto la prossima.".into(),
+                    riprova: true,
+                    precedente: "3.0.1".into(),
+                    ..base.clone()
+                },
+            ),
+            (
+                "a-mano-e-scartata",
+                crate::AggiornamentoUi {
+                    riga: "C'è la versione 3.1.0: scaricala da GitHub.".into(),
+                    avviso: "Aggiornamento a 3.9.0 non valido: scartato.".into(),
+                    ..base.clone()
+                },
+            ),
             ("pronta", pronta.clone()),
             (
                 "conferma",
@@ -16956,7 +16973,7 @@ mod avvisi {
             (
                 "ritorno",
                 crate::AggiornamentoUi {
-                    conferma: "isola si riavvia con la 3.0.1. Le risposte aperte a Claude si chiudono: rispondi dal terminale.".into(),
+                    conferma: "isola si riavvia con la 3.0.1. Perdi le correzioni arrivate dopo, anche di sicurezza. Le risposte aperte a Claude si chiudono: rispondi dal terminale.".into(),
                     conferma_fai: "Torna alla 3.0.1".into(),
                     conferma_torna: true,
                     ..pronta.clone()
@@ -17019,8 +17036,13 @@ mod avvisi {
                         let (a, l) = (t.absolute_position().x, t.size().width);
                         assert!(a >= inizio && a + l <= fine, "{dove}: «{:?}» esce", t.accessible_label());
                     }
-                    // Ciò che è fuori vista non si trova: si scorre con la rotella fino in fondo.
+                    // Ciò che è fuori vista non si trova: si scorre con la rotella, dalla cima (una conferma
+                    // aperta può aver già fatto scorrere la pagina) fino in fondo.
                     let mut scritti: Vec<String> = Vec::new();
+                    let position = slint::LogicalPosition::new(alta.absolute_position().x + 20.0, alta.absolute_position().y + 20.0);
+                    f.window().dispatch_event(slint::platform::WindowEvent::PointerMoved { position });
+                    f.window().dispatch_event(slint::platform::WindowEvent::PointerScrolled { position, delta_x: 0.0, delta_y: 2_000.0 });
+                    assesta(&f);
                     for _ in 0..20 {
                         let visti = card.query_descendants().match_accessible_role(AccessibleRole::Text).find_all();
                         scritti.extend(visti.iter().filter_map(|t| t.accessible_label()).map(|t| t.to_string()));
@@ -17061,7 +17083,7 @@ mod avvisi {
             let (su, giu) = (alta.absolute_position().y, alta.absolute_position().y + alta.size().height);
             assert!(p.absolute_position().y >= su - 0.5 && p.absolute_position().y + p.size().height <= giu + 0.5, "«{nome}»: {:?} fra {su} e {giu}", p.absolute_position());
         };
-        for quale in ["pronta", "conferma", "ritorno", "non-lette", "appena-aggiornata"] {
+        for quale in ["pronta", "non-partita", "conferma", "ritorno", "non-lette", "appena-aggiornata"] {
             let f = scheda_aggiornamenti((600.0, 470.0), stato(quale));
             for _ in 0..6 {
                 if !["", "Informazioni"].contains(&etichetta_col_fuoco(&f).as_str()) {
@@ -17155,6 +17177,26 @@ mod avvisi {
         f.set_sezione(3);
         assesta(&f);
         assert_eq!(detto(), ["annulla"]);
+
+        // «Riprova» sta prima di «Controlla ora», e sparendo restituisce la tastiera alla finestra.
+        let f = scheda_aggiornamenti((620.0, 560.0), stato("non-partita"));
+        f.on_aggiornamento_riprova(dice("riprova"));
+        f.on_chiudi(dice("chiudi"));
+        assert!(di_ruolo(&f, "Riprova l'aggiornamento", AccessibleRole::Button).is_some());
+        tasto(&f, Key::Tab);
+        tasto(&f, Key::Tab);
+        assert_eq!(etichetta_col_fuoco(&f), "Riprova l'aggiornamento");
+        in_vista(&f);
+        tasto(&f, Key::Return);
+        assert_eq!(detto(), ["riprova"]);
+        f.set_aggiornamento(stato("scarico"));
+        assesta(&f);
+        assert!(di_ruolo(&f, "Riprova l'aggiornamento", AccessibleRole::Button).is_none());
+        tasto(&f, Key::Escape);
+        assert_eq!(detto(), ["chiudi"]);
+        // Mentre si controlla è spento.
+        let f = scheda_aggiornamenti((620.0, 560.0), crate::AggiornamentoUi { controlla_inerte: true, ..stato("non-partita") });
+        assert_eq!(di_ruolo(&f, "Riprova l'aggiornamento", AccessibleRole::Button).unwrap().accessible_enabled(), Some(false));
 
         // Spento, si raggiunge lo stesso: il suo nome dice perché.
         let f = scheda_aggiornamenti((620.0, 560.0), stato("permesso"));

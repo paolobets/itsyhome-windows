@@ -114,7 +114,8 @@ const LIMITI: Limiti = Limiti { breve: Duration::from_secs(20), lungo: Duration:
 
 /// Le sole richieste possibili, e l'unico posto che ne scrive l'indirizzo.
 enum Richiesta {
-    Elenco,
+    /// Quanti rilasci, dal più recente: al più 100.
+    Elenco(u8),
     /// Un rilascio pubblicato, coi nomi di tutti i suoi file.
     Rilascio(Versione),
     Manifest(Versione),
@@ -128,7 +129,7 @@ impl Richiesta {
     fn indirizzo(&self) -> Result<Url, ErroreRete> {
         let asset = |v: &Versione, nome: &str| format!("https://github.com/{REPO}/releases/download/{}/{nome}", v.tag());
         let indirizzo = match self {
-            Richiesta::Elenco => format!("https://{API}/repos/{REPO}/releases?per_page=20"),
+            Richiesta::Elenco(quanti) => format!("https://{API}/repos/{REPO}/releases?per_page={quanti}"),
             Richiesta::Rilascio(v) => format!("https://{API}/repos/{REPO}/releases/tags/{}", v.tag()),
             Richiesta::Manifest(v) => asset(v, MANIFEST),
             Richiesta::Firma(v) => asset(v, FIRMA),
@@ -230,7 +231,7 @@ struct Asset {
     name: String,
 }
 
-/// L'elenco dei rilasci: la prima pagina, i 20 più recenti.
+/// L'elenco dei rilasci: la prima pagina, i 100 più recenti (o i 20, vedi `Client::elenco`).
 pub struct Elenco(Vec<(Versione, Pubblicata)>);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -244,15 +245,24 @@ enum Pubblicata {
 }
 
 impl Elenco {
-    /// La versione più alta fra i rilasci pubblicati che hanno manifest e firma.
-    pub fn piu_recente(&self) -> Option<Versione> {
-        self.0.iter().filter(|(_, p)| *p == Pubblicata::Si).map(|(v, _)| *v).max()
+    /// Le versioni che si possono proporre (pubblicate, con manifest e firma), dalla più alta.
+    pub fn dalla_piu_alta(&self) -> Vec<Versione> {
+        let mut versioni: Vec<Versione> = self.0.iter().filter(|(_, p)| *p == Pubblicata::Si).map(|(v, _)| *v).collect();
+        versioni.sort_unstable_by(|a, b| b.cmp(a));
+        versioni.dedup();
+        versioni
     }
 }
 
 impl Client {
+    /// I rilasci più recenti. Ogni rilascio porta con sé la descrizione di tutti i suoi file: se cento non
+    /// stanno nel tetto ne bastano venti, se no isola smetterebbe di aggiornarsi.
     pub fn elenco(&self) -> Result<Elenco, ErroreRete> {
-        let byte = self.chiedi(&Richiesta::Elenco, self.entro_breve())?.tutto(TETTO_ELENCO)?;
+        let pagina = |quanti| self.chiedi(&Richiesta::Elenco(quanti), self.entro_breve())?.tutto(TETTO_ELENCO);
+        let byte = match pagina(100) {
+            Err(ErroreRete::TroppoGrande) => pagina(20)?,
+            letti => letti?,
+        };
         let rilasci: Vec<Rilascio> = serde_json::from_slice(&byte).map_err(|_| ErroreRete::Formato)?;
         let completo = |r: &Rilascio| [MANIFEST, FIRMA].iter().all(|nome| r.assets.iter().any(|a| a.name == *nome));
         let pubblicata = |r: &Rilascio| match (r.draft || r.prerelease, completo(r)) {
@@ -275,7 +285,7 @@ impl Client {
     }
 
     /// GitHub non pubblica più `v`? Falso anche quando non si sa. Un'assenza nell'elenco non basta: può
-    /// essere più in là dei primi 20. Allora si chiede il suo manifest, e conta solo un 404. Se invece è
+    /// essere più in là della prima pagina. Allora si chiede il suo manifest, e conta solo un 404. Se invece è
     /// nell'elenco ma senza manifest non si conclude niente: i suoi file si possono star sostituendo.
     pub fn ritirata(&self, elenco: &Elenco, v: Versione, chiavi: &[[u8; 32]]) -> bool {
         match elenco.0.iter().find(|(altra, _)| *altra == v) {
@@ -400,7 +410,7 @@ impl Client {
     }
 
     fn piu_recente(&self) -> Result<Option<Versione>, ErroreRete> {
-        self.elenco().map(|e| e.piu_recente())
+        self.elenco().map(|e| e.dalla_piu_alta().first().copied())
     }
 }
 
@@ -442,11 +452,11 @@ mod test {
     }
 
     /// Ritirata: bozza o anteprima nell'elenco, o assente e col manifest che non c'è più (404). Assente e
-    /// basta può voler dire più in là dei primi 20; ogni altro errore vuol dire che non si sa.
+    /// basta può voler dire più in là della prima pagina; ogni altro errore vuol dire che non si sa.
     #[test]
     fn ritirata_solo_se_lo_dice_github() {
         let manifest = |codice: u16| move |r: &Rilascio, b: &str| if codice == 200 { r.risposta(b) } else { Risposta::nuova(codice, "") };
-        let venti: Vec<Value> = (0..20).map(|n| voce(&format!("v3.2.{n}"))).collect();
+        let cento: Vec<Value> = (0..100).map(|n| voce(&format!("v3.2.{n}"))).collect();
         let casi = [
             ("c'è", json!([voce("v3.1.0")]), 404, false),
             ("senza manifest", json!([con("v3.1.0", "assets", json!([]))]), 404, false),
@@ -454,8 +464,8 @@ mod test {
             ("anteprima", json!([con("v3.1.0", "prerelease", json!(true))]), 200, true),
             ("tolta", json!([voce("v3.0.9")]), 404, true),
             ("tolta, ed era l'unica", json!([]), 404, true),
-            ("oltre i primi 20", json!(venti), 200, false),
-            ("tolta, con 20 più nuove", json!(venti), 404, true),
+            ("oltre i primi 100", json!(cento), 200, false),
+            ("tolta, con 100 più nuove", json!(cento), 404, true),
             ("il manifest non risponde", json!([]), 503, false),
             ("troppe richieste", json!([]), 429, false),
         ];
@@ -483,13 +493,14 @@ mod test {
             voce("v3.9.0"),
             voce("v3.10.0"),
             voce("v3.8.0"),
+            voce("v3.9.0"),
         ]);
         let s = ServerFinto::avvia(move |_| Risposta::ok(elenco.to_string()));
-        assert_eq!(cliente(&s).piu_recente(), Ok(Some(v("3.10.0"))));
+        assert_eq!(cliente(&s).elenco().unwrap().dalla_piu_alta(), [v("3.10.0"), v("3.9.0"), v("3.8.0")]);
         let richieste = s.richieste();
         assert_eq!(richieste.len(), 1);
         let r = &richieste[0];
-        assert_eq!((r.metodo.as_str(), r.bersaglio.as_str()), ("GET", "/repos/paolobets/itsyhome-windows/releases?per_page=20"));
+        assert_eq!((r.metodo.as_str(), r.bersaglio.as_str()), ("GET", "/repos/paolobets/itsyhome-windows/releases?per_page=100"));
         assert_eq!(r.intestazione("accept"), Some("application/vnd.github+json"));
         assert_eq!(r.intestazione("x-github-api-version"), Some("2026-03-10"));
         assert_eq!(r.intestazione("user-agent"), Some("isola"));
@@ -510,6 +521,26 @@ mod test {
         assert_eq!(s.richieste()[0].intestazione("authorization"), None);
         assert_eq!(c.nomi_dei_file(v("3.2.0")), Err(ErroreRete::Formato), "il rilascio di un altro tag");
         assert_eq!(c.nomi_dei_file(v("3.3.0")), Err(ErroreRete::Servizio(404)));
+    }
+
+    /// Una pagina da 100 oltre il tetto non lascia isola senza aggiornamenti: si chiede quella corta. Ogni
+    /// altro errore resta quello che è.
+    #[test]
+    fn elenco_lungo_si_accorcia() {
+        let s = ServerFinto::avvia(|q| {
+            if q.bersaglio.ends_with("per_page=100") {
+                Risposta::ok(vec![b' '; TETTO_ELENCO + 1])
+            } else {
+                Risposta::ok(json!([voce("v3.1.0")]).to_string())
+            }
+        });
+        assert_eq!(cliente(&s).piu_recente(), Ok(Some(v("3.1.0"))));
+        let chiesti = s.bersagli();
+        assert_eq!(chiesti.len(), 2);
+        assert!(chiesti[1].ends_with("/releases?per_page=20"));
+        let s = ServerFinto::avvia(|_| Risposta::nuova(503, ""));
+        assert_eq!(cliente(&s).piu_recente(), Err(ErroreRete::Servizio(503)));
+        assert_eq!(s.bersagli().len(), 1);
     }
 
     #[test]

@@ -33,6 +33,9 @@ pub struct Stato {
     /// Le versioni che non si ripropongono: non partite, o abbandonate da Paolo.
     #[serde(deserialize_with = "lista_tollerante", skip_serializing_if = "Vec::is_empty")]
     pub escluse: Vec<Versione>,
+    /// Quelle fra le `escluse` che non sono partite: può non essere colpa loro, e Paolo può riprovarle.
+    #[serde(deserialize_with = "lista_tollerante", skip_serializing_if = "Vec::is_empty")]
+    pub non_partite: Vec<Versione>,
     /// Il registro dello scambio (D9): c'è da prima della prima rinomina finché l'esito non è deciso.
     /// È quello che regge la ripresa.
     #[serde(deserialize_with = "o_zero", skip_serializing_if = "Option::is_none")]
@@ -221,6 +224,7 @@ mod test {
             "pronta": "3.1.0",
             "alProssimoAvvio": "3.1.0",
             "escluse": ["3.0.8", "3.0.9"],
+            "nonPartite": ["3.0.9"],
             "scambio": { "da": "3.0.0", "a": "3.1.0", "impronte": { "assistente.exe": "ab12" }, "domani": [1] },
             "ritorno": "2.9.0",
             "propriaVerificata": "3.0.0",
@@ -241,6 +245,7 @@ mod test {
         assert_eq!(letto.ultimo_controllo, Some(1_766_800_000));
         assert_eq!((letto.pronta, letto.al_prossimo_avvio, letto.propria_verificata), (Some(v("3.1.0")), Some(v("3.1.0")), Some(v("3.0.0"))));
         assert_eq!(letto.escluse, [v("3.0.8"), v("3.0.9")]);
+        assert_eq!(letto.non_partite, [v("3.0.9")]);
         let scambio = letto.scambio.clone().unwrap();
         assert_eq!((scambio.da, scambio.a), (v("3.0.0"), v("3.1.0")));
         assert_eq!(scambio.impronte, [("assistente.exe".to_owned(), "ab12".to_owned())].into());
@@ -270,13 +275,15 @@ mod test {
         let buono = Stato::leggi(dati);
         assert_ne!(buono, Stato::default());
         type Caso = (&'static str, Value, fn(&mut Stato));
-        let casi: [Caso; 14] = [
+        let casi: [Caso; 16] = [
             ("ultimoControllo", json!("ieri"), |s| s.ultimo_controllo = None),
             ("pronta", json!("3.1"), |s| s.pronta = None),
             ("pronta", json!(31), |s| s.pronta = None),
             ("alProssimoAvvio", json!("v3.1.0"), |s| s.al_prossimo_avvio = None),
             ("escluse", json!("3.0.9"), |s| s.escluse.clear()),
             ("escluse", json!(["3.0.8", "3.x", 7, "3.0.9"]), |_| {}),
+            ("nonPartite", json!("3.0.9"), |s| s.non_partite.clear()),
+            ("nonPartite", json!([{}, "3.0.9"]), |_| {}),
             ("scambio", json!({ "da": "3.0.0" }), |s| s.scambio = None),
             ("scambio", json!({ "da": "3.0.0", "a": "../..", "impronte": {} }), |s| s.scambio = None),
             // Senza le impronte non si saprebbe che cosa rimettere.
@@ -311,12 +318,12 @@ mod test {
         assert_eq!(sul_disco(vuota.path()), json!({ "escluse": ["3.1.0"] }));
     }
 
-    /// Uno stato di prima che i due campi ci fossero si legge e si riscrive uguale.
+    /// Uno stato di prima che questi campi ci fossero si legge e si riscrive uguale.
     #[test]
     fn stato_senza_i_campi_nuovi() {
         let dati = tempfile::tempdir().unwrap();
         let mut di_prima = pieno();
-        for campo in ["scartata", "ultimoEsito"] {
+        for campo in ["scartata", "ultimoEsito", "nonPartite"] {
             di_prima.as_object_mut().unwrap().remove(campo);
         }
         scrivi(dati.path(), &di_prima.to_string());
