@@ -9,6 +9,16 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 > **Nota sul trasporto di M3.** Le sezioni «Task 1», «Task 2», «Task 4», «Task 6» e «Task 7» qui sotto raccontano il primo giro, con hook HTTP su `127.0.0.1`, porta, codice segreto, variabile `ISOLA_HOOK_TOKEN`, `assistente --barra-stato` e «Rigenera il codice». **Nulla di tutto ciò è mai stato rilasciato**: i Task 7A/7B (18/11) lo hanno sostituito con l'aiutante `isola-hook.exe` e un tubo con nome riservato all'utente (spec M3 §10). Le sezioni restano come storia.
 
+### Added (H4, Task 5: controllo, voci e Informazioni)
+- **Il controllo**: un minuto dopo l'avvio e poi ogni 4 ore (30 minuti dopo un errore di rete), nel giro che c'era già e su un thread a bassa priorità. Dopo la sospensione se ne fa uno solo. Se la cartella dei programmi non si scrive, isola dice che la versione c'è ma non la scarica.
+- **Impostazioni › Informazioni › «Aggiornamenti»**: a che punto è, le note (solo testo), l'ultimo controllo, «Controlla ora», «Installa» e «Torna alla …». Alle misure piccole la pagina scorre e il badge di Slint resta in vista.
+- **In Coda**: la versione pronta, quella scartata perché non valida (una volta per versione), l'aggiornamento o il ritorno non riuscito col motivo, la copia installata che non corrisponde al suo rilascio. I due tipi «Aggiornamento pronto» e «Aggiornamento non riuscito» ora sono in Impostazioni › Avvisi, solo su Windows.
+- **Con un permesso di Claude in attesa non si installa e non si torna indietro**: il pulsante si spegne e si riaccende da solo, e lo si ricontrolla al clic. Con risposte aperte si chiede conferma. Con le impostazioni non lette non si installa, e si dice perché.
+- **All'uscita** una versione pronta si lascia per il prossimo avvio. Se Windows si riavvia senza «Esci» la versione scaricata si riverifica e si ripropone, senza riscaricarla.
+- **Il motivo di un aggiornamento fallito non si perde** se chi lo sa deve uscire: resta in `aggiornamento.json` e lo dice, una volta, l'isola aperta.
+- **In prova** l'aggiornamento è spento; con `ITSYHOME_AGGIORNAMENTO_FINTO=http://127.0.0.1:<porta>` si controlla e si scarica nella cartella di prova, ma non si installa. Fuori dalla prova la variabile non conta.
+- **Ancora spento per tutti**: senza chiavi pubbliche la pagina dice «Gli aggiornamenti automatici non sono ancora attivi.».
+
 ### Added (H4, Task 4: avvio, uscita e istanza unica)
 - **All'avvio**, prima di ogni finestra, isola chiude lo scambio rimasto aperto e installa la versione lasciata per il prossimo avvio. Il segnaposto si toglie prima di scambiare: un tentativo solo, mai un ciclo. Se la versione nuova non resta, parte quella di prima.
 - **All'uscita**, se è stato chiesto, installa a servizi spenti e a istanza unica lasciata; se la versione nuova non resta riavvia isola, che dagli argomenti sa quale versione non è rimasta e perché.

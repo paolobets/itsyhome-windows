@@ -16875,6 +16875,300 @@ mod avvisi {
         assert_eq!(*detti.borrow(), ["scollega", "chiudi"]);
     }
 
+    /// Impostazioni › Informazioni con la sezione «Aggiornamenti» (H4, Task 5), alla misura data.
+    fn scheda_aggiornamenti(misura: (f32, f32), ui: crate::AggiornamentoUi) -> FinestraImpostazioni {
+        piattaforma_di_prova();
+        aggiornamenti_mostrati(misura, ui)
+    }
+
+    /// Il fuoco si sposta mentre la finestra si disegna: qualche giro basta.
+    fn assesta(f: &FinestraImpostazioni) {
+        for _ in 0..4 {
+            slint::platform::update_timers_and_animations();
+            let _ = di_ruolo(f, "Installa", AccessibleRole::Button);
+        }
+    }
+
+    fn aggiornamenti_mostrati(misura: (f32, f32), ui: crate::AggiornamentoUi) -> FinestraImpostazioni {
+        let f = FinestraImpostazioni::new().expect("impostazioni");
+        f.set_con_focus(true);
+        f.set_sezione(6);
+        f.set_versione("3.0.2".into());
+        f.set_versione_slint("1.18.1".into());
+        f.set_aggiornamento(ui);
+        f.show().expect("impostazioni mostrate nel backend di prova");
+        f.window().set_size(slint::LogicalSize::new(misura.0, misura.1));
+        f.window().dispatch_event(slint::platform::WindowEvent::WindowActiveChanged(true));
+        assesta(&f);
+        f
+    }
+
+    /// Gli stati della sezione, coi testi che scrive il ponte.
+    fn stati_dell_aggiornamento() -> Vec<(&'static str, crate::AggiornamentoUi)> {
+        let base = crate::AggiornamentoUi { ultimo: "Ultimo controllo il 24/12 alle 14:02".into(), ..Default::default() };
+        let pronta = crate::AggiornamentoUi {
+            riga: "3.1.0 è pronta".into(),
+            note: "Agenda e Mail da Google, notifiche per tipo e risposte a Claude dalla pillola.".into(),
+            installa: "Installa".into(),
+            precedente: "3.0.1".into(),
+            ..base.clone()
+        };
+        vec![
+            ("aggiornata", crate::AggiornamentoUi { riga: "isola è aggiornata.".into(), precedente: "3.0.1".into(), ..base.clone() }),
+            ("scarico", crate::AggiornamentoUi { riga: "Scarico la 3.1.0…".into(), controlla_inerte: true, ..base.clone() }),
+            ("pronta", pronta.clone()),
+            (
+                "conferma",
+                crate::AggiornamentoUi {
+                    conferma: "Le risposte aperte a Claude si chiudono: rispondi dal terminale.".into(),
+                    conferma_fai: "Installa lo stesso".into(),
+                    ..pronta.clone()
+                },
+            ),
+            ("errore", crate::AggiornamentoUi { avviso: "Non riesco a raggiungere GitHub. Riprovo più tardi.".into(), ..base.clone() }),
+            (
+                "permesso",
+                crate::AggiornamentoUi { installa: "Installa quando Claude non aspetta".into(), installa_inerte: true, torna_inerte: true, ..pronta.clone() },
+            ),
+            (
+                "ritorno",
+                crate::AggiornamentoUi {
+                    conferma: "isola si riavvia con la 3.0.1. Le risposte aperte a Claude si chiudono: rispondi dal terminale.".into(),
+                    conferma_fai: "Torna alla 3.0.1".into(),
+                    conferma_torna: true,
+                    ..pronta.clone()
+                },
+            ),
+            (
+                "non-lette",
+                crate::AggiornamentoUi {
+                    avviso: "isola si è appena aggiornata: i controlli riprendono fra poco, o al prossimo avvio.".into(),
+                    installa_inerte: true,
+                    note: "Una nota lunga quanto può essere. ".repeat(12).trim().into(),
+                    ..pronta
+                },
+            ),
+            ("inerte", crate::AggiornamentoUi { inerte: "Copia di sviluppo: si aggiorna solo quella installata.".into(), ..Default::default() }),
+        ]
+    }
+
+    /// In ogni stato, alla misura del brief e alla minima: niente di tagliato né fuori, ogni testo si
+    /// legge (scorrendo, se serve) e il badge di Slint si vede sempre intero.
+    #[test]
+    fn aggiornamenti_a_ogni_misura() {
+        use i_slint_backend_testing::ElementRoot;
+        for (nome, ui) in stati_dell_aggiornamento() {
+            for misura in [(620.0, 560.0), (600.0, 470.0)] {
+                for errori in [false, true] {
+                    let f = scheda_aggiornamenti(misura, ui.clone());
+                    if errori {
+                        f.set_dettagli_tecnici("Connessione: a\nImport: b\nConfigurazione: c\nCollegamento: d".into());
+                        f.set_errori_registrati(4);
+                        assesta(&f);
+                    }
+                    let dove = format!("{nome} {misura:?} errori {errori}");
+                    assert!(super::accessibilita::pulsanti_tagliati(&f, misura.0).is_empty(), "{dove}: {:?}", super::accessibilita::pulsanti_tagliati(&f, misura.0));
+                    let badge = ElementHandle::find_by_element_type_name(&f, "AboutSlint").next().expect("il badge");
+                    assert!(badge.absolute_position().y + badge.size().height <= misura.1 - 24.0 + 0.5, "{dove}: il badge");
+                    let fatto = di_ruolo(&f, "Fatto con Slint 1.18.1 · slint.dev", AccessibleRole::Text).expect("la riga");
+                    // Quello che sta sopra scorre: non passa mai sul badge.
+                    let alta = ElementHandle::find_by_element_id(&f, "PaginaInformazioni::alta").next().expect("la parte che scorre");
+                    assert!(alta.absolute_position().y + alta.size().height <= fatto.absolute_position().y, "{dove}: copre il fondo");
+                    let precedente = if ui.precedente.is_empty() { String::new() } else { format!("Versione precedente: {}", ui.precedente) };
+                    let testi = [&ui.inerte, &ui.riga, &ui.note, &ui.avviso, &ui.ultimo, &ui.conferma, &precedente.as_str().into()];
+                    let card = ElementHandle::find_by_element_id(&f, "PaginaInformazioni::aggiornamenti").next().expect("la sezione");
+                    // La card tiene dentro tutto quello che ha: con le note lunghe non resta corta.
+                    let fondo = card.absolute_position().y + card.size().height;
+                    for e in card.query_descendants().find_all() {
+                        assert!(e.absolute_position().y + e.size().height <= fondo + 0.5, "{dove}: {:?} sotto la card", e.accessible_label());
+                    }
+                    let (inizio, fine) = (card.absolute_position().x, card.absolute_position().x + card.size().width);
+                    assert!(fine <= misura.0 - 16.0, "{dove}: la sezione esce");
+                    for t in card.query_descendants().match_accessible_role(AccessibleRole::Text).find_all() {
+                        let (a, l) = (t.absolute_position().x, t.size().width);
+                        assert!(a >= inizio && a + l <= fine, "{dove}: «{:?}» esce", t.accessible_label());
+                    }
+                    // Ciò che è fuori vista non si trova: si scorre con la rotella fino in fondo.
+                    let mut scritti: Vec<String> = Vec::new();
+                    for _ in 0..20 {
+                        let visti = card.query_descendants().match_accessible_role(AccessibleRole::Text).find_all();
+                        scritti.extend(visti.iter().filter_map(|t| t.accessible_label()).map(|t| t.to_string()));
+                        scritti.sort_unstable();
+                        scritti.dedup();
+                        let position = slint::LogicalPosition::new(alta.absolute_position().x + 20.0, alta.absolute_position().y + 20.0);
+                        f.window().dispatch_event(slint::platform::WindowEvent::PointerMoved { position });
+                        f.window().dispatch_event(slint::platform::WindowEvent::PointerScrolled { position, delta_x: 0.0, delta_y: -30.0 });
+                        assesta(&f);
+                    }
+                    assert!(scritti.iter().any(|t| t == "Aggiornamenti"), "{dove}: {scritti:?}");
+                    for t in testi.into_iter().filter(|t| !t.is_empty()) {
+                        assert!(scritti.iter().any(|s| *s == t.as_str()), "{dove}: manca «{t}» in {scritti:?}");
+                    }
+                }
+            }
+        }
+        // Prima che isola scriva qualcosa la sezione non c'è; fuori da Windows c'è una frase sola.
+        let f = scheda_aggiornamenti((620.0, 560.0), Default::default());
+        assert!(di_ruolo(&f, "Aggiornamenti", AccessibleRole::Text).is_none());
+        f.set_fuori_da_windows(true);
+        assesta(&f);
+        assert!(di_ruolo(&f, "Le versioni nuove sono su GitHub.", AccessibleRole::Text).is_some());
+        assert!(di_ruolo(&f, "Controlla ora", AccessibleRole::Button).is_none());
+    }
+
+    /// Tastiera e Narrator: l'ordine di Tab, il pulsante spento che dice perché, la conferma col fuoco
+    /// su «Annulla» che Esc chiude da sola, e la richiesta dalla Coda.
+    #[test]
+    fn aggiornamenti_da_tastiera() {
+        use slint::platform::Key;
+        let stato = |quale: &str| stati_dell_aggiornamento().into_iter().find(|(n, _)| *n == quale).unwrap().1;
+        // Tab porta in vista ciò che prende il fuoco, anche dove la pagina scorre.
+        let in_vista = |f: &FinestraImpostazioni| {
+            let nome = etichetta_col_fuoco(f);
+            let p = di_ruolo(f, &nome, AccessibleRole::Button).unwrap_or_else(|| panic!("«{nome}» fuori vista"));
+            let alta = ElementHandle::find_by_element_id(f, "PaginaInformazioni::alta").next().unwrap();
+            let (su, giu) = (alta.absolute_position().y, alta.absolute_position().y + alta.size().height);
+            assert!(p.absolute_position().y >= su - 0.5 && p.absolute_position().y + p.size().height <= giu + 0.5, "«{nome}»: {:?} fra {su} e {giu}", p.absolute_position());
+        };
+        for quale in ["pronta", "conferma", "ritorno", "non-lette"] {
+            let f = scheda_aggiornamenti((600.0, 470.0), stato(quale));
+            for _ in 0..6 {
+                if !["", "Informazioni"].contains(&etichetta_col_fuoco(&f).as_str()) {
+                    in_vista(&f);
+                }
+                tasto(&f, Key::Tab);
+                assesta(&f);
+            }
+        }
+        // La conferma si vede intera appena si apre, e anche se c'è già quando si apre la pagina (dalla Coda).
+        const INSTALLA: &str = "Conferma: installare l'aggiornamento";
+        const TORNA: &str = "Conferma: tornare alla versione precedente";
+        for (prima, quale, gruppo) in [("pronta", "conferma", INSTALLA), ("conferma", "conferma", INSTALLA), ("pronta", "ritorno", TORNA), ("ritorno", "ritorno", TORNA)] {
+            let f = scheda_aggiornamenti((600.0, 470.0), stato(prima));
+            f.set_aggiornamento(stato(quale));
+            assesta(&f);
+            let g = di_ruolo(&f, gruppo, AccessibleRole::Groupbox).expect("la conferma");
+            let alta = ElementHandle::find_by_element_id(&f, "PaginaInformazioni::alta").next().unwrap();
+            let (su, giu) = (alta.absolute_position().y, alta.absolute_position().y + alta.size().height);
+            assert!(g.absolute_position().y >= su && g.absolute_position().y + g.size().height <= giu, "{quale}: {:?} {:?} fra {su} e {giu}", g.absolute_position(), g.size());
+        }
+        let detti = std::rc::Rc::new(std::cell::RefCell::new(Vec::<&str>::new()));
+        let f = scheda_aggiornamenti((620.0, 560.0), stato("pronta"));
+        let dice = |che: &'static str| {
+            let d = detti.clone();
+            move || d.borrow_mut().push(che)
+        };
+        f.on_aggiornamento_controlla(dice("controlla"));
+        f.on_aggiornamento_installa(dice("installa"));
+        f.on_aggiornamento_torna(dice("torna"));
+        f.on_aggiornamento_conferma(dice("conferma"));
+        f.on_chiudi(dice("chiudi"));
+        let (d, w, senza) = (detti.clone(), f.as_weak(), stato("pronta"));
+        f.on_aggiornamento_annulla(move || {
+            let f = w.unwrap();
+            if !f.get_aggiornamento().conferma.is_empty() {
+                d.borrow_mut().push("annulla");
+                f.set_aggiornamento(senza.clone());
+            }
+        });
+        let detto = || std::mem::take(&mut *detti.borrow_mut());
+
+        tasto(&f, Key::Tab);
+        assert_eq!(etichetta_col_fuoco(&f), "Informazioni");
+        for (nome, che) in [("Installa", "installa"), ("Controlla ora", "controlla"), ("Torna alla 3.0.1", "torna")] {
+            tasto(&f, Key::Tab);
+            assert_eq!(etichetta_col_fuoco(&f), nome);
+            in_vista(&f);
+            tasto(&f, Key::Return);
+            assert_eq!(detto(), [che]);
+        }
+
+        // La conferma: il fuoco nasce su «Annulla»; Esc, o «Annulla», chiudono solo lei e il fuoco torna
+        // sul pulsante che l'ha aperta.
+        for (quale, gruppo, fai, torna_su) in [
+            ("conferma", "Conferma: installare l'aggiornamento", "Installa lo stesso", "Installa"),
+            ("ritorno", "Conferma: tornare alla versione precedente", "Torna alla 3.0.1", "Torna alla 3.0.1"),
+        ] {
+            for chiude in [Key::Escape, Key::Return] {
+                f.set_aggiornamento(stato(quale));
+                assesta(&f);
+                assert!(di_ruolo(&f, gruppo, AccessibleRole::Groupbox).is_some(), "{quale}");
+                assert_eq!(etichetta_col_fuoco(&f), "Annulla", "{quale}");
+                tasto(&f, chiude);
+                assesta(&f);
+                assert_eq!(detto(), ["annulla"], "{quale}: la finestra resta");
+                assert!(di_ruolo(&f, gruppo, AccessibleRole::Groupbox).is_none());
+                assert_eq!(etichetta_col_fuoco(&f), torna_su, "{quale}");
+            }
+            f.set_aggiornamento(stato(quale));
+            assesta(&f);
+            tasto(&f, Key::Tab);
+            assert_eq!(etichetta_col_fuoco(&f), fai);
+            tasto(&f, Key::Return);
+            assert_eq!(detto(), ["conferma"]);
+            // La chiude isola: Esc arriva ancora alla finestra.
+            f.set_aggiornamento(stato("aggiornata"));
+            assesta(&f);
+            tasto(&f, Key::Escape);
+            assert_eq!(detto(), ["chiudi"], "{quale}");
+        }
+
+        // Con un permesso arrivato a conferma aperta il suo pulsante si spegne.
+        f.set_aggiornamento(crate::AggiornamentoUi { conferma_fai: "Installa quando Claude non aspetta".into(), conferma_inerte: true, ..stato("conferma") });
+        assesta(&f);
+        tasto(&f, Key::Tab);
+        assert_eq!(etichetta_col_fuoco(&f), "Installa quando Claude non aspetta");
+        tasto(&f, Key::Return);
+        assert!(detto().is_empty());
+        // Cambiando sezione la conferma non resta in sospeso.
+        f.set_sezione(3);
+        assesta(&f);
+        assert_eq!(detto(), ["annulla"]);
+
+        // Spento, si raggiunge lo stesso: il suo nome dice perché.
+        let f = scheda_aggiornamenti((620.0, 560.0), stato("permesso"));
+        f.on_aggiornamento_installa(|| panic!("spento"));
+        let p = di_ruolo(&f, "Installa quando Claude non aspetta", AccessibleRole::Button).expect("il pulsante");
+        assert_eq!(p.accessible_enabled(), Some(false));
+        p.invoke_accessible_default_action();
+        tasto(&f, Key::Tab);
+        tasto(&f, Key::Tab);
+        assert_eq!(etichetta_col_fuoco(&f), "Installa quando Claude non aspetta");
+        tasto(&f, Key::Return);
+
+        // Dalla Coda: «Note» porta su «Installa»; con la conferma aperta vince «Annulla».
+        for (quale, atteso) in [("pronta", "Installa"), ("conferma", "Annulla")] {
+            piattaforma_di_prova();
+            let f = FinestraImpostazioni::new().expect("impostazioni");
+            f.set_campo_chiesto(crate::finestra_impostazioni::PUNTO_AGGIORNAMENTO.campo.into());
+            f.set_sezione(6);
+            f.set_aggiornamento(stato(quale));
+            f.show().expect("mostrata");
+            f.window().dispatch_event(slint::platform::WindowEvent::WindowActiveChanged(true));
+            assesta(&f);
+            assert_eq!(etichetta_col_fuoco(&f), atteso);
+        }
+    }
+
+    /// Le immagini della sezione, una per stato. Non gira nella suite:
+    /// `FOTO_AGGIORNAMENTO=<cartella> cargo test foto_degli_aggiornamenti -- --ignored`.
+    #[cfg(windows)]
+    #[test]
+    #[ignore = "scrive le foto del rapporto: si lancia a mano con FOTO_AGGIORNAMENTO"]
+    fn foto_degli_aggiornamenti() {
+        let Some(cartella) = std::env::var_os("FOTO_AGGIORNAMENTO") else { return };
+        super::piattaforma_che_disegna();
+        for (nome, ui) in stati_dell_aggiornamento() {
+            for (l, a) in [(620.0, 560.0), (600.0, 470.0)] {
+                let f = aggiornamenti_mostrati((l, a), ui.clone());
+                let foto = f.window().take_snapshot().expect("il disegno delle Impostazioni");
+                let byte: Vec<u8> = foto.as_slice().iter().flat_map(|px| [px.r, px.g, px.b, px.a]).collect();
+                let dove = std::path::Path::new(&cartella).join(format!("aggiornamenti-{nome}-{l}x{a}.png"));
+                image::save_buffer(dove, &byte, foto.width(), foto.height(), image::ExtendedColorType::Rgba8).expect("foto scritta");
+            }
+        }
+    }
+
     /// H2, D18: Invio sul «›» apre la riga sul posto e Tab ci entra (Dove, Per quanto, Suono,
     /// Anche durante il Focus, Testo nella notifica); Esc chiude la riga, il fuoco torna sul «›» e
     /// la finestra resta; aprendone un'altra la prima si chiude.

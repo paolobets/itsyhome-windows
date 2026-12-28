@@ -565,6 +565,130 @@ component Testata inherits Rectangle {
     }
 }
 
+// Un esito che Narrator annuncia da solo: il testo c'è sempre, perché si annuncia ciò che cambia. Vuoto non
+// occupa spazio. Senza `clip`: nasconderebbe a Narrator il testo alto zero.
+component EsitoVivo inherits VerticalLayout {
+    in property <string> testo;
+    in property <color> colore;
+    padding-top: testo == "" ? 0px : 8px;
+
+    Rectangle {
+        height: testo == "" ? 0px : scritta.preferred-height;
+
+        scritta := Text {
+            width: parent.width;
+            height: parent.height;
+            text: testo;
+            wrap: word-wrap;
+            font-size: Tema.testo-corpo;
+            color: colore;
+            accessible-live-region: polite;
+        }
+    }
+}
+
+// La sezione «Aggiornamenti» di Informazioni (H4), come la scrive Rust (`Ponte::riempi_informazioni`):
+// ogni testo vuoto vuol dire che quella riga non c'è.
+export struct AggiornamentoUi {
+    // Perché questa copia non si aggiorna: allora c'è solo questa frase.
+    inerte: string,
+    // A che punto è: «3.1.0 è pronta», «Scarico la 3.1.0…», «isola è aggiornata.».
+    riga: string,
+    // Le note del rilascio: testo di altri, da mostrare e basta.
+    note: string,
+    // Il testo del pulsante che installa.
+    installa: string,
+    installa-inerte: bool,
+    // Che cosa non va, o perché non si può fare ora.
+    avviso: string,
+    ultimo: string,
+    controlla-inerte: bool,
+    // La versione a cui si può tornare.
+    precedente: string,
+    torna-inerte: bool,
+    // La conferma aperta: la domanda, il pulsante che la fa e se riguarda il ritorno.
+    conferma: string,
+    conferma-fai: string,
+    conferma-inerte: bool,
+    conferma-torna: bool,
+}
+
+// Un testo a capo alto quanto serve alla sua larghezza. Dentro un `if` un `Text` solo non basta: chi sta
+// sopra conta la sua altezza come se fosse su una riga, e la card resta troppo bassa.
+component TestoACapo inherits Rectangle {
+    in property <string> testo;
+    in property <color> colore;
+
+    height: scritta.preferred-height;
+
+    scritta := Text {
+        width: parent.width;
+        height: parent.height;
+        text: testo;
+        wrap: word-wrap;
+        font-size: Tema.testo-corpo;
+        color: colore;
+    }
+}
+
+// La conferma di «Installa» (con risposte aperte) e di «Torna alla …»: il fuoco nasce su «Annulla».
+component ConfermaAggiornamento inherits Rectangle {
+    in property <string> nome;
+    in property <string> domanda;
+    in property <string> fai;
+    in property <bool> inerte;
+    callback annulla();
+    callback conferma();
+    callback fuoco-preso();
+
+    height: corpo.preferred-height;
+    border-radius: Tema.raggio-m;
+    border-width: Tema.filo-1;
+    border-color: Tema.pericolo-filo;
+    init => {
+        annulla-conferma.focus();
+        root.fuoco-preso();
+    }
+    // Dove sta la colonna che scorre: rispetto a lei lo scorrimento non sposta niente.
+    in property <length> cima;
+    property <length> posto: self.absolute-position.y - cima;
+    // Altezza e posto giusti arrivano dopo la nascita, coi testi a capo: allora la si riporta in vista.
+    changed height => { root.fuoco-preso(); }
+    changed posto => { root.fuoco-preso(); }
+    accessible-role: groupbox;
+    accessible-label: nome;
+
+    corpo := VerticalLayout {
+        padding: 12px;
+        spacing: 8px;
+
+        TestoACapo {
+            testo: domanda;
+            colore: Tema.testo;
+        }
+
+        HorizontalLayout {
+            height: 32px;
+            spacing: 10px;
+            alignment: end;
+
+            annulla-conferma := Bottone {
+                testo: "Annulla";
+                premuto => { root.annulla(); }
+                fuoco-preso => { root.fuoco-preso(); }
+            }
+
+            Bottone {
+                testo: fai;
+                tipo: TipoPulsante.azione;
+                inerte: root.inerte;
+                premuto => { root.conferma(); }
+                fuoco-preso => { root.fuoco-preso(); }
+            }
+        }
+    }
+}
+
 // «Informazioni» come pagina «chi sono» (Giro grafico, Task 11b, voce 9): gli occhi (scala 2,
 // fermi), il nome, la versione in mono con la data, l'autore, la riga dei dettagli tecnici (col
 // riquadro degli errori, se ce ne sono) e, in fondo, «Fatto con Slint» col badge richiesto dalla
@@ -579,89 +703,290 @@ component PaginaInformazioni inherits Rectangle {
     in property <string> versione-slint;
     in property <string> dettagli-tecnici;
     in property <int> errori-registrati;
+    in property <AggiornamentoUi> aggiornamento;
+    in property <bool> fuori-da-windows;
+    // Aperta dalla Coda: il fuoco su «Installa».
+    in property <bool> chiede-installa;
+    // Il pulsante su cui torna il fuoco chiusa la conferma: «installa» o «torna».
+    in-out property <string> fuoco-su;
+    callback controlla();
+    callback installa();
+    callback torna();
+    callback conferma();
+    callback annulla();
+    callback installa-a-fuoco();
+    // Un pulsante col fuoco è sparito: la tastiera torna alla finestra.
+    callback fuoco-perso();
+
+    property <bool> con-conferma: aggiornamento.conferma != "";
+    property <bool> con-installa: aggiornamento.installa != "";
+    // Quale pulsante che può sparire ha il fuoco: chi sparisce non lo direbbe più.
+    property <string> con-fuoco;
+    changed con-conferma => {
+        if (!con-conferma && con-fuoco == "conferma") {
+            con-fuoco = "";
+            // Annullata: il fuoco lo prende il pulsante di prima, se c'è ancora.
+            if (fuoco-su == "") {
+                root.fuoco-perso();
+            }
+        }
+    }
+    changed con-installa => {
+        if (!con-installa && con-fuoco == "installa") {
+            con-fuoco = "";
+            root.fuoco-perso();
+        }
+    }
 
     // Quanti errori dice la riga: quelli contati da Rust, o almeno uno se c'è del testo.
     property <int> errori: errori-registrati > 0 ? errori-registrati : dettagli-tecnici != "" ? 1 : 0;
 
-    // Niente `alignment`: lo spazio che resta lo prende il segnaposto in fondo.
     VerticalLayout {
         padding-top: 12px;
         spacing: 6px;
 
-        HorizontalLayout {
-            alignment: center;
-            padding-bottom: 6px;
+        // Tutto tranne il fondo: se non ci sta, scorre, e il badge di Slint resta sempre in vista.
+        alta := Scorrevole {
+            vertical-stretch: 1;
+            alto-contenuto: colonna-alta.preferred-height;
 
-            Personaggio {
-                forma: PersonaggioUi.occhi;
-            }
-        }
+            colonna-alta := VerticalLayout {
+                width: parent.width;
+                alignment: start;
+                spacing: 6px;
 
-        Text {
-            text: "isola";
-            horizontal-alignment: center;
-            font-weight: 700;
-            font-size: Tema.testo-sottotitolo;
-            color: Tema.testo;
-        }
+                HorizontalLayout {
+                    alignment: center;
+                    padding-bottom: 6px;
 
-        Text {
-            text: "versione " + root.versione + (root.data-versione != "" ? " · " + root.data-versione : "");
-            horizontal-alignment: center;
-            font-family: Tema.carattere-mono;
-            font-size: Tema.testo-piccolo;
-            color: Tema.testo-2;
-        }
+                    Personaggio {
+                        forma: PersonaggioUi.occhi;
+                    }
+                }
 
-        Text {
-            text: "© Paolo Bets";
-            horizontal-alignment: center;
-            font-size: Tema.testo-corpo;
-            color: Tema.testo-2;
-        }
+                Text {
+                    text: "isola";
+                    horizontal-alignment: center;
+                    font-weight: 700;
+                    font-size: Tema.testo-sottotitolo;
+                    color: Tema.testo;
+                }
 
-        Text {
-            text: "Dettagli tecnici · " + (root.errori == 0 ? "nessun errore registrato" : root.errori == 1 ? "1 errore registrato" : root.errori + " errori registrati");
-            horizontal-alignment: center;
-            font-weight: 700;
-            font-size: Tema.testo-corpo;
-            color: root.errori == 0 ? Tema.testo-tenue : Tema.errore;
-        }
-
-        // Il riquadro degli errori: alto quanto il testo, ma non oltre 140 (poi scorre).
-        if root.dettagli-tecnici != "": riquadro-dettagli := Rectangle {
-            // Alto quanto il testo, al più 140 e, a finestra bassa, quanto lascia il resto della
-            // pagina (il badge in fondo non si taglia): `root.height` meno ciò che sta sopra e sotto.
-            height: min(dettagli.preferred-height + 20px, min(140px, max(48px, root.height - 300px)));
-            border-radius: Tema.raggio-m;
-            background: Tema.g1;
-            border-width: Tema.filo-1;
-            border-color: Tema.filo;
-
-            Scorrevole {
-                x: 10px;
-                y: 10px;
-                width: parent.width - 20px;
-                height: parent.height - 20px;
-                alto-contenuto: dettagli.preferred-height;
-
-                dettagli := Text {
-                    y: 0;
-                    width: parent.width;
-                    height: self.preferred-height;
-                    text: root.dettagli-tecnici;
-                    wrap: word-wrap;
-                    vertical-alignment: top;
+                Text {
+                    text: "versione " + root.versione + (root.data-versione != "" ? " · " + root.data-versione : "");
+                    horizontal-alignment: center;
                     font-family: Tema.carattere-mono;
                     font-size: Tema.testo-piccolo;
-                    color: Tema.testo-tenue;
+                    color: Tema.testo-2;
+                }
+
+                Text {
+                    text: "© Paolo Bets";
+                    horizontal-alignment: center;
+                    font-size: Tema.testo-corpo;
+                    color: Tema.testo-2;
+                }
+
+                if root.fuori-da-windows || aggiornamento.inerte != "" || aggiornamento.ultimo != "": aggiornamenti := Rectangle {
+                    height: corpo-aggiornamenti.preferred-height;
+                    border-radius: Tema.raggio-xl;
+                    background: Tema.g1;
+                    border-width: Tema.filo-1;
+                    border-color: Tema.filo;
+
+                    corpo-aggiornamenti := VerticalLayout {
+                        padding-left: 16px;
+                        padding-right: 14px;
+                        padding-top: 12px;
+                        padding-bottom: 14px;
+
+                        Text {
+                            text: "Aggiornamenti";
+                            font-weight: 500;
+                            font-size: Tema.testo-medio;
+                            color: Tema.testo;
+                        }
+
+                        if root.fuori-da-windows || aggiornamento.inerte != "": VerticalLayout {
+                            padding-top: 8px;
+
+                            TestoACapo {
+                                testo: root.fuori-da-windows ? "Le versioni nuove sono su GitHub." : aggiornamento.inerte;
+                                colore: Tema.testo-2;
+                            }
+                        }
+
+                        if !root.fuori-da-windows && aggiornamento.inerte == "": VerticalLayout {
+                            EsitoVivo {
+                                testo: aggiornamento.riga;
+                                colore: Tema.testo;
+                            }
+
+                            // Testo di altri: solo testo, nessun collegamento.
+                            if aggiornamento.note != "": VerticalLayout {
+                                padding-top: 4px;
+
+                                TestoACapo {
+                                    testo: aggiornamento.note;
+                                    colore: Tema.testo-tenue;
+                                }
+                            }
+
+                            EsitoVivo {
+                                testo: aggiornamento.avviso;
+                                colore: Tema.testo-2;
+                            }
+
+                            if root.con-installa: HorizontalLayout {
+                                alignment: end;
+                                padding-top: 10px;
+
+                                Bottone {
+                                    testo: aggiornamento.installa;
+                                    tipo: TipoPulsante.azione;
+                                    inerte: aggiornamento.installa-inerte;
+                                    chiede-fuoco: !root.con-conferma && (root.chiede-installa || root.fuoco-su == "installa");
+                                    premuto => { root.installa(); }
+                                    changed has-focus => {
+                                        if (self.has-focus) {
+                                            root.con-fuoco = "installa";
+                                        } else if (root.con-fuoco == "installa") {
+                                            root.con-fuoco = "";
+                                        }
+                                    }
+                                    fuoco-preso => {
+                                        root.con-fuoco = "installa";
+                                        root.fuoco-su = "";
+                                        root.installa-a-fuoco();
+                                        alta.porta-in-vista(self.absolute-position.y - colonna-alta.absolute-position.y - 4px, self.height + 8px);
+                                    }
+                                }
+                            }
+
+                            if root.con-conferma && !aggiornamento.conferma-torna: VerticalLayout {
+                                padding-top: 10px;
+
+                                ConfermaAggiornamento {
+                                    nome: "Conferma: installare l'aggiornamento";
+                                    domanda: aggiornamento.conferma;
+                                    cima: colonna-alta.absolute-position.y;
+                                    fai: aggiornamento.conferma-fai;
+                                    inerte: aggiornamento.conferma-inerte;
+                                    annulla => { root.annulla(); }
+                                    conferma => { root.conferma(); }
+                                    fuoco-preso => {
+                                        root.con-fuoco = "conferma";
+                                        alta.porta-in-vista(self.absolute-position.y - colonna-alta.absolute-position.y - 4px, self.height + 8px);
+                                    }
+                                }
+                            }
+
+                            HorizontalLayout {
+                                padding-top: 10px;
+                                spacing: 12px;
+
+                                Text {
+                                    horizontal-stretch: 1;
+                                    text: aggiornamento.ultimo;
+                                    wrap: word-wrap;
+                                    vertical-alignment: center;
+                                    font-size: Tema.testo-corpo;
+                                    color: Tema.testo-tenue;
+                                }
+
+                                Bottone {
+                                    testo: "Controlla ora";
+                                    inerte: aggiornamento.controlla-inerte;
+                                    premuto => { root.controlla(); }
+                                    fuoco-preso => { alta.porta-in-vista(self.absolute-position.y - colonna-alta.absolute-position.y - 4px, self.height + 8px); }
+                                }
+                            }
+
+                            if aggiornamento.precedente != "": HorizontalLayout {
+                                padding-top: 10px;
+                                spacing: 12px;
+
+                                Text {
+                                    horizontal-stretch: 1;
+                                    text: "Versione precedente: " + aggiornamento.precedente;
+                                    wrap: word-wrap;
+                                    vertical-alignment: center;
+                                    font-size: Tema.testo-corpo;
+                                    color: Tema.testo-tenue;
+                                }
+
+                                Bottone {
+                                    testo: "Torna alla " + aggiornamento.precedente;
+                                    inerte: aggiornamento.torna-inerte;
+                                    chiede-fuoco: !root.con-conferma && root.fuoco-su == "torna";
+                                    premuto => { root.torna(); }
+                                    fuoco-preso => {
+                                        root.fuoco-su = "";
+                                        alta.porta-in-vista(self.absolute-position.y - colonna-alta.absolute-position.y - 4px, self.height + 8px);
+                                    }
+                                }
+                            }
+
+                            if root.con-conferma && aggiornamento.conferma-torna: VerticalLayout {
+                                padding-top: 10px;
+
+                                ConfermaAggiornamento {
+                                    nome: "Conferma: tornare alla versione precedente";
+                                    domanda: aggiornamento.conferma;
+                                    cima: colonna-alta.absolute-position.y;
+                                    fai: aggiornamento.conferma-fai;
+                                    inerte: aggiornamento.conferma-inerte;
+                                    annulla => { root.annulla(); }
+                                    conferma => { root.conferma(); }
+                                    fuoco-preso => {
+                                        root.con-fuoco = "conferma";
+                                        alta.porta-in-vista(self.absolute-position.y - colonna-alta.absolute-position.y - 4px, self.height + 8px);
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                Text {
+                    text: "Dettagli tecnici · " + (root.errori == 0 ? "nessun errore registrato" : root.errori == 1 ? "1 errore registrato" : root.errori + " errori registrati");
+                    horizontal-alignment: center;
+                    font-weight: 700;
+                    font-size: Tema.testo-corpo;
+                    color: root.errori == 0 ? Tema.testo-tenue : Tema.errore;
+                }
+
+                // Il riquadro degli errori: alto quanto il testo, ma non oltre 140 (poi scorre).
+                if root.dettagli-tecnici != "": riquadro-dettagli := Rectangle {
+                    // Alto quanto il testo, al più 140 e, a finestra bassa, quanto lascia il resto della
+                    // pagina (il badge in fondo non si taglia): `root.height` meno ciò che sta sopra e sotto.
+                    height: min(dettagli.preferred-height + 20px, min(140px, max(48px, root.height - 300px)));
+                    border-radius: Tema.raggio-m;
+                    background: Tema.g1;
+                    border-width: Tema.filo-1;
+                    border-color: Tema.filo;
+
+                    Scorrevole {
+                        x: 10px;
+                        y: 10px;
+                        width: parent.width - 20px;
+                        height: parent.height - 20px;
+                        alto-contenuto: dettagli.preferred-height;
+
+                        dettagli := Text {
+                            y: 0;
+                            width: parent.width;
+                            height: self.preferred-height;
+                            text: root.dettagli-tecnici;
+                            wrap: word-wrap;
+                            vertical-alignment: top;
+                            font-family: Tema.carattere-mono;
+                            font-size: Tema.testo-piccolo;
+                            color: Tema.testo-tenue;
+                        }
+                    }
                 }
             }
-        }
-
-        // Lo spazio che resta: «Fatto con Slint» e il badge vanno in fondo.
-        Rectangle {
-            vertical-stretch: 1;
         }
 
         Text {
@@ -735,54 +1060,6 @@ component RigaScelta inherits Rectangle {
     }
 }
 
-// Un esito che Narrator annuncia da solo: il testo c'è sempre, perché si annuncia ciò che cambia. Vuoto non
-// occupa spazio. Senza `clip`: nasconderebbe a Narrator il testo alto zero.
-component EsitoVivo inherits VerticalLayout {
-    in property <string> testo;
-    in property <color> colore;
-    padding-top: testo == "" ? 0px : 8px;
-
-    Rectangle {
-        height: testo == "" ? 0px : scritta.preferred-height;
-
-        scritta := Text {
-            width: parent.width;
-            height: parent.height;
-            text: testo;
-            wrap: word-wrap;
-            font-size: Tema.testo-corpo;
-            color: colore;
-            accessible-live-region: polite;
-        }
-    }
-}
-
-// La sezione «Aggiornamenti» di Informazioni (H4), come la scrive Rust (`Ponte::riempi_informazioni`):
-// ogni testo vuoto vuol dire che quella riga non c'è.
-export struct AggiornamentoUi {
-    // Perché questa copia non si aggiorna: allora c'è solo questa frase.
-    inerte: string,
-    // A che punto è: «3.1.0 è pronta», «Scarico la 3.1.0…», «isola è aggiornata.».
-    riga: string,
-    // Le note del rilascio: testo di altri, da mostrare e basta.
-    note: string,
-    // Il testo del pulsante che installa.
-    installa: string,
-    installa-inerte: bool,
-    // Che cosa non va, o perché non si può fare ora.
-    avviso: string,
-    ultimo: string,
-    controlla-inerte: bool,
-    // La versione a cui si può tornare.
-    precedente: string,
-    torna-inerte: bool,
-    // La conferma aperta: la domanda, il pulsante che la fa e se riguarda il ritorno.
-    conferma: string,
-    conferma-fai: string,
-    conferma-inerte: bool,
-    conferma-torna: bool,
-}
-
 export component FinestraImpostazioni inherits Window {
     in property <AggiornamentoUi> aggiornamento;
     callback aggiornamento-controlla();
@@ -790,6 +1067,12 @@ export component FinestraImpostazioni inherits Window {
     callback aggiornamento-torna();
     callback aggiornamento-conferma();
     callback aggiornamento-annulla();
+    // Chiusa la conferma il fuoco torna al pulsante che l'ha aperta.
+    property <string> aggiornamento-fuoco;
+    function aggiornamento-chiudi-conferma() {
+        aggiornamento-fuoco = aggiornamento.conferma-torna ? "torna" : "installa";
+        root.aggiornamento-annulla();
+    }
     in property <[AmbienteUi]> ambienti;
     in-out property <bool> avvio-con-sistema;
     // L'icona nell'area di notifica (fuori da Windows non c'è: l'interruttore non si mostra).
@@ -806,7 +1089,7 @@ export component FinestraImpostazioni inherits Window {
     // Quanti errori dicono i dettagli tecnici (uno per riga): lo conta Rust.
     in property <int> errori-registrati;
     // Il campo da mettere a fuoco quando la finestra si apre su un punto («Impostazioni di …»):
-    // «aggiungi-casa», «collega-claude», «chiave», «aggiungi-collegamento», «collega-google». Chi lo prende lo azzera.
+    // «aggiungi-casa», «collega-claude», «chiave», «aggiungi-collegamento», «collega-google», «installa». Chi lo prende lo azzera.
     in-out property <string> campo-chiesto;
     // Esito di «Prova connessione» e suo tono: lo scrive Rust.
     in-out property <string> esito-prova;
@@ -1367,6 +1650,11 @@ export component FinestraImpostazioni inherits Window {
         fuoco-chiave = false;
         google-conferma = false;
         google-fuoco-scollega = false;
+        // Solo uscendone: dalla Coda la conferma nasce prima che questa sezione si apra.
+        if (sezione != 6) {
+            aggiornamento-fuoco = "";
+            root.aggiornamento-annulla();
+        }
         if (claude-passo != 0) {
             chiudi-claude();
         }
@@ -1434,6 +1722,8 @@ export component FinestraImpostazioni inherits Window {
                     chiudi-claude();
                 } else if (sezione == 4 && api-conferma-togli) {
                     chiudi-togli();
+                } else if (sezione == 6 && aggiornamento.conferma != "") {
+                    aggiornamento-chiudi-conferma();
                 } else if (sezione == 9 && google-conferma) {
                     google-chiudi-conferma();
                 } else if (sezione == 2 && conferma-c-id != "") {
@@ -3848,6 +4138,21 @@ export component FinestraImpostazioni inherits Window {
                     versione-slint: root.versione-slint;
                     dettagli-tecnici: root.dettagli-tecnici;
                     errori-registrati: root.errori-registrati;
+                    aggiornamento: root.aggiornamento;
+                    fuori-da-windows: root.fuori-da-windows;
+                    chiede-installa: campo-chiesto == "installa";
+                    fuoco-su <=> root.aggiornamento-fuoco;
+                    controlla => { root.aggiornamento-controlla(); }
+                    installa => { root.aggiornamento-installa(); }
+                    torna => { root.aggiornamento-torna(); }
+                    conferma => { root.aggiornamento-conferma(); }
+                    annulla => { aggiornamento-chiudi-conferma(); }
+                    installa-a-fuoco => {
+                        if (campo-chiesto == "installa") {
+                            campo-chiesto = "";
+                        }
+                    }
+                    fuoco-perso => { radice.focus(); }
                 }
             }
         }
