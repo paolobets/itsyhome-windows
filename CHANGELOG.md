@@ -16,6 +16,9 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 - **«Riprova» in Informazioni** per una versione che non è partita: può non essere colpa sua. Ripassa da firma, impronte e prova come la prima volta; isola da sola non la ritenta mai, e una versione abbandonata tornando indietro resta saltata senza pulsante.
 - **La versione minima si controlla anche al momento di installare**, non solo quando la si trova; «Torna alla …» avverte che si perdono le correzioni arrivate dopo, anche di sicurezza.
 - **Uno scaricamento che non riesce si dirada**: per la stessa versione l'attesa raddoppia fino a un giorno, mentre i controlli continuano. «Controlla ora» non aspetta.
+- **`rilascia` non usa più le dipendenze già scaricate su quel PC**: le riscarica da crates.io in una cartella temporanea, tolta alla fine anche in caso di errore. Prima di compilare guarda lo spazio, e senza rete lo dice subito. Si ferma anche se è stato compilato con altre regole di isola (`crates/aggiornamento`, `crates/gestione-protocollo`) o con un altro `Cargo.lock`.
+- **`docs/RILASCIO.md`** dice che cosa fare se la chiave è rubata, che cosa non si recupera, e che cosa può fare chi controllasse il repository.
+- **Le azioni di GitHub** sono fissate al commit.
 
 ### Fixed (H4, Task 8, giro 1)
 - **Spazio tenuto premuto** vale una volta sola in tutto il pannello, come già Invio: non nega più un permesso arrivato nel frattempo e non sceglie una voce del «⋯». «Tieni premuto» funziona come prima.

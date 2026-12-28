@@ -20,7 +20,7 @@ mod rilascia;
 mod strumenti;
 mod verifica;
 
-use aggiornamento::Versione;
+use aggiornamento::{spazio_libero, Versione};
 use chiave::{cifra, decifra, frase_ammessa, ChiavePrivata, Parametri};
 use console::{Console, ConsoleVera};
 use percorsi::Privato;
@@ -152,7 +152,7 @@ fn al_banco(console: &dyn Console, strumenti: &dyn Strumenti, chiavi: &[[u8; 32]
     let cargo_home = cartella("CARGO_HOME").or_else(|| Some(cartella("USERPROFILE")?.join(".cargo")));
     // Come le vedono i programmi, dalla più esterna.
     let rustup_home = cartella("RUSTUP_HOME").or_else(|| Some(cartella("USERPROFILE")?.join(".rustup")));
-    let privati = [("la cartella dell'utente", "/utente", cartella("USERPROFILE")), ("quella di cargo", "/cargo", cargo_home.clone()), ("quella di rustup", "/rustup", rustup_home)];
+    let privati = [("la cartella dell'utente", "/utente", cartella("USERPROFILE")), ("quella di cargo", "/cargo", cargo_home), ("quella di rustup", "/rustup", rustup_home)];
     let privati: Option<Vec<Privato>> = privati.into_iter().map(|(nome, al_posto, percorso)| Some(Privato { nome, al_posto, percorso: percorso? })).collect();
     fai(&Banco {
         strumenti,
@@ -165,7 +165,8 @@ fn al_banco(console: &dyn Console, strumenti: &dyn Strumenti, chiavi: &[[u8; 32]
         curl: &esterni::config_di_curl(&strumenti::per_cargo, &strumenti::dove_cerca_cargo()),
         privati: &privati.ok_or("Non so qual è la cartella dell'utente (USERPROFILE).")?,
         skia: &esterni::SKIA,
-        config: &strumenti::config_di_cargo(&temporanei, cargo_home.as_deref()),
+        config: &strumenti::config_di_cargo(&temporanei),
+        spazio: &spazio_libero,
         oggi: &chrono::Local::now().format("%Y-%m-%d").to_string(),
         costo: Parametri::VERI,
     })
@@ -484,6 +485,22 @@ mod test {
         assert!(!script.contains("${{"), "{script}");
         assert!(script.contains("--commit \"$env:GITHUB_SHA\""), "{script}");
         assert_eq!(quante("TAG: ${{ github.ref_name }}"), 1);
+    }
+
+    /// Un tag si può spostare su un altro codice: ogni azione è fissata al commit intero, col tag in commento.
+    #[test]
+    fn azioni_fissate_al_commit() {
+        for (nome, testo) in [
+            ("v3-build", include_str!("../../../.github/workflows/v3-build.yml")),
+            ("verifica-rilascio", include_str!("../../../.github/workflows/verifica-rilascio.yml")),
+        ] {
+            let azioni: Vec<&str> = testo.lines().filter(|r| !r.trim_start().starts_with('#')).filter_map(|r| r.split_once("uses:")).map(|(_, a)| a.trim()).collect();
+            assert!(!azioni.is_empty(), "{nome}");
+            for a in azioni {
+                let (commit, tag) = a.split_once('@').and_then(|(_, r)| r.split_once(" # ")).unwrap_or_else(|| panic!("{nome}: {a}"));
+                assert!(commit.len() == 40 && commit.bytes().all(|b| b.is_ascii_hexdigit()) && tag.starts_with('v'), "{nome}: {a}");
+            }
+        }
     }
 
     /// Le frasi che chi installa deve trovare nello zip.

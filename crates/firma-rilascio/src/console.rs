@@ -227,6 +227,8 @@ mod vera {
 
     /// Rimette la modalità e lascia fare al gestore di serie, che chiude il processo.
     unsafe extern "system" fn al_controllo(_segnale: u32) -> BOOL {
+        // SAFETY: nessun puntatore, solo due valori. Il gestore si registra dopo averli scritti; se nel
+        // frattempo la maniglia non valesse più la chiamata direbbe solo di no.
         SetConsoleMode(INGRESSO.load(Ordering::SeqCst), MODO.load(Ordering::SeqCst));
         FALSE
     }

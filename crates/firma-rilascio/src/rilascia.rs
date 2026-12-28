@@ -4,8 +4,9 @@
 //! **Prima tutti i controlli**, poi la compilazione, e solo alla fine la frase segreta: la chiave è aperta
 //! il tempo di una firma. Tutto viene dal commit, non dalla cartella di lavoro: versione, note, chiavi
 //! pubbliche, `LEGGIMI.txt` e sorgenti, questi in un worktree temporaneo con una cartella di compilazione
-//! nuova. Dal lock vengono le dipendenze. Fra ciò che si scarica compilando resta fuori solo l'archivio di Skia,
-//! confrontato con un'impronta scritta qui (`esterni.rs`); fuori da tutto, e di questo PC, sono il compilatore
+//! nuova. Dal lock vengono le dipendenze, scaricate ogni volta in una `CARGO_HOME` nuova. Fra ciò che si
+//! scarica compilando resta fuori solo l'archivio di Skia, confrontato con un'impronta scritta qui
+//! (`esterni.rs`); fuori da tutto, e di questo PC, sono il compilatore
 //! Rust, il linker e le librerie di Visual Studio e di Windows. Gli eseguibili non devono contenere percorsi di questo PC
 //! (`percorsi.rs`). Prima della domanda sulla frase worktree e compilazione sono già stati tolti: con Ctrl+C in quel
 //! punto resta solo una cartella temporanea coi file del rilascio.
@@ -41,8 +42,27 @@ const MINIMA: &str = "3.0.0";
 pub const LEGGIMI: &str = "LEGGIMI.txt";
 const FILE_LEGGIMI: &str = "crates/firma-rilascio/LEGGIMI.txt";
 const FILE_CHIAVI: &str = "crates/aggiornamento/src/chiavi.rs";
-/// Lo strumento com'era quando è stato compilato: chi ne ha uno di prima firmerebbe con regole vecchie.
-const SORGENTI: [(&str, &str); 10] = [
+/// Lo strumento com'era quando è stato compilato: chi ne ha uno di prima firmerebbe con regole vecchie. Con
+/// le regole di isola (`aggiornamento`, meno le chiavi, che guarda `Repo::stesse_chiavi`; e la pulizia delle
+/// note) e le versioni delle dipendenze.
+const SORGENTI: [(&str, &str); 27] = [
+    ("Cargo.lock", include_str!("../../../Cargo.lock")),
+    ("crates/aggiornamento/Cargo.toml", include_str!("../../aggiornamento/Cargo.toml")),
+    ("crates/aggiornamento/src/client.rs", include_str!("../../aggiornamento/src/client.rs")),
+    ("crates/aggiornamento/src/impronta.rs", include_str!("../../aggiornamento/src/impronta.rs")),
+    ("crates/aggiornamento/src/lib.rs", include_str!("../../aggiornamento/src/lib.rs")),
+    ("crates/aggiornamento/src/lucchetto.rs", include_str!("../../aggiornamento/src/lucchetto.rs")),
+    ("crates/aggiornamento/src/manifest.rs", include_str!("../../aggiornamento/src/manifest.rs")),
+    ("crates/aggiornamento/src/processi_di_prova.rs", include_str!("../../aggiornamento/src/processi_di_prova.rs")),
+    ("crates/aggiornamento/src/scambio.rs", include_str!("../../aggiornamento/src/scambio.rs")),
+    ("crates/aggiornamento/src/scarica.rs", include_str!("../../aggiornamento/src/scarica.rs")),
+    ("crates/aggiornamento/src/server_finto.rs", include_str!("../../aggiornamento/src/server_finto.rs")),
+    ("crates/aggiornamento/src/sorvegliante.rs", include_str!("../../aggiornamento/src/sorvegliante.rs")),
+    ("crates/aggiornamento/src/stato.rs", include_str!("../../aggiornamento/src/stato.rs")),
+    ("crates/aggiornamento/src/versione.rs", include_str!("../../aggiornamento/src/versione.rs")),
+    ("crates/gestione-protocollo/Cargo.toml", include_str!("../../gestione-protocollo/Cargo.toml")),
+    ("crates/gestione-protocollo/src/lib.rs", include_str!("../../gestione-protocollo/src/lib.rs")),
+    ("crates/firma-rilascio/Cargo.toml", include_str!("../Cargo.toml")),
     ("crates/firma-rilascio/src/chiave.rs", include_str!("chiave.rs")),
     ("crates/firma-rilascio/src/console.rs", include_str!("console.rs")),
     ("crates/firma-rilascio/src/deposito.rs", include_str!("deposito.rs")),
@@ -56,6 +76,10 @@ const SORGENTI: [(&str, &str); 10] = [
 ];
 /// La sezione del CHANGELOG, in caratteri: è una pagina per chi installa, e GitHub ne rifiuta una enorme.
 const PAGINA_MASSIMA: usize = 20_000;
+/// Dove gira isola: le dipendenze degli altri sistemi non servono.
+const BERSAGLIO: &str = "x86_64-pc-windows-msvc";
+/// Quanto serve libero per compilare: il doppio dei 3 GB misurati, dipendenze comprese.
+const SPAZIO: u64 = 6 << 30;
 /// Quante volte si può sbagliare la frase: prima c'è stata una compilazione lunga.
 const TENTATIVI: usize = 3;
 
@@ -70,6 +94,8 @@ pub struct Banco<'a> {
     /// Il file della chiave privata.
     pub chiave: &'a Path,
     pub temporanei: &'a Path,
+    /// I byte liberi dove sta una cartella, se si sanno.
+    pub spazio: &'a dyn Fn(&Path) -> Option<u64>,
     /// Le configurazioni di cargo fuori dal repository (`strumenti::config_di_cargo`).
     pub config: &'a [PathBuf],
     /// Le configurazioni di `curl` (`esterni::config_di_curl`).
@@ -426,11 +452,14 @@ fn prepara(v: Versione, b: &Banco, fatto: &mut Fatto) -> Result<Bozza, String> {
     let r = Repo::apri(b)?;
     fatto.radice = r.radice.clone();
     let piano = controlla(v, &r)?;
+    if (b.spazio)(b.temporanei).is_some_and(|liberi| liberi < SPAZIO) {
+        return Err(format!("Per compilare servono almeno {} GB liberi sul disco della cartella temporanea ({}).", SPAZIO >> 30, b.temporanei.display()));
+    }
     b.console.dici("Controlli a posto. Compilo da zero in una copia pulita del commit: ci vogliono diversi minuti.")?;
     let base = fatto.temporanea.insert(Temporanea::nuova(b.temporanei)?).0.clone();
     // Nomi corti: le cartelle di compilazione hanno percorsi lunghi, e Windows ha un limite.
-    let [sorgenti, compilati, per_zip, pronti] = ["s", "t", "z", "r"].map(|n| base.join(n));
-    for c in [&per_zip, &pronti] {
+    let [sorgenti, compilati, casa, per_zip, pronti] = ["s", "t", "c", "z", "r"].map(|n| base.join(n));
+    for c in [&casa, &per_zip, &pronti] {
         std::fs::create_dir(c).map_err(|e| format!("Non riesco a creare {}: {e}", c.display()))?;
     }
 
@@ -440,7 +469,11 @@ fn prepara(v: Versione, b: &Banco, fatto: &mut Fatto) -> Result<Bozza, String> {
     let compila = ["build", "--release", "--locked", "-p", "assistente", "-p", "gestione", "-p", "claude-hook", "--target-dir", percorso(&compilati)?];
     let mut privati = b.privati.to_vec();
     privati.push(Privato { nome: "la cartella temporanea", al_posto: "/isola", percorso: base.clone() });
-    crate::strumenti::compila(b.strumenti, &compila, &sorgenti, &rimappatura(&privati)?, "Compilare")?;
+    let opzioni = rimappatura(&privati)?;
+    // Da solo: se manca la rete si sa subito, e si sa che è lei.
+    crate::strumenti::compila(b.strumenti, &["fetch", "--locked", "--target", BERSAGLIO], &sorgenti, &casa, &opzioni, "Scaricare le dipendenze")
+        .map_err(|e| format!("{} Serve la rete: ogni rilascio riscarica tutte le dipendenze da crates.io.", e.trim_end()))?;
+    crate::strumenti::compila(b.strumenti, &compila, &sorgenti, &casa, &opzioni, "Compilare")?;
     // Uno script di compilazione non deve aver cambiato i sorgenti.
     let stato = testo(b.strumenti, Programma::Git, &["status", "--porcelain=v1", "-z", "--untracked-files=normal"], &sorgenti, "Ricontrollare i sorgenti")?;
     if !stato.is_empty() {
@@ -469,7 +502,7 @@ fn prepara(v: Versione, b: &Banco, fatto: &mut Fatto) -> Result<Bozza, String> {
     if let Err(e) = fatto.togli_worktree(b) {
         b.console.dici(&e)?;
     }
-    for c in [&sorgenti, &compilati] {
+    for c in [&sorgenti, &compilati, &casa] {
         let _ = std::fs::remove_dir_all(c); // ci riprova `Temporanea`
     }
 
@@ -584,6 +617,7 @@ pub(crate) mod test {
         pub chiavi: Vec<[u8; 32]>,
         pub config: Vec<PathBuf>,
         pub curl: Vec<PathBuf>,
+        pub liberi: Option<u64>,
         privati: Vec<Privato>,
         file_della_chiave: Vec<u8>,
     }
@@ -610,7 +644,7 @@ pub(crate) mod test {
             mondo.commit.extend(SORGENTI.map(|(nome, testo)| (nome.to_owned(), testo.into())));
             let privati = [("il profilo", "/profilo", "utente"), ("CARGO_HOME", "/cargo", "utente/.cargo")];
             let privati = privati.map(|(nome, al_posto, dove)| Privato { nome, al_posto, percorso: base.path().join("altro").join(dove.split('/').collect::<PathBuf>()) }).into();
-            Prova { finto: Finto::nuovo(mondo), console: ConsoleFinta::con(&[FRASE]), chiavi: vec![k.pubblica()], config: Vec::new(), curl: Vec::new(), privati, file_della_chiave, base }
+            Prova { finto: Finto::nuovo(mondo), console: ConsoleFinta::con(&[FRASE]), chiavi: vec![k.pubblica()], config: Vec::new(), curl: Vec::new(), liberi: None, privati, file_della_chiave, base }
         }
 
         pub fn temporanei(&self) -> PathBuf {
@@ -630,6 +664,7 @@ pub(crate) mod test {
                 qui: self.base.path(),
                 chiave: &self.chiave(),
                 temporanei: &self.temporanei(),
+                spazio: &|_| self.liberi,
                 config: &self.config,
                 curl: &self.curl,
                 privati: &self.privati,
@@ -774,7 +809,7 @@ pub(crate) mod test {
         assert_eq!(comandi[f.posto("git tag --annotate")], format!("git tag --annotate --message isola 3.1.0 v3.1.0 {COMMIT}"));
         assert!(f.posto("git tag --annotate") < f.posto("gh release create"));
         // La compilazione: solo i tre, niente `--all-targets`, in una cartella nuova che non è del repository.
-        let cargo = f.posto("cargo");
+        let cargo = f.posto("cargo build");
         let (testa, dove) = comandi[cargo].split_once(" --target-dir ").unwrap();
         assert_eq!(testa, "cargo build --release --locked -p assistente -p gestione -p claude-hook");
         assert!(Path::new(dove).starts_with(p.temporanei()), "{dove}");
@@ -836,14 +871,21 @@ pub(crate) mod test {
         assert_eq!(p.finto.mondo.borrow().tag.as_ref().unwrap().0, ALTRO_COMMIT);
     }
 
-    /// Ogni sorgente dello strumento è confrontato col commit, anche uno aggiunto domani.
+    /// Ogni sorgente dello strumento, regole di isola comprese, è confrontato col commit: anche uno aggiunto
+    /// domani. E le dipendenze: un'altra versione di `ring` o `serde_json` può verificare in un altro modo.
     #[test]
     fn strumento_del_commit() {
-        let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
-        for voce in std::fs::read_dir(src).unwrap() {
-            let nome = voce.unwrap().file_name().into_string().unwrap();
+        let radice = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let mut file = vec!["Cargo.lock".to_owned()];
+        for c in ["firma-rilascio", "aggiornamento", "gestione-protocollo"] {
+            file.push(format!("crates/{c}/Cargo.toml"));
+            let src = format!("crates/{c}/src");
+            file.extend(std::fs::read_dir(radice.join(&src)).unwrap().map(|voce| format!("{src}/{}", voce.unwrap().file_name().into_string().unwrap())));
+        }
+        assert!(file.len() > 26, "{file:?}");
+        for nome in file {
             let p = Prova::nuova();
-            p.mondo(|m| m.commit.get_mut(&format!("crates/firma-rilascio/src/{nome}")).unwrap_or_else(|| panic!("{nome}")).push(b' '));
+            p.mondo(|m| m.commit.get_mut(&nome).unwrap_or_else(|| panic!("{nome}")).push(b' '));
             let errore = p.rilascia().unwrap_err();
             assert!(errore.contains("ricompilalo") && errore.contains(&nome), "{nome}: {errore}");
         }
@@ -877,8 +919,47 @@ pub(crate) mod test {
             });
             let errore = p.rilascia().err().unwrap_or_default();
             assert!(errore.contains(motivo), "{caso}: {errore}");
-            assert!(p.finto.visti("cargo") == 1 && p.console.domande.borrow().is_empty() && p.pulito(), "{caso}");
+            assert!(p.finto.visti("cargo build") == 1 && p.console.domande.borrow().is_empty() && p.pulito(), "{caso}");
         }
+    }
+
+    /// Le dipendenze si scaricano in una cartella di cargo di questo giro, vuota, e prima della frase non c'è
+    /// già più; anche se la compilazione non riesce.
+    #[test]
+    fn dipendenze_in_una_cartella_nuova() {
+        let p = Prova::nuova();
+        p.finto.prima_di("cargo fetch", |m| {
+            let casa = m.casa.as_ref().unwrap();
+            assert!(casa.starts_with(m.worktree.as_ref().unwrap().parent().unwrap()), "{casa:?}");
+            assert_eq!(std::fs::read_dir(casa).unwrap().count(), 0, "non è vuota");
+        });
+        p.finto.prima_di("tar --format", |m| assert!(!m.casa.as_ref().unwrap().exists(), "resta mentre si aspetta la frase"));
+        assert_eq!(p.rilascia(), Ok(()));
+        assert_eq!(p.finto.comandi.borrow()[p.finto.posto("cargo fetch")], "cargo fetch --locked --target x86_64-pc-windows-msvc");
+        assert!(p.finto.posto("cargo fetch") < p.finto.posto("cargo build"));
+        assert!(p.finto.prima_di.borrow().is_empty(), "un controllo non è girato");
+        let p = Prova::nuova();
+        *p.finto.guasto.borrow_mut() = Some("cargo build".into());
+        let errore = p.rilascia().unwrap_err();
+        assert!(errore.starts_with("Compilare: cargo") && !errore.contains("rete"), "{errore}");
+        assert!(p.finto.mondo.borrow().casa.is_some() && p.pulito());
+        // Senza rete non si comincia nemmeno a compilare, e si dice.
+        let p = Prova::nuova();
+        *p.finto.guasto.borrow_mut() = Some("cargo fetch".into());
+        let errore = p.rilascia().unwrap_err();
+        assert!(errore.contains("Scaricare le dipendenze") && errore.contains("Serve la rete"), "{errore}");
+        assert!(p.finto.visti("cargo build") == 0 && p.pulito());
+    }
+
+    #[test]
+    fn senza_spazio_non_si_comincia() {
+        let mut p = Prova::nuova();
+        p.liberi = Some(SPAZIO - 1);
+        let errore = p.rilascia().unwrap_err();
+        assert!(errore.contains("6 GB liberi"), "{errore}");
+        assert!(p.finto.visti("cargo") + p.finto.visti("git worktree") == 0 && p.console.domande.borrow().is_empty() && p.pulito());
+        p.liberi = Some(SPAZIO);
+        assert_eq!(p.rilascia(), Ok(()));
     }
 
     /// Un percorso di questo PC in uno dei tre eseguibili: niente firma, e l'errore non lo ripete.
@@ -954,7 +1035,7 @@ pub(crate) mod test {
     #[test]
     fn istruzioni_di_rilascio() {
         let testo = include_str!("../../../docs/RILASCIO.md");
-        for serve in ["Non pubblicarla dal sito", "non rinominare", "SKIA_BINDINGS", "--remap-path-prefix", "salta il rilascio di passaggio", ".curlrc"] {
+        for serve in ["Non pubblicarla dal sito", "non rinominare", "SKIA_BINDINGS", "--remap-path-prefix", "salta il rilascio di passaggio", ".curlrc", "Se la chiave è rubata", "nessuna revoca a distanza", &format!("{} GB liberi", SPAZIO >> 30)] {
             assert!(testo.contains(serve), "{serve}");
         }
         let p = Prova::nuova();
@@ -970,7 +1051,7 @@ pub(crate) mod test {
         buona.rilascia().unwrap();
         let comandi = buona.finto.comandi.borrow();
         let da = buona.finto.posto("git worktree add");
-        assert_eq!(comandi.len() - da, 18, "{comandi:#?}");
+        assert_eq!(comandi.len() - da, 19, "{comandi:#?}");
         let mut dopo_la_frase = 0;
         for (n, comando) in comandi.iter().enumerate().skip(da) {
             if comando.starts_with("git worktree remove") {

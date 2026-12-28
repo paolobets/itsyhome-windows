@@ -31,7 +31,26 @@ Cancella i file di prova. Le righe per `chiavi.rs` che hanno stampato non vanno 
 
 Per cambiare chiave: `genera-chiave --file <altro file>`, la nuova riga (vecchia e nuova insieme) in un rilascio firmato ancora con la vecchia, e solo dopo si firma con la nuova. Isola ne ammette due.
 
-Isola guarda solo la versione più alta: chi **salta il rilascio di passaggio** non riconosce più quelli dopo, e deve reinstallare a mano. Fra il rilascio con le due chiavi e il primo firmato solo con la nuova lascia passare tempo, almeno qualche settimana, e scrivilo nelle note.
+Isola guarda le tre versioni più alte, dalla prima: chi **salta il rilascio di passaggio** non riconosce quelli firmati con la nuova, e quando il passaggio non è più fra le tre deve reinstallare a mano. Fra il rilascio con le due chiavi e il primo firmato solo con la nuova lascia passare tempo, almeno qualche settimana, e scrivilo nelle note.
+
+### Se la chiave è rubata
+
+Vale se qualcuno può avere **il file e la frase**, anche solo nel dubbio. Aggiungere una chiave nuova non basta: finché la vecchia è in `chiavi.rs`, isola accetta anche ciò che firma chi l'ha presa.
+
+1. **Blocca l'account GitHub**: cambia la password, chiudi le altre sessioni, revoca token, chiavi SSH e applicazioni, controlla l'accesso in due passaggi e chi può scrivere nel repository.
+2. **Ritira i rilasci che non hai fatto tu** (vedi in fondo), e guarda ogni file di quelli buoni con `isola-firma verifica`: anche un rilascio vecchio può essere stato sostituito. Una firma buona non basta più: confronta il commit che stampa.
+3. Su un PC di cui ti fidi: `genera-chiave --file <altro file>`, con una frase mai usata.
+4. **Pubblica subito una versione più alta di ogni rilascio falso, con la sola chiave nuova in `chiavi.rs`, firmata ancora con la vecchia.** Chi la installa non accetta più niente dalla chiave rubata. **Oggi `isola-firma` questo rilascio non lo sa fare**: `rilascia`, `pubblica`, `verifica` e `verifica-rilascio.yml` vogliono la firma di una chiave che sia in `chiavi.rs`. Serve prima una modifica allo strumento, meglio se preparata e provata prima che ce ne sia bisogno.
+5. **Avvisa di reinstallare a mano**, dalla pagina del progetto e nelle note del rilascio: scaricare lo zip nuovo, chiudere isola, sostituire i file.
+6. Dal rilascio dopo si firma con la nuova. Distruggi il file vecchio e le sue copie.
+
+**Che cosa non si recupera:**
+
+- chi ha già installato un falso. Quel programma ha girato come il suo utente e può aver tolto gli aggiornamenti, o cambiato altro: a lui serve reinstallare, e trattare il PC come compromesso;
+- chi non riceve la versione del punto 4, perché tiene isola spenta o perché chi ha la chiave pubblica un numero ancora più alto: isola gli crede, finché ha la chiave vecchia;
+- **non c'è nessuna revoca a distanza**: isola non chiede a nessuno se una chiave vale ancora, e la firma di un rilascio vale per sempre.
+
+Se il file è perso ma nessuno lo ha preso la chiave non è rubata: vedi sopra, si reinstalla a mano.
 
 ## Un rilascio
 
@@ -56,11 +75,13 @@ Isola guarda solo la versione più alta: chi **salta il rilascio di passaggio** 
 
 - Fra l'ultima lettura della bozza e la pubblicazione passano uno o due secondi, e chi avesse accesso al repository su GitHub potrebbe cambiare un file anche dopo. Isola verifica sempre la firma e rifiuterebbe quei file; **chi installa a mano dallo zip no**. Per questo la verifica si può ripetere in ogni momento.
 - La verifica su GitHub usa il codice del tag: trova gli errori, non difende da chi controllasse il repository. Da quello difende la chiave, che su GitHub non c'è.
-
+- **Chi controlla il repository può nascondere i rilasci nuovi**: se li toglie, isola non ha modo di saperlo e dice di essere aggiornata. Con rilasci falsi sopra a quelli buoni li nasconde solo se ne mette almeno tre, e in quel caso isola dice che la più alta non è valida.
+- **Una versione firmata e poi ritirata resta firmata.** Chi controlla il repository può ripubblicarla: la installerebbe solo chi ha una versione ancora più vecchia, perché isola non scende mai da sola. Non c'è un elenco di versioni revocate; il rimedio è pubblicarne una più alta.
 - Il compilatore Rust, il linker e le librerie di Visual Studio e di Windows sono quelli del PC che compila: nel repository non è scritto quali, e nessuno li confronta. Tieni aggiornato quel PC, e installali solo dalle pagine ufficiali.
 
-### Skia, e i percorsi di questo PC
+### Le dipendenze, Skia, e i percorsi di questo PC
 
+- **Le dipendenze si riscaricano a ogni rilascio** da crates.io, in una cartella di cargo temporanea e vuota: quella di tutti i giorni (`%USERPROFILE%\.cargo\registry`) la può aver cambiata un altro programma, e non si usa. Serve la rete, e almeno 6 GB liberi sul disco di `%TEMP%` (una prova ne ha usati 3, con un minuto e mezzo per scaricare e tredici per compilare). Il compilatore resta quello installato. Non difende da un programma ostile che gira **mentre** si compila o si firma.
 - **Skia si scarica già compilata.** Il pacchetto `skia-bindings` la prende da `github.com/rust-skia/skia-binaries` mentre si compila, senza controllarla. Lo fa `rilascia`, prima della frase: deve esserci un solo archivio, col nome e l'impronta scritti in `crates/firma-rilascio/src/esterni.rs`, e il registro del pacchetto deve dire che si è spacchettato al primo colpo, senza un secondo scaricamento e senza compilare Skia dai sorgenti. Se no ci si ferma. L'impronta prova che è lo stesso archivio di quando l'abbiamo scritta, non che dentro sia buono.
 - **Quando `skia-bindings` cambia nel `Cargo.lock`** la prova `impronta_della_versione_nel_lock` cade. Per rinnovare: compila; prendi il nome dell'archivio in `<cartella di compilazione>\…\build\skia-bindings\…\out\.cache`; leggi l'impronta (`sha256:…`) accanto a quel file nella pagina del rilascio con lo stesso numero su GitHub; controlla che sia quella del file (`Get-FileHash`); scrivi nome, dimensione, impronta e `SKIA_BINDINGS` in `esterni.rs`. Se le due impronte sono diverse, fermati. Anche cambiare le funzioni di Skia cambia il nome dell'archivio. Guarda anche che il pacchetto nuovo scriva ancora le stesse parole (`registro_buono` in `esterni.rs`; il registro è in `…\build\skia-bindings\…\run\stdout`).
 - **`curl`**: con un `.curlrc` o un `_curlrc` (nella cartella dell'utente, in `%APPDATA%`, accanto a `curl.exe`) `rilascia` si ferma. Spostalo e ripeti.

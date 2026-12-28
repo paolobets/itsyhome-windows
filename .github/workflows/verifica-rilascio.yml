@@ -21,8 +21,8 @@ jobs:
       TAG: ${{ github.ref_name }}
     steps:
       # Il codice è quello del tag, chiavi pubbliche comprese. Nessun'altra azione e nessun file riusato da
-      # altre corse: Rust sul runner c'è già.
-      - uses: actions/checkout@v4
+      # altre corse: Rust sul runner c'è già. L'azione è fissata al commit, perché un tag si può spostare.
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           persist-credentials: false
 

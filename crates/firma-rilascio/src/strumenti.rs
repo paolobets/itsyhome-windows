@@ -10,9 +10,11 @@
 //!   non arrivano agli script delle dipendenze. `git` non eredita `GIT_DIR` e simili.
 //!   `rustc` riceve solo le opzioni che gli dà lo strumento (`ambiente_di_compilazione`).
 //! - **Un tempo massimo** per ogni programma, e un tetto a ciò che scrive.
+//! - **`CARGO_HOME` è una cartella nuova**, che dà `rilascia`: i sorgenti delle dipendenze si scaricano per
+//!   quel rilascio, e non sono quelli di una cartella in cui può aver scritto un altro programma.
 //! - **Le configurazioni di cargo fuori dal repository** possono cambiare che cosa si compila:
 //!   `config_di_cargo` le trova, e `rilascia` si ferma. Cargo legge `.cargo/config.toml` dalla cartella in
-//!   cui lavora in su, e in `CARGO_HOME`
+//!   cui lavora in su, e in `CARGO_HOME`, che qui è vuota
 //!   (https://doc.rust-lang.org/cargo/reference/config.html#hierarchical-structure).
 
 use std::ffi::{OsStr, OsString};
@@ -65,8 +67,8 @@ pub struct Uscita {
 pub trait Strumenti {
     /// Esegue un programma e ne aspetta la fine. `Err` se non è nemmeno partito.
     fn esegui(&self, programma: Programma, argomenti: &[&str], cartella: &Path) -> Result<Uscita, String>;
-    /// `cargo`, con queste opzioni per `rustc` (`percorsi::rimappatura`).
-    fn compila(&self, argomenti: &[&str], cartella: &Path, opzioni: &str) -> Result<Uscita, String>;
+    /// `cargo`, con la sua cartella e queste opzioni per `rustc` (`percorsi::rimappatura`).
+    fn compila(&self, argomenti: &[&str], cartella: &Path, cargo_home: &Path, opzioni: &str) -> Result<Uscita, String>;
 }
 
 /// Quello che un programma scrive, se riesce. Se no, `che_cosa` non è riuscito e le sue prime parole.
@@ -75,8 +77,8 @@ pub fn chiedi(s: &dyn Strumenti, programma: Programma, argomenti: &[&str], carte
 }
 
 /// Come `chiedi`, per la compilazione.
-pub fn compila(s: &dyn Strumenti, argomenti: &[&str], cartella: &Path, opzioni: &str, che_cosa: &str) -> Result<(), String> {
-    riuscita(s.compila(argomenti, cartella, opzioni)?, Programma::Cargo, che_cosa).map(drop)
+pub fn compila(s: &dyn Strumenti, argomenti: &[&str], cartella: &Path, cargo_home: &Path, opzioni: &str, che_cosa: &str) -> Result<(), String> {
+    riuscita(s.compila(argomenti, cartella, cargo_home, opzioni)?, Programma::Cargo, che_cosa).map(drop)
 }
 
 fn riuscita(u: Uscita, programma: Programma, che_cosa: &str) -> Result<Vec<u8>, String> {
@@ -105,8 +107,8 @@ const DI_BASE: [&str; 29] = [
     "COMPUTERNAME", "APPDATA", "LOCALAPPDATA", "ProgramData", "ALLUSERSPROFILE", "PUBLIC", "ProgramFiles", "ProgramFiles(x86)", "ProgramW6432", "CommonProgramFiles",
     "CommonProgramFiles(x86)", "CommonProgramW6432", "NUMBER_OF_PROCESSORS", "PROCESSOR_ARCHITECTURE", "PROCESSOR_IDENTIFIER",
 ];
-/// Dove sta cargo e quanti lavori insieme: niente che cambi ciò che si compila.
-const DI_CARGO: [&str; 3] = ["CARGO_HOME", "RUSTUP_HOME", "CARGO_BUILD_JOBS"];
+/// Dove sta il compilatore e quanti lavori insieme: niente che cambi ciò che si compila.
+const DI_CARGO: [&str; 2] = ["RUSTUP_HOME", "CARGO_BUILD_JOBS"];
 /// La rete e l'accesso. Non `GH_HOST` né `GH_REPO`: il repository si passa sempre per intero.
 const DI_GIT: [&str; 5] = ["HTTPS_PROXY", "HTTP_PROXY", "NO_PROXY", "SSH_AUTH_SOCK", "XDG_CONFIG_HOME"];
 const DI_GH: [&str; 3] = ["GH_TOKEN", "GITHUB_TOKEN", "GH_CONFIG_DIR"];
@@ -125,9 +127,10 @@ fn ambiente(programma: Programma, tutte: impl Iterator<Item = (OsString, OsStrin
     tutte.filter(|(nome, _)| ammessa(nome)).chain(nostre.map(|(n, v)| (n.into(), v.to_owned()))).collect()
 }
 
-/// L'ambiente di una compilazione, con le nostre opzioni per `rustc`.
-fn ambiente_di_compilazione(tutte: impl Iterator<Item = (OsString, OsString)>, path: &OsStr, opzioni: &str) -> Vec<(OsString, OsString)> {
+/// L'ambiente di una compilazione, con la nostra `CARGO_HOME` e le nostre opzioni per `rustc`.
+fn ambiente_di_compilazione(tutte: impl Iterator<Item = (OsString, OsString)>, path: &OsStr, cargo_home: &Path, opzioni: &str) -> Vec<(OsString, OsString)> {
     let mut a = ambiente(Programma::Cargo, tutte, path);
+    a.push(("CARGO_HOME".into(), cargo_home.into()));
     // Vince su `RUSTFLAGS` e sul `build.rustflags` di una configurazione.
     a.push(("CARGO_ENCODED_RUSTFLAGS".into(), opzioni.into()));
     a
@@ -159,12 +162,9 @@ fn trova(nome: &str, cartelle: &[PathBuf]) -> Option<PathBuf> {
 }
 
 /// Le configurazioni di cargo che varrebbero per una cartella nuova dentro `cartella`.
-pub fn config_di_cargo(cartella: &Path, cargo_home: Option<&Path>) -> Vec<PathBuf> {
-    let dove = cartella.ancestors().map(|c| c.join(".cargo")).chain(cargo_home.map(Path::to_owned));
-    let mut trovate: Vec<PathBuf> = dove.flat_map(|c| ["config.toml", "config"].map(|f| c.join(f))).filter(|f| std::fs::symlink_metadata(f).is_ok()).collect();
-    trovate.sort();
-    trovate.dedup();
-    trovate
+pub fn config_di_cargo(cartella: &Path) -> Vec<PathBuf> {
+    let dove = cartella.ancestors().map(|c| c.join(".cargo"));
+    dove.flat_map(|c| ["config.toml", "config"].map(|f| c.join(f))).filter(|f| std::fs::symlink_metadata(f).is_ok()).collect()
 }
 
 /// Il massimo che si tiene di ciò che un programma scrive: un file del rilascio, e poco più.
@@ -178,13 +178,13 @@ impl Strumenti for StrumentiVeri {
         StrumentiVeri::lancia(programma, argomenti, cartella, None)
     }
 
-    fn compila(&self, argomenti: &[&str], cartella: &Path, opzioni: &str) -> Result<Uscita, String> {
-        StrumentiVeri::lancia(Programma::Cargo, argomenti, cartella, Some(opzioni))
+    fn compila(&self, argomenti: &[&str], cartella: &Path, cargo_home: &Path, opzioni: &str) -> Result<Uscita, String> {
+        StrumentiVeri::lancia(Programma::Cargo, argomenti, cartella, Some((cargo_home, opzioni)))
     }
 }
 
 impl StrumentiVeri {
-    fn lancia(programma: Programma, argomenti: &[&str], cartella: &Path, opzioni: Option<&str>) -> Result<Uscita, String> {
+    fn lancia(programma: Programma, argomenti: &[&str], cartella: &Path, compilazione: Option<(&Path, &str)>) -> Result<Uscita, String> {
         let nome = programma.nome();
         let corrente = std::env::current_dir().map_err(|_| "Non so qual è la cartella corrente.")?;
         let buone = cartelle(&std::env::var_os("PATH").unwrap_or_default(), &corrente);
@@ -193,8 +193,8 @@ impl StrumentiVeri {
             _ => trova(nome, &buone).ok_or_else(|| format!("Non trovo {nome}: deve stare in una cartella di PATH."))?,
         };
         let path = std::env::join_paths(&buone).map_err(|_| "PATH contiene una cartella che non si può passare ad altri.")?;
-        let suo = match opzioni {
-            Some(o) => ambiente_di_compilazione(std::env::vars_os(), &path, o),
+        let suo = match compilazione {
+            Some((cargo_home, opzioni)) => ambiente_di_compilazione(std::env::vars_os(), &path, cargo_home, opzioni),
             None => ambiente(programma, std::env::vars_os(), &path),
         };
         let limiti = Limiti { tempo: programma.tempo(), tetto: TETTO, errori_a_vista: programma == Programma::Cargo };
@@ -355,6 +355,8 @@ pub(crate) mod test {
         pub worktree_a_meta: bool,
         /// Che cosa lascia la compilazione di Skia nella sua cartella, archivio e registro: percorso e byte.
         pub archivi: Vec<(String, Vec<u8>)>,
+        /// L'ultima `CARGO_HOME` data a cargo.
+        pub casa: Option<PathBuf>,
         /// Se c'è, un percorso della cartella di compilazione finisce nel terzo eseguibile.
         pub scrive_la_cartella: bool,
         /// Che cosa mette `tar` nello zip al posto di ciò che gli si dà.
@@ -430,6 +432,7 @@ pub(crate) mod test {
                 scrive_la_cartella: false,
                 zip: None,
                 latest_sbagliato: false,
+                casa: None,
             }
         }
 
@@ -556,6 +559,13 @@ pub(crate) mod test {
 
         fn cargo(&mut self, a: &[&str], cartella: &Path) -> Result<Vec<u8>, String> {
             assert_eq!(Some(cartella), self.worktree.as_deref(), "si compila solo nel worktree");
+            let scaricato = self.casa.as_ref().unwrap().join("registry").join("src").join("ring.rs");
+            if a[0] == "fetch" {
+                std::fs::create_dir_all(scaricato.parent().unwrap()).unwrap();
+                std::fs::write(scaricato, "x").unwrap();
+                return Ok(Vec::new());
+            }
+            assert!(scaricato.is_file(), "compila senza le dipendenze appena scaricate");
             let i = a.iter().position(|x| *x == "--target-dir").unwrap();
             let dove = Path::new(a[i + 1]).join("release");
             std::fs::create_dir_all(&dove).unwrap();
@@ -621,8 +631,9 @@ pub(crate) mod test {
             })
         }
 
-        fn compila(&self, argomenti: &[&str], cartella: &Path, opzioni: &str) -> Result<Uscita, String> {
+        fn compila(&self, argomenti: &[&str], cartella: &Path, cargo_home: &Path, opzioni: &str) -> Result<Uscita, String> {
             self.opzioni.borrow_mut().push(opzioni.to_owned());
+            self.mondo.borrow_mut().casa = Some(cargo_home.to_owned());
             self.esegui(Programma::Cargo, argomenti, cartella)
         }
     }
@@ -651,7 +662,7 @@ pub(crate) mod test {
         };
         let nostre = ["GH_PROMPT_DISABLED", "GIT_TERMINAL_PROMPT", "NoDefaultCurrentDirectoryInExePath", "PATH"];
         let base = ["ProgramFiles(x86)", "SYSTEMROOT", "UserProfile"];
-        for (p, sue) in [(Programma::Tar, vec![]), (Programma::Cargo, vec!["CARGO_BUILD_JOBS", "CARGO_HOME"]), (Programma::Git, vec!["HTTPS_PROXY"]), (Programma::Gh, vec!["GH_TOKEN", "HTTPS_PROXY"])] {
+        for (p, sue) in [(Programma::Tar, vec![]), (Programma::Cargo, vec!["CARGO_BUILD_JOBS"]), (Programma::Git, vec!["HTTPS_PROXY"]), (Programma::Gh, vec!["GH_TOKEN", "HTTPS_PROXY"])] {
             let mut attese = [&nostre[..], &base, &sue].concat();
             attese.sort_unstable();
             assert_eq!(nomi(p), attese, "{p:?}");
@@ -747,7 +758,17 @@ pub(crate) mod test {
         let tutte = || ["CARGO_ENCODED_RUSTFLAGS", "RUSTFLAGS"].map(|n| (n.into(), "-Cestranea".into())).into_iter();
         let sue = |a: Vec<(OsString, OsString)>| -> Vec<(OsString, OsString)> { a.into_iter().filter(|(n, _)| n.to_str().unwrap().contains("RUSTFLAGS")).collect() };
         assert_eq!(sue(ambiente(Programma::Cargo, tutte(), "x".as_ref())), []);
-        assert_eq!(sue(ambiente_di_compilazione(tutte(), "x".as_ref(), "a\x1fb")), [("CARGO_ENCODED_RUSTFLAGS".into(), "a\x1fb".into())]);
+        assert_eq!(sue(ambiente_di_compilazione(tutte(), "x".as_ref(), Path::new("casa"), "a\x1fb")), [("CARGO_ENCODED_RUSTFLAGS".into(), "a\x1fb".into())]);
+    }
+
+    /// La `CARGO_HOME` dell'utente non arriva mai a cargo, comunque sia scritta: una sola, la nostra.
+    #[test]
+    fn cargo_home_solo_nostra() {
+        let tutte = ["CARGO_HOME", "cargo_home", "RUSTUP_HOME"].map(|n| (n.into(), "dell'utente".into())).into_iter();
+        let a = ambiente_di_compilazione(tutte, "x".as_ref(), Path::new("nostra"), "");
+        let sue: Vec<_> = a.iter().filter(|(n, _)| n.eq_ignore_ascii_case("CARGO_HOME")).collect();
+        assert_eq!(sue, [&("CARGO_HOME".into(), "nostra".into())]);
+        assert!(a.contains(&("RUSTUP_HOME".into(), "dell'utente".into())), "il compilatore resta quello installato");
     }
 
     #[test]
@@ -773,16 +794,17 @@ pub(crate) mod test {
     #[test]
     fn config_di_cargo_fuori_dal_repository() {
         let base = tempfile::tempdir().unwrap();
-        let (sotto, casa) = (base.path().join("a").join("b"), base.path().join("casa"));
+        let sotto = base.path().join("a").join("b");
         std::fs::create_dir_all(&sotto).unwrap();
-        let prima = config_di_cargo(&sotto, Some(&casa));
-        let sopra = base.path().join("a").join(".cargo");
-        std::fs::create_dir(&sopra).unwrap();
-        std::fs::create_dir(&casa).unwrap();
-        std::fs::write(sopra.join("config.toml"), "").unwrap();
-        std::fs::write(casa.join("config"), "").unwrap();
-        let nuove: Vec<PathBuf> = config_di_cargo(&sotto, Some(&casa)).into_iter().filter(|p| !prima.contains(p)).collect();
-        assert_eq!(nuove, [sopra.join("config.toml"), casa.join("config")]);
+        let prima = config_di_cargo(&sotto);
+        let sopra = [sotto.join(".cargo"), base.path().join(".cargo")];
+        for c in &sopra {
+            std::fs::create_dir(c).unwrap();
+        }
+        std::fs::write(sopra[0].join("config.toml"), "").unwrap();
+        std::fs::write(sopra[1].join("config"), "").unwrap();
+        let nuove: Vec<PathBuf> = config_di_cargo(&sotto).into_iter().filter(|p| !prima.contains(p)).collect();
+        assert_eq!(nuove, [sopra[0].join("config.toml"), sopra[1].join("config")]);
     }
 
     /// Le parole di un programma non comandano il terminale e non riempiono lo schermo.
