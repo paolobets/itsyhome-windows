@@ -16942,6 +16942,15 @@ mod avvisi {
             (
                 "non-lette",
                 crate::AggiornamentoUi {
+                    avviso: "Le impostazioni non si sono lette: per ora non si installa.".into(),
+                    installa_inerte: true,
+                    torna_inerte: true,
+                    ..pronta.clone()
+                },
+            ),
+            (
+                "appena-aggiornata",
+                crate::AggiornamentoUi {
                     avviso: "isola si è appena aggiornata: i controlli riprendono fra poco, o al prossimo avvio.".into(),
                     installa_inerte: true,
                     note: "Una nota lunga quanto può essere. ".repeat(12).trim().into(),
@@ -17029,7 +17038,7 @@ mod avvisi {
             let (su, giu) = (alta.absolute_position().y, alta.absolute_position().y + alta.size().height);
             assert!(p.absolute_position().y >= su - 0.5 && p.absolute_position().y + p.size().height <= giu + 0.5, "«{nome}»: {:?} fra {su} e {giu}", p.absolute_position());
         };
-        for quale in ["pronta", "conferma", "ritorno", "non-lette"] {
+        for quale in ["pronta", "conferma", "ritorno", "non-lette", "appena-aggiornata"] {
             let f = scheda_aggiornamenti((600.0, 470.0), stato(quale));
             for _ in 0..6 {
                 if !["", "Informazioni"].contains(&etichetta_col_fuoco(&f).as_str()) {
