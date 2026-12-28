@@ -2633,18 +2633,6 @@ pub(crate) mod test {
         assert!(p.claude_ascolto.borrow().is_none());
     }
 
-    /// Il gestore di un altro servitore, che tiene solo il nome.
-    #[cfg(windows)]
-    struct Nessuno;
-    #[cfg(windows)]
-    impl Gestore for Nessuno {
-        fn evento(&self, _: Arrivo) {}
-        fn permesso(&self, _: Arrivo) -> Option<AttesaPermesso> {
-            None
-        }
-        fn abbandonato(&self, _: u64) {}
-        fn barra(&self, _: Arrivo) {}
-    }
 
     /// H4: il nome del tubo è di un altro per un poco, all'avvio della versione nuova. Al primo controllo
     /// non sta bene; lasciato il nome, al controllo dopo il tubo è aperto, risponde, e lei si dice sana.
@@ -2658,7 +2646,7 @@ pub(crate) mod test {
             let (_s, p, _pillola, _d) = ponte_di_prova();
             p.casa.aggiorna_config(|c| c.claude.collegato = true);
             let c = config_di_prova();
-            let occupante = avvia(c.clone(), Arc::new(Nessuno)).unwrap();
+            let occupante = avvia(c.clone(), Arc::new(GestoreIsola::new(p.casa.diagnosi_condivisa(), 0))).unwrap();
             avvia_se_collegato_con(&p, Some(c.clone()));
             let (sano, accesi) = sano_finto(avvio);
             let (suo, sua) = (p.clone(), c.clone());
@@ -2694,6 +2682,15 @@ pub(crate) mod test {
         let (_s, p, _pillola, _d) = ponte_di_prova();
         let c = config_di_prova();
         // Un altro «programma» (un altro servitore) ha già il nome.
+        struct Nessuno;
+        impl Gestore for Nessuno {
+            fn evento(&self, _: Arrivo) {}
+            fn permesso(&self, _: Arrivo) -> Option<AttesaPermesso> {
+                None
+            }
+            fn abbandonato(&self, _: u64) {}
+            fn barra(&self, _: Arrivo) {}
+        }
         let _occupante = avvia(c.clone(), Arc::new(Nessuno)).unwrap();
         avvia_con(&p, c);
         assert!(p.claude_ascolto.borrow().is_none());
