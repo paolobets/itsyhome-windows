@@ -611,8 +611,14 @@ pub fn corsa_da_config(c: &ConfigFocus, adesso_ms: i64) -> Option<Corsa> {
 /// lo stesso, con le regole di serie), le modalità con un id sconosciuto restano tali e quali al
 /// loro posto, e la corsa tiene le sue se è la stessa modalità di quella salvata. La corsa di una
 /// modalità sconosciuta resta finché non ne parte una di qui.
+///
+/// Anche `scelta` si scrive solo se è un'altra da quella che si legge: una vuota vale già Lavoro, e una sconosciuta
+/// resta. Il Focus passa di qui a ogni avvio, e scrivere `lavoro` al posto di niente farebbe nascere
+/// `assistente.json` senza un gesto (dopo un import dalla v2 non riuscito, non si ritenterebbe più).
 pub fn in_config(scelta: Modalita, regole: &[Regole; 4], corsa: Option<&Corsa>, c: &mut ConfigFocus) {
-    c.scelta = scelta.id().to_owned();
+    if scelta_da_config(c) != scelta {
+        c.scelta = scelta.id().to_owned();
+    }
     let vecchie = std::mem::take(&mut c.modalita);
     let extra_di = |id: &str| vecchie.iter().find(|x| x.id == id).map(|x| x.extra.clone()).unwrap_or_default();
     c.modalita = Modalita::TUTTE
@@ -1277,8 +1283,20 @@ mod test {
     fn predefinite_non_si_salvano() {
         let mut cfg = ConfigFocus::default();
         in_config(Modalita::Lavoro, &di_serie(), None, &mut cfg);
-        assert!(cfg.modalita.is_empty());
-        assert_eq!(cfg.scelta, "lavoro");
+        assert_eq!(cfg, ConfigFocus::default(), "niente da salvare");
+        // Un'altra scelta si scrive, e poi anche il ritorno a Lavoro; una di una versione più nuova resta finché
+        // non se ne sceglie una di qui.
+        for (prima, scelta, dopo) in [
+            ("", Modalita::Studio, "studio"),
+            ("studio", Modalita::Lavoro, "lavoro"),
+            ("lavoro", Modalita::Lavoro, "lavoro"),
+            ("meditazione", Modalita::Lavoro, "meditazione"),
+            ("meditazione", Modalita::Sonno, "sonno"),
+        ] {
+            let mut c = ConfigFocus { scelta: prima.into(), ..Default::default() };
+            in_config(scelta, &di_serie(), None, &mut c);
+            assert_eq!(c.scelta, dopo, "{prima} e {scelta:?}");
+        }
         // Una sola cambiata: solo quella si salva.
         let mut regole = di_serie();
         regole[1] = Regole { durata: Durata::Minuti(30), ..regole[1] };

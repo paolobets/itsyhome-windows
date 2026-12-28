@@ -177,13 +177,17 @@ pub fn imposta(attivo: bool) -> Result<(), String> {
 
 /// Lo stato vero, per l'interruttore.
 pub fn leggi() -> Result<Stato, String> {
+    #[cfg(test)]
+    if let Some(s) = test::FINTO.with_borrow(|f| f.clone()) {
+        return Ok(s);
+    }
     registro::leggi()
 }
 
 /// All'avvio dell'app: legge lo stato e, se la voce è nostra ma punta a un altro eseguibile,
 /// aggiorna solo il percorso. Non accende né riaccende mai nulla. Restituisce se è attivo.
 pub fn all_avvio() -> Result<bool, String> {
-    let s = registro::leggi()?;
+    let s = leggi()?;
     if s == (Stato::Acceso { percorso_giusto: false }) {
         registro::aggiorna_percorso()?;
     }
@@ -191,8 +195,13 @@ pub fn all_avvio() -> Result<bool, String> {
 }
 
 #[cfg(test)]
-mod test {
+pub(crate) mod test {
     use super::*;
+
+    thread_local! {
+        /// Che cosa legge questo thread al posto del registro.
+        pub(crate) static FINTO: std::cell::RefCell<Option<Stato>> = const { std::cell::RefCell::new(None) };
+    }
 
     const ESE: &str = r#""C:\Programmi\ItsyHome\assistente.exe""#;
 

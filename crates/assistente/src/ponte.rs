@@ -2263,12 +2263,10 @@ impl Ponte {
     pub fn collega_finestra(&self, f: &FinestraImpostazioni) {
         *self.finestra.borrow_mut() = f.as_weak();
         // L'avvio con il sistema può essere stato spento da Gestione attività mentre l'app
-        // girava: l'interruttore mostra lo stato vero del registro.
+        // girava: l'interruttore mostra lo stato vero del registro. Solo in memoria, come all'avvio:
+        // aprire le Impostazioni non è cambiarle.
         match autoavvio::leggi() {
-            Ok(stato) if self.casa.config().launch_at_login != stato.attivo() => {
-                self.casa.aggiorna_config(|c| c.launch_at_login = stato.attivo())
-            }
-            Ok(_) => {}
+            Ok(stato) => self.casa.ricorda_config(|c| c.launch_at_login = stato.attivo()),
             Err(e) => eprintln!("{e}"),
         }
         self.aggiorna_ambienti();
@@ -3602,6 +3600,10 @@ impl Ponte {
 
     /// Il corpo di una lettura (`bt_lette`), con `oggi` e `ora` dati dal chiamante: via le voci non
     /// più valide, avviso (e data salvata) per chi è scarico e non è stato avvisato oggi.
+    ///
+    /// La data è una scrittura senza un gesto: dopo un import dalla v2 non riuscito, un avviso di cuffie
+    /// scariche fa nascere `assistente.json` e l'import non si ritenta più. Accettato: senza la data
+    /// l'avviso tornerebbe a ogni avvio.
     fn bt_applica(&self, letture: &[crate::sistema::batterie_bt::LetturaBt], oggi: &str, ora: Instant) {
         use crate::sistema::batterie_bt;
         let presenti = self.attese.borrow().ids_con_prefisso(PREFISSO_BT);

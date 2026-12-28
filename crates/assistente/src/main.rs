@@ -382,11 +382,12 @@ fn main() -> Result<(), slint::PlatformError> {
     esito
 }
 
-/// L'interruttore «Avvia con il sistema» segue il registro (vedi `sistema::autoavvio`).
+/// L'interruttore dell'avvio con Windows segue il registro (vedi `sistema::autoavvio`). Solo in memoria: si rilegge
+/// a ogni avvio, e salvarlo qui farebbe nascere `assistente.json` anche dopo un import dalla v2 non riuscito, che
+/// non si ritenterebbe più.
 fn sincronizza_avvio(casa: &CasaService) {
     match sistema::autoavvio::all_avvio() {
-        Ok(attivo) if casa.config().launch_at_login != attivo => casa.aggiorna_config(|c| c.launch_at_login = attivo),
-        Ok(_) => {}
+        Ok(attivo) => casa.ricorda_config(|c| c.launch_at_login = attivo),
         Err(e) => eprintln!("{e}"),
     }
 }

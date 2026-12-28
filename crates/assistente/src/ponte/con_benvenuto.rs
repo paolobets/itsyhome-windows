@@ -1016,13 +1016,28 @@ pub(crate) mod test {
         }
     }
 
-    /// Un avvio di isola su questa cartella con questa v2: l'errore dell'import, e se il giro parte.
+    /// Un avvio di isola su questa cartella con questa v2: l'errore dell'import, e se il giro parte. Nell'ordine
+    /// di `main` ci sono tutti i passi che possono scrivere la configurazione: l'avvio con Windows, che qui il
+    /// registro dà acceso (lo lascia una v3 di prima), il ponte e il Focus. Poi si aprono le Impostazioni.
     fn avvio_su(dir: &std::path::Path, v2: &str) -> (Option<String>, bool, Spegni, Rc<Ponte>) {
         let v2 = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../casa-core/tests/fixture").join(v2);
         let nuova = crate::avvio::installazione_nuova(dir);
         let errore = crate::avvio::importa_se_serve(dir, Some(&v2), &casa_core::segreti::MemoriaSegreti::new());
         let (spegni, ponte, _pillola, _arrivati) = ponte_su(dir);
         let parte = all_avvio(ponte.casa(), nuova, errore.is_none(), false, false);
+        use crate::sistema::autoavvio::{test::FINTO, Stato};
+        FINTO.set(Some(Stato::Acceso { percorso_giusto: true }));
+        crate::sincronizza_avvio(ponte.casa());
+        ponte.avvia_focus();
+        assert!(!ponte.moduli_vivi.borrow().is_empty(), "il Focus");
+        assert!(ponte.casa().config().launch_at_login);
+        // Intanto spento da Gestione attività.
+        FINTO.set(Some(Stato::DisattivatoDaWindows));
+        let f = crate::FinestraImpostazioni::new().unwrap();
+        ponte.collega_finestra(&f);
+        assert!(!f.get_avvio_con_sistema(), "le Impostazioni dicono com'è");
+        ponte.finestra_chiusa();
+        FINTO.set(None);
         (errore, parte, spegni, ponte)
     }
 
@@ -1044,6 +1059,21 @@ pub(crate) mod test {
         assert!(file.exists());
         let (_, parte, _spegni, ponte) = avvio_su(dir.path(), "v2-corrotta.json");
         assert!(parte && !ponte.casa().config().volume_rotella, "al prossimo avvio il giro parte");
+    }
+
+    /// Chi apre isola con una v2 che non si legge e non tocca niente ritrova le sue impostazioni appena la v2 si
+    /// legge: l'avvio intero, e aprire le Impostazioni, non fanno nascere il file.
+    #[test]
+    fn import_fallito_e_poi_riuscito() {
+        let dir = tempfile::tempdir().unwrap();
+        for _ in 0..2 {
+            let (errore, parte, spegni, ponte) = avvio_su(dir.path(), "v2-corrotta.json");
+            assert!(errore.is_some() && !parte);
+            drop((spegni, ponte));
+            assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0, "niente di scritto");
+        }
+        let (errore, parte, _spegni, ponte) = avvio_su(dir.path(), "v2-completa.json");
+        assert!(errore.is_none() && parte && ponte.casa().config().importata_da_v2);
     }
 
     /// Lo stesso se l'import riesce ma non si salva (qui il posto del file provvisorio è occupato).

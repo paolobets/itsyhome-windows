@@ -776,7 +776,9 @@ impl Ponte {
     }
 
     /// L'avviso di spesa insolita: ieri è costato più di 3 volte la media dei 7 giorni prima
-    /// (`api_claude::spesa_insolita`, solo con dati completi), una volta al giorno.
+    /// (`api_claude::spesa_insolita`, solo con dati completi), una volta al giorno. Il giorno si salva senza un
+    /// gesto, come la data delle cuffie scariche (`Ponte::bt_applica`): qui però la chiave da amministratore
+    /// l'ha messa l'utente.
     fn claude_avviso_insolita(&self, adesso: chrono::DateTime<chrono::Utc>) {
         let oggi = adesso.date_naive();
         let ieri = oggi - chrono::Days::new(1);

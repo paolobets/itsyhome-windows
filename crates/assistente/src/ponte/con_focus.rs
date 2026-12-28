@@ -1434,7 +1434,7 @@ pub(crate) mod test {
         let mut c = ConfigFocus::default();
         let (scelta, regole, corsa) = m.da_salvare();
         focus::in_config(scelta, &regole, corsa.as_ref(), &mut c);
-        assert_eq!(c.scelta, "lavoro");
+        assert_eq!(c.scelta, "", "Lavoro è già quella di serie");
         assert_eq!(c.modalita.len(), 1);
         assert_eq!(c.corsa.as_ref().map(|k| k.fine_ms), Some(Some(adesso.unix_ms + 60 * MIN)));
         // Fuori da Windows: niente guardiano, e «blocca» e «musica» non esistono.
@@ -1601,7 +1601,7 @@ pub(crate) mod test {
         vai(&p, &pn, "focus");
         p.azione_pagina("focus", AVVIA, "");
         p.azione_pagina("focus", SCEGLI, "studio");
-        assert_eq!(p.casa.con_config(|c| c.focus.scelta.clone()), "lavoro", "la scelta salvata resta Lavoro");
+        assert_eq!(p.casa.con_config(|c| focus::scelta_da_config(&c.focus)), Modalita::Lavoro, "la scelta salvata resta Lavoro");
         assert_eq!(pn.get_elenco_fuoco(), 0);
         p.azione_pagina("focus", FERMA, "");
         assert_eq!((pn.get_elenco_fuoco(), valore(&pn)), (0, "50:00".into()), "di nuovo Lavoro");
