@@ -714,6 +714,7 @@ component PaginaInformazioni inherits Rectangle {
     callback torna();
     callback conferma();
     callback annulla();
+    callback rifai-giro();
     callback installa-a-fuoco();
     // Un pulsante col fuoco è sparito: la tastiera torna alla finestra.
     callback fuoco-perso();
@@ -948,6 +949,19 @@ component PaginaInformazioni inherits Rectangle {
                     }
                 }
 
+                HorizontalLayout {
+                    alignment: center;
+                    padding-top: 4px;
+                    padding-bottom: 4px;
+
+                    Bottone {
+                        testo: "Rifai il giro";
+                        nome-accessibile: "Rifai il giro di benvenuto";
+                        premuto => { root.rifai-giro(); }
+                        fuoco-preso => { alta.porta-in-vista(self.absolute-position.y - colonna-alta.absolute-position.y - 4px, self.height + 8px); }
+                    }
+                }
+
                 Text {
                     text: "Dettagli tecnici · " + (root.errori == 0 ? "nessun errore registrato" : root.errori == 1 ? "1 errore registrato" : root.errori + " errori registrati");
                     horizontal-alignment: center;
@@ -1064,6 +1078,8 @@ export component FinestraImpostazioni inherits Window {
     in property <AggiornamentoUi> aggiornamento;
     callback aggiornamento-controlla();
     callback aggiornamento-installa();
+    // Informazioni › «Rifai il giro» di benvenuto (H4, Task 8).
+    callback rifai-giro();
     callback aggiornamento-torna();
     callback aggiornamento-conferma();
     callback aggiornamento-annulla();
@@ -4143,6 +4159,7 @@ export component FinestraImpostazioni inherits Window {
                     chiede-installa: campo-chiesto == "installa";
                     fuoco-su <=> root.aggiornamento-fuoco;
                     controlla => { root.aggiornamento-controlla(); }
+                    rifai-giro => { root.rifai-giro(); }
                     installa => { root.aggiornamento-installa(); }
                     torna => { root.aggiornamento-torna(); }
                     conferma => { root.aggiornamento-conferma(); }

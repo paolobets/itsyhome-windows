@@ -27,6 +27,12 @@ pub fn cartella_locale(var: Option<OsString>) -> PathBuf {
     }
 }
 
+/// Se questa è un'installazione nuova: né `assistente.json` né quello messo da parte perché rotto. Va chiesto
+/// prima dell'import dalla v2 e di ogni scrittura della configurazione. Se non si riesce a sapere, no.
+pub fn installazione_nuova(dir: &Path) -> bool {
+    ["assistente.json", FILE_ROTTO].iter().all(|nome| matches!(dir.join(nome).try_exists(), Ok(false)))
+}
+
 /// Importa la v2 solo se `assistente.json` non esiste ancora e il file v2 c'è; il risultato si
 /// salva subito. Restituisce l'errore da mostrare nelle Impostazioni: in quel caso non si scrive
 /// nulla e si parte con la configurazione vuota (al prossimo avvio l'import si ritenta).
@@ -35,8 +41,7 @@ pub fn cartella_locale(var: Option<OsString>) -> PathBuf {
 /// Per lo stesso motivo non si importa se non si riesce a sapere se i due file ci sono.
 pub fn importa_se_serve(dir: &Path, v2: Option<&Path>, segreti: &dyn Segreti) -> Option<String> {
     let v2 = v2?;
-    let manca = |nome: &str| matches!(dir.join(nome).try_exists(), Ok(false));
-    if !manca("assistente.json") || !manca(FILE_ROTTO) {
+    if !installazione_nuova(dir) {
         return None;
     }
     match importa_v2(v2, segreti) {
@@ -134,6 +139,34 @@ mod test {
         assert_eq!(segreti.leggi("env1").unwrap(), None);
         assert_eq!(segreti.leggi("env2").unwrap(), None);
         assert_eq!(std::fs::read_to_string(dir.path().join("assistente.json.rotto")).unwrap(), "{ rotto");
+    }
+
+    /// H4, D17: nuova prima dell'import dalla v2, che scrive la configurazione; dopo non lo è più.
+    #[test]
+    fn installazione_nuova_prima_dell_import() {
+        let dir = tempfile::tempdir().unwrap();
+        assert!(installazione_nuova(dir.path()));
+        assert!(installazione_nuova(&dir.path().join("cartella-che-manca")));
+        assert_eq!(importa_se_serve(dir.path(), Some(&fixture("v2-completa.json")), &MemoriaSegreti::new()), None);
+        assert!(!installazione_nuova(dir.path()));
+        assert!(!installazione_nuova(&dir.path().join("a\0b")), "se non si sa, no");
+    }
+
+    #[test]
+    fn con_la_configurazione_niente_giro() {
+        let dir = tempfile::tempdir().unwrap();
+        assert!(installazione_nuova(dir.path()));
+        // Anche vuota o illeggibile: c'è.
+        std::fs::write(dir.path().join("assistente.json"), "").unwrap();
+        assert!(!installazione_nuova(dir.path()));
+    }
+
+    #[test]
+    fn con_il_file_rotto_niente_giro() {
+        let dir = tempfile::tempdir().unwrap();
+        assert!(installazione_nuova(dir.path()));
+        std::fs::write(dir.path().join(FILE_ROTTO), "{ rotto").unwrap();
+        assert!(!installazione_nuova(dir.path()));
     }
 
     #[test]

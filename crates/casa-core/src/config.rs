@@ -235,6 +235,10 @@ pub struct Config {
     /// L'account Google (H3): un file di prima, senza la chiave, si legge scollegato.
     #[serde(deserialize_with = "o_predefinito")]
     pub google: ConfigGoogle,
+    /// Il giro di benvenuto (H4, §5.11): `""` mai chiesto, `da-fare`, `completato`, `saltato`; ogni altro
+    /// valore vale come `""`. Lo decide l'assistente (`ponte::con_benvenuto`).
+    #[serde(deserialize_with = "o_predefinito")]
+    pub benvenuto: String,
     /// Le chiavi della radice che questa versione non conosce (H1.a).
     #[serde(flatten)]
     pub extra: Extra,
@@ -673,6 +677,7 @@ impl Default for Config {
             focus: ConfigFocus::default(),
             avvisi: ConfigAvvisi::default(),
             google: ConfigGoogle::default(),
+            benvenuto: String::new(),
             extra: Extra::new(),
         }
     }
@@ -1083,6 +1088,8 @@ pub fn importa_v2(v2: &Path, segreti: &dyn Segreti) -> Result<Option<Config>, St
         focus: ConfigFocus::default(),
         // Né l'account Google né le regole degli avvisi: di serie.
         google: ConfigGoogle::default(),
+        // Il giro di benvenuto lo decide chi avvia (H4).
+        benvenuto: String::new(),
         avvisi: ConfigAvvisi::default(),
         // Nessuna chiave della v2 si porta in `assistente.json` (i token restano fuori).
         extra: Extra::new(),
@@ -1252,6 +1259,7 @@ mod test {
                 "areaIcons", "camerasEnabled", "launchAtLogin", "mostraIconaBarra", "importataDaV2",
                 "collegamenti", "meteoEntita", "latoSinistro", "latoDestro", "schermo", "volumeRotella",
                 "avvisiBt", "btAvvisati", "claude", "moduli", "panoramica", "focus", "avvisi", "google",
+                "benvenuto",
             ])
         );
         assert_eq!(chiavi(&v["avvisi"]), attese(&["notificheWindows", "suoni", "regole"]));
@@ -1599,6 +1607,19 @@ mod test {
         let salvato: Value = serde_json::from_str(&testo).unwrap();
         assert_eq!(salvato.pointer("/futuro"), Some(&futuro()), "le altre chiavi sconosciute restano");
         assert_eq!(salvato.pointer("/claude/collegato"), Some(&json!(true)));
+    }
+
+    /// H4, Task 8: il benvenuto si salva e si rilegge, ciò che non è un testo vale come mai chiesto, e le
+    /// chiavi sconosciute restano.
+    #[test]
+    fn benvenuto_conserva_extra() {
+        let (c, salvato) = giro(&json!({ "benvenuto": "da-fare", "futuro": futuro() }));
+        assert_eq!(c.benvenuto, "da-fare");
+        assert_eq!((&salvato["benvenuto"], &salvato["futuro"]), (&json!("da-fare"), &futuro()));
+        let (c, salvato) = giro(&json!({ "benvenuto": 7, "favorites": ["light.a"], "futuro": futuro() }));
+        assert_eq!((c.benvenuto.as_str(), c.favorites.len()), ("", 1));
+        assert_eq!(salvato["futuro"], futuro());
+        assert_eq!(Config::default().benvenuto, "");
     }
 
     /// H2, Task 1: senza la chiave `avvisi` le regole sono di serie (notifiche di Windows accese,

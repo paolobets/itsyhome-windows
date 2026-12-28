@@ -60,7 +60,7 @@ import { Tema, Movimento, Moto } from "tema.slint";
 import { Occhi } from "faccia.slint";
 import { Anello, Fuoco, Fuochi, Inerzia, CasellaTesto, CampoTesto } from "componenti.slint";
 import { ContornoIsola, RigaAlta, Barra } from "guscio/cornice.slint";
-import { SchedaBarraUi, PulsanteUi, VoceAttesaUi, RigaCodaUi, RisultatoUi, UmoreUi, VoceMenuUi, SchermoMenuUi, ModuloUi, CompattoUi, TonoModuloUi, LivelloUi, RigaModuloUi, RispostaUi, DettaglioValoreUi, SintesiUi, StatoPaginaUi, TipoStatoPaginaUi, CardUi, FiltroUi, MisuraUi, RigaMisuraUi, TipoRigaMisuraUi, RigaAgendaUi } from "voci.slint";
+import { SchedaBarraUi, PulsanteUi, VoceAttesaUi, RigaCodaUi, RisultatoUi, UmoreUi, VoceMenuUi, SchermoMenuUi, ModuloUi, CompattoUi, TonoModuloUi, LivelloUi, RigaModuloUi, RispostaUi, DettaglioValoreUi, SintesiUi, StatoPaginaUi, TipoStatoPaginaUi, CardUi, FiltroUi, MisuraUi, RigaMisuraUi, TipoRigaMisuraUi, RigaAgendaUi, BenvenutoUi, ScorciatoiaUi, InterruttoreModuloUi } from "voci.slint";
 import { ImpiantoElenco } from "impianti/elenco.slint";
 import { ImpiantoElencoDettaglio, GeometriaElencoDettaglio } from "impianti/elenco_dettaglio.slint";
 import { ImpiantoComandi } from "impianti/comandi.slint";
@@ -72,6 +72,7 @@ import { Permesso, Permessi } from "guscio/permesso.slint";
 import { MenuScuro } from "menu.slint";
 import { Panoramica, Bersagli } from "guscio/panoramica.slint";
 import { VeloRicerca } from "guscio/ricerca.slint";
+import { Benvenuto, BersagliBenvenuto } from "guscio/benvenuto.slint";
 
 export { SchedaBarraUi, PulsanteUi, VoceAttesaUi, RisultatoUi }
 
@@ -365,6 +366,50 @@ export component Pannello inherits Window {
     in property <[VoceMenuUi]> voci-menu;
     in property <[SchermoMenuUi]> schermi-menu;
     in property <int> menu-schermo-scelto: -1;
+
+    // ─── Il giro di benvenuto (H4, §5.11) ───
+    // Il passo di adesso, scritto da Rust (`Ponte::benvenuto_scrivi`) prima di mostrare la vista.
+    in property <BenvenutoUi> benvenuto;
+    in property <[InterruttoreModuloUi]> benvenuto-moduli;
+    in property <[ScorciatoiaUi]> benvenuto-scorciatoie;
+    // Il giro è tornato dopo un permesso (Rust, che conta anche un armamento) e nessun gesto è ancora valso:
+    // finché dura l'`Inerzia`, i suoi pulsanti sono inerti. Senza un permesso prima, gli armamenti non lo toccano.
+    in property <bool> benvenuto-tornato;
+    out property <bool> benvenuto-inerte: inerzia.inerte && benvenuto-tornato;
+    // Un elemento premuto (`BersagliBenvenuto`).
+    callback benvenuto-premuto(int);
+    // Gli elementi del passo nell'ordine di Tab, e il posto di quello col fuoco: scritto un passo, il suo
+    // pulsante principale. Il fuoco vero sta sempre lì; l'anello solo dopo un tasto.
+    in property <[int]> benvenuto-ordine;
+    in-out property <int> benvenuto-posto;
+    property <bool> nel-giro: vista == "benvenuto";
+    // I tasti del giro: Tab e le frecce scorrono, Invio e Spazio premono, Esc salta. Un tasto tenuto giù vale
+    // una volta sola, e finché il fuoco vero non è arrivato (`Fuochi`) non vale niente.
+    function tasto-benvenuto(evento: KeyEvent) -> EventResult {
+        if (evento.modifiers.alt || evento.modifiers.control || evento.modifiers.meta) {
+            // Come nel resto del pannello: rifiutati, arriverebbero al pulsante col fuoco.
+            return evento.text == Key.Return || evento.text == Key.Space ? EventResult.accept : EventResult.reject;
+        }
+        if (evento.text == Key.Tab || evento.text == Key.Backtab || evento.text == Key.RightArrow || evento.text == Key.DownArrow
+                || evento.text == Key.LeftArrow || evento.text == Key.UpArrow) {
+            da-tastiera = true;
+            benvenuto-posto = mod(benvenuto-posto + benvenuto-ordine.length
+                + ((evento.text == Key.Tab && !evento.modifiers.shift) || evento.text == Key.RightArrow || evento.text == Key.DownArrow ? 1 : -1),
+                benvenuto-ordine.length);
+        } else if (evento.repeat || evento.modifiers.shift || !Fuochi.pronti) {
+            return EventResult.accept;
+        } else if (evento.text == Key.Escape) {
+            benvenuto-premuto(BersagliBenvenuto.salta);
+        } else if (evento.text == Key.Return || evento.text == Key.Space) {
+            da-tastiera = true;
+            benvenuto-premuto(benvenuto-ordine[benvenuto-posto]);
+        }
+        return EventResult.accept;
+    }
+    // Da Rust: ciò che si mostra ha il fuoco come se ci si fosse arrivati da tastiera (Narrator lo legge).
+    public function fuoco-da-tastiera() {
+        da-tastiera = true;
+    }
 
     // Geometria (logica, vedi `finestre.rs`): finestra 820 × 340 = isola 800 più le orecchie di
     // 10; riga alta 44 (gli occhi a metà, 6 sotto quelli della pillola: partono da lì), corpo
@@ -2389,6 +2434,10 @@ export component Pannello inherits Window {
                 menu-scuro.tasto(evento.text, evento.modifiers.shift);
                 return accept;
             }
+            // Il giro di benvenuto: niente ricerca, niente barra, niente «Indietro» del pannello.
+            if (nel-giro) {
+                return tasto-benvenuto(evento);
+            }
             // Velo della ricerca aperto: i tasti sono suoi (Esc lo chiude, ↑/↓ scelgono, Invio apre,
             // il resto, Backspace compreso, va al campo).
             if (ricerca-aperta) {
@@ -2530,6 +2579,7 @@ export component Pannello inherits Window {
 
             // Riga alta: data e meteo a sinistra, ora e «⋯» a destra; gli occhi al centro.
             riga-alta := RigaAlta {
+                visible: !nel-giro;
                 x: 0;
                 y: 0;
                 width: root.larghezza-finestra;
@@ -2571,6 +2621,7 @@ export component Pannello inherits Window {
 
             // Il battito di ciglia (dentro Occhi) solo a pannello aperto.
             occhi := Occhi {
+                visible: !nel-giro;
                 umore: root.umore;
                 attivo: aperto;
                 // Restano sugli occhi della pillola mentre il pannello compare, poi vanno al centro
@@ -3320,6 +3371,7 @@ export component Pannello inherits Window {
 
             // La barra bassa: ricerca, schede, volume. Ferma: cambiando pagina si muove solo il corpo.
             barra := Barra {
+                visible: !nel-giro;
                 x: (root.larghezza-finestra - root.larghezza-isola) / 2;
                 y: root.altezza-pannello - self.height;
                 width: root.larghezza-isola;
@@ -3349,6 +3401,24 @@ export component Pannello inherits Window {
                 ricerca-premuta => {
                     da-tastiera = false;
                     apri-ricerca("", false);
+                }
+            }
+
+            if nel-giro: Benvenuto {
+                x: (root.larghezza-finestra - root.larghezza-isola) / 2;
+                y: 0;
+                width: root.larghezza-isola;
+                height: root.altezza-pannello;
+                passo: root.benvenuto;
+                moduli: root.benvenuto-moduli;
+                scorciatoie: root.benvenuto-scorciatoie;
+                inerte: root.benvenuto-inerte;
+                aperto: root.aperto;
+                fuoco: root.benvenuto-ordine[root.benvenuto-posto];
+                anello: da-tastiera;
+                premuto(id) => {
+                    da-tastiera = false;
+                    root.benvenuto-premuto(id);
                 }
             }
 
@@ -3444,7 +3514,7 @@ export component Pannello inherits Window {
             || pagina-comandi || (vista == "focus" && focus-pieno))
         : zona == Zona.volume ? volume-disponibile
         : true;
-    property <bool> fuoco-su-elemento: da-tastiera && bersaglio;
+    property <bool> fuoco-su-elemento: nel-giro || (da-tastiera && bersaglio);
     changed fuoco-su-elemento => {
         if (!self.fuoco-su-elemento) {
             tasti.focus();

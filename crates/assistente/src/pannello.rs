@@ -671,13 +671,21 @@ impl Apertura {
         let a = self.io.clone();
         pannello.window().on_winit_window_event(move |_, evento| {
             if let winit::event::WindowEvent::Focused(false) = evento {
-                if a.upgrade().is_some_and(|ap| ap.armato.get() && !ap.fisso.get()) {
-                    dopo(&a, Apertura::chiudi);
+                if let Some(ap) = a.upgrade() {
+                    ap.fuoco_perso();
                 }
             }
             EventResult::Propagate
         });
         Ok(pannello)
+    }
+
+    /// Il pannello ha perso il fuoco (un clic fuori, un'altra finestra, lo schermo bloccato): si chiude, tranne
+    /// durante il giro di benvenuto (H4, §5.11).
+    pub(crate) fn fuoco_perso(&self) {
+        if self.armato.get() && !self.fisso.get() && !self.ponte.benvenuto_tiene_aperto() {
+            dopo(&self.io, Apertura::chiudi);
+        }
     }
 
     /// Il movimento ridotto cambiato a pannello aperto (controllo da 5 s dei servizi).
@@ -926,16 +934,17 @@ mod test {
         let schermi = vec![("Schermo principale".to_owned(), false), ("Schermo 2 · 2560×1440".to_owned(), true)];
         let (voci, righe, scelto) = modelli_menu(&voci_pannello(false, &schermi, true));
         let testi: Vec<_> = voci.iter().map(|v| v.testo.to_string()).collect();
-        assert_eq!(testi, ["Impostazioni", "Informazioni", "Schermo", "Non disturbare", "Ritira l'isola", "Esci"]);
+        assert_eq!(testi, ["Impostazioni", "Informazioni", "Giro di benvenuto", "Schermo", "Non disturbare", "Ritira l'isola", "Esci"]);
         let con_filo: Vec<_> = voci.iter().filter(|v| v.separatore).map(|v| v.testo.to_string()).collect();
         assert_eq!(con_filo, ["Esci"]);
         assert_eq!(voci.iter().filter(|v| v.sotto).count(), 1);
-        assert!(voci[2].sotto);
+        assert!(voci[3].sotto);
         assert_eq!(comando(&voci[0].id), Some(Comando::Impostazioni));
-        assert_eq!(comando(&voci[3].id), Some(Comando::NonDisturbare));
-        assert_eq!(comando(&voci[4].id), Some(Comando::Ritirata));
-        assert_eq!(comando(&voci[5].id), Some(Comando::Esci));
-        assert_eq!(comando(&voci[2].id), None, "«Schermo» apre il sottomenu, non è un comando");
+        assert_eq!(comando(&voci[2].id), Some(Comando::Benvenuto));
+        assert_eq!(comando(&voci[4].id), Some(Comando::NonDisturbare));
+        assert_eq!(comando(&voci[5].id), Some(Comando::Ritirata));
+        assert_eq!(comando(&voci[6].id), Some(Comando::Esci));
+        assert_eq!(comando(&voci[3].id), None, "«Schermo» apre il sottomenu, non è un comando");
         // «Non disturbare» è l'unica voce a spunta, con la spunta dell'interruttore.
         assert_eq!(voci.iter().filter(|v| v.spunta).map(|v| (v.testo.to_string(), v.scelto)).collect::<Vec<_>>(), [("Non disturbare".to_owned(), true)]);
         assert_eq!(righe.iter().map(|r| comando(&r.id)).collect::<Vec<_>>(), [Some(Comando::Schermo(0)), Some(Comando::Schermo(1))]);
@@ -945,9 +954,9 @@ mod test {
         let (voci, righe, scelto) = modelli_menu(&voci_pannello(true, &[("Schermo principale".to_owned(), true)], false));
         assert_eq!(
             voci.iter().map(|v| v.testo.to_string()).collect::<Vec<_>>(),
-            ["Impostazioni", "Informazioni", "Non disturbare", "Mostra l'isola", "Esci"]
+            ["Impostazioni", "Informazioni", "Giro di benvenuto", "Non disturbare", "Mostra l'isola", "Esci"]
         );
-        assert!(!voci[2].scelto, "interruttore spento: niente spunta");
+        assert!(!voci[3].scelto, "interruttore spento: niente spunta");
         assert!(righe.is_empty() && scelto == -1);
     }
 

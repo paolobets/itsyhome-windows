@@ -80,6 +80,30 @@ export struct InterruttoreModuloUi {
     acceso: bool,
 }
 
+// Il giro di benvenuto (H4, §5.11), il passo di adesso come lo scrive Rust (`ponte::con_benvenuto`). Un testo
+// vuoto vuol dire che quella riga non c'è.
+export struct BenvenutoUi {
+    // 0..4: saluto, Claude Code, moduli, scorciatoie, tutto pronto.
+    passo: int,
+    titolo: string,
+    testo: string,
+    // Il pulsante «Vedi cosa scrivo» (passo di Claude Code).
+    vedi: bool,
+    // Il testo del pulsante che va avanti: «Comincia», «Avanti», «Più tardi», «Inizia».
+    avanti: string,
+    // L'interruttore dell'ultimo passo.
+    avvio: string,
+    avvio-acceso: bool,
+    errore: string,
+}
+
+// Una scorciatoia nel giro di benvenuto: che cosa fa, e se funziona.
+export struct ScorciatoiaUi {
+    testo: string,
+    stato: string,
+    attiva: bool,
+}
+
 // Un sito o un'app della lista del guardiano in Impostazioni › Focus (G3.5, `focus::SITI`): l'id
 // della lista, il nome che si mostra e se è acceso.
 export struct SitoUi {

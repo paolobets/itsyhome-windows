@@ -140,6 +140,9 @@ pub fn avvia(pillola: &Pillola, apertura: Rc<Apertura>, ponte: Rc<Ponte>) {
         }
         let (gestore, non_attive) = scorciatoie::registra(al_tasto);
         *s.scorciatoie.borrow_mut() = gestore;
+        // Il giro di benvenuto ne dice lo stato. Fuori da Windows non si registrano.
+        #[cfg(windows)]
+        s.ponte.benvenuto_scorciatoie(non_attive.clone());
         for (sc, occupata) in non_attive {
             s.ponte.metti_voce(scorciatoie::voce_non_attiva(sc, occupata, Instant::now()), false);
         }
@@ -251,6 +254,11 @@ fn al_comando(c: Comando) {
         Comando::Informazioni => {
             use crate::finestra_impostazioni::{apri_alla_sezione, SEZIONE_INFORMAZIONI};
             apri_alla_sezione(SEZIONE_INFORMAZIONI, || servizi().is_some_and(|s| s.ponte.chiedi_impostazioni()));
+        }
+        Comando::Benvenuto => {
+            if let Some(s) = servizi() {
+                s.ponte.benvenuto_apri();
+            }
         }
         Comando::Ritirata => commuta_ritirata(),
         Comando::Schermo(i) => scegli_schermo(i),

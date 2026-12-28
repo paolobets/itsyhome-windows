@@ -9,6 +9,12 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 > **Nota sul trasporto di M3.** Le sezioni «Task 1», «Task 2», «Task 4», «Task 6» e «Task 7» qui sotto raccontano il primo giro, con hook HTTP su `127.0.0.1`, porta, codice segreto, variabile `ISOLA_HOOK_TOKEN`, `assistente --barra-stato` e «Rigenera il codice». **Nulla di tutto ciò è mai stato rilasciato**: i Task 7A/7B (18/11) lo hanno sostituito con l'aiutante `isola-hook.exe` e un tubo con nome riservato all'utente (spec M3 §10). Le sezioni restano come storia.
 
+### Added (H4, Task 8: giro di benvenuto)
+- **Al primo avvio di un'installazione nuova** il pannello si apre su cinque passi: saluto, Claude Code, moduli, scorciatoie, avvio con Windows. «Salta il giro» o Esc lo chiudono da ogni passo. Chi ha già una configurazione non lo vede partire; se isola si chiude a metà, al prossimo avvio riparte dal saluto.
+- **Si rifà** da «Giro di benvenuto» nel «⋯» e nel menu dell'icona, o da Informazioni › «Rifai il giro» (l'unica strada fuori da Windows). `--benvenuto` lo apre per foto e prove.
+- **Non scrive nulla di nascosto**: «Vedi cosa scrivo» apre l'anteprima delle Impostazioni, dove il collegamento a Claude Code si conferma come sempre; l'avvio con Windows cambia solo con «Inizia».
+- **Un permesso di Claude passa davanti**, col fuoco su «Nega», e poi il giro torna al passo di prima, coi pulsanti inerti per 600 ms. Durante il giro un clic fuori non chiude il pannello.
+
 ### Fixed (H4, Task 7, giro 1)
 - **Skia si confronta con un'impronta scritta nel repository**: la compilazione la scarica già pronta e nessuno la controllava. Ora, se l'archivio non è proprio quello atteso, o se il registro della compilazione non dice che Skia viene da lì, `rilascia` si ferma prima della frase. Si ferma anche con un `.curlrc` o un `_curlrc`.
 - **Niente percorsi di questo PC negli eseguibili**: quelli della cartella utente, di cargo, di rustup e della compilazione si sostituiscono, e se in un eseguibile ne resta uno non si firma.

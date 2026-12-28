@@ -1,0 +1,259 @@
+// Il giro di benvenuto (H4, spec §5.11): un passo alla volta, grande quanto l'isola, al posto di riga alta, corpo
+// e barra. Che cosa si legge lo scrive Rust (`ponte::con_benvenuto`), i tasti li governa il pannello.
+
+import { Tema, Movimento } from "../tema.slint";
+import { Occhi } from "../faccia.slint";
+import { Pulsante, Interruttore, TipoPulsante } from "../componenti.slint";
+import { BenvenutoUi, ScorciatoiaUi, InterruttoreModuloUi } from "../voci.slint";
+
+// Gli elementi che si premono (gli stessi numeri in `con_benvenuto.rs`).
+export global BersagliBenvenuto {
+    out property <int> salta: 0;
+    out property <int> indietro: 1;
+    out property <int> avanti: 2;
+    out property <int> vedi: 3;
+    out property <int> avvio: 9;
+    // Da qui gli interruttori dei moduli.
+    out property <int> modulo: 10;
+}
+
+component PulsanteGiro inherits Pulsante {
+    in property <int> fuoco;
+    in property <int> io;
+    chiede-fuoco: fuoco == io;
+    tasti-propri: false;
+}
+
+export component Benvenuto inherits Rectangle {
+    in property <BenvenutoUi> passo;
+    in property <[InterruttoreModuloUi]> moduli;
+    in property <[ScorciatoiaUi]> scorciatoie;
+    // Appena tornato dopo un permesso: i pulsanti sono spenti (`Inerzia`).
+    in property <bool> inerte;
+    in property <bool> aperto;
+    // L'elemento col fuoco, e se se ne vede l'anello (dopo un tasto).
+    in property <int> fuoco;
+    in property <bool> anello;
+    callback premuto(int);
+
+    accessible-role: groupbox;
+    accessible-label: "Giro di benvenuto";
+
+    // Un clic a vuoto non toglie il fuoco al pulsante.
+    TouchArea { }
+
+    Occhi {
+        x: 116px - self.width / 2;
+        y: (parent.height - self.height) / 2 - 12px;
+        width: self.ingombro;
+        height: 60px;
+        larghezza-occhio: 32px;
+        altezza-occhio: 56px;
+        spazio: 24px;
+        raggio: Tema.raggio-l;
+        attivo: root.aperto && !Movimento.ridotto;
+    }
+
+    // Titolo, testo ed errore ci sono sempre: Narrator annuncia un testo che cambia, non uno che nasce.
+    VerticalLayout {
+        x: 220px;
+        y: 20px;
+        width: 548px;
+        height: 252px;
+        alignment: center;
+
+        Text {
+            text: passo.titolo;
+            wrap: word-wrap;
+            font-size: Tema.testo-tessera;
+            font-weight: 700;
+            letter-spacing: Tema.traccia-tessera;
+            color: Tema.testo;
+            accessible-live-region: polite;
+        }
+
+        Rectangle {
+            height: passo.testo == "" ? 0px : detto.preferred-height + 8px;
+
+            detto := Text {
+                y: 8px;
+                width: parent.width;
+                height: passo.testo == "" ? 0px : self.preferred-height;
+                text: passo.testo;
+                wrap: word-wrap;
+                font-size: Tema.testo-titolo;
+                color: Tema.testo-2;
+                accessible-live-region: polite;
+            }
+        }
+
+        if passo.passo == 2: VerticalLayout {
+            padding-top: 12px;
+
+            for modulo[i] in moduli: Rectangle {
+                height: 44px;
+
+                VerticalLayout {
+                    x: 0;
+                    width: parent.width - 60px;
+                    alignment: center;
+
+                    Text {
+                        text: modulo.nome;
+                        font-size: Tema.testo-medio;
+                        font-weight: 700;
+                        color: Tema.testo;
+                    }
+
+                    Text {
+                        text: modulo.descrizione;
+                        font-size: Tema.testo-corpo;
+                        color: Tema.testo-2;
+                    }
+                }
+
+                Interruttore {
+                    x: parent.width - self.width - 8px;
+                    y: (parent.height - self.height) / 2;
+                    acceso: modulo.acceso;
+                    con-tastiera: true;
+                    nome: modulo.nome;
+                    chiede-fuoco: root.fuoco == BersagliBenvenuto.modulo + i;
+                    commutato => { root.premuto(BersagliBenvenuto.modulo + i); }
+                }
+            }
+        }
+
+        if passo.passo == 3: VerticalLayout {
+            padding-top: 16px;
+            spacing: 16px;
+
+            for s in scorciatoie: VerticalLayout {
+                spacing: 4px;
+
+                Text {
+                    text: s.testo;
+                    wrap: word-wrap;
+                    font-size: Tema.testo-titolo;
+                    color: Tema.testo;
+                }
+
+                Text {
+                    text: s.stato;
+                    font-size: Tema.testo-corpo;
+                    color: s.attiva ? Tema.fatto : Tema.aspetta;
+                }
+            }
+        }
+
+        if passo.avvio != "": VerticalLayout {
+            padding-top: 20px;
+
+            Rectangle {
+                height: 28px;
+
+                Text {
+                    x: 0;
+                    height: parent.height;
+                    text: passo.avvio;
+                    vertical-alignment: center;
+                    font-size: Tema.testo-titolo;
+                    color: Tema.testo;
+                }
+
+                Interruttore {
+                    x: parent.width - self.width - 8px;
+                    y: (parent.height - self.height) / 2;
+                    acceso: passo.avvio-acceso;
+                    con-tastiera: true;
+                    nome: passo.avvio;
+                    chiede-fuoco: root.fuoco == BersagliBenvenuto.avvio;
+                    commutato => { root.premuto(BersagliBenvenuto.avvio); }
+                }
+            }
+        }
+
+        Rectangle {
+            height: passo.errore == "" ? 0px : sbaglio.preferred-height + 8px;
+
+            sbaglio := Text {
+                y: 8px;
+                width: parent.width;
+                height: passo.errore == "" ? 0px : self.preferred-height;
+                text: passo.errore;
+                wrap: word-wrap;
+                font-size: Tema.testo-corpo;
+                color: Tema.errore;
+                accessible-live-region: polite;
+            }
+        }
+    }
+
+    // A che passo si è: quello di adesso è più lungo, oltre che più chiaro.
+    HorizontalLayout {
+        x: 220px;
+        y: 284px;
+        height: 32px;
+        spacing: 6px;
+        alignment: start;
+        accessible-role: text;
+        accessible-label: "Passo " + (passo.passo + 1) + " di 5";
+
+        for i in 5: VerticalLayout {
+            alignment: center;
+
+            Rectangle {
+                width: i == passo.passo ? 18px : 6px;
+                height: 6px;
+                border-radius: self.height / 2;
+                background: i == passo.passo ? Tema.testo : Tema.bordo-ctl;
+            }
+        }
+    }
+
+    HorizontalLayout {
+        x: 768px - self.width;
+        y: 284px;
+        height: 32px;
+        width: self.preferred-width;
+        spacing: 8px;
+
+        if passo.passo < 4: PulsanteGiro {
+            testo: "Salta il giro";
+            io: BersagliBenvenuto.salta;
+            fuoco: root.fuoco;
+            anello: root.anello && self.has-focus;
+            inerte: root.inerte;
+            premuto => { root.premuto(self.io); }
+        }
+
+        if passo.passo > 0: PulsanteGiro {
+            testo: "Indietro";
+            io: BersagliBenvenuto.indietro;
+            fuoco: root.fuoco;
+            anello: root.anello && self.has-focus;
+            inerte: root.inerte;
+            premuto => { root.premuto(self.io); }
+        }
+
+        if passo.vedi: PulsanteGiro {
+            testo: "Vedi cosa scrivo";
+            tipo: TipoPulsante.azione;
+            io: BersagliBenvenuto.vedi;
+            fuoco: root.fuoco;
+            anello: root.anello && self.has-focus;
+            inerte: root.inerte;
+            premuto => { root.premuto(self.io); }
+        }
+
+        PulsanteGiro {
+            testo: passo.avanti;
+            tipo: passo.vedi ? TipoPulsante.neutro : TipoPulsante.azione;
+            io: BersagliBenvenuto.avanti;
+            fuoco: root.fuoco;
+            anello: root.anello && self.has-focus;
+            inerte: root.inerte;
+            premuto => { root.premuto(self.io); }
+        }
+    }
+}

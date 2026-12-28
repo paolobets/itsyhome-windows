@@ -119,6 +119,8 @@ fn main() -> Result<(), slint::PlatformError> {
     // altrimenti quella vera; al primo avvio si importa la v2 e si salva subito.
     let (cartella, v2) = avvio::cartelle(std::env::var_os(avvio::VAR_CARTELLA));
     let segreti: Arc<dyn Segreti> = Arc::new(KeyringSegreti);
+    // Prima dell'import e di ogni scrittura: dopo, `assistente.json` c'è sempre (H4, D17).
+    let nuova = avvio::installazione_nuova(&cartella);
     let errore_import = avvio::importa_se_serve(&cartella, v2.as_deref(), segreti.as_ref());
     if let Some(e) = &errore_import {
         eprintln!("{e}");
@@ -148,6 +150,10 @@ fn main() -> Result<(), slint::PlatformError> {
             eprintln!("{e}");
         }
     }
+    // Il giro di benvenuto (H4, D17): da solo su un'installazione nuova, o se l'ultima volta non è finito.
+    let dopo_aggiornamento = aggiorna::avvio(&argomenti) == aggiorna::Avvio::DopoAggiornamento;
+    let benvenuto = ponte::con_benvenuto::all_avvio(&casa, nuova, errore_import.is_none(), in_prova, dopo_aggiornamento)
+        || argomenti.iter().any(|a| a == "--benvenuto");
     // Avvio con il sistema: si legge com'è davvero (anche spento da Gestione attività) e la
     // configurazione lo segue; non si riaccende mai da solo (al più si aggiorna il percorso).
     sincronizza_avvio(&casa);
@@ -297,6 +303,19 @@ fn main() -> Result<(), slint::PlatformError> {
             let Some(p) = debole.upgrade() else { return };
             if p.window().winit_window().await.is_ok() {
                 apertura.apri_fisso();
+            }
+        });
+    }
+
+    // Il giro di benvenuto: al primo avvio, o con `--benvenuto` (foto e prove).
+    if benvenuto {
+        let debole = pillola.as_weak();
+        let _ = slint::spawn_local(async move {
+            let Some(p) = debole.upgrade() else { return };
+            if p.window().winit_window().await.is_ok() {
+                if let Some(ponte) = ponte::ponte() {
+                    ponte.benvenuto_apri();
+                }
             }
         });
     }

@@ -218,7 +218,7 @@ pub fn movimento(ridotto: bool) {
 }
 
 /// Fuori dal gestore in corso: nasconde e distrugge la finestra.
-fn chiudi_dopo() {
+pub fn chiudi_dopo() {
     slint::Timer::single_shot(Duration::ZERO, spegni);
 }
 

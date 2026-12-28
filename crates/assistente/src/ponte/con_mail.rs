@@ -940,6 +940,7 @@ pub(crate) mod test {
             "pillola.rs",
             "ponte.rs",
             "ponte/con_avvisi.rs",
+            "ponte/con_benvenuto.rs",
             "ponte/con_claude.rs",
             "ponte/con_guardiano.rs",
             "ponte/con_moduli.rs",

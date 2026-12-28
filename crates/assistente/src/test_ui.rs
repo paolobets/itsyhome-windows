@@ -12676,9 +12676,10 @@ mod accessibilita {
         for (tasto_scelta, giu, atteso) in [
             (Key::Return, 0, Comando::Impostazioni),
             (Key::Space, 1, Comando::Informazioni),
-            (Key::Return, 2, Comando::NonDisturbare),
-            (Key::Space, 3, Comando::Ritirata),
-            (Key::Return, 4, Comando::Esci),
+            (Key::Return, 2, Comando::Benvenuto),
+            (Key::Space, 3, Comando::NonDisturbare),
+            (Key::Return, 4, Comando::Ritirata),
+            (Key::Space, 5, Comando::Esci),
         ] {
             let (p, scelte, _) = pannello_con_menu(false, &[]);
             apri_menu(&p);
@@ -12694,6 +12695,7 @@ mod accessibilita {
         // Con due monitor: → apre «Schermo», ↓ scende, Invio sceglie lo schermo.
         let (p, scelte, _) = pannello_con_menu(false, &due_schermi_di_prova());
         apri_menu(&p);
+        tasto(&p, Key::DownArrow);
         tasto(&p, Key::DownArrow);
         tasto(&p, Key::DownArrow);
         assert_eq!(etichetta_col_fuoco(&p), "Schermo");
@@ -12722,6 +12724,7 @@ mod accessibilita {
         apri_menu(&p);
         tasto(&p, Key::DownArrow);
         tasto(&p, Key::DownArrow);
+        tasto(&p, Key::DownArrow);
         tasto(&p, Key::RightArrow);
         tasto(&p, Key::DownArrow);
         assert_eq!(etichetta_col_fuoco(&p), "Schermo principale", "dall'ultimo schermo al primo");
@@ -12746,6 +12749,7 @@ mod accessibilita {
         apri_menu(&p);
         tasto(&p, Key::DownArrow);
         tasto(&p, Key::DownArrow);
+        tasto(&p, Key::DownArrow);
         tasto(&p, Key::RightArrow);
         assert!(riga_menu(&p, "Schermo principale").is_some());
         tasto(&p, Key::Escape);
@@ -12768,6 +12772,7 @@ mod accessibilita {
         apri_menu(&p);
         tasto(&p, Key::RightArrow);
         assert!(riga_menu(&p, "Schermo principale").is_none(), "→ su «Impostazioni»: niente");
+        tasto(&p, Key::DownArrow);
         tasto(&p, Key::DownArrow);
         tasto(&p, Key::DownArrow);
         tasto(&p, Key::RightArrow);
@@ -12967,6 +12972,7 @@ mod accessibilita {
         let molti: Vec<(String, bool)> = (0..12).map(|i| (format!("Monitor {i}"), i == 0)).collect();
         let (p, _, _) = pannello_con_menu(false, &molti);
         apri_menu(&p);
+        tasto(&p, Key::DownArrow);
         tasto(&p, Key::DownArrow);
         tasto(&p, Key::DownArrow);
         tasto(&p, Key::RightArrow);
@@ -17775,5 +17781,273 @@ mod agenda {
             }
             println!("{} {} {} {}", posto.x, posto.y, misure.width, misure.height);
         }
+    }
+}
+
+/// Il giro di benvenuto (H4, Task 8): la vista, col ponte vero e i mezzi finti.
+mod benvenuto {
+    use super::{etichetta_col_fuoco, tasto};
+    use crate::ponte::con_benvenuto::test::{banco, passa, senza_claude, Banco};
+    use crate::sistema::scorciatoie::Scorciatoia;
+    use crate::{Movimento, Pannello};
+    use i_slint_backend_testing::{AccessibleRole, ElementHandle};
+    use slint::platform::{Key, WindowEvent};
+    use slint::{ComponentHandle, Model};
+
+    /// Il giro al passo `passo`, nel pannello.
+    fn al_passo(passo: i32) -> (Banco, Pannello) {
+        let b = banco();
+        b.nuova();
+        b.avanti(passo);
+        let p = b.pannello();
+        (b, p)
+    }
+
+    /// Gli elementi del giro di questi tipi.
+    fn del_giro(p: &Pannello, tipi: &[&str]) -> Vec<ElementHandle> {
+        let giro = ElementHandle::find_by_element_type_name(p, "Benvenuto").next().expect("la vista del giro");
+        let tipo = |e: &ElementHandle| e.type_name().is_some_and(|t| tipi.contains(&t.as_str()));
+        giro.query_descendants().find_all().into_iter().filter(tipo).collect()
+    }
+
+    /// x, y, destra, fondo.
+    fn posto(e: &ElementHandle) -> [f32; 4] {
+        let (a, m) = (e.absolute_position(), e.size());
+        [a.x, a.y, a.x + m.width, a.y + m.height]
+    }
+
+    /// Nei cinque passi, coi testi più lunghi, tutto sta dentro l'isola (800 × 340) e niente si copre; nessun
+    /// testo è accorciato.
+    #[test]
+    fn i_cinque_passi_senza_testo_tagliato() {
+        for (passo, caso) in [(0, ""), (1, ""), (1, "senza"), (1, "collegato"), (2, ""), (3, ""), (3, "occupate"), (4, ""), (4, "errore")] {
+            let b = banco();
+            match caso {
+                "senza" => b.mezzi(senza_claude),
+                "collegato" => b.ponte.casa().aggiorna_config(|c| c.claude.collegato = true),
+                "occupate" => b.ponte.benvenuto_scorciatoie(vec![(Scorciatoia::Apri, true), (Scorciatoia::Ritirata, true)]),
+                "errore" => b.avvio_rifiutato(),
+                _ => {}
+            }
+            b.nuova();
+            b.avanti(passo);
+            if caso == "errore" {
+                b.avanti(1);
+            }
+            let p = b.pannello();
+            let dove = format!("passo {passo} {caso}");
+            let testi = del_giro(&p, &["Text"]);
+            assert!(testi.len() >= 3, "{dove}: {}", testi.len());
+            for e in &testi {
+                let [x, y, destra, fondo] = posto(e);
+                assert!(x >= 34.0 && y >= 12.0 && destra <= 786.5 && fondo <= 328.0, "{dove}: {:?} a {:?}", e.accessible_label(), posto(e));
+            }
+            for pulsante in del_giro(&p, &["Pulsante"]) {
+                for t in pulsante.query_descendants().find_all().iter().filter(|t| t.type_name().as_deref() == Some("Text")) {
+                    assert!(t.size().width <= pulsante.size().width - 12.5, "{dove}: {:?} accorciato", pulsante.accessible_label());
+                }
+            }
+            // Testi e comandi, senza il testo dentro il suo pulsante.
+            let comandi = del_giro(&p, &["Pulsante", "Interruttore"]);
+            let mut blocchi: Vec<_> = comandi.iter().map(posto).collect();
+            let dentro = |t: &[f32; 4], c: &[f32; 4]| t[0] >= c[0] && t[1] >= c[1] && t[2] <= c[2] && t[3] <= c[3];
+            let sciolti: Vec<_> = testi.iter().map(posto).filter(|t| !blocchi.iter().any(|c| dentro(t, c))).collect();
+            blocchi.extend(sciolti);
+            for (i, a) in blocchi.iter().enumerate() {
+                for c in &blocchi[i + 1..] {
+                    let sopra = a[0] < c[2] - 0.5 && c[0] < a[2] - 0.5 && a[1] < c[3] - 0.5 && c[1] < a[3] - 0.5;
+                    assert!(!sopra, "{dove}: {a:?} copre {c:?}");
+                }
+            }
+        }
+    }
+
+    /// Il fuoco parte dal pulsante principale; Tab e Maiusc+Tab fanno il giro degli elementi, nell'ordine in
+    /// cui si leggono.
+    #[test]
+    fn ordine_di_tab() {
+        let moduli: &[&str] = if cfg!(windows) { &["Focus", "Musica", "Agenda", "Mail"] } else { &["Focus"] };
+        let avvio = if cfg!(windows) { "Avvia isola con Windows" } else { "Avvia isola con il sistema" };
+        let fine = ["Salta il giro", "Indietro", "Avanti"];
+        for (passo, ordine) in [
+            (0, vec!["Salta il giro", "Comincia"]),
+            (1, vec!["Più tardi", "Salta il giro", "Indietro", "Vedi cosa scrivo"]),
+            (2, [moduli, &fine].concat()),
+            (3, fine.to_vec()),
+            (4, vec![avvio, "Indietro", "Inizia"]),
+        ] {
+            let (_b, p) = al_passo(passo);
+            assert_eq!(etichetta_col_fuoco(&p), *ordine.last().unwrap(), "il principale del passo {passo}");
+            for giro in 0..2 {
+                for atteso in &ordine {
+                    tasto(&p, Key::Tab);
+                    assert_eq!(etichetta_col_fuoco(&p), *atteso, "passo {passo}, giro {giro}");
+                }
+            }
+            for atteso in ordine.iter().rev().skip(1) {
+                tasto(&p, Key::Backtab);
+                assert_eq!(etichetta_col_fuoco(&p), *atteso, "passo {passo}, indietro");
+            }
+        }
+    }
+
+    /// Da tastiera dal saluto alla fine: Invio va avanti di un passo solo anche tenuto premuto, il fuoco passa
+    /// al principale del passo nuovo, Spazio cambia un interruttore; Invio con Ctrl non fa niente.
+    #[test]
+    fn da_tastiera_fino_in_fondo() {
+        let (b, p) = al_passo(0);
+        let premi = |t: Key| {
+            p.window().dispatch_event(WindowEvent::KeyPressed { text: t.into() });
+            (0..5).for_each(|_| p.window().dispatch_event(WindowEvent::KeyPressRepeated { text: t.into() }));
+            p.window().dispatch_event(WindowEvent::KeyReleased { text: t.into() });
+        };
+        p.window().dispatch_event(WindowEvent::KeyPressed { text: Key::Control.into() });
+        premi(Key::Return);
+        p.window().dispatch_event(WindowEvent::KeyReleased { text: Key::Control.into() });
+        assert_eq!(p.get_benvenuto().passo, 0);
+        premi(Key::Return);
+        assert_eq!((p.get_benvenuto().passo, etichetta_col_fuoco(&p).as_str()), (1, "Vedi cosa scrivo"));
+        tasto(&p, Key::Tab);
+        premi(Key::Return);
+        assert_eq!((p.get_benvenuto().passo, etichetta_col_fuoco(&p).as_str()), (2, "Avanti"));
+        tasto(&p, Key::Tab);
+        assert_eq!(etichetta_col_fuoco(&p), "Focus");
+        premi(Key::Space);
+        assert_eq!(p.get_benvenuto_moduli().row_data(0).map(|m| m.acceso), Some(false));
+        assert_eq!(etichetta_col_fuoco(&p), "Focus", "il fuoco resta");
+        tasto(&p, Key::Backtab);
+        premi(Key::Return);
+        premi(Key::Return);
+        assert_eq!((p.get_benvenuto().passo, etichetta_col_fuoco(&p).as_str()), (4, "Inizia"));
+        tasto(&p, Key::Backtab);
+        premi(Key::Return);
+        assert_eq!((p.get_benvenuto().passo, etichetta_col_fuoco(&p).as_str()), (3, "Avanti"));
+        premi(Key::Return);
+        premi(Key::Return);
+        assert_eq!(b.ponte.casa().config().benvenuto, "completato");
+    }
+
+    /// Per Narrator: il passo e quanti sono, il titolo annunciato, ruoli e azioni di ogni comando, la
+    /// descrizione dei moduli; ciò che il giro copre non si trova.
+    #[test]
+    fn nomi_per_narrator() {
+        let c_e = |p: &Pannello, nome: &str, ruolo| ElementHandle::find_by_accessible_label(p, nome).any(|e| e.accessible_role() == Some(ruolo));
+        let titoli = ["Ciao, sono isola.", "Collega Claude Code", "Moduli", "Scorciatoie", "Fatto. Clicca la pillola quando vuoi."];
+        for (passo, titolo) in titoli.into_iter().enumerate() {
+            let (_b, p) = al_passo(passo as i32);
+            assert!(c_e(&p, titolo, AccessibleRole::Text), "{passo}");
+            assert!(ElementHandle::find_by_accessible_label(&p, &format!("Passo {} di 5", passo + 1)).next().is_some(), "{passo}");
+            for coperto in ["Chiudi il pannello", "Panoramica", "Cerca"] {
+                assert!(!c_e(&p, coperto, AccessibleRole::Button), "{passo}: {coperto}");
+            }
+            for e in del_giro(&p, &["Pulsante"]) {
+                assert_eq!(e.accessible_role(), Some(AccessibleRole::Button));
+                assert!(e.accessible_label().is_some_and(|n| !n.is_empty()) && e.accessible_enabled() == Some(true));
+            }
+        }
+        let (_b, p) = al_passo(2);
+        let focus = ElementHandle::find_by_accessible_label(&p, "Focus").find(|e| e.accessible_role() == Some(AccessibleRole::Switch)).unwrap();
+        assert_eq!(focus.accessible_checked(), Some(true));
+        assert!(c_e(&p, &p.get_benvenuto_moduli().row_data(0).unwrap().descrizione, AccessibleRole::Text));
+        // Le azioni di Narrator sono i gesti di sempre.
+        for nome in ["Indietro", "Indietro", "Comincia"] {
+            ElementHandle::find_by_accessible_label(&p, nome).next().expect(nome).invoke_accessible_default_action();
+            passa(20);
+        }
+        assert_eq!(p.get_benvenuto().passo, 1);
+    }
+
+    /// Informazioni › «Rifai il giro», con Tab e Invio: su ogni sistema, fuori da Windows è l'unica strada.
+    #[test]
+    fn rifai_il_giro_da_informazioni() {
+        super::piattaforma_di_prova();
+        for fuori_da_windows in [false, true] {
+            let f = crate::FinestraImpostazioni::new().unwrap();
+            f.set_fuori_da_windows(fuori_da_windows);
+            f.set_sezione(6);
+            let chiesto = std::rc::Rc::new(std::cell::Cell::new(0));
+            let c = chiesto.clone();
+            f.on_rifai_giro(move || c.set(c.get() + 1));
+            f.show().unwrap();
+            f.window().dispatch_event(WindowEvent::WindowActiveChanged(true));
+            passa(300);
+            for _ in 0..40 {
+                if etichetta_col_fuoco(&f) == "Rifai il giro di benvenuto" {
+                    break;
+                }
+                tasto(&f, Key::Tab);
+            }
+            tasto(&f, Key::Return);
+            assert_eq!(chiesto.get(), 1);
+        }
+    }
+
+    /// Costo a riposo nullo: la vista c'è solo durante il giro. Il battito è l'unico movimento, e col movimento
+    /// ridotto non c'è.
+    #[test]
+    fn solo_durante_il_giro_e_col_movimento_ridotto() {
+        for ridotto in [false, true] {
+            let (b, p) = al_passo(0);
+            p.global::<Movimento>().set_ridotto(ridotto);
+            let mut chiusi = 0;
+            for _ in 0..600 {
+                passa(10);
+                chiusi += usize::from(del_giro(&p, &["Occhio"])[0].size().height < 20.0);
+            }
+            assert_eq!(chiusi == 0, ridotto, "chiusi {chiusi} volte");
+            tasto(&p, Key::Escape);
+            b.ponte.pannello_chiuso();
+            let p = b.pannello();
+            assert_eq!(p.get_vista(), "panoramica");
+            assert!(ElementHandle::find_by_element_type_name(&p, "Benvenuto").next().is_none());
+        }
+    }
+
+    /// Le immagini del rapporto. Non gira nella suite:
+    /// `FOTO_BENVENUTO=<cartella> cargo test foto_del_benvenuto -- --ignored`.
+    #[cfg(windows)]
+    #[test]
+    #[ignore = "scrive le foto del rapporto: si lancia a mano con FOTO_BENVENUTO"]
+    fn foto_del_benvenuto() {
+        let Some(cartella) = std::env::var_os("FOTO_BENVENUTO") else { return };
+        super::piattaforma_che_disegna();
+        let scatta = |p: &Pannello, nome: &str| {
+            passa(700);
+            let foto = p.window().take_snapshot().expect("il disegno del pannello");
+            let byte: Vec<u8> = foto.as_slice().iter().flat_map(|px| [px.r, px.g, px.b, px.a]).collect();
+            let dove = std::path::Path::new(&cartella).join(format!("benvenuto-{nome}.png"));
+            image::save_buffer(dove, &byte, foto.width(), foto.height(), image::ExtendedColorType::Rgba8).expect("foto scritta");
+        };
+        for passo in 0..5 {
+            let b = banco();
+            b.ponte.benvenuto_scorciatoie(vec![(Scorciatoia::Ritirata, true)]);
+            b.nuova();
+            b.avanti(passo);
+            let p = b.pannello();
+            scatta(&p, &format!("{}", passo + 1));
+            if passo == 2 {
+                tasto(&p, Key::Tab);
+                scatta(&p, "3-tastiera");
+            }
+            if passo == 4 {
+                b.avvio_rifiutato();
+                b.avanti(1);
+                scatta(&p, "5-rifiutato");
+            }
+        }
+        let b = banco();
+        b.mezzi(senza_claude);
+        b.nuova();
+        b.avanti(1);
+        scatta(&b.pannello(), "2-senza-claude");
+        let b = banco();
+        b.ponte.casa().aggiorna_config(|c| c.claude.collegato = true);
+        b.nuova();
+        b.avanti(2);
+        let p = b.pannello();
+        let _rx = b.ponte.permesso_di_prova(1, "s1", 10);
+        scatta(&p, "permesso-sopra");
+        b.ponte.permesso_finito_di_prova(1);
+        passa(300);
     }
 }

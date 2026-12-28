@@ -1,6 +1,6 @@
 //! Il menu dell'isola: «Apri», «Impostazioni», «Informazioni» (la schermata «About» con
 //! AboutSlint, richiesta dalla licenza Slint royalty-free 2.0, §2(a), «accessible from the top
-//! level menu»), «Non disturbare» (voce a spunta, F4: l'interruttore manuale, fino all'uscita),
+//! level menu»), «Giro di benvenuto» (H4), «Non disturbare» (voce a spunta, F4: l'interruttore manuale, fino all'uscita),
 //! «Ritira l'isola» / «Mostra l'isola», «Esci».
 //!
 //! Quello dell'icona nella barra è un menu nativo di Windows (`muda`, TrackPopupMenu) con tutte le
@@ -17,7 +17,7 @@
 //! La linea della ritirata non apre il menu: lascia passare i clic (non riceve il mouse). Ci si
 //! torna tenendo il mouse sulla linea, con Ctrl+Alt+Maiusc+I o Ctrl+Alt+Maiusc+Spazio.
 //!
-//! Sottomenu «Schermo» (M2, Task 6): fra «Informazioni» e «Ritira l'isola», una voce a spunta per
+//! Sottomenu «Schermo» (M2, Task 6): fra «Giro di benvenuto» e «Non disturbare», una voce a spunta per
 //! monitor, SOLO con più di un monitor. Sta in tutti e due i menu (icona nella barra e «⋯»).
 //! Con `muda` per l'icona nella barra non c'è un evento «prima dell'apertura», quindi il menu non
 //! si ricostruisce a ogni apertura: si ricostruisce quando cambia l'elenco dei monitor (o la
@@ -40,6 +40,8 @@ pub enum Comando {
     Impostazioni,
     /// Le Impostazioni sulla sezione «Informazioni».
     Informazioni,
+    /// Il giro di benvenuto dal saluto (H4, Task 8).
+    Benvenuto,
     /// Ritira la pillola o la rimette (secondo lo stato).
     Ritirata,
     /// Sposta pillola e pannello sul monitor di questa posizione dell'elenco mostrato nel menu.
@@ -97,7 +99,7 @@ pub fn schermi_del_menu(monitor: &[InfoMonitor], scelto: Option<usize>) -> Vec<(
 #[cfg_attr(not(windows), allow(dead_code))]
 pub fn voci(ritirata: bool, schermi: &[(String, bool)], non_disturbare: bool) -> Vec<Voce> {
     let semplice = |c, t: &str| Voce::Semplice(c, t.to_owned());
-    let mut v = vec![semplice(Comando::Apri, "Apri"), semplice(Comando::Impostazioni, "Impostazioni"), semplice(Comando::Informazioni, "Informazioni")];
+    let mut v = vec![semplice(Comando::Apri, "Apri"), semplice(Comando::Impostazioni, "Impostazioni"), semplice(Comando::Informazioni, "Informazioni"), semplice(Comando::Benvenuto, "Giro di benvenuto")];
     if schermi.len() > 1 {
         v.push(Voce::Schermo(
             schermi
@@ -135,6 +137,7 @@ pub fn id(c: Comando) -> String {
         Comando::Apri => "apri".into(),
         Comando::Impostazioni => "impostazioni".into(),
         Comando::Informazioni => "informazioni".into(),
+        Comando::Benvenuto => "benvenuto".into(),
         Comando::Ritirata => "ritirata".into(),
         Comando::Schermo(i) => format!("schermo:{i}"),
         Comando::NonDisturbare => "non_disturbare".into(),
@@ -147,7 +150,7 @@ pub fn comando(id: &str) -> Option<Comando> {
     if let Some(i) = id.strip_prefix("schermo:") {
         return i.parse().ok().map(Comando::Schermo);
     }
-    [Comando::Apri, Comando::Impostazioni, Comando::Informazioni, Comando::Ritirata, Comando::NonDisturbare, Comando::Esci]
+    [Comando::Apri, Comando::Impostazioni, Comando::Informazioni, Comando::Benvenuto, Comando::Ritirata, Comando::NonDisturbare, Comando::Esci]
         .into_iter()
         .find(|c| self::id(*c) == id)
 }
@@ -295,9 +298,24 @@ mod test {
     fn le_voci_del_menu_e_la_ritirata() {
         assert_eq!(
             testi(&voci(false, &[], false)),
-            ["Apri", "Impostazioni", "Informazioni", "Non disturbare", "Ritira l'isola", "Esci"]
+            ["Apri", "Impostazioni", "Informazioni", "Giro di benvenuto", "Non disturbare", "Ritira l'isola", "Esci"]
         );
-        assert_eq!(voci(true, &[], false)[4], Voce::Semplice(Comando::Ritirata, "Mostra l'isola".into()));
+        assert_eq!(voci(true, &[], false)[5], Voce::Semplice(Comando::Ritirata, "Mostra l'isola".into()));
+    }
+
+    /// H4 (§5.11): «Giro di benvenuto» una volta sola, subito dopo «Informazioni», nei due menu.
+    #[test]
+    fn voce_nel_menu() {
+        for schermi in [Vec::new(), due_schermi()] {
+            for v in [voci(false, &schermi, false), voci_pannello(true, &schermi, true)] {
+                let t = testi(&v);
+                let posti: Vec<usize> = (0..t.len()).filter(|i| t[*i] == "Giro di benvenuto").collect();
+                assert_eq!(posti.len(), 1, "{t:?}");
+                assert_eq!(t[posti[0] - 1], "Informazioni");
+                assert_eq!(v[posti[0]], Voce::Semplice(Comando::Benvenuto, "Giro di benvenuto".into()));
+            }
+        }
+        assert_eq!(comando(&id(Comando::Benvenuto)), Some(Comando::Benvenuto));
     }
 
     #[test]
@@ -305,9 +323,9 @@ mod test {
         // Task 14i: dal «⋯» del pannello (già aperto) niente «Apri»; il resto come nel menu dell'icona nella barra.
         assert_eq!(
             testi(&voci_pannello(false, &[], false)),
-            ["Impostazioni", "Informazioni", "Non disturbare", "Ritira l'isola", "Esci"]
+            ["Impostazioni", "Informazioni", "Giro di benvenuto", "Non disturbare", "Ritira l'isola", "Esci"]
         );
-        assert_eq!(voci_pannello(true, &[], false)[3], Voce::Semplice(Comando::Ritirata, "Mostra l'isola".into()));
+        assert_eq!(voci_pannello(true, &[], false)[4], Voce::Semplice(Comando::Ritirata, "Mostra l'isola".into()));
     }
 
     /// F4, Task 2: «Non disturbare» a spunta, una volta sola, fra «Schermo» (se c'è) e «Ritira
@@ -326,7 +344,7 @@ mod test {
                     if schermi.len() > 1 {
                         assert!(matches!(prima, Voce::Schermo(_)), "subito dopo «Schermo»: {:?}", testi(&v));
                     } else {
-                        assert_eq!(*prima, Voce::Semplice(Comando::Informazioni, "Informazioni".into()));
+                        assert_eq!(*prima, Voce::Semplice(Comando::Benvenuto, "Giro di benvenuto".into()));
                     }
                 }
             }
@@ -335,14 +353,14 @@ mod test {
 
     #[test]
     fn schermo_solo_con_piu_monitor() {
-        // Un monitor solo, o nessuno: niente «Schermo». Con due: il sottomenu fra «Informazioni» e
+        // Un monitor solo, o nessuno: niente «Schermo». Con due: il sottomenu fra «Giro di benvenuto» e
         // «Non disturbare», una voce per monitor e la spunta sul preferito.
         assert!(!testi(&voci(false, &[], false)).contains(&"Schermo".to_owned()));
         assert!(!testi(&voci(false, &[("Schermo principale".into(), true)], false)).contains(&"Schermo".to_owned()));
         let v = voci(false, &due_schermi(), false);
-        assert_eq!(testi(&v), ["Apri", "Impostazioni", "Informazioni", "Schermo", "Non disturbare", "Ritira l'isola", "Esci"]);
+        assert_eq!(testi(&v), ["Apri", "Impostazioni", "Informazioni", "Giro di benvenuto", "Schermo", "Non disturbare", "Ritira l'isola", "Esci"]);
         assert_eq!(
-            v[3],
+            v[4],
             Voce::Schermo(vec![
                 VoceSchermo { comando: Comando::Schermo(0), testo: "Schermo principale".into(), scelto: false },
                 VoceSchermo { comando: Comando::Schermo(1), testo: "Schermo 2 · 2560×1440".into(), scelto: true },
@@ -351,7 +369,7 @@ mod test {
         // Anche nel menu del pannello.
         assert_eq!(
             testi(&voci_pannello(false, &due_schermi(), false)),
-            ["Impostazioni", "Informazioni", "Schermo", "Non disturbare", "Ritira l'isola", "Esci"]
+            ["Impostazioni", "Informazioni", "Giro di benvenuto", "Schermo", "Non disturbare", "Ritira l'isola", "Esci"]
         );
     }
 

@@ -47,6 +47,8 @@ use std::time::{Duration, Instant};
 
 // Le regole degli avvisi per tipo (H2, Task 3).
 pub(crate) mod con_avvisi;
+// Il giro di benvenuto (H4, Task 8).
+pub(crate) mod con_benvenuto;
 pub(crate) mod con_claude;
 mod con_coda;
 pub(crate) mod con_focus;
@@ -1136,6 +1138,8 @@ pub struct Ponte {
     /// detto. Vedi `con_aggiornamento`.
     #[cfg(any(windows, test))]
     aggiornamento: con_aggiornamento::StatoAggiornamento,
+    /// Il giro di benvenuto (H4, Task 8): a che passo è, se è in corso. Vedi `con_benvenuto`.
+    benvenuto: con_benvenuto::StatoBenvenuto,
     /// `ITSYHOME_TRACCIA_TOCCO=1`: tempi del tocco sullo stderr (icona cambiata nel modello,
     /// conferma di Home Assistant). Il fotogramma si misura da fuori, sulle foto della zona: il
     /// renderer software di Skia non chiama il notificatore di rendering.
@@ -1169,6 +1173,7 @@ pub fn collega(
         dettagli_gen: Cell::new(0),
         dettagli_ultimo_aggiorna: Cell::new(None),
         dettagli_avviso: RefCell::new(None),
+        benvenuto: con_benvenuto::StatoBenvenuto::nuovo(),
         vista_richiesta: Cell::new(None),
         permesso_richiesto: RefCell::new(None),
         cervello,
@@ -2325,6 +2330,13 @@ impl Ponte {
         // Impostazioni › Informazioni › Aggiornamenti (H4, Task 5); fuori da Windows lo dice Slint.
         #[cfg(any(windows, test))]
         self.collega_informazioni(f);
+        // Informazioni › «Rifai il giro» (H4, Task 8): le Impostazioni si chiudono e il pannello si apre sul giro.
+        f.on_rifai_giro(|| {
+            if let Some(p) = ponte() {
+                p.benvenuto_apri();
+                crate::finestra_impostazioni::chiudi_dopo();
+            }
+        });
         // Impostazioni › Avvisi (H2, Task 5): le regole per tipo, su ogni sistema.
         self.collega_avvisi(f);
         // Impostazioni › Isola › Panoramica: Griglia o Orologio.
@@ -2431,6 +2443,7 @@ impl Ponte {
         self.prova.set(self.prova.get() + 1);
         // Riaperta, la finestra mostra le righe degli avvisi tutte chiuse.
         self.avviso_aperto.set(None);
+        self.benvenuto_impostazioni_chiuse();
     }
 
     // ─── Impostazioni: ambienti di Home Assistant ────────────────────────────
@@ -2577,6 +2590,7 @@ impl Ponte {
         self.ricerca_nel_pannello(p);
         p.set_elenco_righe(ModelRc::from(self.elenco_righe.clone()));
         self.focus_nel_pannello(p);
+        self.benvenuto_nel_pannello(p);
         p.set_attese(ModelRc::from(self.modello_attese.clone()));
         // La modalità della Panoramica (Impostazioni › Isola › Panoramica), prima delle voci.
         self.scrivi_panoramica(p);
@@ -2799,6 +2813,8 @@ impl Ponte {
     /// pillola ricompare e la loro sfumatura si vede (revisione finale F4, I2).
     pub fn pannello_aperto(&self, p: &Pannello) {
         *self.pannello.borrow_mut() = p.as_weak();
+        // Il giro di benvenuto in corso (H4) passa davanti a ciò che chiedeva la pillola.
+        self.benvenuto_all_apertura(p);
         if let Some(vista) = self.vista_richiesta.take() {
             p.set_vista(vista.into());
             self.vista_claude(vista == "agenti");
@@ -2822,6 +2838,7 @@ impl Ponte {
         // prossimo.
         self.vista_richiesta.set(None);
         self.permesso_richiesto.borrow_mut().take();
+        self.benvenuto_pannello_chiuso();
         // Né un filtro chiesto dalla carta: la prossima Casa riparte dal filtro iniziale.
         self.filtro_richiesto.borrow_mut().take();
         self.card_richiesta.borrow_mut().take();
@@ -3145,6 +3162,8 @@ impl Ponte {
         // Il guardiano (G3.3): un bloccante chiude il velo; risolto l'ultimo, si guarda di nuovo.
         #[cfg(any(windows, test))]
         self.guardiano_voci_cambiate();
+        // Un permesso sospende il giro di benvenuto; risolto l'ultimo, il giro torna.
+        self.benvenuto_voci_cambiate();
     }
 
     /// Da quanti moduli vengono le voci in attesa (la testata della Coda) e il contatore della
