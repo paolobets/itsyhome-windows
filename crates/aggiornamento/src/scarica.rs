@@ -37,6 +37,10 @@ pub fn scarica(
         for nome in [MANIFEST, FIRMA].into_iter().chain(mancanti.iter().map(|f| f.nome.as_str())) {
             togli(&in_cartella.join(nome))?;
         }
+        // I resti di un giro interrotto: occupano lo spazio che si sta per misurare.
+        for nome in FILE.into_iter().chain([MANIFEST, FIRMA]) {
+            let _ = std::fs::remove_file(parte(in_cartella, nome));
+        }
         let serve = mancanti.iter().map(|f| f.dimensione).sum::<u64>() + MARGINE;
         if spazio_libero(in_cartella).is_some_and(|liberi| liberi < serve) {
             let _ = std::fs::remove_dir(in_cartella); // riesce solo se è vuota
@@ -331,6 +335,40 @@ mod test {
         assert_eq!(scarica(&cliente(&s), &firmato(&r), &cartella, &|_| Some(serve)), Ok(()));
         // Spazio sconosciuto: si prova, e un disco pieno darà `Disco`.
         assert_eq!(scarica(&cliente(&s), &firmato(&r), &base.path().join("w"), &|_| None), Ok(()));
+    }
+
+    /// I resti di un giro interrotto dal PC spento occupano lo spazio che si sta per misurare: a quel
+    /// punto non ci sono già più, nemmeno quello di un file che intanto è diventato buono.
+    #[test]
+    fn i_resti_si_tolgono_prima_di_misurare_lo_spazio() {
+        let r = Rilascio::nuovo("3.1.0");
+        let s = ServerFinto::avvia(|_| Risposta::nuova(404, ""));
+        let cartella = tempfile::tempdir().unwrap();
+        std::fs::write(cartella.path().join(FILE[0]), &r.file[0]).unwrap();
+        for nome in FILE.into_iter().chain([MANIFEST, FIRMA]) {
+            std::fs::write(parte(cartella.path(), nome), "x").unwrap();
+        }
+        let visti = Mutex::new(None);
+        let poco = |p: &Path| {
+            *visti.lock().unwrap() = Some(dentro(p));
+            Some(0)
+        };
+        assert_eq!(scarica(&cliente(&s), &firmato(&r), cartella.path(), &poco), Err(ErroreAggiornamento::Spazio));
+        assert_eq!(visti.lock().unwrap().as_deref(), Some(&[FILE[0].to_owned()][..]));
+    }
+
+    /// Un file sbagliato che non si lascia togliere ferma lo scaricamento prima di ogni richiesta. Al
+    /// suo posto c'è una cartella, che nessun sistema toglie come un file.
+    #[test]
+    fn file_che_non_si_toglie() {
+        let r = Rilascio::nuovo("3.1.0");
+        let s = ServerFinto::avvia(|_| Risposta::nuova(404, ""));
+        for nome in [MANIFEST, FILE[1]] {
+            let cartella = tempfile::tempdir().unwrap();
+            std::fs::create_dir(cartella.path().join(nome)).unwrap();
+            assert_eq!(scarica(&cliente(&s), &firmato(&r), cartella.path(), &tanto), Err(ErroreAggiornamento::Disco), "{nome}");
+            assert!(s.richieste().is_empty(), "{nome}");
+        }
     }
 
     /// Riprendendo si conta solo quello che manca; se non manca niente lo spazio non si guarda.

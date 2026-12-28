@@ -44,8 +44,9 @@
 //! - Il ritorno è finito quando i file installati **sono** quelli del registro, impronta per impronta.
 //!   Un eseguibile che manca da `.precedente` non passa per già rimesso, e un manifest di prima non
 //!   passa per uno portato dalla versione nuova. Di un file che non si lascia leggere ci si fida
-//!   per il posto in cui sta; se una volta rimesso si legge ed è un altro, si toglie. Manifest e firma persi non fermano il ritorno: quella versione resta
-//!   senza, e a lei non si potrà tornare a mano.
+//!   per il posto in cui sta; se una volta rimesso si legge ed è un altro, si toglie. Manifest e
+//!   firma persi non fermano il ritorno: quella versione resta senza, e a lei non si potrà tornare a
+//!   mano.
 //!
 //! # Se un file non si lascia rimettere
 //!
@@ -154,7 +155,8 @@ pub enum ErroreScambio {
     /// Uno scambio di prima non si riesce a rimettere a posto: non se ne comincia un altro.
     InSospeso,
     /// Non tutti i file di prima sono tornati, e il registro resta aperto. Se `assistente.exe` è
-    /// quello di prima ci riprova l'avvio seguente; se no è rimasta la versione nuova, intera.
+    /// quello di prima ci riprova l'avvio seguente. Se no al suo posto c'è quello nuovo o, se non si è
+    /// lasciato togliere, quello di prima rovinato.
     RitornoIncompleto {
         /// La versione nuova era stata avviata e non si è lasciata fermare: gira ancora.
         viva: bool,
@@ -463,7 +465,13 @@ fn rimetti(c: &Cartelle, p: &Posti, nome: &str, impronta: Option<&str>, r: &dyn 
         esito
     });
     let _ = std::fs::remove_file(&p.copia);
-    if guarda(&p.installato, impronta) == Trovato::Lui { Ok(()) } else { esito }
+    match guarda(&p.installato, impronta) {
+        Trovato::Lui => Ok(()),
+        // Conta che cosa c'è, non che cosa è riuscito: con un file estraneo il ritorno non è finito.
+        Trovato::Altro => esito.and(Err(io::ErrorKind::InvalidData.into())),
+        // Niente al suo posto può essere quello che si voleva, e di un file che non si legge ci si fida.
+        Trovato::Manca | Trovato::NonSiLegge => esito,
+    }
 }
 
 fn prova_a_rimettere(c: &Cartelle, p: &Posti, nome: &str, impronta: Option<&str>, r: &dyn Rinomina) -> io::Result<()> {
@@ -1320,6 +1328,27 @@ mod test {
                 assert!(b.app() == attesi, "{nome} {togli}");
                 assert_eq!(b.stato().scambio, None);
             }
+        }
+    }
+
+    /// La rinomina dice di sì e il file estraneo è ancora lì: conta che cosa c'è sul disco. Con i file
+    /// di prima che il manifest lo avevano (e l'hanno perso) o no.
+    #[test]
+    fn un_file_estraneo_rimasto_tiene_aperto_il_registro() {
+        struct Bugiarda(PathBuf);
+        impl Rinomina for Bugiarda {
+            fn rinomina(&self, da: &Path, a: &Path) -> io::Result<()> {
+                if da == self.0 { Ok(()) } else { std::fs::rename(da, a) }
+            }
+        }
+        for b in banchi() {
+            assert_eq!(scambia(&b.installazione(&RinominaVera)), Ok(()));
+            let _ = std::fs::remove_file(b.cartelle.precedente().join(MANIFEST));
+            let bugiarda = Bugiarda(b.cartelle.app().join(MANIFEST));
+            assert_eq!(torna_indietro(&b, &bugiarda), Err(INCOMPLETO));
+            assert!(b.app()[2] == di(&b.nuovo)[2], "la prova non lascia niente di estraneo");
+            assert_eq!(b.stato().scambio, registro(&b));
+            assert_eq!(riprendi(&b.cartelle, &b.dati, b.vecchio.versione, &RinominaVera), Ripresa::RimessoAPosto);
         }
     }
 

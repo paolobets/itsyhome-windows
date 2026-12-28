@@ -1,7 +1,7 @@
 //! Lo SHA-256 di un file, letto a pezzi: dal disco, o mentre arriva dalla rete.
 
-use std::io::Read;
 use std::convert::Infallible;
+use std::io::Read;
 use std::path::Path;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
