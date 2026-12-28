@@ -55,7 +55,7 @@ fn concludi(i: &Installazione, registro: &ScambioInCorso, avvio: Avvio) -> Esito
         // Anche con la nuova ancora viva: un eseguibile che gira si lascia rinominare.
         Avvio::Ritirata { sua, viva } => match torna_indietro(i, registro, sua) {
             Ok(esclusa) => EsitoInstalla::TornatoIndietro { esclusa, viva },
-            Err(e) => EsitoInstalla::NonFatto(e),
+            Err(_) => EsitoInstalla::NonFatto(ErroreScambio::RitornoIncompleto { viva }),
         },
     }
 }
@@ -233,6 +233,13 @@ mod test_esito {
             assert_eq!(dopo(&b, Avvio::Ritirata { sua: false, viva }), EsitoInstalla::TornatoIndietro { esclusa: false, viva });
             assert!(b.app() == b.vecchi() && b.pronta() == di(&b.nuovo));
             assert_eq!(b.stato(), b.stato_prima());
+            // Non si riesce a tornare: che sia ancora viva si deve sapere lo stesso.
+            let b = Banco::nuovo();
+            let i = b.installazione(&RinominaVera);
+            let registro = scambia(&i).unwrap();
+            std::fs::remove_file(b.cartelle.precedente().join(FILE[2])).unwrap();
+            let incompleto = EsitoInstalla::NonFatto(ErroreScambio::RitornoIncompleto { viva });
+            assert_eq!(concludi(&i, &registro, Avvio::Ritirata { sua: true, viva }), incompleto);
         }
     }
 }

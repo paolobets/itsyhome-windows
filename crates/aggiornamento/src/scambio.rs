@@ -23,11 +23,12 @@
 //! | dopo l'ultima rinomina, o in prova, con una versione che parte | la nuova | tutti i file nuovi | `Completato` |
 //! | dopo l'ultima rinomina, o in prova, con una versione che non parte | **nessuna** | tutti i file nuovi | — |
 //! | nel ritorno, prima di toccare `assistente.exe` | la nuova, se parte; se no **nessuna** | tutti i file nuovi | `Completato` |
-//! | nel ritorno, mentre si rimette `assistente.exe` | **nessuna** | l'eseguibile manca, o è una copia a metà | — |
+//! | nel ritorno, fra le due rinomine di `assistente.exe` | **nessuna** | l'eseguibile manca | — |
 //! | nel ritorno, dopo `assistente.exe` | la vecchia | gli altri file nuovi, mancanti o già rimessi | `RimessoAPosto` |
 //!
-//! I casi scoperti sono quindi due. Quello fra le due rinomine di `assistente.exe` dura un istante.
-//! L'altro dura quanto la prova: se la versione nuova è rotta e il PC si spegne prima che il
+//! I casi scoperti sono quindi due. Quello fra le due rinomine di `assistente.exe` dura un istante; nel
+//! ritorno si allunga solo se il file di prima e la sua copia non si lasciano rinominare, e allora la
+//! copia si scrive direttamente al suo posto. L'altro dura quanto la prova: se la versione nuova è rotta e il PC si spegne prima che il
 //! sorvegliante l'abbia ritirata, al riavvio non parte nessuno, e i file di prima restano in
 //! `.precedente`.
 //!
@@ -38,14 +39,17 @@
 //!   quelli dello scambio: si passa a una cartella nuova, `.precedente-2` e così via. Vale quella col
 //!   numero più alto, e finché c'è il registro non si toglie.
 //! - Il ritorno è finito quando i file installati **sono** quelli del registro, impronta per impronta.
-//!   Un file che manca da `.precedente` non passa per già rimesso, e un manifest di prima non passa
-//!   per uno portato dalla versione nuova.
+//!   Un eseguibile che manca da `.precedente` non passa per già rimesso, e un manifest di prima non
+//!   passa per uno portato dalla versione nuova. Solo di un file che non si lascia leggere ci si fida
+//!   per il posto in cui sta. Manifest e firma persi non fermano il ritorno: quella versione resta
+//!   senza, e a lei non si potrà tornare a mano.
 //!
 //! # Se un file non si lascia rimettere
 //!
-//! Si riprova per circa due secondi a file. Ogni volta: la rinomina del file di prima, poi una sua copia. Il
-//! file nuovo torna al suo posto solo se è rimasto vuoto: può essere quello di una versione che non
-//! parte. Se non basta il registro resta aperto (`RitornoIncompleto`, `NonRiuscita`), e che cosa
+//! Si riprova venti volte, un decimo di secondo l'una dall'altra: due secondi di attesa a file, più il
+//! tempo di rileggerlo. Ogni volta: la rinomina del file di prima, poi quella di una copia preparata
+//! mentre il posto era ancora occupato. Il file nuovo torna al suo posto solo se è rimasto vuoto: può
+//! essere quello di una versione che non parte. Se non basta il registro resta aperto (`RitornoIncompleto`, `NonRiuscita`), e che cosa
 //! succede dopo lo dice `assistente.exe`: se è quello di prima, l'avvio seguente riprova; se è rimasto
 //! il nuovo riparte lui, se è in grado, e `riprendi` tiene la versione nuova.
 //!
@@ -146,7 +150,10 @@ pub enum ErroreScambio {
     InSospeso,
     /// Non tutti i file di prima sono tornati, e il registro resta aperto. Se `assistente.exe` è
     /// quello di prima ci riprova l'avvio seguente; se no è rimasta la versione nuova, intera.
-    RitornoIncompleto,
+    RitornoIncompleto {
+        /// La versione nuova era stata avviata e non si è lasciata fermare: gira ancora.
+        viva: bool,
+    },
     /// Non si può sapere se la versione nuova parte: nessun file è stato toccato.
     Sorvegliante,
 }
@@ -158,7 +165,7 @@ impl std::fmt::Display for ErroreScambio {
             ErroreScambio::Registro => "non riesco a scrivere lo stato dell'aggiornamento",
             ErroreScambio::File => "un file di isola è in uso o non si può sostituire",
             ErroreScambio::InSospeso => "un aggiornamento di prima è rimasto a metà",
-            ErroreScambio::RitornoIncompleto => "non riesco a rimettere tutti i file di prima",
+            ErroreScambio::RitornoIncompleto { .. } => "non riesco a rimettere tutti i file di prima",
             ErroreScambio::Sorvegliante => "non riesco a controllare l'avvio della versione nuova",
         })
     }
@@ -270,11 +277,17 @@ pub(crate) fn scambia(i: &Installazione) -> Result<ScambioInCorso, ErroreScambio
     let impronte = impronte_installate(c.app()).map_err(|_| ErroreScambio::File)?;
     let precedente = precedente_vuota(c).ok_or(ErroreScambio::File)?;
     let registro = ScambioInCorso { da: i.da, a: i.a, impronte, extra: Default::default() };
-    Stato::aggiorna(i.dati, |s| s.scambio = Some(registro.clone())).map_err(|_| ErroreScambio::Registro)?;
+    let annota = |s: &mut Stato| {
+        s.scambio = Some(registro.clone());
+        // `.precedente` è appena stata svuotata: un ritorno i cui file non sono fra le versioni pronte
+        // non c'è più.
+        s.ritorno = s.ritorno.filter(|v| !manca(&c.pronta(*v).join(PRINCIPALE)));
+    };
+    Stato::aggiorna(i.dati, annota).map_err(|_| ErroreScambio::Registro)?;
     if metti(c.app(), &precedente, &pronta, &registro, i.rinomina).is_ok() {
         return Ok(registro);
     }
-    annulla(c, &registro, i.rinomina).map_err(|_| ErroreScambio::RitornoIncompleto)?;
+    annulla(c, &registro, i.rinomina).map_err(|_| ErroreScambio::RitornoIncompleto { viva: false })?;
     chiudi(c, i.dati, |_| {});
     Err(ErroreScambio::File)
 }
@@ -327,7 +340,7 @@ fn completato(s: &mut Stato) {
 
 /// La versione nuova è stata ritirata: tornano i file di prima. Se la colpa è `sua` non si ripropone
 /// più, e i suoi file vanno in `.scartata`; se no resta pronta. Dice se l'esclusione è scritta.
-pub(crate) fn torna_indietro(i: &Installazione, registro: &ScambioInCorso, sua: bool) -> Result<bool, ErroreScambio> {
+pub(crate) fn torna_indietro(i: &Installazione, registro: &ScambioInCorso, sua: bool) -> io::Result<bool> {
     let ritira = |s: &mut Stato| {
         if !sua {
             return;
@@ -342,7 +355,7 @@ pub(crate) fn torna_indietro(i: &Installazione, registro: &ScambioInCorso, sua: 
     // Prima dei file: se il PC si spegne nel mezzo, è già esclusa. Se non si scrive si torna indietro
     // lo stesso, e ci riprova `chiudi`.
     let prima = Stato::aggiorna(i.dati, ritira).is_ok();
-    annulla(i.cartelle, registro, i.rinomina).map_err(|_| ErroreScambio::RitornoIncompleto)?;
+    annulla(i.cartelle, registro, i.rinomina)?;
     let chiuso = chiudi(i.cartelle, i.dati, ritira);
     // A registro aperto non si scarta niente: ci penserà `pulisci`, dopo la ripresa.
     if sua && chiuso {
@@ -383,14 +396,7 @@ fn annulla(c: &Cartelle, registro: &ScambioInCorso, r: &dyn Rinomina) -> io::Res
     std::fs::create_dir_all(&pronta)?;
     let mut esito = Ok(());
     for nome in ORDINE.into_iter().rev() {
-        let posti = Posti { installato: c.app().join(nome), vecchio: c.precedente().join(nome), nuovo: pronta.join(nome) };
-        let suo = match registro.impronte.get(nome) {
-            Some(impronta) => rimetti(c, &posti, nome, impronta, r),
-            // Non si sa che cosa rimettere: `scambia` non scrive mai un registro così.
-            None if FILE.contains(&nome) => Err(io::ErrorKind::InvalidData.into()),
-            // La versione di prima non l'aveva: se c'è, è quello nuovo.
-            None => con_pazienza(|| if posti.installato.try_exists()? { posti.sgombera(c, nome, r) } else { Ok(()) }),
-        };
+        let suo = rimetti(c, &Posti::nuovi(c, &pronta, nome), nome, registro.impronte.get(nome).map(String::as_str), r);
         if suo.is_err() {
             esito = suo;
             if nome == PRINCIPALE {
@@ -408,70 +414,107 @@ struct Posti {
     vecchio: PathBuf,
     /// Fra le versioni pronte.
     nuovo: PathBuf,
+    /// La copia di riserva di `vecchio`, finché si rimette.
+    copia: PathBuf,
+}
+
+/// Che cosa c'è in un posto, rispetto al file di prima.
+#[derive(Clone, Copy, PartialEq)]
+enum Trovato {
+    /// È il file di prima.
+    Lui,
+    Altro,
+    Manca,
+    /// C'è, ma non si lascia leggere. Può lasciarsi rinominare lo stesso.
+    NonSiLegge,
 }
 
 impl Posti {
+    fn nuovi(c: &Cartelle, pronta: &Path, nome: &str) -> Posti {
+        Posti {
+            installato: c.app().join(nome),
+            vecchio: c.precedente().join(nome),
+            nuovo: pronta.join(nome),
+            copia: c.app().join(format!("{nome}{RIMESSO}")),
+        }
+    }
+
     /// Toglie il file installato: torna fra le versioni pronte o, se lì ce n'è già uno, va in
     /// `.scartata`.
     fn sgombera(&self, c: &Cartelle, nome: &str, r: &dyn Rinomina) -> io::Result<()> {
-        let dove = if self.nuovo.try_exists()? { posto_in_scartata(c, nome)? } else { self.nuovo.clone() };
+        let dove = if manca(&self.nuovo) { self.nuovo.clone() } else { posto_in_scartata(c, nome)? };
         r.rinomina(&self.installato, &dove)
     }
 }
 
-fn rimetti(c: &Cartelle, p: &Posti, nome: &str, impronta: &str, r: &dyn Rinomina) -> io::Result<()> {
+/// Porta un file installato a com'era prima dello scambio: quello con `impronta` o, senza, nessuno.
+fn rimetti(c: &Cartelle, p: &Posti, nome: &str, impronta: Option<&str>, r: &dyn Rinomina) -> io::Result<()> {
     let esito = con_pazienza(|| {
         let esito = prova_a_rimettere(c, p, nome, impronta, r);
         // Solo se il posto è rimasto vuoto: il file nuovo è meglio di nessuno, non di quello di prima.
-        if matches!(p.installato.try_exists(), Ok(false)) {
+        if esito.is_err() && manca(&p.installato) {
             let _ = r.rinomina(&p.nuovo, &p.installato);
         }
         esito
     });
-    if matches!(e_lui(&p.installato, impronta), Ok(true)) { Ok(()) } else { esito }
+    let _ = std::fs::remove_file(&p.copia);
+    if guarda(&p.installato, impronta) == Trovato::Lui { Ok(()) } else { esito }
 }
 
-fn prova_a_rimettere(c: &Cartelle, p: &Posti, nome: &str, impronta: &str, r: &dyn Rinomina) -> io::Result<()> {
-    if e_lui(&p.installato, impronta)? {
+fn prova_a_rimettere(c: &Cartelle, p: &Posti, nome: &str, impronta: Option<&str>, r: &dyn Rinomina) -> io::Result<()> {
+    let installato = guarda(&p.installato, impronta);
+    let vecchio = if impronta.is_some() { guarda(&p.vecchio, impronta) } else { Trovato::Manca };
+    // Se non si legge lo dicono gli altri due posti: il vecchio non è più in `.precedente`, il nuovo è
+    // di nuovo fra le versioni pronte.
+    let dai_posti = impronta.is_some() && vecchio == Trovato::Manca && matches!(p.nuovo.try_exists(), Ok(true));
+    if installato == Trovato::Lui || installato == Trovato::NonSiLegge && dai_posti {
         // Le due versioni hanno lo stesso file, e lo scambio ne ha usati due: l'altro torna a quella
         // pronta, che senza non sarebbe più intera.
-        if p.vecchio.try_exists()? && !p.nuovo.try_exists()? {
+        if vecchio == Trovato::Lui && manca(&p.nuovo) {
             r.rinomina(&p.vecchio, &p.nuovo)?;
         }
         return Ok(());
     }
-    if !e_lui(&p.vecchio, impronta)? {
-        return Err(io::ErrorKind::InvalidData.into());
+    if matches!(vecchio, Trovato::Manca | Trovato::Altro) {
+        // Niente da rimettere. Senza un eseguibile non si può finire.
+        if FILE.contains(&nome) {
+            let passa = installato == Trovato::NonSiLegge;
+            return Err(if passa { io::ErrorKind::Other } else { io::ErrorKind::InvalidData }.into());
+        }
+        // Senza manifest o firma sì: o la versione di prima non li aveva, o sono andati persi, e si perde
+        // solo il ritorno manuale verso di lei. Quelli di un'altra versione però non restano.
+        return if installato == Trovato::Manca { Ok(()) } else { p.sgombera(c, nome, r) };
     }
-    if p.installato.try_exists()? {
+    // Un vecchio che non si legge si rimette lo stesso: `.precedente` era vuota prima dello scambio, e la
+    // versione installata può essere quella che non parte.
+    //
+    // La copia si prepara finché il posto è occupato: poi resta vuoto solo fra due rinomine.
+    if guarda(&p.copia, impronta) != Trovato::Lui {
+        let _ = File::create(&p.copia).and_then(|file| versa(&p.vecchio, file)).inspect_err(|_| drop(std::fs::remove_file(&p.copia)));
+    }
+    if installato != Trovato::Manca {
         p.sgombera(c, nome, r)?;
     }
-    r.rinomina(&p.vecchio, &p.installato).or_else(|_| copia(&p.vecchio, &p.installato, r))
+    r.rinomina(&p.vecchio, &p.installato).or_else(|_| r.rinomina(&p.copia, &p.installato)).or_else(|_| {
+        // Nemmeno la copia si lascia rinominare (un antivirus può aprirla appena nata): si scrive
+        // direttamente lì. Uno spegnimento la lascerebbe a metà, ma il posto era comunque vuoto.
+        let file = File::create_new(&p.installato)?;
+        versa(&p.vecchio, file).inspect_err(|_| drop(std::fs::remove_file(&p.installato)))
+    })
 }
 
-/// Falso se manca o è diverso.
-fn e_lui(file: &Path, impronta: &str) -> io::Result<bool> {
+/// Vero solo se è certo che non c'è.
+fn manca(file: &Path) -> bool {
+    matches!(file.try_exists(), Ok(false))
+}
+
+fn guarda(file: &Path, impronta: Option<&str>) -> Trovato {
     match impronta_di(file) {
-        Ok(sua) => Ok(sua == impronta),
-        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(false),
-        Err(e) => Err(e),
+        Ok(sua) if Some(sua.as_str()) == impronta => Trovato::Lui,
+        Ok(_) => Trovato::Altro,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Trovato::Manca,
+        Err(_) => Trovato::NonSiLegge,
     }
-}
-
-/// Copia `da` in `a`, che non c'è. Prima con un altro nome: al suo posto arriva solo un file intero e
-/// già sul disco. Se quello non si lascia rinominare (un antivirus può aprirlo appena nato) si scrive
-/// direttamente lì: uno spegnimento lo lascerebbe a metà, ma il posto era comunque vuoto.
-fn copia(da: &Path, a: &Path, r: &dyn Rinomina) -> io::Result<()> {
-    let mut temporaneo = a.as_os_str().to_owned();
-    temporaneo.push(RIMESSO);
-    let temporaneo = PathBuf::from(temporaneo);
-    let fatta = File::create(&temporaneo).and_then(|file| versa(da, file)).and_then(|()| r.rinomina(&temporaneo, a));
-    if fatta.is_ok() {
-        return Ok(());
-    }
-    let _ = std::fs::remove_file(&temporaneo);
-    let file = File::create_new(a)?;
-    versa(da, file).inspect_err(|_| drop(std::fs::remove_file(a)))
 }
 
 fn versa(da: &Path, mut a: File) -> io::Result<()> {
@@ -479,8 +522,8 @@ fn versa(da: &Path, mut a: File) -> io::Result<()> {
     a.sync_all()
 }
 
-/// Riprova finché riesce, per un tempo limitato. `InvalidData` non è un intralcio che passa: il file di
-/// prima non c'è più, o non è più lui.
+/// Riprova finché riesce, per un numero limitato di volte. `InvalidData` non è un intralcio che passa:
+/// il file di prima non c'è più, o non è più lui.
 fn con_pazienza(mut f: impl FnMut() -> io::Result<()>) -> io::Result<()> {
     for _ in 1..TENTATIVI {
         match f() {
@@ -531,8 +574,18 @@ pub fn prepara_ritorno(c: &Cartelle, dati: &Path, chiavi: &[[u8; 32]]) -> Result
     let versione = match verifica_cartella(&precedente, chiavi) {
         Ok(firmato) => firmato.manifest().versione,
         Err(e) => {
-            let gia_spostata = |v: &Versione| verifica_cartella(&c.pronta(*v), chiavi).is_ok_and(|f| f.manifest().versione == *v);
-            return stato.ritorno.filter(gia_spostata).ok_or(ErroreScambio::Verifica(e));
+            let Some(annotata) = stato.ritorno else { return Err(ErroreScambio::Verifica(e)) };
+            let esito = verifica_cartella(&c.pronta(annotata), chiavi);
+            if matches!(&esito, Ok(f) if f.manifest().versione == annotata) {
+                return Ok(annotata);
+            }
+            // Un file che c'è e non si legge può tornare a leggersi. Se no i suoi file buoni non ci sono
+            // più, e quel ritorno non si propone.
+            if e == ErroreAggiornamento::Disco || matches!(esito, Err(ErroreAggiornamento::Disco)) {
+                return Err(ErroreScambio::Verifica(ErroreAggiornamento::Disco));
+            }
+            let _ = Stato::aggiorna(dati, |s| s.ritorno = None);
+            return Err(ErroreScambio::Verifica(e));
         }
     };
     // Prima di spostare: vedi in testa al modulo.
@@ -853,9 +906,11 @@ mod test {
         Some(ScambioInCorso { da: b.vecchio.versione, a: b.nuovo.versione, impronte, extra: Default::default() })
     }
 
+    const INCOMPLETO: ErroreScambio = ErroreScambio::RitornoIncompleto { viva: false };
+
     /// Il ritorno da una versione che non è partita.
     fn torna_indietro(b: &Banco, r: &dyn Rinomina) -> Result<bool, ErroreScambio> {
-        super::torna_indietro(&b.installazione(r), &registro(b).unwrap(), true)
+        super::torna_indietro(&b.installazione(r), &registro(b).unwrap(), true).map_err(|_| INCOMPLETO)
     }
 
     /// Una cartella al posto del temporaneo: lo stato si legge ma non si scrive, su ogni sistema.
@@ -946,7 +1001,7 @@ mod test {
                 assert_eq!(b.stato(), b.stato_prima());
                 continue;
             }
-            assert_eq!(esito, Err(ErroreScambio::RitornoIncompleto), "{n}");
+            assert_eq!(esito, Err(INCOMPLETO), "{n}");
             assert!(b.app()[4] == b.vecchi()[4], "{n}: l'eseguibile di prima");
             assert_eq!(b.stato(), Stato { scambio: registro(&b), ..b.stato_prima() }, "{n}");
             // La ripresa stessa fallisce: niente panico, e isola resta quella che è appena partita.
@@ -1206,7 +1261,7 @@ mod test {
                     std::fs::write(&vecchio, "altro").unwrap();
                 }
                 let prima = b.precedente();
-                assert_eq!(torna_indietro(&b, &RinominaVera), Err(ErroreScambio::RitornoIncompleto), "{nome} {togli}");
+                assert_eq!(torna_indietro(&b, &RinominaVera), Err(INCOMPLETO), "{nome} {togli}");
                 assert_eq!(b.stato().scambio, registro(&b), "{nome} {togli}");
                 if nome == PRINCIPALE {
                     assert!(b.app() == di(&b.nuovo), "{togli}");
@@ -1215,12 +1270,79 @@ mod test {
                     assert!(b.app()[4] == b.vecchi()[4]);
                 }
                 assert_eq!(riprendi(&b.cartelle, &b.dati, b.vecchio.versione, &RinominaVera), Ripresa::NonRiuscita, "{nome} {togli}");
-                // Reinstallando a mano la stessa versione la ripresa riesce: non resta ferma per sempre.
+                // Reinstallando a mano la stessa versione la ripresa riesce (dallo zip, senza manifest: vedi
+                // `reinstallata_la_stessa_versione_dallo_zip`).
                 metti(b.cartelle.app(), &b.vecchio);
                 assert_eq!(riprendi(&b.cartelle, &b.dati, b.vecchio.versione, &RinominaVera), Ripresa::RimessoAPosto, "{nome} {togli}");
                 assert!(b.app() == b.vecchi());
             }
         }
+    }
+
+    /// Manifest o firma di prima persi: si perde solo il ritorno manuale verso quella versione. Quelli
+    /// della nuova non restano accanto ai file di prima.
+    #[test]
+    fn ritorno_senza_il_manifest_di_prima() {
+        for (n, nome) in [(2, MANIFEST), (3, FIRMA)] {
+            for togli in [true, false] {
+                let b = Banco::nuovo();
+                assert_eq!(scambia(&b.installazione(&RinominaVera)), Ok(()));
+                let vecchio = b.cartelle.precedente().join(nome);
+                if togli {
+                    std::fs::remove_file(&vecchio).unwrap();
+                } else {
+                    std::fs::write(&vecchio, "altro").unwrap();
+                }
+                assert_eq!(torna_indietro(&b, &RinominaVera), Ok(true), "{nome} {togli}");
+                let mut attesi = b.vecchi();
+                attesi[n] = None;
+                assert!(b.app() == attesi, "{nome} {togli}");
+                assert_eq!(b.stato().scambio, None);
+            }
+        }
+    }
+
+    /// Lo scambio è rimasto aperto, e Paolo svuota la cartella e ci rimette la stessa versione dallo
+    /// zip, che il manifest non ce l'ha: la ripresa finisce, e gli aggiornamenti ripartono.
+    #[test]
+    fn reinstallata_la_stessa_versione_dallo_zip() {
+        let b = Banco::nuovo();
+        assert_eq!(scambia(&b.installazione(&RinominaVera)), Ok(()));
+        std::fs::remove_dir_all(b.cartelle.app()).unwrap();
+        metti(b.cartelle.app(), &b.vecchio);
+        let b = b.senza_manifest();
+        assert!(b.stato().scambio.is_some());
+        assert_eq!(riprendi(&b.cartelle, &b.dati, b.vecchio.versione, &RinominaVera), Ripresa::RimessoAPosto);
+        assert!(b.app() == b.vecchi());
+        metti(&b.cartelle.pronta(b.nuovo.versione), &b.nuovo);
+        assert_eq!(scambia(&b.installazione(&RinominaVera)), Ok(()));
+        assert!(b.app() == di(&b.nuovo));
+    }
+
+    /// Quando si libera il posto la copia di riserva è già pronta e intera: resta vuoto solo fra una
+    /// rinomina e l'altra.
+    #[test]
+    fn copia_pronta_prima_di_liberare_il_posto() {
+        struct Guarda<'a>(&'a Banco, Cell<u32>);
+        impl Rinomina for Guarda<'_> {
+            fn rinomina(&self, da: &Path, a: &Path) -> io::Result<()> {
+                if da.parent() == Some(self.0.cartelle.app()) && !da.to_string_lossy().ends_with(RIMESSO) {
+                    let nome = da.file_name().unwrap().to_str().unwrap();
+                    let copia = self.0.cartelle.app().join(format!("{nome}{RIMESSO}"));
+                    let vecchio = std::fs::read(self.0.cartelle.precedente().join(nome)).unwrap();
+                    assert!(std::fs::read(copia).is_ok_and(|c| c == vecchio), "{nome}");
+                    self.1.set(self.1.get() + 1);
+                }
+                std::fs::rename(da, a)
+            }
+        }
+        let b = Banco::nuovo();
+        assert_eq!(scambia(&b.installazione(&RinominaVera)), Ok(()));
+        let guarda = Guarda(&b, Cell::new(0));
+        assert_eq!(torna_indietro(&b, &guarda), Ok(true));
+        assert_eq!(guarda.1.get(), 5);
+        assert!(b.app() == b.vecchi());
+        assert_eq!(std::fs::read_dir(b.cartelle.app()).unwrap().count(), 5 + 2, "le copie non restano");
     }
 
     /// Senza niente al suo posto e senza quello di prima, la versione nuova è meglio di nessuna.
@@ -1260,7 +1382,7 @@ mod test {
     fn ritorno_senza_colpa_non_esclude() {
         let b = Banco::nuovo();
         assert_eq!(scambia(&b.installazione(&RinominaVera)), Ok(()));
-        assert_eq!(super::torna_indietro(&b.installazione(&RinominaVera), &registro(&b).unwrap(), false), Ok(false));
+        assert!(!super::torna_indietro(&b.installazione(&RinominaVera), &registro(&b).unwrap(), false).unwrap());
         assert!(b.app() == b.vecchi());
         assert_eq!(b.stato(), b.stato_prima());
         assert!(b.pronta() == di(&b.nuovo));
@@ -1370,6 +1492,46 @@ mod test {
                     aperti.borrow_mut().push(apri(&ferma.join(nome)));
                 }
             });
+        }
+
+        /// Aperto da altri concedendo solo la cancellazione: si rinomina ma non si legge.
+        fn rendi_illeggibile(file: &Path) -> File {
+            const FILE_SHARE_DELETE: u32 = 4;
+            let aperto = std::fs::OpenOptions::new().read(true).share_mode(FILE_SHARE_DELETE).open(file).unwrap();
+            assert!(std::fs::read(file).is_err(), "la prova non blocca niente");
+            aperto
+        }
+
+        /// Un file che non si legge non ferma il ritorno: né quello della versione fallita, né quello di
+        /// prima.
+        #[test]
+        fn ritorno_con_un_file_illeggibile() {
+            for nome in ORDINE {
+                for vecchio in [false, true] {
+                    let b = Banco::nuovo();
+                    assert_eq!(scambia(&b.installazione(&RinominaVera)), Ok(()));
+                    let dove = if vecchio { b.cartelle.precedente() } else { b.cartelle.app().to_owned() };
+                    let aperto = rendi_illeggibile(&dove.join(nome));
+                    assert_eq!(torna_indietro(&b, &RinominaVera), Ok(true), "{nome} {vecchio}");
+                    drop(aperto);
+                    assert!(b.app() == b.vecchi(), "{nome} {vecchio}");
+                    assert_eq!(b.stato().scambio, None);
+                }
+            }
+        }
+
+        /// Un file già di prima, che non si legge, non impedisce di rimettere gli altri.
+        #[test]
+        fn ripresa_con_un_file_illeggibile() {
+            for (n, nome) in [(8, FILE[2]), (1, FILE[2]), (1, FILE[1])] {
+                let b = Banco::nuovo();
+                assert!(spento(|| scambia(&b.installazione(&Finta::nuova(Guasto::SpentoDopo(n))))));
+                let aperto = rendi_illeggibile(&b.cartelle.app().join(nome));
+                assert_eq!(riprendi(&b.cartelle, &b.dati, b.vecchio.versione, &RinominaVera), Ripresa::RimessoAPosto, "{n} {nome}");
+                drop(aperto);
+                assert!(b.app() == b.vecchi(), "{n} {nome}");
+                assert!(b.pronta() == di(&b.nuovo), "{n} {nome}");
+            }
         }
 
         /// Come `ritorno_col_vecchio_bloccato`, con un file aperto davvero: si legge ma non si sposta.
@@ -1505,7 +1667,7 @@ mod test {
         let b = aggiornata();
         assert_eq!(prepara_ritorno(&b.cartelle, &b.dati, b.chiavi()), Ok(v("3.0.0")));
         let registro = super::scambia(&indietro(&b, &RinominaVera)).unwrap();
-        assert_eq!(super::torna_indietro(&indietro(&b, &RinominaVera), &registro, true), Ok(true));
+        assert!(super::torna_indietro(&indietro(&b, &RinominaVera), &registro, true).unwrap());
         assert!(b.app() == di(&b.nuovo));
         assert_eq!((b.stato().ritorno, b.stato().escluse), (None, vec![v("2.9.9"), v("3.0.0")]));
     }
@@ -1528,9 +1690,59 @@ mod test {
         assert_eq!(prepara_ritorno(&b.cartelle, &b.dati, b.chiavi()), Ok(v("3.0.0")));
         std::fs::write(b.cartelle.pronta(v("3.0.0")).join(FILE[0]), "altro").unwrap();
         assert_eq!(prepara_ritorno(&b.cartelle, &b.dati, b.chiavi()), Err(ErroreScambio::Verifica(ErroreAggiornamento::NonValido)));
+        assert_eq!(b.stato().ritorno, None, "non si propone più");
         // Autentica, ma di un'altra versione.
+        let b = aggiornata();
+        assert_eq!(prepara_ritorno(&b.cartelle, &b.dati, b.chiavi()), Ok(v("3.0.0")));
         metti(&b.cartelle.pronta(v("3.0.0")), &b.nuovo);
         assert_eq!(prepara_ritorno(&b.cartelle, &b.dati, b.chiavi()), Err(ErroreScambio::Verifica(ErroreAggiornamento::NonValido)));
+        assert_eq!(b.stato().ritorno, None);
+    }
+
+    /// Un file che c'è e non si legge può tornare a leggersi: il ritorno resta annotato. Al suo posto
+    /// c'è una cartella, che nessun sistema legge come un file.
+    #[test]
+    fn ritorno_annotato_ma_illeggibile() {
+        for spostata in [true, false] {
+            let b = aggiornata();
+            let dove = if spostata {
+                assert_eq!(prepara_ritorno(&b.cartelle, &b.dati, b.chiavi()), Ok(v("3.0.0")));
+                b.cartelle.pronta(v("3.0.0"))
+            } else {
+                Stato::aggiorna(&b.dati, |s| s.ritorno = Some(v("3.0.0"))).unwrap();
+                b.cartelle.precedente()
+            };
+            let file = dove.join(FILE[0]);
+            std::fs::remove_file(&file).unwrap();
+            std::fs::create_dir(&file).unwrap();
+            assert_eq!(prepara_ritorno(&b.cartelle, &b.dati, b.chiavi()), Err(ErroreScambio::Verifica(ErroreAggiornamento::Disco)), "{spostata}");
+            assert_eq!(b.stato().ritorno, Some(v("3.0.0")), "{spostata}");
+            std::fs::remove_dir(&file).unwrap();
+            std::fs::write(&file, &b.vecchio.file[0]).unwrap();
+            si_puo_ancora_tornare(&b, 0);
+        }
+    }
+
+    /// Annotato e mai spostato, poi un aggiornamento normale svuota `.precedente` e non riesce: i file
+    /// non ci sono più, quindi nemmeno l'annotazione. Se invece sono fra le pronte resta.
+    #[test]
+    fn ritorno_annotato_e_aggiornamento_fallito() {
+        for spostata in [false, true] {
+            let b = aggiornata();
+            if spostata {
+                assert_eq!(prepara_ritorno(&b.cartelle, &b.dati, b.chiavi()), Ok(v("3.0.0")));
+            } else {
+                Stato::aggiorna(&b.dati, |s| s.ritorno = Some(v("3.0.0"))).unwrap();
+            }
+            metti(&b.cartelle.pronta(v("3.2.0")), &Rilascio::nuovo("3.2.0"));
+            let guasta = Finta::nuova(Guasto::Alla(3));
+            let avanti = Installazione { da: v("3.1.0"), a: v("3.2.0"), ..b.installazione(&guasta) };
+            assert_eq!(scambia(&avanti), Err(ErroreScambio::File));
+            assert_eq!(b.stato().ritorno, spostata.then(|| v("3.0.0")));
+            if spostata {
+                si_puo_ancora_tornare(&b, 0);
+            }
+        }
     }
 
     #[test]
