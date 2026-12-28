@@ -6,19 +6,30 @@
 //! - `impronta`: lo SHA-256 di un file, con la dimensione attesa come tetto.
 //! - `client`: l'unico punto che usa la rete, con l'elenco chiuso delle richieste a GitHub.
 //! - `scarica`: i file del rilascio su disco, verificati mentre arrivano.
+//! - `stato`: `aggiornamento.json`.
+//! - `scambio`: i file nuovi al posto di quelli installati, e ritorno, anche dopo un'interruzione.
+//! - `sorvegliante`: avvia la versione nuova e la ritira se non dice di essere sana.
 
 pub mod chiavi;
 pub mod client;
 pub mod impronta;
 pub mod manifest;
+pub mod scambio;
 pub mod scarica;
+pub mod sorvegliante;
+pub mod stato;
 pub mod versione;
 
 pub use chiavi::CHIAVI;
 pub use client::{finto, github, Client, ErroreAggiornamento, ErroreRete};
 pub use impronta::{impronta_file, ErroreFile};
 pub use manifest::{ammessa, verifica, ErroreManifest, FileManifest, Firmato, Manifest, NonAmmessa};
-pub use scarica::scarica;
+pub use scambio::{
+    di_sviluppo, prepara_ritorno, pulisci, riprendi, scrivibile, verifica_cartella, Cartelle, ErroreScambio, EsitoInstalla, Installazione, Rinomina, RinominaVera, Ripresa,
+};
+pub use scarica::{scarica, spazio_libero};
+pub use sorvegliante::{installa, EventoSano};
+pub use stato::{ScambioInCorso, Stato};
 pub use versione::{nome_zip, Versione, FILE, FIRMA, MANIFEST, TETTO_FILE, TETTO_MANIFEST, TETTO_TOTALE};
 
 #[cfg(test)]
@@ -60,9 +71,13 @@ pub(crate) mod prova {
 
     impl Rilascio {
         pub fn nuovo(versione: &str) -> Rilascio {
-            let versione = Versione::leggi(versione).unwrap();
             // Il terzo supera un pezzo di lettura (64 KB).
-            let file = [vec![1; 10], (0..5_000u32).map(|n| n as u8).collect(), (0..200_000u32).map(|n| (n / 7) as u8).collect()];
+            Rilascio::con_file(versione, [vec![1; 10], (0..5_000u32).map(|n| n as u8).collect(), (0..200_000u32).map(|n| (n / 7) as u8).collect()])
+        }
+
+        /// Con questi tre eseguibili, nell'ordine di `FILE`.
+        pub fn con_file(versione: &str, file: [Vec<u8>; 3]) -> Rilascio {
+            let versione = Versione::leggi(versione).unwrap();
             let zip = vec![9; 3_000];
             let voce = |nome: &str, byte: &[u8]| {
                 let impronta: String = ring::digest::digest(&ring::digest::SHA256, byte).as_ref().iter().map(|b| format!("{b:02x}")).collect();
@@ -143,6 +158,6 @@ mod test {
             assert!(!testo.contains(concat!("ur", "eq")), "{} usa la rete", file.display());
             visti += 1;
         }
-        assert!(visti >= 7, "gli altri file del crate: {visti}");
+        assert!(visti >= 10, "gli altri file del crate: {visti}");
     }
 }

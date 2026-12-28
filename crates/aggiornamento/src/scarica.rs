@@ -108,6 +108,24 @@ fn scrivi(file: &mut File, byte: &[u8]) -> Result<(), ErroreAggiornamento> {
     file.write_all(byte).map_err(|_| ErroreAggiornamento::Disco)
 }
 
+/// I byte che questo utente può ancora scrivere sul disco dove sta la cartella `p`, che deve
+/// esistere; `None` se non si sa. È quello da passare a `scarica`.
+#[cfg(windows)]
+pub fn spazio_libero(p: &Path) -> Option<u64> {
+    use std::os::windows::ffi::OsStrExt;
+    use windows_sys::Win32::Storage::FileSystem::GetDiskFreeSpaceExW;
+    let largo: Vec<u16> = p.as_os_str().encode_wide().chain([0]).collect();
+    let mut liberi = 0;
+    // SAFETY: percorso terminato da zero, un solo puntatore valido; gli altri due possono mancare.
+    let riuscita = unsafe { GetDiskFreeSpaceExW(largo.as_ptr(), &mut liberi, std::ptr::null_mut(), std::ptr::null_mut()) } != 0;
+    riuscita.then_some(liberi)
+}
+
+#[cfg(not(windows))]
+pub fn spazio_libero(_p: &Path) -> Option<u64> {
+    None
+}
+
 /// Toglie un file; se non c'è va già bene.
 fn togli(p: &Path) -> Result<(), ErroreAggiornamento> {
     match std::fs::remove_file(p) {
@@ -122,7 +140,7 @@ fn parte(cartella: &Path, nome: &str) -> PathBuf {
 
 /// Toglie i file di un rilascio e poi la cartella. Per nome, non tutto quello che c'è: se dentro
 /// resta un file di altri, resta anche la cartella.
-fn svuota(cartella: &Path) {
+pub(crate) fn svuota(cartella: &Path) {
     for nome in FILE.into_iter().chain([MANIFEST, FIRMA]) {
         let _ = std::fs::remove_file(cartella.join(nome));
         let _ = std::fs::remove_file(parte(cartella, nome));
@@ -423,5 +441,20 @@ mod test {
         std::fs::write(base.path().join(FILE[0]), "x").unwrap();
         assert_eq!(cliente(&s).scarica_zip(&firmato(&r), base.path()), Err(ErroreAggiornamento::NonValido));
         assert_eq!(dentro(base.path()), [FILE[0]]);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn spazio_libero_vero() {
+        use std::os::windows::ffi::OsStrExt;
+        let base = tempfile::tempdir().unwrap();
+        let liberi = spazio_libero(base.path()).unwrap();
+        // Libero, non quello del disco intero: qualcosa di occupato c'è sempre.
+        let largo: Vec<u16> = base.path().as_os_str().encode_wide().chain([0]).collect();
+        let mut intero = 0;
+        // SAFETY: percorso terminato da zero e un solo u64 valido; gli altri due puntatori possono mancare.
+        unsafe { windows_sys::Win32::Storage::FileSystem::GetDiskFreeSpaceExW(largo.as_ptr(), std::ptr::null_mut(), &mut intero, std::ptr::null_mut()) };
+        assert!(0 < liberi && liberi < intero, "{liberi} di {intero}");
+        assert_eq!(spazio_libero(&base.path().join("manca")), None);
     }
 }

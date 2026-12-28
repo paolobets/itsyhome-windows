@@ -157,6 +157,7 @@ dependencies = [
  "tempfile",
  "ureq",
  "url",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]

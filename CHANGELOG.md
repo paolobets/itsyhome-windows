@@ -9,6 +9,14 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 > **Nota sul trasporto di M3.** Le sezioni «Task 1», «Task 2», «Task 4», «Task 6» e «Task 7» qui sotto raccontano il primo giro, con hook HTTP su `127.0.0.1`, porta, codice segreto, variabile `ISOLA_HOOK_TOKEN`, `assistente --barra-stato` e «Rigenera il codice». **Nulla di tutto ciò è mai stato rilasciato**: i Task 7A/7B (18/11) lo hanno sostituito con l'aiutante `isola-hook.exe` e un tubo con nome riservato all'utente (spec M3 §10). Le sezioni restano come storia.
 
+### Added (H4, Task 3: scambio dei file e ritorno)
+- **Scambio con ritorno** in `aggiornamento`: prima di toccare i file si rifanno firma e impronte sul disco; i file tolti restano in `.precedente`, `assistente.exe` è l'ultimo. Un errore a metà rimette tutto com'era; dopo uno spegnimento lo fa l'avvio seguente, o riconosce che lo scambio era completo.
+- **Sorvegliante**: avvia la versione nuova e aspetta che dica di essere sana. Se esce, tace o non parte la ferma, rimette quella di prima e non la ripropone.
+- **Ritorno manuale**: la versione precedente si riverifica e si rimette con lo stesso scambio.
+- **`aggiornamento.json`** con lettura tollerante e chiavi sconosciute conservate; riconosciute le copie di sviluppo e le cartelle non scrivibili; spazio libero su disco.
+- **Le prove che avviano o sostituiscono eseguibili girano solo su GitHub Actions**: su questo PC l'antivirus ha preso per malevola una sonda simile.
+- **Isola non lo usa ancora**: nessun aggiornamento si installa in questo passo.
+
 ### Added (H4, Task 2: rete e scaricamento)
 - **Client a elenco chiuso** in `aggiornamento`: solo letture, solo verso GitHub (elenco dei rilasci, manifest, firma, i tre eseguibili e lo zip), indirizzi costruiti da noi. HTTPS, nessun proxy, nessun token; reindirizzamenti al più 3, solo verso i tre host ammessi. Elenco fino a 1 MB, scadenza 20 s; 15 minuti per tutti i file.
 - **Un manifest autentico sotto il tag di un'altra versione si rifiuta.**
