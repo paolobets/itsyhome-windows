@@ -325,6 +325,7 @@ dependencies = [
 name = "assistente"
 version = "3.0.0"
 dependencies = [
+ "aggiornamento",
  "api-claude",
  "api-google",
  "auto-launch",

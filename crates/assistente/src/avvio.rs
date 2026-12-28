@@ -19,8 +19,7 @@ pub fn cartelle(var: Option<OsString>) -> (PathBuf, Option<PathBuf>) {
 
 /// La cartella dei dati locali (H1, Task 8; P20): lo storico dei lavori di Claude. Con la variabile
 /// di prova la stessa cartella di prova (una prova non tocca mai `%LOCALAPPDATA%`); senza, quella
-/// dei dati locali di isola (non Roaming: D20). Solo su Windows c'è chi la usa.
-#[cfg(any(windows, test))]
+/// dei dati locali di isola (non Roaming: D20). Ci sta anche `aggiornamento.json` (H4).
 pub fn cartella_locale(var: Option<OsString>) -> PathBuf {
     match var.filter(|v| !v.is_empty()) {
         Some(v) => PathBuf::from(v),

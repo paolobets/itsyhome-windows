@@ -9,6 +9,19 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 > **Nota sul trasporto di M3.** Le sezioni «Task 1», «Task 2», «Task 4», «Task 6» e «Task 7» qui sotto raccontano il primo giro, con hook HTTP su `127.0.0.1`, porta, codice segreto, variabile `ISOLA_HOOK_TOKEN`, `assistente --barra-stato` e «Rigenera il codice». **Nulla di tutto ciò è mai stato rilasciato**: i Task 7A/7B (18/11) lo hanno sostituito con l'aiutante `isola-hook.exe` e un tubo con nome riservato all'utente (spec M3 §10). Le sezioni restano come storia.
 
+### Added (H4, Task 4: avvio, uscita e istanza unica)
+- **All'avvio**, prima di ogni finestra, isola chiude lo scambio rimasto aperto e installa la versione lasciata per il prossimo avvio. Il segnaposto si toglie prima di scambiare: un tentativo solo, mai un ciclo. Se la versione nuova non resta, parte quella di prima.
+- **All'uscita**, se è stato chiesto, installa a servizi spenti e a istanza unica lasciata; se la versione nuova non resta riavvia isola, che dagli argomenti sa quale versione non è rimasta e perché.
+- **L'istanza unica si lascia e si riprende.** Un doppio clic durante uno scambio esce senza toccare niente.
+- **«Sono sana»**: la versione nuova lo dice 20 secondi dopo che si vede la pillola, se ha letto le impostazioni e, con Claude collegato, se il suo tubo è in ascolto. «Esci» in quel tempo vale «sana». Finché è in prova non scrive `aggiornamento.json`.
+- **Se la versione nuova non si lascia fermare** quella di prima parte lo stesso: per un po' possono esserci due isole, mai nessuna.
+- **Uno scambio per volta**, anche fra processi: un blocco su `aggiornamento.lock`, che il sistema toglie se chi lo tiene muore.
+- **Ancora spento**: senza chiavi pubbliche, in prova e per le copie di sviluppo non si legge e non si scrive niente. Le voci e i pulsanti arrivano col Task 5.
+
+### Fixed (H4, Task 4)
+- I resti di uno scaricamento interrotto si tolgono prima di controllare lo spazio su disco.
+- Un file estraneo al posto di uno da rimettere tiene aperto lo scambio, anche se le rinomine sono riuscite.
+
 ### Added (H4, Task 3: scambio dei file e ritorno)
 - **Scambio con ritorno** in `aggiornamento`: prima di toccare i file si rifanno firma e impronte sul disco; i file tolti restano in `.precedente`, `assistente.exe` è l'ultimo. Un errore a metà rimette tutto com'era; dopo uno spegnimento lo fa l'avvio seguente, o riconosce che lo scambio era completo.
 - **Sorvegliante**: avvia la versione nuova e aspetta che dica di essere sana. Se esce, tace o non parte la ferma, rimette quella di prima e non la ripropone.

@@ -13,6 +13,8 @@ claude-hook = { path = "../claude-hook" }
 api-claude = { path = "../api-claude" }
 # Google (H3): calendario, etichette di Gmail e accesso; da qui viene anche il tipo `Segreto`.
 api-google = { path = "../api-google" }
+# Aggiornamento firmato (H4): verifica, scambio dei file, sorvegliante.
+aggiornamento = { path = "../aggiornamento" }
 # Le funzioni di serie di Slint meno `renderer-femtovg`: qui disegna solo Skia software, e femtovg
 # porterebbe wgpu e naga (compilazioni ed eseguibile più grandi) senza essere mai usato.
 slint = { version = "=1.18.1", default-features = false, features = ["std", "backend-default", "renderer-software", "accessibility", "compat-1-2", "system-tray", "renderer-skia", "unstable-winit-030", "raw-window-handle-06"] }
@@ -126,6 +128,8 @@ auto-launch = "0.6"
 
 [dev-dependencies]
 tempfile = "3"
+# Gli aiuti delle prove con processi veri, che girano solo su GitHub Actions (H4, Task 4).
+aggiornamento = { path = "../aggiornamento", features = ["prove"] }
 # Solo nei test del collegamento (costruire e rileggere `settings.json` di prova); stessa versione di claude-hook.
 serde_json = { version = "1", features = ["preserve_order"] }
 # Backend di prova di Slint: crea pillola, pannello e Impostazioni nei test, senza finestre

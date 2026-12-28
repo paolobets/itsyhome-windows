@@ -2139,7 +2139,7 @@ impl Ponte {
 }
 
 #[cfg(test)]
-mod test {
+pub(crate) mod test {
     use super::*;
     use casa_core::config::Extra;
     use crate::attenzione::Livello;
@@ -2544,7 +2544,7 @@ mod test {
 
     /// Una configurazione con un nome di tubo unico (mai quello vero) che accetta questo processo.
     #[cfg(windows)]
-    fn config_di_prova() -> ConfigTubo {
+    pub(crate) fn config_di_prova() -> ConfigTubo {
         use std::sync::atomic::AtomicU64;
         static N: AtomicU64 = AtomicU64::new(0);
         let t = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos());

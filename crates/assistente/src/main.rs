@@ -70,11 +70,24 @@ fn umore_forzato(mut argomenti: impl Iterator<Item = String>) -> Option<Umore> {
 }
 
 fn main() -> Result<(), slint::PlatformError> {
+    use sistema::aggiorna::{self, Inizio};
+    let argomenti: Vec<String> = std::env::args().skip(1).collect();
+    let cartella_prova = std::env::var_os(avvio::VAR_CARTELLA);
     // Istanza unica: se ce n'è già una, la si avvisa (apre il pannello) e si esce subito.
-    let nome_istanza = sistema::istanza::nome(std::env::var_os(avvio::VAR_CARTELLA).as_deref());
-    let Some(istanza) = sistema::istanza::prendi(&nome_istanza) else {
+    let nome_istanza = sistema::istanza::nome(cartella_prova.as_deref());
+    let Some(istanza) = aggiorna::prendi_istanza(&nome_istanza, &argomenti) else {
         return Ok(());
     };
+    // L'aggiornamento (H4), prima di ogni finestra: uno scambio rimasto a metà, o la versione lasciata
+    // per questo avvio. `None`: questa copia non si aggiorna, e da qui in poi non cambia niente.
+    let aggiornamento = aggiorna::Contesto::di_questa_copia(cartella_prova.as_deref());
+    let installa = |v| aggiornamento.as_ref().expect("si installa solo con un contesto").installa(v);
+    let di_nuovo = |comunque| aggiorna::di_nuovo(&nome_istanza, comunque);
+    // `non_riuscito` lo dirà il ponte (H4, Task 5).
+    let Inizio::Parti { mut istanza, non_riuscito: _ } = aggiorna::inizia(aggiornamento.as_ref(), &argomenti, istanza, installa, di_nuovo) else {
+        return Ok(());
+    };
+    let sano = Rc::new(aggiorna::Sano::nuovo(&argomenti, cartella_prova.as_deref()));
 
     slint::BackendSelector::new()
         .backend_name("winit".into())
@@ -144,7 +157,6 @@ fn main() -> Result<(), slint::PlatformError> {
     // Le misure della pillola in Rust (finestre.rs) e in Slint coincidono: lo controlla il test
     // `test_ui::misure_slint_e_rust`, in `cargo test` e senza finestre.
 
-    let argomenti: Vec<String> = std::env::args().skip(1).collect();
     let forzato = umore_forzato(argomenti.iter().cloned());
     let cervello = Rc::new(RefCell::new(Cervello::new(Instant::now())));
     let ponte = ponte::collega(casa.clone(), segreti, &pillola, cervello, forzato, errore_import);
@@ -272,7 +284,22 @@ fn main() -> Result<(), slint::PlatformError> {
     casa.connetti_attivo();
     // Il ciclo eventi vive anche senza finestre visibili (pillola nascosta da uno schermo intero
     // a pannello chiuso): finisce solo con «Esci» (menu «⋯» del pannello o della tray).
-    let esito = pillola.show().and_then(|_| slint::run_event_loop_until_quit());
+    let esito = pillola.show().and_then(|_| {
+        // Dopo un aggiornamento: a 20 secondi da qui la versione nuova dice di essere sana, se lo è.
+        if sano.atteso() {
+            let sano = sano.clone();
+            slint::Timer::single_shot(aggiorna::PRIMA_DI_DIRSI_SANA, move || {
+                if ponte::ponte().is_some_and(|p| p.sta_bene()) {
+                    sano.pronta();
+                }
+            });
+        }
+        slint::run_event_loop_until_quit()
+    });
+    // Il ciclo eventi finisce senza errori solo con «Esci», che durante quella prova vale «sana».
+    if esito.is_ok() {
+        sano.all_uscita();
+    }
     // Sempre, anche se mostrare la pillola o il ciclo eventi non sono riusciti. In ordine:
     // servizi (tray, scorciatoie), finestra di gestione (processo raccolto), ponte, pannello; il `CasaService` si chiude qui, con il suo
     // thread ancora vivo, quando `casa` esce di scena.
@@ -291,6 +318,17 @@ fn main() -> Result<(), slint::PlatformError> {
     sorgenti_lati::spegni();
     drop(apertura);
     let _ = pillola.hide();
+    // «Installa»: quando di isola non resta niente, istanza unica compresa. Se la versione nuova non
+    // resta, si riavvia quella che c'è nella cartella.
+    if let (Some(v), Some(aggiornamento)) = (aggiorna::richiesta(), &aggiornamento) {
+        drop(ponte_prova);
+        drop(pillola);
+        drop(casa);
+        istanza.rilascia();
+        if let Some(argomenti) = aggiorna::argomenti_di_riavvio(v, aggiornamento.installa(v)) {
+            aggiornamento.riavvia(&argomenti);
+        }
+    }
     esito
 }
 

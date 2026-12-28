@@ -140,6 +140,11 @@ impl CasaService {
         self.store.non_letta()
     }
 
+    /// All'avvio il file delle impostazioni c'era ma era rovinato, ed è stato messo da parte.
+    pub fn impostazioni_rovinate(&self) -> bool {
+        self.store.rovinata()
+    }
+
     /// Il registro diagnostico (spento se non acceso all'avvio).
     pub fn diagnosi(&self) -> &Diagnosi {
         &self.diagnosi

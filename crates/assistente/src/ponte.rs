@@ -1477,6 +1477,14 @@ impl Ponte {
         &self.casa
     }
 
+    /// Dopo un aggiornamento: se questa versione può dirsi sana (H4). Impostazioni messe da parte come
+    /// rovinate contano come non lette: la versione di prima le leggeva.
+    pub fn sta_bene(&self) -> bool {
+        let letta = !self.casa.impostazioni_non_lette() && !self.casa.impostazioni_rovinate();
+        let collegato = self.casa.con_config(|c| c.claude.collegato);
+        crate::sistema::aggiorna::sta_bene(letta, collegato, self.claude_ascolto.borrow().is_some())
+    }
+
     fn ricevi(&self, evento: CasaEvento) {
         let ora = Instant::now();
         match evento {
@@ -4100,6 +4108,44 @@ pub(crate) mod test {
         let cervello = Rc::new(RefCell::new(Cervello::new(Instant::now())));
         let p = collega(casa, segreti, &pillola, cervello, None, None);
         (Spegni, p, pillola, arrivati)
+    }
+
+    /// H4: la versione nuova si dice sana solo se ha letto le impostazioni, e se il tubo di Claude c'è
+    /// quando Claude è collegato.
+    #[test]
+    fn sta_bene_se_ha_letto_e_ascolta() {
+        let vuota = tempfile::tempdir().unwrap();
+        let (_spegni, p, _pillola, _a) = ponte_su(vuota.path());
+        assert!(p.sta_bene());
+        p.casa.aggiorna_config(|c| c.claude.collegato = true);
+        assert!(!p.sta_bene(), "collegato, e nessun tubo");
+        #[cfg(windows)]
+        {
+            con_claude::avvia_con(&p, con_claude::test::config_di_prova());
+            assert!(p.sta_bene());
+            con_claude::spegni();
+        }
+        let non_letta = cartella_non_letta();
+        let (_spegni, p, _pillola, _a) = ponte_su(non_letta.path());
+        assert!(!p.sta_bene(), "non letta");
+        let rovinata = tempfile::tempdir().unwrap();
+        std::fs::write(rovinata.path().join("assistente.json"), "{ rotto").unwrap();
+        let (_spegni, p, _pillola, _a) = ponte_su(rovinata.path());
+        assert!(!p.sta_bene(), "rovinata");
+    }
+
+    /// H4: `main` installa solo quando di isola non resta niente. Lasciati ponte e pillola, nessuno tiene
+    /// più il servizio della casa, e il suo thread finisce.
+    #[test]
+    fn dopo_lo_spegnimento_la_casa_e_libera() {
+        let cartella = tempfile::tempdir().unwrap();
+        let (_spegni, p, pillola, _a) = ponte_su(cartella.path());
+        let casa = Rc::downgrade(&p.casa);
+        con_claude::spegni();
+        spegni();
+        drop(p);
+        drop(pillola);
+        assert_eq!(casa.strong_count(), 0);
     }
 
     /// Titolo e dettaglio delle voci sulle impostazioni in Coda.

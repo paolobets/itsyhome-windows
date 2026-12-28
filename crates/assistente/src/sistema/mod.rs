@@ -1,4 +1,4 @@
-//! Servizi di sistema: istanza unica, menu dell'isola e icona nella barra, scorciatoie globali,
+//! Servizi di sistema: istanza unica, avvio e uscita per l'aggiornamento (`aggiorna`), menu dell'isola e icona nella barra, scorciatoie globali,
 //! avvio con il sistema, notifiche, schermo intero, inattività, modalità «ritirata» (spec §3bis),
 //! apertura dei collegamenti nel browser predefinito e delle pagine di Windows, Wi-Fi, Bluetooth e
 //! icona della rete (`radio`), batteria dei dispositivi Bluetooth (`batterie_bt`), terminale di una
@@ -8,6 +8,7 @@
 //! pillola con un solo timer da 5 s più sveglie singole, e un sondaggio del mouse (100 ms) solo
 //! mentre la pillola è ritirata.
 
+pub mod aggiorna;
 pub mod percorso;
 // Gli appunti per «Copia richiesta» dello storico (H1, Task 8): servono solo allo storico, che
 // esiste solo su Windows (e nei test, col finto).
