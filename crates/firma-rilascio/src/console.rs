@@ -18,12 +18,16 @@
 //!   (https://learn.microsoft.com/en-us/windows/console/readconsole). Che cosa restituisca con Ctrl+C la
 //!   pagina non lo dice: qui una riga senza Invio, anche vuota, vale «annullato».
 
+use std::io::IsTerminal;
 use zeroize::Zeroizing;
 
 /// Con chi parla lo strumento: la console, o una finta nelle prove.
 pub trait Console {
     /// Fa la domanda e legge una riga senza mostrarla.
     fn frase(&self, domanda: &str) -> Result<Zeroizing<String>, String>;
+    /// Fa la domanda e legge una riga, che si vede. Solo da una console: niente deve poter confermare al
+    /// posto di chi c'è davanti.
+    fn conferma(&self, domanda: &str) -> Result<String, String>;
     /// Errore se la riga non si è potuta scrivere.
     fn dici(&self, riga: &str) -> Result<(), String>;
 }
@@ -147,6 +151,16 @@ impl Console for ConsoleVera {
         Err("isola-firma legge la frase segreta solo su Windows.".to_owned())
     }
 
+    fn conferma(&self, domanda: &str) -> Result<String, String> {
+        if !std::io::stdin().is_terminal() {
+            return Err("La conferma si scrive a mano in una finestra di terminale.".to_owned());
+        }
+        scrivi(&mut std::io::stderr(), &format!("{domanda} ")).map_err(|_| NON_SCRITTA)?;
+        let mut riga = String::new();
+        std::io::stdin().read_line(&mut riga).map_err(|_| "Non riesco a leggere dalla console.")?;
+        Ok(riga)
+    }
+
     fn dici(&self, riga: &str) -> Result<(), String> {
         scrivi(&mut std::io::stdout(), &format!("{riga}\n")).map_err(|_| NON_SCRITTA.to_owned())
     }
@@ -228,6 +242,9 @@ pub(crate) mod test {
     #[derive(Default)]
     pub struct ConsoleFinta {
         pub frasi: RefCell<VecDeque<String>>,
+        /// Quello che si scrive alla conferma, e le domande fatte.
+        pub conferma: String,
+        pub conferme: RefCell<Vec<String>>,
         pub domande: RefCell<Vec<String>>,
         pub righe: RefCell<Vec<String>>,
         /// Dopo queste righe l'uscita è chiusa.
@@ -248,6 +265,11 @@ pub(crate) mod test {
         fn frase(&self, domanda: &str) -> Result<Zeroizing<String>, String> {
             self.domande.borrow_mut().push(domanda.to_owned());
             self.frasi.borrow_mut().pop_front().map(Zeroizing::new).ok_or_else(|| ANNULLATO.to_owned())
+        }
+
+        fn conferma(&self, domanda: &str) -> Result<String, String> {
+            self.conferme.borrow_mut().push(domanda.to_owned());
+            Ok(format!("{}\r\n", self.conferma))
         }
 
         fn dici(&self, riga: &str) -> Result<(), String> {

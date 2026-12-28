@@ -1,0 +1,30 @@
+# Verifica un rilascio di isola (v3) appena pubblicato: scarica i file, controlla firma, impronte, contenuto
+# dello zip e nomi, con lo stesso codice di isola. Non scrive niente e non ha segreti: se è rosso, il rilascio
+# si guarda e si ritira a mano (docs/RILASCIO.md).
+name: verifica rilascio
+
+on:
+  release:
+    types: [published]
+
+permissions:
+  contents: read
+
+jobs:
+  verifica:
+    # I rilasci della v2 non hanno un manifest firmato.
+    if: startsWith(github.ref_name, 'v3.')
+    runs-on: windows-latest
+    timeout-minutes: 30
+    env:
+      # Il nome del tag passa dall'ambiente: dentro lo script sarebbe codice.
+      TAG: ${{ github.ref_name }}
+    steps:
+      # Il codice è quello del tag, chiavi pubbliche comprese. Nessun'altra azione e nessun file riusato da
+      # altre corse: Rust sul runner c'è già.
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Firma, impronte e file del rilascio
+        run: cargo run --release --locked -p firma-rilascio -- verifica "$env:TAG" --evento "$env:GITHUB_EVENT_PATH"

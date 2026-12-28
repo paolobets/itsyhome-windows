@@ -125,7 +125,6 @@ impl ChiavePrivata {
     }
 
     /// La firma dei byte esatti, in base64 e con l'a capo finale.
-    #[cfg_attr(not(test), allow(dead_code))] // tolto in H4, Task 7
     pub fn firma(&self, byte: &[u8]) -> String {
         format!("{}\n", STANDARD.encode(Coppia::di(&self.seme).0.sign(byte)))
     }
@@ -221,6 +220,13 @@ fn chiudi(k: &ChiavePrivata, frase: &str, costo: Parametri) -> Result<Vec<u8>, S
         cifrato: STANDARD.encode([&seme[..], &etichetta[..]].concat()),
     };
     serde_json::to_vec(&busta).map_err(|_| "Non riesco a scrivere il file della chiave.".to_owned())
+}
+
+/// La chiave pubblica scritta nel file. Senza la frase non è autenticata: serve a fermarsi prima di una
+/// compilazione lunga, e dopo decide `decifra`.
+pub fn pubblica_dichiarata(file: &[u8]) -> Result<[u8; 32], ErroreChiave> {
+    let b: Busta = serde_json::from_slice(file).map_err(|_| ErroreChiave::Formato)?;
+    esatti(&b.pubblica)
 }
 
 /// La chiave del file. `costo` è `Parametri::VERI`, tranne nelle prove: un file con altri parametri è

@@ -11,7 +11,7 @@ use serde::Deserialize;
 use std::collections::HashSet;
 
 /// La lunghezza massima delle note, in caratteri.
-const NOTE_MASSIME: usize = 500;
+pub const NOTE_MASSIME: usize = 500;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct FileManifest {
@@ -193,7 +193,7 @@ fn data(s: &str) -> bool {
 /// Le note pronte da mostrare: su una riga, senza caratteri invisibili, senza le parole con un
 /// collegamento (`://` di qualunque schema, o `www.`), al più `NOTE_MASSIME` caratteri. La pulizia viene prima della ricerca dei
 /// collegamenti: un carattere invisibile in mezzo a `http` non deve nasconderlo.
-fn ripulite(note: &str) -> String {
+pub fn ripulite(note: &str) -> String {
     let parole: Vec<String> = gestione_protocollo::testo_pulito(note)
         .split(' ')
         .filter(|p| {

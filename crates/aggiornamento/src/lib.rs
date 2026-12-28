@@ -25,9 +25,9 @@ pub mod stato;
 pub mod versione;
 
 pub use chiavi::CHIAVI;
-pub use client::{finto, github, Client, Elenco, ErroreAggiornamento, ErroreRete};
+pub use client::{finto, github, Client, Elenco, ErroreAggiornamento, ErroreRete, REPO};
 pub use impronta::{impronta_file, ErroreFile};
-pub use manifest::{ammessa, verifica, ErroreManifest, FileManifest, Firmato, Manifest, NonAmmessa};
+pub use manifest::{ammessa, ripulite, verifica, ErroreManifest, FileManifest, Firmato, Manifest, NonAmmessa, NOTE_MASSIME};
 pub use scambio::{
     di_sviluppo, prepara_ritorno, pulisci, riprendi, scrivibile, togli_pronta, verifica_cartella, Cartelle, ErroreScambio, EsitoInstalla, Installazione, Rinomina, RinominaVera, Ripresa,
 };
@@ -82,8 +82,12 @@ pub mod prova {
 
         /// Con questi tre eseguibili, nell'ordine di `FILE`.
         pub fn con_file(versione: &str, file: [Vec<u8>; 3]) -> Rilascio {
+            Rilascio::con_zip(versione, file, vec![9; 3_000])
+        }
+
+        /// Anche con questi byte al posto dello zip.
+        pub fn con_zip(versione: &str, file: [Vec<u8>; 3], zip: Vec<u8>) -> Rilascio {
             let versione = Versione::leggi(versione).unwrap();
-            let zip = vec![9; 3_000];
             let voce = |nome: &str, byte: &[u8]| {
                 let impronta: String = ring::digest::digest(&ring::digest::SHA256, byte).as_ref().iter().map(|b| format!("{b:02x}")).collect();
                 serde_json::json!({ "nome": nome, "dimensione": byte.len(), "sha256": impronta })

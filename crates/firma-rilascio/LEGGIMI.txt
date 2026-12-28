@@ -1,0 +1,36 @@
+isola per Windows (x64)
+=======================
+
+INSTALLARE
+
+1. Scompatta tutti i file di questo zip in
+       %LOCALAPPDATA%\Programs\isola\
+   (incolla il percorso nella barra degli indirizzi di Esplora file; se la
+   cartella «isola» non c'è, creala). I tre programmi devono restare insieme.
+2. Avvia assistente.exe. Non servono diritti di amministratore.
+
+Se Windows dice che manca VCRUNTIME140.dll o MSVCP140.dll, installa
+«Microsoft Visual C++ Redistributable» x64 dal sito di Microsoft e riprova.
+
+SE COMPARE L'AVVISO DI SmartScreen
+
+La prima volta Windows può dire «PC protetto da Windows». Scegli
+«Ulteriori informazioni» e poi «Esegui comunque».
+Compare perché i programmi non hanno un certificato a pagamento che dica a
+Windows chi li pubblica, e perché li scarica ancora poca gente. Per questo
+prendi lo zip solo da
+    https://github.com/paolobets/itsyhome-windows/releases
+Se lo hai avuto da un'altra parte, non proseguire.
+
+TOGLIERE
+
+Per toglierla:
+1. in Impostazioni › Claude scegli «Scollega», se avevi collegato Claude Code;
+   scollega anche Google, se lo usavi;
+2. in Impostazioni › Sistema spegni «Avvia con il sistema»;
+3. scegli «Esci» dal menu «⋯» in alto a destra nel pannello;
+4. cancella la cartella %LOCALAPPDATA%\Programs\isola
+Le impostazioni restano in %APPDATA%\itsyhome\assistente e i dati in
+%LOCALAPPDATA%\itsyhome\assistente: cancella anche quelle cartelle se non ti
+servono più. Le chiavi di accesso salvate sono in Gestione credenziali di
+Windows, col nome «itsyhome».

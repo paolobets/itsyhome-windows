@@ -3,8 +3,22 @@
 //! È lo stesso codice di isola (`aggiornamento`), più lo zip, che isola non scarica. La rete la usa solo
 //! quel client, coi suoi limiti. Un tag diventa una `Versione` prima di ogni altra cosa: né gli indirizzi
 //! né i percorsi contengono mai il testo scritto da chi usa lo strumento.
+//!
+//! **Il contenuto dello zip** si confronta coi file firmati, perché la sua impronta dice solo che è quello
+//! firmato, non che dentro ci siano i file giusti. Lo legge il `tar.exe` di Windows (D13), senza scrivere
+//! niente sul disco: prima l'elenco dei nomi, che deve essere proprio quello atteso (quindi niente `..`,
+//! percorsi assoluti o nomi ripetuti), poi ogni file sull'uscita, confrontato con dimensione e SHA-256.
+//!
+//! **I nomi dei file su GitHub** devono essere i sei attesi: uno in più non è firmato da nessuno, e chi
+//! scarica a mano non lo può sapere. In CI vengono dal file dell'evento (`GITHUB_EVENT_PATH`,
+//! https://docs.github.com/en/actions/reference/workflows-and-actions/variables, letta il 28/12/2026),
+//! fotografati alla pubblicazione: senza token le richieste all'API sono 60 l'ora per indirizzo, e quelli
+//! dei runner sono condivisi. Altrimenti si chiedono a GitHub.
 
-use aggiornamento::{impronta_file, scarica, spazio_libero, verifica_cartella, Client, ErroreAggiornamento, Firmato, Versione, FIRMA, MANIFEST};
+use crate::rilascia::LEGGIMI;
+use crate::strumenti::{chiedi, pulito, Programma, Strumenti};
+use aggiornamento::{impronta_file, nome_zip, scarica, spazio_libero, verifica_cartella, Client, ErroreAggiornamento, Firmato, Versione, FILE, FIRMA, MANIFEST};
+use serde::Deserialize;
 use std::path::{Path, PathBuf};
 
 /// Quello che si verifica.
@@ -36,6 +50,83 @@ pub struct Verificato {
     pub firmato: Firmato,
     /// Che cos'altro c'è lì accanto, e non si è controllato.
     pub altri: Vec<String>,
+    /// Il commit scritto nel manifest, se c'è.
+    pub commit: Option<String>,
+}
+
+pub fn sha256(byte: &[u8]) -> [u8; 32] {
+    ring::digest::digest(&ring::digest::SHA256, byte).as_ref().try_into().expect("32 byte")
+}
+
+pub fn esadecimale(byte: &[u8]) -> String {
+    byte.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+/// I nomi dei file di un rilascio, tutti e solo loro.
+pub fn nomi(trovati: &[String], v: Versione) -> Result<(), String> {
+    let zip = nome_zip(v);
+    let attesi: Vec<&str> = FILE.into_iter().chain([zip.as_str(), MANIFEST, FIRMA]).collect();
+    let estranei: Vec<String> = trovati.iter().filter(|n| !attesi.contains(&n.as_str())).map(|n| pulito(n)).collect();
+    if !estranei.is_empty() {
+        return Err(format!("Nel rilascio su GitHub c'è un file che non dovrebbe esserci: {}.", estranei.join(", ")));
+    }
+    if let Some(manca) = attesi.iter().find(|a| trovati.iter().filter(|n| n == *a).count() != 1) {
+        return Err(format!("Nel rilascio su GitHub {manca} manca, o c'è più volte."));
+    }
+    Ok(())
+}
+
+/// I nomi dei file dal file dell'evento `release` di GitHub Actions, se è quello di `v`.
+pub fn nomi_dall_evento(file: &Path, v: Versione) -> Result<Vec<String>, String> {
+    #[derive(Deserialize)]
+    struct Evento {
+        release: Rilascio,
+    }
+    #[derive(Deserialize)]
+    struct Rilascio {
+        tag_name: String,
+        assets: Vec<Asset>,
+    }
+    #[derive(Deserialize)]
+    struct Asset {
+        name: String,
+    }
+    let byte = std::fs::read(file).map_err(|e| format!("Non riesco a leggere il file dell'evento: {e}"))?;
+    let e: Evento = serde_json::from_slice(&byte).map_err(|_| "Il file dell'evento non è quello di un rilascio.")?;
+    if e.release.tag_name != v.tag() {
+        return Err("Il file dell'evento è di un altro rilascio.".to_owned());
+    }
+    Ok(e.release.assets.into_iter().map(|a| a.name).collect())
+}
+
+/// Il massimo per `LEGGIMI.txt`.
+const TETTO_LEGGIMI: usize = 64 * 1024;
+
+/// Nello zip `nome` di `cartella` ci sono proprio i file `attesi` (nome, dimensione e SHA-256) e
+/// `LEGGIMI.txt`, con questo testo se lo si sa.
+pub fn zip(s: &dyn Strumenti, cartella: &Path, nome: &str, attesi: &[(&str, u64, String)], leggimi: Option<&[u8]>) -> Result<(), String> {
+    const CHE_COSA: &str = "Guardare nello zip";
+    let elenco = chiedi(s, Programma::Tar, &["-tf", nome], cartella, CHE_COSA)?;
+    let elenco = String::from_utf8_lossy(&elenco);
+    let mut dentro: Vec<&str> = elenco.lines().collect();
+    let mut giusti: Vec<&str> = attesi.iter().map(|a| a.0).chain([LEGGIMI]).collect();
+    dentro.sort_unstable();
+    giusti.sort_unstable();
+    if dentro != giusti {
+        return Err(format!("Il rilascio non è verificato: dentro {nome} non ci sono proprio i file attesi."));
+    }
+    let leggi = |file: &str| chiedi(s, Programma::Tar, &["-xOf", nome, file], cartella, CHE_COSA);
+    for (file, dimensione, impronta) in attesi {
+        let byte = leggi(file)?;
+        if byte.len() as u64 != *dimensione || esadecimale(&sha256(&byte)) != *impronta {
+            return Err(format!("Il rilascio non è verificato: {file} dentro {nome} non è quello firmato."));
+        }
+    }
+    let suo = leggi(LEGGIMI)?;
+    if suo.is_empty() || suo.len() > TETTO_LEGGIMI || leggimi.is_some_and(|atteso| suo != atteso) {
+        return Err(format!("Il rilascio non è verificato: {LEGGIMI} dentro {nome} non è quello atteso."));
+    }
+    Ok(())
 }
 
 /// Da dove vengono i file verificati, da dire a chi usa lo strumento. `omonima`: c'è una cartella che si
@@ -74,20 +165,27 @@ fn altri(cartella: &Path, firmato: &Firmato) -> Result<Vec<String>, String> {
     Ok(nomi)
 }
 
-/// Tutto il rilascio in `cartella`: manifest, firma, i tre eseguibili e lo zip.
-pub fn cartella(cartella: &Path, chiavi: &[[u8; 32]]) -> Result<Verificato, String> {
+/// Tutto il rilascio in `cartella`: manifest, firma, i tre eseguibili, lo zip e ciò che contiene.
+pub fn cartella(cartella: &Path, chiavi: &[[u8; 32]], s: &dyn Strumenti) -> Result<Verificato, String> {
     let firmato = verifica_cartella(cartella, chiavi).map_err(non_va)?;
-    let zip = &firmato.manifest().zip;
-    if impronta_file(&cartella.join(&zip.nome), zip.dimensione) != Ok(zip.sha256) {
-        return Err(format!("Il rilascio non è verificato: {} manca o non è quello firmato.", zip.nome));
+    let m = firmato.manifest();
+    if impronta_file(&cartella.join(&m.zip.nome), m.zip.dimensione) != Ok(m.zip.sha256) {
+        return Err(format!("Il rilascio non è verificato: {} manca o non è quello firmato.", m.zip.nome));
     }
+    let attesi: Vec<_> = m.file.iter().map(|f| (f.nome.as_str(), f.dimensione, esadecimale(&f.sha256))).collect();
+    zip(s, cartella, &m.zip.nome, &attesi, None)?;
     let altri = altri(cartella, &firmato)?;
-    Ok(Verificato { firmato, altri })
+    let campi: serde_json::Value = serde_json::from_slice(firmato.byte()).unwrap_or_default();
+    let commit = campi["commit"].as_str().map(pulito);
+    Ok(Verificato { firmato, altri, commit })
 }
 
 /// Scarica il rilascio `v` in una cartella nuova dentro `temporanei` e lo verifica lì. La cartella alla
-/// fine non c'è più, tranne che con Ctrl+C.
-pub fn tag(v: Versione, client: &Client, chiavi: &[[u8; 32]], temporanei: &Path) -> Result<Verificato, String> {
+/// fine non c'è più, tranne che con Ctrl+C. `trovati` sono i nomi dei file sulla pagina del rilascio, se si
+/// sanno già; se no si chiedono a GitHub.
+pub fn tag(v: Versione, client: &Client, chiavi: &[[u8; 32]], temporanei: &Path, trovati: Option<Vec<String>>, s: &dyn Strumenti) -> Result<Verificato, String> {
+    let trovati = trovati.map_or_else(|| client.nomi_dei_file(v).map_err(|e| format!("Non so quali file ci sono nel rilascio: {e}.")), Ok)?;
+    nomi(&trovati, v)?;
     let firmato = client.manifest(v, chiavi).map_err(non_va)?;
     let dove = Temporanea::nuova(temporanei)?;
     let zip = firmato.manifest().zip.dimensione;
@@ -96,18 +194,18 @@ pub fn tag(v: Versione, client: &Client, chiavi: &[[u8; 32]], temporanei: &Path)
     scarica(client, &firmato, &dove.0, &liberi).map_err(non_va)?;
     client.scarica_zip(&firmato, &dove.0).map_err(non_va)?;
     // Da capo, da quello che è arrivato sul disco.
-    cartella(&dove.0, chiavi)
+    cartella(&dove.0, chiavi, s)
 }
 
 const TEMPORANEA: &str = "isola-firma-";
 
 /// Una cartella nostra, che cade col valore. Con Ctrl+C il processo si chiude senza passare da `drop`, e la
 /// cartella resta: la ritrova `resti`.
-struct Temporanea(PathBuf);
+pub struct Temporanea(pub PathBuf);
 
 impl Temporanea {
     /// Il nome non si può indovinare, e se la cartella c'è già non va bene: nessuno la può preparare prima.
-    fn nuova(dentro: &Path) -> Result<Temporanea, String> {
+    pub fn nuova(dentro: &Path) -> Result<Temporanea, String> {
         let mut caso = [0; 16];
         crate::chiave::a_caso(&mut caso)?;
         let caso: String = caso.iter().map(|b| format!("{b:02x}")).collect();
@@ -129,6 +227,7 @@ impl Drop for Temporanea {
 #[cfg(test)]
 pub(crate) mod test {
     use super::*;
+    use crate::strumenti::test::{sei_nomi, zip_finto, Finto};
     use aggiornamento::prova::{pubblica, Rilascio, ALTRO_SEME, SEME};
     use aggiornamento::server_finto::{Risposta, ServerFinto};
     use aggiornamento::{finto, nome_zip, FILE};
@@ -144,19 +243,127 @@ pub(crate) mod test {
         std::fs::write(dove.join(FIRMA), &r.firma).unwrap();
     }
 
+    /// Un rilascio finto con uno zip che contiene i suoi file.
+    pub fn rilascio(versione: &str) -> Rilascio {
+        let file = Rilascio::nuovo(versione).file;
+        let zip = zip_finto(&[(FILE[0], &file[0]), (FILE[1], &file[1]), (FILE[2], &file[2]), (LEGGIMI, b"leggimi")]);
+        Rilascio::con_zip(versione, file, zip)
+    }
+
+    /// Il rilascio `v3.1.0` come lo dà l'API, con questi file.
+    fn pagina(nomi: &[String]) -> Risposta {
+        let file: Vec<_> = nomi.iter().map(|n| serde_json::json!({ "name": n })).collect();
+        Risposta::ok(serde_json::json!({ "tag_name": "v3.1.0", "draft": false, "prerelease": false, "assets": file }).to_string())
+    }
+
+    /// Lo zip è quello firmato, ma dentro non ci sono i file firmati: cade lo stesso.
+    #[test]
+    fn contenuto_dello_zip() {
+        let file = Rilascio::nuovo("3.1.0").file;
+        let [a, b, c] = [&file[0][..], &file[1], &file[2]];
+        let (l, buone) = ((LEGGIMI, &b"leggimi"[..]), [(FILE[0], a), (FILE[1], b), (FILE[2], c)]);
+        let [x, y, z] = buone;
+        let grande = vec![b'x'; TETTO_LEGGIMI + 1];
+        type Voci<'a> = Vec<(&'a str, &'a [u8])>;
+        let casi: Vec<(&str, bool, Voci)> = vec![
+            ("buono", true, vec![x, y, z, l]),
+            ("in un altro ordine", true, vec![l, z, y, x]),
+            ("un file diverso", false, vec![x, y, (FILE[2], b), l]),
+            ("un byte in meno", false, vec![x, y, (FILE[2], &c[1..]), l]),
+            ("due scambiati", false, vec![(FILE[0], b), (FILE[1], a), z, l]),
+            ("ripetuto", false, vec![x, y, z, z, l]),
+            ("ripetuto, e uno manca", false, vec![x, y, y, l]),
+            ("uno in più", false, vec![x, y, z, l, ("version.dll", b)]),
+            ("uno che esce", false, vec![x, y, z, l, ("../assistente.exe", c)]),
+            ("uno che esce al posto suo", false, vec![x, y, ("../assistente.exe", c), l]),
+            ("assoluto", false, vec![x, y, ("C:/assistente.exe", c), l]),
+            ("in una cartella", false, vec![x, y, ("isola/assistente.exe", c), l]),
+            ("con altre maiuscole", false, vec![x, y, ("Assistente.exe", c), l]),
+            ("senza LEGGIMI", false, vec![x, y, z]),
+            ("LEGGIMI ripetuto", false, vec![x, y, z, l, l]),
+            ("LEGGIMI vuoto", false, vec![x, y, z, (LEGGIMI, b"")]),
+            ("LEGGIMI enorme", false, vec![x, y, z, (LEGGIMI, &grande)]),
+        ];
+        for (caso, va, voci) in casi {
+            let base = tempfile::tempdir().unwrap();
+            metti(base.path(), &Rilascio::con_zip("3.1.0", file.clone(), zip_finto(&voci)));
+            let esito = cartella(base.path(), &[pubblica(&SEME)], &Finto::solo_tar());
+            assert_eq!(esito.is_ok(), va, "{caso}: {:?}", esito.err());
+        }
+        // Uno zip che non è uno zip, ma firmato; e il testo di LEGGIMI, per chi lo sa.
+        let base = tempfile::tempdir().unwrap();
+        metti(base.path(), &Rilascio::con_zip("3.1.0", file.clone(), vec![9; 3_000]));
+        assert!(cartella(base.path(), &[pubblica(&SEME)], &Finto::solo_tar()).is_err());
+        let r = rilascio("3.1.0");
+        metti(base.path(), &r);
+        let attesi: Vec<_> = FILE.iter().zip(&r.file).map(|(n, b)| (*n, b.len() as u64, esadecimale(&sha256(b)))).collect();
+        let con = |testo| zip(&Finto::solo_tar(), base.path(), &nome_zip(r.versione), &attesi, testo);
+        assert_eq!((con(None), con(Some(b"leggimi"))), (Ok(()), Ok(())));
+        assert!(con(Some(b"un altro")).is_err());
+    }
+
+    #[test]
+    fn nomi_dei_file_su_github() {
+        let v = Versione::leggi("3.1.0").unwrap();
+        let sei = sei_nomi();
+        assert_eq!(nomi(&sei, v), Ok(()));
+        let con = |altro: &str| [&sei[..], &[altro.to_owned()]].concat();
+        for altro in ["version.dll", "assistente.exe", "Assistente.exe", "isola-3.0.9-windows-x64.zip", "a\u{1b}[2J.exe"] {
+            let errore = nomi(&con(altro), v).unwrap_err();
+            assert!(!errore.contains('\u{1b}'), "{errore}");
+        }
+        for n in 0..6 {
+            let mut cinque = sei.clone();
+            cinque.remove(n);
+            assert!(nomi(&cinque, v).is_err(), "{}", sei[n]);
+        }
+        assert!(nomi(&sei, Versione::leggi("3.1.1").unwrap()).is_err());
+    }
+
+    /// Un asset estraneo fa cadere la verifica del tag, che i nomi vengano dall'evento o da GitHub.
+    #[test]
+    fn asset_estraneo_fa_cadere_il_tag() {
+        let r = rilascio("3.1.0");
+        let sette = [sei_nomi(), vec!["isola-setup.exe".to_owned()]].concat();
+        let temporanei = tempfile::tempdir().unwrap();
+        for (nomi, sulla_pagina, va) in [(None, sei_nomi(), true), (None, sette.clone(), false), (Some(sette.clone()), sei_nomi(), false), (Some(sei_nomi()), sette, true)] {
+            let dato = r.clone();
+            let s = ServerFinto::avvia(move |q| if q.bersaglio.starts_with("/repos/") { pagina(&sulla_pagina) } else { dato.risposta(&q.bersaglio) });
+            let esito = tag(r.versione, &finto(&s.base()).unwrap(), &[pubblica(&SEME)], temporanei.path(), nomi.clone(), &Finto::solo_tar());
+            assert_eq!(esito.is_ok(), va, "{nomi:?} {:?}", esito.err());
+            // Coi nomi già in mano all'API non si chiede niente.
+            assert_eq!(s.bersagli().iter().any(|b| b.starts_with("/repos/")), nomi.is_none());
+        }
+    }
+
+    #[test]
+    fn nomi_dal_file_dell_evento() {
+        let base = tempfile::tempdir().unwrap();
+        let file = base.path().join("event.json");
+        let v = Versione::leggi("3.1.0").unwrap();
+        assert!(nomi_dall_evento(&file, v).is_err());
+        std::fs::write(&file, r#"{"action":"published","release":{"tag_name":"v3.1.0","assets":[{"name":"a.exe","size":1},{"name":"b"}]},"repository":{}}"#).unwrap();
+        assert_eq!(nomi_dall_evento(&file, v).unwrap(), ["a.exe", "b"]);
+        assert!(nomi_dall_evento(&file, Versione::leggi("3.1.1").unwrap()).is_err(), "un altro rilascio");
+        for no in ["", "{}", r#"{"ref":"refs/heads/x"}"#, r#"{"release":{"tag_name":"v3.1.0"}}"#] {
+            std::fs::write(&file, no).unwrap();
+            assert!(nomi_dall_evento(&file, v).is_err(), "{no}");
+        }
+    }
+
     fn vuota(cartella: &Path) -> bool {
         std::fs::read_dir(cartella).unwrap().next().is_none()
     }
 
     #[test]
     fn verifica_cartella_buona_e_manomessa() {
-        let r = Rilascio::nuovo("3.1.0");
+        let r = rilascio("3.1.0");
         let base = tempfile::tempdir().unwrap();
         let dove = base.path();
         let chiavi = [pubblica(&SEME)];
         metti(dove, &r);
-        assert_eq!(cartella(dove, &chiavi).unwrap().firmato.manifest().versione, r.versione);
-        assert!(cartella(dove, &[pubblica(&ALTRO_SEME)]).is_err(), "un'altra chiave");
+        assert_eq!(cartella(dove, &chiavi, &Finto::solo_tar()).unwrap().firmato.manifest().versione, r.versione);
+        assert!(cartella(dove, &[pubblica(&ALTRO_SEME)], &Finto::solo_tar()).is_err(), "un'altra chiave");
         // Ogni file, zip compreso: un byte diverso, uno in più, o il file che manca.
         for nome in FILE.into_iter().chain([MANIFEST, FIRMA, &nome_zip(r.versione)]) {
             let file = dove.join(nome);
@@ -168,23 +375,23 @@ pub(crate) mod test {
                     Some(byte) => std::fs::write(&file, byte).unwrap(),
                     None => std::fs::remove_file(&file).unwrap(),
                 }
-                assert!(cartella(dove, &chiavi).is_err(), "{nome} {:?}", byte.map(|b| b.len()));
+                assert!(cartella(dove, &chiavi, &Finto::solo_tar()).is_err(), "{nome} {:?}", byte.map(|b| b.len()));
             }
             std::fs::write(&file, &buono).unwrap();
-            assert!(cartella(dove, &chiavi).is_ok(), "{nome} rimesso");
+            assert!(cartella(dove, &chiavi, &Finto::solo_tar()).is_ok(), "{nome} rimesso");
         }
     }
 
     /// Quello che non è del rilascio non lo fa cadere, ma si dice.
     #[test]
     fn file_in_piu_elencati() {
-        let r = Rilascio::nuovo("3.1.0");
+        let r = rilascio("3.1.0");
         let base = tempfile::tempdir().unwrap();
         metti(base.path(), &r);
-        assert!(cartella(base.path(), &[pubblica(&SEME)]).unwrap().altri.is_empty());
+        assert!(cartella(base.path(), &[pubblica(&SEME)], &Finto::solo_tar()).unwrap().altri.is_empty());
         std::fs::write(base.path().join("version.dll"), "x").unwrap();
         std::fs::create_dir(base.path().join("altra")).unwrap();
-        assert_eq!(cartella(base.path(), &[pubblica(&SEME)]).unwrap().altri, ["altra", "version.dll"]);
+        assert_eq!(cartella(base.path(), &[pubblica(&SEME)], &Finto::solo_tar()).unwrap().altri, ["altra", "version.dll"]);
     }
 
     #[test]
@@ -216,7 +423,7 @@ pub(crate) mod test {
     /// Dal server finto: si scarica tutto, si verifica, e la cartella temporanea non resta.
     #[test]
     fn verifica_un_tag() {
-        let r = Rilascio::nuovo("3.1.0");
+        let r = rilascio("3.1.0");
         let dato = r.clone();
         let temporanei = tempfile::tempdir().unwrap();
         let guarda = temporanei.path().to_owned();
@@ -225,11 +432,11 @@ pub(crate) mod test {
         let v = vista.clone();
         let s = ServerFinto::avvia(move |q| {
             v.lock().unwrap().extend(std::fs::read_dir(&guarda).unwrap().map(|x| x.unwrap().file_name().into_string().unwrap()));
-            dato.risposta(&q.bersaglio)
+            if q.bersaglio.starts_with("/repos/") { pagina(&sei_nomi()) } else { dato.risposta(&q.bersaglio) }
         });
         let client = finto(&s.base()).unwrap();
-        for _ in 0..2 {
-            let v = tag(r.versione, &client, &[pubblica(&SEME)], temporanei.path()).unwrap();
+        for nomi in [None, Some(sei_nomi())] {
+            let v = tag(r.versione, &client, &[pubblica(&SEME)], temporanei.path(), nomi, &Finto::solo_tar()).unwrap();
             assert_eq!(v.firmato.byte(), r.manifest);
             assert!(v.altri.is_empty(), "{:?}", v.altri);
             assert!(vuota(temporanei.path()));
@@ -247,21 +454,21 @@ pub(crate) mod test {
 
     #[test]
     fn verifica_un_tag_che_non_va() {
-        let r = Rilascio::nuovo("3.1.0");
+        let r = rilascio("3.1.0");
         let zip = nome_zip(r.versione);
         let temporanei = tempfile::tempdir().unwrap();
         for guasto in [zip.as_str(), FILE[1], MANIFEST, FIRMA] {
             for codice in [200, 404] {
                 let (dato, male) = (r.clone(), r.percorso(guasto));
                 let s = ServerFinto::avvia(move |q| if q.bersaglio == male { Risposta::nuova(codice, "altro") } else { dato.risposta(&q.bersaglio) });
-                assert!(tag(r.versione, &finto(&s.base()).unwrap(), &[pubblica(&SEME)], temporanei.path()).is_err(), "{guasto} {codice}");
+                assert!(tag(r.versione, &finto(&s.base()).unwrap(), &[pubblica(&SEME)], temporanei.path(), Some(sei_nomi()), &Finto::solo_tar()).is_err(), "{guasto} {codice}");
                 assert!(vuota(temporanei.path()), "{guasto} {codice}");
             }
         }
         // Un rilascio autentico, ma di un'altra versione, sotto questo tag.
-        let altro = Rilascio::nuovo("3.0.9");
+        let altro = rilascio("3.0.9");
         let s = ServerFinto::avvia(move |q| altro.risposta(&q.bersaglio.replace("3.1.0", "3.0.9")));
-        assert!(tag(r.versione, &finto(&s.base()).unwrap(), &[pubblica(&SEME)], temporanei.path()).is_err());
+        assert!(tag(r.versione, &finto(&s.base()).unwrap(), &[pubblica(&SEME)], temporanei.path(), Some(sei_nomi()), &Finto::solo_tar()).is_err());
         assert!(vuota(temporanei.path()));
     }
 

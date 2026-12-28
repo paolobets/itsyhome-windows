@@ -21,6 +21,8 @@ base64 = "0.23"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 zeroize = "1"
+# La data del manifest: già nel Cargo.lock, con le stesse funzioni degli altri crate.
+chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
 # La frase segreta diventa la chiave che cifra il file (spec §5.6). 0.11 usa il `digest` 0.10 già nel lock.
 scrypt = { version = "=0.11.0", default-features = false }
 # XChaCha20-Poly1305 (spec §5.6): `ring` ha solo il nonce da 12 byte. Senza le funzioni di serie: la
@@ -30,13 +32,15 @@ chacha20poly1305 = { version = "=0.10.1", default-features = false }
 [target.'cfg(windows)'.dependencies]
 # Solo `verifica::sid_utente`: il file della chiave è dell'utente e basta.
 claude-hook = { path = "../claude-hook" }
-# Stessa versione del resto del workspace: la console senza eco (D13) e i permessi del file.
+# Stessa versione del resto del workspace: la console senza eco (D13), i permessi del file e
+# la cartella di sistema, dove sta `tar.exe`.
 windows-sys = { version = "0.52", features = [
     "Win32_Foundation",
     "Win32_Security",
     "Win32_Security_Authorization",
     "Win32_Storage_FileSystem",
     "Win32_System_Console",
+    "Win32_System_SystemInformation",
 ] }
 
 [dev-dependencies]

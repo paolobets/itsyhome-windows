@@ -11,16 +11,44 @@ Controlla luci, termostati, cover, scene e molto altro direttamente dalla barra 
 
 ---
 
-## v3 in sviluppo
+## Due programmi: ItsyHome v2 e isola (v3)
 
-Sul ramo `v3-assistente` nasce la v3: un assistente «isola» sempre presente in alto al centro dello schermo, al posto del menu nella tray. **Non è ancora una versione da installare.**
+| | ItsyHome v2 | isola (v3) |
+|---|---|---|
+| Che cos'è | il menu di Home Assistant nella tray | un assistente in alto al centro dello schermo: Home Assistant, PC, Claude Code |
+| A che punto è | **v2.1.2, da installare** ([Installazione](#installazione)) | in sviluppo: **nessun rilascio ancora** |
+| Dove sta | `src-tauri/`, `src/` | `crates/`, ramo `v3-assistente` |
+
+La v2.1.2 è quella che GitHub indica come «Latest», e lo resta anche quando usciranno i primi rilasci di isola: i loro tag cominciano per `v3.` e si scelgono dall'elenco dei [rilasci](https://github.com/paolobets/itsyhome-windows/releases). Sono due programmi separati: isola non aggiorna e non toglie la v2.
+
+### Installare isola, quando ci sarà un rilascio
+
+1. Dal rilascio `v3.X.Y` scarica `isola-3.X.Y-windows-x64.zip` (Windows 10/11 a 64 bit).
+2. Scompatta tutto in `%LOCALAPPDATA%\Programs\isola\` e avvia `assistente.exe`. Non servono diritti di amministratore.
+3. SmartScreen può avvisare, perché i programmi non hanno un certificato a pagamento: «Ulteriori informazioni» › «Esegui comunque». Il `LEGGIMI.txt` nello zip lo spiega, e dice come togliere isola.
+
+Gli aggiornamenti dopo il primo li potrà scaricare isola da sola, solo se firmati con la chiave del progetto. Oggi quella chiave non esiste ancora e l'aggiornamento è spento.
+
+### Verificare un rilascio di isola
+
+Ogni rilascio v3 avrà un elenco dei file con le loro impronte (`isola-manifest.json`) e la sua firma (`isola-manifest.json.sig`). Dopo la pubblicazione li ricontrolla GitHub (`verifica-rilascio.yml`). Per farlo da te, su Windows, con [Rust](https://rustup.rs) e una copia di questo repository al tag del rilascio (`git checkout v3.X.Y`):
+
+```powershell
+cargo run --release --locked -p firma-rilascio -- verifica v3.X.Y
+```
+
+Scarica i file, controlla firma, impronte e contenuto dello zip, e poi li cancella. Al posto del tag accetta una cartella coi sei file già scaricati. Finché non c'è una chiave pubblica in `chiavi.rs` risponde che non può verificare. Come si prepara un rilascio: [docs/RILASCIO.md](docs/RILASCIO.md).
+
+### Che cosa c'è nella v3
+
+Un assistente «isola» sempre presente in alto al centro dello schermo, al posto del menu nella tray. Si costruisce dal ramo `v3-assistente`.
 
 - **Pillola** di 124 × 32 con due occhi che cambiano umore; si allarga quando qualcosa chiede attenzione e si può ritirare in una linea sottile.
 - **Pannello** 800 × 340, un'isola nera al bordo alto con la barra in basso (ricerca, schede, volume): la **Panoramica** è una griglia di carte (di serie) o un orologio con la fascia e le tessere, a scelta in Impostazioni › Isola › Panoramica; poi le pagine **Agenti** (le sessioni di Claude Code), Casa, PC e Collegamenti, e la **Coda** delle cose in attesa. Impostazioni in una finestra dedicata.
 - **Menu ed «Esci»**: il menu dell'isola (Impostazioni, Informazioni, Ritira l'isola, Esci) sta nel «⋯» in alto a destra del pannello; il clic destro sulla pillola non fa nulla. L'icona nella barra è facoltativa e spenta di serie (Impostazioni › Sistema). Fuori da Windows, dove menu e icona non ci sono, «Esci» sta in Impostazioni › Sistema.
 - **Finestra di gestione** in un processo separato (`itsyhome-gestione`), con riquadro web senza JavaScript e senza risorse remote.
 - Home Assistant solo via eventi WebSocket (nessun polling); token nell'archivio sicuro del sistema (Gestione credenziali su Windows), mai nel file di configurazione.
-- Rust + [Slint](https://slint.dev) (renderer Skia software) e wry; workspace in `crates/` (`casa-core`, `assistente`, `gestione`, `gestione-protocollo`). La v2 in `src-tauri/` resta fuori dal workspace.
+- Rust + [Slint](https://slint.dev) (renderer Skia software) e wry; workspace in `crates/` (i programmi `assistente`, `gestione` e `claude-hook`, e le loro librerie). La v2 in `src-tauri/` resta fuori dal workspace.
 
 ```powershell
 cargo test --workspace
@@ -130,6 +158,8 @@ L'isola può dirti che cosa fanno le tue sessioni di Claude Code (lavora, ti asp
 ---
 
 ## Installazione
+
+Questa sezione e le seguenti riguardano ItsyHome v2; per isola vedi [sopra](#installare-isola-quando-ci-sarà-un-rilascio).
 
 Scarica `ItsyHome-Setup-x.x.x.exe` dalla sezione **Releases** ed eseguilo.
 L'installer NSIS permette di scegliere la cartella di installazione e crea un collegamento nel menu Start.

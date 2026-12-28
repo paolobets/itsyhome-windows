@@ -9,6 +9,14 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 > **Nota sul trasporto di M3.** Le sezioni «Task 1», «Task 2», «Task 4», «Task 6» e «Task 7» qui sotto raccontano il primo giro, con hook HTTP su `127.0.0.1`, porta, codice segreto, variabile `ISOLA_HOOK_TOKEN`, `assistente --barra-stato` e «Rigenera il codice». **Nulla di tutto ciò è mai stato rilasciato**: i Task 7A/7B (18/11) lo hanno sostituito con l'aiutante `isola-hook.exe` e un tubo con nome riservato all'utente (spec M3 §10). Le sezioni restano come storia.
 
+### Added (H4, Task 7: bozza, pubblicazione e verifica in CI)
+- **`isola-firma rilascia 3.X.Y`** prepara un rilascio: prima controlla ramo, modifiche, versione, CHANGELOG, tag, rilasci e prove di GitHub, chiave e configurazione di cargo; poi compila il commit da zero in una copia temporanea, controlla lo zip, chiede la frase, firma, verifica e crea il tag in locale e una bozza su GitHub. Se si ferma toglie solo ciò che ha creato.
+- **`isola-firma pubblica 3.X.Y`** chiede conferma, riscarica la bozza e la verifica, controlla che venga dal commit del tag, spinge il tag e pubblica. «Latest» resta la v2.1.2, se non si chiede `--rendi-latest`.
+- **`verifica` guarda anche dentro lo zip**: ci devono essere proprio i tre programmi firmati e `LEGGIMI.txt`, senza nomi ripetuti o percorsi. Con un tag controlla anche i nomi dei file sulla pagina del rilascio: uno estraneo fa fallire la verifica.
+- **`verifica-rilascio.yml`**: GitHub riverifica ogni rilascio v3 appena pubblicato, in sola lettura e senza segreti.
+- **I programmi esterni** (`git`, `gh`, `cargo`, `tar`) non si cercano mai nella cartella corrente, non passano da una shell e ricevono solo le variabili d'ambiente di un elenco chiuso.
+- **`LEGGIMI.txt`** nello zip, [docs/RILASCIO.md](docs/RILASCIO.md) per chi pubblica, e nel README la differenza fra isola (v3) e ItsyHome v2. Non c'è ancora nessun rilascio v3.
+
 ### Fixed (H4, Task 6, rilievi della revisione)
 - **`genera-chiave` interrotto a metà**: il file nasce con un nome provvisorio e prende quello definitivo, senza mai sovrascrivere, solo dopo essersi riaperto con la frase. Il tentativo dopo toglie il provvisorio e ricomincia; se il file definitivo c'è già, spiega che cosa fare.
 - **La frase di una chiave nuova** ha solo caratteri senza accenti; un file che c'è già si apre con qualunque frase.

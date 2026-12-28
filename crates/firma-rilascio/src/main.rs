@@ -2,7 +2,10 @@
 //! restanti» §5.6). Non si distribuisce.
 //!
 //! - `isola-firma genera-chiave [--file <percorso>]`: crea la chiave, una volta sola;
-//! - `isola-firma verifica <cartella|v3.X.Y>`: firma e impronte di un rilascio.
+//! - `isola-firma verifica <cartella|v3.X.Y> [--evento <file>]`: firma e impronte di un rilascio; `--evento`
+//!   lo usa la CI (`verifica.rs`);
+//! - `isola-firma rilascia 3.X.Y [--file <chiave>]`: compila, firma e prepara la bozza su GitHub;
+//! - `isola-firma pubblica 3.X.Y [--rendi-latest]`: rende pubblica la bozza.
 //!
 //! Il codice di uscita è 0 solo se tutto torna. La frase segreta non si passa mai come argomento; un
 //! comando scritto male non viene ripetuto nell'errore, perché potrebbe contenerla.
@@ -10,16 +13,22 @@
 mod chiave;
 mod console;
 mod deposito;
+mod pubblica;
+mod rilascia;
+mod strumenti;
 mod verifica;
 
+use aggiornamento::Versione;
 use chiave::{cifra, decifra, frase_ammessa, ChiavePrivata, Parametri};
 use console::{Console, ConsoleVera};
+use rilascia::Banco;
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
+use strumenti::{Strumenti, StrumentiVeri};
 use verifica::Bersaglio;
 
-const USO: &str = "Uso:\n  isola-firma genera-chiave [--file <percorso>]\n  isola-firma verifica <cartella|v3.X.Y>";
+const USO: &str = "Uso:\n  isola-firma genera-chiave [--file <percorso>]\n  isola-firma verifica <cartella|v3.X.Y> [--evento <file>]\n  isola-firma rilascia <3.X.Y> [--file <chiave>]\n  isola-firma pubblica <3.X.Y> [--rendi-latest]";
 const SENZA_CHIAVI: &str = "Nessuna chiave pubblica in chiavi.rs.";
 const DOMANDA: &str = "Frase segreta, almeno 16 caratteri (mentre scrivi non si vede):";
 const DI_NUOVO: &str = "Ancora la stessa frase:";
@@ -27,7 +36,7 @@ const COPIA: &str = "Copia questo file su una chiavetta USB: senza il file o sen
 
 fn main() -> ExitCode {
     let argomenti: Vec<OsString> = std::env::args_os().skip(1).collect();
-    match esegui(&argomenti, &ConsoleVera, aggiornamento::CHIAVI) {
+    match esegui(&argomenti, &ConsoleVera, &StrumentiVeri, aggiornamento::CHIAVI) {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
             eprintln!("{e}");
@@ -40,36 +49,48 @@ fn main() -> ExitCode {
 enum Comando {
     /// Col percorso di `--file`, se c'è.
     Genera(Option<PathBuf>),
-    Verifica(OsString),
+    /// Una cartella o un tag, e il file dell'evento.
+    Verifica(OsString, Option<PathBuf>),
+    /// Col percorso di `--file`, se c'è.
+    Rilascia(Versione, Option<PathBuf>),
+    /// `true` con `--rendi-latest`.
+    Pubblica(Versione, bool),
 }
 
 fn comando(argomenti: &[OsString]) -> Option<Comando> {
     let nome = argomenti.first()?.to_str()?;
+    // Solo una versione scritta per bene arriva più in là di qui.
+    let versione = |a: &OsString| Versione::leggi(a.to_str()?).filter(|v| Versione::da_tag(&v.tag()).is_some());
     match (nome, &argomenti[1..]) {
         ("genera-chiave", []) => Some(Comando::Genera(None)),
         ("genera-chiave", [opzione, file]) if opzione == "--file" => Some(Comando::Genera(Some(file.into()))),
-        ("verifica", [che_cosa]) => Some(Comando::Verifica(che_cosa.clone())),
+        ("verifica", [che_cosa]) => Some(Comando::Verifica(che_cosa.clone(), None)),
+        ("verifica", [che_cosa, opzione, file]) if opzione == "--evento" => Some(Comando::Verifica(che_cosa.clone(), Some(file.into()))),
+        ("rilascia", [v]) => Some(Comando::Rilascia(versione(v)?, None)),
+        ("rilascia", [v, opzione, file]) if opzione == "--file" => Some(Comando::Rilascia(versione(v)?, Some(file.into()))),
+        ("pubblica", [v]) => Some(Comando::Pubblica(versione(v)?, false)),
+        ("pubblica", [v, opzione]) if opzione == "--rendi-latest" => Some(Comando::Pubblica(versione(v)?, true)),
         _ => None,
     }
 }
 
-fn esegui(argomenti: &[OsString], console: &dyn Console, chiavi: &[[u8; 32]]) -> Result<(), String> {
+fn esegui(argomenti: &[OsString], console: &dyn Console, strumenti: &dyn Strumenti, chiavi: &[[u8; 32]]) -> Result<(), String> {
     match comando(argomenti).ok_or(USO)? {
         Comando::Genera(file) => {
-            let file = file.map_or_else(|| deposito::predefinito(std::env::var_os("APPDATA").as_deref()), Ok)?;
+            let file = file_della_chiave(file)?;
             genera_chiave(&file, console, chiavi, Parametri::VERI)
         }
-        Comando::Verifica(_) if chiavi.is_empty() => Err(SENZA_CHIAVI.to_owned()),
-        Comando::Verifica(che_cosa) => {
+        _ if chiavi.is_empty() => Err(SENZA_CHIAVI.to_owned()),
+        Comando::Verifica(che_cosa, evento) => {
             let bersaglio = verifica::bersaglio(&che_cosa)?;
             let esito = match bersaglio {
-                Bersaglio::Cartella(cartella) => verifica::cartella(cartella, chiavi)?,
+                Bersaglio::Cartella(_) if evento.is_some() => return Err("--evento vale solo con un tag.".to_owned()),
+                Bersaglio::Cartella(cartella) => verifica::cartella(cartella, chiavi, strumenti)?,
                 Bersaglio::Tag(v) => {
                     let temporanei = std::env::temp_dir();
-                    for resto in verifica::resti(&temporanei) {
-                        console.dici(&format!("Rimasta da un giro interrotto, si può cancellare: {}", resto.display()))?;
-                    }
-                    verifica::tag(v, &aggiornamento::github(), chiavi, &temporanei)?
+                    di_resti(console, &temporanei)?;
+                    let nomi = evento.map(|file| verifica::nomi_dall_evento(&file, v)).transpose()?;
+                    verifica::tag(v, &aggiornamento::github(), chiavi, &temporanei, nomi, strumenti)?
                 }
             };
             let omonima = matches!(bersaglio, Bersaglio::Tag(_)) && Path::new(&che_cosa).is_dir();
@@ -82,9 +103,49 @@ fn esegui(argomenti: &[OsString], console: &dyn Console, chiavi: &[[u8; 32]]) ->
             if !esito.altri.is_empty() {
                 console.dici(&format!("Non controllati: {}", esito.altri.join(", ")))?;
             }
+            if let Some(commit) = esito.commit {
+                console.dici(&format!("Compilata dal commit {commit}"))?;
+            }
             Ok(())
         }
+        Comando::Rilascia(v, file) => al_banco(console, strumenti, chiavi, file, &|b| rilascia::rilascia(v, b)),
+        Comando::Pubblica(v, rendi_latest) => al_banco(console, strumenti, chiavi, None, &|b| pubblica::pubblica(v, rendi_latest, b)),
     }
+}
+
+fn file_della_chiave(file: Option<PathBuf>) -> Result<PathBuf, String> {
+    file.map_or_else(|| deposito::predefinito(std::env::var_os("APPDATA").as_deref()), Ok)
+}
+
+/// Le cartelle temporanee di un giro interrotto con Ctrl+C: si dicono, e le toglie chi legge.
+fn di_resti(console: &dyn Console, temporanei: &Path) -> Result<(), String> {
+    for resto in verifica::resti(temporanei) {
+        console.dici(&format!("Rimasta da un giro interrotto, si può cancellare: {}", resto.display()))?;
+    }
+    Ok(())
+}
+
+/// Prepara ciò che serve a `rilascia` e `pubblica`. Solo Windows: la frase, lo zip e gli eseguibili sono lì.
+fn al_banco(console: &dyn Console, strumenti: &dyn Strumenti, chiavi: &[[u8; 32]], chiave: Option<PathBuf>, fai: &dyn Fn(&Banco) -> Result<(), String>) -> Result<(), String> {
+    if !cfg!(windows) {
+        return Err("Un rilascio si prepara e si pubblica solo da Windows.".to_owned());
+    }
+    let temporanei = std::env::temp_dir();
+    di_resti(console, &temporanei)?;
+    let cartella = |nome: &str| std::env::var_os(nome).map(PathBuf::from);
+    let cargo_home = cartella("CARGO_HOME").or_else(|| Some(cartella("USERPROFILE")?.join(".cargo")));
+    fai(&Banco {
+        strumenti,
+        console,
+        chiavi,
+        qui: &std::env::current_dir().map_err(|_| "Non so qual è la cartella corrente.")?,
+        // Completo: `git` e gli altri lavorano da altre cartelle.
+        chiave: &std::path::absolute(file_della_chiave(chiave)?).map_err(|_| "Il percorso del file della chiave non è valido.")?,
+        temporanei: &temporanei,
+        config: &strumenti::config_di_cargo(&temporanei, cargo_home.as_deref()),
+        oggi: &chrono::Local::now().format("%Y-%m-%d").to_string(),
+        costo: Parametri::VERI,
+    })
 }
 
 /// Crea la chiave in `file`. Dice che è fatta solo dopo averla riletta dal disco e riaperta con la frase.
@@ -133,7 +194,8 @@ mod test {
     use super::*;
     use crate::chiave::test::FRASE;
     use crate::console::test::ConsoleFinta;
-    use aggiornamento::prova::{pubblica, Rilascio, SEME};
+    use crate::strumenti::test::Finto;
+    use aggiornamento::prova::{pubblica, SEME};
     use std::collections::{BTreeMap, BTreeSet};
 
     const PROVA: Parametri = Parametri::di_prova();
@@ -146,12 +208,23 @@ mod test {
     fn comandi() {
         assert_eq!(comando(&parole("genera-chiave")), Some(Comando::Genera(None)));
         assert_eq!(comando(&parole("genera-chiave --file x")), Some(Comando::Genera(Some("x".into()))));
-        assert_eq!(comando(&parole("verifica v3.1.0")), Some(Comando::Verifica("v3.1.0".into())));
-        for no in ["", "genera-chiave --file", "genera-chiave x", "genera-chiave --file x y", "genera-chiave --frase x", "verifica", "verifica a b", "altro"] {
+        assert_eq!(comando(&parole("verifica v3.1.0")), Some(Comando::Verifica("v3.1.0".into(), None)));
+        assert_eq!(comando(&parole("verifica v3.1.0 --evento e.json")), Some(Comando::Verifica("v3.1.0".into(), Some("e.json".into()))));
+        let v = Versione::leggi("3.1.0").unwrap();
+        assert_eq!(comando(&parole("rilascia 3.1.0")), Some(Comando::Rilascia(v, None)));
+        assert_eq!(comando(&parole("rilascia 3.1.0 --file k")), Some(Comando::Rilascia(v, Some("k".into()))));
+        assert_eq!(comando(&parole("pubblica 3.1.0")), Some(Comando::Pubblica(v, false)));
+        assert_eq!(comando(&parole("pubblica 3.1.0 --rendi-latest")), Some(Comando::Pubblica(v, true)));
+        // Una versione scritta male, o di un altro prodotto, non arriva a nessun programma.
+        for no in ["v3.1.0", "3.1", "2.1.2", "4.0.0", "3.1.0-beta", "--draft=false", "3.1.0;calc", "3.1.0^{}", "03.1.0"] {
+            assert_eq!(comando(&["rilascia".into(), no.into()]), None, "{no}");
+            assert_eq!(comando(&["pubblica".into(), no.into()]), None, "{no}");
+        }
+        for no in ["", "genera-chiave --file", "genera-chiave x", "genera-chiave --file x y", "genera-chiave --frase x", "verifica", "verifica a b", "verifica a --evento", "rilascia", "rilascia 3.1.0 --latest", "rilascia 3.1.0 --file", "pubblica", "pubblica 3.1.0 --latest", "pubblica 3.1.0 --rendi-latest x", "altro"] {
             assert_eq!(comando(&parole(no)), None, "{no}");
         }
         // Una frase scritta per sbaglio fra gli argomenti non torna sullo schermo.
-        let errore = esegui(&parole("genera-chiave --frase cavallibluinriva"), &ConsoleFinta::default(), &[]).unwrap_err();
+        let errore = esegui(&parole("genera-chiave --frase cavallibluinriva"), &ConsoleFinta::default(), &Finto::solo_tar(), &[]).unwrap_err();
         assert_eq!(errore, USO);
     }
 
@@ -266,25 +339,25 @@ mod test {
     #[test]
     fn verifica_dal_comando() {
         let base = tempfile::tempdir().unwrap();
-        let r = Rilascio::nuovo("3.1.0");
+        let r = verifica::test::rilascio("3.1.0");
         verifica::test::metti(base.path(), &r);
         let c = ConsoleFinta::default();
         let argomenti = [OsString::from("verifica"), base.path().into()];
-        assert_eq!(esegui(&argomenti, &c, &[pubblica(&SEME)]), Ok(()));
+        assert_eq!(esegui(&argomenti, &c, &Finto::solo_tar(), &[pubblica(&SEME)]), Ok(()));
         let detto = c.detto();
         assert!(detto.contains("3.1.0") && detto.contains("isola-3.1.0-windows-x64.zip"), "{detto}");
         assert!(detto.contains(&base.path().display().to_string()) && !detto.contains("on controllat"), "{detto}");
         std::fs::write(base.path().join("version.dll"), "x").unwrap();
         let con_uno_in_piu = ConsoleFinta::default();
-        assert_eq!(esegui(&argomenti, &con_uno_in_piu, &[pubblica(&SEME)]), Ok(()));
+        assert_eq!(esegui(&argomenti, &con_uno_in_piu, &Finto::solo_tar(), &[pubblica(&SEME)]), Ok(()));
         assert!(con_uno_in_piu.righe.borrow().last().unwrap().contains("Non controllati: version.dll"), "{}", con_uno_in_piu.detto());
         // Senza chiavi non c'è niente con cui verificare: né un tag, e nessuna rete, né una cartella buona.
-        for argomenti in [&argomenti[..], &parole("verifica v3.1.0")] {
-            assert_eq!(esegui(argomenti, &c, &[]), Err("Nessuna chiave pubblica in chiavi.rs.".to_owned()));
+        for argomenti in [&argomenti[..], &parole("verifica v3.1.0"), &parole("rilascia 3.1.0"), &parole("pubblica 3.1.0")] {
+            assert_eq!(esegui(argomenti, &c, &Finto::solo_tar(), &[]), Err("Nessuna chiave pubblica in chiavi.rs.".to_owned()));
         }
         std::fs::write(base.path().join(aggiornamento::FILE[0]), "altro").unwrap();
         let c = ConsoleFinta::default();
-        assert!(esegui(&argomenti, &c, &[pubblica(&SEME)]).is_err());
+        assert!(esegui(&argomenti, &c, &Finto::solo_tar(), &[pubblica(&SEME)]).is_err());
         assert_eq!(c.detto(), "", "niente di rassicurante prima dell'errore");
     }
 
@@ -319,6 +392,46 @@ mod test {
         assert!(VIETATI.iter().all(|v| tutte("firma-rilascio").contains(v)), "la ricerca non trova ciò che c'è");
         for vietato in VIETATI {
             assert!(!isola.contains(vietato), "assistente dipende da {vietato}");
+        }
+    }
+
+    /// Il workflow che verifica un rilascio non può scrivere niente, non ha segreti e non mette nello script
+    /// un testo scelto da altri.
+    #[test]
+    fn workflow_senza_scritture() {
+        let testo = include_str!("../../../.github/workflows/verifica-rilascio.yml").replace("\r\n", "\n");
+        let righe: Vec<&str> = testo.lines().filter(|r| !r.trim_start().starts_with('#')).collect();
+        let quante = |cosa: &str| righe.iter().filter(|r| r.contains(cosa)).count();
+        let permessi = righe.iter().position(|r| *r == "permissions:").expect("senza permissions vale quello del repository");
+        assert_eq!(righe[permessi + 1], "  contents: read");
+        assert!(!righe[permessi + 2].starts_with(' '), "altri permessi: {}", righe[permessi + 2]);
+        assert_eq!(quante("permissions"), 1);
+        for no in ["write", "secrets", "github.token", "GITHUB_TOKEN", "pull_request", "cache"] {
+            assert_eq!(quante(no), 0, "{no}");
+        }
+        assert_eq!(quante("types: [published]"), 1);
+        assert_eq!(quante("startsWith(github.ref_name, 'v3.')"), 1);
+        assert_eq!(quante("persist-credentials: false"), 1);
+        assert!(righe.iter().filter(|r| r.contains("uses:")).all(|r| r.contains("uses: actions/checkout@")), "un'azione di altri");
+        // Ogni `run:`, su una riga o a blocco: fino alla prima riga rientrata come lui o meno.
+        let rientro = |r: &str| r.len() - r.trim_start().len();
+        let mut script = String::new();
+        for (n, r) in righe.iter().enumerate().filter(|(_, r)| r.trim_start().trim_start_matches("- ").starts_with("run:")) {
+            script += r;
+            let dentro = righe[n + 1..].iter().take_while(|x| x.trim().is_empty() || rientro(x) > rientro(r));
+            script.extend(dentro.map(|x| format!("\n{x}")));
+        }
+        assert!(script.contains("cargo run --release --locked -p firma-rilascio -- verifica \"$env:TAG\""), "{script}");
+        assert!(!script.contains("${{"), "{script}");
+        assert_eq!(quante("TAG: ${{ github.ref_name }}"), 1);
+    }
+
+    /// Le frasi che chi installa deve trovare nello zip.
+    #[test]
+    fn leggimi_dice_l_essenziale() {
+        let testo = include_str!("../LEGGIMI.txt");
+        for serve in ["%LOCALAPPDATA%\\Programs\\isola", "assistente.exe", "SmartScreen", "Ulteriori informazioni", "Esegui comunque", "Per toglierla"] {
+            assert!(testo.contains(serve), "{serve}");
         }
     }
 }

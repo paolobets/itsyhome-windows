@@ -10,6 +10,8 @@
 //! - elenco dei rilasci: `GET /repos/{owner}/{repo}/releases`, `per_page` ≤ 100; `draft`,
 //!   `prerelease`, `tag_name`, `assets[].name`; le bozze le vede solo chi può scrivere
 //!   (https://docs.github.com/en/rest/releases/releases);
+//! - un rilascio pubblicato, dal tag: `GET /repos/{owner}/{repo}/releases/tags/{tag}`, con
+//!   `assets[].name` (stessa pagina, letta il 28/12/2026);
 //! - `Accept: application/vnd.github+json`, `X-GitHub-Api-Version: 2026-03-10`
 //!   (https://docs.github.com/en/rest/about-the-rest-api/api-versions);
 //! - User-Agent obbligatorio
@@ -30,7 +32,8 @@ use url::{Position, Url};
 
 const USER_AGENT: &str = "isola";
 const API: &str = "api.github.com";
-const REPO: &str = "paolobets/itsyhome-windows";
+/// Il repository pubblico da cui viene ogni rilascio.
+pub const REPO: &str = "paolobets/itsyhome-windows";
 /// Dove può portare un reindirizzamento (D6).
 const HOST_AMMESSI: [&str; 3] = ["github.com", "release-assets.githubusercontent.com", "objects.githubusercontent.com"];
 const MAX_SALTI: usize = 3;
@@ -112,6 +115,8 @@ const LIMITI: Limiti = Limiti { breve: Duration::from_secs(20), lungo: Duration:
 /// Le sole richieste possibili, e l'unico posto che ne scrive l'indirizzo.
 enum Richiesta {
     Elenco,
+    /// Un rilascio pubblicato, coi nomi di tutti i suoi file.
+    Rilascio(Versione),
     Manifest(Versione),
     Firma(Versione),
     /// Uno dei nomi di `FILE`.
@@ -124,6 +129,7 @@ impl Richiesta {
         let asset = |v: &Versione, nome: &str| format!("https://github.com/{REPO}/releases/download/{}/{nome}", v.tag());
         let indirizzo = match self {
             Richiesta::Elenco => format!("https://{API}/repos/{REPO}/releases?per_page=20"),
+            Richiesta::Rilascio(v) => format!("https://{API}/repos/{REPO}/releases/tags/{}", v.tag()),
             Richiesta::Manifest(v) => asset(v, MANIFEST),
             Richiesta::Firma(v) => asset(v, FIRMA),
             Richiesta::Eseguibile(v, nome) => asset(v, nome),
@@ -255,6 +261,17 @@ impl Client {
             (false, false) => Pubblicata::SenzaManifest,
         };
         Ok(Elenco(rilasci.iter().filter_map(|r| Some((Versione::da_tag(&r.tag_name)?, pubblicata(r)))).collect()))
+    }
+
+    /// I nomi di tutti i file del rilascio pubblicato `v`. Serve solo a `isola-firma`, per vedere se ce n'è
+    /// uno che non dovrebbe esserci.
+    pub fn nomi_dei_file(&self, v: Versione) -> Result<Vec<String>, ErroreRete> {
+        let byte = self.chiedi(&Richiesta::Rilascio(v), self.entro_breve())?.tutto(TETTO_ELENCO)?;
+        let r: Rilascio = serde_json::from_slice(&byte).map_err(|_| ErroreRete::Formato)?;
+        if Versione::da_tag(&r.tag_name) != Some(v) {
+            return Err(ErroreRete::Formato);
+        }
+        Ok(r.assets.into_iter().map(|a| a.name).collect())
     }
 
     /// GitHub non pubblica più `v`? Falso anche quando non si sa. Un'assenza nell'elenco non basta: può
@@ -479,6 +496,20 @@ mod test {
         assert_eq!(r.intestazione("authorization"), None);
         assert_eq!(da_elenco("[]"), Ok(None));
         assert_eq!(da_elenco(json!([voce("v2.1.2")]).to_string()), Ok(None));
+    }
+
+    #[test]
+    fn nomi_di_un_rilascio() {
+        let s = ServerFinto::avvia(|q| match q.bersaglio.as_str() {
+            "/repos/paolobets/itsyhome-windows/releases/tags/v3.1.0" => Risposta::ok(voce("v3.1.0").to_string()),
+            "/repos/paolobets/itsyhome-windows/releases/tags/v3.2.0" => Risposta::ok(voce("v3.1.0").to_string()),
+            _ => Risposta::nuova(404, "{}"),
+        });
+        let c = cliente(&s);
+        assert_eq!(c.nomi_dei_file(v("3.1.0")).unwrap(), ["assistente.exe", MANIFEST, FIRMA]);
+        assert_eq!(s.richieste()[0].intestazione("authorization"), None);
+        assert_eq!(c.nomi_dei_file(v("3.2.0")), Err(ErroreRete::Formato), "il rilascio di un altro tag");
+        assert_eq!(c.nomi_dei_file(v("3.3.0")), Err(ErroreRete::Servizio(404)));
     }
 
     #[test]
