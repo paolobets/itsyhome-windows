@@ -1,6 +1,6 @@
 //! Uno scambio di file per volta, anche fra processi diversi: un blocco sul file
-//! `aggiornamento.lock`, nella cartella dei dati, tenuto per tutta la durata di `installa` e di
-//! `riprendi`.
+//! `aggiornamento.lock`, nella cartella dei dati, tenuto per tutta la durata di `installa`,
+//! `riprendi` e `prepara_ritorno`, e per il tempo di ogni scrittura di `Stato::aggiorna_da_solo`.
 //!
 //! Conta il blocco preso sul file, non il file: resta lì anche a scambio finito. Se il processo muore
 //! il blocco lo toglie il sistema:

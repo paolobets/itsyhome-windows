@@ -7,6 +7,12 @@
 //! `aggiornamento.json` lo scrive questo modulo, sul thread dell'interfaccia. Fa eccezione
 //! `prepara_ritorno`, che ne scrive un campo da sé: finché gira qui non si scrive.
 //!
+//! **Il lucchetto dello scambio** si prende a ogni scrittura e non si aspetta mai. Se lo tiene un'altra
+//! isola quello che c'era da scrivere resta in memoria, in ordine (`da_scrivere`), e ci si riprova a ogni
+//! giro da 5 s: si applica allo stato riletto allora, quindi le `escluse` e il registro scritti
+//! dall'altra restano. Se isola si chiude prima si perde solo ciò che si ricostruisce: l'ora dell'ultimo
+//! controllo, notizie già date, una versione da riscaricare o da installare un'altra volta.
+//!
 //! **Prima di ogni scrittura** si chiede `Mezzi::scrivere` (`Sano::si_puo_scrivere`): subito dopo un
 //! aggiornamento comanda chi sorveglia la versione nuova. Una volta vero resta vero, quindi basta
 //! chiederlo prima di far partire un lavoro e prima di ogni scrittura.
@@ -19,13 +25,13 @@ use crate::attenzione::{
     voce_aggiornamento, voce_aggiornamento_pronto, ID_AGGIORNAMENTO, ID_AGGIORNAMENTO_FALLITO, PULSANTE_INSTALLA, PULSANTE_NOTE,
 };
 use crate::avvisi::TipoAvviso;
-use crate::finestra_impostazioni::{apri_al_punto, PUNTO_AGGIORNAMENTO};
+use crate::finestra_impostazioni::{apri_al_punto, Punto, PUNTO_AGGIORNAMENTO};
 use crate::orologio::adesso_unix;
 use crate::sistema::aggiorna::{self, Contesto, Inerte, Motivo, NonRiuscito};
 use crate::{AggiornamentoUi, FinestraImpostazioni};
 use aggiornamento::{
-    ammessa, completa_propria, prendi_esito, prepara_ritorno, scarica, scrivibile, spazio_libero, verifica_cartella, Cartelle, Client,
-    ErroreAggiornamento, ErroreRete, ErroreScambio, Firmato, NonAmmessa, Stato, Versione, CHIAVI,
+    ammessa, completa_propria, prendi_esito, prepara_ritorno, scarica, scrivibile, spazio_libero, togli_pronta, verifica_cartella, Cartelle,
+    Client, Elenco, ErroreAggiornamento, ErroreRete, ErroreScambio, Firmato, NonAmmessa, NonScritto, Stato, Versione, CHIAVI,
 };
 use chrono::{DateTime, Datelike, Local, Timelike};
 use std::cell::{Cell, RefCell};
@@ -37,10 +43,11 @@ use std::time::Instant;
 /// Dall'avvio al primo controllo, in secondi (D7).
 const PRIMO: i64 = 60;
 const OGNI: i64 = 4 * 60 * 60;
-/// Dopo un errore di rete.
+/// Dopo un errore che può passare da sé: la rete, o GitHub in difficoltà.
 const RIPROVA: i64 = 30 * 60;
 
 /// Il server finto della prova.
+#[cfg_attr(not(windows), allow(dead_code))] // la legge solo `main`, su Windows
 pub const VAR_FINTO: &str = "ITSYHOME_AGGIORNAMENTO_FINTO";
 /// In prova, dentro la cartella di prova: al posto di quella dei programmi.
 const APP_FINTA: &str = "isola-finta";
@@ -54,6 +61,7 @@ const APPENA_AGGIORNATA: &str = "isola si è appena aggiornata: i controlli ripr
 const CLAUDE_ASPETTA: &str = "Installa quando Claude non aspetta";
 const RISPOSTE_APERTE: &str = "Le risposte aperte a Claude si chiudono: rispondi dal terminale.";
 const SENZA_RETE: &str = "Non riesco a raggiungere GitHub. Riprovo più tardi.";
+const INATTESA: &str = "GitHub non risponde come previsto. Riprovo più tardi.";
 const SCARTATO: &str = "Aggiornamento non valido: scartato";
 const NON_INSTALLATO: &str = "Aggiornamento non installato";
 
@@ -129,7 +137,8 @@ pub enum Lavoro {
     /// All'avvio: la versione già scaricata e quella di prima ci sono ancora, e sono quelle firmate?
     Riverifica { pronta: Option<Versione>, ritorno: Option<Versione> },
     /// `propria`: anche se i file installati sono quelli del loro rilascio (spec §5.5, 8).
-    Controlla { escluse: Vec<Versione>, propria: bool },
+    /// `pronte`: le versioni già scaricate, di cui guardare se il rilascio c'è ancora.
+    Controlla { escluse: Vec<Versione>, pronte: Vec<Versione>, propria: bool },
     Scarica(Box<Firmato>),
     /// Prepara il ritorno alla versione di prima.
     Ritorno,
@@ -159,7 +168,8 @@ pub enum Propria {
 pub enum Esito {
     /// `pronta`: le note, se si verifica.
     Riverificato { pronta: Option<(Versione, Result<String, ErroreAggiornamento>)>, precedente: Option<Versione> },
-    Controllato { trovata: Result<Trovata, ErroreAggiornamento>, propria: Propria },
+    /// `ritirate`: quelle, fra le `pronte` chieste, che GitHub non pubblica più.
+    Controllato { trovata: Result<Trovata, ErroreAggiornamento>, ritirate: Vec<Versione>, propria: Propria },
     Scaricato { versione: Versione, note: String, esito: Result<(), ErroreAggiornamento> },
     Ritorno(Result<Versione, ErroreScambio>),
 }
@@ -208,11 +218,16 @@ enum Detto {
     Aggiornata,
     AMano(Versione),
     Saltata(Versione),
-    NonValida,
+    NonValida(Versione),
     SenzaRete,
+    /// GitHub ha risposto, ma non come doveva.
+    Inattesa,
     SenzaSpazio(Versione),
     NonScritta(Versione),
 }
+
+/// Un cambio di `aggiornamento.json`. Si può applicare più volte: fra una prova e l'altra il file cambia.
+type Cambio = Box<dyn Fn(&mut Stato)>;
 
 /// Quale lavoro è in corso.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -240,17 +255,23 @@ pub(crate) struct StatoAggiornamento {
     precedente: Cell<Option<Versione>>,
     detto: Cell<Detto>,
     conferma: Cell<Option<Cosa>>,
+    /// L'ultima conferma data diceva che le risposte aperte si chiudono.
+    risposte_dette: Cell<bool>,
     in_uscita: Cell<bool>,
     /// La versione di cui è già stata messa la voce.
     voce_di: Cell<Option<Versione>>,
     /// La versione scartata già detta, anche se non si è potuta scrivere.
     scartata: Cell<Option<Versione>>,
-    /// I file installati non sono quelli del rilascio: già saputo e, se si poteva, detto.
+    /// I file installati non sono quelli del rilascio: già saputo in questa sessione.
     diversa: Cell<bool>,
     /// Quello che si è saputo all'avvio.
     da_avvio: Cell<Option<NonRiuscito>>,
     /// L'ultimo blocco disegnato.
     blocco_visto: Cell<Option<Blocco>>,
+    /// I cambi non ancora scritti perché il lucchetto era di un altro.
+    da_scrivere: RefCell<Vec<Cambio>>,
+    /// Le versioni ritirate di cui togliere i file, a cambi scritti.
+    da_togliere: RefCell<Vec<Versione>>,
 }
 
 /// Fa il lavoro. Con le sole cartelle di `uso` e la sua sorgente: le prove lo chiamano con un server
@@ -261,14 +282,16 @@ pub(crate) fn esegui(uso: &Uso, lavoro: Lavoro) -> Esito {
             pronta: pronta.map(|v| (v, note_verificate(uso, v))),
             precedente: precedente(uso, ritorno),
         },
-        Lavoro::Controlla { escluse, propria } => {
-            let client = match uso.sorgente.client() {
-                Ok(client) => client,
-                Err(e) => return Esito::Controllato { trovata: Err(e), propria: Propria::NonSaputa },
+        Lavoro::Controlla { escluse, pronte, propria } => {
+            let letto = uso.sorgente.client().and_then(|c| c.elenco().map(|e| (c, e)).map_err(ErroreAggiornamento::Rete));
+            let (client, elenco) = match letto {
+                Ok(letto) => letto,
+                Err(e) => return Esito::Controllato { trovata: Err(e), ritirate: vec![], propria: Propria::NonSaputa },
             };
-            let trovata = trova(uso, &client, &escluse);
+            let trovata = trova(uso, &client, &elenco, &escluse);
+            let ritirate = pronte.into_iter().filter(|v| client.ritirata(&elenco, *v, &uso.chiavi)).collect();
             let propria = if propria && trovata.is_ok() { controlla_propria(uso, &client) } else { Propria::NonSaputa };
-            Esito::Controllato { trovata, propria }
+            Esito::Controllato { trovata, ritirate, propria }
         }
         Lavoro::Scarica(firmato) => {
             let m = firmato.manifest();
@@ -296,14 +319,15 @@ fn precedente(uso: &Uso, ritorno: Option<Versione>) -> Option<Versione> {
     }
 }
 
-fn trova(uso: &Uso, client: &Client, escluse: &[Versione]) -> Result<Trovata, ErroreAggiornamento> {
-    let Some(v) = client.piu_recente()?.filter(|v| *v > uso.propria) else { return Ok(Trovata::Aggiornata) };
+fn trova(uso: &Uso, client: &Client, elenco: &Elenco, escluse: &[Versione]) -> Result<Trovata, ErroreAggiornamento> {
+    let Some(v) = elenco.piu_recente().filter(|v| *v > uso.propria) else { return Ok(Trovata::Aggiornata) };
     if escluse.contains(&v) {
         return Ok(Trovata::Saltata(v));
     }
     let firmato = match client.manifest(v, &uso.chiavi) {
         Ok(firmato) => firmato,
-        Err(ErroreAggiornamento::Manifest(_) | ErroreAggiornamento::NonValido) => return Ok(Trovata::NonValida(v)),
+        // Un manifest o una firma oltre il tetto non sono di isola: GitHub ha risposto, e non va bene lei.
+        Err(ErroreAggiornamento::Manifest(_) | ErroreAggiornamento::NonValido | ErroreAggiornamento::Rete(ErroreRete::TroppoGrande)) => return Ok(Trovata::NonValida(v)),
         Err(e) => return Err(e),
     };
     Ok(match ammessa(firmato.manifest(), uso.propria, escluse) {
@@ -339,7 +363,7 @@ impl<F: FnOnce(Esito)> Consegna<F> {
                 Esito::Riverificato { pronta: pronta.map(|v| (v, Err(ErroreAggiornamento::Disco))), precedente: None }
             }
             Lavoro::Controlla { .. } => {
-                Esito::Controllato { trovata: Err(ErroreAggiornamento::Rete(ErroreRete::Rete)), propria: Propria::NonSaputa }
+                Esito::Controllato { trovata: Err(ErroreAggiornamento::Rete(ErroreRete::Rete)), ritirate: vec![], propria: Propria::NonSaputa }
             }
             Lavoro::Scarica(f) => {
                 Esito::Scaricato { versione: f.manifest().versione, note: String::new(), esito: Err(ErroreAggiornamento::Disco) }
@@ -467,11 +491,15 @@ impl Ponte {
         if !(m.scrivere)() || a.lavoro.get() == Some(InCorso::Ritorno) {
             return;
         }
-        // Chi è stato riavviato lo sa già dagli argomenti, e l'ha detto.
-        let gia_detto = a.da_avvio.take().is_some_and(|n| n.versione.is_some());
+        // Se ora non si può togliere resta lì, e resta anche quello che si sa dall'avvio.
         let Some(esito) = prendi_esito(&m.uso.dati) else { return };
+        // Chi è stato riavviato lo sa già dagli argomenti, e l'ha detto: ma solo di quella versione.
+        if a.da_avvio.get().is_some_and(|n| n.versione == Some(esito.versione)) {
+            a.da_avvio.set(None);
+            return;
+        }
         // Se è proprio questa versione, alla fine è rimasta lei.
-        if !gia_detto && esito.versione != m.uso.propria {
+        if esito.versione != m.uso.propria {
             self.aggiornamento_voce_fallito(NonRiuscito { versione: Some(esito.versione), motivo: Motivo::da_parola(&esito.motivo) });
         }
     }
@@ -493,6 +521,7 @@ impl Ponte {
         if !(m.scrivere)() || a.lavoro.get().is_some() {
             return;
         }
+        self.aggiornamento_scrivi_rimasti(&m);
         if !a.cominciato.replace(true) {
             self.aggiornamento_comincia(&m);
         }
@@ -525,22 +554,54 @@ impl Ponte {
 
     fn aggiornamento_controlla(&self, m: &Mezzi) {
         let stato = Stato::leggi(&m.uso.dati);
+        let pronta = self.aggiornamento_versione(Cosa::Installa);
+        let mut pronte: Vec<Versione> = [pronta, stato.pronta, stato.al_prossimo_avvio].into_iter().flatten().collect();
+        pronte.sort_unstable();
+        pronte.dedup();
         let propria = m.uso.puo_installare && !self.aggiornamento.diversa.get() && stato.propria_verificata != Some(m.uso.propria);
-        self.aggiornamento_avvia(m, InCorso::Controllo, Lavoro::Controlla { escluse: stato.escluse, propria });
+        self.aggiornamento_avvia(m, InCorso::Controllo, Lavoro::Controlla { escluse: stato.escluse, pronte, propria });
     }
 
+    /// Da quando isola si chiude per installare nessun lavoro parte più: `main` sta per scambiare i file.
     fn aggiornamento_avvia(&self, m: &Mezzi, che_cosa: InCorso, lavoro: Lavoro) {
         let a = &self.aggiornamento;
+        if a.in_uscita.get() {
+            return;
+        }
         a.numero.set(a.numero.get() + 1);
         a.lavoro.set(Some(che_cosa));
         (m.avvia)(a.numero.get(), m.uso.clone(), lavoro);
         self.aggiornamento_mostra();
     }
 
-    /// Cambia `aggiornamento.json`, se si può. Se non si riesce vale solo per questa sessione.
-    fn aggiornamento_scrivi(&self, m: &Mezzi, cambia: impl FnOnce(&mut Stato)) {
-        if (m.scrivere)() && Stato::aggiorna(&m.uso.dati, cambia).is_err() {
-            eprintln!("aggiornamento: stato non scritto");
+    /// Cambia `aggiornamento.json`, se si può: subito, o appena il lucchetto è libero. Se il disco non
+    /// scrive il cambio vale solo per questa sessione.
+    fn aggiornamento_scrivi(&self, m: &Mezzi, cambia: impl Fn(&mut Stato) + 'static) {
+        if (m.scrivere)() {
+            self.aggiornamento.da_scrivere.borrow_mut().push(Box::new(cambia));
+            self.aggiornamento_scrivi_rimasti(m);
+        }
+    }
+
+    /// I cambi in attesa, tutti insieme e nell'ordine in cui sono nati; poi i file delle versioni ritirate.
+    fn aggiornamento_scrivi_rimasti(&self, m: &Mezzi) {
+        let a = &self.aggiornamento;
+        let cambi = a.da_scrivere.take();
+        if !cambi.is_empty() {
+            match Stato::aggiorna_da_solo(&m.uso.dati, |s| cambi.iter().for_each(|cambia| cambia(s))) {
+                Ok(()) => {}
+                Err(NonScritto::Occupato) => {
+                    *a.da_scrivere.borrow_mut() = cambi;
+                    return;
+                }
+                Err(NonScritto::Disco) => eprintln!("aggiornamento: stato non scritto"),
+            }
+        }
+        // Non mentre se ne scarica una: potrebbe essere la stessa, tornata.
+        if a.lavoro.get().is_none() {
+            for v in a.da_togliere.take() {
+                togli_pronta(&m.uso.cartelle, &m.uso.dati, v);
+            }
         }
     }
 
@@ -562,12 +623,17 @@ impl Ponte {
                     Some((v, Ok(note))) => self.aggiornamento_pronta(v, note),
                     // Può tornare a leggersi: si riprova al prossimo avvio.
                     None | Some((_, Err(ErroreAggiornamento::Disco))) => {}
-                    Some((v, Err(_))) => self.aggiornamento_scrivi(&m, |s| s.pronta = s.pronta.filter(|p| *p != v)),
+                    Some((v, Err(_))) => self.aggiornamento_scrivi(&m, move |s| s.pronta = s.pronta.filter(|p| *p != v)),
                 }
             }
-            Esito::Controllato { trovata, propria } => self.aggiornamento_controllato(&m, trovata, propria, unix),
+            Esito::Controllato { trovata, ritirate, propria } => {
+                for v in ritirate {
+                    self.aggiornamento_ritirata(&m, v);
+                }
+                self.aggiornamento_controllato(&m, trovata, propria, unix)
+            }
             Esito::Scaricato { versione, esito: Ok(()), note } => {
-                self.aggiornamento_scrivi(&m, |s| s.pronta = Some(versione));
+                self.aggiornamento_scrivi(&m, move |s| s.pronta = Some(versione));
                 self.aggiornamento_pronta(versione, note);
             }
             Esito::Scaricato { versione, esito: Err(e), .. } => self.aggiornamento_non_scaricato(&m, versione, e, unix),
@@ -575,7 +641,12 @@ impl Ponte {
                 a.precedente.set(Some(v));
                 // Nel frattempo può essere arrivato un permesso: allora si richiede.
                 if self.aggiornamento_blocco().is_none() {
-                    self.aggiornamento_riavvia(&m, v);
+                    if self.claude_attese.borrow().is_empty() || a.risposte_dette.get() {
+                        self.aggiornamento_riavvia(&m, v);
+                    } else {
+                        // O una risposta aperta, di cui la conferma non parlava: si riapre, e ora lo dice.
+                        a.conferma.set(Some(Cosa::Torna));
+                    }
                 }
             }
             Esito::Ritorno(Err(e)) => {
@@ -597,24 +668,26 @@ impl Ponte {
             Ok(trovata) => trovata,
             Err(e) => {
                 eprintln!("aggiornamento: {e}");
-                a.detto.set(Detto::SenzaRete);
-                a.prossimo.set(Some(unix + RIPROVA));
-                return;
+                return self.aggiornamento_senza_risposta(e, unix);
             }
         };
         a.prossimo.set(Some(unix + OGNI));
         a.ultimo_controllo.set(Some(unix));
         let torna = (propria == Propria::Torna).then_some(m.uso.propria);
-        self.aggiornamento_scrivi(m, |s| {
+        self.aggiornamento_scrivi(m, move |s| {
             s.ultimo_controllo = Some(unix);
             s.propria_verificata = torna.or(s.propria_verificata);
         });
         // Con un aggiornamento non riuscito ancora da leggere si aspetta: le due voci hanno lo stesso
         // posto. Lo si richiede al controllo dopo.
         if propria == Propria::Diversa && !self.attese.borrow().contiene(ID_AGGIORNAMENTO_FALLITO) {
+            let mia = m.uso.propria;
             a.diversa.set(true);
-            let titolo = format!("Questa copia di isola non corrisponde al rilascio {}", m.uso.propria);
-            self.aggiornamento_notizia(ID_AGGIORNAMENTO_FALLITO, titolo, "");
+            // Una volta per versione installata, anche dopo un riavvio.
+            if Stato::leggi(&m.uso.dati).diversa_detta != Some(mia) {
+                self.aggiornamento_scrivi(m, move |s| s.diversa_detta = Some(mia));
+                self.aggiornamento_notizia(ID_AGGIORNAMENTO_FALLITO, format!("Questa copia di isola non corrisponde al rilascio {mia}"), "");
+            }
         }
         a.detto.set(match trovata {
             Trovata::Aggiornata => Detto::Aggiornata,
@@ -631,14 +704,42 @@ impl Ponte {
         });
     }
 
+    /// La frase «non raggiungo GitHub» solo se è vera; e si riprova presto solo se può passare da sé.
+    fn aggiornamento_senza_risposta(&self, e: ErroreAggiornamento, unix: i64) {
+        let (detto, fra) = match e {
+            ErroreAggiornamento::Rete(ErroreRete::Rete) => (Detto::SenzaRete, RIPROVA),
+            ErroreAggiornamento::Rete(ErroreRete::Servizio(500..)) => (Detto::Inattesa, RIPROVA),
+            _ => (Detto::Inattesa, OGNI),
+        };
+        self.aggiornamento.detto.set(detto);
+        self.aggiornamento.prossimo.set(Some(unix + fra));
+    }
+
+    /// GitHub non pubblica più `v`, già scaricata: non si propone e non si installa, nemmeno al prossimo
+    /// avvio, e i suoi file se ne vanno. Se torna è di nuovo una notizia.
+    fn aggiornamento_ritirata(&self, m: &Mezzi, v: Versione) {
+        let a = &self.aggiornamento;
+        if self.aggiornamento_versione(Cosa::Installa) == Some(v) {
+            a.pronta.take();
+            if a.conferma.get() == Some(Cosa::Installa) {
+                a.conferma.set(None);
+            }
+            if a.voce_di.take().is_some() {
+                self.togli_voce(ID_AGGIORNAMENTO);
+            }
+        }
+        a.da_togliere.borrow_mut().push(v);
+        self.aggiornamento_scrivi(m, move |s| {
+            s.pronta = s.pronta.filter(|p| *p != v);
+            s.al_prossimo_avvio = s.al_prossimo_avvio.filter(|p| *p != v);
+        });
+    }
+
     fn aggiornamento_non_scaricato(&self, m: &Mezzi, v: Versione, e: ErroreAggiornamento, unix: i64) {
         eprintln!("aggiornamento: {e}");
         let a = &self.aggiornamento;
         match e {
-            ErroreAggiornamento::Rete(_) => {
-                a.detto.set(Detto::SenzaRete);
-                a.prossimo.set(Some(unix + RIPROVA));
-            }
+            ErroreAggiornamento::Rete(_) => self.aggiornamento_senza_risposta(e, unix),
             ErroreAggiornamento::Spazio => a.detto.set(Detto::SenzaSpazio(v)),
             ErroreAggiornamento::Disco => a.detto.set(Detto::NonScritta(v)),
             ErroreAggiornamento::Manifest(_) | ErroreAggiornamento::NonValido => self.aggiornamento_non_valida(m, v),
@@ -649,13 +750,13 @@ impl Ponte {
     /// pronta la voce resta la sua, e questa la si dirà se non ce n'è più una.
     fn aggiornamento_non_valida(&self, m: &Mezzi, v: Versione) {
         let a = &self.aggiornamento;
-        a.detto.set(Detto::NonValida);
+        a.detto.set(Detto::NonValida(v));
         let gia_detta = a.scartata.get() == Some(v) || Stato::leggi(&m.uso.dati).scartata == Some(v);
         if gia_detta || a.pronta.borrow().is_some() {
             return;
         }
         a.scartata.set(Some(v));
-        self.aggiornamento_scrivi(m, |s| s.scartata = Some(v));
+        self.aggiornamento_scrivi(m, move |s| s.scartata = Some(v));
         self.aggiornamento_notizia(ID_AGGIORNAMENTO, SCARTATO.into(), "Riprovo al prossimo controllo.");
     }
 
@@ -721,6 +822,7 @@ impl Ponte {
             return false;
         }
         a.conferma.set(None);
+        a.risposte_dette.set(!self.claude_attese.borrow().is_empty());
         match cosa {
             Cosa::Installa => self.aggiornamento_riavvia(&m, v),
             Cosa::Torna => self.aggiornamento_avvia(&m, InCorso::Ritorno, Lavoro::Ritorno),
@@ -769,7 +871,7 @@ impl Ponte {
         if !m.uso.puo_installare || self.casa.impostazioni_non_lette() || ora_no {
             return;
         }
-        self.aggiornamento_scrivi(&m, |s| {
+        self.aggiornamento_scrivi(&m, move |s| {
             if s.pronta == Some(v) && !s.escluse.contains(&v) {
                 s.al_prossimo_avvio = Some(v);
             }
@@ -781,7 +883,12 @@ impl Ponte {
         match pulsante {
             // Se non parte, il perché (o la conferma) è nella pagina.
             PULSANTE_INSTALLA if self.aggiornamento_chiedi(Cosa::Installa, false) => {}
-            PULSANTE_INSTALLA | PULSANTE_NOTE => apri_al_punto(PUNTO_AGGIORNAMENTO, || self.chiedi_impostazioni()),
+            PULSANTE_INSTALLA | PULSANTE_NOTE => {
+                // Se la pagina ora non ha «Installa» nessuno prenderebbe il fuoco, e lo farebbe il
+                // pulsante comparendo più tardi.
+                let campo = if self.aggiornamento_mostrata().is_some() { PUNTO_AGGIORNAMENTO.campo } else { "" };
+                apri_al_punto(Punto { campo, ..PUNTO_AGGIORNAMENTO }, || self.chiedi_impostazioni());
+            }
             _ => self.togli_voce(voce),
         }
     }
@@ -834,6 +941,13 @@ impl Ponte {
         super::scrivi_se_cambia(f.get_aggiornamento(), self.aggiornamento_ui(Local::now()), |ui| f.set_aggiornamento(ui));
     }
 
+    /// La versione pronta, con le sue note, come la mostra la pagina: mentre se ne scarica una più nuova
+    /// quella aspetta, e «Installa» non c'è.
+    fn aggiornamento_mostrata(&self) -> Option<(Versione, String)> {
+        let a = &self.aggiornamento;
+        a.pronta.borrow().clone().filter(|_| !matches!(a.lavoro.get(), Some(InCorso::Scarico(_))))
+    }
+
     fn aggiornamento_ui(&self, adesso: DateTime<Local>) -> AggiornamentoUi {
         let a = &self.aggiornamento;
         let Some(m) = self.aggiornamento_mezzi() else {
@@ -841,8 +955,7 @@ impl Ponte {
         };
         let (blocco, lavoro, detto) = (self.aggiornamento_blocco(), a.lavoro.get(), a.detto.get());
         let scrivere = (m.scrivere)();
-        // Mentre se ne scarica una più nuova, quella pronta aspetta.
-        let pronta = a.pronta.borrow().clone().filter(|_| !matches!(lavoro, Some(InCorso::Scarico(_))));
+        let pronta = self.aggiornamento_mostrata();
         let precedente = a.precedente.get();
         let riga = match (lavoro, &pronta, detto) {
             (Some(InCorso::Scarico(v)), ..) => format!("Scarico la {v}…"),
@@ -860,8 +973,11 @@ impl Ponte {
             (Some(Blocco::Permesso), _) if pronta.is_none() && precedente.is_some() => {
                 "Claude aspetta un permesso: per ora non si torna indietro.".into()
             }
-            (_, Detto::NonValida) => format!("{SCARTATO}."),
+            // Accanto a una pronta si deve capire che non è lei.
+            (_, Detto::NonValida(v)) if pronta.is_some() => format!("Aggiornamento a {v} non valido: scartato."),
+            (_, Detto::NonValida(_)) => format!("{SCARTATO}."),
             (_, Detto::SenzaRete) => SENZA_RETE.into(),
+            (_, Detto::Inattesa) => INATTESA.into(),
             (_, Detto::SenzaSpazio(v)) => format!("Sul disco non c'è spazio per la {v}. Riprovo più tardi."),
             (_, Detto::NonScritta(v)) => format!("Non riesco a salvare i file della {v}. Riprovo più tardi."),
             _ => String::new(),
@@ -895,7 +1011,7 @@ impl Ponte {
             note: pronta.map(|(_, note)| note).unwrap_or_default().into(),
             avviso: avviso.into(),
             ultimo: ultimo.into(),
-            controlla_inerte: !scrivere || lavoro.is_some(),
+            controlla_inerte: !scrivere || lavoro.is_some() || a.in_uscita.get(),
             precedente: precedente.map(|v| v.to_string()).unwrap_or_default().into(),
             torna_inerte: blocco.is_some(),
             conferma_fai: if aspetta && !domanda.is_empty() { CLAUDE_ASPETTA.into() } else { fai.into() },
@@ -1011,7 +1127,7 @@ pub(crate) mod test {
         /// Il controllo partito trova `trovata`.
         fn controllato(&self, trovata: Result<Trovata, ErroreAggiornamento>, unix: i64) {
             let Some((n, Lavoro::Controlla { .. })) = self.partito() else { panic!("nessun controllo") };
-            self.arriva(n, Esito::Controllato { trovata, propria: Propria::NonSaputa }, unix);
+            self.arriva(n, Esito::Controllato { trovata, ritirate: vec![], propria: Propria::NonSaputa }, unix);
         }
 
         /// Al primo controllo trova e scarica `versione`.
@@ -1021,6 +1137,22 @@ pub(crate) mod test {
             let Some((n, Lavoro::Scarica(f))) = self.partito() else { panic!("non scarica") };
             assert_eq!(f.manifest().versione, v(versione));
             self.arriva(n, Esito::Scaricato { versione: v(versione), note: "Prova.".into(), esito: Ok(()) }, T);
+        }
+
+        /// Il controllo partito trova `trovata`, e che le versioni `ritirate` non ci sono più.
+        fn ritirate(&self, ritirate: &[&str], trovata: Result<Trovata, ErroreAggiornamento>, unix: i64) {
+            let Some((n, Lavoro::Controlla { pronte, .. })) = self.partito() else { panic!("nessun controllo") };
+            let ritirate: Vec<Versione> = ritirate.iter().map(|r| v(r)).collect();
+            assert!(ritirate.iter().all(|r| pronte.contains(r)), "non l'ha chiesto");
+            self.arriva(n, Esito::Controllato { trovata, ritirate, propria: Propria::NonSaputa }, unix);
+        }
+
+        /// Il lucchetto dello scambio, preso da un altro.
+        fn lucchetto_altrui(&self) -> std::fs::File {
+            std::fs::create_dir_all(&self.uso.dati).unwrap();
+            let file = std::fs::File::create(self.uso.dati.join("aggiornamento.lock")).unwrap();
+            file.try_lock().unwrap();
+            file
         }
 
         pub(crate) fn stato(&self) -> Stato {
@@ -1213,6 +1345,62 @@ pub(crate) mod test {
         assert!(b.p.attese.borrow().ordinate().is_empty(), "un errore di rete non è una voce");
     }
 
+    /// GitHub ha risposto, ma non come doveva: non è la rete. Si riprova presto solo se può passare da sé.
+    #[test]
+    fn risposta_inattesa_non_e_la_rete() {
+        const INATTESA: &str = "GitHub non risponde come previsto. Riprovo più tardi.";
+        let casi = [
+            (ErroreRete::Rete, "Non riesco a raggiungere GitHub. Riprovo più tardi.", RIPROVA),
+            (ErroreRete::Servizio(503), INATTESA, RIPROVA),
+            (ErroreRete::Servizio(404), INATTESA, OGNI),
+            (ErroreRete::TroppeRichieste, INATTESA, OGNI),
+            (ErroreRete::Formato, INATTESA, OGNI),
+            (ErroreRete::Reindirizzamento, INATTESA, OGNI),
+            (ErroreRete::TroppoGrande, INATTESA, OGNI),
+        ];
+        for (errore, frase, fra) in casi {
+            for scaricando in [false, true] {
+                let b = Banco::nuovo();
+                b.p.aggiornamento_controlla_ora();
+                let errore = Err(ErroreAggiornamento::Rete(errore));
+                if scaricando {
+                    b.controllato(Ok(Trovata::Nuova(firmato("3.1.0"))), T);
+                    let (n, _) = b.partito().unwrap();
+                    b.arriva(n, Esito::Scaricato { versione: v("3.1.0"), note: String::new(), esito: errore }, T);
+                } else {
+                    b.controllato(errore.map(|()| Trovata::Aggiornata), T);
+                }
+                assert_eq!(b.ui().avviso, frase, "{errore:?}");
+                b.giro(T + fra - 1);
+                assert!(b.partito().is_none(), "{errore:?}");
+                b.giro(T + fra);
+                assert!(b.partito().is_some(), "{errore:?}");
+                assert!(b.p.attese.borrow().ordinate().is_empty());
+            }
+        }
+    }
+
+    /// Le frasi di quello che non dipende dalla rete.
+    #[test]
+    fn frasi_di_spazio_disco_e_versione_saltata() {
+        for (errore, frase) in [
+            (ErroreAggiornamento::Spazio, "Sul disco non c'è spazio per la 3.1.0. Riprovo più tardi."),
+            (ErroreAggiornamento::Disco, "Non riesco a salvare i file della 3.1.0. Riprovo più tardi."),
+        ] {
+            let b = Banco::nuovo();
+            b.p.aggiornamento_controlla_ora();
+            b.controllato(Ok(Trovata::Nuova(firmato("3.1.0"))), T);
+            let (n, _) = b.partito().unwrap();
+            b.arriva(n, Esito::Scaricato { versione: v("3.1.0"), note: String::new(), esito: Err(errore) }, T);
+            assert_eq!((b.ui().avviso.as_str(), b.ui().riga.as_str()), (frase, ""));
+            assert_eq!((b.stato().pronta, b.voce(ID_AGGIORNAMENTO)), (None, None));
+        }
+        let b = Banco::nuovo();
+        b.p.aggiornamento_controlla_ora();
+        b.controllato(Ok(Trovata::Saltata(v("3.1.0"))), T);
+        assert_eq!((b.ui().riga.as_str(), b.ui().avviso.as_str()), ("La 3.1.0 è stata saltata: aspetto la prossima.", ""));
+    }
+
     #[test]
     fn ritorno_dalla_sospensione_controlla_una_volta() {
         let b = Banco::nuovo();
@@ -1329,6 +1517,8 @@ pub(crate) mod test {
         }
     }
 
+    /// Che cosa fa il ponte quando glielo dicono. Che la cartella davvero non si scriva lo prova
+    /// `controllo_che_non_va`.
     #[test]
     fn cartella_non_scrivibile_non_scarica() {
         let b = Banco::nuovo();
@@ -1374,7 +1564,153 @@ pub(crate) mod test {
         b.controllato(Ok(Trovata::NonValida(v("3.2.0"))), T);
         assert_eq!(b.voce(ID_AGGIORNAMENTO).unwrap().0, "isola 3.1.0 è pronta");
         let ui = b.ui();
-        assert_eq!((ui.riga.as_str(), ui.avviso.as_str(), ui.installa_inerte), ("3.1.0 è pronta", "Aggiornamento non valido: scartato.", false));
+        assert_eq!((ui.riga.as_str(), ui.avviso.as_str(), ui.installa_inerte), ("3.1.0 è pronta", "Aggiornamento a 3.2.0 non valido: scartato.", false));
+    }
+
+    /// Mentre si scarica la 3.2.0 la pagina non ha «Installa»: la voce della 3.1.0 la apre senza chiedere
+    /// il fuoco per un pulsante che non c'è, e che comparirebbe dopo.
+    #[test]
+    fn voce_durante_uno_scaricamento() {
+        let b = Banco::nuovo();
+        b.pronta("3.1.0");
+        b.p.azione(ID_AGGIORNAMENTO, PULSANTE_NOTE);
+        assert_eq!(punto_in_attesa(), Some(PUNTO_AGGIORNAMENTO));
+        b.p.aggiornamento_controlla_ora();
+        b.controllato(Ok(Trovata::Nuova(firmato("3.2.0"))), T);
+        assert_eq!((b.ui().installa.as_str(), b.ui().riga.as_str()), ("", "Scarico la 3.2.0…"));
+        for pulsante in [PULSANTE_INSTALLA, PULSANTE_NOTE] {
+            b.p.azione(ID_AGGIORNAMENTO, pulsante);
+            let punto = punto_in_attesa().expect("la pagina si apre");
+            assert_eq!((punto.sezione, punto.campo), (PUNTO_AGGIORNAMENTO.sezione, ""), "{pulsante}");
+        }
+        assert_eq!(b.chiesta(), None);
+    }
+
+    // ─── Ritirata ────────────────────────────────────────────────────────────
+
+    /// Tolta da GitHub dopo averla scaricata: non si propone e non si installa più, nemmeno al prossimo
+    /// avvio, e i suoi file se ne vanno.
+    #[test]
+    fn ritirata_non_si_installa_piu() {
+        let b = Banco::nuovo();
+        b.pronta("3.1.0");
+        let cartella = b.uso.cartelle.pronta(v("3.1.0"));
+        metti(&cartella, &Rilascio::nuovo("3.1.0"));
+        Stato::aggiorna(&b.uso.dati, |s| s.al_prossimo_avvio = Some(v("3.1.0"))).unwrap();
+        // La conferma è aperta sulla pagina.
+        let _rx = b.risposta_aperta();
+        b.p.aggiornamento_installa();
+        assert!(!b.ui().conferma.is_empty());
+        b.p.aggiornamento_controlla_ora();
+        b.ritirate(&["3.1.0"], Ok(Trovata::Aggiornata), T);
+        let ui = b.ui();
+        assert_eq!((ui.riga.as_str(), ui.installa.as_str(), ui.conferma.as_str()), ("isola è aggiornata.", "", ""));
+        assert_eq!(b.voce(ID_AGGIORNAMENTO), None);
+        assert_eq!((b.stato().pronta, b.stato().al_prossimo_avvio), (None, None));
+        assert!(!cartella.exists());
+        b.p.aggiornamento_conferma();
+        b.p.aggiornamento_installa();
+        b.p.aggiornamento_all_uscita();
+        assert_eq!((b.chiesta(), b.stato().al_prossimo_avvio), (None, None));
+        // Se torna è di nuovo una notizia.
+        b.pronta("3.1.0");
+        assert!(b.voce(ID_AGGIORNAMENTO).is_some());
+        assert_eq!(b.ui().conferma, "", "la domanda di prima non torna con lei");
+    }
+
+    /// Il segnaposto e la conferma di altre versioni non si toccano; e la 3.2.0 trovata insieme si scarica.
+    #[test]
+    fn ritirata_solo_lei() {
+        let b = Banco::con(true, |u| metti(&u.cartelle.precedente(), &Rilascio::nuovo("3.0.1")));
+        b.giro(T);
+        let (n, lavoro) = b.partito().unwrap();
+        b.arriva(n, esegui(&b.uso, lavoro), T);
+        b.pronta("3.1.0");
+        Stato::aggiorna(&b.uso.dati, |s| s.al_prossimo_avvio = Some(v("3.3.0"))).unwrap();
+        b.p.aggiornamento_torna_indietro();
+        b.p.aggiornamento_controlla_ora();
+        b.ritirate(&["3.1.0"], Ok(Trovata::Nuova(firmato("3.2.0"))), T);
+        assert!(matches!(b.partito(), Some((_, Lavoro::Scarica(f))) if f.manifest().versione == v("3.2.0")));
+        assert_eq!((b.stato().pronta, b.stato().al_prossimo_avvio), (None, Some(v("3.3.0"))));
+        assert!(b.ui().conferma_torna, "la conferma del ritorno resta");
+    }
+
+    /// Non ancora verificata in questa sessione, ma annotata: si chiede anche di lei. E l'elenco vale
+    /// anche se poi il manifest di una più nuova non si legge.
+    #[test]
+    fn ritirata_dal_solo_disco() {
+        let b = Banco::con(true, |u| Stato { pronta: Some(v("3.1.0")), al_prossimo_avvio: Some(v("3.1.0")), ..Stato::default() }.salva(&u.dati).unwrap());
+        b.giro(T);
+        let (n, _) = b.partito().unwrap();
+        b.arriva(n, Esito::Riverificato { pronta: Some((v("3.1.0"), Err(ErroreAggiornamento::Disco))), precedente: None }, T);
+        b.p.aggiornamento_controlla_ora();
+        b.ritirate(&["3.1.0"], Err(ErroreAggiornamento::Rete(ErroreRete::Rete)), T);
+        assert_eq!((b.stato().pronta, b.stato().al_prossimo_avvio), (None, None));
+        assert_eq!(b.ui().avviso, SENZA_RETE);
+    }
+
+    /// Dal server finto: ritirata solo con un elenco letto e il 404 del manifest.
+    #[test]
+    fn ritirata_davvero_o_non_si_sa() {
+        let base = tempfile::tempdir().unwrap();
+        let guarda = |s: &ServerFinto| {
+            let lavoro = Lavoro::Controlla { escluse: vec![], pronte: vec![v("3.1.0")], propria: false };
+            let Esito::Controllato { ritirate, .. } = esegui(&uso_verso(s, base.path()), lavoro) else { panic!() };
+            ritirate
+        };
+        assert_eq!(guarda(&server(vec![Rilascio::nuovo("3.0.2")], |_| None)), [v("3.1.0")]);
+        assert_eq!(guarda(&server(vec![Rilascio::nuovo("3.1.0")], |_| None)), []);
+        // Senza chiedere altro, se nell'elenco c'è.
+        let elenco = |b: &str| b.starts_with("/repos/");
+        for codice in [403, 404, 500] {
+            assert_eq!(guarda(&server(vec![], move |b| elenco(b).then(|| Risposta::nuova(codice, "")))), [], "{codice}");
+        }
+        assert_eq!(guarda(&server(vec![], move |b| elenco(b).then(|| Risposta::ok("[{")))), [], "a metà");
+        assert_eq!(guarda(&server(vec![], move |b| (!elenco(b)).then(|| Risposta::nuova(503, "")))), [], "manifest");
+    }
+
+    // ─── Il lucchetto dello scambio ──────────────────────────────────────────
+
+    /// Mentre lo tiene un altro non si scrive e non si aspetta: quello che c'era da scrivere si tiene, e
+    /// si scrive al giro dopo sopra quello che ha scritto l'altro.
+    #[test]
+    fn lucchetto_occupato_si_scrive_dopo() {
+        let b = Banco::nuovo();
+        Stato { escluse: vec![v("3.0.8")], ..Stato::default() }.salva(&b.uso.dati).unwrap();
+        let altrui = b.lucchetto_altrui();
+        let prima = b.stato();
+        b.pronta("3.1.0");
+        assert_eq!(b.stato(), prima);
+        assert_eq!(b.ui().riga, "3.1.0 è pronta");
+        b.giro(T + 5);
+        assert_eq!(b.stato(), prima);
+        Stato::aggiorna(&b.uso.dati, |s| s.escluse.push(v("3.0.9"))).unwrap();
+        drop(altrui);
+        b.giro(T + 10);
+        let dopo = b.stato();
+        assert_eq!((dopo.pronta, dopo.ultimo_controllo, dopo.escluse), (Some(v("3.1.0")), Some(T), vec![v("3.0.8"), v("3.0.9")]));
+        // Una volta sola.
+        Stato::aggiorna(&b.uso.dati, |s| s.pronta = None).unwrap();
+        b.giro(T + 15);
+        assert_eq!(b.stato().pronta, None);
+    }
+
+    /// Anche il ritiro aspetta, file compresi; e l'ordine di quello che si scrive resta quello.
+    #[test]
+    fn lucchetto_occupato_durante_un_ritiro() {
+        let b = Banco::nuovo();
+        let altrui = b.lucchetto_altrui();
+        b.pronta("3.1.0");
+        let cartella = b.uso.cartelle.pronta(v("3.1.0"));
+        metti(&cartella, &Rilascio::nuovo("3.1.0"));
+        b.p.aggiornamento_controlla_ora();
+        b.ritirate(&["3.1.0"], Ok(Trovata::Aggiornata), T);
+        assert_eq!(b.ui().riga, "isola è aggiornata.");
+        assert!(cartella.exists());
+        drop(altrui);
+        b.giro(T + 5);
+        assert_eq!(b.stato().pronta, None);
+        assert!(!cartella.exists());
     }
 
     // ─── Installa ────────────────────────────────────────────────────────────
@@ -1395,6 +1731,20 @@ pub(crate) mod test {
             b.p.aggiornamento_all_uscita();
             assert_eq!(b.stato().al_prossimo_avvio, None);
         }
+    }
+
+    /// Dopo il clic `main` sta per scambiare i file: da lì nessun lavoro parte, nemmeno se il giro scatta
+    /// prima che il ciclo eventi finisca.
+    #[test]
+    fn nessun_controllo_mentre_si_chiude() {
+        let b = Banco::nuovo();
+        b.pronta("3.1.0");
+        b.p.aggiornamento_installa();
+        assert_eq!(b.chiesta(), Some(v("3.1.0")));
+        assert!(b.ui().controlla_inerte);
+        b.giro(T + 9 * ORA);
+        b.p.aggiornamento_controlla_ora();
+        assert!(b.partito().is_none());
     }
 
     /// «Installa» si spegne con un permesso in attesa e si riaccende da solo, comunque si risolva. Il
@@ -1609,6 +1959,48 @@ pub(crate) mod test {
         assert_eq!(b.chiesta(), Some(v("3.0.1")));
     }
 
+    /// Claude apre una risposta mentre il ritorno si prepara: la conferma data non ne parlava, quindi si
+    /// richiede. Se ne parlava, basta quella.
+    #[test]
+    fn risposta_aperta_durante_il_ritorno() {
+        for ne_parlava in [false, true] {
+            let b = Banco::con(true, |u| metti(&u.cartelle.precedente(), &Rilascio::nuovo("3.0.1")));
+            b.giro(T);
+            let (n, lavoro) = b.partito().unwrap();
+            b.arriva(n, esegui(&b.uso, lavoro), T);
+            let prima = ne_parlava.then(|| b.risposta_aperta());
+            b.p.aggiornamento_torna_indietro();
+            b.p.aggiornamento_conferma();
+            let (n, lavoro) = b.partito().unwrap();
+            let _durante = prima.is_none().then(|| b.risposta_aperta());
+            b.arriva(n, esegui(&b.uso, lavoro), T);
+            if !ne_parlava {
+                assert_eq!(b.chiesta(), None, "riavvia senza dirlo");
+                let ui = b.ui();
+                assert_eq!(ui.conferma, format!("isola si riavvia con la 3.0.1. {RISPOSTE_APERTE}"));
+                assert_eq!((ui.conferma_fai.as_str(), ui.conferma_inerte), ("Torna alla 3.0.1", false));
+                b.p.aggiornamento_conferma();
+                let (n, lavoro) = b.partito().unwrap();
+                b.arriva(n, esegui(&b.uso, lavoro), T);
+            }
+            assert_eq!(b.chiesta(), Some(v("3.0.1")));
+        }
+    }
+
+    /// Con la sola versione di prima, il permesso si spiega sulla pagina.
+    #[test]
+    fn permesso_e_ritorno_la_frase() {
+        let b = Banco::con(true, |u| metti(&u.cartelle.precedente(), &Rilascio::nuovo("3.0.1")));
+        b.giro(T);
+        let (n, lavoro) = b.partito().unwrap();
+        b.arriva(n, esegui(&b.uso, lavoro), T);
+        assert_eq!(b.ui().avviso, "");
+        let _rx = b.permesso(1);
+        assert_eq!(b.ui().avviso, "Claude aspetta un permesso: per ora non si torna indietro.");
+        b.p.claude_permesso_finito(1);
+        assert_eq!(b.ui().avviso, "");
+    }
+
     /// I file di prima manomessi dopo l'avvio: non si torna, si dice, e non si ripropone.
     #[test]
     fn ritorno_non_riuscito_si_dice() {
@@ -1634,7 +2026,7 @@ pub(crate) mod test {
         let controlla = |propria| {
             b.p.aggiornamento_controlla_ora();
             let Some((n, Lavoro::Controlla { propria: chiesta, .. })) = b.partito() else { panic!() };
-            b.arriva(n, Esito::Controllato { trovata: Ok(Trovata::Aggiornata), propria }, T);
+            b.arriva(n, Esito::Controllato { trovata: Ok(Trovata::Aggiornata), ritirate: vec![], propria }, T);
             chiesta
         };
         assert!(controlla(Propria::NonSaputa));
@@ -1651,10 +2043,26 @@ pub(crate) mod test {
         let b = Banco::nuovo();
         b.p.aggiornamento_controlla_ora();
         let (n, _) = b.partito().unwrap();
-        b.arriva(n, Esito::Controllato { trovata: Ok(Trovata::Aggiornata), propria: Propria::Torna }, T);
+        b.arriva(n, Esito::Controllato { trovata: Ok(Trovata::Aggiornata), ritirate: vec![], propria: Propria::Torna }, T);
         assert_eq!(b.stato().propria_verificata, Some(v("3.0.2")));
         b.p.aggiornamento_controlla_ora();
         assert!(matches!(b.partito(), Some((_, Lavoro::Controlla { propria: false, .. }))));
+    }
+
+    /// Una volta per versione installata, anche dopo un riavvio.
+    #[test]
+    fn copia_diversa_una_volta_per_versione() {
+        let avvia = |detta: Option<&str>| {
+            let b = Banco::con(true, |u| Stato { diversa_detta: detta.map(v), ..Stato::default() }.salva(&u.dati).unwrap());
+            b.p.aggiornamento_controlla_ora();
+            let (n, _) = b.partito().unwrap();
+            b.arriva(n, Esito::Controllato { trovata: Ok(Trovata::Aggiornata), ritirate: vec![], propria: Propria::Diversa }, T);
+            assert_eq!(b.stato().diversa_detta, Some(v("3.0.2")));
+            b.voce(ID_AGGIORNAMENTO_FALLITO).is_some()
+        };
+        assert!(avvia(None));
+        assert!(!avvia(Some("3.0.2")), "già detta");
+        assert!(avvia(Some("3.0.1")), "un'altra versione è un'altra notizia");
     }
 
     // ─── Quello che non è andato ─────────────────────────────────────────────
@@ -1729,6 +2137,34 @@ pub(crate) mod test {
         assert_eq!(b.voce(ID_AGGIORNAMENTO_FALLITO).unwrap().0, titolo);
     }
 
+    /// Se ora l'esito non si può togliere, resta anche il ricordo di averlo già detto.
+    #[test]
+    fn esito_gia_detto_non_si_ripete_col_lucchetto_occupato() {
+        let b = Banco::con(true, |u| assert!(aggiornamento::salva_esito(&u.dati, v("3.1.0"), "file")));
+        b.p.aggiornamento_non_riuscito(Some(NonRiuscito { versione: Some(v("3.1.0")), motivo: Motivo::File }));
+        b.p.azione(ID_AGGIORNAMENTO_FALLITO, PULSANTE_ARCHIVIA);
+        let altrui = b.lucchetto_altrui();
+        b.p.aggiornamento_esito_lasciato();
+        assert!(b.stato().ultimo_esito.is_some());
+        drop(altrui);
+        b.p.aggiornamento_esito_lasciato();
+        assert_eq!((b.voce(ID_AGGIORNAMENTO_FALLITO), b.stato().ultimo_esito), (None, None));
+        // Si consuma: lo stesso esito, lasciato di nuovo, è un fatto nuovo.
+        assert!(aggiornamento::salva_esito(&b.uso.dati, v("3.1.0"), "file"));
+        b.p.aggiornamento_esito_lasciato();
+        assert!(b.voce(ID_AGGIORNAMENTO_FALLITO).is_some());
+    }
+
+    /// L'esito di un'altra versione non è quello già detto: si dice.
+    #[test]
+    fn esito_di_un_altra_versione_si_dice() {
+        let b = Banco::con(true, |u| assert!(aggiornamento::salva_esito(&u.dati, v("3.2.0"), "non-partita")));
+        b.p.aggiornamento_non_riuscito(Some(NonRiuscito { versione: Some(v("3.1.0")), motivo: Motivo::File }));
+        b.giro(T);
+        assert_eq!(b.voce(ID_AGGIORNAMENTO_FALLITO).unwrap().0, "L'aggiornamento a 3.2.0 non è partito: sei tornato alla 3.0.2.");
+        assert_eq!(b.stato().ultimo_esito, None);
+    }
+
     // ─── La pagina ───────────────────────────────────────────────────────────
 
     #[test]
@@ -1800,8 +2236,8 @@ pub(crate) mod test {
     }
 
     fn controlla(u: &Uso, escluse: &[&str]) -> (Result<Trovata, ErroreAggiornamento>, Propria) {
-        let lavoro = Lavoro::Controlla { escluse: escluse.iter().map(|e| v(e)).collect(), propria: true };
-        let Esito::Controllato { trovata, propria } = esegui(u, lavoro) else { panic!() };
+        let lavoro = Lavoro::Controlla { escluse: escluse.iter().map(|e| v(e)).collect(), pronte: vec![], propria: true };
+        let Esito::Controllato { trovata, propria, .. } = esegui(u, lavoro) else { panic!() };
         (trovata, propria)
     }
 
@@ -1829,6 +2265,13 @@ pub(crate) mod test {
         let manifest = |b: &str| b.ends_with(MANIFEST);
         let altro = server(vec![Rilascio::nuovo("3.1.0")], move |b| manifest(b).then(|| Risposta::ok("{}")));
         assert!(matches!(controlla(&uso_verso(&altro, base.path()), &[]).0, Ok(Trovata::NonValida(x)) if x == v("3.1.0")));
+        // Oltre il tetto non è un manifest di isola, e nemmeno la firma lo è.
+        for nome in [MANIFEST, FIRMA] {
+            let enorme = server(vec![Rilascio::nuovo("3.1.0")], move |b| b.ends_with(nome).then(|| Risposta::ok(vec![b' '; 300_000])));
+            assert!(matches!(controlla(&uso_verso(&enorme, base.path()), &[]).0, Ok(Trovata::NonValida(x)) if x == v("3.1.0")), "{nome}");
+        }
+        let elenco_enorme = server(vec![], |_| Some(Risposta::ok(vec![b' '; 2_000_000])));
+        assert!(matches!(controlla(&uso_verso(&elenco_enorme, base.path()), &[]).0, Err(ErroreAggiornamento::Rete(ErroreRete::TroppoGrande))));
         let giu = server(vec![], |_| Some(Risposta::nuova(503, "")));
         assert!(matches!(controlla(&uso_verso(&giu, base.path()), &[]).0, Err(ErroreAggiornamento::Rete(_))));
         let a_meta = server(vec![Rilascio::nuovo("3.1.0")], move |b| manifest(b).then(|| Risposta::nuova(503, "")));
@@ -1882,13 +2325,13 @@ pub(crate) mod test {
     #[test]
     fn un_lavoro_perso_torna_lo_stesso() {
         let f = firmato("3.1.0");
-        for lavoro in [Lavoro::Riverifica { pronta: Some(v("3.1.0")), ritorno: None }, Lavoro::Controlla { escluse: vec![], propria: true }, Lavoro::Scarica(f), Lavoro::Ritorno] {
+        for lavoro in [Lavoro::Riverifica { pronta: Some(v("3.1.0")), ritorno: None }, Lavoro::Controlla { escluse: vec![], pronte: vec![], propria: true }, Lavoro::Scarica(f), Lavoro::Ritorno] {
             let arrivati = Rc::new(Cell::new(0));
             let a = arrivati.clone();
             drop(Consegna::nuova(&lavoro, move |esito| {
                 a.set(a.get() + 1);
                 match esito {
-                    Esito::Controllato { trovata, propria } => assert!(trovata.is_err() && propria == Propria::NonSaputa),
+                    Esito::Controllato { trovata, ritirate, propria } => assert!(trovata.is_err() && ritirate.is_empty() && propria == Propria::NonSaputa),
                     Esito::Scaricato { esito, .. } => assert!(esito.is_err()),
                     Esito::Ritorno(r) => assert!(r.is_err()),
                     Esito::Riverificato { pronta, precedente } => {

@@ -224,13 +224,47 @@ struct Asset {
     name: String,
 }
 
-impl Client {
+/// L'elenco dei rilasci: la prima pagina, i 20 più recenti.
+pub struct Elenco(Vec<(Versione, Pubblicata)>);
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Pubblicata {
+    /// Con manifest e firma: si può proporre.
+    Si,
+    /// Manca il manifest o la firma: per esempio mentre si sostituiscono i file del rilascio.
+    SenzaManifest,
+    /// Tornata bozza, o messa fra le anteprime.
+    No,
+}
+
+impl Elenco {
     /// La versione più alta fra i rilasci pubblicati che hanno manifest e firma.
-    pub fn piu_recente(&self) -> Result<Option<Versione>, ErroreRete> {
+    pub fn piu_recente(&self) -> Option<Versione> {
+        self.0.iter().filter(|(_, p)| *p == Pubblicata::Si).map(|(v, _)| *v).max()
+    }
+}
+
+impl Client {
+    pub fn elenco(&self) -> Result<Elenco, ErroreRete> {
         let byte = self.chiedi(&Richiesta::Elenco, self.entro_breve())?.tutto(TETTO_ELENCO)?;
         let rilasci: Vec<Rilascio> = serde_json::from_slice(&byte).map_err(|_| ErroreRete::Formato)?;
         let completo = |r: &Rilascio| [MANIFEST, FIRMA].iter().all(|nome| r.assets.iter().any(|a| a.name == *nome));
-        Ok(rilasci.iter().filter(|r| !r.draft && !r.prerelease && completo(r)).filter_map(|r| Versione::da_tag(&r.tag_name)).max())
+        let pubblicata = |r: &Rilascio| match (r.draft || r.prerelease, completo(r)) {
+            (true, _) => Pubblicata::No,
+            (false, true) => Pubblicata::Si,
+            (false, false) => Pubblicata::SenzaManifest,
+        };
+        Ok(Elenco(rilasci.iter().filter_map(|r| Some((Versione::da_tag(&r.tag_name)?, pubblicata(r)))).collect()))
+    }
+
+    /// GitHub non pubblica più `v`? Falso anche quando non si sa. Un'assenza nell'elenco non basta: può
+    /// essere più in là dei primi 20. Allora si chiede il suo manifest, e conta solo un 404. Se invece è
+    /// nell'elenco ma senza manifest non si conclude niente: i suoi file si possono star sostituendo.
+    pub fn ritirata(&self, elenco: &Elenco, v: Versione, chiavi: &[[u8; 32]]) -> bool {
+        match elenco.0.iter().find(|(altra, _)| *altra == v) {
+            Some((_, pubblicata)) => *pubblicata == Pubblicata::No,
+            None => matches!(self.manifest(v, chiavi), Err(ErroreAggiornamento::Rete(ErroreRete::Servizio(404)))),
+        }
     }
 
     /// Il manifest del rilascio `v`, verificato. Un manifest autentico di un'altra versione è
@@ -347,6 +381,10 @@ impl Client {
     pub(crate) fn di_prova(base: &str, limiti: Limiti) -> Client {
         Client { limiti, ..finto(base).unwrap() }
     }
+
+    fn piu_recente(&self) -> Result<Option<Versione>, ErroreRete> {
+        self.elenco().map(|e| e.piu_recente())
+    }
 }
 
 #[cfg(test)]
@@ -384,6 +422,34 @@ mod test {
         let corpo = corpo.into();
         let s = ServerFinto::avvia(move |_| Risposta::ok(corpo.clone()));
         cliente(&s).piu_recente()
+    }
+
+    /// Ritirata: bozza o anteprima nell'elenco, o assente e col manifest che non c'è più (404). Assente e
+    /// basta può voler dire più in là dei primi 20; ogni altro errore vuol dire che non si sa.
+    #[test]
+    fn ritirata_solo_se_lo_dice_github() {
+        let manifest = |codice: u16| move |r: &Rilascio, b: &str| if codice == 200 { r.risposta(b) } else { Risposta::nuova(codice, "") };
+        let venti: Vec<Value> = (0..20).map(|n| voce(&format!("v3.2.{n}"))).collect();
+        let casi = [
+            ("c'è", json!([voce("v3.1.0")]), 404, false),
+            ("senza manifest", json!([con("v3.1.0", "assets", json!([]))]), 404, false),
+            ("bozza", json!([con("v3.1.0", "draft", json!(true))]), 200, true),
+            ("anteprima", json!([con("v3.1.0", "prerelease", json!(true))]), 200, true),
+            ("tolta", json!([voce("v3.0.9")]), 404, true),
+            ("tolta, ed era l'unica", json!([]), 404, true),
+            ("oltre i primi 20", json!(venti), 200, false),
+            ("tolta, con 20 più nuove", json!(venti), 404, true),
+            ("il manifest non risponde", json!([]), 503, false),
+            ("troppe richieste", json!([]), 429, false),
+        ];
+        for (caso, elenco, codice, attesa) in casi {
+            let r = Rilascio::nuovo("3.1.0");
+            let risponde = manifest(codice);
+            let s = ServerFinto::avvia(move |q| if q.bersaglio.starts_with("/repos/") { Risposta::ok(elenco.to_string()) } else { risponde(&r, &q.bersaglio) });
+            let c = cliente(&s);
+            let elenco = c.elenco().unwrap();
+            assert_eq!(c.ritirata(&elenco, v("3.1.0"), &[pubblica(&SEME)]), attesa, "{caso}");
+        }
     }
 
     #[test]

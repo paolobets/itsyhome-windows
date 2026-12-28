@@ -16926,6 +16926,8 @@ mod avvisi {
                 },
             ),
             ("errore", crate::AggiornamentoUi { avviso: "Non riesco a raggiungere GitHub. Riprovo più tardi.".into(), ..base.clone() }),
+            ("inattesa", crate::AggiornamentoUi { avviso: "GitHub non risponde come previsto. Riprovo più tardi.".into(), ..base.clone() }),
+            ("scartata", crate::AggiornamentoUi { avviso: "Aggiornamento a 3.2.0 non valido: scartato.".into(), ..pronta.clone() }),
             (
                 "permesso",
                 crate::AggiornamentoUi { installa: "Installa quando Claude non aspetta".into(), installa_inerte: true, torna_inerte: true, ..pronta.clone() },

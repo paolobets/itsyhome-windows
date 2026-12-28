@@ -12,8 +12,8 @@
 //! **La versione in prova** (`--dopo-aggiornamento`) non tocca né i file né `aggiornamento.json`:
 //! comanda chi l'ha avviata, finché lei non ha detto di essere sana e per 5 secondi ancora.
 //!
-//! Tutto questo è spento, senza leggere né scrivere niente, quando `attivo` dice di no: senza chiavi
-//! pubbliche, in prova, per una copia di sviluppo e fuori da Windows.
+//! Tutto questo è spento, senza leggere né scrivere niente, quando `inerte` dà un motivo: senza
+//! chiavi pubbliche, in prova, per una copia di sviluppo e fuori da Windows.
 
 use super::istanza::{self, Istanza};
 use crate::avvio::cartella_locale;
@@ -204,8 +204,9 @@ pub enum Inerte {
     DiSviluppo,
 }
 
-/// Il primo motivo che vale (D3, D11); `None`: si aggiorna. Il disco si guarda per ultimo. Le chiavi prima della copia di sviluppo: finché non ce ne sono non è vero
-/// che «si aggiorna solo quella installata», perché non si aggiorna nessuna.
+/// Il primo motivo che vale (D3, D11); `None`: si aggiorna. Il disco si guarda per ultimo. Le chiavi
+/// prima della copia di sviluppo: finché non ce ne sono non è vero che «si aggiorna solo quella
+/// installata», perché non si aggiorna nessuna.
 fn inerte(chiavi: &[[u8; 32]], in_prova: bool, app: &Path) -> Option<Inerte> {
     if !cfg!(windows) {
         Some(Inerte::FuoriDaWindows)
@@ -952,7 +953,7 @@ pub(crate) mod test {
     fn segnaposto_che_non_si_toglie() {
         let b = Banco::nuovo();
         // Al posto del temporaneo c'è una cartella: lo stato si legge e non si scrive.
-        std::fs::create_dir(b.c.dati.join("aggiornamento.json.tmp")).unwrap();
+        std::fs::create_dir(b.c.dati.join(format!("aggiornamento.json.{}.tmp", std::process::id()))).unwrap();
         let (inizio, installate) = b.inizia("", &unico("fermo"), EsitoInstalla::Sano);
         assert_eq!(installate, []);
         assert_eq!(non_riuscito(&inizio), Some(NonRiuscito { versione: Some(v(NUOVA)), motivo: Motivo::Registro }));

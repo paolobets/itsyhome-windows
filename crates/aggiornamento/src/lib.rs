@@ -25,15 +25,15 @@ pub mod stato;
 pub mod versione;
 
 pub use chiavi::CHIAVI;
-pub use client::{finto, github, Client, ErroreAggiornamento, ErroreRete};
+pub use client::{finto, github, Client, Elenco, ErroreAggiornamento, ErroreRete};
 pub use impronta::{impronta_file, ErroreFile};
 pub use manifest::{ammessa, verifica, ErroreManifest, FileManifest, Firmato, Manifest, NonAmmessa};
 pub use scambio::{
-    di_sviluppo, prepara_ritorno, pulisci, riprendi, scrivibile, verifica_cartella, Cartelle, ErroreScambio, EsitoInstalla, Installazione, Rinomina, RinominaVera, Ripresa,
+    di_sviluppo, prepara_ritorno, pulisci, riprendi, scrivibile, togli_pronta, verifica_cartella, Cartelle, ErroreScambio, EsitoInstalla, Installazione, Rinomina, RinominaVera, Ripresa,
 };
 pub use scarica::{completa_propria, scarica, spazio_libero};
 pub use sorvegliante::{installa, EventoSano, ARGOMENTO};
-pub use stato::{prendi_esito, salva_esito, ScambioInCorso, Stato, UltimoEsito};
+pub use stato::{prendi_esito, salva_esito, NonScritto, ScambioInCorso, Stato, UltimoEsito};
 pub use versione::{nome_zip, Versione, FILE, FIRMA, MANIFEST, TETTO_FILE, TETTO_MANIFEST, TETTO_TOTALE};
 
 #[cfg(any(test, feature = "prove"))]

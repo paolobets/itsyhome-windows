@@ -619,8 +619,13 @@ fn riprendi_da_solo(c: &Cartelle, dati: &Path, propria: Versione, r: &dyn Rinomi
 
 /// Il ritorno manuale (D8): riverifica i file della versione di prima e ne fa una versione pronta, da
 /// passare a `installa`. Se poi lo scambio non riesce, o il PC si spegne, si può richiamare: la
-/// versione si ritrova dov'è rimasta. Quella che gira ora si esclude solo a ritorno riuscito.
+/// versione si ritrova dov'è rimasta. Quella che gira ora si esclude solo a ritorno riuscito. Tiene il
+/// lucchetto dello scambio fino alla fine.
 pub fn prepara_ritorno(c: &Cartelle, dati: &Path, chiavi: &[[u8; 32]]) -> Result<Versione, ErroreScambio> {
+    let _mio = Lucchetto::prendi(dati).map_err(|e| match e {
+        NonPreso::Occupato => ErroreScambio::InCorso,
+        NonPreso::Errore => ErroreScambio::Registro,
+    })?;
     let stato = Stato::carica(dati).map_err(|_| ErroreScambio::Registro)?;
     if stato.scambio.is_some() {
         // In `.precedente` ci sono i file da rimettere: spostarli lascerebbe un misto di due versioni.
@@ -680,6 +685,16 @@ pub fn pulisci(c: &Cartelle, dati: &Path, tieni: Option<Versione>) {
         }
     }
     let _ = std::fs::remove_dir(c.scartata());
+}
+
+/// Toglie i file scaricati della versione `v`, se lo stato non la nomina più. Se un altro sta scambiando,
+/// o lo stato non si legge, restano: li toglierà `pulisci`.
+pub fn togli_pronta(c: &Cartelle, dati: &Path, v: Versione) {
+    let Ok(_mio) = Lucchetto::prendi(dati) else { return };
+    let Ok(stato) = Stato::carica(dati) else { return };
+    if stato.scambio.is_none() && ![stato.pronta, stato.al_prossimo_avvio, stato.ritorno].contains(&Some(v)) {
+        crate::scarica::svuota(&c.pronta(v));
+    }
 }
 
 fn voci(cartella: &Path) -> Vec<PathBuf> {
@@ -971,9 +986,44 @@ mod test {
 
     /// Una cartella al posto del temporaneo: lo stato si legge ma non si scrive, su ogni sistema.
     fn blocca_stato(b: &Banco) -> PathBuf {
-        let temporaneo = b.dati.join("aggiornamento.json.tmp");
+        let temporaneo = b.dati.join(format!("aggiornamento.json.{}.tmp", std::process::id()));
         std::fs::create_dir(&temporaneo).unwrap();
         temporaneo
+    }
+
+    /// Via solo una versione che lo stato non usa: né da proporre, né da installare all'avvio, né di un
+    /// ritorno, né mentre qualcuno scambia.
+    #[test]
+    fn togli_pronta_solo_se_non_serve() {
+        let b = Banco::nuovo();
+        let mia = b.nuovo.versione;
+        let c_e = || b.cartelle.pronta(mia).exists();
+        assert!(c_e());
+        let usi: [fn(&mut Stato, Versione); 3] = [|s, v| s.pronta = Some(v), |s, v| s.al_prossimo_avvio = Some(v), |s, v| s.ritorno = Some(v)];
+        for usa in usi {
+            let mut stato = Stato::default();
+            usa(&mut stato, mia);
+            stato.salva(&b.dati).unwrap();
+            togli_pronta(&b.cartelle, &b.dati, mia);
+            assert!(c_e(), "{stato:?}");
+        }
+        Stato::default().salva(&b.dati).unwrap();
+        let altrui = Lucchetto::prendi(&b.dati).unwrap();
+        togli_pronta(&b.cartelle, &b.dati, mia);
+        assert!(c_e(), "un altro scambia");
+        drop(altrui);
+        togli_pronta(&b.cartelle, &b.dati, mia);
+        assert!(!c_e());
+    }
+
+    /// Anche il ritorno scrive lo stato e sposta file: non mentre un altro scambia.
+    #[test]
+    fn ritorno_col_lucchetto_altrui() {
+        let b = Banco::nuovo();
+        let altrui = Lucchetto::prendi(&b.dati).unwrap();
+        assert_eq!(prepara_ritorno(&b.cartelle, &b.dati, b.chiavi()), Err(ErroreScambio::InCorso));
+        drop(altrui);
+        assert_ne!(prepara_ritorno(&b.cartelle, &b.dati, b.chiavi()), Err(ErroreScambio::InCorso));
     }
 
     fn di_due_versioni_fa() -> Rilascio {

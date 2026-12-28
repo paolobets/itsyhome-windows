@@ -9,6 +9,16 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 > **Nota sul trasporto di M3.** Le sezioni «Task 1», «Task 2», «Task 4», «Task 6» e «Task 7» qui sotto raccontano il primo giro, con hook HTTP su `127.0.0.1`, porta, codice segreto, variabile `ISOLA_HOOK_TOKEN`, `assistente --barra-stato` e «Rigenera il codice». **Nulla di tutto ciò è mai stato rilasciato**: i Task 7A/7B (18/11) lo hanno sostituito con l'aiutante `isola-hook.exe` e un tubo con nome riservato all'utente (spec M3 §10). Le sezioni restano come storia.
 
+### Fixed (H4, Task 5, giro 1)
+- **Un rilascio ritirato non si installa più.** Se la versione già scaricata non è più pubblicata su GitHub (non è nell'elenco e il suo manifest dà 404, oppure è tornata bozza o anteprima), isola toglie la voce, il pulsante, i file e l'installazione al prossimo avvio. Con un errore di rete o una risposta inattesa non cambia niente.
+- **Risposte a Claude aperte mentre si prepara il ritorno**: la conferma si riapre e lo dice, invece di riavviare.
+- **Dopo «Installa» nessun controllo parte più**, nemmeno se l'ora era arrivata.
+- **`aggiornamento.json` si scrive sempre col lucchetto dello scambio** e con un temporaneo diverso per processo. Se il lucchetto è occupato isola non aspetta: tiene il cambio in memoria e riprova al giro dopo.
+- **Un aggiornamento non riuscito** non si ripete se il lucchetto era occupato, e non si tace se riguarda un'altra versione.
+- **«Non riesco a raggiungere GitHub» solo se è vero**; se risponde in modo inatteso si dice quello. Un manifest o una firma troppo grandi sono un aggiornamento non valido.
+- **«Questa copia non corrisponde»** si dice una volta per versione, anche dopo un riavvio.
+- **Con una versione pronta**, la frase di quella scartata dice quale. Mentre se ne scarica una più nuova, la voce in Coda apre Informazioni senza lasciare un fuoco in sospeso.
+
 ### Added (H4, Task 5: controllo, voci e Informazioni)
 - **Il controllo**: un minuto dopo l'avvio e poi ogni 4 ore (30 minuti dopo un errore di rete), nel giro che c'era già e su un thread a bassa priorità. Dopo la sospensione se ne fa uno solo. Se la cartella dei programmi non si scrive, isola dice che la versione c'è ma non la scarica.
 - **Impostazioni › Informazioni › «Aggiornamenti»**: a che punto è, le note (solo testo), l'ultimo controllo, «Controlla ora», «Installa» e «Torna alla …». Alle misure piccole la pagina scorre e il badge di Slint resta in vista.

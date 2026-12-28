@@ -3,9 +3,11 @@
 //! Un file rovinato non ferma isola: un campo illeggibile vale zero e gli altri restano, un file che
 //! non è un oggetto JSON vale tutto zero. Le chiavi sconosciute si conservano (`extra`, spec §1.7).
 //!
-//! Scrive un processo per volta: durante la prova di una versione nuova, solo il sorvegliante.
+//! Scrive un processo per volta: durante la prova di una versione nuova, solo il sorvegliante. Chi non
+//! tiene già il lucchetto dello scambio scrive con `Stato::aggiorna_da_solo`; `Stato::aggiorna` è per chi
+//! lo tiene, e per l'avvio di isola, quando nessun'altra è aperta.
 
-use crate::lucchetto::Lucchetto;
+use crate::lucchetto::{Lucchetto, NonPreso};
 use crate::versione::Versione;
 use serde::de::{DeserializeOwned, Deserializer, Error};
 use serde::{Deserialize, Serialize, Serializer};
@@ -45,6 +47,9 @@ pub struct Stato {
     /// L'ultima versione scartata perché non valida: si dice a Paolo una volta sola.
     #[serde(deserialize_with = "o_zero", skip_serializing_if = "Option::is_none")]
     pub scartata: Option<Versione>,
+    /// L'ultima versione installata di cui si è detto a Paolo che i file non sono quelli del rilascio.
+    #[serde(deserialize_with = "o_zero", skip_serializing_if = "Option::is_none")]
+    pub diversa_detta: Option<Versione>,
     /// Un aggiornamento che non è rimasto e che Paolo non ha ancora letto: vedi `salva_esito`.
     #[serde(deserialize_with = "o_zero", skip_serializing_if = "Option::is_none")]
     pub ultimo_esito: Option<UltimoEsito>,
@@ -64,6 +69,15 @@ pub struct ScambioInCorso {
     pub extra: Map<String, Value>,
 }
 
+/// Perché `Stato::aggiorna_da_solo` non ha scritto.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NonScritto {
+    /// Un altro sta scambiando o scrivendo: si può riprovare.
+    Occupato,
+    /// Il disco non legge o non scrive.
+    Disco,
+}
+
 /// Quale versione non è rimasta, e perché.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -79,9 +93,8 @@ pub struct UltimoEsito {
 /// un'altra isola. Sotto il lucchetto dello scambio: se un altro sta scambiando non si scrive, e l'esito
 /// che conta è il suo. Falso se non è stato scritto.
 pub fn salva_esito(cartella_dati: &Path, versione: Versione, motivo: &str) -> bool {
-    let Ok(_mio) = Lucchetto::prendi(cartella_dati) else { return false };
     let esito = UltimoEsito { versione, motivo: motivo.to_owned(), extra: Map::new() };
-    Stato::aggiorna(cartella_dati, |s| s.ultimo_esito = Some(esito)).is_ok()
+    Stato::aggiorna_da_solo(cartella_dati, |s| s.ultimo_esito = Some(esito)).is_ok()
 }
 
 /// L'esito lasciato, che da qui in poi non c'è più. `None` anche se non si riesce a toglierlo, o se
@@ -89,9 +102,8 @@ pub fn salva_esito(cartella_dati: &Path, versione: Versione, motivo: &str) -> bo
 pub fn prendi_esito(cartella_dati: &Path) -> Option<UltimoEsito> {
     // Quasi sempre non c'è: allora non si crea nemmeno il file del lucchetto.
     Stato::leggi(cartella_dati).ultimo_esito?;
-    let _mio = Lucchetto::prendi(cartella_dati).ok()?;
     let mut esito = None;
-    Stato::aggiorna(cartella_dati, |s| esito = s.ultimo_esito.take()).ok()?;
+    Stato::aggiorna_da_solo(cartella_dati, |s| esito = s.ultimo_esito.take()).ok()?;
     esito
 }
 
@@ -138,11 +150,12 @@ impl Stato {
         }
     }
 
-    /// Scrittura atomica: un temporaneo, sul disco, poi la rinomina.
+    /// Scrittura atomica: un temporaneo, sul disco, poi la rinomina. Il temporaneo ha il numero del
+    /// processo nel nome: due processi non scrivono mai nello stesso.
     pub fn salva(&self, cartella_dati: &Path) -> io::Result<()> {
         std::fs::create_dir_all(cartella_dati)?;
         let json = serde_json::to_vec_pretty(self)?;
-        let parte = cartella_dati.join(format!("{NOME}.tmp"));
+        let parte = cartella_dati.join(format!("{NOME}.{}.tmp", std::process::id()));
         let scrivi = || {
             let mut file = std::fs::File::create(&parte)?;
             file.write_all(&json)?;
@@ -160,6 +173,28 @@ impl Stato {
         let mut stato = Stato::carica(cartella_dati)?;
         cambia(&mut stato);
         stato.salva(cartella_dati)
+    }
+
+    /// Come `aggiorna`, ma prende il lucchetto dello scambio, senza aspettarlo. **Non** per chi lo tiene
+    /// già: lo troverebbe occupato.
+    pub fn aggiorna_da_solo(cartella_dati: &Path, cambia: impl FnOnce(&mut Stato)) -> Result<(), NonScritto> {
+        let _mio = Lucchetto::prendi(cartella_dati).map_err(|e| match e {
+            NonPreso::Occupato => NonScritto::Occupato,
+            NonPreso::Errore => NonScritto::Disco,
+        })?;
+        togli_temporanei(cartella_dati);
+        Stato::aggiorna(cartella_dati, cambia).map_err(|_| NonScritto::Disco)
+    }
+}
+
+/// I temporanei rimasti da chi è morto mentre scriveva. Solo col lucchetto: se no potrebbero essere di
+/// chi sta scrivendo.
+fn togli_temporanei(cartella_dati: &Path) {
+    for voce in std::fs::read_dir(cartella_dati).into_iter().flatten().flatten() {
+        let nome = voce.file_name();
+        if nome.to_str().is_some_and(|n| n.starts_with(NOME) && n.ends_with(".tmp")) {
+            let _ = std::fs::remove_file(voce.path());
+        }
     }
 }
 
@@ -190,6 +225,7 @@ mod test {
             "ritorno": "2.9.0",
             "propriaVerificata": "3.0.0",
             "scartata": "3.0.7",
+            "diversaDetta": "2.8.0",
             "ultimoEsito": { "versione": "3.0.9", "motivo": "file", "domani": true },
             "canale": { "nome": "prova", "n": 1.5 }
         })
@@ -314,12 +350,48 @@ mod test {
         assert_eq!(prendi_esito(dati.path()).unwrap().versione, v("3.1.0"));
     }
 
+    /// Chi non tiene già il lucchetto non scrive mentre lo tiene un altro, e lo sa.
+    #[test]
+    fn da_solo_rispetta_il_lucchetto() {
+        let dati = tempfile::tempdir().unwrap();
+        scrivi(dati.path(), &pieno().to_string());
+        let altrui = Lucchetto::prendi(dati.path()).unwrap();
+        let mut chiamata = false;
+        assert_eq!(Stato::aggiorna_da_solo(dati.path(), |_| chiamata = true), Err(NonScritto::Occupato));
+        assert!(!chiamata);
+        drop(altrui);
+        assert_eq!(Stato::aggiorna_da_solo(dati.path(), |s| s.pronta = None), Ok(()));
+        assert!(Lucchetto::prendi(dati.path()).is_ok(), "non l'ha lasciato");
+        let letto = Stato::leggi(dati.path());
+        assert_eq!((letto.pronta, letto.escluse.len()), (None, 2));
+        std::fs::remove_file(dati.path().join("aggiornamento.json")).unwrap();
+        std::fs::create_dir(dati.path().join("aggiornamento.json")).unwrap();
+        assert_eq!(Stato::aggiorna_da_solo(dati.path(), |_| ()), Err(NonScritto::Disco));
+    }
+
+    /// Ognuno ha il suo temporaneo; quelli rimasti da un processo morto li toglie chi scrive da solo.
+    #[test]
+    fn temporanei_propri_e_ripuliti() {
+        let dati = tempfile::tempdir().unwrap();
+        let altrui = ["aggiornamento.json.tmp", "aggiornamento.json.1.tmp"].map(|n| dati.path().join(n));
+        for t in &altrui {
+            std::fs::write(t, "mezzo").unwrap();
+        }
+        std::fs::write(dati.path().join("altro.tmp"), "").unwrap();
+        Stato::aggiorna(dati.path(), |s| s.pronta = Some(v("3.1.0"))).unwrap();
+        assert!(altrui.iter().all(|t| std::fs::read_to_string(t).is_ok_and(|t| t == "mezzo")), "può essere di chi sta scrivendo");
+        Stato::aggiorna_da_solo(dati.path(), |_| ()).unwrap();
+        let mut nomi: Vec<_> = std::fs::read_dir(dati.path()).unwrap().map(|f| f.unwrap().file_name().into_string().unwrap()).collect();
+        nomi.sort();
+        assert_eq!(nomi, ["aggiornamento.json", "aggiornamento.lock", "altro.tmp"]);
+    }
+
     /// Se non si può togliere non si dà: si ripeterebbe a ogni avvio.
     #[test]
     fn esito_che_non_si_toglie() {
         let dati = tempfile::tempdir().unwrap();
         assert!(salva_esito(dati.path(), v("3.1.0"), "file"));
-        let temporaneo = dati.path().join("aggiornamento.json.tmp");
+        let temporaneo = dati.path().join(format!("aggiornamento.json.{}.tmp", std::process::id()));
         std::fs::create_dir(&temporaneo).unwrap();
         assert_eq!(prendi_esito(dati.path()), None);
         std::fs::remove_dir(&temporaneo).unwrap();
