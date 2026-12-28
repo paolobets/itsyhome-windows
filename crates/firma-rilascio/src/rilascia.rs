@@ -860,21 +860,23 @@ pub(crate) mod test {
     #[test]
     fn archivio_di_skia_estraneo() {
         let dove = |n: &str, nome: &str| format!("release/build/skia-bindings/{n}/out/.cache/{nome}");
-        for (caso, archivi) in [
-            ("nessuno", vec![]),
-            ("compilata dai sorgenti", vec![
-                (dove("1", ARCHIVIO.0), ARCHIVIO.1.to_vec()),
-                ("release/build/skia-bindings/1/run/stdout".into(), REGISTRO.replace("DOWNLOAD AND INSTALL SUCCEEDED", "DOWNLOAD AND INSTALL FAILED: x\nSTARTING A FULL BUILD").into()),
-                ("release/build/skia-bindings/1/run/stderr".into(), Vec::new()),
-            ]),
-            ("sostituito", vec![(dove("1", ARCHIVIO.0), b"le librerie di skiA".to_vec())]),
-            ("altro nome", vec![(dove("1", "skia-binaries-altro.tar.gz"), ARCHIVIO.1.to_vec())]),
-            ("due", vec![(dove("1", ARCHIVIO.0), ARCHIVIO.1.to_vec()), (dove("2", ARCHIVIO.0), ARCHIVIO.1.to_vec())]),
+        let sorgenti = REGISTRO.replace("DOWNLOAD AND INSTALL SUCCEEDED", "DOWNLOAD AND INSTALL FAILED: x\nSTARTING A FULL BUILD");
+        // Il registro è buono dove a essere sbagliato è l'archivio: ognuno cade per il suo motivo.
+        for (caso, registro, archivi, motivo) in [
+            ("nessuno", REGISTRO, vec![], "di archivi ne trovo 0"),
+            ("compilata dai sorgenti", &sorgenti, vec![(dove("1", ARCHIVIO.0), ARCHIVIO.1.to_vec())], "Il registro della compilazione di Skia non dice"),
+            ("sostituito", REGISTRO, vec![(dove("1", ARCHIVIO.0), b"le librerie di skiA".to_vec())], "l'impronta è diversa"),
+            ("altro nome", REGISTRO, vec![(dove("1", "skia-binaries-altro.tar.gz"), ARCHIVIO.1.to_vec())], "scaricato non è skia-binaries-finto.tar.gz"),
+            ("due", REGISTRO, vec![(dove("1", ARCHIVIO.0), ARCHIVIO.1.to_vec()), (dove("2", ARCHIVIO.0), ARCHIVIO.1.to_vec())], "di archivi ne trovo 2"),
         ] {
             let p = Prova::nuova();
-            p.mondo(|m| m.archivi = archivi);
+            p.mondo(|m| {
+                m.archivi = archivi;
+                m.archivi.push(("release/build/skia-bindings/1/run/stdout".into(), registro.into()));
+                m.archivi.push(("release/build/skia-bindings/1/run/stderr".into(), Vec::new()));
+            });
             let errore = p.rilascia().err().unwrap_or_default();
-            assert!(errore.contains("Skia"), "{caso}: {errore}");
+            assert!(errore.contains(motivo), "{caso}: {errore}");
             assert!(p.finto.visti("cargo") == 1 && p.console.domande.borrow().is_empty() && p.pulito(), "{caso}");
         }
     }
