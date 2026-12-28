@@ -371,6 +371,67 @@ pub fn maniglia(finestra: &slint::Window) -> Option<isize> {
         .flatten()
 }
 
+/// All'uscita: toglie dallo schermo ogni finestra di isola, subito. Serve quando dopo il ciclo eventi il
+/// processo vive ancora (un'installazione può durare più di 90 secondi): resterebbero lì, bloccate.
+///
+/// Funziona senza che nessuno legga più i messaggi: sul thread dell'interfaccia `hide()` arriva fino a
+/// `ShowWindow(SW_HIDE)` nella chiamata stessa (winit 0.30.13: `Window::set_visible`,
+/// `execute_in_thread`, `apply_diff`). Lasciar cadere una finestra invece non basta: Slint la tiene viva
+/// finché è mostrata, e winit ne accoda la distruzione con un messaggio. Lo prova
+/// `finestre_vere_via_dallo_schermo`.
+pub fn nascondi_tutte(apertura: &crate::pannello::Apertura, pillola: &crate::Pillola) {
+    nascondi_le_nostre(apertura, pillola);
+    #[cfg(windows)]
+    nascondi_le_altre();
+}
+
+/// Impostazioni, pannello e pillola. La pillola per ultima: il pannello, chiudendosi, la fa tornare.
+fn nascondi_le_nostre(apertura: &crate::pannello::Apertura, pillola: &crate::Pillola) {
+    crate::finestra_impostazioni::spegni();
+    apertura.chiudi();
+    let _ = pillola.hide();
+}
+
+/// Quelle che non sono nostre ma stanno nel processo: la scelta di un file, che ha un thread suo. A lei
+/// si chiede soltanto, senza aspettarla.
+#[cfg(windows)]
+fn nascondi_le_altre() {
+    use windows_sys::Win32::System::Threading::GetCurrentThreadId;
+    use windows_sys::Win32::UI::WindowsAndMessaging::{ShowWindowAsync, SW_HIDE};
+    for (hwnd, thread) in visibili() {
+        // SAFETY: nessun puntatore; una finestra sparita nel frattempo dà solo un errore.
+        unsafe {
+            if thread != GetCurrentThreadId() {
+                ShowWindowAsync(hwnd, SW_HIDE);
+            }
+        }
+    }
+}
+
+/// Le finestre di primo livello di questo processo segnate come visibili, col loro thread. C'è anche
+/// quella di servizio di winit, che non mostra niente.
+#[cfg(windows)]
+fn visibili() -> Vec<(isize, u32)> {
+    use windows_sys::Win32::Foundation::{BOOL, HWND, LPARAM};
+    use windows_sys::Win32::UI::WindowsAndMessaging::{EnumWindows, GetWindowThreadProcessId, IsWindowVisible};
+    unsafe extern "system" fn una(hwnd: HWND, elenco: LPARAM) -> BOOL {
+        let mut processo = 0;
+        // SAFETY: `elenco` è il `Vec` qui sotto, vivo e non usato da altri finché `EnumWindows` non
+        // ritorna; `processo` è locale. Una finestra sparita nel frattempo dà zero.
+        unsafe {
+            let thread = GetWindowThreadProcessId(hwnd, &mut processo);
+            if processo == std::process::id() && IsWindowVisible(hwnd) != 0 {
+                (*(elenco as *mut Vec<(isize, u32)>)).push((hwnd, thread));
+            }
+        }
+        1
+    }
+    let mut elenco: Vec<(isize, u32)> = Vec::new();
+    // SAFETY: la funzione ha la firma richiesta, e il puntatore vale per tutta la chiamata.
+    unsafe { EnumWindows(Some(una), std::ptr::from_mut(&mut elenco) as LPARAM) };
+    elenco
+}
+
 /// Rimette la finestra in cima a quelle «sempre in primo piano» senza attivarla né spostarla
 /// (un'altra finestra sempre in primo piano può esserle passata sopra).
 #[cfg(windows)]
@@ -756,5 +817,80 @@ mod test {
         assert_eq!(x, -1920 + (1920 - 456) / 2);
         assert!(x < 0);
         assert_eq!(y, -8);
+    }
+
+    /// Pannello e Impostazioni aperti, all'uscita: non resta niente, nemmeno la pillola, che il pannello
+    /// chiudendosi fa tornare.
+    #[test]
+    fn all_uscita_non_resta_nessuna_finestra() {
+        use slint::ComponentHandle;
+        let cartella = tempfile::tempdir().unwrap();
+        let (_spegni, p, pillola, _a) = crate::ponte::test::ponte_su(cartella.path());
+        let apertura = crate::pannello::Apertura::collega(&pillola, p);
+        pillola.show().unwrap();
+        apertura.apri();
+        crate::finestra_impostazioni::apri_impostazioni();
+        let impostazioni = crate::finestra_impostazioni::aperta().expect("aperte").upgrade().unwrap();
+        let pannello = apertura.pannello_di_prova().expect("aperto");
+        assert!(pannello.window().is_visible() && impostazioni.window().is_visible());
+        nascondi_tutte(&apertura, &pillola);
+        assert!(!impostazioni.window().is_visible(), "Impostazioni");
+        assert!(!pannello.window().is_visible(), "pannello");
+        assert!(!pillola.window().is_visible(), "pillola");
+        assert!(crate::finestra_impostazioni::aperta().is_none() && !apertura.aperto());
+    }
+
+    /// I titoli di quelle che si vedono, tranne la finestra di servizio di winit.
+    #[cfg(windows)]
+    fn titoli() -> Vec<String> {
+        use windows_sys::Win32::UI::WindowsAndMessaging::{GetClassNameW, GetWindowTextW};
+        let testo = |f: unsafe extern "system" fn(isize, windows_sys::core::PWSTR, i32) -> i32, hwnd| {
+            let mut b = [0u16; 128];
+            // SAFETY: il buffer è locale, con la sua lunghezza.
+            let n = unsafe { f(hwnd, b.as_mut_ptr(), b.len() as i32) };
+            String::from_utf16_lossy(&b[..n as usize])
+        };
+        let vere = visibili().into_iter().filter(|(h, _)| testo(GetClassNameW, *h) != "Winit Thread Event Target");
+        let mut t: Vec<_> = vere.map(|(h, _)| testo(GetWindowTextW, h)).collect();
+        t.sort();
+        t
+    }
+
+    /// Le stesse, e la scelta di un file, vere, a ciclo eventi finito: Windows non le vede più.
+    #[cfg(windows)]
+    #[test]
+    #[ignore = "apre finestre vere per un paio di secondi: si lancia a mano, da sola"]
+    fn finestre_vere_via_dallo_schermo() {
+        use slint::ComponentHandle;
+        crate::test_ui::piattaforma_vera();
+        let cartella = tempfile::tempdir().unwrap();
+        let (_spegni, p, pillola, _a) = crate::ponte::test::ponte_su(cartella.path());
+        let apertura = crate::pannello::Apertura::collega(&pillola, p);
+        pillola.show().unwrap();
+        let ap = apertura.clone();
+        slint::Timer::single_shot(Duration::from_millis(200), move || {
+            ap.apri_fisso();
+            crate::finestra_impostazioni::apri_impostazioni();
+            crate::sistema::scegli_file::scegli_json(Box::new(|_| ()));
+        });
+        // La scelta del file arriva quando vuole, dal suo thread.
+        let aspetta = slint::Timer::default();
+        let inizio = std::time::Instant::now();
+        aspetta.start(slint::TimerMode::Repeated, Duration::from_millis(100), move || {
+            if titoli().len() == 3 || inizio.elapsed() > Duration::from_secs(10) {
+                let _ = slint::quit_event_loop();
+            }
+        });
+        slint::run_event_loop_until_quit().unwrap();
+        let file = "Scegli il file del client";
+        assert_eq!(titoli(), ["Impostazioni · isola", "ItsyHome — pannello", file], "finito il ciclo eventi sono ancora lì");
+        nascondi_le_nostre(&apertura, &pillola);
+        assert_eq!(titoli(), [file], "subito, senza leggere messaggi");
+        nascondi_le_altre();
+        let inizio = std::time::Instant::now();
+        while !titoli().is_empty() {
+            assert!(inizio.elapsed() < Duration::from_secs(5), "si vedono ancora: {:?}", titoli());
+            std::thread::sleep(Duration::from_millis(20));
+        }
     }
 }

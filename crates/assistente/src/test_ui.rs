@@ -32,6 +32,23 @@ pub fn piattaforma_che_disegna() {
     .expect("backend che disegna");
 }
 
+/// Il backend vero di isola (winit), per le prove che aprono finestre vere: si lanciano una per volta,
+/// perché winit ammette un solo ciclo eventi per processo.
+#[cfg(windows)]
+pub fn piattaforma_vera() {
+    use slint::winit_030::winit::platform::windows::EventLoopBuilderExtWindows;
+    assert!(!PIATTAFORMA.with(|p| p.replace(true)), "il backend di questo thread c'è già");
+    let mut ciclo = slint::winit_030::winit::event_loop::EventLoop::<slint::winit_030::SlintEvent>::with_user_event();
+    // Le prove non girano sul thread principale.
+    ciclo.with_any_thread(true);
+    slint::BackendSelector::new()
+        .backend_name("winit".into())
+        .renderer_name("skia-software".into())
+        .with_winit_event_loop_builder(ciclo)
+        .select()
+        .expect("backend winit");
+}
+
 /// Un tasto premuto e rilasciato sulla finestra del pannello (o di un'altra finestra, come la card
 /// del velo). Uno solo per tutti i test dell'interfaccia (anche quelli dei ponti): `testo` è una
 /// stringa o un `Key`.

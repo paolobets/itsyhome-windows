@@ -311,15 +311,17 @@ fn main() -> Result<(), slint::PlatformError> {
     // Gli effetti del Focus si tolgono prima di spegnere i servizi (T4); la corsa resta sul disco.
     ponte_focus.focus_all_uscita();
     drop(ponte_focus);
+    // Con ponte e servizi ancora in piedi: il pannello li avvisa mentre si chiude.
+    finestre::nascondi_tutte(&apertura, &pillola);
     sistema::servizi::spegni();
     gestione::spegni();
     ponte::con_claude::spegni();
     ponte::spegni();
     sorgenti_lati::spegni();
     drop(apertura);
-    let _ = pillola.hide();
-    // «Installa»: quando di isola non resta niente, istanza unica compresa. Se la versione nuova non
-    // resta, si riavvia quella che c'è nella cartella.
+    // «Installa»: può durare più di 90 secondi. Le finestre sono già nascoste e i servizi fermi; qui si
+    // lasciano ponte, pillola e casa, e l'istanza unica appena lo scambio è nostro. Se la versione nuova
+    // non resta, si riavvia quella che c'è nella cartella.
     if let (Some(v), Some(aggiornamento)) = (aggiorna::richiesta(), &aggiornamento) {
         drop(ponte_prova);
         drop(pillola);

@@ -828,6 +828,12 @@ impl Apertura {
         self.apri();
     }
 
+    /// Il pannello aperto, per le prove.
+    #[cfg(test)]
+    pub fn pannello_di_prova(&self) -> Option<Pannello> {
+        self.pannello.borrow().as_ref().map(|p| p.clone_strong())
+    }
+
     pub fn chiudi(&self) {
         let Some(pannello) = self.pannello.borrow_mut().take() else { return };
         self.armato.set(false);

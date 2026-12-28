@@ -216,16 +216,26 @@ pub fn movimento(ridotto: bool) {
 
 /// Fuori dal gestore in corso: nasconde e distrugge la finestra.
 fn chiudi_dopo() {
-    slint::Timer::single_shot(Duration::ZERO, || {
-        let finestra = FINESTRA.with(|f| f.borrow_mut().take());
-        if let Some(f) = finestra {
-            let _ = f.hide();
-            if let Some(p) = ponte::ponte() {
-                p.finestra_chiusa();
-            }
-            drop(f);
+    slint::Timer::single_shot(Duration::ZERO, spegni);
+}
+
+/// Nasconde e distrugge la finestra, subito: anche a ciclo eventi finito, quando un `Timer` non scatta
+/// più. Mai da un suo callback.
+pub fn spegni() {
+    let finestra = FINESTRA.with(|f| f.borrow_mut().take());
+    if let Some(f) = finestra {
+        let _ = f.hide();
+        if let Some(p) = ponte::ponte() {
+            p.finestra_chiusa();
         }
-    });
+        drop(f);
+    }
+}
+
+/// La finestra aperta, per le prove.
+#[cfg(test)]
+pub fn aperta() -> Option<slint::Weak<FinestraImpostazioni>> {
+    FINESTRA.with(|f| f.borrow().as_ref().map(|w| w.as_weak()))
 }
 
 #[cfg(test)]
