@@ -17919,10 +17919,12 @@ mod benvenuto {
         premi(Key::Return);
         premi(Key::Return);
         assert_eq!((p.get_benvenuto().passo, etichetta_col_fuoco(&p).as_str()), (4, "Inizia"));
+        b.passata_l_inerzia();
         tasto(&p, Key::Backtab);
         premi(Key::Return);
         assert_eq!((p.get_benvenuto().passo, etichetta_col_fuoco(&p).as_str()), (3, "Avanti"));
         premi(Key::Return);
+        b.passata_l_inerzia();
         premi(Key::Return);
         assert_eq!(b.ponte.casa().config().benvenuto, "completato");
     }

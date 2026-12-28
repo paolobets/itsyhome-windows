@@ -372,10 +372,10 @@ export component Pannello inherits Window {
     in property <BenvenutoUi> benvenuto;
     in property <[InterruttoreModuloUi]> benvenuto-moduli;
     in property <[ScorciatoiaUi]> benvenuto-scorciatoie;
-    // Il giro è tornato dopo un permesso (Rust, che conta anche un armamento) e nessun gesto è ancora valso:
-    // finché dura l'`Inerzia`, i suoi pulsanti sono inerti. Senza un permesso prima, gli armamenti non lo toccano.
-    in property <bool> benvenuto-tornato;
-    out property <bool> benvenuto-inerte: inerzia.inerte && benvenuto-tornato;
+    // Il giro è appena tornato dopo un permesso, o arrivato a «Inizia» (Rust, che conta anche un armamento), e
+    // nessun gesto è ancora valso: finché dura l'`Inerzia`, i suoi pulsanti sono inerti.
+    in property <bool> benvenuto-fermo;
+    out property <bool> benvenuto-inerte: inerzia.inerte && benvenuto-fermo;
     // Un elemento premuto (`BersagliBenvenuto`).
     callback benvenuto-premuto(int);
     // Gli elementi del passo nell'ordine di Tab, e il posto di quello col fuoco: scritto un passo, il suo

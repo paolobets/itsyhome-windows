@@ -97,7 +97,7 @@ struct Giro {
     errore: String,
     /// Il permesso (la voce) che si vede al posto del giro.
     sospeso: Option<String>,
-    /// Fino a qui i gesti non valgono: il giro è appena tornato.
+    /// Fino a qui i gesti non valgono (`benvenuto_ferma`).
     inerte_fino: Instant,
 }
 
@@ -335,13 +335,18 @@ impl Ponte {
 
     /// Il giro nel pannello già aperto, al suo passo, inerte per `ARMAMENTO_CONSENTI`.
     fn benvenuto_mostra(&self, p: &Pannello) {
-        self.con_giro(|g| g.inerte_fino = Instant::now() + ARMAMENTO_CONSENTI);
-        // I pulsanti del giro si vedono inerti: «Consenti» non c'entra, la sua guardia non si sposta.
-        p.set_armamenti(p.get_armamenti().wrapping_add(1));
-        p.set_benvenuto_tornato(true);
+        self.benvenuto_ferma(p);
         self.benvenuto_scrivi(p);
         p.invoke_vai_alla_vista(VISTA.into());
         self.vista_cambiata(p);
+    }
+
+    /// Per `ARMAMENTO_CONSENTI` i gesti non valgono e i pulsanti si vedono inerti. «Consenti» non c'entra: la sua
+    /// guardia non si sposta.
+    fn benvenuto_ferma(&self, p: &Pannello) {
+        self.con_giro(|g| g.inerte_fino = Instant::now() + ARMAMENTO_CONSENTI);
+        p.set_armamenti(p.get_armamenti().wrapping_add(1));
+        p.set_benvenuto_fermo(true);
     }
 
     /// Il passo di adesso nel pannello, col fuoco sul suo pulsante principale.
@@ -398,13 +403,13 @@ impl Ponte {
         })
     }
 
-    /// Un gesto nel giro (clic, tasto o Narrator). Sospeso, o appena tornato, non vale.
+    /// Un gesto nel giro (clic, tasto o Narrator). Sospeso, o fermo, non vale.
     fn benvenuto_premuto(&self, id: i32, ora: Instant) {
         let vale = |g: &mut Giro| (g.sospeso.is_none() && ora >= g.inerte_fino).then_some(g.passo);
         let Some(passo) = self.con_giro(vale).flatten() else { return };
         let aperto = self.pannello.borrow().upgrade();
         if let Some(p) = aperto {
-            p.set_benvenuto_tornato(false);
+            p.set_benvenuto_fermo(false);
         }
         match (id, passo) {
             (SALTA, _) => self.benvenuto_finisci(SALTATO),
@@ -432,6 +437,10 @@ impl Ponte {
         self.con_giro(|g| g.passo = passo);
         let aperto = self.pannello.borrow().upgrade();
         if let Some(p) = aperto {
+            // «Inizia» nasce dov'era «Avanti»: un doppio clic non deve consentire l'avvio con Windows.
+            if passo == ULTIMO_PASSO {
+                self.benvenuto_ferma(&p);
+            }
             self.benvenuto_scrivi(&p);
         }
     }
@@ -591,8 +600,9 @@ pub(crate) mod test {
             *self.avvio.borrow_mut() = Err("rifiutato".into());
         }
 
+        /// Un gesto fatto con calma, dopo ogni inerzia.
         fn premi(&self, id: i32) {
-            self.ponte.benvenuto_premuto(id, Instant::now());
+            self.ponte.benvenuto_premuto(id, Instant::now() + ARMAMENTO_CONSENTI);
         }
 
         fn passo(&self) -> Option<i32> {
@@ -604,7 +614,7 @@ pub(crate) mod test {
         }
 
         /// Come se i 600 ms dal ritorno del giro fossero passati, per la guardia di Rust e per l'aspetto.
-        fn passata_l_inerzia(&self) {
+        pub fn passata_l_inerzia(&self) {
             self.ponte.con_giro(|g| g.inerte_fino = Instant::now());
             passa(700);
         }
@@ -838,6 +848,24 @@ pub(crate) mod test {
         b.avanti(1);
         assert_eq!(*b.scritture.borrow(), [true, false]);
         assert!(!b.ponte.casa().config().launch_at_login && !rifai(&b));
+    }
+
+    /// «Inizia» nasce dov'era «Avanti»: il secondo clic di un doppio clic non consente l'avvio con Windows.
+    #[test]
+    fn doppio_clic_su_avanti_non_inizia() {
+        let b = banco();
+        b.nuova();
+        b.avanti(ULTIMO_PASSO - 1);
+        let p = b.pannello();
+        for _ in 0..2 {
+            b.ponte.benvenuto_premuto(AVANTI, Instant::now());
+        }
+        assert_eq!((b.passo(), b.scritture.borrow().len()), (Some(ULTIMO_PASSO), 0));
+        passa(20);
+        assert!(p.get_benvenuto_inerte(), "e si vede");
+        b.passata_l_inerzia();
+        b.ponte.benvenuto_premuto(AVANTI, Instant::now());
+        assert_eq!((b.passo(), b.scritture.borrow().len()), (None, 1));
     }
 
     /// Windows rifiuta: lo si dice, l'interruttore torna com'era e il giro si può finire.

@@ -12,7 +12,7 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 ### Added (H4, Task 8: giro di benvenuto)
 - **Al primo avvio di un'installazione nuova** il pannello si apre su cinque passi: saluto, Claude Code, moduli, scorciatoie, avvio con Windows. «Salta il giro» o Esc lo chiudono da ogni passo. Chi ha già una configurazione non lo vede partire; se isola si chiude a metà, al prossimo avvio riparte dal saluto.
 - **Si rifà** da «Giro di benvenuto» nel «⋯» e nel menu dell'icona, o da Informazioni › «Rifai il giro» (l'unica strada fuori da Windows). `--benvenuto` lo apre per foto e prove.
-- **Non scrive nulla di nascosto**: «Vedi cosa scrivo» apre l'anteprima delle Impostazioni, dove il collegamento a Claude Code si conferma come sempre; l'avvio con Windows cambia solo con «Inizia».
+- **Non scrive nulla di nascosto**: «Vedi cosa scrivo» apre l'anteprima delle Impostazioni, dove il collegamento a Claude Code si conferma come sempre; l'avvio con Windows cambia solo con «Inizia», e il secondo clic di un doppio clic su «Avanti» non vale.
 - **Un permesso di Claude passa davanti**, col fuoco su «Nega», e poi il giro torna al passo di prima, coi pulsanti inerti per 600 ms. Durante il giro un clic fuori non chiude il pannello.
 
 ### Fixed (H4, Task 7, giro 1)
