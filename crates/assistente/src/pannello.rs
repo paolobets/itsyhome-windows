@@ -683,7 +683,7 @@ impl Apertura {
     /// Il pannello ha perso il fuoco (un clic fuori, un'altra finestra, lo schermo bloccato): si chiude, tranne
     /// durante il giro di benvenuto (H4, §5.11).
     pub(crate) fn fuoco_perso(&self) {
-        if self.armato.get() && !self.fisso.get() && !self.ponte.benvenuto_tiene_aperto() {
+        if self.armato.get() && !self.fisso.get() && !self.ponte.benvenuto_trattiene() {
             dopo(&self.io, Apertura::chiudi);
         }
     }

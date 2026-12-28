@@ -1060,10 +1060,12 @@ impl Ponte {
 
     /// L'unica strada che sposta `dal`: la guardia ignora «Consenti» (e, in `azione_voce`, anche
     /// «Nega») fino a `ora + ARMAMENTO_CONSENTI`. A pannello aperto conta un armamento
-    /// (`Pannello.armamenti`, ridisegno F2 Task 4; pre-flight C5: +1 se e solo se `dal` si sposta a
+    /// (`Pannello.armamenti`, ridisegno F2 Task 4; pre-flight C5: +1 ogni volta che `dal` si sposta a
     /// pannello aperto), e il pannello mostra i pulsanti inerti per gli stessi 600 ms. Il pannello
     /// non decide la guardia: la segue. Lo stesso la pillola (ridisegno F4, Task 5:
     /// `Pillola.armamenti`, +1 a ogni spostamento), i cui clic passano da `azione_pillola`.
+    /// `Pannello.armamenti` cresce anche senza spostare `dal` quando si ferma il giro di benvenuto (H4,
+    /// `benvenuto_ferma`), e in `claude_pannello_compare`: i pulsanti restano inerti più della guardia, mai meno.
     fn sposta_armamento(&self, ora: Instant) {
         self.claude_armamento.borrow().dal.set(ora + ARMAMENTO_CONSENTI);
         if let Some(p) = self.pannello.borrow().upgrade() {

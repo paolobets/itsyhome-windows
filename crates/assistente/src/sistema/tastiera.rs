@@ -19,6 +19,21 @@ pub fn alt_premuto() -> bool {
     false
 }
 
+/// Quanto può passare fra i due clic di un doppio clic, come l'ha scelto l'utente in Windows.
+#[cfg(windows)]
+#[cfg_attr(test, allow(dead_code))]
+pub fn doppio_clic() -> std::time::Duration {
+    use windows_sys::Win32::UI::Input::KeyboardAndMouse::GetDoubleClickTime;
+    // SAFETY: nessun argomento; legge un'impostazione del sistema.
+    std::time::Duration::from_millis(u64::from(unsafe { GetDoubleClickTime() }))
+}
+
+#[cfg(not(windows))]
+#[cfg_attr(test, allow(dead_code))]
+pub fn doppio_clic() -> std::time::Duration {
+    std::time::Duration::from_millis(500)
+}
+
 /// Il testo di un tasto è un carattere da scrivere: uno solo, non di controllo, non Spazio (che
 /// resta al gesto «attiva») e non uno dei tasti speciali di Slint (frecce, Home, F1…, modificatori:
 /// stanno nell'area privata U+F700…U+F8FF o sono caratteri di controllo).

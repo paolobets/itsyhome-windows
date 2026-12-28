@@ -95,6 +95,9 @@ export struct BenvenutoUi {
     avvio: string,
     avvio-acceso: bool,
     errore: string,
+    // Ciò che si legge nel passo, per il pulsante principale: solo se la vista è nata già scritta, perché
+    // Narrator annuncia un testo che cambia e non uno che nasce.
+    descrizione: string,
 }
 
 // Una scorciatoia nel giro di benvenuto: che cosa fa, e se funziona.

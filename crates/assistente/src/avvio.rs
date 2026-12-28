@@ -1,5 +1,6 @@
 //! Dove sta la configurazione e, al primo avvio, l'import dalla v2.
 
+use crate::ponte::con_benvenuto::DA_FARE;
 use casa_core::config::{cartella_config, file_config_v2, importa_v2, ConfigStore, FILE_ROTTO};
 use casa_core::segreti::Segreti;
 use std::ffi::OsString;
@@ -45,10 +46,12 @@ pub fn importa_se_serve(dir: &Path, v2: Option<&Path>, segreti: &dyn Segreti) ->
         return None;
     }
     match importa_v2(v2, segreti) {
-        Ok(Some(config)) => ConfigStore::apri(dir)
-            .salva(&config)
-            .err()
-            .map(|e| format!("configurazione importata ma non salvata: {e}")),
+        Ok(Some(mut config)) => {
+            // Insieme al resto: se isola si interrompe qui, al prossimo avvio il giro di benvenuto (H4) è ancora
+            // da fare, anche se l'installazione non è più nuova.
+            config.benvenuto = DA_FARE.to_owned();
+            ConfigStore::apri(dir).salva(&config).err().map(|e| format!("configurazione importata ma non salvata: {e}"))
+        }
         Ok(None) => None,
         Err(e) => Some(format!("import dalla versione precedente non riuscito: {e}")),
     }

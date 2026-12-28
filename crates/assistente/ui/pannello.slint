@@ -316,8 +316,9 @@ export component Pannello inherits Window {
     // (`claude_superficie_compare`).
     callback consenti-compare();
     // I riarmi della guardia di Rust a pannello aperto (ridisegno F2, Task 4; pre-flight C5): +1
-    // se e solo se `dal` si sposta, scritto da Rust. A ogni incremento «Nega» e «Consenti» della
-    // voce che ti aspetta e del permesso aperto si vedono inerti per i 600 ms in cui Rust li ignora.
+    // ogni volta che `dal` si sposta, o che si ferma il giro di benvenuto (H4), scritto da Rust. A ogni
+    // incremento «Nega» e «Consenti» della voce che ti aspetta e del permesso aperto si vedono inerti per i
+    // 600 ms in cui Rust li ignora.
     in property <int> armamenti;
     // L'unico `Inerzia` (ruling del Task 4, dubbio 4): fisso, fuori da ogni `if` e `for`, passa
     // `inerte` alla voce che ti aspetta, ai due permessi (Coda e dettaglio di Agenti) e alle righe
@@ -376,8 +377,9 @@ export component Pannello inherits Window {
     // nessun gesto è ancora valso: finché dura l'`Inerzia`, i suoi pulsanti sono inerti.
     in property <bool> benvenuto-fermo;
     out property <bool> benvenuto-inerte: inerzia.inerte && benvenuto-fermo;
-    // Un elemento premuto (`BersagliBenvenuto`).
+    // Un elemento (`BersagliBenvenuto`) premuto da tastiera, o cliccato: solo i clic hanno il doppio clic.
     callback benvenuto-premuto(int);
+    callback benvenuto-cliccato(int);
     // Gli elementi del passo nell'ordine di Tab, e il posto di quello col fuoco: scritto un passo, il suo
     // pulsante principale. Il fuoco vero sta sempre lì; l'anello solo dopo un tasto.
     in property <[int]> benvenuto-ordine;
@@ -2430,6 +2432,10 @@ export component Pannello inherits Window {
                 if (evento.modifiers.alt || evento.modifiers.control || evento.modifiers.meta) {
                     return reject;
                 }
+                // Il tasto che l'ha aperto, tenuto giù, non sceglie anche la voce.
+                if (evento.repeat && (evento.text == Key.Return || evento.text == Key.Space)) {
+                    return accept;
+                }
                 da-tastiera = true;
                 menu-scuro.tasto(evento.text, evento.modifiers.shift);
                 return accept;
@@ -2486,10 +2492,12 @@ export component Pannello inherits Window {
                 indietro();
                 return accept;
             }
-            // La ripetizione automatica di Invio (tasto tenuto giù, anche con Ctrl) non attiva nulla: vale
+            // La ripetizione automatica di Invio e Spazio (tasto tenuto giù, anche con Ctrl) non attiva nulla: vale
             // solo la prima pressione (revisione finale di F5, I1: l'Invio che ha aperto la pagina dal
-            // velo non deve proseguire sull'elemento a fuoco).
-            if (evento.text == Key.Return && evento.repeat) {
+            // velo non deve proseguire sull'elemento a fuoco; H4: lo Spazio tenuto giù non nega un permesso
+            // appena arrivato). Su un «tieni premuto» Spazio passa: lì tenerlo giù è il gesto, e la ripetizione la
+            // riconosce lui (`tieni.slint`).
+            if (evento.repeat && (evento.text == Key.Return || (evento.text == Key.Space && !fuoco-su-delicata))) {
                 return accept;
             }
             // Ctrl+Invio esatto (niente Alt, AltGr, Maiusc o Win) prima del rifiuto dei modificatori:
@@ -3418,7 +3426,7 @@ export component Pannello inherits Window {
                 anello: da-tastiera;
                 premuto(id) => {
                     da-tastiera = false;
-                    root.benvenuto-premuto(id);
+                    root.benvenuto-cliccato(id);
                 }
             }
 

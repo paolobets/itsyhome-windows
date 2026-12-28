@@ -224,6 +224,12 @@ impl CasaService {
         self.manda(Comando::Salva { config: Box::new(config.clone()), rimappa, risegui });
     }
 
+    /// Applica `f` solo in memoria: la salva la prossima `aggiorna_config` che cambia qualcosa. Per ciò che non deve
+    /// far nascere da solo il file della configurazione.
+    pub fn ricorda_config(&self, f: impl FnOnce(&mut Config)) {
+        f(&mut blocca(&self.config));
+    }
+
     fn manda(&self, c: Comando) {
         // Se il thread è terminato non c'è nessuno a cui consegnare: si ignora.
         let _ = self.tx.send(c);

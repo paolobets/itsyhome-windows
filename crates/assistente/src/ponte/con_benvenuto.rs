@@ -25,13 +25,13 @@ use casa_core::servizio::CasaService;
 use slint::{Model, ModelRc, VecModel};
 use std::cell::RefCell;
 use std::path::PathBuf;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 /// La vista del pannello.
 pub const VISTA: &str = "benvenuto";
 
 /// I valori di `Config::benvenuto`; ogni altro vale come mai chiesto.
-const DA_FARE: &str = "da-fare";
+pub const DA_FARE: &str = "da-fare";
 const COMPLETATO: &str = "completato";
 const SALTATO: &str = "saltato";
 
@@ -57,6 +57,8 @@ pub struct Mezzi {
     settings: Box<dyn Fn() -> PathBuf>,
     avvio_leggi: Box<dyn Fn() -> Result<bool, String>>,
     avvio_imposta: Box<dyn Fn(bool) -> Result<(), String>>,
+    /// Quanto può passare fra i due clic di un doppio clic.
+    doppio_clic: Box<dyn Fn() -> Duration>,
     /// Apre il pannello, o lo porta davanti.
     apri: Box<dyn Fn()>,
 }
@@ -70,8 +72,9 @@ impl Mezzi {
             settings: Box::new(|| super::con_claude::Contesto::reale().file),
             avvio_leggi: Box::new(|| autoavvio::leggi().map(|s| s.attivo())),
             avvio_imposta: Box::new(autoavvio::imposta),
+            doppio_clic: Box::new(crate::sistema::tastiera::doppio_clic),
             // Al giro dopo: chi lo chiede può stare chiudendo una finestra, o tutta isola.
-            apri: Box::new(|| slint::Timer::single_shot(std::time::Duration::ZERO, servizi::apri)),
+            apri: Box::new(|| slint::Timer::single_shot(Duration::ZERO, servizi::apri)),
         }
     }
 
@@ -83,6 +86,7 @@ impl Mezzi {
             settings: Box::new(|| panic!("la prova dia i suoi mezzi")),
             avvio_leggi: Box::new(|| panic!("la prova dia i suoi mezzi")),
             avvio_imposta: Box::new(|_| panic!("la prova dia i suoi mezzi")),
+            doppio_clic: Box::new(|| Duration::from_millis(500)),
             apri: Box::new(|| panic!("la prova dia i suoi mezzi")),
         }
     }
@@ -97,6 +101,10 @@ struct Giro {
     errore: String,
     /// Il permesso (la voce) che si vede al posto del giro.
     sospeso: Option<String>,
+    /// La vista è nata su questo passo, già scritta: Narrator non ne annuncia il testo.
+    nato: bool,
+    /// Prima di qui un clic è il secondo di un doppio clic che ha già cambiato passo.
+    clic_dopo: Instant,
     /// Fino a qui i gesti non valgono (`benvenuto_ferma`).
     inerte_fino: Instant,
 }
@@ -116,9 +124,16 @@ impl StatoBenvenuto {
 
 /// Se il giro parte da solo a questo avvio. Su un'installazione nuova lo segna da fare, così se isola si chiude
 /// a metà riparte. Mai in prova né nella versione in prova dopo un aggiornamento. Con l'import dalla v2 non
-/// riuscito aspetta: scrivere la configurazione impedirebbe di ritentarlo al prossimo avvio.
+/// riuscito aspetta, e resta da fare solo in memoria: scrivere la configurazione impedirebbe di ritentarlo al
+/// prossimo avvio. La prima impostazione che si salva porta con sé anche questo.
 pub fn all_avvio(casa: &CasaService, nuova: bool, import_riuscito: bool, in_prova: bool, dopo_aggiornamento: bool) -> bool {
-    if in_prova || dopo_aggiornamento || !import_riuscito {
+    if in_prova || dopo_aggiornamento {
+        return false;
+    }
+    if !import_riuscito {
+        if nuova {
+            casa.ricorda_config(|c| c.benvenuto = DA_FARE.to_owned());
+        }
         return false;
     }
     if nuova {
@@ -197,18 +212,20 @@ impl Ponte {
             // La prima volta l'interruttore è una proposta; rifacendo il giro dice com'è adesso.
             let avvio = self.casa.con_config(|c| c.benvenuto == DA_FARE)
                 || (self.benvenuto.mezzi.borrow().avvio_leggi)().unwrap_or_else(|_| self.casa.con_config(|c| c.launch_at_login));
+            let ora = Instant::now();
             *self.benvenuto.giro.borrow_mut() =
-                Some(Giro { passo: 0, avvio, errore: String::new(), sospeso: None, inerte_fino: Instant::now() });
+                Some(Giro { passo: 0, avvio, errore: String::new(), sospeso: None, nato: true, clic_dopo: ora, inerte_fino: ora });
         }
         let aperto = self.pannello.borrow().upgrade();
         match aperto {
-            Some(p) if !self.benvenuto_tiene_aperto() => match self.permesso_in_attesa(None) {
+            Some(p) if !self.benvenuto_si_vede() => match self.permesso_in_attesa(None) {
                 Some(voce) => self.benvenuto_sospendi(&p, voce),
                 None => self.benvenuto_mostra(&p),
             },
-            Some(_) => {}
-            None => (self.benvenuto.mezzi.borrow().apri)(),
+            _ => {}
         }
+        // Il pannello si apre, o, se c'è già, torna davanti col fuoco.
+        (self.benvenuto.mezzi.borrow().apri)();
     }
 
     fn benvenuto_in_corso(&self) -> bool {
@@ -219,8 +236,14 @@ impl Ponte {
         self.benvenuto.giro.borrow_mut().as_mut().map(f)
     }
 
-    /// Il pannello mostra il giro, o il permesso che lo sospende: un clic fuori non lo chiude.
-    pub fn benvenuto_tiene_aperto(&self) -> bool {
+    /// Un clic fuori non chiude il pannello: mostra il giro. Con le Impostazioni aperte sì, perché starebbe loro
+    /// sopra; il giro torna quando si chiudono.
+    pub fn benvenuto_trattiene(&self) -> bool {
+        self.benvenuto_si_vede() && self.finestra.borrow().upgrade().is_none()
+    }
+
+    /// Il pannello mostra il giro, o il permesso che lo sospende.
+    fn benvenuto_si_vede(&self) -> bool {
         let Some(sospeso) = self.con_giro(|g| g.sospeso.is_some()) else { return false };
         self.pannello.borrow().upgrade().is_some_and(|p| p.get_vista() == VISTA || (sospeso && mostra_i_permessi(&p)))
     }
@@ -242,6 +265,11 @@ impl Ponte {
         p.on_benvenuto_premuto(|id| {
             if let Some(ponte) = ponte() {
                 ponte.benvenuto_premuto(id, Instant::now());
+            }
+        });
+        p.on_benvenuto_cliccato(|id| {
+            if let Some(ponte) = ponte() {
+                ponte.benvenuto_cliccato(id, Instant::now());
             }
         });
     }
@@ -267,7 +295,10 @@ impl Ponte {
                 self.con_giro(|g| g.sospeso = Some(voce));
             }
             None => {
-                self.con_giro(|g| g.sospeso = None);
+                self.con_giro(|g| {
+                    g.sospeso = None;
+                    g.nato = true;
+                });
                 self.chiedi_vista(VISTA);
                 self.benvenuto_scrivi(p);
             }
@@ -335,6 +366,7 @@ impl Ponte {
 
     /// Il giro nel pannello già aperto, al suo passo, inerte per `ARMAMENTO_CONSENTI`.
     fn benvenuto_mostra(&self, p: &Pannello) {
+        self.con_giro(|g| g.nato = true);
         self.benvenuto_ferma(p);
         self.benvenuto_scrivi(p);
         p.invoke_vai_alla_vista(VISTA.into());
@@ -372,7 +404,7 @@ impl Ponte {
     }
 
     fn benvenuto_ui(&self) -> Option<BenvenutoUi> {
-        let (passo, avvio, errore) = self.con_giro(|g| (g.passo, g.avvio, g.errore.clone()))?;
+        let (passo, avvio, errore, nato) = self.con_giro(|g| (g.passo, g.avvio, g.errore.clone(), g.nato))?;
         let ui = |titolo: &str, testo: &str, avanti: &str| BenvenutoUi {
             passo,
             titolo: titolo.into(),
@@ -380,7 +412,7 @@ impl Ponte {
             avanti: avanti.into(),
             ..Default::default()
         };
-        Some(match passo {
+        let mut ui = match passo {
             PASSO_CLAUDE => {
                 let mezzi = self.benvenuto.mezzi.borrow();
                 let collegato = self.casa.con_config(|c| c.claude.collegato);
@@ -400,10 +432,28 @@ impl Ponte {
                 ..ui("Fatto. Clicca la pillola quando vuoi.", "", "Inizia")
             },
             _ => ui("Ciao, sono isola.", "Sto qui in alto: ti dico cosa succede sul PC e cosa ti aspetta, senza disturbarti.", "Comincia"),
-        })
+        };
+        if nato {
+            let detti: Vec<&str> = [&ui.titolo, &ui.testo, &ui.errore].into_iter().map(|t| t.as_str()).filter(|t| !t.is_empty()).collect();
+            ui.descrizione = detti.join(" ").into();
+        }
+        Some(ui)
     }
 
-    /// Un gesto nel giro (clic, tasto o Narrator). Sospeso, o fermo, non vale.
+    /// Un clic nel giro. Dopo uno che ha cambiato passo, il secondo di un doppio clic non vale: cadrebbe su un
+    /// pulsante appena nato, di un passo non letto.
+    fn benvenuto_cliccato(&self, id: i32, ora: Instant) {
+        let Some(prima) = self.con_giro(|g| (ora >= g.clic_dopo).then_some(g.passo)).flatten() else { return };
+        self.benvenuto_premuto(id, ora);
+        let doppio_clic = (self.benvenuto.mezzi.borrow().doppio_clic)();
+        self.con_giro(|g| {
+            if g.passo != prima {
+                g.clic_dopo = ora + doppio_clic;
+            }
+        });
+    }
+
+    /// Un gesto nel giro. Sospeso, o fermo, non vale.
     fn benvenuto_premuto(&self, id: i32, ora: Instant) {
         let vale = |g: &mut Giro| (g.sospeso.is_none() && ora >= g.inerte_fino).then_some(g.passo);
         let Some(passo) = self.con_giro(vale).flatten() else { return };
@@ -434,7 +484,10 @@ impl Ponte {
     }
 
     fn benvenuto_vai(&self, passo: i32) {
-        self.con_giro(|g| g.passo = passo);
+        self.con_giro(|g| {
+            g.passo = passo;
+            g.nato = false;
+        });
         let aperto = self.pannello.borrow().upgrade();
         if let Some(p) = aperto {
             // «Inizia» nasce dov'era «Avanti»: un doppio clic non deve consentire l'avvio con Windows.
@@ -464,6 +517,7 @@ impl Ponte {
                 *self.errore_config.borrow_mut() = Some(format!("{} · {e}", adesso_hh_mm()));
                 self.con_giro(|g| {
                     g.avvio = !vuole;
+                    g.nato = false;
                     g.errore = "Non è stato possibile cambiarlo. Puoi riprovare dalle Impostazioni.".to_owned();
                 });
                 self.benvenuto_aggiorna();
@@ -505,7 +559,6 @@ pub(crate) mod test {
     use std::cell::Cell;
     use std::rc::Rc;
     use std::sync::mpsc::TryRecvError;
-    use std::time::Duration;
 
     /// Ciò che il giro ha fatto fuori dal pannello, coi mezzi finti.
     pub struct Banco {
@@ -559,6 +612,7 @@ pub(crate) mod test {
                 }
                 a.clone().map(|_| ())
             }),
+            doppio_clic: Box::new(|| Duration::from_millis(500)),
             apri: Box::new(move || aperture.set(aperture.get() + 1)),
         };
         let (chiusure, impostazioni) = (b.chiusure.clone(), b.impostazioni.clone());
@@ -613,9 +667,10 @@ pub(crate) mod test {
             self.ponte.casa().config().benvenuto
         }
 
-        /// Come se i 600 ms dal ritorno del giro fossero passati, per la guardia di Rust e per l'aspetto.
+        /// Come se fossero passati i 600 ms dal ritorno del giro, per la guardia di Rust e per l'aspetto, e il tempo
+        /// del doppio clic.
         pub fn passata_l_inerzia(&self) {
-            self.ponte.con_giro(|g| g.inerte_fino = Instant::now());
+            self.ponte.con_giro(|g| (g.inerte_fino, g.clic_dopo) = (Instant::now(), Instant::now()));
             passa(700);
         }
 
@@ -659,7 +714,9 @@ pub(crate) mod test {
         };
         assert_eq!(parte("", true, true, false, false), (true, DA_FARE.to_owned()));
         for (import_riuscito, in_prova, dopo) in [(true, true, false), (true, false, true), (false, false, false)] {
-            assert_eq!(parte("", true, import_riuscito, in_prova, dopo), (false, String::new()));
+            // Con l'import non riuscito resta da fare, ma in memoria.
+            let resta = if import_riuscito { "" } else { DA_FARE };
+            assert_eq!(parte("", true, import_riuscito, in_prova, dopo), (false, resta.to_owned()));
             assert_eq!(parte(DA_FARE, false, import_riuscito, in_prova, dopo), (false, DA_FARE.to_owned()));
         }
         for config in ["", COMPLETATO, SALTATO, "chissà"] {
@@ -909,7 +966,7 @@ pub(crate) mod test {
             p.window().dispatch_event(WindowEvent::KeyReleased { text: Key::Control.into() });
             assert_eq!(rx.try_recv(), Err(TryRecvError::Empty), "{passo}: armato");
             assert_eq!(b.passo(), Some(passo));
-            assert!(b.ponte.benvenuto_tiene_aperto(), "un clic fuori non chiude");
+            assert!(b.ponte.benvenuto_trattiene(), "un clic fuori non chiude");
             // Passato l'armamento, «Nega» nega.
             passa(700);
             b.ponte.arma_di_prova();
@@ -929,6 +986,176 @@ pub(crate) mod test {
             tasto(&p, Key::Escape);
             assert_eq!(b.passo(), None, "{passo}: poi no");
         }
+    }
+
+    /// Spazio tenuto giù su «Avanti» mentre arriva un permesso: le ripetizioni non lo negano, nemmeno passato
+    /// l'armamento. Lasciato e premuto di nuovo, sì.
+    #[test]
+    fn spazio_tenuto_non_risponde_al_permesso() {
+        for con_la_riga in [true, false] {
+            let b = banco();
+            b.ponte.casa().aggiorna_config(|c| c.claude.collegato = con_la_riga);
+            b.nuova();
+            b.avanti(2);
+            let p = b.pannello();
+            let spazio = || Key::Space.into();
+            p.window().dispatch_event(WindowEvent::KeyPressed { text: spazio() });
+            assert_eq!(b.passo(), Some(3));
+            let rx = b.ponte.permesso_di_prova(1, "s1", 10);
+            passa(700);
+            b.ponte.arma_di_prova();
+            assert_eq!(etichetta_col_fuoco(&p), "Nega");
+            for _ in 0..3 {
+                p.window().dispatch_event(WindowEvent::KeyPressRepeated { text: spazio() });
+                passa(30);
+            }
+            assert_eq!(rx.try_recv(), Err(TryRecvError::Empty), "nessuno ha risposto");
+            p.window().dispatch_event(WindowEvent::KeyReleased { text: spazio() });
+            tasto(&p, Key::Space);
+            assert_eq!(rx.try_recv(), Ok(Decisione::Nega), "una pressione nuova vale");
+        }
+    }
+
+    /// Un avvio di isola su questa cartella con questa v2: l'errore dell'import, e se il giro parte.
+    fn avvio_su(dir: &std::path::Path, v2: &str) -> (Option<String>, bool, Spegni, Rc<Ponte>) {
+        let v2 = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../casa-core/tests/fixture").join(v2);
+        let nuova = crate::avvio::installazione_nuova(dir);
+        let errore = crate::avvio::importa_se_serve(dir, Some(&v2), &casa_core::segreti::MemoriaSegreti::new());
+        let (spegni, ponte, _pillola, _arrivati) = ponte_su(dir);
+        let parte = all_avvio(ponte.casa(), nuova, errore.is_none(), false, false);
+        (errore, parte, spegni, ponte)
+    }
+
+    /// Import dalla v2 non riuscito: il giro aspetta e non scrive niente, così l'import si ritenta; la prima
+    /// impostazione cambiata dall'utente salva anche che è da fare.
+    #[test]
+    fn import_fallito_e_poi_un_impostazione_cambiata() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("assistente.json");
+        let (errore, parte, spegni, ponte) = avvio_su(dir.path(), "v2-corrotta.json");
+        assert!(errore.is_some() && !parte);
+        drop((spegni, ponte));
+        assert!(!file.exists(), "l'import si può ritentare");
+
+        let (_, parte, spegni, ponte) = avvio_su(dir.path(), "v2-corrotta.json");
+        assert!(!parte);
+        ponte.casa().aggiorna_config(|c| c.volume_rotella = false);
+        drop((spegni, ponte));
+        assert!(file.exists());
+        let (_, parte, _spegni, ponte) = avvio_su(dir.path(), "v2-corrotta.json");
+        assert!(parte && !ponte.casa().config().volume_rotella, "al prossimo avvio il giro parte");
+    }
+
+    /// Lo stesso se l'import riesce ma non si salva (qui il posto del file provvisorio è occupato).
+    #[test]
+    fn import_non_salvato_e_poi_ritentato() {
+        let dir = tempfile::tempdir().unwrap();
+        let provvisorio = dir.path().join("assistente.json.tmp");
+        std::fs::create_dir(&provvisorio).unwrap();
+        let (errore, parte, spegni, ponte) = avvio_su(dir.path(), "v2-completa.json");
+        assert!(errore.is_some() && !parte);
+        assert_eq!(ponte.casa().config().benvenuto, DA_FARE, "in memoria");
+        drop((spegni, ponte));
+        std::fs::remove_dir(&provvisorio).unwrap();
+        let (errore, parte, _spegni, ponte) = avvio_su(dir.path(), "v2-completa.json");
+        assert!(errore.is_none() && parte && ponte.casa().config().importata_da_v2);
+    }
+
+    /// Import riuscito e isola interrotta subito dopo, prima di ogni altra riga: il giro non si perde.
+    #[test]
+    fn import_riuscito_e_interruzione_subito_dopo() {
+        let dir = tempfile::tempdir().unwrap();
+        let v2 = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../casa-core/tests/fixture/v2-completa.json");
+        assert_eq!(crate::avvio::importa_se_serve(dir.path(), Some(&v2), &casa_core::segreti::MemoriaSegreti::new()), None);
+        let (_, parte, _spegni, _ponte) = avvio_su(dir.path(), "v2-completa.json");
+        assert!(parte);
+    }
+
+    /// Il secondo clic di un doppio clic non vale: chi clicca due volte «Comincia» vede il passo di Claude. Un clic
+    /// con calma e i tasti valgono.
+    #[test]
+    fn doppio_clic_a_ogni_cambio_di_passo() {
+        let b = banco();
+        b.nuova();
+        let p = b.pannello();
+        let ora = Instant::now();
+        let ms = Duration::from_millis;
+        b.ponte.benvenuto_cliccato(AVANTI, ora);
+        b.ponte.benvenuto_cliccato(AVANTI, ora + ms(499));
+        assert_eq!(b.passo(), Some(1), "da «Comincia» a «Più tardi»");
+        b.ponte.benvenuto_cliccato(AVANTI, ora + ms(501));
+        b.ponte.benvenuto_cliccato(AVANTI, ora + ms(600));
+        assert_eq!(b.passo(), Some(2), "da «Più tardi» ad «Avanti»");
+        b.ponte.benvenuto_cliccato(INDIETRO, ora + ms(1200));
+        b.ponte.benvenuto_cliccato(INDIETRO, ora + ms(1300));
+        assert_eq!(b.passo(), Some(1), "anche tornando");
+        // Dal pannello: un clic vero, subito seguito da un tasto.
+        b.passata_l_inerzia();
+        let avanti = ElementHandle::find_by_accessible_label(&p, "Più tardi").next().unwrap();
+        avanti.invoke_accessible_default_action();
+        assert_eq!(b.passo(), Some(2));
+        ElementHandle::find_by_accessible_label(&p, "Avanti").next().unwrap().invoke_accessible_default_action();
+        assert_eq!(b.passo(), Some(2), "il pannello manda i clic per questa strada");
+        passa(20);
+        tasto(&p, Key::Return);
+        assert_eq!(b.passo(), Some(3), "da tastiera resta com'era");
+    }
+
+    /// Un testo che nasce con la vista non si annuncia: al primo passo e a ogni ritorno lo dice il pulsante col fuoco.
+    /// Agli altri passi si annuncia da sé, e il pulsante tace.
+    #[test]
+    fn narrator_sente_il_testo_che_nasce() {
+        let descrizione = |p: &Pannello, nome: &str| {
+            let quello = ElementHandle::find_by_accessible_label(p, nome).find(|e| e.accessible_role() == Some(AccessibleRole::Button));
+            quello.unwrap().accessible_description().unwrap_or_default().to_string()
+        };
+        let b = banco();
+        b.ponte.casa().aggiorna_config(|c| c.claude.collegato = true);
+        b.nuova();
+        let p = b.pannello();
+        assert!(descrizione(&p, "Comincia").starts_with("Ciao, sono isola. Sto qui in alto"));
+        assert_eq!(descrizione(&p, "Salta il giro"), "");
+        tasto(&p, Key::Return);
+        passa(20);
+        assert_eq!(descrizione(&p, "Avanti"), "", "si annuncia da sé");
+        let _rx = b.ponte.permesso_di_prova(1, "s1", 10);
+        passa(300);
+        b.ponte.permesso_finito_di_prova(1);
+        passa(300);
+        assert_eq!(descrizione(&p, "Avanti"), "Collega Claude Code Claude Code è già collegato.");
+    }
+
+    /// Chiesto di nuovo mentre si vede già: il pannello torna davanti, col fuoco, allo stesso passo.
+    #[test]
+    fn chiesto_di_nuovo_riprende_il_fuoco() {
+        let b = banco();
+        b.nuova();
+        b.avanti(2);
+        let _p = b.pannello();
+        let prima = b.aperture.get();
+        b.ponte.benvenuto_apri();
+        assert_eq!((b.aperture.get(), b.passo()), (prima + 1, Some(2)));
+    }
+
+    /// Con le Impostazioni aperte il pannello, che sta sempre sopra, si chiude al clic fuori; chiuse quelle, il
+    /// giro torna da solo.
+    #[test]
+    fn con_le_impostazioni_aperte_il_clic_fuori_chiude() {
+        let b = banco();
+        let apertura = crate::pannello::Apertura::collega(&b._pillola, b.ponte.clone());
+        b._pillola.show().unwrap();
+        b.nuova();
+        b.avanti(1);
+        apertura.apri();
+        passa(1000);
+        let f = crate::FinestraImpostazioni::new().unwrap();
+        *b.ponte.finestra.borrow_mut() = f.as_weak();
+        apertura.fuoco_perso();
+        passa(20);
+        assert!(!apertura.aperto(), "non copre le Impostazioni");
+        let prima = b.aperture.get();
+        b.ponte.finestra_chiusa();
+        assert_eq!((b.aperture.get(), b.passo()), (prima + 1, Some(1)));
     }
 
     /// Più permessi: il giro torna solo dopo l'ultimo, anche se si decide altrove. Se intanto l'utente è andato
@@ -954,7 +1181,7 @@ pub(crate) mod test {
         let _tre = b.ponte.permesso_di_prova(3, "s1", 12);
         p.invoke_vai_alla_vista("collegamenti".into());
         passa(300);
-        assert!(!b.ponte.benvenuto_tiene_aperto(), "in un'altra pagina il clic fuori chiude");
+        assert!(!b.ponte.benvenuto_trattiene(), "in un'altra pagina il clic fuori chiude");
         b.ponte.permesso_finito_di_prova(3);
         passa(300);
         assert_eq!(p.get_vista(), "collegamenti");

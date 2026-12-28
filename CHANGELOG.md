@@ -9,6 +9,13 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 > **Nota sul trasporto di M3.** Le sezioni «Task 1», «Task 2», «Task 4», «Task 6» e «Task 7» qui sotto raccontano il primo giro, con hook HTTP su `127.0.0.1`, porta, codice segreto, variabile `ISOLA_HOOK_TOKEN`, `assistente --barra-stato` e «Rigenera il codice». **Nulla di tutto ciò è mai stato rilasciato**: i Task 7A/7B (18/11) lo hanno sostituito con l'aiutante `isola-hook.exe` e un tubo con nome riservato all'utente (spec M3 §10). Le sezioni restano come storia.
 
+### Fixed (H4, Task 8, giro 1)
+- **Spazio tenuto premuto** vale una volta sola in tutto il pannello, come già Invio: non nega più un permesso arrivato nel frattempo e non sceglie una voce del «⋯». «Tieni premuto» funziona come prima.
+- **Se l'import dalla v2 non riesce** il giro di benvenuto resta da fare: parte al primo avvio dopo che un'impostazione è stata salvata, o dopo un import riuscito. L'import si può ancora ritentare.
+- **Un doppio clic** non salta più un passo del giro.
+- **Narrator** legge titolo e testo anche al primo passo e quando il giro torna dopo un permesso.
+- **Il giro chiesto di nuovo** riporta davanti il pannello; con le Impostazioni aperte un clic fuori lo chiude, e torna quando si chiudono.
+
 ### Added (H4, Task 8: giro di benvenuto)
 - **Al primo avvio di un'installazione nuova** il pannello si apre su cinque passi: saluto, Claude Code, moduli, scorciatoie, avvio con Windows. «Salta il giro» o Esc lo chiudono da ogni passo. Chi ha già una configurazione non lo vede partire; se isola si chiude a metà, al prossimo avvio riparte dal saluto.
 - **Si rifà** da «Giro di benvenuto» nel «⋯» e nel menu dell'icona, o da Informazioni › «Rifai il giro» (l'unica strada fuori da Windows). `--benvenuto` lo apre per foto e prove.

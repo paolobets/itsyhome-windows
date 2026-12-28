@@ -34,6 +34,7 @@ export component Benvenuto inherits Rectangle {
     // L'elemento col fuoco, e se se ne vede l'anello (dopo un tasto).
     in property <int> fuoco;
     in property <bool> anello;
+    // Un clic (o l'azione di Narrator): i tasti passano dal pannello.
     callback premuto(int);
 
     accessible-role: groupbox;
@@ -54,7 +55,8 @@ export component Benvenuto inherits Rectangle {
         attivo: root.aperto && !Movimento.ridotto;
     }
 
-    // Titolo, testo ed errore ci sono sempre: Narrator annuncia un testo che cambia, non uno che nasce.
+    // Titolo, testo ed errore ci sono sempre: Narrator annuncia un testo che cambia, non uno che nasce
+    // (quello lo dice il pulsante principale, `descrizione`).
     VerticalLayout {
         x: 220px;
         y: 20px;
@@ -240,6 +242,7 @@ export component Benvenuto inherits Rectangle {
             testo: "Vedi cosa scrivo";
             tipo: TipoPulsante.azione;
             io: BersagliBenvenuto.vedi;
+            accessible-description: passo.descrizione;
             fuoco: root.fuoco;
             anello: root.anello && self.has-focus;
             inerte: root.inerte;
@@ -250,6 +253,7 @@ export component Benvenuto inherits Rectangle {
             testo: passo.avanti;
             tipo: passo.vedi ? TipoPulsante.neutro : TipoPulsante.azione;
             io: BersagliBenvenuto.avanti;
+            accessible-description: passo.vedi ? "" : passo.descrizione;
             fuoco: root.fuoco;
             anello: root.anello && self.has-focus;
             inerte: root.inerte;

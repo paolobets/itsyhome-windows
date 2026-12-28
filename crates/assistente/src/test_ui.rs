@@ -12706,6 +12706,21 @@ mod accessibilita {
         assert_eq!(comando(&scelte.borrow()[0]), Some(Comando::Schermo(0)));
     }
 
+    /// Il tasto che ha aperto il «⋯», tenuto giù, non sceglie anche la prima voce.
+    #[test]
+    fn tasto_tenuto_non_sceglie_nel_menu() {
+        use slint::platform::{Key, WindowEvent};
+        for t in [Key::Return, Key::Space] {
+            let (p, scelte, _) = pannello_con_menu(false, &[]);
+            apri_menu(&p);
+            assert!(riga_menu(&p, "Impostazioni").is_some());
+            p.window().dispatch_event(WindowEvent::KeyPressRepeated { text: t.into() });
+            assert!(scelte.borrow().is_empty());
+            tasto(&p, t);
+            assert_eq!(scelte.borrow().len(), 1);
+        }
+    }
+
     /// ↑ e ↓ girano intorno: ↑ dalla prima va all'ultima, ↓ dall'ultima torna alla prima (come i
     /// menu di Windows, che sostituiscono).
     #[test]
@@ -17947,14 +17962,14 @@ mod benvenuto {
                 assert!(e.accessible_label().is_some_and(|n| !n.is_empty()) && e.accessible_enabled() == Some(true));
             }
         }
-        let (_b, p) = al_passo(2);
+        let (b, p) = al_passo(2);
         let focus = ElementHandle::find_by_accessible_label(&p, "Focus").find(|e| e.accessible_role() == Some(AccessibleRole::Switch)).unwrap();
         assert_eq!(focus.accessible_checked(), Some(true));
         assert!(c_e(&p, &p.get_benvenuto_moduli().row_data(0).unwrap().descrizione, AccessibleRole::Text));
         // Le azioni di Narrator sono i gesti di sempre.
         for nome in ["Indietro", "Indietro", "Comincia"] {
             ElementHandle::find_by_accessible_label(&p, nome).next().expect(nome).invoke_accessible_default_action();
-            passa(20);
+            b.passata_l_inerzia();
         }
         assert_eq!(p.get_benvenuto().passo, 1);
     }
