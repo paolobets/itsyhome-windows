@@ -1,7 +1,7 @@
 //! Istanza unica. Su Windows un evento con nome fa da segno e da campanello insieme: il primo
 //! avvio lo crea e un thread lo aspetta (bloccato, nessun costo); un secondo avvio lo trova già
 //! creato, lo suona ed esce subito. Il primo, sentito il campanello, apre il pannello (come la
-//! scorciatoia: rimette anche la pillola). Costa un handle e un thread fermo, quindi vale la pena
+//! scorciatoia: rimette anche la pillola). Costa due handle e un thread fermo, quindi vale la pena
 //! rispetto al solo «esce»: chi rilancia l'app dal menu Start la vede rispondere.
 //!
 //! L'istanza si può lasciare e riprendere (H4): chi installa un aggiornamento la lascia alla versione
@@ -165,7 +165,7 @@ impl Istanza {
 
     /// Lascia l'istanza: al ritorno il thread del richiamo è finito e il nome è libero.
     pub fn rilascia(self) {
-        drop(self);
+        // `self` cade qui: fa tutto il suo `Drop`.
     }
 
     #[cfg(windows)]
@@ -218,6 +218,7 @@ mod test {
         rx.recv_timeout(std::time::Duration::from_secs(5)).expect("la prima sente il campanello");
     }
 
+    #[cfg(windows)]
     fn nome_unico(prova: &str) -> String {
         nome(Some(OsStr::new(&format!("test-istanza-{prova}-{}", std::process::id()))))
     }

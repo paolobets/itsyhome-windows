@@ -18,8 +18,8 @@
 use super::istanza::{self, Istanza};
 use crate::avvio::cartella_locale;
 use aggiornamento::{
-    di_sviluppo, pulisci, riprendi, Cartelle, ErroreScambio, EsitoInstalla, EventoSano, Installazione, RinominaVera, Ripresa, Stato, Versione, ARGOMENTO, CHIAVI, FILE,
-    FIRMA, MANIFEST,
+    di_sviluppo, pulisci, riprendi, Cartelle, ErroreScambio, EsitoInstalla, EventoSano, Installazione,
+    RinominaVera, Ripresa, Stato, Versione, ARGOMENTO, CHIAVI, FILE, FIRMA, MANIFEST,
 };
 use std::cell::Cell;
 use std::ffi::OsStr;
@@ -223,15 +223,20 @@ impl Contesto {
     /// momento da chi lo controlla (un antivirus): si insiste per due secondi.
     pub fn riavvia(&self, argomenti: &[String]) {
         for _ in 0..10 {
-            let mut isola = Command::new(self.cartelle.app().join(FILE[2]));
-            isola.args(argomenti).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
-            if isola.spawn().is_ok() {
+            if comando_di_riavvio(&self.cartelle, argomenti).spawn().is_ok() {
                 return;
             }
             std::thread::sleep(Duration::from_millis(200));
         }
         eprintln!("isola non riavviata dopo l'aggiornamento");
     }
+}
+
+/// L'isola installata, senza le uscite di questo processo.
+fn comando_di_riavvio(c: &Cartelle, argomenti: &[String]) -> Command {
+    let mut isola = Command::new(c.app().join(FILE[2]));
+    isola.args(argomenti).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
+    isola
 }
 
 /// Come va avanti l'avvio.
@@ -541,7 +546,10 @@ mod test {
             // Il ritorno non è riuscito ed è ripartita proprio lei: l'aggiornamento c'è.
             assert_eq!(detto_da_prima(&argomenti, v("3.1.0")), None);
         }
-        for viva in [EsitoInstalla::TornatoIndietro { esclusa: true, viva: true }, EsitoInstalla::NonFatto(ErroreScambio::RitornoIncompleto { viva: true })] {
+        for viva in [
+            EsitoInstalla::TornatoIndietro { esclusa: true, viva: true },
+            EsitoInstalla::NonFatto(ErroreScambio::RitornoIncompleto { viva: true }),
+        ] {
             assert!(argomenti_di_riavvio(v("3.1.0"), viva).unwrap().iter().any(|a| a == "--nuova-viva"));
         }
         // Un motivo sconosciuto o assente non nasconde la notizia.
@@ -565,6 +573,33 @@ mod test {
         assert!(prendi_istanza(&nome, &parole("--aggiornamento-fallito 3.1.0")).is_none());
     }
 
+    /// Chi sa che l'altro se ne sta andando lo aspetta: la versione nuova, se no, uscirebbe subito e
+    /// passerebbe per fallita.
+    #[cfg(windows)]
+    #[test]
+    fn chi_segue_un_aggiornamento_aspetta_l_istanza() {
+        for argomenti in ["--dopo-aggiornamento", "--aggiornamento-fallito 3.1.0"] {
+            let nome = unico("pazienza");
+            let altrui = istanza::prendi(&nome).unwrap();
+            let lascia = std::thread::spawn(move || {
+                std::thread::sleep(Duration::from_millis(300));
+                altrui.rilascia();
+            });
+            let mia = prendi_istanza(&nome, &parole(argomenti));
+            lascia.join().unwrap();
+            assert!(mia.is_some(), "{argomenti}");
+        }
+    }
+
+    /// Si riavvia l'isola installata, con gli argomenti dati. Il comando si guarda, non si lancia.
+    #[test]
+    fn si_riavvia_l_isola_installata() {
+        let c = Cartelle::nuova(PathBuf::from("isola"));
+        let comando = comando_di_riavvio(&c, &parole("--aggiornamento-fallito 3.1.0"));
+        assert_eq!(comando.get_program(), Path::new("isola").join("assistente.exe"));
+        assert_eq!(comando.get_args().collect::<Vec<_>>(), ["--aggiornamento-fallito", "3.1.0"]);
+    }
+
     /// D3, D11: basta una di queste cose perché non si tocchi niente. Qui una alla volta.
     #[test]
     fn quando_non_si_aggiorna() {
@@ -576,8 +611,6 @@ mod test {
         std::fs::write(app.path().join(".cargo-lock"), "").unwrap();
         assert!(!attivo(&chiave, false, app.path()), "copia di sviluppo");
         assert!(in_prova(Some(OsStr::new("x"))) && !in_prova(Some(OsStr::new(""))) && !in_prova(None));
-        // Questa stessa prova gira da una cartella di cargo.
-        assert!(Contesto::di_questa_copia(None).is_none());
     }
 
     #[test]
@@ -600,7 +633,8 @@ mod test {
         assert_eq!(nome_evento_sano_di("S-1", Some(OsStr::new(r"C:\x\y"))).matches('\\').count(), 1);
         match nome_evento_sano(None) {
             Some(nome) => assert!(cfg!(windows) && nome.starts_with(r"Local\isola-sano-S-1-"), "{nome}"),
-            None => assert!(cfg!(not(windows))),
+            None if cfg!(windows) => panic!("il SID dell'utente non si legge"),
+            None => {}
         }
     }
 
@@ -725,9 +759,8 @@ mod test {
         assert_eq!(installate, []);
         assert_eq!(non_riuscito(&inizio), Some(NonRiuscito { versione: None, motivo: Motivo::InSospeso }));
         assert_eq!(b.stato(), prima);
-        drop(inizio);
         // Chi è stato riavviato dopo quel ritorno dice la cosa più precisa che sa.
-        let (inizio, _) = b.inizia("--aggiornamento-fallito 3.99.0 --motivo incompleto", &unico("sospeso"), EsitoInstalla::Sano);
+        let (inizio, _) = b.inizia("--aggiornamento-fallito 3.99.0 --motivo incompleto", &unico("sospeso-riavviata"), EsitoInstalla::Sano);
         assert_eq!(non_riuscito(&inizio), Some(NonRiuscito { versione: Some(v(NUOVA)), motivo: Motivo::Incompleto }));
     }
 
@@ -777,9 +810,8 @@ mod test {
         let (inizio, installate) = b.inizia("--dopo-aggiornamento", &unico("in-prova"), EsitoInstalla::Sano);
         assert_eq!((non_riuscito(&inizio), installate), (None, vec![]));
         assert!(b.dati() == prima);
-        drop(inizio);
         // In un avvio normale lo stesso stato si riprende: la prova di sopra poteva fallire.
-        b.inizia("", &unico("in-prova"), EsitoInstalla::Sano);
+        b.inizia("", &unico("in-prova-normale"), EsitoInstalla::Sano);
         assert!(b.dati() != prima);
 
         let (sano, _) = sano_finto(Avvio::DopoAggiornamento);

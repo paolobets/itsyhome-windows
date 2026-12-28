@@ -23,25 +23,25 @@ fn main() {
     let _ = std::fs::write(cartella.join("argomenti.txt"), argomenti.join("\n"));
     let testo = std::fs::read_to_string(cartella.join("comportamento.txt")).unwrap_or_default();
     let mut righe = testo.lines();
-    let mut istanza = None;
-    match (righe.next(), righe.next()) {
+    // L'istanza presa, tenuta fino alla fine.
+    let _istanza = match (righe.next(), righe.next()) {
         (Some("sano"), Some(evento)) => {
             aggiornamento::EventoSano::segnala(evento);
+            None
         }
         (Some("esce"), Some(codice)) => std::process::exit(codice.parse().unwrap_or(99)),
-        (Some("muto"), _) => {}
+        (Some("muto"), _) => None,
         (Some("istanza"), Some(evento)) => {
             // L'istanza unica di isola è un evento con nome che non deve esistere già: `crea` fa lo stesso.
-            match aggiornamento::EventoSano::crea(righe.next().unwrap_or_default()) {
-                Ok(e) => istanza = Some(e),
-                Err(_) => std::process::exit(3),
-            }
+            let Ok(istanza) = aggiornamento::EventoSano::crea(righe.next().unwrap_or_default()) else {
+                std::process::exit(3)
+            };
             aggiornamento::EventoSano::segnala(evento);
+            Some(istanza)
         }
         _ => std::process::exit(98),
-    }
+    };
     while inizio.elapsed() < VITA && !cartella.join("basta.txt").exists() {
         std::thread::sleep(Duration::from_millis(20));
     }
-    drop(istanza);
 }
