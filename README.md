@@ -69,7 +69,7 @@ Scorciatoie: **Ctrl+Alt+Maiusc+Spazio** apre il pannello, **Ctrl+Alt+Maiusc+I** 
 L'isola può dirti che cosa fanno le tue sessioni di Claude Code (lavora, ti aspetta, ha finito), farti rispondere ai permessi dalla pillola e mostrarti i limiti dell'abbonamento e la spesa delle API. Tutto è facoltativo e spento finché non lo colleghi. Il collegamento con le sessioni è **solo per Windows**; la lettura di spesa e consumi via API funziona anche altrove (vedi sotto).
 
 **Collegare Claude Code**
-1. Apri Impostazioni › Claude e scegli «Collega Claude Code».
+1. Apri Impostazioni › Agenti e scegli «Collega Claude Code».
 2. Prima di cambiare qualcosa l'isola ti mostra un'**anteprima** di ciò che scriverà nel file delle impostazioni di Claude Code (`settings.json`): leggila e conferma.
 3. Se confermi, l'isola salva una copia del file com'era (`settings.json.isola-bak`) e aggiunge solo le sue voci, lasciando intatte le tue. Nessuna variabile da impostare: le sessioni di Claude Code avviate dopo il collegamento usano le nuove voci.
 4. «Scollega» **toglie le voci dell'isola e lascia il resto com'era** (la copia `.isola-bak` resta lì, se vuoi confrontare).
@@ -82,11 +82,11 @@ L'isola può dirti che cosa fanno le tue sessioni di Claude Code (lavora, ti asp
 
 **Un permesso si decide anche qui.** Se una sessione chiede un permesso, il suo dettaglio è il permesso: il comando intero (o il file, l'indirizzo, la ricerca), la sessione e la cartella, e in basso a destra «Nega» e «Consenti», uguali e senza «Sempre». Come dalla Coda: l'anello è su «Nega», «Consenti» si accende solo dopo che hai letto il testo fino in fondo e concede solo con Ctrl+Invio o il clic, e per 600 ms dopo la comparsa i due pulsanti sono spenti. Anche il clic sulla pillola con un permesso porta qui, con la sessione già scelta.
 
-**La chiave da amministratore (facoltativa).** Per la spesa e i consumi serve una chiave da amministratore dell'organizzazione Anthropic. L'isola la usa **solo per leggere** (un elenco chiuso di sette letture, nessuna modifica possibile). Creala nella Console (Impostazioni › Admin keys) **con una scadenza**, incollala in Impostazioni › Claude › «Chiave da amministratore» e usa «Prova». Resta nell'archivio sicuro di Windows (Gestione credenziali), mai in un file; dopo il salvataggio se ne vedono solo le ultime 4 cifre. «Togli» la cancella. I dati arrivano con 4–24 ore di ritardo e si rileggono ogni 3 ore.
+**La chiave da amministratore (facoltativa).** Per la spesa e i consumi serve una chiave da amministratore dell'organizzazione Anthropic. L'isola la usa **solo per leggere** (un elenco chiuso di sette letture, nessuna modifica possibile). Creala nella Console (Impostazioni › Admin keys) **con una scadenza**, incollala in Impostazioni › Agenti › «Chiave da amministratore» e usa «Prova». Resta nell'archivio sicuro di Windows (Gestione credenziali), mai in un file; dopo il salvataggio se ne vedono solo le ultime 4 cifre. «Togli» la cancella. I dati arrivano con 4–24 ore di ritardo e si rileggono ogni 3 ore.
 
 **«Dettagli delle API»**: dalla card della spesa si apre una finestra con cinque schede di sola lettura (Spesa, Token, Chiavi, Workspace e membri, Limiti), con «Apri la Console» per andare alla pagina giusta del sito.
 
-**Soglie.** I quadranti della Panoramica non ci sono più (la carta di Agenti riassume le sessioni; i limiti e la spesa stanno nella pagina Agenti). In Impostazioni › Claude › Avvisi scegli la soglia dei limiti (da 50 a 100 %, di serie 80 %) e, se vuoi, una soglia di spesa mensile in dollari: l'isola avvisa una volta per finestra o per gradino, e segnala una spesa insolita (ieri più di tre volte la media). Lasciando vuota la soglia di spesa non ci sono avvisi di spesa.
+**Soglie.** I quadranti della Panoramica non ci sono più (la carta di Agenti riassume le sessioni; i limiti e la spesa stanno nella pagina Agenti). In Impostazioni › Agenti › Avvisi scegli la soglia dei limiti (da 50 a 100 %, di serie 80 %) e, se vuoi, una soglia di spesa mensile in dollari: l'isola avvisa una volta per finestra o per gradino, e segnala una spesa insolita (ieri più di tre volte la media). Lasciando vuota la soglia di spesa non ci sono avvisi di spesa.
 
 **Solo su Windows:** il canale protetto e il collegamento con Claude Code (hook, barra di stato, permessi dalla pillola) e il «porta davanti» del terminale di una sessione. Su macOS e Linux la sezione di collegamento dice «Disponibile solo su Windows»; la chiave da amministratore, i dettagli delle API e le soglie funzionano ovunque.
 

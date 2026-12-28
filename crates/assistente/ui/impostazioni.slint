@@ -20,7 +20,7 @@
 // - Agenti (era «Claude»): il collegamento con Claude Code, la chiave da amministratore e gli avvisi.
 // - Account Google (H3, Task 4; solo su Windows): il file del client, «Collega Google» (che in attesa
 //   del browser dice «Annulla»), «Scollega», l'esito e quanto prima avvisare di un impegno.
-// - Sistema: «Avvia con il sistema» e «Mostra l'icona nell'area di notifica» (spenta di serie).
+// - Sistema: «Avvia isola con Windows» e «Mostra l'icona nell'area di notifica» (spenta di serie).
 // - Informazioni: nome, versione, «© Paolo Bets», il riquadro AboutSlint (la licenza Slint
 //   royalty-free 2.0, punto 2(a), chiede proprio quel widget in una schermata «Informazioni») e
 //   il dettaglio tecnico degli errori.
@@ -1096,6 +1096,8 @@ export component FinestraImpostazioni inherits Window {
     in property <bool> icona-barra-disponibile: true;
     // Fuori da Windows non c'è il menu né l'icona nella barra: qui sta l'unico «Esci» (Sistema).
     in property <bool> fuori-da-windows: false;
+    // Il nome dell'interruttore, lo stesso del giro di benvenuto (`con_benvenuto.rs`).
+    property <string> nome-avvio: fuori-da-windows ? "Avvia isola con il sistema" : "Avvia isola con Windows";
     in property <bool> config-non-salvata;
     in property <string> versione;
     // La data della costruzione («05/12/2026») e la versione di Slint, per «Informazioni».
@@ -1342,7 +1344,7 @@ export component FinestraImpostazioni inherits Window {
     // nasce col suo segnale acceso prende il fuoco e lo spegne.
     property <bool> fuoco-togli;
     property <bool> fuoco-chiave;
-    // Una colonna sola per le etichette dei campi della sezione Claude (RC-47). Sotto i 700 px
+    // Una colonna sola per le etichette dei campi della sezione Agenti (RC-47). Sotto i 700 px
     // di finestra si stringe (le etichette vanno a capo) perché le caselle restino usabili (M-2).
     property <length> etichette-claude: root.width >= 700px ? 220px : 140px;
 
@@ -4101,16 +4103,16 @@ export component FinestraImpostazioni inherits Window {
 
                     Testata {
                         titolo: "Sistema";
-                        spiegazione: "Avvio con il sistema e icona nell'area di notifica.";
+                        spiegazione: (fuori-da-windows ? "Avvio con il sistema" : "Avvio con Windows") + " e icona nell'area di notifica.";
                     }
 
                     CardRiga {
-                        titolo: "Avvia con il sistema";
+                        titolo: nome-avvio;
                         descrizione: "Apre l'assistente quando accedi al computer.";
 
                         Interruttore {
                             con-tastiera: true;
-                            nome: "Avvia con il sistema";
+                            nome: nome-avvio;
                             acceso: avvio-con-sistema;
                             commutato => { cambia-avvio-ora(); }
                         }

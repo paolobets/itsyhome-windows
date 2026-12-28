@@ -7,6 +7,8 @@ INSTALLARE
        %LOCALAPPDATA%\Programs\isola\
    (incolla il percorso nella barra degli indirizzi di Esplora file; se la
    cartella «isola» non c'è, creala). I tre programmi devono restare insieme.
+  Se scegli un'altra cartella, non metterla dove altri utenti possono modificare
+  i file: potrebbero sostituire i programmi.
 2. Avvia assistente.exe. Non servono diritti di amministratore.
 
 Se Windows dice che manca VCRUNTIME140.dll o MSVCP140.dll, installa
@@ -25,9 +27,9 @@ Se lo hai avuto da un'altra parte, non proseguire.
 TOGLIERE
 
 Per toglierla:
-1. in Impostazioni › Claude scegli «Scollega», se avevi collegato Claude Code;
+1. in Impostazioni › Agenti scegli «Scollega», se avevi collegato Claude Code;
    scollega anche Google, se lo usavi;
-2. in Impostazioni › Sistema spegni «Avvia con il sistema»;
+2. in Impostazioni › Sistema spegni «Avvia isola con Windows»;
 3. scegli «Esci» dal menu «⋯» in alto a destra nel pannello;
 4. cancella la cartella %LOCALAPPDATA%\Programs\isola
 Le impostazioni restano in %APPDATA%\itsyhome\assistente e i dati in

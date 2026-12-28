@@ -497,8 +497,8 @@ mod test {
         let claude = |dettaglio: &str| Voce { fonte: Fonte::Claude, dettaglio: dettaglio.into(), ..voce("x", Livello::Informazione, t) };
         assert_eq!(motivo(&claude("Ha finito di rispondere.")).as_deref(), Some("Ha finito di rispondere"));
         assert_eq!(
-            motivo(&claude("Aggiornalo da Impostazioni › Claude. Le voci in settings.json non corrispondono più.")).as_deref(),
-            Some("Aggiornalo da Impostazioni › Claude"),
+            motivo(&claude("Aggiornalo da Impostazioni › Agenti. Le voci in settings.json non corrispondono più.")).as_deref(),
+            Some("Aggiornalo da Impostazioni › Agenti"),
             "«settings.json» non chiude la frase"
         );
         assert_eq!(motivo(&claude(&"molto lunga ".repeat(10))), None, "troppo lunga per la riga");

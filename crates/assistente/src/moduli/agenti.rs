@@ -17,7 +17,7 @@ use claude_hook::Limite;
 pub const TERMINALE: &str = "agenti.terminale";
 /// «Riprova» della pagina fuori servizio «Claude Code da aggiornare»: ricontrolla il collegamento.
 pub const RIPROVA: &str = "agenti.riprova";
-/// L'azione «Collega»: le Impostazioni sulla sezione Claude.
+/// L'azione «Collega»: le Impostazioni sulla sezione Agenti.
 pub const COLLEGA: &str = "agenti.collega";
 
 fn azione_terminale() -> Option<Azione> {
@@ -158,7 +158,7 @@ fn fatto_della_testata(collegato: bool, s: &Sessioni, permessi: usize) -> String
     }
 }
 
-/// La carta di Agenti: `collegato` = Claude Code collegato (Impostazioni › Claude); `limiti` = 5
+/// La carta di Agenti: `collegato` = Claude Code collegato (Impostazioni › Agenti); `limiti` = 5
 /// ore e 7 giorni non scaduti (`Ponte::limiti_a`); `permessi` = i permessi in attesa che la pagina
 /// mostra, uno per sessione, dal più vecchio (vuoti se non collegato). Con un permesso la carta
 /// dice quello, come la pagina; il titolo della testata (`r1`) è sempre quello della pagina.

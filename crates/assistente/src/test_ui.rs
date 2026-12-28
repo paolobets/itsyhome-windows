@@ -5260,7 +5260,7 @@ mod accessibilita {
         assert_eq!(interruttore.accessible_checked(), Some(true));
         f.set_icona_barra_disponibile(false);
         assert!(ElementHandle::find_by_accessible_label(&f, "Mostra l'icona nell'area di notifica").next().is_none());
-        assert!(ElementHandle::find_by_accessible_label(&f, "Avvia con il sistema").next().is_some());
+        assert!(ElementHandle::find_by_accessible_label(&f, "Avvia isola con Windows").next().is_some());
     }
 
     /// Fuori da Windows (nessun menu né icona nella barra) Impostazioni › Sistema ha «Esci
@@ -9677,7 +9677,7 @@ mod accessibilita {
         assert_eq!(crate::finestra_impostazioni::punto_in_attesa(), Some(crate::finestra_impostazioni::PUNTO_STORICO));
     }
 
-    /// Spec §2.6, H1-10: in Impostazioni › Claude la riga «Storico delle attività», accesa di
+    /// Spec §2.6, H1-10: in Impostazioni › Agenti la riga «Storico delle attività», accesa di
     /// serie, col testo esatto; «Cancella lo storico» chiede conferma prima di togliere il file.
     #[test]
     fn riga_storico_in_impostazioni() {
@@ -9735,7 +9735,7 @@ mod accessibilita {
         assert!(ElementHandle::find_by_accessible_label(&f, "Storico delle attività").next().is_none());
     }
 
-    /// Impostazioni › Claude (M3, Task 7 e 7B): l'anteprima si apre col fuoco su «Annulla» (Invio per
+    /// Impostazioni › Agenti (M3, Task 7 e 7B): l'anteprima si apre col fuoco su «Annulla» (Invio per
     /// sbaglio non scrive), «Scrivi in settings.json» è raggiungibile con Tab, Esc annulla; lo
     /// scollegamento chiede conferma; i pulsanti hanno il loro nome per Narrator.
     #[test]
@@ -10032,7 +10032,7 @@ mod accessibilita {
     }
 
     /// Fix 1, I-2: alla misura di serie (720×520) Tab fino a «Soglia di spesa mensile» la porta
-    /// intera nell'area visibile (ogni controllo della sezione Claude scorre in vista).
+    /// intera nell'area visibile (ogni controllo della sezione Agenti scorre in vista).
     #[test]
     fn tab_porta_in_vista_la_soglia_di_spesa() {
         use slint::platform::{Key, WindowEvent};
@@ -10065,7 +10065,7 @@ mod accessibilita {
         assert!(y >= 18.0 && y + h <= 520.0 - 24.0 + 0.5, "la casella col fuoco è fuori vista: y {y} + {h}");
     }
 
-    /// Fix 1, M-2 e M-3: a finestra minima (600 px) le caselle della sezione Claude restano larghe
+    /// Fix 1, M-2 e M-3: a finestra minima (600 px) le caselle della sezione Agenti restano larghe
     /// abbastanza e, collegato e da aggiornare, i due pulsanti vanno sotto il testo della card.
     #[test]
     fn sezione_claude_a_finestra_minima() {
@@ -11533,7 +11533,7 @@ mod accessibilita {
         assert_eq!(massimi, 0, "nessun campo «Massimo»");
     }
 
-    /// M3, Task 12: Impostazioni › Claude › Avvisi. «Avvisa quando un limite supera (%)» parte da 80;
+    /// M3, Task 12: Impostazioni › Agenti › Avvisi. «Avvisa quando un limite supera (%)» parte da 80;
     /// un testo che non è un numero da 50 a 100 si rifiuta con un errore che dice cosa scrivere e
     /// non si salva; lo stesso per la soglia di spesa (vuota = nessuna).
     #[test]
@@ -15371,7 +15371,7 @@ mod accessibilita {
             let chiamate = std::rc::Rc::new(std::cell::RefCell::new(Vec::<bool>::new()));
             let c = chiamate.clone();
             f.on_cambia_avvio(move |si| c.borrow_mut().push(si));
-            let interruttore = ElementHandle::find_by_accessible_label(&f, "Avvia con il sistema")
+            let interruttore = ElementHandle::find_by_accessible_label(&f, "Avvia isola con Windows")
                 .find(|e| e.accessible_role() == Some(AccessibleRole::Switch))
                 .expect("interruttore");
             let d = interruttore.size();
@@ -15380,7 +15380,7 @@ mod accessibilita {
             tasto_finestra(&f, Key::Tab);
             assert_eq!(etichetta_fuoco(&f), "Sistema");
             tasto_finestra(&f, Key::Tab);
-            assert_eq!(etichetta_fuoco(&f), "Avvia con il sistema", "Tab raggiunge l'interruttore");
+            assert_eq!(etichetta_fuoco(&f), "Avvia isola con Windows", "Tab raggiunge l'interruttore");
             assert_eq!(anelli(&f), 1, "l'anello dell'interruttore");
             tasto_finestra(&f, Key::Space);
             assert_eq!(*chiamate.borrow(), [true], "Spazio lo commuta");
@@ -15710,7 +15710,7 @@ mod accessibilita {
                 (2, "Collegamenti", "Le pagine delle tue gestioni: il pannello le apre nel browser predefinito."),
                 (3, "Isola", "Cosa mostra la pillola, il volume e da dove viene il meteo."),
                 (4, "Agenti", "Il collegamento con Claude Code, la chiave per i consumi e gli avvisi."),
-                (5, "Sistema", "Avvio con il sistema e icona nell'area di notifica."),
+                (5, "Sistema", "Avvio con Windows e icona nell'area di notifica."),
             ];
             for (sezione, nome, spiega) in attese {
                 let f = finestra(sezione);

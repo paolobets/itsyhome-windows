@@ -490,8 +490,25 @@ mod test {
     #[test]
     fn leggimi_dice_l_essenziale() {
         let testo = include_str!("../LEGGIMI.txt");
-        for serve in ["%LOCALAPPDATA%\\Programs\\isola", "assistente.exe", "SmartScreen", "Ulteriori informazioni", "Esegui comunque", "Per toglierla"] {
+        for serve in ["%LOCALAPPDATA%\\Programs\\isola", "assistente.exe", "SmartScreen", "Ulteriori informazioni", "Esegui comunque", "Per toglierla", "altri utenti possono modificare"] {
             assert!(testo.contains(serve), "{serve}");
+        }
+    }
+
+    /// Le sezioni che il LEGGIMI e il README nominano sono quelle delle Impostazioni, e i comandi del LEGGIMI ci sono.
+    #[test]
+    fn i_nomi_del_leggimi_sono_quelli_di_isola() {
+        let ui = include_str!("../../assistente/ui/impostazioni.slint");
+        let sezioni = ui.lines().find(|r| r.contains("nomi-sezioni: [")).unwrap();
+        let leggimi = include_str!("../LEGGIMI.txt");
+        let nominate = |testo: &'static str| testo.split("Impostazioni › ").skip(1).map(|r| r.split([' ', ',', '.', ';', ')', '*']).next().unwrap());
+        assert_eq!(nominate(leggimi).count(), 2);
+        // «Admin» è nella Console di Anthropic.
+        for nome in nominate(leggimi).chain(nominate(include_str!("../../../README.md")).filter(|n| *n != "Admin")) {
+            assert!(sezioni.contains(&format!("\"{nome}\"")), "«{nome}» non è una sezione");
+        }
+        for comando in ["Scollega", "Avvia isola con Windows"] {
+            assert!(leggimi.contains(&format!("«{comando}»")) && ui.contains(&format!("\"{comando}\"")), "{comando}");
         }
     }
 }

@@ -1131,6 +1131,20 @@ pub(crate) mod test {
         assert_eq!(b.passo(), Some(3), "da tastiera resta com'era");
     }
 
+    /// L'avvio con Windows ha lo stesso nome nel giro e nelle Impostazioni, su ogni sistema.
+    #[test]
+    fn avvio_con_windows_un_nome_solo() {
+        let b = banco();
+        b.nuova();
+        b.avanti(4);
+        let nome = b.pannello().get_benvenuto().avvio;
+        let f = crate::FinestraImpostazioni::new().unwrap();
+        b.ponte.collega_finestra(&f);
+        f.set_sezione(5);
+        f.show().unwrap();
+        assert!(ElementHandle::find_by_accessible_label(&f, &nome).any(|e| e.accessible_role() == Some(AccessibleRole::Switch)), "{nome}");
+    }
+
     /// Un testo che nasce con la vista non si annuncia: al primo passo e a ogni ritorno lo dice il pulsante col fuoco.
     /// Agli altri passi si annuncia da sé, e il pulsante tace.
     #[test]

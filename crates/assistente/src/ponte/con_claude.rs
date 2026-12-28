@@ -302,7 +302,7 @@ pub fn azione(p: &Ponte, voce: &str, pulsante: &str) {
         p.casa.aggiorna_config(|c| c.claude.aggiornamento_ignorato = true);
         p.togli_voce(voce);
     } else if voce == ID_AGGIORNA && pulsante == PULSANTE_IMPOSTAZIONI {
-        // Si apre direttamente la sezione Claude, dove il collegamento si aggiorna (con anteprima e conferma).
+        // Si apre direttamente la sezione Agenti, dove il collegamento si aggiorna (con anteprima e conferma).
         crate::finestra_impostazioni::apri_al_punto(crate::finestra_impostazioni::PUNTO_CLAUDE, || p.chiedi_impostazioni());
     } else if claude::e_voce_di_avviso(voce) {
         // «Archivia» (e ogni altro pulsante): l'avviso è già segnato come dato e non torna.
@@ -698,7 +698,7 @@ impl Ponte {
         (salvato_c.filter(|v| !arrivato_c && ancora_buono(v)), salvato_s.filter(|v| !arrivato_s && ancora_buono(v)))
     }
 
-    /// Impostazioni › Claude › Avvisi: i campi partono dalla configurazione (il limite all'80 % di
+    /// Impostazioni › Agenti › Avvisi: i campi partono dalla configurazione (il limite all'80 % di
     /// serie, la soglia di spesa vuota = nessuna) e salvano al volo ciò che è valido.
     pub(crate) fn collega_soglie(&self, f: &FinestraImpostazioni) {
         let (limite, spesa) = self.casa.con_config(|c| (c.claude.soglia_limite.clamp(50, 100), c.claude.soglia_spesa));
@@ -2637,7 +2637,6 @@ pub(crate) mod test {
         assert!(p.claude_ascolto.borrow().is_none());
     }
 
-
     /// H4: il nome del tubo è di un altro per un poco, all'avvio della versione nuova. Al primo controllo
     /// non sta bene; lasciato il nome, al controllo dopo il tubo è aperto, risponde, e lei si dice sana.
     /// Un tubo aperto non si riapre, e in un avvio normale non riprova nessuno.
@@ -3578,8 +3577,8 @@ pub(crate) mod test {
         assert_eq!(p.claude_armamento.borrow().dal.get(), prima);
     }
 
-    /// Ridisegno F2, Task 4 (pre-flight C5): `Pannello.armamenti` cresce di uno **se e solo se**
-    /// `dal` si sposta a pannello aperto, perché è lì che la guardia di `azione_voce` ignora anche
+    /// Ridisegno F2, Task 4 (pre-flight C5): `Pannello.armamenti` cresce di uno **ogni volta
+    /// che** `dal` si sposta a pannello aperto, perché è lì che la guardia di `azione_voce` ignora anche
     /// «Nega» e il pannello deve dirlo. Con un permesso in attesa la superficie che compare e il
     /// permesso che cambia posto contano uno ciascuno; senza permessi la superficie che compare
     /// non conta, il primo bloccante che cambia sì; nulla che non sposti `dal`; nulla a pannello

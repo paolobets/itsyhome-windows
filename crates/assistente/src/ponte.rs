@@ -2375,11 +2375,11 @@ impl Ponte {
             }
         });
         self.riempi_impostazioni(f);
-        // Impostazioni › Claude (M3, Task 7).
+        // Impostazioni › Agenti (M3, Task 7).
         self.collega_claude(f);
-        // Impostazioni › Claude › Chiave da amministratore (M3, Task 8).
+        // Impostazioni › Agenti › Chiave da amministratore (M3, Task 8).
         self.collega_api(f);
-        // Impostazioni › Claude › Avvisi (M3, Task 12).
+        // Impostazioni › Agenti › Avvisi (M3, Task 12).
         self.collega_soglie(f);
         f.on_salva_ambiente(|id, nome, url, token| {
             let Some(ponte) = ponte() else { return "".into() };
@@ -4118,7 +4118,7 @@ pub(crate) mod test {
         assert!(f.get_config_non_salvata());
         assert_eq!(f.get_errori_registrati(), 1);
         assert_eq!(f.get_dettagli_tecnici(), format!("Configurazione: {FRASE_NON_LETTA}"));
-        // Un altro errore (l'interruttore «Avvia con il sistema») le sta accanto, non al suo posto.
+        // Un altro errore (l'interruttore «Avvia isola con Windows») le sta accanto, non al suo posto.
         *p.errore_config.borrow_mut() = Some("14:02 · altro".into());
         p.riempi_impostazioni(&f);
         assert_eq!(f.get_dettagli_tecnici(), format!("Configurazione: {FRASE_NON_LETTA}\nConfigurazione: 14:02 · altro"));

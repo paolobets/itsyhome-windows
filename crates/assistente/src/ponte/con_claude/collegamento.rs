@@ -278,7 +278,7 @@ impl Ponte {
         if !self.casa.con_config(|c| c.claude.collegato) {
             return false;
         }
-        // Un file che non si legge non si commenta qui: lo dice la sezione Claude alla prima azione.
+        // Un file che non si legge non si commenta qui: lo dice la sezione Agenti alla prima azione.
         let Ok(v) = installa::leggi(&cx.file) else {
             return false;
         };
@@ -326,7 +326,7 @@ impl Ponte {
                     // prima frase del dettaglio, va nella sua seconda riga (giro grafico, A13).
                     titolo: crate::claude::TITOLO_AGGIORNA.into(),
                     dettaglio: format!(
-                        "{}. Quelle in settings.json non sono più di questo programma: aggiornale da Impostazioni › Claude, non cambio nulla senza il tuo ok.",
+                        "{}. Quelle in settings.json non sono più di questo programma: aggiornale da Impostazioni › Agenti, non cambio nulla senza il tuo ok.",
                         crate::claude::MOTIVO_AGGIORNA
                     ),
                     pulsanti: vec![
