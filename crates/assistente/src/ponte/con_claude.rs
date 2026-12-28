@@ -206,6 +206,20 @@ fn avvia_se_collegato_con(p: &Ponte, config: Option<ConfigTubo>) {
     }
 }
 
+/// Per la versione nuova in prova (H4): se Claude è collegato e il tubo non c'è (all'avvio il nome era
+/// di un altro, o il canale si è perso dopo) riprova ad aprirlo, poi dice se isola sta bene. Un tubo già
+/// aperto non si tocca.
+pub fn sta_bene_in_prova(p: &Ponte) -> bool {
+    sta_bene_in_prova_con(p, config_tubo)
+}
+
+fn sta_bene_in_prova_con(p: &Ponte, config: impl FnOnce() -> Option<ConfigTubo>) -> bool {
+    if p.claude_ascolto.borrow().is_none() {
+        avvia_se_collegato_con(p, config());
+    }
+    p.sta_bene()
+}
+
 /// Apre il tubo con questa configurazione (le Impostazioni, al collegamento, lo chiamano). Un tubo
 /// già aperto si chiude prima. Fuori da Windows non c'è tubo: non fa nulla.
 pub fn avvia_con(p: &Ponte, config: ConfigTubo) {
@@ -2619,21 +2633,67 @@ pub(crate) mod test {
         assert!(p.claude_ascolto.borrow().is_none());
     }
 
+    /// Il gestore di un altro servitore, che tiene solo il nome.
+    #[cfg(windows)]
+    struct Nessuno;
+    #[cfg(windows)]
+    impl Gestore for Nessuno {
+        fn evento(&self, _: Arrivo) {}
+        fn permesso(&self, _: Arrivo) -> Option<AttesaPermesso> {
+            None
+        }
+        fn abbandonato(&self, _: u64) {}
+        fn barra(&self, _: Arrivo) {}
+    }
+
+    /// H4: il nome del tubo è di un altro per un poco, all'avvio della versione nuova. Al primo controllo
+    /// non sta bene; lasciato il nome, al controllo dopo il tubo è aperto, risponde, e lei si dice sana.
+    /// Un tubo aperto non si riapre, e in un avvio normale non riprova nessuno.
+    #[cfg(windows)]
+    #[test]
+    fn in_prova_il_tubo_si_riprova() {
+        use crate::sistema::aggiorna::{controlla, test::sano_finto, Avvio};
+        let passa = |s| i_slint_backend_testing::mock_elapsed_time(Duration::from_secs(s));
+        for (avvio, in_prova) in [(Avvio::DopoAggiornamento, true), (Avvio::Normale, false)] {
+            let (_s, p, _pillola, _d) = ponte_di_prova();
+            p.casa.aggiorna_config(|c| c.claude.collegato = true);
+            let c = config_di_prova();
+            let occupante = avvia(c.clone(), Arc::new(Nessuno)).unwrap();
+            avvia_se_collegato_con(&p, Some(c.clone()));
+            let (sano, accesi) = sano_finto(avvio);
+            let (suo, sua) = (p.clone(), c.clone());
+            controlla(Rc::new(sano), Duration::ZERO, move || sta_bene_in_prova_con(&suo, || Some(sua.clone())));
+            passa(21);
+            assert!(p.claude_ascolto.borrow().is_none() && accesi.borrow().is_empty(), "il nome è di un altro");
+            assert!(p.attese.borrow().contiene(ID_COLLEGAMENTO));
+            drop(occupante);
+            passa(5);
+            assert_eq!(p.claude_ascolto.borrow().is_some(), in_prova);
+            assert_eq!(accesi.borrow().len(), usize::from(in_prova));
+            assert_eq!(p.attese.borrow().contiene(ID_COLLEGAMENTO), !in_prova);
+            if !in_prova {
+                continue;
+            }
+            // Funziona: accetta un evento e risponde.
+            let isola = claude_hook::tubo::Destinazione { nome: c.nome.clone(), server_atteso: c.cliente_atteso.clone() };
+            let canale = claude_hook::tubo::collega(&isola, Duration::from_secs(2)).expect("il tubo c'è");
+            let evento = claude_hook::messaggio::Richiesta::Evento(ev("s1", TipoEvento::UserPromptSubmit)).in_byte().unwrap();
+            assert!(canale.manda(&evento, Duration::from_secs(2)));
+            assert!(canale.ricevi(Duration::from_secs(5)).is_some(), "nessuna risposta");
+            assert_eq!(p.claude_ascolto.borrow().as_ref().unwrap().rifiutate(), 0);
+            // Già aperto: lo stesso tubo di prima, e la configurazione non si guarda nemmeno.
+            let generazione = p.claude_generazione.get();
+            assert!(sta_bene_in_prova_con(&p, || panic!("tubo già aperto")));
+            assert_eq!(p.claude_generazione.get(), generazione);
+        }
+    }
+
     #[cfg(windows)]
     #[test]
     fn canale_occupato_da_avviso() {
         let (_s, p, _pillola, _d) = ponte_di_prova();
         let c = config_di_prova();
         // Un altro «programma» (un altro servitore) ha già il nome.
-        struct Nessuno;
-        impl Gestore for Nessuno {
-            fn evento(&self, _: Arrivo) {}
-            fn permesso(&self, _: Arrivo) -> Option<AttesaPermesso> {
-                None
-            }
-            fn abbandonato(&self, _: u64) {}
-            fn barra(&self, _: Arrivo) {}
-        }
         let _occupante = avvia(c.clone(), Arc::new(Nessuno)).unwrap();
         avvia_con(&p, c);
         assert!(p.claude_ascolto.borrow().is_none());

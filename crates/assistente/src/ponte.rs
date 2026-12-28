@@ -1480,7 +1480,8 @@ impl Ponte {
     /// Dopo un aggiornamento: se questa versione può dirsi sana (H4). Impostazioni messe da parte come
     /// rovinate contano come non lette. All'avvio non si installa se quella di prima non le legge
     /// (`aggiorna::inizia`), e all'uscita lei le ha già lette, o messe da parte: se questa le trova
-    /// rovinate, di norma è lei che non capisce quelle di prima.
+    /// rovinate, di norma è lei che non capisce quelle di prima. Fa eccezione l'uscita da una sessione in
+    /// cui quella di prima non era riuscita a leggerle: lì può non essere colpa di questa.
     pub fn sta_bene(&self) -> bool {
         let letta = !self.casa.impostazioni_non_lette() && !self.casa.impostazioni_rovinate();
         let collegato = self.casa.con_config(|c| c.claude.collegato);

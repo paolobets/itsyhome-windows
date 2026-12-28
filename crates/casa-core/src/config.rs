@@ -722,13 +722,13 @@ pub struct Collegamento {
 /// Ciò che Paolo legge quando `assistente.json` c'è ma non si è potuto leggere: fissa, senza percorsi.
 pub const FRASE_NON_LETTA: &str = "Non riesco a leggere le impostazioni: uso quelle di serie e non salvo nulla, per non perdere le tue. Chiudi e riapri isola.";
 
-/// Come si leggono i byte del file: `std::fs::read`; i test ne passano una che fallisce.
 /// Una configurazione è un oggetto JSON con i tipi giusti; ogni altra cosa è un file rovinato.
 fn interpreta(byte: &[u8]) -> Option<Config> {
     let v = serde_json::from_slice::<Value>(byte).ok().filter(Value::is_object)?;
     serde_json::from_value(v).ok()
 }
 
+/// Come si leggono i byte del file: `std::fs::read`; i test ne passano una che fallisce.
 type Lettore = Box<dyn Fn(&Path) -> io::Result<Vec<u8>> + Send + Sync>;
 
 /// Un file che c'è ma non si legge si riprova così tante volte, a questa distanza: mezzo secondo in

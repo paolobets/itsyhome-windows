@@ -40,7 +40,9 @@ const NUOVA_VIVA: &str = "--nuova-viva";
 const LIMITE: Duration = Duration::from_secs(90);
 /// Da quando si vede la pillola al primo controllo della versione nuova.
 const PRIMA_DI_DIRSI_SANA: Duration = Duration::from_secs(20);
-/// Se al primo controllo non sta bene si riguarda: il tubo può essere occupato per un momento.
+/// Se al primo controllo non sta bene si riguarda: a ogni controllo `main` riprova anche ad aprire il
+/// tubo di Claude, che può essere stato occupato per un momento. Le impostazioni no: non lette o
+/// rovinate restano tali per tutta la sessione, e lì tutti i controlli dicono no.
 const FRA_I_CONTROLLI: Duration = Duration::from_secs(5);
 /// Dopo questo tempo dal suo avvio non si controlla più: 15 secondi prima che chi sorveglia rinunci.
 const ULTIMO_CONTROLLO: Duration = Duration::from_secs(LIMITE.as_secs() - 15);
@@ -483,7 +485,7 @@ pub fn richiesta() -> Option<Versione> {
 }
 
 #[cfg(test)]
-mod test {
+pub(crate) mod test {
     use super::*;
     use aggiornamento::{ErroreAggiornamento, ScambioInCorso};
     use std::cell::RefCell;
@@ -963,7 +965,7 @@ mod test {
     }
 
     /// Un `Sano` che scrive in un elenco gli eventi che accende.
-    fn sano_finto(avvio: Avvio) -> (Sano, Rc<RefCell<Vec<String>>>) {
+    pub(crate) fn sano_finto(avvio: Avvio) -> (Sano, Rc<RefCell<Vec<String>>>) {
         let accesi = Rc::new(RefCell::new(Vec::new()));
         let suoi = accesi.clone();
         let segnala = move |nome: &str| {

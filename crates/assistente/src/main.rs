@@ -287,7 +287,7 @@ fn main() -> Result<(), slint::PlatformError> {
     // a pannello chiuso): finisce solo con «Esci» (menu «⋯» del pannello o della tray).
     let esito = pillola.show().and_then(|_| {
         // Dopo un aggiornamento: da qui a 20 secondi la versione nuova dice di essere sana, appena lo è.
-        aggiorna::controlla(sano.clone(), avviata.elapsed(), || ponte::ponte().is_some_and(|p| p.sta_bene()));
+        aggiorna::controlla(sano.clone(), avviata.elapsed(), || ponte::ponte().is_some_and(|p| ponte::con_claude::sta_bene_in_prova(&p)));
         slint::run_event_loop_until_quit()
     });
     // Il ciclo eventi finisce senza errori solo con «Esci», che durante quella prova vale «sana».
