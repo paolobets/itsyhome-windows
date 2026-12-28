@@ -5,6 +5,7 @@
 //!
 //! Scrive un processo per volta: durante la prova di una versione nuova, solo il sorvegliante.
 
+use crate::lucchetto::Lucchetto;
 use crate::versione::Versione;
 use serde::de::{DeserializeOwned, Deserializer, Error};
 use serde::{Deserialize, Serialize, Serializer};
@@ -41,6 +42,12 @@ pub struct Stato {
     /// L'ultima versione i cui file installati sono risultati quelli del rilascio.
     #[serde(deserialize_with = "o_zero", skip_serializing_if = "Option::is_none")]
     pub propria_verificata: Option<Versione>,
+    /// L'ultima versione scartata perché non valida: si dice a Paolo una volta sola.
+    #[serde(deserialize_with = "o_zero", skip_serializing_if = "Option::is_none")]
+    pub scartata: Option<Versione>,
+    /// Un aggiornamento che non è rimasto e che Paolo non ha ancora letto: vedi `salva_esito`.
+    #[serde(deserialize_with = "o_zero", skip_serializing_if = "Option::is_none")]
+    pub ultimo_esito: Option<UltimoEsito>,
     #[serde(flatten)]
     pub extra: Map<String, Value>,
 }
@@ -55,6 +62,37 @@ pub struct ScambioInCorso {
     pub impronte: BTreeMap<String, String>,
     #[serde(flatten)]
     pub extra: Map<String, Value>,
+}
+
+/// Quale versione non è rimasta, e perché.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UltimoEsito {
+    pub versione: Versione,
+    /// Una parola dell'elenco di isola; questo crate non la interpreta.
+    pub motivo: String,
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}
+
+/// Lascia l'esito a chi lo potrà mostrare: chi lo sa può dover uscire subito, perché l'istanza unica è di
+/// un'altra isola. Sotto il lucchetto dello scambio: se un altro sta scambiando non si scrive, e l'esito
+/// che conta è il suo. Falso se non è stato scritto.
+pub fn salva_esito(cartella_dati: &Path, versione: Versione, motivo: &str) -> bool {
+    let Ok(_mio) = Lucchetto::prendi(cartella_dati) else { return false };
+    let esito = UltimoEsito { versione, motivo: motivo.to_owned(), extra: Map::new() };
+    Stato::aggiorna(cartella_dati, |s| s.ultimo_esito = Some(esito)).is_ok()
+}
+
+/// L'esito lasciato, che da qui in poi non c'è più. `None` anche se non si riesce a toglierlo, o se
+/// qualcuno sta scambiando: resta per la prossima volta, e nessuno lo legge due volte.
+pub fn prendi_esito(cartella_dati: &Path) -> Option<UltimoEsito> {
+    // Quasi sempre non c'è: allora non si crea nemmeno il file del lucchetto.
+    Stato::leggi(cartella_dati).ultimo_esito?;
+    let _mio = Lucchetto::prendi(cartella_dati).ok()?;
+    let mut esito = None;
+    Stato::aggiorna(cartella_dati, |s| esito = s.ultimo_esito.take()).ok()?;
+    esito
 }
 
 impl Serialize for Versione {
@@ -151,6 +189,8 @@ mod test {
             "scambio": { "da": "3.0.0", "a": "3.1.0", "impronte": { "assistente.exe": "ab12" }, "domani": [1] },
             "ritorno": "2.9.0",
             "propriaVerificata": "3.0.0",
+            "scartata": "3.0.7",
+            "ultimoEsito": { "versione": "3.0.9", "motivo": "file", "domani": true },
             "canale": { "nome": "prova", "n": 1.5 }
         })
     }
@@ -168,7 +208,9 @@ mod test {
         let scambio = letto.scambio.clone().unwrap();
         assert_eq!((scambio.da, scambio.a), (v("3.0.0"), v("3.1.0")));
         assert_eq!(scambio.impronte, [("assistente.exe".to_owned(), "ab12".to_owned())].into());
-        assert_eq!(letto.ritorno, Some(v("2.9.0")));
+        assert_eq!((letto.ritorno, letto.scartata), (Some(v("2.9.0")), Some(v("3.0.7"))));
+        let esito = letto.ultimo_esito.clone().unwrap();
+        assert_eq!((esito.versione, esito.motivo.as_str(), esito.extra.len()), (v("3.0.9"), "file", 1));
         // In un'altra cartella, che `salva` crea.
         let altra = base.path().join("altra").join("dati");
         letto.salva(&altra).unwrap();
@@ -192,7 +234,7 @@ mod test {
         let buono = Stato::leggi(dati);
         assert_ne!(buono, Stato::default());
         type Caso = (&'static str, Value, fn(&mut Stato));
-        let casi: [Caso; 11] = [
+        let casi: [Caso; 14] = [
             ("ultimoControllo", json!("ieri"), |s| s.ultimo_controllo = None),
             ("pronta", json!("3.1"), |s| s.pronta = None),
             ("pronta", json!(31), |s| s.pronta = None),
@@ -205,6 +247,9 @@ mod test {
             ("scambio", json!({ "da": "3.0.0", "a": "3.1.0" }), |s| s.scambio = None),
             ("ritorno", json!("indietro"), |s| s.ritorno = None),
             ("propriaVerificata", json!({}), |s| s.propria_verificata = None),
+            ("scartata", json!("3"), |s| s.scartata = None),
+            ("ultimoEsito", json!("3.0.9"), |s| s.ultimo_esito = None),
+            ("ultimoEsito", json!({ "versione": "../..", "motivo": "file" }), |s| s.ultimo_esito = None),
         ];
         for (campo, valore, a_zero) in casi {
             let mut rotto = pieno();
@@ -228,6 +273,57 @@ mod test {
         let vuota = tempfile::tempdir().unwrap();
         Stato::aggiorna(vuota.path(), |s| s.escluse.push(v("3.1.0"))).unwrap();
         assert_eq!(sul_disco(vuota.path()), json!({ "escluse": ["3.1.0"] }));
+    }
+
+    /// Uno stato di prima che i due campi ci fossero si legge e si riscrive uguale.
+    #[test]
+    fn stato_senza_i_campi_nuovi() {
+        let dati = tempfile::tempdir().unwrap();
+        let mut di_prima = pieno();
+        for campo in ["scartata", "ultimoEsito"] {
+            di_prima.as_object_mut().unwrap().remove(campo);
+        }
+        scrivi(dati.path(), &di_prima.to_string());
+        assert_eq!(prendi_esito(dati.path()), None);
+        Stato::aggiorna(dati.path(), |_| ()).unwrap();
+        assert_eq!(sul_disco(dati.path()), di_prima);
+    }
+
+    #[test]
+    fn esito_letto_una_volta() {
+        let dati = tempfile::tempdir().unwrap();
+        let mut senza = pieno();
+        senza.as_object_mut().unwrap().remove("ultimoEsito");
+        scrivi(dati.path(), &senza.to_string());
+        assert!(salva_esito(dati.path(), v("3.1.0"), "sorvegliante"));
+        let atteso = UltimoEsito { versione: v("3.1.0"), motivo: "sorvegliante".into(), extra: Map::new() };
+        assert_eq!(prendi_esito(dati.path()), Some(atteso));
+        assert_eq!(prendi_esito(dati.path()), None);
+        assert_eq!(sul_disco(dati.path()), senza, "gli altri campi restano");
+    }
+
+    /// Mentre un altro scambia non si scrive e non si toglie niente.
+    #[test]
+    fn esito_e_lucchetto_dello_scambio() {
+        let dati = tempfile::tempdir().unwrap();
+        assert!(salva_esito(dati.path(), v("3.1.0"), "file"));
+        let altrui = crate::lucchetto::Lucchetto::prendi(dati.path()).unwrap();
+        assert!(!salva_esito(dati.path(), v("3.2.0"), "registro"));
+        assert_eq!(prendi_esito(dati.path()), None);
+        drop(altrui);
+        assert_eq!(prendi_esito(dati.path()).unwrap().versione, v("3.1.0"));
+    }
+
+    /// Se non si può togliere non si dà: si ripeterebbe a ogni avvio.
+    #[test]
+    fn esito_che_non_si_toglie() {
+        let dati = tempfile::tempdir().unwrap();
+        assert!(salva_esito(dati.path(), v("3.1.0"), "file"));
+        let temporaneo = dati.path().join("aggiornamento.json.tmp");
+        std::fs::create_dir(&temporaneo).unwrap();
+        assert_eq!(prendi_esito(dati.path()), None);
+        std::fs::remove_dir(&temporaneo).unwrap();
+        assert!(prendi_esito(dati.path()).is_some());
     }
 
     /// Un file che c'è ma non si legge non si riscrive: perderebbe versioni escluse e registro. Qui

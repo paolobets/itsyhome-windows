@@ -7,8 +7,8 @@ edition = "2021"
 # stesso codice serve a isola, a chi firma il rilascio e alla CI. La rete è solo in `client.rs`; lo
 # scambio dei file installati è in `scambio.rs` e `sorvegliante.rs`.
 [features]
-# Gli aiuti per le prove che avviano processi (`processi_di_prova.rs`): li accende isola, solo fra le
-# sue dipendenze di sviluppo.
+# Gli aiuti per le prove: processi (`processi_di_prova.rs`), rilascio firmato con la chiave di prova e
+# server finto. Li accende isola, solo fra le sue dipendenze di sviluppo.
 prove = []
 
 [dependencies]

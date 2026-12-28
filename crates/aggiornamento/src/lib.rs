@@ -31,17 +31,18 @@ pub use manifest::{ammessa, verifica, ErroreManifest, FileManifest, Firmato, Man
 pub use scambio::{
     di_sviluppo, prepara_ritorno, pulisci, riprendi, scrivibile, verifica_cartella, Cartelle, ErroreScambio, EsitoInstalla, Installazione, Rinomina, RinominaVera, Ripresa,
 };
-pub use scarica::{scarica, spazio_libero};
+pub use scarica::{completa_propria, scarica, spazio_libero};
 pub use sorvegliante::{installa, EventoSano, ARGOMENTO};
-pub use stato::{ScambioInCorso, Stato};
+pub use stato::{prendi_esito, salva_esito, ScambioInCorso, Stato, UltimoEsito};
 pub use versione::{nome_zip, Versione, FILE, FIRMA, MANIFEST, TETTO_FILE, TETTO_MANIFEST, TETTO_TOTALE};
 
-#[cfg(test)]
-mod server_finto;
+#[cfg(any(test, feature = "prove"))]
+pub mod server_finto;
 
-/// La coppia di chiavi di prova, da un seme fisso, e un rilascio finto: esistono solo nei test.
-#[cfg(test)]
-pub(crate) mod prova {
+/// La coppia di chiavi di prova, da un seme fisso, e un rilascio finto: esistono solo nei test, qui e
+/// in isola (che li accende con la funzione `prove`, solo fra le dipendenze di sviluppo).
+#[cfg(any(test, feature = "prove"))]
+pub mod prova {
     use crate::server_finto::Risposta;
     use crate::versione::{nome_zip, Versione, FILE, FIRMA, MANIFEST};
     use base64::Engine;

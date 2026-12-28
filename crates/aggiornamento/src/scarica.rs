@@ -73,6 +73,14 @@ impl Client {
     }
 }
 
+/// Mette accanto agli eseguibili installati manifest e firma del loro rilascio (spec §5.5, 8), se le
+/// impronte tornano. `NonValido`: i file installati non sono quelli di `m`, e non si scrive niente.
+pub fn completa_propria(app: &Path, m: &Firmato) -> Result<(), ErroreAggiornamento> {
+    crate::scambio::verifica_file(app, m)?;
+    salva(app, MANIFEST, |f| scrivi(f, m.byte()))?;
+    salva(app, FIRMA, |f| scrivi(f, m.firma().as_bytes()))
+}
+
 /// Un file solo: prende il suo nome soltanto se dimensione e impronta sono quelle del manifest.
 fn uno(corpo: Corpo, atteso: &FileManifest, cartella: &Path) -> Result<(), ErroreAggiornamento> {
     if corpo.dichiarata().is_some_and(|n| n != atteso.dimensione) {
@@ -214,6 +222,26 @@ mod test {
         assert!(richieste.iter().all(|q| q.metodo == "GET" && q.intestazione("x-github-api-version").is_none() && q.intestazione("user-agent") == Some("isola")));
         let attesi: Vec<String> = FILE.iter().flat_map(|n| [r.percorso(n), format!("/deposito{}?sig=a%2Fb", r.percorso(n))]).collect();
         assert_eq!(s.bersagli(), attesi);
+    }
+
+    /// La versione installata a mano: solo gli eseguibili. Se sono quelli del rilascio la cartella poi
+    /// si verifica da sola, come vuole il ritorno manuale; se no resta com'era.
+    #[test]
+    fn manifest_della_versione_installata() {
+        let r = Rilascio::nuovo("3.0.0");
+        let chiavi = [pubblica(&SEME)];
+        let app = tempfile::tempdir().unwrap();
+        let metti = |file: &[Vec<u8>; 3]| FILE.iter().zip(file).for_each(|(nome, byte)| std::fs::write(app.path().join(nome), byte).unwrap());
+        let mut altri = r.file.clone();
+        altri[1][7] ^= 1;
+        metti(&altri);
+        assert_eq!(completa_propria(app.path(), &firmato(&r)), Err(ErroreAggiornamento::NonValido));
+        assert_eq!(dentro(app.path()).len(), 3, "niente manifest accanto a file diversi");
+        metti(&r.file);
+        assert_eq!(completa_propria(app.path(), &firmato(&r)), Ok(()));
+        assert_eq!(crate::verifica_cartella(app.path(), &chiavi).unwrap().manifest().versione, r.versione);
+        std::fs::remove_file(app.path().join(FILE[0])).unwrap();
+        assert_eq!(completa_propria(app.path(), &firmato(&r)), Err(ErroreAggiornamento::NonValido), "manca un file");
     }
 
     #[test]

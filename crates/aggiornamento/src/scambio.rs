@@ -243,6 +243,12 @@ pub fn di_sviluppo(app: &Path) -> bool {
 /// diverso è `NonValido`; uno che c'è e non si legge è `Disco`.
 pub fn verifica_cartella(dir: &Path, chiavi: &[[u8; 32]]) -> Result<Firmato, ErroreAggiornamento> {
     let firmato = manifest_di(dir, chiavi)?;
+    verifica_file(dir, &firmato)?;
+    Ok(firmato)
+}
+
+/// Gli eseguibili di `dir` sono quelli di `firmato`. Gli errori sono quelli di `verifica_cartella`.
+pub(crate) fn verifica_file(dir: &Path, firmato: &Firmato) -> Result<(), ErroreAggiornamento> {
     for file in &firmato.manifest().file {
         let p = dir.join(&file.nome);
         match impronta_file(&p, file.dimensione) {
@@ -251,7 +257,7 @@ pub fn verifica_cartella(dir: &Path, chiavi: &[[u8; 32]]) -> Result<Firmato, Err
             _ => return Err(ErroreAggiornamento::NonValido),
         }
     }
-    Ok(firmato)
+    Ok(())
 }
 
 /// Il manifest di una cartella, con la firma verificata; gli eseguibili non si guardano.
