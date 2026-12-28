@@ -23,12 +23,15 @@
 //! | dopo l'ultima rinomina, o in prova, con una versione che parte | la nuova | tutti i file nuovi | `Completato` |
 //! | dopo l'ultima rinomina, o in prova, con una versione che non parte | **nessuna** | tutti i file nuovi | — |
 //! | nel ritorno, prima di toccare `assistente.exe` | la nuova, se parte; se no **nessuna** | tutti i file nuovi | `Completato` |
-//! | nel ritorno, fra le due rinomine di `assistente.exe` | **nessuna** | l'eseguibile manca | — |
+//! | nel ritorno, fra le due rinomine di `assistente.exe` | **nessuna** | l'eseguibile manca, o è una copia a metà | — |
 //! | nel ritorno, dopo `assistente.exe` | la vecchia | gli altri file nuovi, mancanti o già rimessi | `RimessoAPosto` |
 //!
-//! I casi scoperti sono quindi due. Quello fra le due rinomine di `assistente.exe` dura un istante; nel
-//! ritorno si allunga solo se il file di prima e la sua copia non si lasciano rinominare, e allora la
-//! copia si scrive direttamente al suo posto. L'altro dura quanto la prova: se la versione nuova è rotta e il PC si spegne prima che il
+//! I casi scoperti sono quindi due. Quello fra le due rinomine di `assistente.exe` dura un istante. Nel
+//! ritorno può ripetersi a ogni tentativo, e si allunga se il file di prima non si lascia rinominare e
+//! la sua copia non c'è o non si lascia rinominare nemmeno lei: allora si scrive direttamente lì. Se il
+//! file di prima non si lascia né leggere né spostare, il posto non si libera.
+//!
+//! L'altro caso dura quanto la prova: se la versione nuova è rotta e il PC si spegne prima che il
 //! sorvegliante l'abbia ritirata, al riavvio non parte nessuno, e i file di prima restano in
 //! `.precedente`.
 //!
@@ -40,18 +43,20 @@
 //!   numero più alto, e finché c'è il registro non si toglie.
 //! - Il ritorno è finito quando i file installati **sono** quelli del registro, impronta per impronta.
 //!   Un eseguibile che manca da `.precedente` non passa per già rimesso, e un manifest di prima non
-//!   passa per uno portato dalla versione nuova. Solo di un file che non si lascia leggere ci si fida
-//!   per il posto in cui sta. Manifest e firma persi non fermano il ritorno: quella versione resta
+//!   passa per uno portato dalla versione nuova. Di un file che non si lascia leggere ci si fida
+//!   per il posto in cui sta; se una volta rimesso si legge ed è un altro, si toglie. Manifest e firma persi non fermano il ritorno: quella versione resta
 //!   senza, e a lei non si potrà tornare a mano.
 //!
 //! # Se un file non si lascia rimettere
 //!
 //! Si riprova venti volte, un decimo di secondo l'una dall'altra: due secondi di attesa a file, più il
 //! tempo di rileggerlo. Ogni volta: la rinomina del file di prima, poi quella di una copia preparata
-//! mentre il posto era ancora occupato. Il file nuovo torna al suo posto solo se è rimasto vuoto: può
-//! essere quello di una versione che non parte. Se non basta il registro resta aperto (`RitornoIncompleto`, `NonRiuscita`), e che cosa
-//! succede dopo lo dice `assistente.exe`: se è quello di prima, l'avvio seguente riprova; se è rimasto
-//! il nuovo riparte lui, se è in grado, e `riprendi` tiene la versione nuova.
+//! mentre il posto era ancora occupato, e solo se è intera. Il file nuovo torna al suo posto solo se è
+//! rimasto vuoto: può essere quello di una versione che non parte.
+//!
+//! Se non basta il registro resta aperto (`RitornoIncompleto`, `NonRiuscita`), e che cosa succede dopo
+//! lo dice `assistente.exe`: se è quello di prima, l'avvio seguente riprova; se è rimasto il nuovo
+//! riparte lui, se è in grado, e `riprendi` tiene la versione nuova.
 //!
 //! # Il ritorno manuale
 //!
@@ -490,17 +495,28 @@ fn prova_a_rimettere(c: &Cartelle, p: &Posti, nome: &str, impronta: Option<&str>
     //
     // La copia si prepara finché il posto è occupato: poi resta vuoto solo fra due rinomine.
     if guarda(&p.copia, impronta) != Trovato::Lui {
-        let _ = File::create(&p.copia).and_then(|file| versa(&p.vecchio, file)).inspect_err(|_| drop(std::fs::remove_file(&p.copia)));
+        let _ = versa(&p.vecchio, &p.copia, |a| File::create(a));
+    }
+    let copia_pronta = || guarda(&p.copia, impronta) == Trovato::Lui;
+    if vecchio == Trovato::NonSiLegge && !copia_pronta() {
+        // Resta solo la sua rinomina. Rinominarlo col suo stesso nome non cambia niente e dice se si
+        // lascia spostare: se no, il posto non si libera.
+        r.rinomina(&p.vecchio, &p.vecchio)?;
     }
     if installato != Trovato::Manca {
         p.sgombera(c, nome, r)?;
     }
-    r.rinomina(&p.vecchio, &p.installato).or_else(|_| r.rinomina(&p.copia, &p.installato)).or_else(|_| {
+    if r.rinomina(&p.vecchio, &p.installato).is_err() && !(copia_pronta() && r.rinomina(&p.copia, &p.installato).is_ok()) {
         // Nemmeno la copia si lascia rinominare (un antivirus può aprirla appena nata): si scrive
         // direttamente lì. Uno spegnimento la lascerebbe a metà, ma il posto era comunque vuoto.
-        let file = File::create_new(&p.installato)?;
-        versa(&p.vecchio, file).inspect_err(|_| drop(std::fs::remove_file(&p.installato)))
-    })
+        versa(&p.vecchio, &p.installato, |a| File::create_new(a))?;
+    }
+    if guarda(&p.installato, impronta) == Trovato::Altro {
+        // Ora si legge, e non è lui: era rovinato. Si toglie, e il tentativo dopo trova che manca.
+        con_pazienza(|| p.sgombera(c, nome, r))?;
+        return Err(io::ErrorKind::Other.into());
+    }
+    Ok(())
 }
 
 /// Vero solo se è certo che non c'è.
@@ -517,9 +533,14 @@ fn guarda(file: &Path, impronta: Option<&str>) -> Trovato {
     }
 }
 
-fn versa(da: &Path, mut a: File) -> io::Result<()> {
-    io::copy(&mut File::open(da)?, &mut a)?;
-    a.sync_all()
+/// Copia `da` in `a`, fino sul disco. Se `da` non si apre `a` non si tocca; se la copia si interrompe
+/// si toglie.
+fn versa(da: &Path, a: &Path, crea: impl FnOnce(&Path) -> io::Result<File>) -> io::Result<()> {
+    let mut lettore = File::open(da)?;
+    let mut file = crea(a)?;
+    let esito = io::copy(&mut lettore, &mut file).and_then(|_| file.sync_all());
+    drop(file);
+    esito.inspect_err(|_| drop(std::fs::remove_file(a)))
 }
 
 /// Riprova finché riesce, per un numero limitato di volte. `InvalidData` non è un intralcio che passa:
@@ -1345,6 +1366,21 @@ mod test {
         assert_eq!(std::fs::read_dir(b.cartelle.app()).unwrap().count(), 5 + 2, "le copie non restano");
     }
 
+    /// Una copia rimasta a metà da un ritorno interrotto si rifà: non passa per buona perché c'è.
+    #[test]
+    fn copia_a_meta_si_rifa() {
+        for nome in ORDINE {
+            let b = Banco::nuovo();
+            assert_eq!(scambia(&b.installazione(&RinominaVera)), Ok(()));
+            let copia = b.cartelle.app().join(format!("{nome}{RIMESSO}"));
+            std::fs::write(&copia, "a metà").unwrap();
+            let bloccata = Bloccata::nuova(vec![b.cartelle.precedente().join(nome)], u32::MAX);
+            assert_eq!(torna_indietro(&b, &bloccata), Ok(true), "{nome}");
+            assert!(b.app() == b.vecchi(), "{nome}");
+            assert!(bloccata.chieste.borrow().contains(&copia), "{nome}: rimessa scrivendola direttamente");
+        }
+    }
+
     /// Senza niente al suo posto e senza quello di prima, la versione nuova è meglio di nessuna.
     #[test]
     fn ultima_risorsa_la_nuova() {
@@ -1518,6 +1554,99 @@ mod test {
                     assert_eq!(b.stato().scambio, None);
                 }
             }
+        }
+
+        /// Tiene fermo un file finché non si prova a rinominare quello di prima. Conta quante volte si
+        /// libera il posto di quello installato.
+        struct Ferma {
+            vecchio: PathBuf,
+            installato: PathBuf,
+            aperto: RefCell<Option<File>>,
+            /// La rinomina del file di prima riesce.
+            riesce: bool,
+            sgomberi: Cell<u32>,
+        }
+
+        impl Ferma {
+            fn nuova(b: &Banco, nome: &str, aperto: File, riesce: bool) -> Ferma {
+                let (vecchio, installato) = (b.cartelle.precedente().join(nome), b.cartelle.app().join(nome));
+                Ferma { vecchio, installato, aperto: RefCell::new(Some(aperto)), riesce, sgomberi: Cell::new(0) }
+            }
+        }
+
+        impl Rinomina for Ferma {
+            fn rinomina(&self, da: &Path, a: &Path) -> io::Result<()> {
+                if da == self.installato {
+                    self.sgomberi.set(self.sgomberi.get() + 1);
+                }
+                if da == self.vecchio && a == self.installato {
+                    let esito = if self.riesce { std::fs::rename(da, a) } else { Err(io::Error::other("bloccata")) };
+                    self.aperto.take();
+                    return esito;
+                }
+                std::fs::rename(da, a)
+            }
+        }
+
+        /// Il file di prima è rovinato, e lo si scopre solo dopo averlo rimesso: prima non si leggeva.
+        /// Non passa per un ritorno riuscito.
+        #[test]
+        fn ritorno_col_vecchio_rovinato_e_illeggibile() {
+            for (n, nome) in ORDINE.into_iter().enumerate() {
+                let b = Banco::nuovo();
+                assert_eq!(scambia(&b.installazione(&RinominaVera)), Ok(()));
+                let vecchio = b.cartelle.precedente().join(nome);
+                std::fs::write(&vecchio, "rovinato").unwrap();
+                let ferma = Ferma::nuova(&b, nome, rendi_illeggibile(&vecchio), true);
+                let esito = torna_indietro(&b, &ferma);
+                if !FILE.contains(&nome) {
+                    // Come un manifest perso.
+                    assert_eq!(esito, Ok(true), "{nome}");
+                    assert!(b.app()[n].is_none(), "{nome}");
+                    continue;
+                }
+                assert_eq!(esito, Err(INCOMPLETO), "{nome}");
+                assert_eq!(b.stato().scambio, registro(&b), "{nome}");
+                assert!(b.app()[n] == di(&b.nuovo)[n], "{nome}: torna il nuovo");
+                if nome == PRINCIPALE {
+                    assert!(b.app() == di(&b.nuovo));
+                }
+            }
+        }
+
+        /// La copia di riserva è a metà e non si lascia né riscrivere né togliere, poi si sblocca: non va
+        /// al posto di `assistente.exe`.
+        #[test]
+        fn copia_a_meta_non_si_rimette() {
+            for nome in ORDINE {
+                let b = Banco::nuovo();
+                assert_eq!(scambia(&b.installazione(&RinominaVera)), Ok(()));
+                let copia = b.cartelle.app().join(format!("{nome}{RIMESSO}"));
+                std::fs::write(&copia, "a metà").unwrap();
+                let ferma = Ferma::nuova(&b, nome, apri(&copia), false);
+                assert_eq!(torna_indietro(&b, &ferma), Ok(true), "{nome}");
+                assert!(b.app() == b.vecchi(), "{nome}");
+                assert_eq!(ferma.sgomberi.get(), 1, "{nome}: ci è andata, e si è dovuta togliere");
+            }
+        }
+
+        /// Il file di prima non si legge e non si sposta: quello installato non si toglie nemmeno una
+        /// volta, perché al suo posto non c'è niente da mettere.
+        #[test]
+        fn vecchio_del_tutto_bloccato_non_libera_il_posto() {
+            let b = Banco::nuovo();
+            assert_eq!(scambia(&b.installazione(&RinominaVera)), Ok(()));
+            let vecchio = b.cartelle.precedente().join(PRINCIPALE);
+            let aperto = std::fs::OpenOptions::new().read(true).share_mode(0).open(&vecchio).unwrap();
+            assert!(std::fs::rename(&vecchio, vecchio.with_extension("x")).is_err(), "la prova non blocca niente");
+            // Mai rilasciato: `Ferma` lo lascerebbe andare solo dopo una rinomina verso il posto libero.
+            let ferma = Ferma::nuova(&b, PRINCIPALE, aperto, true);
+            assert_eq!(torna_indietro(&b, &ferma), Err(INCOMPLETO));
+            assert_eq!(ferma.sgomberi.get(), 0);
+            assert!(b.app() == di(&b.nuovo));
+            drop(ferma);
+            assert_eq!(torna_indietro(&b, &RinominaVera), Ok(true));
+            assert!(b.app() == b.vecchi());
         }
 
         /// Un file già di prima, che non si legge, non impedisce di rimettere gli altri.

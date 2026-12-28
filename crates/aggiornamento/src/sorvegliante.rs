@@ -248,7 +248,7 @@ mod test_esito {
 mod test {
     use super::*;
     use crate::scambio::banco::{dentro, di, vuota, Banco};
-    use crate::scambio::{scambia, RinominaVera};
+    use crate::scambio::{scambia, Rinomina, RinominaVera};
     use crate::stato::Stato;
     use crate::versione::FILE;
     use std::io::Write;
@@ -297,7 +297,7 @@ mod test {
 
     /// Aspetta al più 10 secondi: chi controlla i file (un antivirus) può tenerli per un attimo. Il
     /// finto vive più a lungo, quindi uno rimasto vivo si vede lo stesso.
-    fn entro_poco(vero: impl Fn() -> bool) -> bool {
+    fn entro_poco(mut vero: impl FnMut() -> bool) -> bool {
         let inizio = Instant::now();
         while !vero() {
             if inizio.elapsed() > Duration::from_secs(10) {
@@ -306,6 +306,23 @@ mod test {
             std::thread::sleep(Duration::from_millis(20));
         }
         true
+    }
+
+    /// Un eseguibile appena scritto, avviato o fermato può non lasciarsi spostare per un attimo: qui si
+    /// insiste. Nel prodotto ci pensano i tentativi del ritorno, che nelle prove durano pochissimo.
+    struct Paziente;
+
+    impl Rinomina for Paziente {
+        fn rinomina(&self, da: &Path, a: &Path) -> io::Result<()> {
+            let mut esito = std::fs::rename(da, a);
+            entro_poco(|| {
+                if esito.is_err() {
+                    esito = std::fs::rename(da, a);
+                }
+                esito.is_ok()
+            });
+            esito
+        }
     }
 
     /// Un banco la cui versione nuova è `nuovo_finto`, coi tre nomi. Alla fine, anche se la prova
@@ -332,9 +349,15 @@ mod test {
         fn tornata_indietro(&self) {
             let b = &self.b;
             assert!(b.app() == b.vecchi(), "i file di prima");
-            let scartati = b.cartelle.scartata();
-            assert!(dentro(&scartati) == di(&b.nuovo), "i nuovi in .scartata");
-            assert!(entro_poco(|| !in_esecuzione(&scartati.join(FILE[2]))), "la versione nuova gira ancora");
+            // In `.scartata`; o ancora fra le pronte, se lì per lì non si sono lasciati spostare: li
+            // toglie poi `pulisci`.
+            let posti = [b.cartelle.scartata(), b.cartelle.pronta(b.nuovo.versione)];
+            let da_parte = || {
+                let [scartati, pronti] = posti.each_ref().map(|p| dentro(p));
+                scartati.into_iter().zip(pronti).map(|(s, p)| s.or(p)).eq(di(&b.nuovo))
+            };
+            assert!(entro_poco(da_parte), "i nuovi da parte");
+            assert!(entro_poco(|| !posti.iter().any(|p| in_esecuzione(&p.join(FILE[2])))), "la versione nuova gira ancora");
             let mut escluse = b.stato_prima().escluse;
             escluse.push(b.nuovo.versione);
             assert_eq!(b.stato(), Stato { pronta: None, escluse, ..b.stato_prima() });
@@ -373,7 +396,7 @@ mod test {
         let Some(mut p) = Prova::nuova("sano\nEVENTO") else { return };
         p.b.limite = LARGO;
         let b = &p.b;
-        assert_eq!(installa(&b.installazione(&RinominaVera)), EsitoInstalla::Sano);
+        assert_eq!(installa(&b.installazione(&Paziente)), EsitoInstalla::Sano);
         assert!(b.app() == di(&b.nuovo));
         assert!(b.precedente() == b.vecchi());
         assert_eq!(b.stato(), Stato { pronta: None, ..b.stato_prima() });
@@ -387,7 +410,7 @@ mod test {
             let Some(mut p) = Prova::nuova(&format!("esce\n{codice}")) else { return };
             p.b.limite = LARGO;
             let inizio = Instant::now();
-            assert_eq!(installa(&p.b.installazione(&RinominaVera)), NON_PARTITA, "{codice}");
+            assert_eq!(installa(&p.b.installazione(&Paziente)), NON_PARTITA, "{codice}");
             assert!(inizio.elapsed() < LARGO, "{codice}: ha aspettato il limite invece dell'uscita");
             assert_eq!(p.argomenti(), "--dopo-aggiornamento");
             p.tornata_indietro();
@@ -398,7 +421,7 @@ mod test {
     fn nuovo_muto() {
         let Some(p) = Prova::nuova("muto") else { return };
         let inizio = Instant::now();
-        assert_eq!(installa(&p.b.installazione(&RinominaVera)), NON_PARTITA);
+        assert_eq!(installa(&p.b.installazione(&Paziente)), NON_PARTITA);
         let durata = inizio.elapsed();
         assert!(p.b.limite <= durata && durata < LARGO, "{durata:?}");
         p.tornata_indietro();
@@ -414,7 +437,7 @@ mod test {
         b.limite = LARGO;
         let p = Prova { b };
         let inizio = Instant::now();
-        assert_eq!(installa(&p.b.installazione(&RinominaVera)), NON_PARTITA);
+        assert_eq!(installa(&p.b.installazione(&Paziente)), NON_PARTITA);
         assert!(inizio.elapsed() < LARGO);
         p.tornata_indietro();
     }
@@ -430,7 +453,24 @@ mod test {
         std::fs::write(b.cartelle.app().join("comportamento.txt"), "muto").unwrap();
         // Tutti e tre girano, come isola, la gestione e un aiutante in attesa.
         let mut vivi = FILE.map(|nome| avvia(&b.cartelle.app().join(nome)));
-        assert!(scambia(&b.installazione(&RinominaVera)).is_ok());
+        // Appena avviato, uno può non lasciarsi spostare per un attimo: lo scambio dà `File`, rimette
+        // tutto com'era, e si ritenta. Con la rinomina vera: è lei che si vuole dimostrare.
+        assert!(entro_poco(|| match scambia(&b.installazione(&RinominaVera)) {
+            Ok(_) => true,
+            Err(e) => {
+                assert_eq!(e, ErroreScambio::File);
+                assert!(b.app() == b.vecchi() && b.pronta() == di(&b.nuovo), "non è tornato com'era");
+                assert_eq!(b.stato(), b.stato_prima());
+                // Se uno è stato rimesso in copia, quello installato non gira più: si riavvia.
+                for (nome, vivo) in FILE.iter().zip(&mut vivi) {
+                    let installato = b.cartelle.app().join(nome);
+                    if !in_esecuzione(&installato) {
+                        *vivo = avvia(&installato);
+                    }
+                }
+                false
+            }
+        }));
         assert!(b.app() == di(&b.nuovo));
         let precedente: PathBuf = b.cartelle.precedente();
         for (nome, vivo) in FILE.iter().zip(&mut vivi) {
@@ -452,13 +492,16 @@ mod test {
         std::fs::write(fermo.join("comportamento.txt"), "muto").unwrap();
         let vivo = avvia(&fermo.join(FILE[0]));
         assert!(scambia(&p.b.installazione(&RinominaVera)).is_ok());
-        assert_eq!(c.precedente(), fermo, "il posto di sempre si è liberato");
+        // In `.precedente`, o in `.precedente-2` se l'aiutante lì per lì non si è lasciato spostare.
         assert!(p.b.precedente() == p.b.vecchi());
-        assert!(in_esecuzione(&c.scartata().join(FILE[0])));
         // Con lo scambio ancora aperto non pulirebbe niente.
         conferma(&p.b.dati);
-        crate::scambio::pulisci(c, &p.b.dati, None);
-        assert!(c.scartata().join(FILE[0]).exists(), "in uso: si riprova al prossimo avvio");
+        // Prima o poi ci va, e finché gira ci resta: si riprova al prossimo avvio.
+        assert!(entro_poco(|| {
+            crate::scambio::pulisci(c, &p.b.dati, None);
+            in_esecuzione(&c.scartata().join(FILE[0]))
+        }));
+        assert!(p.b.precedente() == p.b.vecchi());
         drop(vivo);
         assert!(entro_poco(|| {
             crate::scambio::pulisci(c, &p.b.dati, None);
