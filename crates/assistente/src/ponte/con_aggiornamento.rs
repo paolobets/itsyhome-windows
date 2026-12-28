@@ -10,8 +10,9 @@
 //! **Il lucchetto dello scambio** si prende a ogni scrittura e non si aspetta mai. Se lo tiene un'altra
 //! isola quello che c'era da scrivere resta in memoria, in ordine (`da_scrivere`), e ci si riprova a ogni
 //! giro da 5 s: si applica allo stato riletto allora, quindi le `escluse` e il registro scritti
-//! dall'altra restano. Se isola si chiude prima si perde solo ciò che si ricostruisce: l'ora dell'ultimo
-//! controllo, notizie già date, una versione da riscaricare o da installare un'altra volta.
+//! dall'altra restano. «Esci» fa un ultimo tentativo. Se il lucchetto è occupato anche allora si perdono
+//! l'ora dell'ultimo controllo, notizie già date, una versione da riscaricare o da installare un'altra
+//! volta, e un ritiro: la versione ritirata torna in Coda fino al primo controllo dopo l'avvio.
 //!
 //! **Prima di ogni scrittura** si chiede `Mezzi::scrivere` (`Sano::si_puo_scrivere`): subito dopo un
 //! aggiornamento comanda chi sorveglia la versione nuova. Una volta vero resta vero, quindi basta
@@ -864,11 +865,17 @@ impl Ponte {
     /// «Esci» con una versione pronta: la lascia per il prossimo avvio (spec §5.5, 5). `pronta` resta
     /// scritta accanto al segnaposto: la pulizia dell'avvio tiene solo i suoi file.
     pub fn aggiornamento_all_uscita(&self) {
-        let Some(m) = self.aggiornamento_mezzi() else { return };
-        let Some(v) = self.aggiornamento_versione(Cosa::Installa) else { return };
         let a = &self.aggiornamento;
-        let ora_no = a.in_uscita.get() || a.lavoro.get() == Some(InCorso::Ritorno);
-        if !m.uso.puo_installare || self.casa.impostazioni_non_lette() || ora_no {
+        let Some(m) = self.aggiornamento_mezzi() else { return };
+        if a.lavoro.get() == Some(InCorso::Ritorno) {
+            return;
+        }
+        // Prima quello che aspettava il lucchetto: un altro giro non ci sarà.
+        if (m.scrivere)() {
+            self.aggiornamento_scrivi_rimasti(&m);
+        }
+        let Some(v) = self.aggiornamento_versione(Cosa::Installa) else { return };
+        if !m.uso.puo_installare || self.casa.impostazioni_non_lette() || a.in_uscita.get() {
             return;
         }
         self.aggiornamento_scrivi(&m, move |s| {
@@ -972,6 +979,10 @@ impl Ponte {
             (Some(Blocco::NonLette), _) if pronta.is_some() || precedente.is_some() => NON_LETTE.into(),
             (Some(Blocco::Permesso), _) if pronta.is_none() && precedente.is_some() => {
                 "Claude aspetta un permesso: per ora non si torna indietro.".into()
+            }
+            // Quella scaricata resta buona: i suoi file sono firmati, e `installa` li riverifica.
+            (_, Detto::NonValida(v)) if pronta.as_ref().is_some_and(|(p, _)| *p == v) => {
+                format!("Su GitHub il rilascio {v} non è più valido. Quella già scaricata è verificata.")
             }
             // Accanto a una pronta si deve capire che non è lei.
             (_, Detto::NonValida(v)) if pronta.is_some() => format!("Aggiornamento a {v} non valido: scartato."),
@@ -1567,6 +1578,20 @@ pub(crate) mod test {
         assert_eq!((ui.riga.as_str(), ui.avviso.as_str(), ui.installa_inerte), ("3.1.0 è pronta", "Aggiornamento a 3.2.0 non valido: scartato.", false));
     }
 
+    /// Il manifest della pronta è stato cambiato su GitHub e non vale più: la pagina non dice «scartato»
+    /// della stessa versione che propone.
+    #[test]
+    fn non_valida_proprio_la_pronta() {
+        let b = Banco::nuovo();
+        b.pronta("3.1.0");
+        b.p.aggiornamento_controlla_ora();
+        b.controllato(Ok(Trovata::NonValida(v("3.1.0"))), T);
+        let ui = b.ui();
+        assert_eq!((ui.riga.as_str(), ui.installa_inerte), ("3.1.0 è pronta", false));
+        assert_eq!(ui.avviso, "Su GitHub il rilascio 3.1.0 non è più valido. Quella già scaricata è verificata.");
+        assert_eq!(b.voce(ID_AGGIORNAMENTO).unwrap().0, "isola 3.1.0 è pronta");
+    }
+
     /// Mentre si scarica la 3.2.0 la pagina non ha «Installa»: la voce della 3.1.0 la apre senza chiedere
     /// il fuoco per un pulsante che non c'è, e che comparirebbe dopo.
     #[test]
@@ -1711,6 +1736,39 @@ pub(crate) mod test {
         b.giro(T + 5);
         assert_eq!(b.stato().pronta, None);
         assert!(!cartella.exists());
+    }
+
+    /// «Esci» prima del giro dopo: un ritiro rimasto in attesa si scrive lì, se no al riavvio la versione
+    /// ritirata tornerebbe. Non se non si può scrivere, né mentre si prepara il ritorno.
+    #[test]
+    fn all_uscita_si_scrivono_i_cambi_rimasti() {
+        let b = Banco::con(true, |u| metti(&u.cartelle.precedente(), &Rilascio::nuovo("3.0.1")));
+        b.giro(T);
+        let (n, lavoro) = b.partito().unwrap();
+        b.arriva(n, esegui(&b.uso, lavoro), T);
+        b.pronta("3.1.0");
+        let cartella = b.uso.cartelle.pronta(v("3.1.0"));
+        metti(&cartella, &Rilascio::nuovo("3.1.0"));
+        let altrui = b.lucchetto_altrui();
+        b.p.aggiornamento_controlla_ora();
+        b.ritirate(&["3.1.0"], Ok(Trovata::Aggiornata), T);
+        b.p.aggiornamento_all_uscita();
+        assert_eq!(b.stato().pronta, Some(v("3.1.0")), "il lucchetto è di un altro");
+        drop(altrui);
+        b.scrivere.set(false);
+        b.p.aggiornamento_all_uscita();
+        assert_eq!(b.stato().pronta, Some(v("3.1.0")), "non si può scrivere");
+        b.scrivere.set(true);
+        b.p.aggiornamento_torna_indietro();
+        b.p.aggiornamento_conferma();
+        let (n, lavoro) = b.partito().unwrap();
+        assert!(matches!(lavoro, Lavoro::Ritorno));
+        b.p.aggiornamento_all_uscita();
+        assert_eq!(b.stato().pronta, Some(v("3.1.0")), "si prepara il ritorno");
+        b.arriva(n, Esito::Ritorno(Err(ErroreScambio::File)), T);
+        let _ = b.partito();
+        b.p.aggiornamento_all_uscita();
+        assert_eq!((b.stato().pronta, b.stato().ultimo_controllo), (None, Some(T)));
     }
 
     // ─── Installa ────────────────────────────────────────────────────────────

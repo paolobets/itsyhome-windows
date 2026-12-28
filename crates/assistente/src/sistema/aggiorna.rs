@@ -20,7 +20,7 @@ use crate::avvio::cartella_locale;
 use casa_core::config::{cartella_config, ConfigStore};
 use aggiornamento::{
     di_sviluppo, pulisci, riprendi, salva_esito, Cartelle, ErroreScambio, EsitoInstalla, EventoSano,
-    Installazione, RinominaVera, Ripresa, Stato, Versione, ARGOMENTO, CHIAVI, FILE, FIRMA, MANIFEST,
+    Installazione, NonScritto, RinominaVera, Ripresa, Stato, Versione, ARGOMENTO, CHIAVI, FILE, FIRMA, MANIFEST,
 };
 use std::cell::Cell;
 use std::ffi::OsStr;
@@ -344,12 +344,14 @@ pub fn inizia(
         return Inizio::Parti { istanza, non_riuscito: da_prima };
     }
     let v = match togli_segnaposto(c) {
-        Ok(Some(v)) => v,
-        Ok(None) => {
+        Segnaposto::Installa(v) => v,
+        Segnaposto::Niente => {
             pulisci(&c.cartelle, &c.dati, Stato::leggi(&c.dati).pronta);
             return Inizio::Parti { istanza, non_riuscito: None };
         }
-        Err(v) => return Inizio::Parti { istanza, non_riuscito: Some(NonRiuscito { versione: Some(v), motivo: Motivo::Registro }) },
+        // Chi tiene il lucchetto sta usando gli stessi file: niente pulizia.
+        Segnaposto::Rimandato => return Inizio::Parti { istanza, non_riuscito: None },
+        Segnaposto::NonTolto(v) => return Inizio::Parti { istanza, non_riuscito: Some(NonRiuscito { versione: Some(v), motivo: Motivo::Registro }) },
     };
     let mut mia = Some(istanza);
     let esito = installa(v, &mut || lascia(&mut mia));
@@ -400,25 +402,38 @@ pub fn di_nuovo(nome: &str, comunque: bool) -> Option<Istanza> {
     istanza::prendi_entro(nome, ATTESA_ISTANZA, comunque)
 }
 
+/// Che cosa si è trovato all'avvio.
+#[derive(Debug, PartialEq, Eq)]
+enum Segnaposto {
+    /// Niente da installare ora.
+    Niente,
+    /// Un altro tiene il lucchetto dello scambio: il segnaposto resta per il prossimo avvio.
+    Rimandato,
+    Installa(Versione),
+    /// C'era ma non si lascia togliere: allora non si installa.
+    NonTolto(Versione),
+}
+
 /// Toglie il segnaposto, **prima** di scambiare: se la versione nuova facesse cadere tutto, al prossimo
-/// avvio non si riproverebbe. Dà la versione da installare ora; `Err` se c'era ma il segnaposto non si
-/// lascia togliere, e allora non si installa.
+/// avvio non si riproverebbe. Lo stato si scrive col lucchetto dello scambio, senza aspettarlo.
 ///
 /// Con le impostazioni rovinate nemmeno si installa: la versione nuova le metterebbe da parte, non si
 /// direbbe sana e resterebbe esclusa senza colpa. Il segnaposto resta, e questo avvio, che è normale,
 /// mette da parte il file rovinato: si installa al prossimo. Non è un ciclo, perché nessuno riavvia.
-fn togli_segnaposto(c: &Contesto) -> Result<Option<Versione>, Versione> {
+fn togli_segnaposto(c: &Contesto) -> Segnaposto {
     let stato = Stato::leggi(&c.dati);
     if stato.al_prossimo_avvio.is_none() {
-        return Ok(None);
+        return Segnaposto::Niente;
     }
     let v = da_installare_all_avvio(&stato, c.propria, &c.cartelle);
     if v.is_some() && !ConfigStore::apri(&c.impostazioni).si_legge() {
-        return Ok(None);
+        return Segnaposto::Niente;
     }
-    match (Stato::aggiorna(&c.dati, |s| s.al_prossimo_avvio = None), v) {
-        (Err(_), Some(v)) => Err(v),
-        (_, v) => Ok(v),
+    match (Stato::aggiorna_da_solo(&c.dati, |s| s.al_prossimo_avvio = None), v) {
+        (Err(NonScritto::Occupato), _) => Segnaposto::Rimandato,
+        (Ok(()), Some(v)) => Segnaposto::Installa(v),
+        (Err(NonScritto::Disco), Some(v)) => Segnaposto::NonTolto(v),
+        (_, None) => Segnaposto::Niente,
     }
 }
 
@@ -957,6 +972,21 @@ pub(crate) mod test {
         let (inizio, installate) = b.inizia("", &unico("fermo"), EsitoInstalla::Sano);
         assert_eq!(installate, []);
         assert_eq!(non_riuscito(&inizio), Some(NonRiuscito { versione: Some(v(NUOVA)), motivo: Motivo::Registro }));
+    }
+
+    /// Il lucchetto preso da un altro dopo la ripresa: si parte senza installare e senza pulire (l'altro sta
+    /// usando gli stessi file), e il segnaposto resta per il prossimo avvio.
+    #[test]
+    fn segnaposto_col_lucchetto_altrui() {
+        let b = Banco::nuovo();
+        let altrui = std::fs::File::create(b.c.dati.join("aggiornamento.lock")).unwrap();
+        altrui.try_lock().unwrap();
+        let stato = b.stato();
+        assert_eq!(togli_segnaposto(&b.c), Segnaposto::Rimandato);
+        assert_eq!(b.stato(), stato);
+        drop(altrui);
+        assert_eq!(togli_segnaposto(&b.c), Segnaposto::Installa(v(NUOVA)));
+        assert_eq!(b.stato().al_prossimo_avvio, None);
     }
 
     /// Uno scambio rimasto aperto che non si riesce a chiudere: isola parte, lo sa, e non ne comincia un

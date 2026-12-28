@@ -9,6 +9,11 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 > **Nota sul trasporto di M3.** Le sezioni «Task 1», «Task 2», «Task 4», «Task 6» e «Task 7» qui sotto raccontano il primo giro, con hook HTTP su `127.0.0.1`, porta, codice segreto, variabile `ISOLA_HOOK_TOKEN`, `assistente --barra-stato` e «Rigenera il codice». **Nulla di tutto ciò è mai stato rilasciato**: i Task 7A/7B (18/11) lo hanno sostituito con l'aiutante `isola-hook.exe` e un tubo con nome riservato all'utente (spec M3 §10). Le sezioni restano come storia.
 
+### Fixed (H4, Task 5, rilievi rimandati)
+- **«Esci» scrive anche i cambi rimasti in attesa del lucchetto**: una versione ritirata da GitHub non torna in Coda al riavvio.
+- **Se su GitHub il rilascio già scaricato non è più valido** la pagina lo dice, senza chiamare «scartata» la versione che sta proponendo.
+- **All'avvio il segnaposto si toglie col lucchetto dello scambio**: se lo tiene un altro, isola parte senza installare e senza pulire, e il segnaposto resta. Il lucchetto si lascia in modo esplicito.
+
 ### Fixed (H4, Task 5, giro 1)
 - **Un rilascio ritirato non si installa più.** Se la versione già scaricata non è più pubblicata su GitHub (non è nell'elenco e il suo manifest dà 404, oppure è tornata bozza o anteprima), isola toglie la voce, il pulsante, i file e l'installazione al prossimo avvio. Con un errore di rete o una risposta inattesa non cambia niente.
 - **Risposte a Claude aperte mentre si prepara il ritorno**: la conferma si riapre e lo dice, invece di riavviare.

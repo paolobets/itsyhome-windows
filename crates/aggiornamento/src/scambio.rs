@@ -1007,6 +1007,11 @@ mod test {
             togli_pronta(&b.cartelle, &b.dati, mia);
             assert!(c_e(), "{stato:?}");
         }
+        // Uno scambio aperto, anche se riguarda altre versioni.
+        let scambio = ScambioInCorso { da: v("2.8.0"), a: v("2.9.0"), impronte: Default::default(), extra: Default::default() };
+        Stato { scambio: Some(scambio), ..Stato::default() }.salva(&b.dati).unwrap();
+        togli_pronta(&b.cartelle, &b.dati, mia);
+        assert!(c_e(), "scambio aperto");
         Stato::default().salva(&b.dati).unwrap();
         let altrui = Lucchetto::prendi(&b.dati).unwrap();
         togli_pronta(&b.cartelle, &b.dati, mia);

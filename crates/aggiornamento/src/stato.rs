@@ -5,7 +5,7 @@
 //!
 //! Scrive un processo per volta: durante la prova di una versione nuova, solo il sorvegliante. Chi non
 //! tiene già il lucchetto dello scambio scrive con `Stato::aggiorna_da_solo`; `Stato::aggiorna` è per chi
-//! lo tiene, e per l'avvio di isola, quando nessun'altra è aperta.
+//! lo tiene.
 
 use crate::lucchetto::{Lucchetto, NonPreso};
 use crate::versione::Versione;
