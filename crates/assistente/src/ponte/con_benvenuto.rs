@@ -1016,9 +1016,10 @@ pub(crate) mod test {
         }
     }
 
-    /// Un avvio di isola su questa cartella con questa v2: l'errore dell'import, e se il giro parte. Nell'ordine
-    /// di `main` ci sono tutti i passi che possono scrivere la configurazione: l'avvio con Windows, che qui il
-    /// registro dà acceso (lo lascia una v3 di prima), il ponte e il Focus. Poi si aprono le Impostazioni.
+    /// Un avvio di isola su questa cartella con questa v2: l'errore dell'import, e se il giro parte. Non è tutto
+    /// `main`: ci sono l'import, il ponte, il giro, l'avvio con Windows (che qui il registro dà acceso: lo lascia
+    /// una v3 di prima) e il Focus; poi si aprono le Impostazioni. In `main` il ponte nasce dopo il giro e l'avvio
+    /// con Windows. Mancano i servizi, Google, la chiave API e gli avvisi delle cuffie e della spesa.
     fn avvio_su(dir: &std::path::Path, v2: &str) -> (Option<String>, bool, Spegni, Rc<Ponte>) {
         let v2 = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../casa-core/tests/fixture").join(v2);
         let nuova = crate::avvio::installazione_nuova(dir);

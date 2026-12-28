@@ -9,6 +9,10 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 > **Nota sul trasporto di M3.** Le sezioni «Task 1», «Task 2», «Task 4», «Task 6» e «Task 7» qui sotto raccontano il primo giro, con hook HTTP su `127.0.0.1`, porta, codice segreto, variabile `ISOLA_HOOK_TOKEN`, `assistente --barra-stato` e «Rigenera il codice». **Nulla di tutto ciò è mai stato rilasciato**: i Task 7A/7B (18/11) lo hanno sostituito con l'aiutante `isola-hook.exe` e un tubo con nome riservato all'utente (spec M3 §10). Le sezioni restano come storia.
 
+### Fixed (H4, Task 9)
+- **Una versione pronta che da questa copia non si può installare** (chi rimette a mano una versione più vecchia della minima richiesta) non si propone più a ogni avvio: isola la dimentica e dice di scaricarla da GitHub.
+- **Un rilascio il cui manifest non si trova** non ferma più la ricerca: isola prova le versioni sotto e dice quale ha scartato.
+
 ### Fixed (H4, revisione finale)
 - **Se l'import dalla v2 non riesce, l'avvio dopo lo ritenta davvero**: avviare isola e aprire le Impostazioni non fanno più nascere `assistente.json`. Lo scrive solo una scelta dell'utente (o un avviso di cuffie scariche, che ricorda di averlo dato).
 - **I nomi sono quelli che si vedono**: `LEGGIMI.txt`, README e avvisi mandano a Impostazioni › Agenti (non «Claude»), e l'avvio con Windows si chiama ovunque «Avvia isola con Windows» (altrove «Avvia isola con il sistema»). `LEGGIMI.txt` dice anche di non mettere isola in una cartella che altri utenti possono modificare.

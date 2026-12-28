@@ -309,7 +309,7 @@ pub(crate) struct StatoAggiornamento {
 pub(crate) fn esegui(uso: &Uso, lavoro: Lavoro) -> Esito {
     match lavoro {
         Lavoro::Riverifica { pronta, ritorno } => Esito::Riverificato {
-            pronta: pronta.map(|v| (v, note_verificate(uso, v))),
+            pronta: pronta.map(|v| (v, note_della_pronta(uso, v))),
             precedente: precedente(uso, ritorno),
         },
         Lavoro::Controlla { escluse, pronte, propria } => {
@@ -336,11 +336,18 @@ pub(crate) fn esegui(uso: &Uso, lavoro: Lavoro) -> Esito {
     }
 }
 
-/// Le note della versione `v` già scaricata, se è ancora quella firmata.
-fn note_verificate(uso: &Uso, v: Versione) -> Result<String, ErroreAggiornamento> {
+/// La versione `v` già scaricata, se è ancora quella firmata.
+fn scaricata(uso: &Uso, v: Versione) -> Result<Firmato, ErroreAggiornamento> {
     let firmato = verifica_cartella(&uso.cartelle.pronta(v), &uso.chiavi)?;
-    let m = firmato.manifest();
-    if m.versione == v { Ok(m.note.clone()) } else { Err(ErroreAggiornamento::NonValido) }
+    if firmato.manifest().versione == v { Ok(firmato) } else { Err(ErroreAggiornamento::NonValido) }
+}
+
+/// Le note della versione pronta `v`, se da questa copia ci si arriva. Chi rimette a mano una copia più
+/// vecchia può trovarne una che non si installa da lì: `scambia` la rifiuterebbe dopo ogni «Esci».
+fn note_della_pronta(uso: &Uso, v: Versione) -> Result<String, ErroreAggiornamento> {
+    let firmato = scaricata(uso, v)?;
+    ammessa(firmato.manifest(), uso.propria, &[]).map_err(|_| ErroreAggiornamento::NonValido)?;
+    Ok(firmato.manifest().note.clone())
 }
 
 /// La versione a cui si può tornare: quella di `.precedente`, o quella di un ritorno già cominciato. Le
@@ -348,7 +355,7 @@ fn note_verificate(uso: &Uso, v: Versione) -> Result<String, ErroreAggiornamento
 fn precedente(uso: &Uso, ritorno: Option<Versione>) -> Option<Versione> {
     match verifica_cartella(&uso.cartelle.precedente(), &uso.chiavi) {
         Ok(firmato) => Some(firmato.manifest().versione),
-        Err(_) => ritorno.filter(|v| note_verificate(uso, *v).is_ok()),
+        Err(_) => ritorno.filter(|v| scaricata(uso, *v).is_ok()),
     }
 }
 
@@ -362,8 +369,13 @@ fn trova(uso: &Uso, client: &Client, elenco: &Elenco, escluse: &[Versione]) -> R
         }
         let firmato = match client.manifest(v, &uso.chiavi) {
             Ok(firmato) => firmato,
-            // Un manifest o una firma oltre il tetto non sono di isola: GitHub ha risposto, e non va bene lei.
-            Err(ErroreAggiornamento::Manifest(_) | ErroreAggiornamento::NonValido | ErroreAggiornamento::Rete(ErroreRete::TroppoGrande)) => {
+            // Un manifest o una firma oltre il tetto non sono di isola, e un 404 dice che nell'elenco c'è ma il
+            // file no: GitHub ha risposto, e non va bene lei. Ogni altro errore di rete ferma la ricerca.
+            Err(
+                ErroreAggiornamento::Manifest(_)
+                | ErroreAggiornamento::NonValido
+                | ErroreAggiornamento::Rete(ErroreRete::TroppoGrande | ErroreRete::Servizio(404)),
+            ) => {
                 scartata = scartata.or(Some(v));
                 continue;
             }
@@ -1151,7 +1163,7 @@ pub(crate) mod test {
     use crate::attenzione::{Livello, PULSANTE_ARCHIVIA};
     use crate::finestra_impostazioni::punto_in_attesa;
     use crate::ponte::test::{ponte_di_prova, ponte_su, Spegni};
-    use aggiornamento::prova::{pubblica, Rilascio, SEME};
+    use aggiornamento::prova::{firma, pubblica, Rilascio, SEME};
     use aggiornamento::server_finto::{Risposta, ServerFinto};
     use aggiornamento::{verifica, FILE, FIRMA, MANIFEST};
     use claude_hook::evento::{EventoHook, TipoEvento};
@@ -1643,6 +1655,32 @@ pub(crate) mod test {
             assert_eq!(b.voce(ID_AGGIORNAMENTO), None, "{che_cosa}");
             assert_eq!(b.stato().pronta, None, "{che_cosa}");
         }
+    }
+
+    /// Una copia vecchia rimessa a mano accanto a una versione già pronta, che da lì non si può installare: non si
+    /// propone, «Esci» non la prepara, e il controllo dopo dice di scaricarla da GitHub.
+    #[test]
+    fn pronta_troppo_nuova_per_questa_copia() {
+        let mut r = Rilascio::nuovo("3.2.0");
+        let mut manifest: serde_json::Value = serde_json::from_slice(&r.manifest).unwrap();
+        manifest["minima"] = "3.1.0".into();
+        r.manifest = manifest.to_string().into_bytes();
+        r.firma = firma(&SEME, &r.manifest).into_bytes();
+        let b = Banco::con(true, |u| {
+            metti(&u.cartelle.pronta(v("3.2.0")), &r);
+            Stato { pronta: Some(v("3.2.0")), ..Stato::default() }.salva(&u.dati).unwrap();
+        });
+        assert!(verifica_cartella(&b.uso.cartelle.pronta(v("3.2.0")), &b.uso.chiavi).is_ok(), "è firmata e intera");
+        b.giro(T);
+        let (n, lavoro) = b.partito().unwrap();
+        b.arriva(n, esegui(&b.uso, lavoro), T);
+        assert_eq!((b.voce(ID_AGGIORNAMENTO), b.ui().riga.as_str(), b.ui().installa.as_str()), (None, "", ""));
+        assert_eq!(b.stato().pronta, None, "si dimentica");
+        b.p.aggiornamento_all_uscita();
+        assert_eq!(b.stato().al_prossimo_avvio, None);
+        let s = server(vec![r], |_| None);
+        let u = uso_verso(&s, b._base.path());
+        assert!(matches!(controlla(&u, &[]).0, Ok(Trovata::AMano(x)) if x == v("3.2.0")));
     }
 
     /// Che cosa fa il ponte quando glielo dicono. Che la cartella davvero non si scriva lo prova
@@ -2686,6 +2724,25 @@ pub(crate) mod test {
         // Finite le più nuove della propria, non si dice che isola è aggiornata.
         let s = server(vec![Rilascio::nuovo("3.0.1"), Rilascio::nuovo("3.1.0")], |b| b.ends_with(MANIFEST).then(|| Risposta::ok("{}")));
         assert_eq!(guarda(&s, &[]), ("non valida 3.1.0".into(), None, 1));
+    }
+
+    /// Un rilascio nell'elenco il cui manifest, o la firma, poi non c'è (404: caricato a metà, o tolto) non
+    /// nasconde quelli sotto; e se non ce n'è un altro non si dice che isola è aggiornata.
+    #[test]
+    fn manifest_che_manca_non_nasconde_gli_altri() {
+        let base = tempfile::tempdir().unwrap();
+        for nome in [MANIFEST, FIRMA] {
+            let manca = |quali: &'static [&'static str]| {
+                let rilasci = ["3.1.0", "3.2.0"].map(Rilascio::nuovo).to_vec();
+                let s = server(rilasci, move |b| (b.ends_with(nome) && quali.iter().any(|f| b.contains(&format!("/v{f}/")))).then(|| Risposta::nuova(404, "")));
+                let Esito::Controllato { trovata, scartata, .. } = esegui(&uso_verso(&s, base.path()), Lavoro::Controlla { escluse: vec![], pronte: vec![], propria: false }) else { panic!() };
+                (trovata, scartata)
+            };
+            let (trovata, scartata) = manca(&["3.2.0"]);
+            assert!(matches!(trovata, Ok(Trovata::Nuova(f)) if f.manifest().versione == v("3.1.0")), "{nome}");
+            assert_eq!(scartata, Some(v("3.2.0")), "{nome}: e la si dice");
+            assert!(matches!(manca(&["3.1.0", "3.2.0"]).0, Ok(Trovata::NonValida(x)) if x == v("3.2.0")), "{nome}");
+        }
     }
 
     #[test]

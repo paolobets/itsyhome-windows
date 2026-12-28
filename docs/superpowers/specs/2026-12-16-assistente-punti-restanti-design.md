@@ -770,9 +770,10 @@ cambiano.
   `minima` = la versione più vecchia che può saltare direttamente a questa (per migrazioni future); `note` testo
   semplice ≤ 500 caratteri, mostrato ripulito e senza collegamenti.
 - **Scelta del rilascio**: **non** si usa «latest» (è la v2.1.2 Tauri). Isola chiede
-  `GET https://api.github.com/repos/paolobets/itsyhome-windows/releases?per_page=20` (senza token: 60 richieste/ora
-  bastano), tiene i rilasci non bozza e non prerelease con tag `v3.*` che hanno i due asset del manifest, prende la
-  versione semver più alta. Repo e prefisso sono costanti nel codice.
+  `GET https://api.github.com/repos/paolobets/itsyhome-windows/releases?per_page=100` (senza token: 60 richieste/ora
+  bastano; se la pagina supera 1 MB si ripiega su 20), tiene i rilasci non bozza e non prerelease con tag `v3.*` che
+  hanno i due asset del manifest, prende la versione semver più alta; se non è valida, o il suo manifest non c'è, prova
+  le successive, tre in tutto. Repo e prefisso sono costanti nel codice.
 
 ### 5.5 Come funziona in isola (`aggiornamento`, solo Windows)
 1. **Controllo** (sveglia: 60 s dopo l'avvio, poi ogni 4 h; anche «Controlla ora» in Informazioni): elenco dei
