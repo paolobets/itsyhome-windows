@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["crates/casa-core", "crates/assistente", "crates/gestione-protocollo", "crates/gestione", "crates/claude-hook", "crates/api-claude", "crates/api-google", "crates/aggiornamento"]
+members = ["crates/casa-core", "crates/assistente", "crates/gestione-protocollo", "crates/gestione", "crates/claude-hook", "crates/api-claude", "crates/api-google", "crates/aggiornamento", "crates/firma-rilascio"]
 exclude = ["src-tauri"]
 
 [profile.release]
@@ -15,4 +15,14 @@ strip = true
 debug = "line-tables-only"
 
 [profile.dev.package."*"]
+debug = false
+
+# La frase segreta di `isola-firma`: senza ottimizzazioni una derivazione coi parametri veri dura più di
+# dieci secondi, anche nelle prove.
+[profile.dev.package.scrypt]
+opt-level = 3
+debug = false
+
+[profile.dev.package.salsa20]
+opt-level = 3
 debug = false

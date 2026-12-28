@@ -9,6 +9,13 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 > **Nota sul trasporto di M3.** Le sezioni «Task 1», «Task 2», «Task 4», «Task 6» e «Task 7» qui sotto raccontano il primo giro, con hook HTTP su `127.0.0.1`, porta, codice segreto, variabile `ISOLA_HOOK_TOKEN`, `assistente --barra-stato` e «Rigenera il codice». **Nulla di tutto ciò è mai stato rilasciato**: i Task 7A/7B (18/11) lo hanno sostituito con l'aiutante `isola-hook.exe` e un tubo con nome riservato all'utente (spec M3 §10). Le sezioni restano come storia.
 
+### Added (H4, Task 6: `isola-firma`, chiave e verifica)
+- **`isola-firma`**, lo strumento da riga di comando per chi pubblica isola: non si distribuisce, e `assistente` non ne dipende.
+- **`genera-chiave [--file <percorso>]`** crea la chiave Ed25519 dei rilasci e la salva cifrata con una frase di almeno 16 caratteri (scrypt N = 2^17, XChaCha20-Poly1305), di serie in `%APPDATA%\isola-firma\chiave.cifrata`. Il file non si sovrascrive mai, non può stare dentro un repository git, ha i permessi del solo utente e si riapre dal disco prima di dire che è fatta. Stampa la riga da incollare in `chiavi.rs`.
+- **La frase** si scrive due volte in una console vera, senza vederla. Da un tubo o da un file si rifiuta; la console torna com'era anche con un errore o con Ctrl+C.
+- **`verifica <cartella|v3.X.Y>`** controlla firma e impronte di un rilascio, zip compreso, con lo stesso codice di isola; un tag si scarica in una cartella temporanea che poi si toglie. Senza chiavi in `chiavi.rs` finisce con errore.
+- **La chiave vera non c'è ancora**: l'elenco delle chiavi pubbliche resta vuoto e l'aggiornamento spento.
+
 ### Fixed (H4, Task 5, rilievi rimandati)
 - **«Esci» scrive anche i cambi rimasti in attesa del lucchetto**: una versione ritirata da GitHub non torna in Coda al riavvio.
 - **Se su GitHub il rilascio già scaricato non è più valido** la pagina lo dice, senza chiamare «scartata» la versione che sta proponendo.

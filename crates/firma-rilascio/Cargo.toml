@@ -1,0 +1,45 @@
+[package]
+name = "firma-rilascio"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+# `isola-firma` (H4, spec «punti restanti» §5.6): genera la chiave Ed25519 dei rilasci, la tiene cifrata
+# su file e verifica un rilascio. Lo usa solo chi pubblica isola: non si distribuisce, e `assistente` non
+# dipende né da questo crate né dai due di cifratura qui sotto (prova `isola_senza_lo_strumento`).
+
+[[bin]]
+name = "isola-firma"
+path = "src/main.rs"
+
+[dependencies]
+# Formato, chiavi pubbliche, verifica e client: lo stesso codice di isola (D2).
+aggiornamento = { path = "../aggiornamento" }
+# Ed25519 e la casualità del sistema: già nel Cargo.lock, come `base64`, `serde`, `serde_json` e `zeroize`.
+ring = "0.17"
+base64 = "0.23"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+zeroize = "1"
+# La frase segreta diventa la chiave che cifra il file (spec §5.6). 0.11 usa il `digest` 0.10 già nel lock.
+scrypt = { version = "=0.11.0", default-features = false }
+# XChaCha20-Poly1305 (spec §5.6): `ring` ha solo il nonce da 12 byte. Senza le funzioni di serie: la
+# casualità la dà `ring`, e si cifra sul posto.
+chacha20poly1305 = { version = "=0.10.1", default-features = false }
+
+[target.'cfg(windows)'.dependencies]
+# Solo `verifica::sid_utente`: il file della chiave è dell'utente e basta.
+claude-hook = { path = "../claude-hook" }
+# Stessa versione del resto del workspace: la console senza eco (D13) e i permessi del file.
+windows-sys = { version = "0.52", features = [
+    "Win32_Foundation",
+    "Win32_Security",
+    "Win32_Security_Authorization",
+    "Win32_Storage_FileSystem",
+    "Win32_System_Console",
+] }
+
+[dev-dependencies]
+tempfile = "3"
+# Il rilascio finto, firmato con la chiave di prova, e il server su 127.0.0.1.
+aggiornamento = { path = "../aggiornamento", features = ["prove"] }
