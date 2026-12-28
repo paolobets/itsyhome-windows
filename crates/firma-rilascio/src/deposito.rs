@@ -1,6 +1,9 @@
 //! Il file della chiave cifrata sul disco: dove sta, come si crea e come si rilegge.
 //!
-//! - **Mai sovrascritto:** si crea solo se non c'è (`CREATE_NEW`).
+//! - **Mai sovrascritto:** nasce come `<nome>.provvisorio` e prende il suo nome solo dopo essere stato
+//!   riletto e riaperto, con una rinomina che non riesce se quel nome c'è già. Un'interruzione lascia al
+//!   più un provvisorio, che il tentativo dopo toglie: di quella chiave nessuno ha mai visto la metà
+//!   pubblica. Un file col nome definitivo non si toglie mai da qui.
 //! - **Mai dentro un repository git:** si rifiuta, non si avvisa. La chiave non deve arrivare su GitHub
 //!   nemmeno cifrata, un avviso si salta, e un'altra cartella costa niente. Si cerca `.git` dalla
 //!   cartella in su, coi collegamenti risolti; un repository tenuto altrove (`GIT_DIR`, `--work-tree`)
@@ -54,28 +57,62 @@ pub fn controlla(file: &Path) -> Result<PathBuf, String> {
 }
 
 fn c_e_gia(file: &Path) -> String {
-    format!("In {} c'è già qualcosa, e una chiave non si sovrascrive mai.", file.display())
+    format!(
+        "In {} c'è già qualcosa, e una chiave non si sovrascrive mai. Se la sua chiave pubblica è in chiavi.rs, lascialo dov'è: è quello che firma gli aggiornamenti. Se in chiavi.rs non l'hai mai messa (per esempio il tentativo prima si è interrotto e non l'hai vista), sposta il file altrove e ripeti.",
+        file.display()
+    )
 }
 
-/// Crea il file con questi byte e torna solo quando sono sul disco e, riletti, sono quelli. Se manca
-/// l'ultima cartella la crea. Se qualcosa non riesce il file a metà si toglie.
-pub fn scrivi_nuovo(file: &Path, byte: &[u8]) -> Result<(), String> {
+/// Il nome che il file ha finché non si è riaperto.
+fn provvisorio(file: &Path) -> PathBuf {
+    let mut nome = file.as_os_str().to_owned();
+    nome.push(".provvisorio");
+    nome.into()
+}
+
+/// Toglie il provvisorio di un tentativo interrotto. `true` se c'era.
+pub fn togli_provvisorio(file: &Path) -> Result<bool, String> {
+    let provvisorio = provvisorio(file);
+    match std::fs::symlink_metadata(&provvisorio) {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(false),
+        // Una cartella non l'abbiamo fatta noi.
+        Ok(m) if !m.is_dir() && std::fs::remove_file(&provvisorio).is_ok() => Ok(true),
+        _ => Err(format!("Non riesco a togliere {}: toglilo a mano e ripeti.", provvisorio.display())),
+    }
+}
+
+/// Crea il file con questi byte e torna solo quando sono sul disco e, riletti, sono quelli e per
+/// `si_riapre` vanno bene. Se manca l'ultima cartella la crea. Se qualcosa non riesce il provvisorio si
+/// toglie, e il nome definitivo non c'è mai stato.
+pub fn scrivi_nuovo(file: &Path, byte: &[u8], si_riapre: &dyn Fn(&[u8]) -> bool) -> Result<(), String> {
     let file = controlla(file)?;
     let cartella = file.parent().unwrap_or(&file);
     let non_scritto = |e: io::Error| format!("Non riesco a scrivere {}: {e}", file.display());
     if !cartella.is_dir() {
         crea_cartella(cartella).map_err(non_scritto)?;
     }
-    let nuovo = crea(&file).map_err(|e| if e.kind() == io::ErrorKind::AlreadyExists { c_e_gia(&file) } else { non_scritto(e) })?;
-    // Da qui il file è nostro.
-    let esito = riempi(nuovo, byte).and_then(|()| porta_sul_disco(cartella)).map_err(non_scritto).and_then(|()| match leggi(&file)? == byte {
-        true => Ok(()),
-        false => Err(format!("{} riletto è diverso da quello scritto.", file.display())),
+    let provvisorio = provvisorio(&file);
+    let nuovo = crea(&provvisorio).map_err(non_scritto)?;
+    // Da qui il provvisorio è nostro.
+    let esito = riempi(nuovo, byte).map_err(non_scritto).and_then(|()| {
+        let riletto = leggi(&provvisorio)?;
+        if riletto != byte || !si_riapre(&riletto) {
+            return Err("Il file appena scritto non si riapre: quella chiave non vale. Riprova.".to_owned());
+        }
+        rinomina(&provvisorio, &file).map_err(|e| if e.kind() == io::ErrorKind::AlreadyExists { c_e_gia(&file) } else { non_scritto(e) })
     });
-    if esito.is_err() {
-        let _ = std::fs::remove_file(&file);
+    if let Err(errore) = esito {
+        return Err(match std::fs::remove_file(&provvisorio) {
+            Err(e) if e.kind() != io::ErrorKind::NotFound => format!("{errore} Resta {}: toglilo a mano.", provvisorio.display()),
+            _ => errore,
+        });
     }
-    esito
+    porta_sul_disco(cartella).map_err(non_scritto)?;
+    // Un altro `genera-chiave` nello stesso momento potrebbe aver scambiato il provvisorio.
+    if leggi(&file)? != byte {
+        return Err(format!("{} non è quello appena scritto: spostalo altrove e ripeti.", file.display()));
+    }
+    Ok(())
 }
 
 /// Il file si chiude qui, a scrittura finita.
@@ -96,7 +133,14 @@ pub fn leggi(file: &Path) -> Result<Vec<u8>, String> {
 }
 
 #[cfg(windows)]
-use windows::crea;
+use windows::{crea, rinomina};
+
+/// Dà al file il nome `a`, se nessuno ce l'ha: una rinomina di Unix sovrascriverebbe, un collegamento no.
+#[cfg(not(windows))]
+fn rinomina(da: &Path, a: &Path) -> io::Result<()> {
+    std::fs::hard_link(da, a)?;
+    std::fs::remove_file(da)
+}
 
 /// Eredita i permessi di quella sopra: a contare sono quelli del file.
 #[cfg(not(unix))]
@@ -139,7 +183,7 @@ mod windows {
     use windows_sys::Win32::Foundation::{LocalFree, GENERIC_WRITE, INVALID_HANDLE_VALUE};
     use windows_sys::Win32::Security::Authorization::{ConvertStringSecurityDescriptorToSecurityDescriptorW, SDDL_REVISION_1};
     use windows_sys::Win32::Security::SECURITY_ATTRIBUTES;
-    use windows_sys::Win32::Storage::FileSystem::{CreateFileW, CREATE_NEW, FILE_ATTRIBUTE_NORMAL};
+    use windows_sys::Win32::Storage::FileSystem::{CreateFileW, MoveFileExW, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, MOVEFILE_WRITE_THROUGH};
 
     fn larga(s: &std::ffi::OsStr) -> Vec<u16> {
         s.encode_wide().chain([0]).collect()
@@ -168,6 +212,17 @@ mod windows {
             let esito = if maniglia == INVALID_HANDLE_VALUE { Err(io::Error::last_os_error()) } else { Ok(File::from_raw_handle(maniglia as _)) };
             LocalFree(descrittore);
             esito
+        }
+    }
+
+    /// Dà al file il nome `a`, se nessuno ce l'ha: senza `MOVEFILE_REPLACE_EXISTING` non sovrascrive
+    /// (https://learn.microsoft.com/en-us/windows/win32/api/winbase/nf-winbase-movefileexw).
+    pub fn rinomina(da: &Path, a: &Path) -> io::Result<()> {
+        let (da, a) = (larga(da.as_os_str()), larga(a.as_os_str()));
+        // SAFETY: stringhe terminate da zero, vive per tutta la chiamata.
+        match unsafe { MoveFileExW(da.as_ptr(), a.as_ptr(), MOVEFILE_WRITE_THROUGH) } {
+            0 => Err(io::Error::last_os_error()),
+            _ => Ok(()),
         }
     }
 
@@ -205,6 +260,10 @@ mod windows {
 mod test {
     use super::*;
 
+    fn sempre(_: &[u8]) -> bool {
+        true
+    }
+
     #[test]
     fn percorso_predefinito() {
         let base = tempfile::tempdir().unwrap();
@@ -219,13 +278,77 @@ mod test {
     fn non_sovrascrive() {
         let base = tempfile::tempdir().unwrap();
         let file = base.path().join("chiave.cifrata");
-        assert_eq!(scrivi_nuovo(&file, b"la prima"), Ok(()));
+        assert_eq!(scrivi_nuovo(&file, b"la prima", &sempre), Ok(()));
         assert!(controlla(&file).unwrap_err().contains("c'è già"));
-        assert!(scrivi_nuovo(&file, b"la seconda").unwrap_err().contains("c'è già"));
+        assert!(scrivi_nuovo(&file, b"la seconda", &sempre).unwrap_err().contains("c'è già"));
         assert_eq!(leggi(&file).unwrap(), b"la prima", "né sovrascritta né tolta");
         // Nemmeno se lì c'è una cartella.
         assert!(controlla(base.path()).is_err());
-        assert!(scrivi_nuovo(base.path(), b"x").is_err() && base.path().is_dir());
+        assert!(scrivi_nuovo(base.path(), b"x", &sempre).is_err() && base.path().is_dir());
+    }
+
+    /// Il nome definitivo c'è solo dopo la riapertura, che lavora sui byte riletti.
+    #[test]
+    fn nome_definitivo_solo_dopo_la_riapertura() {
+        let base = tempfile::tempdir().unwrap();
+        let file = base.path().join("chiave.cifrata");
+        let visto = std::cell::Cell::new(None);
+        let guarda = |byte: &[u8]| {
+            visto.set(Some((byte.to_vec(), file.exists(), provvisorio(&file).exists())));
+            true
+        };
+        assert_eq!(scrivi_nuovo(&file, b"chiave", &guarda), Ok(()));
+        assert_eq!(visto.take(), Some((b"chiave".to_vec(), false, true)));
+        assert_eq!((leggi(&file).unwrap().as_slice(), provvisorio(&file).exists()), (&b"chiave"[..], false));
+    }
+
+    #[test]
+    fn file_che_non_si_riapre_si_toglie() {
+        let base = tempfile::tempdir().unwrap();
+        let file = base.path().join("chiave.cifrata");
+        assert!(scrivi_nuovo(&file, b"chiave", &|_| false).unwrap_err().contains("non si riapre"));
+        assert_eq!(std::fs::read_dir(base.path()).unwrap().count(), 0);
+    }
+
+    /// Il definitivo comparso mentre si lavorava (un secondo `genera-chiave`) resta quello che è.
+    #[test]
+    fn definitivo_comparso_intanto() {
+        let base = tempfile::tempdir().unwrap();
+        let file = base.path().join("chiave.cifrata");
+        let intanto = |_: &[u8]| std::fs::write(&file, "di un altro").is_ok();
+        assert!(scrivi_nuovo(&file, b"chiave", &intanto).unwrap_err().contains("c'è già"));
+        assert_eq!(leggi(&file).unwrap(), b"di un altro");
+        assert!(!provvisorio(&file).exists());
+    }
+
+    /// Un errore che nessuno potrebbe rimediare da solo si dice.
+    #[cfg(windows)]
+    #[test]
+    fn provvisorio_che_non_si_toglie() {
+        let base = tempfile::tempdir().unwrap();
+        let file = base.path().join("chiave.cifrata");
+        // Aperto da un altro programma, che non lo lascia cancellare.
+        let tenuto = std::cell::RefCell::new(None);
+        let tieni = |_: &[u8]| {
+            use std::os::windows::fs::OpenOptionsExt;
+            *tenuto.borrow_mut() = Some(std::fs::OpenOptions::new().read(true).share_mode(1).open(provvisorio(&file)).unwrap());
+            false
+        };
+        let errore = scrivi_nuovo(&file, b"chiave", &tieni).unwrap_err();
+        assert!(errore.contains("non si riapre") && errore.contains("a mano") && errore.contains(".provvisorio"), "{errore}");
+        assert!(togli_provvisorio(&file).is_err());
+        drop(tenuto.take());
+        assert_eq!(togli_provvisorio(&file), Ok(true));
+        assert_eq!(togli_provvisorio(&file), Ok(false));
+    }
+
+    /// Non è un file nostro: non si tocca.
+    #[test]
+    fn provvisorio_che_e_una_cartella() {
+        let base = tempfile::tempdir().unwrap();
+        let file = base.path().join("chiave.cifrata");
+        std::fs::create_dir(provvisorio(&file)).unwrap();
+        assert!(togli_provvisorio(&file).is_err() && provvisorio(&file).is_dir());
     }
 
     /// Un collegamento che non porta da nessuna parte: `exists` direbbe che lì non c'è niente.
@@ -236,7 +359,7 @@ mod test {
         let file = base.path().join("chiave.cifrata");
         std::os::unix::fs::symlink(base.path().join("altrove"), &file).unwrap();
         assert!(controlla(&file).unwrap_err().contains("c'è già"));
-        assert!(scrivi_nuovo(&file, b"x").is_err() && !base.path().join("altrove").exists());
+        assert!(scrivi_nuovo(&file, b"x", &sempre).is_err() && !base.path().join("altrove").exists());
     }
 
     /// Crea al più l'ultima cartella, e solo scrivendo.
@@ -246,7 +369,7 @@ mod test {
         let file = base.path().join("isola-firma").join("chiave.cifrata");
         assert_eq!(controlla(&file), Ok(file.clone()));
         assert!(!file.parent().unwrap().exists(), "chi controlla non crea");
-        assert_eq!(scrivi_nuovo(&file, b"x"), Ok(()));
+        assert_eq!(scrivi_nuovo(&file, b"x", &sempre), Ok(()));
         assert!(controlla(&base.path().join("non").join("ancora").join("chiave")).is_err());
         // Relativo o con `..`: il percorso da mostrare è completo.
         let giro = base.path().join("isola-firma").join("..").join("altra");
@@ -269,7 +392,7 @@ mod test {
             }
             let no = |file: PathBuf| {
                 assert!(controlla(&file).unwrap_err().contains("repository git"), "{}", file.display());
-                assert!(scrivi_nuovo(&file, b"x").unwrap_err().contains("repository git"));
+                assert!(scrivi_nuovo(&file, b"x", &sempre).unwrap_err().contains("repository git"));
                 assert!(!file.exists());
             };
             no(repo.join("chiave"));
@@ -314,7 +437,7 @@ mod test {
     fn permessi_solo_dell_utente() {
         let base = tempfile::tempdir().unwrap();
         let (mio, normale) = (base.path().join("chiave"), base.path().join("normale"));
-        scrivi_nuovo(&mio, b"x").unwrap();
+        scrivi_nuovo(&mio, b"x", &sempre).unwrap();
         std::fs::write(&normale, "x").unwrap();
         let sid = claude_hook::verifica::sid_utente().unwrap();
         assert_eq!(windows::permessi(&mio), (true, vec![(0, 0x001F_01FF, sid.clone())]));
@@ -327,7 +450,7 @@ mod test {
         use std::os::unix::fs::PermissionsExt;
         let base = tempfile::tempdir().unwrap();
         let file = base.path().join("isola-firma").join("chiave");
-        scrivi_nuovo(&file, b"x").unwrap();
+        scrivi_nuovo(&file, b"x", &sempre).unwrap();
         let modo = |p: &Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
         assert_eq!((modo(&file), modo(file.parent().unwrap())), (0o600, 0o700));
     }

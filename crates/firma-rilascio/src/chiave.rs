@@ -136,10 +136,15 @@ pub fn a_caso(dove: &mut [u8]) -> Result<(), String> {
     SystemRandom::new().fill(dove).map_err(|_| "Il sistema non dà numeri casuali.".to_owned())
 }
 
-/// Se la frase va bene per una chiave nuova.
+const FRASE_ACCENTI: &str = "Nella frase segreta usa solo lettere senza accenti, cifre, spazi e segni come ! ? , . - : una lettera accentata può arrivare in un'altra forma da un'altra tastiera o da un testo incollato, e la chiave non si aprirebbe più.";
+
+/// Se la frase va bene per una chiave nuova. Chi apre un file che c'è già non passa da qui.
 pub fn frase_ammessa(frase: &str) -> Result<(), String> {
     if frase.chars().count() < FRASE_MINIMA {
         return Err(format!("La frase segreta deve avere almeno {FRASE_MINIMA} caratteri."));
+    }
+    if !frase.bytes().all(|b| matches!(b, b' '..=b'~')) {
+        return Err(FRASE_ACCENTI.to_owned());
     }
     Ok(())
 }
@@ -189,6 +194,11 @@ impl Intestazione {
 /// Il file della chiave, cifrato con la frase. `costo` è `Parametri::VERI`, tranne nelle prove.
 pub fn cifra(k: &ChiavePrivata, frase: &str, costo: Parametri) -> Result<Vec<u8>, String> {
     frase_ammessa(frase)?;
+    chiudi(k, frase, costo)
+}
+
+/// `cifra` senza il controllo della frase.
+fn chiudi(k: &ChiavePrivata, frase: &str, costo: Parametri) -> Result<Vec<u8>, String> {
     let mut testa = Intestazione { costo, sale: [0; SALE], nonce: [0; NONCE], pubblica: k.pubblica };
     a_caso(&mut testa.sale)?;
     a_caso(&mut testa.nonce)?;
@@ -327,7 +337,11 @@ pub(crate) mod test {
     fn parametri_diversi_rifiutati() {
         let (_, file) = chiave_e_file();
         let buono: Value = serde_json::from_slice(&file).unwrap();
-        assert!(esito(&serde_json::to_vec(&buono).unwrap(), FRASE).is_ok(), "l'ordine dei campi non conta");
+        // `serde_json` qui può tenere l'ordine di inserimento: il contrario si scrive a mano.
+        let al_contrario: Vec<String> = buono.as_object().unwrap().iter().rev().map(|(nome, valore)| format!("\"{nome}\":{valore}")).collect();
+        let al_contrario = format!("{{{}}}", al_contrario.join(","));
+        assert_ne!(al_contrario.as_bytes(), file);
+        assert!(esito(al_contrario.as_bytes(), FRASE).is_ok(), "l'ordine dei campi non conta");
         for (nome, valore) in [
             ("formato", json!(2)), ("formato", json!(0)), ("kdf", json!("argon2id")), ("kdf", json!("SCRYPT")),
             ("n", json!(3)), ("n", json!(5)), ("n", json!(17)), ("n", json!(63)), ("n", json!("4")), ("r", json!(1)), ("r", json!(4_294_967_295u32)),
@@ -390,10 +404,23 @@ pub(crate) mod test {
     #[test]
     fn frase_corta() {
         let k = ChiavePrivata::genera().unwrap();
-        // Si contano i caratteri, non i byte.
-        for (frase, ammessa) in [("quindici caratt", false), ("sedici caratteri", true), ("àààààààààààààààà", true), ("ààààààààààààààà", false)] {
+        for (frase, ammessa) in [("quindici caratt", false), ("sedici caratteri", true), (" ~!\"$%&/()=?^|\\@#", true)] {
             assert_eq!(frase_ammessa(frase).is_ok(), ammessa, "{frase}");
             assert_eq!(cifra(&k, frase, PROVA).is_ok(), ammessa, "{frase}");
+        }
+    }
+
+    /// Una chiave nuova non nasce con una frase che un'altra tastiera potrebbe scrivere in un altro modo;
+    /// un file che ce l'ha si apre lo stesso.
+    #[test]
+    fn frase_senza_accenti_solo_per_una_chiave_nuova() {
+        let k = ChiavePrivata::genera().unwrap();
+        for frase in ["quattro cavalli blu, perché no", "quattro cavalli blu, perche\u{301} no", "quattro\u{a0}cavalli blu al mare", "quattro cavalli blu\tal mare", "quattro cavalli blu 🐎🐎"] {
+            let errore = frase_ammessa(frase).unwrap_err();
+            assert!(errore.contains("accenti") && !errore.contains("cavalli"), "{errore}");
+            assert!(cifra(&k, frase, PROVA).is_err(), "{frase}");
+            let file = chiudi(&k, frase, PROVA).unwrap();
+            assert_eq!(esito(&file, frase), Ok(k.pubblica()), "{frase}");
         }
     }
 

@@ -5,7 +5,8 @@
 //!
 //! **La modalità della console si rimette sempre com'era**: alla fine, con un errore, con un panico (il
 //! `Drop` di `Rimetti`), e con Ctrl+C o Ctrl+Interr, che chiudono il processo senza passare da lì
-//! (`al_controllo`). Resta senza eco solo se il processo è ucciso da fuori.
+//! (`al_controllo`; se non si riesce a registrarlo, la frase non si chiede). Resta senza eco solo se il
+//! processo è ucciso da fuori.
 //!
 //! Dalle pagine ufficiali, lette il 28/12/2026:
 //! - `SetConsoleMode`: `ENABLE_ECHO_INPUT` vale solo con `ENABLE_LINE_INPUT`; con questo la lettura
@@ -23,7 +24,8 @@ use zeroize::Zeroizing;
 pub trait Console {
     /// Fa la domanda e legge una riga senza mostrarla.
     fn frase(&self, domanda: &str) -> Result<Zeroizing<String>, String>;
-    fn dici(&self, riga: &str);
+    /// Errore se la riga non si è potuta scrivere.
+    fn dici(&self, riga: &str) -> Result<(), String>;
 }
 
 #[cfg(any(windows, test))]
@@ -36,6 +38,8 @@ const NON_LETTA: &str = "Non riesco a leggere dalla console.";
 const TROPPO_LUNGA: &str = "La frase segreta è troppo lunga.";
 #[cfg(any(windows, test))]
 const NON_TESTO: &str = "La frase segreta contiene un carattere che non è testo.";
+
+const NON_SCRITTA: &str = "Non riesco a scrivere nel terminale.";
 
 /// Il posto per una riga, fine riga compresa, in unità UTF-16.
 #[cfg(any(windows, test))]
@@ -57,9 +61,13 @@ trait Terminale {
     fn imposta(&self, modo: u32) -> bool;
     /// Quante unità ha scritto in `dove`; `None` se la lettura non riesce.
     fn leggi(&self, dove: &mut [u16]) -> Option<usize>;
+    /// Da qui a `lascia`, Ctrl+C e Ctrl+Interr rimettono `modo` prima di chiudere il processo. `false` se
+    /// non si può.
+    fn sorveglia(&self, modo: u32) -> bool;
+    fn lascia(&self);
 }
 
-/// Rimette la modalità di prima, comunque si esca.
+/// Rimette la modalità di prima e lascia il gestore, comunque si esca.
 #[cfg(any(windows, test))]
 struct Rimetti<'a>(&'a dyn Terminale, u32);
 
@@ -67,6 +75,7 @@ struct Rimetti<'a>(&'a dyn Terminale, u32);
 impl Drop for Rimetti<'_> {
     fn drop(&mut self) {
         self.0.imposta(self.1);
+        self.0.lascia();
     }
 }
 
@@ -75,6 +84,10 @@ impl Drop for Rimetti<'_> {
 fn senza_eco(t: &dyn Terminale, domanda: &dyn Fn()) -> Result<Zeroizing<String>, String> {
     let prima = t.modo().ok_or(NON_CONSOLE)?;
     let muta = (prima & !ECO) | A_RIGHE | ELABORATA;
+    // Prima il gestore: un Ctrl+C fra le due righe non deve lasciare l'eco spento.
+    if !t.sorveglia(prima) {
+        return Err(NON_LETTA.to_owned());
+    }
     let _rimetti = Rimetti(t, prima);
     if !t.imposta(muta) || t.modo() != Some(muta) {
         return Err(NON_LETTA.to_owned());
@@ -121,11 +134,10 @@ impl Console for ConsoleVera {
     #[cfg(windows)]
     fn frase(&self, domanda: &str) -> Result<Zeroizing<String>, String> {
         let ingresso = vera::Ingresso::dello_strumento();
-        let _gestore = vera::Gestore::nuovo(&ingresso);
-        let letta = senza_eco(&ingresso, &|| scrivi(&mut std::io::stderr(), &format!("{domanda} ")));
+        let letta = senza_eco(&ingresso, &|| drop(scrivi(&mut std::io::stderr(), &format!("{domanda} "))));
         if ingresso.modo().is_some() {
             // L'Invio non si è visto.
-            scrivi(&mut std::io::stderr(), "\n");
+            let _ = scrivi(&mut std::io::stderr(), "\n");
         }
         letta
     }
@@ -135,14 +147,14 @@ impl Console for ConsoleVera {
         Err("isola-firma legge la frase segreta solo su Windows.".to_owned())
     }
 
-    fn dici(&self, riga: &str) {
-        scrivi(&mut std::io::stdout(), &format!("{riga}\n"));
+    fn dici(&self, riga: &str) -> Result<(), String> {
+        scrivi(&mut std::io::stdout(), &format!("{riga}\n")).map_err(|_| NON_SCRITTA.to_owned())
     }
 }
 
 /// `print!` andrebbe in panico se chi legge l'uscita se n'è andato.
-fn scrivi(dove: &mut dyn std::io::Write, testo: &str) {
-    let _ = dove.write_all(testo.as_bytes()).and_then(|()| dove.flush());
+fn scrivi(dove: &mut dyn std::io::Write, testo: &str) -> std::io::Result<()> {
+    dove.write_all(testo.as_bytes()).and_then(|()| dove.flush())
 }
 
 #[cfg(windows)]
@@ -181,6 +193,18 @@ mod vera {
             let riuscita = unsafe { ReadConsoleW(self.0, dove.as_mut_ptr().cast(), dove.len() as u32, &mut letti, std::ptr::null()) } != 0;
             riuscita.then_some((letti as usize).min(dove.len()))
         }
+
+        fn sorveglia(&self, modo: u32) -> bool {
+            INGRESSO.store(self.0, Ordering::SeqCst);
+            MODO.store(modo, Ordering::SeqCst);
+            // SAFETY: la funzione vive quanto il programma.
+            unsafe { SetConsoleCtrlHandler(Some(al_controllo), TRUE) != 0 }
+        }
+
+        fn lascia(&self) {
+            // SAFETY: come sopra.
+            unsafe { SetConsoleCtrlHandler(Some(al_controllo), FALSE) };
+        }
     }
 
     /// Che cosa rimettere se il processo si chiude da un'altra parte.
@@ -191,28 +215,6 @@ mod vera {
     unsafe extern "system" fn al_controllo(_segnale: u32) -> BOOL {
         SetConsoleMode(INGRESSO.load(Ordering::SeqCst), MODO.load(Ordering::SeqCst));
         FALSE
-    }
-
-    /// Finché vive, Ctrl+C e Ctrl+Interr passano da `al_controllo`.
-    pub struct Gestore(());
-
-    impl Gestore {
-        /// `None` se l'ingresso non è una console: allora non c'è niente da rimettere.
-        pub fn nuovo(ingresso: &Ingresso) -> Option<Gestore> {
-            let modo = ingresso.modo()?;
-            INGRESSO.store(ingresso.0, Ordering::SeqCst);
-            MODO.store(modo, Ordering::SeqCst);
-            // SAFETY: la funzione vive quanto il programma.
-            unsafe { SetConsoleCtrlHandler(Some(al_controllo), TRUE) };
-            Some(Gestore(()))
-        }
-    }
-
-    impl Drop for Gestore {
-        fn drop(&mut self) {
-            // SAFETY: come sopra.
-            unsafe { SetConsoleCtrlHandler(Some(al_controllo), FALSE) };
-        }
     }
 }
 
@@ -228,6 +230,8 @@ pub(crate) mod test {
         pub frasi: RefCell<VecDeque<String>>,
         pub domande: RefCell<Vec<String>>,
         pub righe: RefCell<Vec<String>>,
+        /// Dopo queste righe l'uscita è chiusa.
+        pub chiusa_dopo: Option<usize>,
     }
 
     impl ConsoleFinta {
@@ -246,8 +250,12 @@ pub(crate) mod test {
             self.frasi.borrow_mut().pop_front().map(Zeroizing::new).ok_or_else(|| ANNULLATO.to_owned())
         }
 
-        fn dici(&self, riga: &str) {
+        fn dici(&self, riga: &str) -> Result<(), String> {
+            if self.chiusa_dopo.is_some_and(|n| self.righe.borrow().len() >= n) {
+                return Err(NON_SCRITTA.to_owned());
+            }
             self.righe.borrow_mut().push(riga.to_owned());
+            Ok(())
         }
     }
 
@@ -260,6 +268,9 @@ pub(crate) mod test {
         /// La modalità a ogni lettura.
         letture: RefCell<Vec<u32>>,
         crolla: bool,
+        /// Se il gestore di Ctrl+C si registra, e quante volte è registrato adesso.
+        si_sorveglia: bool,
+        sorvegliato: Cell<i32>,
     }
 
     /// Le modalità di una console di Windows appena aperta, più una che non ci riguarda.
@@ -268,7 +279,7 @@ pub(crate) mod test {
     impl Finto {
         fn con(pezzi: &[&str]) -> Finto {
             let pezzi = pezzi.iter().map(|p| p.encode_utf16().collect()).collect();
-            Finto { modo: Cell::new(Some(PRIMA)), si_imposta: true, pezzi: RefCell::new(pezzi), letture: RefCell::default(), crolla: false }
+            Finto { modo: Cell::new(Some(PRIMA)), si_imposta: true, pezzi: RefCell::new(pezzi), letture: RefCell::default(), crolla: false, si_sorveglia: true, sorvegliato: Cell::new(0) }
         }
 
         fn leggi_frase(&self) -> Result<String, String> {
@@ -292,9 +303,45 @@ pub(crate) mod test {
             self.letture.borrow_mut().push(self.modo.get().unwrap());
             assert!(!self.crolla, "crollo di prova");
             let pezzo = self.pezzi.borrow_mut().pop_front()?;
+            assert_eq!(self.sorvegliato.get(), 1, "letta senza il gestore di Ctrl+C");
             dove[..pezzo.len()].copy_from_slice(&pezzo);
             Some(pezzo.len())
         }
+
+        fn sorveglia(&self, modo: u32) -> bool {
+            assert_eq!(modo, self.modo.get().unwrap(), "con Ctrl+C tornerebbe un'altra modalità");
+            self.sorvegliato.set(self.sorvegliato.get() + i32::from(self.si_sorveglia));
+            self.si_sorveglia
+        }
+
+        fn lascia(&self) {
+            self.sorvegliato.set(self.sorvegliato.get() - 1);
+        }
+    }
+
+    /// Senza il gestore, con Ctrl+C l'eco resterebbe spento: allora non si chiede niente.
+    #[test]
+    fn senza_gestore_non_si_chiede() {
+        let t = Finto { si_sorveglia: false, ..Finto::con(&["una frase\r\n"]) };
+        let chiesto = Cell::new(false);
+        assert_eq!(senza_eco(&t, &|| chiesto.set(true)).map(|f| f.to_string()), Err(NON_LETTA.to_owned()));
+        assert!(t.letture.borrow().is_empty() && !chiesto.get());
+        assert_eq!((t.modo.get(), t.sorvegliato.get()), (Some(PRIMA), 0));
+    }
+
+    #[test]
+    fn uscita_chiusa() {
+        struct Chiusa;
+        impl std::io::Write for Chiusa {
+            fn write(&mut self, _: &[u8]) -> std::io::Result<usize> {
+                Err(std::io::ErrorKind::BrokenPipe.into())
+            }
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+        assert!(scrivi(&mut Chiusa, "x").is_err());
+        assert!(scrivi(&mut Vec::new(), "x").is_ok());
     }
 
     #[test]
@@ -305,7 +352,7 @@ pub(crate) mod test {
         assert_eq!(*letta, "perché no? 🐎");
         assert_eq!(*t.letture.borrow(), [PRIMA & !ECO], "letta con l'eco acceso");
         assert_eq!(domanda.get(), Some(PRIMA & !ECO), "domanda fatta con l'eco acceso");
-        assert_eq!(t.modo.get(), Some(PRIMA));
+        assert_eq!((t.modo.get(), t.sorvegliato.get()), (Some(PRIMA), 0));
         // Una console lasciata da altri a caratteri singoli: la riga serve, e poi torna com'era.
         let t = Finto::con(&["x\r\n"]);
         t.modo.set(Some(ECO));
@@ -344,7 +391,7 @@ pub(crate) mod test {
         ] {
             let t = Finto::con(&pezzi);
             assert_eq!(t.leggi_frase(), Err(errore.to_owned()), "{}", pezzi.len());
-            assert_eq!(t.modo.get(), Some(PRIMA), "{errore}");
+            assert_eq!((t.modo.get(), t.sorvegliato.get()), (Some(PRIMA), 0), "{errore}");
             assert!(t.pezzi.borrow().is_empty(), "il resto della riga finirebbe al terminale: {errore}");
         }
         let t = Finto::con(&[]);
@@ -353,7 +400,7 @@ pub(crate) mod test {
         // Un panico durante la lettura.
         let t = Finto { crolla: true, ..Finto::con(&["x"]) };
         assert!(std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| t.leggi_frase())).is_err());
-        assert_eq!((t.letture.borrow()[0], t.modo.get()), (PRIMA & !ECO, Some(PRIMA)));
+        assert_eq!((t.letture.borrow()[0], t.modo.get(), t.sorvegliato.get()), (PRIMA & !ECO, Some(PRIMA), 0));
     }
 
     /// Le chiamate vere, su un file: non è una console, e non se ne legge un byte.

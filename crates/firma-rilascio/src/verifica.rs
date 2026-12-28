@@ -4,7 +4,7 @@
 //! quel client, coi suoi limiti. Un tag diventa una `Versione` prima di ogni altra cosa: né gli indirizzi
 //! né i percorsi contengono mai il testo scritto da chi usa lo strumento.
 
-use aggiornamento::{impronta_file, scarica, spazio_libero, verifica_cartella, Client, ErroreAggiornamento, Firmato, Versione};
+use aggiornamento::{impronta_file, scarica, spazio_libero, verifica_cartella, Client, ErroreAggiornamento, Firmato, Versione, FIRMA, MANIFEST};
 use std::path::{Path, PathBuf};
 
 /// Quello che si verifica.
@@ -30,19 +30,64 @@ fn non_va(e: ErroreAggiornamento) -> String {
     format!("Il rilascio non è verificato: {e}.")
 }
 
+/// Un rilascio verificato.
+#[derive(Debug)]
+pub struct Verificato {
+    pub firmato: Firmato,
+    /// Che cos'altro c'è lì accanto, e non si è controllato.
+    pub altri: Vec<String>,
+}
+
+/// Da dove vengono i file verificati, da dire a chi usa lo strumento. `omonima`: c'è una cartella che si
+/// chiama come il tag.
+pub fn provenienza(b: &Bersaglio, omonima: bool) -> String {
+    match b {
+        Bersaglio::Cartella(cartella) => format!("Verificati i file nella cartella {}", cartella.display()),
+        Bersaglio::Tag(v) => {
+            let da_github = format!("Verificati i file scaricati adesso da GitHub, rilascio {}", v.tag());
+            match omonima {
+                false => da_github,
+                true => format!("{da_github}. Qui c'è anche una cartella che si chiama così, e non l'ho guardata: per quella scrivi ./{}", v.tag()),
+            }
+        }
+    }
+}
+
+/// Le cartelle temporanee rimaste da un giro interrotto.
+pub fn resti(temporanei: &Path) -> Vec<PathBuf> {
+    let caso = |nome: &str| nome.strip_prefix(TEMPORANEA).is_some_and(|c| c.len() == 32 && c.bytes().all(|b| b.is_ascii_hexdigit()));
+    let voci = std::fs::read_dir(temporanei).into_iter().flatten().flatten();
+    let nostre = voci.filter(|v| v.file_name().to_str().is_some_and(caso) && v.file_type().is_ok_and(|t| t.is_dir()));
+    nostre.map(|v| v.path()).collect()
+}
+
+/// I nomi di ciò che c'è in `cartella` oltre ai file del rilascio, in ordine.
+fn altri(cartella: &Path, firmato: &Firmato) -> Result<Vec<String>, String> {
+    let m = firmato.manifest();
+    let suoi: Vec<&str> = m.file.iter().chain([&m.zip]).map(|f| f.nome.as_str()).chain([MANIFEST, FIRMA]).collect();
+    let voci: std::io::Result<Vec<_>> = std::fs::read_dir(cartella).and_then(Iterator::collect);
+    let voci = voci.map_err(|e| format!("Non riesco a guardare in {}: {e}", cartella.display()))?;
+    let nomi = voci.iter().map(|v| v.file_name()).filter(|nome| !suoi.iter().any(|suo| nome == suo));
+    // Un nome lo può scegliere chiunque: niente caratteri che comandano il terminale.
+    let mut nomi: Vec<String> = nomi.map(|nome| nome.to_string_lossy().chars().map(|c| if c.is_control() { '?' } else { c }).collect()).collect();
+    nomi.sort();
+    Ok(nomi)
+}
+
 /// Tutto il rilascio in `cartella`: manifest, firma, i tre eseguibili e lo zip.
-pub fn cartella(cartella: &Path, chiavi: &[[u8; 32]]) -> Result<Firmato, String> {
+pub fn cartella(cartella: &Path, chiavi: &[[u8; 32]]) -> Result<Verificato, String> {
     let firmato = verifica_cartella(cartella, chiavi).map_err(non_va)?;
     let zip = &firmato.manifest().zip;
     if impronta_file(&cartella.join(&zip.nome), zip.dimensione) != Ok(zip.sha256) {
         return Err(format!("Il rilascio non è verificato: {} manca o non è quello firmato.", zip.nome));
     }
-    Ok(firmato)
+    let altri = altri(cartella, &firmato)?;
+    Ok(Verificato { firmato, altri })
 }
 
 /// Scarica il rilascio `v` in una cartella nuova dentro `temporanei` e lo verifica lì. La cartella alla
-/// fine non c'è più, comunque vada.
-pub fn tag(v: Versione, client: &Client, chiavi: &[[u8; 32]], temporanei: &Path) -> Result<Firmato, String> {
+/// fine non c'è più, tranne che con Ctrl+C.
+pub fn tag(v: Versione, client: &Client, chiavi: &[[u8; 32]], temporanei: &Path) -> Result<Verificato, String> {
     let firmato = client.manifest(v, chiavi).map_err(non_va)?;
     let dove = Temporanea::nuova(temporanei)?;
     let zip = firmato.manifest().zip.dimensione;
@@ -54,7 +99,10 @@ pub fn tag(v: Versione, client: &Client, chiavi: &[[u8; 32]], temporanei: &Path)
     cartella(&dove.0, chiavi)
 }
 
-/// Una cartella nostra, che cade col valore.
+const TEMPORANEA: &str = "isola-firma-";
+
+/// Una cartella nostra, che cade col valore. Con Ctrl+C il processo si chiude senza passare da `drop`, e la
+/// cartella resta: la ritrova `resti`.
 struct Temporanea(PathBuf);
 
 impl Temporanea {
@@ -63,7 +111,7 @@ impl Temporanea {
         let mut caso = [0; 16];
         crate::chiave::a_caso(&mut caso)?;
         let caso: String = caso.iter().map(|b| format!("{b:02x}")).collect();
-        let cartella = dentro.join(format!("isola-firma-{caso}"));
+        let cartella = dentro.join(format!("{TEMPORANEA}{caso}"));
         crate::deposito::crea_cartella(&cartella).map_err(|e| format!("Non riesco a creare una cartella temporanea: {e}"))?;
         Ok(Temporanea(cartella))
     }
@@ -83,7 +131,7 @@ pub(crate) mod test {
     use super::*;
     use aggiornamento::prova::{pubblica, Rilascio, ALTRO_SEME, SEME};
     use aggiornamento::server_finto::{Risposta, ServerFinto};
-    use aggiornamento::{finto, nome_zip, FILE, FIRMA, MANIFEST};
+    use aggiornamento::{finto, nome_zip, FILE};
     use std::ffi::OsStr;
 
     /// I file di un rilascio in `dove`, come li pubblica `rilascia`.
@@ -107,7 +155,7 @@ pub(crate) mod test {
         let dove = base.path();
         let chiavi = [pubblica(&SEME)];
         metti(dove, &r);
-        assert_eq!(cartella(dove, &chiavi).unwrap().manifest().versione, r.versione);
+        assert_eq!(cartella(dove, &chiavi).unwrap().firmato.manifest().versione, r.versione);
         assert!(cartella(dove, &[pubblica(&ALTRO_SEME)]).is_err(), "un'altra chiave");
         // Ogni file, zip compreso: un byte diverso, uno in più, o il file che manca.
         for nome in FILE.into_iter().chain([MANIFEST, FIRMA, &nome_zip(r.versione)]) {
@@ -127,6 +175,44 @@ pub(crate) mod test {
         }
     }
 
+    /// Quello che non è del rilascio non lo fa cadere, ma si dice.
+    #[test]
+    fn file_in_piu_elencati() {
+        let r = Rilascio::nuovo("3.1.0");
+        let base = tempfile::tempdir().unwrap();
+        metti(base.path(), &r);
+        assert!(cartella(base.path(), &[pubblica(&SEME)]).unwrap().altri.is_empty());
+        std::fs::write(base.path().join("version.dll"), "x").unwrap();
+        std::fs::create_dir(base.path().join("altra")).unwrap();
+        assert_eq!(cartella(base.path(), &[pubblica(&SEME)]).unwrap().altri, ["altra", "version.dll"]);
+    }
+
+    #[test]
+    fn si_dice_da_dove() {
+        let base = tempfile::tempdir().unwrap();
+        let qui = provenienza(&Bersaglio::Cartella(base.path()), false);
+        assert!(qui.contains(&base.path().display().to_string()) && !qui.contains("GitHub"), "{qui}");
+        let v = Bersaglio::Tag(Versione::leggi("3.1.0").unwrap());
+        let (solo, omonima) = (provenienza(&v, false), provenienza(&v, true));
+        assert!(solo.contains("GitHub") && solo.contains("v3.1.0") && !solo.contains("cartella"), "{solo}");
+        assert!(omonima.starts_with(&solo) && omonima.contains("cartella") && omonima.contains("./v3.1.0"), "{omonima}");
+    }
+
+    #[test]
+    fn resti_di_un_giro_interrotto() {
+        let base = tempfile::tempdir().unwrap();
+        assert!(resti(base.path()).is_empty() && resti(&base.path().join("manca")).is_empty());
+        let mia = base.path().join(format!("isola-firma-{}", "0a".repeat(16)));
+        std::fs::create_dir(&mia).unwrap();
+        // Altri nomi, e un file: non sono nostri.
+        for altra in ["isola-firma-", "isola-firma-documenti", "altro"] {
+            std::fs::create_dir(base.path().join(altra)).unwrap();
+        }
+        std::fs::write(base.path().join(format!("isola-firma-{}", "0b".repeat(16))), "x").unwrap();
+        assert!(resti(base.path()).iter().eq([&mia]));
+        assert!(mia.is_dir(), "si dicono e basta");
+    }
+
     /// Dal server finto: si scarica tutto, si verifica, e la cartella temporanea non resta.
     #[test]
     fn verifica_un_tag() {
@@ -143,8 +229,9 @@ pub(crate) mod test {
         });
         let client = finto(&s.base()).unwrap();
         for _ in 0..2 {
-            let firmato = tag(r.versione, &client, &[pubblica(&SEME)], temporanei.path()).unwrap();
-            assert_eq!(firmato.byte(), r.manifest);
+            let v = tag(r.versione, &client, &[pubblica(&SEME)], temporanei.path()).unwrap();
+            assert_eq!(v.firmato.byte(), r.manifest);
+            assert!(v.altri.is_empty(), "{:?}", v.altri);
             assert!(vuota(temporanei.path()));
         }
         let bersagli = s.bersagli();

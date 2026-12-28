@@ -9,6 +9,12 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 > **Nota sul trasporto di M3.** Le sezioni «Task 1», «Task 2», «Task 4», «Task 6» e «Task 7» qui sotto raccontano il primo giro, con hook HTTP su `127.0.0.1`, porta, codice segreto, variabile `ISOLA_HOOK_TOKEN`, `assistente --barra-stato` e «Rigenera il codice». **Nulla di tutto ciò è mai stato rilasciato**: i Task 7A/7B (18/11) lo hanno sostituito con l'aiutante `isola-hook.exe` e un tubo con nome riservato all'utente (spec M3 §10). Le sezioni restano come storia.
 
+### Fixed (H4, Task 6, rilievi della revisione)
+- **`genera-chiave` interrotto a metà**: il file nasce con un nome provvisorio e prende quello definitivo, senza mai sovrascrivere, solo dopo essersi riaperto con la frase. Il tentativo dopo toglie il provvisorio e ricomincia; se il file definitivo c'è già, spiega che cosa fare.
+- **La frase di una chiave nuova** ha solo caratteri senza accenti; un file che c'è già si apre con qualunque frase.
+- **`verifica` dice che cosa ha guardato** (la cartella, o i file scaricati da GitHub) ed elenca i file in più come non controllati.
+- Se il terminale si chiude prima di mostrare la riga per `chiavi.rs`, o se Ctrl+C non si può gestire, lo strumento finisce con un errore; con due chiavi già presenti avvisa di togliere la più vecchia.
+
 ### Added (H4, Task 6: `isola-firma`, chiave e verifica)
 - **`isola-firma`**, lo strumento da riga di comando per chi pubblica isola: non si distribuisce, e `assistente` non ne dipende.
 - **`genera-chiave [--file <percorso>]`** crea la chiave Ed25519 dei rilasci e la salva cifrata con una frase di almeno 16 caratteri (scrypt N = 2^17, XChaCha20-Poly1305), di serie in `%APPDATA%\isola-firma\chiave.cifrata`. Il file non si sovrascrive mai, non può stare dentro un repository git, ha i permessi del solo utente e si riapre dal disco prima di dire che è fatta. Stampa la riga da incollare in `chiavi.rs`.

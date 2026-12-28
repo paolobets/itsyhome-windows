@@ -61,14 +61,26 @@ fn esegui(argomenti: &[OsString], console: &dyn Console, chiavi: &[[u8; 32]]) ->
         }
         Comando::Verifica(_) if chiavi.is_empty() => Err(SENZA_CHIAVI.to_owned()),
         Comando::Verifica(che_cosa) => {
-            let firmato = match verifica::bersaglio(&che_cosa)? {
+            let bersaglio = verifica::bersaglio(&che_cosa)?;
+            let esito = match bersaglio {
                 Bersaglio::Cartella(cartella) => verifica::cartella(cartella, chiavi)?,
-                Bersaglio::Tag(v) => verifica::tag(v, &aggiornamento::github(), chiavi, &std::env::temp_dir())?,
+                Bersaglio::Tag(v) => {
+                    let temporanei = std::env::temp_dir();
+                    for resto in verifica::resti(&temporanei) {
+                        console.dici(&format!("Rimasta da un giro interrotto, si può cancellare: {}", resto.display()))?;
+                    }
+                    verifica::tag(v, &aggiornamento::github(), chiavi, &temporanei)?
+                }
             };
-            let m = firmato.manifest();
-            console.dici(&format!("isola {} del {}: la firma è valida e questi file sono quelli firmati.", m.versione, m.pubblicata));
+            let omonima = matches!(bersaglio, Bersaglio::Tag(_)) && Path::new(&che_cosa).is_dir();
+            console.dici(&verifica::provenienza(&bersaglio, omonima))?;
+            let m = esito.firmato.manifest();
+            console.dici(&format!("isola {} del {}: la firma è valida e questi file sono quelli firmati.", m.versione, m.pubblicata))?;
             for file in m.file.iter().chain([&m.zip]) {
-                console.dici(&format!("  {} ({} byte)", file.nome, file.dimensione));
+                console.dici(&format!("  {} ({} byte)", file.nome, file.dimensione))?;
+            }
+            if !esito.altri.is_empty() {
+                console.dici(&format!("Non controllati: {}", esito.altri.join(", ")))?;
             }
             Ok(())
         }
@@ -79,23 +91,33 @@ fn esegui(argomenti: &[OsString], console: &dyn Console, chiavi: &[[u8; 32]]) ->
 fn genera_chiave(file: &Path, console: &dyn Console, chiavi: &[[u8; 32]], costo: Parametri) -> Result<(), String> {
     // Prima di chiedere la frase: se lì non si può, meglio saperlo subito.
     let file = deposito::controlla(file)?;
+    if deposito::togli_provvisorio(&file)? {
+        console.dici("C'era il file provvisorio di un tentativo interrotto, mai diventato una chiave: l'ho tolto.")?;
+    }
     let frase = console.frase(DOMANDA)?;
     frase_ammessa(&frase)?;
     if console.frase(DI_NUOVO)? != frase {
         return Err("Le due frasi non sono uguali: non ho creato niente.".to_owned());
     }
+    console.dici("Un momento: preparo la chiave e la riapro per prova.")?;
     let chiave = ChiavePrivata::genera()?;
-    deposito::scrivi_nuovo(&file, &cifra(&chiave, &frase, costo)?)?;
-    let riaperta = deposito::leggi(&file).and_then(|byte| decifra(&byte, &frase, costo).map_err(|e| e.to_string()));
-    if riaperta.map(|k| k.pubblica()) != Ok(chiave.pubblica()) {
-        let _ = std::fs::remove_file(&file); // l'abbiamo appena creato noi
-        return Err("Il file appena scritto non si riapre: quella chiave non vale. Riprova.".to_owned());
+    let si_riapre = |byte: &[u8]| decifra(byte, &frase, costo).is_ok_and(|k| k.pubblica() == chiave.pubblica());
+    deposito::scrivi_nuovo(&file, &cifra(&chiave, &frase, costo)?, &si_riapre)?;
+    racconta(&file, console, chiavi, chiave.pubblica()).map_err(|e| {
+        format!("{e} La chiave è stata creata in {}, ma la riga per chiavi.rs potresti non averla vista: allora sposta il file altrove e ripeti.", file.display())
+    })
+}
+
+/// Dov'è la chiave appena creata e che cosa farne.
+fn racconta(file: &Path, console: &dyn Console, chiavi: &[[u8; 32]], pubblica: [u8; 32]) -> Result<(), String> {
+    console.dici(&format!("La chiave è in {}", file.display()))?;
+    console.dici(COPIA)?;
+    console.dici("")?;
+    console.dici("In crates/aggiornamento/src/chiavi.rs, al posto della riga che comincia con «pub const CHIAVI»:")?;
+    console.dici(&riga_chiavi(chiavi, pubblica))?;
+    if chiavi.len() >= 2 {
+        console.dici("Isola ne ammette al più due: togli la prima, che è la più vecchia.")?;
     }
-    console.dici(&format!("La chiave è in {}", file.display()));
-    console.dici(COPIA);
-    console.dici("");
-    console.dici("In crates/aggiornamento/src/chiavi.rs, al posto della riga che comincia con «pub const CHIAVI»:");
-    console.dici(&riga_chiavi(chiavi, chiave.pubblica()));
     Ok(())
 }
 
@@ -153,9 +175,70 @@ mod test {
         assert_eq!(std::fs::read(&file).unwrap(), sul_disco);
     }
 
+    /// Comunque sia finito il tentativo prima, il secondo riesce o dice che cosa fare.
+    #[test]
+    fn secondo_tentativo_dopo_un_interruzione() {
+        let buono = cifra(&ChiavePrivata::genera().unwrap(), FRASE, PROVA).unwrap();
+        // Interrotto prima del nome definitivo: vuoto, a metà o già buono, si ricomincia.
+        for resto in [&b""[..], &buono[..40], &buono] {
+            let base = tempfile::tempdir().unwrap();
+            let file = base.path().join("chiave.cifrata");
+            let provvisorio = base.path().join("chiave.cifrata.provvisorio");
+            std::fs::write(&provvisorio, resto).unwrap();
+            let c = ConsoleFinta::con(&[FRASE, FRASE]);
+            genera_chiave(&file, &c, &[], PROVA).unwrap();
+            assert!(c.righe.borrow()[0].contains("interrotto"), "{}", c.detto());
+            assert_ne!(std::fs::read(&file).unwrap(), buono, "una chiave nuova");
+            assert!(!provvisorio.exists());
+        }
+        // Interrotto dopo: il file è una chiave buona, e non si tocca né lui né altro.
+        let base = tempfile::tempdir().unwrap();
+        let file = base.path().join("chiave.cifrata");
+        std::fs::write(&file, &buono).unwrap();
+        let errore = genera_chiave(&file, &ConsoleFinta::con(&[FRASE, FRASE]), &[], PROVA).unwrap_err();
+        assert!(errore.contains("c'è già") && errore.contains("chiavi.rs") && errore.contains("sposta"), "{errore}");
+        assert_eq!(std::fs::read(&file).unwrap(), buono);
+    }
+
+    /// Prima dei calcoli lunghi si dice di aspettare.
+    #[test]
+    fn un_momento_prima_dei_calcoli() {
+        let base = tempfile::tempdir().unwrap();
+        let file = base.path().join("chiave.cifrata");
+        let c = ConsoleFinta { chiusa_dopo: Some(0), ..ConsoleFinta::con(&[FRASE, FRASE]) };
+        assert!(genera_chiave(&file, &c, &[], PROVA).is_err());
+        assert_eq!(std::fs::read_dir(base.path()).unwrap().count(), 0, "col terminale chiuso non si comincia");
+        let c = ConsoleFinta::con(&[FRASE, FRASE]);
+        genera_chiave(&file, &c, &[], PROVA).unwrap();
+        assert!(c.righe.borrow()[0].contains("Un momento"), "{}", c.detto());
+    }
+
+    /// Chiave creata, ma la riga per `chiavi.rs` non si è vista: non finisce come se andasse tutto bene.
+    #[test]
+    fn riga_mai_mostrata() {
+        for viste in 1..6 {
+            let base = tempfile::tempdir().unwrap();
+            let file = base.path().join("chiave.cifrata");
+            let c = ConsoleFinta { chiusa_dopo: Some(viste), ..ConsoleFinta::con(&[FRASE, FRASE]) };
+            let errore = genera_chiave(&file, &c, &[], PROVA).unwrap_err();
+            assert!(errore.contains("sposta") && errore.contains(&file.display().to_string()), "{viste}: {errore}");
+            assert!(file.exists());
+        }
+    }
+
+    #[test]
+    fn terza_chiave() {
+        let base = tempfile::tempdir().unwrap();
+        for (n, avvisa) in [(0, false), (1, false), (2, true)] {
+            let c = ConsoleFinta::con(&[FRASE, FRASE]);
+            genera_chiave(&base.path().join(n.to_string()), &c, &[[1; 32], [2; 32]][..n], PROVA).unwrap();
+            assert_eq!(c.detto().contains("togli la prima"), avvisa, "{}", c.detto());
+        }
+    }
+
     #[test]
     fn frase_corta_o_diversa() {
-        for (frasi, domande) in [(vec!["quindici caratt", "quindici caratt"], 1), (vec![FRASE, "quattro cavalli blu al mara"], 2), (vec![FRASE], 2), (vec![], 1)] {
+        for (frasi, domande) in [(vec!["quindici caratt", "quindici caratt"], 1), (vec![FRASE, "quattro cavalli blu al mara"], 2), (vec![FRASE], 2), (vec![], 1), (vec!["quattro cavalli blu, perché no"; 2], 1)] {
             let base = tempfile::tempdir().unwrap();
             let file = base.path().join("isola-firma").join("chiave.cifrata");
             let c = ConsoleFinta::con(&frasi);
@@ -190,6 +273,11 @@ mod test {
         assert_eq!(esegui(&argomenti, &c, &[pubblica(&SEME)]), Ok(()));
         let detto = c.detto();
         assert!(detto.contains("3.1.0") && detto.contains("isola-3.1.0-windows-x64.zip"), "{detto}");
+        assert!(detto.contains(&base.path().display().to_string()) && !detto.contains("on controllat"), "{detto}");
+        std::fs::write(base.path().join("version.dll"), "x").unwrap();
+        let con_uno_in_piu = ConsoleFinta::default();
+        assert_eq!(esegui(&argomenti, &con_uno_in_piu, &[pubblica(&SEME)]), Ok(()));
+        assert!(con_uno_in_piu.righe.borrow().last().unwrap().contains("Non controllati: version.dll"), "{}", con_uno_in_piu.detto());
         // Senza chiavi non c'è niente con cui verificare: né un tag, e nessuna rete, né una cartella buona.
         for argomenti in [&argomenti[..], &parole("verifica v3.1.0")] {
             assert_eq!(esegui(argomenti, &c, &[]), Err("Nessuna chiave pubblica in chiavi.rs.".to_owned()));
