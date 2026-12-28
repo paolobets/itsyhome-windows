@@ -67,6 +67,7 @@
 
 use crate::client::ErroreAggiornamento;
 use crate::impronta::{impronta_file, ErroreFile};
+use crate::lucchetto::{Lucchetto, NonPreso};
 use crate::manifest::{verifica, ErroreManifest, Firmato};
 use crate::stato::{ScambioInCorso, Stato};
 use crate::versione::{Versione, FILE, FIRMA, MANIFEST, TETTO_MANIFEST};
@@ -163,6 +164,8 @@ pub enum ErroreScambio {
     },
     /// Non si può sapere se la versione nuova parte: nessun file è stato toccato.
     Sorvegliante,
+    /// Un altro processo sta già scambiando i file: qui non è stato toccato niente.
+    InCorso,
 }
 
 impl std::fmt::Display for ErroreScambio {
@@ -174,6 +177,7 @@ impl std::fmt::Display for ErroreScambio {
             ErroreScambio::InSospeso => "un aggiornamento di prima è rimasto a metà",
             ErroreScambio::RitornoIncompleto { .. } => "non riesco a rimettere tutti i file di prima",
             ErroreScambio::Sorvegliante => "non riesco a controllare l'avvio della versione nuova",
+            ErroreScambio::InCorso => "un altro aggiornamento è in corso",
         })
     }
 }
@@ -205,6 +209,9 @@ pub enum Ripresa {
     Completato,
     /// Qualcosa non si è lasciato rimettere, o lo stato non si legge: si riprova al prossimo avvio.
     NonRiuscita,
+    /// Un altro processo sta scambiando i file in questo momento: non si è toccato niente, e chi lo
+    /// trova deve uscire.
+    InCorso,
 }
 
 pub struct Installazione<'a> {
@@ -272,7 +279,8 @@ pub(crate) fn scambia(i: &Installazione) -> Result<ScambioInCorso, ErroreScambio
     let c = i.cartelle;
     // Prima di tutto: con uno scambio a metà `.precedente` ha le sole copie dei file di prima.
     let stato = Stato::carica(i.dati).map_err(|_| ErroreScambio::Registro)?;
-    if stato.scambio.is_some() && riprendi(c, i.dati, i.da, i.rinomina) == Ripresa::NonRiuscita {
+    // Senza chiedere il lucchetto: lo tiene già `installa`.
+    if stato.scambio.is_some() && riprendi_da_solo(c, i.dati, i.da, i.rinomina) == Ripresa::NonRiuscita {
         return Err(ErroreScambio::InSospeso);
     }
     let pronta = c.pronta(i.a);
@@ -564,11 +572,24 @@ fn con_pazienza(mut f: impl FnMut() -> io::Result<()>) -> io::Result<()> {
 }
 
 /// All'avvio, prima di tutto: chiude lo scambio rimasto aperto, se c'è. Non fallisce mai in un modo
-/// che impedisca a isola di partire.
+/// che impedisca a isola di partire. Se un altro processo sta scambiando i file non tocca niente e dà
+/// `InCorso`: è l'unico esito con cui chi chiama deve uscire.
 ///
 /// **Non la chiama la versione in prova** (`--dopo-aggiornamento`): chiuderebbe il registro mentre il
 /// sorvegliante la sta ancora provando, e in quel tempo `aggiornamento.json` lo scrive solo lui.
 pub fn riprendi(c: &Cartelle, dati: &Path, propria: Versione, r: &dyn Rinomina) -> Ripresa {
+    let lucchetto = Lucchetto::se_c_e(dati);
+    match lucchetto {
+        Ok(_) => riprendi_da_solo(c, dati, propria, r),
+        Err(NonPreso::Occupato) => Ripresa::InCorso,
+        // Senza uno scambio da chiudere non importa.
+        Err(NonPreso::Errore) if matches!(Stato::carica(dati), Ok(Stato { scambio: None, .. })) => Ripresa::Niente,
+        Err(NonPreso::Errore) => Ripresa::NonRiuscita,
+    }
+}
+
+/// `riprendi` per chi sa già che nessun altro sta scambiando.
+fn riprendi_da_solo(c: &Cartelle, dati: &Path, propria: Versione, r: &dyn Rinomina) -> Ripresa {
     let scambio = match Stato::carica(dati) {
         Ok(Stato { scambio: Some(s), .. }) => s,
         Ok(_) => return Ripresa::Niente,
@@ -1493,6 +1514,68 @@ mod test {
         assert_eq!(riprendi(&b.cartelle, &b.dati, b.vecchio.versione, &conta), Ripresa::Niente);
         assert_eq!(conta.quante(), 0);
         assert!(b.app() == b.vecchi());
+    }
+
+    /// Mentre un altro processo scambia non si tocca niente, qualunque sia la versione che gira; quando
+    /// ha finito, o è morto, si riprende.
+    #[test]
+    fn ripresa_con_lo_scambio_in_corso() {
+        let b = Banco::nuovo();
+        assert!(spento(|| scambia(&b.installazione(&Finta::nuova(Guasto::SpentoDopo(5))))));
+        let foto = || (b.app(), b.pronta(), b.precedente());
+        let prima = foto();
+        let altrui = Lucchetto::prendi(&b.dati).unwrap();
+        for propria in [b.vecchio.versione, b.nuovo.versione, v("3.5.0")] {
+            assert_eq!(riprendi(&b.cartelle, &b.dati, propria, &RinominaVera), Ripresa::InCorso);
+            assert!(foto() == prima);
+            assert_eq!(b.stato().scambio, registro(&b));
+        }
+        // Anche prima che il registro ci sia: l'altro sta ancora verificando i file.
+        let stato = b.stato();
+        b.stato_prima().salva(&b.dati).unwrap();
+        assert_eq!(riprendi(&b.cartelle, &b.dati, b.vecchio.versione, &RinominaVera), Ripresa::InCorso);
+        stato.salva(&b.dati).unwrap();
+        drop(altrui);
+        assert_eq!(riprendi(&b.cartelle, &b.dati, b.vecchio.versione, &RinominaVera), Ripresa::RimessoAPosto);
+        assert!(b.app() == b.vecchi());
+        assert!(Lucchetto::prendi(&b.dati).is_ok(), "non l'ha lasciato");
+    }
+
+    /// Mentre riprende, il lucchetto è suo.
+    #[test]
+    fn ripresa_tiene_il_lucchetto() {
+        struct Guarda<'a>(&'a Path, Cell<u32>);
+        impl Rinomina for Guarda<'_> {
+            fn rinomina(&self, da: &Path, a: &Path) -> io::Result<()> {
+                assert_eq!(Lucchetto::prendi(self.0).unwrap_err(), NonPreso::Occupato);
+                self.1.set(self.1.get() + 1);
+                std::fs::rename(da, a)
+            }
+        }
+        let b = Banco::nuovo();
+        assert!(spento(|| scambia(&b.installazione(&Finta::nuova(Guasto::SpentoDopo(5))))));
+        drop(Lucchetto::prendi(&b.dati).unwrap());
+        let guarda = Guarda(&b.dati, Cell::new(0));
+        assert_eq!(riprendi(&b.cartelle, &b.dati, b.vecchio.versione, &guarda), Ripresa::RimessoAPosto);
+        assert!(guarda.1.get() > 0);
+    }
+
+    /// Un avvio qualunque non crea il lucchetto; e se non si può prendere, conta solo con uno scambio
+    /// aperto.
+    #[test]
+    fn ripresa_senza_scambio_non_lascia_file() {
+        let b = Banco::nuovo();
+        let voci = || std::fs::read_dir(&b.dati).unwrap().count();
+        let ripresa = || riprendi(&b.cartelle, &b.dati, b.vecchio.versione, &RinominaVera);
+        assert_eq!((ripresa(), voci()), (Ripresa::Niente, 1));
+        let blocco = b.dati.join("aggiornamento.lock");
+        std::fs::create_dir(&blocco).unwrap();
+        assert_eq!(ripresa(), Ripresa::Niente);
+        assert_eq!(scambia(&b.installazione(&RinominaVera)), Ok(()));
+        assert_eq!(ripresa(), Ripresa::NonRiuscita);
+        assert!(b.app() == di(&b.nuovo));
+        std::fs::remove_dir(blocco).unwrap();
+        assert_eq!(ripresa(), Ripresa::RimessoAPosto);
     }
 
     /// Un nuovo «Installa» dopo uno scambio interrotto: prima si rimette a posto, poi si scambia.

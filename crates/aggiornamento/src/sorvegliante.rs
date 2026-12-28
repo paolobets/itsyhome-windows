@@ -8,6 +8,7 @@
 //!
 //! Fuori da Windows l'evento non si può creare, quindi `installa` non tocca nulla.
 
+use crate::lucchetto::{Lucchetto, NonPreso};
 use crate::scambio::{conferma, scambia, torna_indietro, EsitoInstalla, ErroreScambio, Installazione};
 use crate::stato::ScambioInCorso;
 use crate::versione::FILE;
@@ -15,14 +16,27 @@ use std::io;
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
-/// L'argomento con cui parte la versione nuova.
-const ARGOMENTO: &str = "--dopo-aggiornamento";
+/// L'argomento con cui parte la versione nuova. Lo legge isola, che da qui prende il nome.
+pub const ARGOMENTO: &str = "--dopo-aggiornamento";
 /// Quanto si aspetta che la versione nuova si fermi, dopo averglielo imposto.
 const FERMARSI: Duration = Duration::from_secs(10);
 
 /// Verifica di nuovo i file pronti, li scambia, avvia la versione nuova e aspetta il suo esito. Dopo
 /// `TornatoIndietro` e `NonFatto` riavviare isola spetta a chi chiama.
+///
+/// Tiene il lucchetto dello scambio fino alla fine, prova della versione nuova compresa.
 pub fn installa(i: &Installazione) -> EsitoInstalla {
+    installa_con(i, parte)
+}
+
+/// `installa` con l'avvio della versione nuova passato: le prove non avviano niente.
+fn installa_con(i: &Installazione, parte: impl FnOnce(&Installazione, &EventoSano) -> Avvio) -> EsitoInstalla {
+    // Prima di tutto il resto: chi parte adesso deve trovarlo occupato.
+    let _lucchetto = match Lucchetto::prendi(i.dati) {
+        Ok(mio) => mio,
+        Err(NonPreso::Occupato) => return EsitoInstalla::NonFatto(ErroreScambio::InCorso),
+        Err(NonPreso::Errore) => return EsitoInstalla::NonFatto(ErroreScambio::Registro),
+    };
     let Ok(evento) = EventoSano::crea(i.evento) else {
         return EsitoInstalla::NonFatto(ErroreScambio::Sorvegliante);
     };
@@ -128,6 +142,14 @@ impl EventoSano {
         Ok(evento)
     }
 
+    /// Se è acceso, senza aspettare.
+    pub fn acceso(&self) -> bool {
+        use windows_sys::Win32::Foundation::WAIT_OBJECT_0;
+        use windows_sys::Win32::System::Threading::WaitForSingleObject;
+        // SAFETY: maniglia nostra, valida finché vive `self`.
+        unsafe { WaitForSingleObject(self.maniglia, 0) == WAIT_OBJECT_0 }
+    }
+
     /// Lo accende; falso se nessuno lo aspetta.
     pub fn segnala(nome: &str) -> bool {
         use windows_sys::Win32::Foundation::CloseHandle;
@@ -192,6 +214,10 @@ impl EventoSano {
         Err(io::ErrorKind::Unsupported.into())
     }
 
+    pub fn acceso(&self) -> bool {
+        false
+    }
+
     pub fn segnala(_nome: &str) -> bool {
         false
     }
@@ -242,6 +268,28 @@ mod test_esito {
             assert_eq!(concludi(&i, &registro, Avvio::Ritirata { sua: true, viva }), incompleto);
         }
     }
+
+    /// Uno scambio per volta: chi trova il lucchetto occupato non tocca niente, nemmeno per rimettere a
+    /// posto lo scambio aperto dell'altro.
+    #[test]
+    fn lucchetto_occupato() {
+        let b = Banco::nuovo();
+        let i = b.installazione(&RinominaVera);
+        scambia(&i).unwrap();
+        let foto = || (b.app(), b.pronta(), b.precedente());
+        let (prima, stato) = (foto(), b.stato());
+        let altrui = crate::lucchetto::Lucchetto::prendi(&b.dati).unwrap();
+        let mai = |_: &Installazione, _: &EventoSano| -> Avvio { panic!("avvia la versione nuova") };
+        assert_eq!(installa_con(&i, mai), EsitoInstalla::NonFatto(ErroreScambio::InCorso));
+        assert!(foto() == prima);
+        assert_eq!(b.stato(), stato);
+        drop(altrui);
+        // Se il lucchetto non si può prendere non si comincia.
+        let b = Banco::nuovo();
+        std::fs::create_dir(b.dati.join("aggiornamento.lock")).unwrap();
+        assert_eq!(installa_con(&b.installazione(&RinominaVera), mai), EsitoInstalla::NonFatto(ErroreScambio::Registro));
+        assert!(b.app() == b.vecchi());
+    }
 }
 
 #[cfg(all(test, windows))]
@@ -250,45 +298,15 @@ mod test {
     use crate::scambio::banco::{dentro, di, vuota, Banco};
     use crate::scambio::{scambia, Rinomina, RinominaVera};
     use crate::stato::Stato;
+    use crate::processi_di_prova::{avvia, evento_unico, nuovo_finto, solo_su_github};
     use crate::versione::FILE;
-    use std::io::Write;
     use std::path::{Path, PathBuf};
-    use std::process::{Command, Stdio};
-    use std::sync::atomic::{AtomicU32, Ordering};
     use std::time::Instant;
 
     /// Quanto si aspetta ciò che deve arrivare: il primo avvio di un eseguibile nuovo può essere lento.
     const LARGO: Duration = Duration::from_secs(20);
 
     const NON_PARTITA: EsitoInstalla = EsitoInstalla::TornatoIndietro { esclusa: true, viva: false };
-
-    /// Le prove che avviano o sostituiscono eseguibili girano solo su GitHub Actions, che imposta
-    /// `CI`: su un PC con un antivirus che guarda i comportamenti possono sembrare un attacco (è
-    /// successo il 27/12/2026). `None` = saltata. Scrive su stderr senza passare da `eprintln!`, che
-    /// `cargo test` nasconde quando la prova riesce: nel log si deve vedere che cosa è girato.
-    fn solo_su_github() -> Option<()> {
-        let gira = std::env::var_os("CI").is_some();
-        let che_cosa = if gira { "GIRA" } else { "SALTATO: gira solo su GitHub Actions (avvia e sostituisce eseguibili)" };
-        // In una scrittura sola e su una riga sua: le altre prove scrivono insieme.
-        let riga = format!("\n{che_cosa}: {}\n", std::thread::current().name().unwrap_or_default());
-        let _ = io::stderr().write_all(riga.as_bytes());
-        gira.then_some(())
-    }
-
-    /// L'esempio `nuovo_finto`, trovato come `aiutante_prova` in `claude-hook`: `cargo test
-    /// --workspace` lo compila, `--lib` da solo no. Se la prova deve girare e lui manca, fallisce.
-    fn nuovo_finto() -> Option<Vec<u8>> {
-        solo_su_github()?;
-        let test = std::env::current_exe().unwrap();
-        let trovato = test.ancestors().map(|d| d.join("examples").join("nuovo_finto.exe")).find(|p| p.exists());
-        Some(std::fs::read(trovato.expect("examples/nuovo_finto.exe non compilato")).unwrap())
-    }
-
-    fn evento_unico() -> String {
-        static N: AtomicU32 = AtomicU32::new(0);
-        let ora = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
-        format!(r"Local\isola-sano-test-{}-{}-{ora}", std::process::id(), N.fetch_add(1, Ordering::Relaxed))
-    }
 
     /// Windows non apre in scrittura l'eseguibile di un processo vivo (errore 32).
     fn in_esecuzione(exe: &Path) -> bool {
@@ -375,20 +393,6 @@ mod test {
                 std::thread::sleep(Duration::from_millis(20));
             }
         }
-    }
-
-    /// Un processo della prova: fermato con la sua maniglia comunque vada.
-    struct Figlio(Child);
-
-    impl Drop for Figlio {
-        fn drop(&mut self) {
-            let _ = self.0.kill();
-            let _ = self.0.wait();
-        }
-    }
-
-    fn avvia(exe: &Path) -> Figlio {
-        Figlio(Command::new(exe).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn().unwrap())
     }
 
     #[test]
@@ -543,6 +547,45 @@ mod test {
         assert_eq!(attesa(evento.maniglia, LARGO), Attesa::Sana, "sana, e poi uscita (D10)");
     }
 
+    /// Il lucchetto è preso alla prima rinomina e ancora mentre si aspetta la versione nuova; dopo, no:
+    /// chi riavvia la vecchia la farebbe uscire subito.
+    #[test]
+    fn lucchetto_per_tutta_l_installazione() {
+        struct Guarda<'a>(&'a Path, std::cell::Cell<u32>);
+        impl Rinomina for Guarda<'_> {
+            fn rinomina(&self, da: &Path, a: &Path) -> io::Result<()> {
+                assert_eq!(Lucchetto::prendi(self.0).unwrap_err(), NonPreso::Occupato);
+                self.1.set(self.1.get() + 1);
+                std::fs::rename(da, a)
+            }
+        }
+        for sana in [true, false] {
+            let mut b = Banco::nuovo();
+            b.evento = evento_unico();
+            let guarda = Guarda(&b.dati, Default::default());
+            let i = b.installazione(&guarda);
+            let esito = installa_con(&i, |_, _| {
+                assert_eq!(crate::scambio::riprendi(&b.cartelle, &b.dati, b.nuovo.versione, &RinominaVera), crate::scambio::Ripresa::InCorso);
+                if sana { Avvio::Sana } else { Avvio::Ritirata { sua: true, viva: false } }
+            });
+            assert_eq!(esito, if sana { EsitoInstalla::Sano } else { NON_PARTITA });
+            assert!(guarda.1.get() >= 10);
+            assert!(Lucchetto::prendi(&b.dati).is_ok(), "non l'ha lasciato");
+        }
+    }
+
+    /// Con uno scambio di prima rimasto aperto: `installa` lo rimette a posto col lucchetto già suo,
+    /// senza scambiarlo per quello di un altro.
+    #[test]
+    fn installa_dopo_uno_scambio_rimasto_aperto() {
+        let mut b = Banco::nuovo();
+        b.evento = evento_unico();
+        let i = b.installazione(&RinominaVera);
+        scambia(&i).unwrap();
+        assert_eq!(installa_con(&i, |_, _| Avvio::Sana), EsitoInstalla::Sano);
+        assert!(b.app() == di(&b.nuovo) && b.precedente() == b.vecchi());
+    }
+
     /// Un evento che c'è già potrebbe essere già acceso, o di un altro sorvegliante: non si scambia.
     #[test]
     fn evento_solo_se_nostro() {
@@ -550,7 +593,9 @@ mod test {
         assert!(!EventoSano::segnala(&nome), "non c'è nessuno");
         let evento = EventoSano::crea(&nome).unwrap();
         assert!(EventoSano::crea(&nome).is_err());
+        assert!(!evento.acceso());
         assert!(EventoSano::segnala(&nome));
+        assert!(evento.acceso() && evento.acceso(), "guardarlo non lo spegne");
         let mut b = Banco::nuovo();
         b.evento = nome.clone();
         assert_eq!(installa(&b.installazione(&RinominaVera)), EsitoInstalla::NonFatto(ErroreScambio::Sorvegliante));

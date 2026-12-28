@@ -6,6 +6,11 @@ edition = "2021"
 # L'aggiornamento firmato di isola (H4, D2): versioni, manifest, chiavi pubbliche e impronte. Lo
 # stesso codice serve a isola, a chi firma il rilascio e alla CI. La rete è solo in `client.rs`; lo
 # scambio dei file installati è in `scambio.rs` e `sorvegliante.rs`.
+[features]
+# Gli aiuti per le prove che avviano processi (`processi_di_prova.rs`): li accende isola, solo fra le
+# sue dipendenze di sviluppo.
+prove = []
+
 [dependencies]
 # Ed25519 (D1) e SHA-256: già nel Cargo.lock, stesse versioni di `api-google` e `assistente`.
 ring = "0.17"

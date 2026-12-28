@@ -7,13 +7,17 @@
 //! - `client`: l'unico punto che usa la rete, con l'elenco chiuso delle richieste a GitHub.
 //! - `scarica`: i file del rilascio su disco, verificati mentre arrivano.
 //! - `stato`: `aggiornamento.json`.
+//! - `lucchetto`: uno scambio per volta, anche fra processi.
 //! - `scambio`: i file nuovi al posto di quelli installati, e ritorno, anche dopo un'interruzione.
 //! - `sorvegliante`: avvia la versione nuova e la ritira se non dice di essere sana.
 
 pub mod chiavi;
 pub mod client;
 pub mod impronta;
+mod lucchetto;
 pub mod manifest;
+#[cfg(all(windows, any(test, feature = "prove")))]
+pub mod processi_di_prova;
 pub mod scambio;
 pub mod scarica;
 pub mod sorvegliante;
@@ -28,7 +32,7 @@ pub use scambio::{
     di_sviluppo, prepara_ritorno, pulisci, riprendi, scrivibile, verifica_cartella, Cartelle, ErroreScambio, EsitoInstalla, Installazione, Rinomina, RinominaVera, Ripresa,
 };
 pub use scarica::{scarica, spazio_libero};
-pub use sorvegliante::{installa, EventoSano};
+pub use sorvegliante::{installa, EventoSano, ARGOMENTO};
 pub use stato::{ScambioInCorso, Stato};
 pub use versione::{nome_zip, Versione, FILE, FIRMA, MANIFEST, TETTO_FILE, TETTO_MANIFEST, TETTO_TOTALE};
 
