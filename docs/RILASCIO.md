@@ -31,14 +31,17 @@ Cancella i file di prova. Le righe per `chiavi.rs` che hanno stampato non vanno 
 
 Per cambiare chiave: `genera-chiave --file <altro file>`, la nuova riga (vecchia e nuova insieme) in un rilascio firmato ancora con la vecchia, e solo dopo si firma con la nuova. Isola ne ammette due.
 
+Isola guarda solo la versione più alta: chi **salta il rilascio di passaggio** non riconosce più quelli dopo, e deve reinstallare a mano. Fra il rilascio con le due chiavi e il primo firmato solo con la nuova lascia passare tempo, almeno qualche settimana, e scrivilo nelle note.
+
 ## Un rilascio
 
 1. Sul ramo `v3-assistente` porta la versione nel `Cargo.toml` di `assistente` (e in `Cargo.lock`).
-2. Nel `CHANGELOG.md` aggiungi la sezione `## [3.X.Y] - AAAA-MM-GG`. **Subito sotto il titolo** ci va un capoverso di testo semplice, al più 500 caratteri: è quello che isola mostra. Tutta la sezione diventa la pagina del rilascio.
+2. Nel `CHANGELOG.md` aggiungi la sezione `## [3.X.Y] - AAAA-MM-GG`. **Subito sotto il titolo** ci va un capoverso di testo semplice, al più 500 caratteri: è quello che isola mostra. Niente segni di Markdown né collegamenti lì; se ce ne sono, `rilascia` si ferma. Tutta la sezione diventa la pagina del rilascio, pubblica: scrivine una nuova e breve (al più 20.000 caratteri), per chi installa, e non rinominare `[Unreleased]`, che raccoglie note di lavoro.
 3. Commit, push, e aspetta che `v3-build.yml` sia verde su quel commit.
 4. Ricompila `isola-firma` da quel commit, e chiudi gli altri lavori nel repository.
 5. `isola-firma rilascia 3.X.Y`. Controlla tutto, compila da zero in una cartella temporanea, chiede la frase, firma, verifica, crea il tag **solo in locale** e una **bozza** su GitHub.
-6. Guarda la bozza su GitHub. Prova lo zip su un PC, se puoi.
+   Prima della frase mostra versione, commit e note che sta per firmare: leggile.
+6. Guarda la bozza su GitHub. **Non pubblicarla dal sito** («Publish release»): salterebbe la verifica, creerebbe un tag non annotato e potrebbe diventare «Latest» al posto della v2.1.2. Prova lo zip su un PC, se puoi.
 7. `isola-firma pubblica 3.X.Y`. Chiede di scrivere la versione, riscarica la bozza, la verifica, spinge il tag e pubblica. «Latest» resta la v2.1.2, che serve a chi usa ItsyHome v2; si sposta solo con `--rendi-latest`.
 8. Guarda che `verifica-rilascio.yml` sia verde. Se è rosso, o se non è partito, lancia `isola-firma verifica v3.X.Y` e, se non torna, ritira il rilascio.
 
@@ -46,13 +49,20 @@ Per cambiare chiave: `genera-chiave --file <altro file>`, la nuova riga (vecchia
 
 - `rilascia` toglie da solo il tag locale, il worktree e i file temporanei. Una bozza a metà su GitHub no: si cancella dalla pagina dei rilasci.
 - **Con Ctrl+C o a finestra chiusa non toglie niente.** Possono restare una cartella `isola-firma-…` in `%TEMP%` (il giro dopo la nomina), un worktree (`git worktree list`, poi `git worktree remove <cartella>`), e il tag locale (`git tag -d v3.X.Y`, solo se su GitHub non c'è la sua bozza).
+- Un programma che non risponde viene fermato: `tar` dopo 10 minuti, `git` 15, `gh` 60, `cargo` 4 ore. I programmi che ha avviato lui possono restare aperti.
 - `pubblica` si può ripetere. Se il tag è già su GitHub e la bozza no, il tag non si spinge di nuovo.
 
 ### Che cosa resta scoperto
 
 - Fra l'ultima lettura della bozza e la pubblicazione passano uno o due secondi, e chi avesse accesso al repository su GitHub potrebbe cambiare un file anche dopo. Isola verifica sempre la firma e rifiuterebbe quei file; **chi installa a mano dallo zip no**. Per questo la verifica si può ripetere in ogni momento.
 - La verifica su GitHub usa il codice del tag: trova gli errori, non difende da chi controllasse il repository. Da quello difende la chiave, che su GitHub non c'è.
-- Gli eseguibili possono contenere percorsi della cartella utente di chi compila (quelli delle dipendenze in `.cargo`). Se il nome utente non deve essere pubblico, compila da un utente con un nome neutro.
+
+### Skia, e i percorsi di questo PC
+
+- **Skia si scarica già compilata.** Il pacchetto `skia-bindings` la prende da `github.com/rust-skia/skia-binaries` mentre si compila, senza controllarla. Lo fa `rilascia`, prima della frase: deve esserci un solo archivio, col nome e l'impronta scritti in `crates/firma-rilascio/src/esterni.rs`. L'impronta prova che è lo stesso archivio di quando l'abbiamo scritta, non che dentro sia buono.
+- **Quando `skia-bindings` cambia nel `Cargo.lock`** la prova `impronta_della_versione_nel_lock` cade. Per rinnovare: compila; prendi il nome dell'archivio in `<cartella di compilazione>\…\build\skia-bindings\…\out\.cache`; leggi l'impronta (`sha256:…`) accanto a quel file nella pagina del rilascio con lo stesso numero su GitHub; controlla che sia quella del file (`Get-FileHash`); scrivi nome, dimensione, impronta e `SKIA_BINDINGS` in `esterni.rs`. Se le due impronte sono diverse, fermati. Anche cambiare le funzioni di Skia cambia il nome dell'archivio.
+- **`curl`**: con un `.curlrc` o un `_curlrc` (nella cartella dell'utente, in `%APPDATA%`, accanto a `curl.exe`) `rilascia` si ferma. Spostalo e ripeti.
+- **I percorsi** della cartella dell'utente, di cargo, di rustup e della compilazione si sostituiscono con `--remap-path-prefix`. Prima della frase `rilascia` li cerca nei tre eseguibili, e cerca anche quello del repository: se ne trova uno si ferma e dice quale, senza scriverlo.
 
 ## Ritirare un rilascio
 

@@ -26,5 +26,6 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Firma, impronte e file del rilascio
-        run: cargo run --release --locked -p firma-rilascio -- verifica "$env:TAG" --evento "$env:GITHUB_EVENT_PATH"
+      # GITHUB_SHA per questo evento è il commit del tag: il manifest firmato deve venire da quello.
+      - name: Firma, impronte, file e commit del rilascio
+        run: cargo run --release --locked -p firma-rilascio -- verifica "$env:TAG" --evento "$env:GITHUB_EVENT_PATH" --commit "$env:GITHUB_SHA"

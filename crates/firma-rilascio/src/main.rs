@@ -2,8 +2,8 @@
 //! restanti» §5.6). Non si distribuisce.
 //!
 //! - `isola-firma genera-chiave [--file <percorso>]`: crea la chiave, una volta sola;
-//! - `isola-firma verifica <cartella|v3.X.Y> [--evento <file>]`: firma e impronte di un rilascio; `--evento`
-//!   lo usa la CI (`verifica.rs`);
+//! - `isola-firma verifica <cartella|v3.X.Y> [--evento <file>] [--commit <sha>]`: firma e impronte di un
+//!   rilascio; le due opzioni le usa la CI: i nomi dei file, e il commit del tag;
 //! - `isola-firma rilascia 3.X.Y [--file <chiave>]`: compila, firma e prepara la bozza su GitHub;
 //! - `isola-firma pubblica 3.X.Y [--rendi-latest]`: rende pubblica la bozza.
 //!
@@ -13,6 +13,8 @@
 mod chiave;
 mod console;
 mod deposito;
+mod esterni;
+mod percorsi;
 mod pubblica;
 mod rilascia;
 mod strumenti;
@@ -21,6 +23,7 @@ mod verifica;
 use aggiornamento::Versione;
 use chiave::{cifra, decifra, frase_ammessa, ChiavePrivata, Parametri};
 use console::{Console, ConsoleVera};
+use percorsi::Privato;
 use rilascia::Banco;
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
@@ -28,7 +31,7 @@ use std::process::ExitCode;
 use strumenti::{Strumenti, StrumentiVeri};
 use verifica::Bersaglio;
 
-const USO: &str = "Uso:\n  isola-firma genera-chiave [--file <percorso>]\n  isola-firma verifica <cartella|v3.X.Y> [--evento <file>]\n  isola-firma rilascia <3.X.Y> [--file <chiave>]\n  isola-firma pubblica <3.X.Y> [--rendi-latest]";
+const USO: &str = "Uso:\n  isola-firma genera-chiave [--file <percorso>]\n  isola-firma verifica <cartella|v3.X.Y> [--evento <file>] [--commit <sha>]\n  isola-firma rilascia <3.X.Y> [--file <chiave>]\n  isola-firma pubblica <3.X.Y> [--rendi-latest]";
 const SENZA_CHIAVI: &str = "Nessuna chiave pubblica in chiavi.rs.";
 const DOMANDA: &str = "Frase segreta, almeno 16 caratteri (mentre scrivi non si vede):";
 const DI_NUOVO: &str = "Ancora la stessa frase:";
@@ -50,7 +53,7 @@ enum Comando {
     /// Col percorso di `--file`, se c'è.
     Genera(Option<PathBuf>),
     /// Una cartella o un tag, e il file dell'evento.
-    Verifica(OsString, Option<PathBuf>),
+    Verifica(OsString, Option<PathBuf>, Option<String>),
     /// Col percorso di `--file`, se c'è.
     Rilascia(Versione, Option<PathBuf>),
     /// `true` con `--rendi-latest`.
@@ -64,8 +67,18 @@ fn comando(argomenti: &[OsString]) -> Option<Comando> {
     match (nome, &argomenti[1..]) {
         ("genera-chiave", []) => Some(Comando::Genera(None)),
         ("genera-chiave", [opzione, file]) if opzione == "--file" => Some(Comando::Genera(Some(file.into()))),
-        ("verifica", [che_cosa]) => Some(Comando::Verifica(che_cosa.clone(), None)),
-        ("verifica", [che_cosa, opzione, file]) if opzione == "--evento" => Some(Comando::Verifica(che_cosa.clone(), Some(file.into()))),
+        ("verifica", [che_cosa, opzioni @ ..]) if opzioni.len() % 2 == 0 => {
+            let (mut evento, mut commit) = (None, None);
+            for [nome, valore] in opzioni.as_chunks::<2>().0 {
+                match nome.to_str()? {
+                    "--evento" if evento.is_none() => evento = Some(PathBuf::from(valore)),
+                    // Per intero: una variabile vuota non deve voler dire «non guardare».
+                    "--commit" if commit.is_none() => commit = Some(rilascia::oggetto(valore.to_str()?.to_owned(), "").ok()?),
+                    _ => return None,
+                }
+            }
+            Some(Comando::Verifica(che_cosa.clone(), evento, commit))
+        }
         ("rilascia", [v]) => Some(Comando::Rilascia(versione(v)?, None)),
         ("rilascia", [v, opzione, file]) if opzione == "--file" => Some(Comando::Rilascia(versione(v)?, Some(file.into()))),
         ("pubblica", [v]) => Some(Comando::Pubblica(versione(v)?, false)),
@@ -81,7 +94,7 @@ fn esegui(argomenti: &[OsString], console: &dyn Console, strumenti: &dyn Strumen
             genera_chiave(&file, console, chiavi, Parametri::VERI)
         }
         _ if chiavi.is_empty() => Err(SENZA_CHIAVI.to_owned()),
-        Comando::Verifica(che_cosa, evento) => {
+        Comando::Verifica(che_cosa, evento, commit) => {
             let bersaglio = verifica::bersaglio(&che_cosa)?;
             let esito = match bersaglio {
                 Bersaglio::Cartella(_) if evento.is_some() => return Err("--evento vale solo con un tag.".to_owned()),
@@ -93,6 +106,9 @@ fn esegui(argomenti: &[OsString], console: &dyn Console, strumenti: &dyn Strumen
                     verifica::tag(v, &aggiornamento::github(), chiavi, &temporanei, nomi, strumenti)?
                 }
             };
+            if commit.is_some() && commit != esito.commit {
+                return Err("Il manifest è firmato, ma viene da un altro commit, non da quello del tag.".to_owned());
+            }
             let omonima = matches!(bersaglio, Bersaglio::Tag(_)) && Path::new(&che_cosa).is_dir();
             console.dici(&verifica::provenienza(&bersaglio, omonima))?;
             let m = esito.firmato.manifest();
@@ -120,7 +136,7 @@ fn file_della_chiave(file: Option<PathBuf>) -> Result<PathBuf, String> {
 /// Le cartelle temporanee di un giro interrotto con Ctrl+C: si dicono, e le toglie chi legge.
 fn di_resti(console: &dyn Console, temporanei: &Path) -> Result<(), String> {
     for resto in verifica::resti(temporanei) {
-        console.dici(&format!("Rimasta da un giro interrotto, si può cancellare: {}", resto.display()))?;
+        console.dici(&format!("Rimasta da un giro interrotto; se non c'è un altro isola-firma aperto, si può cancellare: {}", resto.display()))?;
     }
     Ok(())
 }
@@ -134,6 +150,10 @@ fn al_banco(console: &dyn Console, strumenti: &dyn Strumenti, chiavi: &[[u8; 32]
     di_resti(console, &temporanei)?;
     let cartella = |nome: &str| std::env::var_os(nome).map(PathBuf::from);
     let cargo_home = cartella("CARGO_HOME").or_else(|| Some(cartella("USERPROFILE")?.join(".cargo")));
+    // Come le vedono i programmi, dalla più esterna.
+    let rustup_home = cartella("RUSTUP_HOME").or_else(|| Some(cartella("USERPROFILE")?.join(".rustup")));
+    let privati = [("la cartella dell'utente", "/utente", cartella("USERPROFILE")), ("quella di cargo", "/cargo", cargo_home.clone()), ("quella di rustup", "/rustup", rustup_home)];
+    let privati: Option<Vec<Privato>> = privati.into_iter().map(|(nome, al_posto, percorso)| Some(Privato { nome, al_posto, percorso: percorso? })).collect();
     fai(&Banco {
         strumenti,
         console,
@@ -142,6 +162,9 @@ fn al_banco(console: &dyn Console, strumenti: &dyn Strumenti, chiavi: &[[u8; 32]
         // Completo: `git` e gli altri lavorano da altre cartelle.
         chiave: &std::path::absolute(file_della_chiave(chiave)?).map_err(|_| "Il percorso del file della chiave non è valido.")?,
         temporanei: &temporanei,
+        curl: &esterni::config_di_curl(&strumenti::per_cargo, &strumenti::dove_cerca_cargo()),
+        privati: &privati.ok_or("Non so qual è la cartella dell'utente (USERPROFILE).")?,
+        skia: &esterni::SKIA,
         config: &strumenti::config_di_cargo(&temporanei, cargo_home.as_deref()),
         oggi: &chrono::Local::now().format("%Y-%m-%d").to_string(),
         costo: Parametri::VERI,
@@ -208,8 +231,15 @@ mod test {
     fn comandi() {
         assert_eq!(comando(&parole("genera-chiave")), Some(Comando::Genera(None)));
         assert_eq!(comando(&parole("genera-chiave --file x")), Some(Comando::Genera(Some("x".into()))));
-        assert_eq!(comando(&parole("verifica v3.1.0")), Some(Comando::Verifica("v3.1.0".into(), None)));
-        assert_eq!(comando(&parole("verifica v3.1.0 --evento e.json")), Some(Comando::Verifica("v3.1.0".into(), Some("e.json".into()))));
+        assert_eq!(comando(&parole("verifica v3.1.0")), Some(Comando::Verifica("v3.1.0".into(), None, None)));
+        assert_eq!(comando(&parole("verifica v3.1.0 --evento e.json")), Some(Comando::Verifica("v3.1.0".into(), Some("e.json".into()), None)));
+        let c40 = "0123456789abcdef0123456789abcdef01234567";
+        assert_eq!(comando(&parole(&format!("verifica v3.1.0 --commit {c40}"))), Some(Comando::Verifica("v3.1.0".into(), None, Some(c40.into()))));
+        for tutte in [format!("verifica v3.1.0 --evento e.json --commit {c40}"), format!("verifica v3.1.0 --commit {c40} --evento e.json")] {
+            assert_eq!(comando(&parole(&tutte)), Some(Comando::Verifica("v3.1.0".into(), Some("e.json".into()), Some(c40.into()))));
+        }
+        // Una variabile vuota nel workflow non deve voler dire «non guardare».
+        assert_eq!(comando(&["verifica".into(), "v3.1.0".into(), "--commit".into(), "".into()]), None);
         let v = Versione::leggi("3.1.0").unwrap();
         assert_eq!(comando(&parole("rilascia 3.1.0")), Some(Comando::Rilascia(v, None)));
         assert_eq!(comando(&parole("rilascia 3.1.0 --file k")), Some(Comando::Rilascia(v, Some("k".into()))));
@@ -220,7 +250,7 @@ mod test {
             assert_eq!(comando(&["rilascia".into(), no.into()]), None, "{no}");
             assert_eq!(comando(&["pubblica".into(), no.into()]), None, "{no}");
         }
-        for no in ["", "genera-chiave --file", "genera-chiave x", "genera-chiave --file x y", "genera-chiave --frase x", "verifica", "verifica a b", "verifica a --evento", "rilascia", "rilascia 3.1.0 --latest", "rilascia 3.1.0 --file", "pubblica", "pubblica 3.1.0 --latest", "pubblica 3.1.0 --rendi-latest x", "altro"] {
+        for no in ["", "genera-chiave --file", "genera-chiave x", "genera-chiave --file x y", "genera-chiave --frase x", "verifica", "verifica a b", "verifica a --evento", "verifica a --commit", "verifica a --commit HEAD", "verifica a --evento x --evento y", "verifica a --altro x", "rilascia", "rilascia 3.1.0 --latest", "rilascia 3.1.0 --file", "pubblica", "pubblica 3.1.0 --latest", "pubblica 3.1.0 --rendi-latest x", "altro"] {
             assert_eq!(comando(&parole(no)), None, "{no}");
         }
         // Una frase scritta per sbaglio fra gli argomenti non torna sullo schermo.
@@ -361,6 +391,35 @@ mod test {
         assert_eq!(c.detto(), "", "niente di rassicurante prima dell'errore");
     }
 
+    /// La CI dice il commit del tag: il manifest firmato deve venire da quello.
+    #[test]
+    fn commit_del_tag_e_del_manifest() {
+        use crate::strumenti::test::{ALTRO_COMMIT, COMMIT};
+        let p = rilascia::test::Prova::nuova();
+        p.rilascia().unwrap();
+        let dove = tempfile::tempdir().unwrap();
+        for (nome, byte) in &p.finto.mondo.borrow().github[0].file {
+            std::fs::write(dove.path().join(nome), byte).unwrap();
+        }
+        let con = |cartella: &Path, commit: &str, chiavi: &[[u8; 32]]| esegui(&["verifica".into(), cartella.into(), "--commit".into(), commit.into()], &ConsoleFinta::default(), &Finto::solo_tar(), chiavi);
+        assert_eq!(con(dove.path(), COMMIT, &p.chiavi), Ok(()));
+        assert!(con(dove.path(), ALTRO_COMMIT, &p.chiavi).is_err_and(|e| e.contains("un altro commit")));
+        // Un manifest che non dice il commit non basta.
+        let senza = tempfile::tempdir().unwrap();
+        verifica::test::metti(senza.path(), &verifica::test::rilascio("3.1.0"));
+        assert!(con(senza.path(), COMMIT, &[pubblica(&SEME)]).is_err());
+    }
+
+    #[test]
+    fn resti_forse_in_uso() {
+        let base = tempfile::tempdir().unwrap();
+        let resto = base.path().join(format!("isola-firma-{}", "0a".repeat(16)));
+        std::fs::create_dir(&resto).unwrap();
+        let c = ConsoleFinta::default();
+        di_resti(&c, base.path()).unwrap();
+        assert!(c.detto().contains("se non c'è un altro isola-firma aperto") && c.detto().contains(resto.to_str().unwrap()), "{}", c.detto());
+    }
+
     /// `assistente` non ha lo strumento né le sue cifrature, nemmeno attraverso un'altra dipendenza.
     #[test]
     fn isola_senza_lo_strumento() {
@@ -423,6 +482,7 @@ mod test {
         }
         assert!(script.contains("cargo run --release --locked -p firma-rilascio -- verifica \"$env:TAG\""), "{script}");
         assert!(!script.contains("${{"), "{script}");
+        assert!(script.contains("--commit \"$env:GITHUB_SHA\""), "{script}");
         assert_eq!(quante("TAG: ${{ github.ref_name }}"), 1);
     }
 

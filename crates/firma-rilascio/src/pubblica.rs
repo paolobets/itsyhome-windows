@@ -12,8 +12,10 @@
 //!
 //! `gh`, dalle pagine ufficiali lette il 28/12/2026: `release view --json` ha `isDraft`, `isPrerelease`,
 //! `targetCommitish`, `tagName`, `assets`, `url` (https://cli.github.com/manual/gh_release_view);
-//! `release edit` ha `--draft`, `--latest`, `--verify-tag` (https://cli.github.com/manual/gh_release_edit).
-//! Che `--latest=false` valga anche per `edit` la pagina non lo dice: a pubblicazione fatta si guarda.
+//! `release edit` ha `--draft`, `--latest`, `--tag`, `--verify-tag` (https://cli.github.com/manual/gh_release_edit).
+//! Dal suo sorgente (`pkg/cmd/release/edit/edit.go`, letto lo stesso giorno): `--verify-tag` guarda qualcosa
+//! solo insieme a `--tag`, e `--latest=false` diventa `make_latest=false`. La versione installata può essere
+//! diversa: a pubblicazione fatta si guarda.
 
 use crate::rilascia::{da_gh, percorso, repo_di_gh, Banco, Repo};
 use crate::strumenti::pulito;
@@ -132,24 +134,30 @@ pub fn pubblica(v: Versione, rendi_latest: bool, b: &Banco) -> Result<(), String
     }
     if origin.is_none() {
         // L'oggetto, e non il nome: si spinge il tag controllato qui sopra. Solo lui, e mai con la forza.
-        r.git(&["push", "origin", &format!("{oggetto}:{suo}")], "Spingere il tag")?;
+        r.git(&["push", "--no-follow-tags", "origin", &format!("{oggetto}:{suo}")], "Spingere il tag")?;
     }
     let dopo_il_tag = |e: String| format!("{e}\nIl tag {tag} è già su GitHub, la bozza non è pubblicata: capito il perché, ripeti isola-firma pubblica {v}.");
     let resto = || {
         if r.tag_su_origin(v)?.as_ref() != Some(&oggetto) {
             return Err(format!("Il tag {tag} su origin non è quello di qui."));
         }
-        if bozza(&r, v, &commit)? != prima {
+        let mut adesso = bozza(&r, v, &commit)?;
+        // L'indirizzo di una bozza è provvisorio: non dice che cosa contiene.
+        adesso.url.clone_from(&prima.url);
+        if adesso != prima {
             return Err("La bozza è cambiata mentre la verificavo: non pubblico.".to_owned());
         }
         impronte(&prima, &dove.0)
     };
     let mute = resto().map_err(dopo_il_tag)?;
     let latest = if rendi_latest { "--latest" } else { "--latest=false" };
-    r.gh(&["release", "edit", &tag, "--repo", &repo_di_gh(), "--draft=false", "--verify-tag", latest], "Pubblicare").map_err(dopo_il_tag)?;
+    r.gh(&["release", "edit", &tag, "--repo", &repo_di_gh(), "--draft=false", "--tag", &tag, "--verify-tag", latest], "Pubblicare")
+        // Un errore può arrivare anche dopo che GitHub l'ha pubblicata.
+        .map_err(|e| format!("{e}\nisola {v} può essere già pubblicata: guarda la pagina dei rilasci. Se è ancora una bozza, ripeti isola-firma pubblica {v}."))?;
 
     // È pubblicata: da qui si guarda e si dice soltanto.
-    match r.rilasci(v)?.as_slice() {
+    let adesso = r.rilasci(v).map_err(|e| format!("{e}\nisola {v} è pubblicata, ma non riesco a ricontrollarla: guarda la pagina dei rilasci, anche quale è «Latest»."))?;
+    match adesso.as_slice() {
         [uno] if !uno.is_draft && uno.is_latest == rendi_latest => {}
         [uno] if !uno.is_draft => return Err(format!("isola {v} è pubblicata, ma «Latest» non è come chiesto: sistemalo dalla pagina dei rilasci.")),
         _ => return Err(format!("GitHub non mostra isola {v} come pubblicata: guarda la pagina dei rilasci.")),
@@ -192,9 +200,9 @@ mod test {
         let ordine = ["gh release view", "gh release download", "tar -tf", "git push", "gh release edit"].map(|c| f.posto(c));
         assert!(ordine.is_sorted(), "{ordine:?} {:#?}", f.comandi.borrow());
         let comandi = f.comandi.borrow();
-        assert_eq!(comandi[f.posto("git push")], format!("git push origin {OGGETTO}:refs/tags/v3.1.0"));
+        assert_eq!(comandi[f.posto("git push")], format!("git push --no-follow-tags origin {OGGETTO}:refs/tags/v3.1.0"));
         assert_eq!(f.visti("git push"), 1);
-        assert_eq!(comandi[f.posto("gh release edit")], "gh release edit v3.1.0 --repo github.com/paolobets/itsyhome-windows --draft=false --verify-tag --latest=false");
+        assert_eq!(comandi[f.posto("gh release edit")], "gh release edit v3.1.0 --repo github.com/paolobets/itsyhome-windows --draft=false --tag v3.1.0 --verify-tag --latest=false");
         // L'ultima cosa prima di pubblicare è rileggere la bozza.
         assert!(comandi[f.posto("gh release edit") - 1].starts_with("gh release view"));
         assert!(comandi.iter().all(|c| !c.contains("--force") && !c.contains("+refs") && !c.contains("--tags")));
@@ -323,6 +331,43 @@ mod test {
         let p = con_bozza("3.1.0");
         p.finto.prima_di("gh release download", |m| m.github[0].giro += 1);
         assert!(fai(&p, false).is_err() && intatta(&p));
+    }
+
+    /// Il tag sparisce da GitHub all'ultimo momento: non se ne crea un altro.
+    #[test]
+    fn tag_sparito_prima_di_pubblicare() {
+        let p = con_bozza("3.1.0");
+        p.finto.prima_di("gh release edit", |m| m.tag_su_origin = None);
+        assert!(fai(&p, false).is_err());
+        assert!(p.finto.mondo.borrow().github[0].bozza);
+    }
+
+    /// Dopo l'ordine di pubblicare non si dice mai che non è pubblicata.
+    #[test]
+    fn risposta_persa_dopo_la_pubblicazione() {
+        // GitHub l'ha pubblicata, ma la risposta non è arrivata.
+        let p = con_bozza("3.1.0");
+        p.finto.prima_di("gh release edit", |m| m.github[0].bozza = false);
+        *p.finto.guasto.borrow_mut() = Some("gh release edit".into());
+        let errore = fai(&p, false).unwrap_err();
+        assert!(errore.contains("può essere già pubblicata") && errore.contains("guasto di prova") && !errore.contains("non è pubblicata"), "{errore}");
+        // Pubblicata, e poi non si riesce a rileggere l'elenco.
+        let buona = con_bozza("3.1.0");
+        fai(&buona, false).unwrap();
+        let ultimo = buona.finto.comandi.borrow().len() - 1;
+        assert!(buona.finto.comandi.borrow()[ultimo].starts_with("gh release list"));
+        let p = con_bozza("3.1.0");
+        p.finto.guasto_al.set(Some(ultimo));
+        let errore = fai(&p, false).unwrap_err();
+        assert!(errore.contains("isola 3.1.0 è pubblicata") && errore.contains("guasto di prova"), "{errore}");
+    }
+
+    /// L'indirizzo di una bozza è provvisorio: se cambia non è un'altra bozza.
+    #[test]
+    fn indirizzo_della_bozza_cambiato() {
+        let p = con_bozza("3.1.0");
+        p.finto.prima_di("git push", |m| m.github[0].indirizzo = "https://github.com/x/releases/tag/untagged-2".into());
+        assert_eq!(fai(&p, false), Ok(()));
     }
 
     /// Il tag è andato, la pubblicazione no: si ripete, e il tag non si spinge due volte.

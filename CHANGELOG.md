@@ -9,6 +9,14 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 > **Nota sul trasporto di M3.** Le sezioni «Task 1», «Task 2», «Task 4», «Task 6» e «Task 7» qui sotto raccontano il primo giro, con hook HTTP su `127.0.0.1`, porta, codice segreto, variabile `ISOLA_HOOK_TOKEN`, `assistente --barra-stato` e «Rigenera il codice». **Nulla di tutto ciò è mai stato rilasciato**: i Task 7A/7B (18/11) lo hanno sostituito con l'aiutante `isola-hook.exe` e un tubo con nome riservato all'utente (spec M3 §10). Le sezioni restano come storia.
 
+### Fixed (H4, Task 7, giro 1)
+- **Skia si confronta con un'impronta scritta nel repository**: la compilazione la scarica già pronta e nessuno la controllava. Ora, se l'archivio non è proprio quello atteso, `rilascia` si ferma prima della frase. Si ferma anche con un `.curlrc` o un `_curlrc`.
+- **Niente percorsi di questo PC negli eseguibili**: quelli della cartella utente, di cargo, di rustup e della compilazione si sostituiscono, e se in un eseguibile ne resta uno non si firma.
+- **`rilascia`** mostra versione, commit e note prima della frase; rifiuta note con segni di Markdown o collegamenti e una pagina troppo lunga; vuole uno strumento compilato dagli stessi sorgenti del commit; toglie anche un worktree creato a metà.
+- **`pubblica`** dopo l'ordine di pubblicare non dice più che isola non è pubblicata, se non lo sa; non lascia che GitHub crei un tag che manca; spinge solo il suo tag; non si ferma se cambia solo l'indirizzo della bozza.
+- **`verifica --commit`**: la CI controlla che il manifest firmato venga dal commit del tag.
+- **Un programma esterno che non risponde** viene fermato dopo un tempo massimo.
+
 ### Added (H4, Task 7: bozza, pubblicazione e verifica in CI)
 - **`isola-firma rilascia 3.X.Y`** prepara un rilascio: prima controlla ramo, modifiche, versione, CHANGELOG, tag, rilasci e prove di GitHub, chiave e configurazione di cargo; poi compila il commit da zero in una copia temporanea, controlla lo zip, chiede la frase, firma, verifica e crea il tag in locale e una bozza su GitHub. Se si ferma toglie solo ciò che ha creato.
 - **`isola-firma pubblica 3.X.Y`** chiede conferma, riscarica la bozza e la verifica, controlla che venga dal commit del tag, spinge il tag e pubblica. «Latest» resta la v2.1.2, se non si chiede `--rendi-latest`.

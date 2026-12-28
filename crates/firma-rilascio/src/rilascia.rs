@@ -4,7 +4,9 @@
 //! **Prima tutti i controlli**, poi la compilazione, e solo alla fine la frase segreta: la chiave è aperta
 //! il tempo di una firma. Tutto viene dal commit, non dalla cartella di lavoro: versione, note, chiavi
 //! pubbliche, `LEGGIMI.txt` e sorgenti, questi in un worktree temporaneo con una cartella di compilazione
-//! nuova. Prima della domanda sulla frase worktree e compilazione sono già stati tolti: con Ctrl+C in quel
+//! nuova. Dal lock vengono le dipendenze, e fuori da tutti e due resta solo l'archivio di Skia, confrontato con
+//! un'impronta scritta qui (`esterni.rs`). Gli eseguibili non devono contenere percorsi di questo PC
+//! (`percorsi.rs`). Prima della domanda sulla frase worktree e compilazione sono già stati tolti: con Ctrl+C in quel
 //! punto resta solo una cartella temporanea coi file del rilascio.
 //!
 //! **Se qualcosa non riesce** si toglie solo ciò che questo giro ha creato: il worktree, la cartella
@@ -23,6 +25,8 @@
 use crate::chiave::{self, Parametri};
 use crate::console::Console;
 use crate::deposito;
+use crate::esterni::{self, Archivio};
+use crate::percorsi::{rimappatura, trovato, Privato};
 use crate::strumenti::{chiedi, pulito, testo, Programma, Strumenti};
 use crate::verifica::{self, Temporanea};
 use aggiornamento::{nome_zip, ripulite, Versione, FILE, FIRMA, MANIFEST, NOTE_MASSIME, REPO, TETTO_FILE, TETTO_TOTALE};
@@ -36,6 +40,21 @@ const MINIMA: &str = "3.0.0";
 pub const LEGGIMI: &str = "LEGGIMI.txt";
 const FILE_LEGGIMI: &str = "crates/firma-rilascio/LEGGIMI.txt";
 const FILE_CHIAVI: &str = "crates/aggiornamento/src/chiavi.rs";
+/// Lo strumento com'era quando è stato compilato: chi ne ha uno di prima firmerebbe con regole vecchie.
+const SORGENTI: [(&str, &str); 10] = [
+    ("crates/firma-rilascio/src/chiave.rs", include_str!("chiave.rs")),
+    ("crates/firma-rilascio/src/console.rs", include_str!("console.rs")),
+    ("crates/firma-rilascio/src/deposito.rs", include_str!("deposito.rs")),
+    ("crates/firma-rilascio/src/esterni.rs", include_str!("esterni.rs")),
+    ("crates/firma-rilascio/src/main.rs", include_str!("main.rs")),
+    ("crates/firma-rilascio/src/percorsi.rs", include_str!("percorsi.rs")),
+    ("crates/firma-rilascio/src/pubblica.rs", include_str!("pubblica.rs")),
+    ("crates/firma-rilascio/src/rilascia.rs", include_str!("rilascia.rs")),
+    ("crates/firma-rilascio/src/strumenti.rs", include_str!("strumenti.rs")),
+    ("crates/firma-rilascio/src/verifica.rs", include_str!("verifica.rs")),
+];
+/// La sezione del CHANGELOG, in caratteri: è una pagina per chi installa, e GitHub ne rifiuta una enorme.
+const PAGINA_MASSIMA: usize = 20_000;
 /// Quante volte si può sbagliare la frase: prima c'è stata una compilazione lunga.
 const TENTATIVI: usize = 3;
 
@@ -52,6 +71,12 @@ pub struct Banco<'a> {
     pub temporanei: &'a Path,
     /// Le configurazioni di cargo fuori dal repository (`strumenti::config_di_cargo`).
     pub config: &'a [PathBuf],
+    /// Le configurazioni di `curl` (`esterni::config_di_curl`).
+    pub curl: &'a [PathBuf],
+    /// Le cartelle di questo PC che negli eseguibili non devono comparire.
+    pub privati: &'a [Privato],
+    /// L'archivio di Skia che la compilazione deve scaricare.
+    pub skia: &'a Archivio<'a>,
     /// `AAAA-MM-GG`.
     pub oggi: &'a str,
     pub costo: Parametri,
@@ -69,7 +94,7 @@ pub fn repo_di_gh() -> String {
 }
 
 /// Il nome completo di un oggetto di git.
-fn oggetto(testo: String, che_cosa: &str) -> Result<String, String> {
+pub fn oggetto(testo: String, che_cosa: &str) -> Result<String, String> {
     let esadecimale = |b: u8| b.is_ascii_digit() || (b'a'..=b'f').contains(&b);
     if ![40, 64].contains(&testo.len()) || !testo.bytes().all(esadecimale) {
         return Err(format!("{che_cosa}: git ha risposto con qualcosa che non è un commit."));
@@ -128,8 +153,13 @@ impl<'a> Repo<'a> {
     /// Le chiavi pubbliche del commit sono quelle di questo eseguibile: la verifica della propria firma vale
     /// per l'isola che esce, e non per una compilata prima di una rotazione.
     pub fn stesse_chiavi(&self, commit: &str) -> Result<(), String> {
-        if self.file(commit, FILE_CHIAVI)? != include_str!("../../aggiornamento/src/chiavi.rs").replace("\r\n", "\n") {
-            return Err(format!("Questo isola-firma ha un {FILE_CHIAVI} diverso da quello del commit: ricompilalo da lì."));
+        self.stesso(commit, FILE_CHIAVI, include_str!("../../aggiornamento/src/chiavi.rs"))
+    }
+
+    /// `percorso` nel commit è `mio`, cioè quello con cui è compilato questo eseguibile.
+    fn stesso(&self, commit: &str, percorso: &str, mio: &str) -> Result<(), String> {
+        if self.file(commit, percorso)? != mio.replace("\r\n", "\n") {
+            return Err(format!("Questo isola-firma ha un {percorso} diverso da quello del commit: ricompilalo da lì."));
         }
         Ok(())
     }
@@ -192,6 +222,9 @@ fn controlla(v: Versione, r: &Repo) -> Result<Piano, String> {
         return Err(format!("Nel Cargo.toml di assistente la versione è {}, non {v}.", sua.map_or("illeggibile".to_owned(), |s| s.to_string())));
     }
     let novita = sezione(&r.file(&commit, "CHANGELOG.md")?, v).ok_or_else(|| format!("Nel CHANGELOG manca la sezione «## [{v}]»."))?;
+    if novita.chars().count() > PAGINA_MASSIMA {
+        return Err(format!("Nel CHANGELOG la sezione «## [{v}]» è troppo lunga per la pagina del rilascio: al più {PAGINA_MASSIMA} caratteri, scritti per chi installa."));
+    }
     let note = presentazione(&novita)?;
     if !r.git(&["tag", "--list", &tag], "Cercare il tag")?.is_empty() {
         return Err(format!("Il tag {tag} c'è già in locale. Se è di un giro interrotto e su GitHub non c'è la sua bozza, toglilo con: git tag -d {tag}"));
@@ -211,9 +244,14 @@ fn controlla(v: Versione, r: &Repo) -> Result<Piano, String> {
         return Err(format!("La chiave pubblica di {} non è in chiavi.rs: isola rifiuterebbe questo rilascio.", r.b.chiave.display()));
     }
     r.stesse_chiavi(&commit)?;
-    if !r.b.config.is_empty() {
-        let quali: Vec<String> = r.b.config.iter().map(|c| c.display().to_string()).collect();
-        return Err(format!("Fuori dal repository c'è una configurazione di cargo che cambierebbe la compilazione: spostala e ripeti.\n  {}", quali.join("\n  ")));
+    for (percorso, mio) in SORGENTI {
+        r.stesso(&commit, percorso, mio)?;
+    }
+    for (di, file) in [("cargo", r.b.config), ("curl", r.b.curl)] {
+        if !file.is_empty() {
+            let quali: Vec<String> = file.iter().map(|c| c.display().to_string()).collect();
+            return Err(format!("Fuori dal repository c'è una configurazione di {di} che cambierebbe la compilazione: spostala e ripeti.\n  {}", quali.join("\n  ")));
+        }
     }
     let leggimi = r.file(&commit, FILE_LEGGIMI)?;
     Ok(Piano { commit, novita, note, leggimi })
@@ -236,14 +274,20 @@ fn sezione(changelog: &str, v: Versione) -> Option<String> {
     Some(testo.join("\n").trim().to_owned())
 }
 
-/// Le note per isola: il primo capoverso della sezione, che deve essere testo semplice. Sono quelle che
-/// isola mostra, già ripulite come farebbe lei.
+/// Le note per isola: il primo capoverso della sezione, che deve essere testo semplice. Isola lo mostra
+/// com'è: segni di Markdown, collegamenti e caratteri invisibili si rifiutano invece di toglierli in silenzio.
 fn presentazione(novita: &str) -> Result<String, String> {
     let primo: Vec<&str> = novita.lines().take_while(|r| !r.trim().is_empty() && !r.starts_with(['#', '-', '*'])).collect();
-    let primo = primo.join(" ");
+    // «1. voce», «2) voce», «+ voce».
+    let una_voce = |r: &str| {
+        let resto = r.trim_start().trim_start_matches(|c: char| c.is_ascii_digit());
+        resto.starts_with("+ ") || resto.len() < r.trim_start().len() && (resto.starts_with(". ") || resto.starts_with(") "))
+    };
+    let segni = primo.iter().any(|r| una_voce(r) || r.contains(['*', '_', '`', '[', ']', '<', '>', '|']));
+    let primo = primo.iter().flat_map(|r| r.split_whitespace()).collect::<Vec<_>>().join(" ");
     let note = ripulite(&primo);
-    if note.is_empty() || primo.chars().count() > NOTE_MASSIME {
-        return Err(format!("Nel CHANGELOG, subito sotto il titolo della versione, serve una riga di testo semplice, al più {NOTE_MASSIME} caratteri: è quella che isola mostra."));
+    if note.is_empty() || segni || note != primo || primo.chars().count() > NOTE_MASSIME {
+        return Err(format!("Nel CHANGELOG, subito sotto il titolo della versione, serve una riga di testo semplice, al più {NOTE_MASSIME} caratteri, senza segni di Markdown né collegamenti: è quella che isola mostra."));
     }
     Ok(note)
 }
@@ -281,6 +325,7 @@ fn ci_verde(r: &Repo, commit: &str) -> Result<(), String> {
 struct Fatto {
     radice: PathBuf,
     temporanea: Option<Temporanea>,
+    /// Da togliere, se c'è: si segna prima di crearlo, perché può nascere anche con un errore.
     worktree: Option<String>,
     /// Nome e oggetto.
     tag: Option<(String, String)>,
@@ -292,6 +337,13 @@ impl Fatto {
         chiedi(b.strumenti, Programma::Git, &["worktree", "remove", &dove], &self.radice, "Togliere il worktree")
             .map(drop)
             .map_err(|e| format!("{e} La cartella {dove} la tolgo io; git la dimentica con: git worktree prune"))
+    }
+
+    /// Se git conosce un worktree nella cartella di questo giro; nel dubbio sì. Si guarda solo il suo nome,
+    /// che è a caso: il resto del percorso git lo può scrivere in un altro modo.
+    fn worktree_registrato(&self, b: &Banco) -> bool {
+        let Some(nome) = self.temporanea.as_ref().and_then(|t| t.0.file_name()).and_then(|n| n.to_str()) else { return false };
+        testo(b.strumenti, Programma::Git, &["worktree", "list", "--porcelain"], &self.radice, "Guardare i worktree").map_or(true, |t| t.contains(nome))
     }
 
     /// Toglie tutto e dice com'è andata.
@@ -306,10 +358,11 @@ impl Fatto {
             };
         }
         if self.worktree.is_some() {
-            detto += &match self.togli_worktree(b) {
-                Ok(()) => "\nHo tolto il worktree.".to_owned(),
-                Err(e) => format!("\n{e}"),
-            };
+            match self.togli_worktree(b) {
+                Ok(()) => detto += "\nHo tolto il worktree.",
+                Err(_) if !self.worktree_registrato(b) => {}
+                Err(e) => detto += &format!("\n{e}"),
+            }
         }
         detto
     }
@@ -364,7 +417,7 @@ pub fn rilascia(v: Versione, b: &Banco) -> Result<(), String> {
     for f in &bozza.file {
         dici(format!("  {} ({} byte) {}", f.nome, f.dimensione, f.sha256))?;
     }
-    dici(format!("Guardala, e poi: isola-firma pubblica {v}"))?;
+    dici(format!("Guardala, ma non pubblicarla da lì: salterebbe l'ultima verifica e potrebbe diventare «Latest». Poi: isola-firma pubblica {v}"))?;
     dici(format!("Per rinunciare: cancella la bozza su GitHub e togli il tag con: git tag -d {}", v.tag()))
 }
 
@@ -381,19 +434,28 @@ fn prepara(v: Versione, b: &Banco, fatto: &mut Fatto) -> Result<Bozza, String> {
     }
 
     let dove = percorso(&sorgenti)?;
-    r.git(&["worktree", "add", "--detach", dove, &piano.commit], "Copiare il commit")?;
     fatto.worktree = Some(dove.to_owned());
+    r.git(&["worktree", "add", "--detach", dove, &piano.commit], "Copiare il commit")?;
     let compila = ["build", "--release", "--locked", "-p", "assistente", "-p", "gestione", "-p", "claude-hook", "--target-dir", percorso(&compilati)?];
-    chiedi(b.strumenti, Programma::Cargo, &compila, &sorgenti, "Compilare")?;
+    let mut privati = b.privati.to_vec();
+    privati.push(Privato { nome: "la cartella temporanea", al_posto: "/isola", percorso: base.clone() });
+    crate::strumenti::compila(b.strumenti, &compila, &sorgenti, &rimappatura(&privati)?, "Compilare")?;
     // Uno script di compilazione non deve aver cambiato i sorgenti.
     let stato = testo(b.strumenti, Programma::Git, &["status", "--porcelain=v1", "-z", "--untracked-files=normal"], &sorgenti, "Ricontrollare i sorgenti")?;
     if !stato.is_empty() {
         return Err("La compilazione ha cambiato i sorgenti: quello che ne è uscito non è il commit.".to_owned());
     }
 
+    esterni::controlla(&compilati, b.skia)?;
+
+    // I sorgenti si compilano dal worktree: il repository non dovrebbe comparire in nessun modo.
+    privati.push(Privato { nome: "il repository", al_posto: "", percorso: r.radice.clone() });
     let mut voci = Vec::new();
     for nome in FILE {
         let byte = leggi(&compilati.join("release").join(nome))?;
+        if let Some(quale) = trovato(&byte, &privati)? {
+            return Err(format!("In {nome} c'è ancora un percorso di questo PC ({quale}): chiunque lo leggerebbe. Non firmo."));
+        }
         voci.push(Voce::di(nome, &byte));
         for c in [&per_zip, &pronti] {
             scrivi(&c.join(nome), &byte)?;
@@ -434,6 +496,7 @@ fn prepara(v: Versione, b: &Banco, fatto: &mut Fatto) -> Result<Bozza, String> {
     let attesi: Vec<_> = voci.iter().map(|f| (f.nome.as_str(), f.dimensione, f.sha256.clone())).collect();
     verifica::zip(b.strumenti, &pronti, &zip, &attesi, Some(piano.leggimi.as_bytes()))?;
 
+    b.console.dici(&format!("Sto per firmare isola {v}, commit {}. Può saltarci chi ha almeno la {MINIMA}. Le note che isola mostrerà:\n  {}", piano.commit, piano.note))?;
     let firma = firma(v, b, &manifest)?;
     scrivi(&pronti.join(MANIFEST), &manifest)?;
     scrivi(&pronti.join(FIRMA), firma.as_bytes())?;
@@ -501,7 +564,7 @@ pub(crate) mod test {
     use crate::chiave::test::{contiene, FRASE};
     use crate::chiave::{cifra, ChiavePrivata};
     use crate::console::test::ConsoleFinta;
-    use crate::strumenti::test::{sei_nomi, zip_finto, Finto, Mondo, SuGitHub, ALTRO_COMMIT, COMMIT, OGGETTO};
+    use crate::strumenti::test::{sei_nomi, zip_finto, Finto, Mondo, SuGitHub, ALTRO_COMMIT, ARCHIVIO, COMMIT, OGGETTO};
     use serde_json::json;
     use tempfile::TempDir;
 
@@ -519,6 +582,8 @@ pub(crate) mod test {
         pub console: ConsoleFinta,
         pub chiavi: Vec<[u8; 32]>,
         pub config: Vec<PathBuf>,
+        pub curl: Vec<PathBuf>,
+        privati: Vec<Privato>,
         file_della_chiave: Vec<u8>,
     }
 
@@ -541,7 +606,10 @@ pub(crate) mod test {
             ] {
                 mondo.commit.insert(nome.to_owned(), testo.as_bytes().to_vec());
             }
-            Prova { finto: Finto::nuovo(mondo), console: ConsoleFinta::con(&[FRASE]), chiavi: vec![k.pubblica()], config: Vec::new(), file_della_chiave, base }
+            mondo.commit.extend(SORGENTI.map(|(nome, testo)| (nome.to_owned(), testo.into())));
+            let privati = [("il profilo", "/profilo", "utente"), ("CARGO_HOME", "/cargo", "utente/.cargo")];
+            let privati = privati.map(|(nome, al_posto, dove)| Privato { nome, al_posto, percorso: base.path().join("altro").join(dove.split('/').collect::<PathBuf>()) }).into();
+            Prova { finto: Finto::nuovo(mondo), console: ConsoleFinta::con(&[FRASE]), chiavi: vec![k.pubblica()], config: Vec::new(), curl: Vec::new(), privati, file_della_chiave, base }
         }
 
         pub fn temporanei(&self) -> PathBuf {
@@ -553,6 +621,7 @@ pub(crate) mod test {
         }
 
         pub fn al_banco(&self, fai: impl FnOnce(&Banco) -> Result<(), String>) -> Result<(), String> {
+            let impronta = verifica::esadecimale(&verifica::sha256(ARCHIVIO.1));
             fai(&Banco {
                 strumenti: &self.finto,
                 console: &self.console,
@@ -561,6 +630,9 @@ pub(crate) mod test {
                 chiave: &self.chiave(),
                 temporanei: &self.temporanei(),
                 config: &self.config,
+                curl: &self.curl,
+                privati: &self.privati,
+                skia: &Archivio { nome: ARCHIVIO.0, dimensione: ARCHIVIO.1.len() as u64, sha256: &impronta },
                 oggi: "2026-12-28",
                 costo: PROVA,
             })
@@ -582,7 +654,7 @@ pub(crate) mod test {
     }
 
     fn github(bozza: bool) -> SuGitHub {
-        SuGitHub { tag: "v3.1.0".into(), bozza, anteprima: false, commit: COMMIT.into(), latest: false, file: Vec::new(), giro: 0, impronte: true }
+        SuGitHub { tag: "v3.1.0".into(), bozza, anteprima: false, commit: COMMIT.into(), latest: false, indirizzo: String::new(), file: Vec::new(), giro: 0, impronte: true }
     }
 
     fn corsa(stato: &str, esito: &str, commit: &str, evento: &str) -> serde_json::Value {
@@ -621,6 +693,10 @@ pub(crate) mod test {
             ("file che non è una chiave", "Non è un file di chiave", Box::new(|p| std::fs::write(p.chiave(), "x").unwrap())),
             ("strumento di un altro commit", "ricompilalo", m(|m| drop(m.commit.insert(FILE_CHIAVI.into(), b"pub const CHIAVI: &[[u8; 32]] = &[[1; 32]];\n".to_vec())))),
             ("configurazione di cargo", "configurazione di cargo", Box::new(|p| p.config.push("C:/altrove/.cargo/config.toml".into()))),
+            ("configurazione di curl", "configurazione di curl", Box::new(|p| p.curl.push("C:/altrove/_curlrc".into()))),
+            ("strumento di prima", "ricompilalo", m(|m| m.commit.get_mut("crates/firma-rilascio/src/rilascia.rs").unwrap().extend(b"\n// una MINIMA piu' alta"))),
+            ("pagina troppo lunga", "troppo lunga", m(|m| drop(m.commit.insert("CHANGELOG.md".into(), format!("## [3.1.0]\n\nUna riga.\n\n{}", "- x\n".repeat(6_000)).into())))),
+            ("note col grassetto", "riga di testo semplice", changelog("## [3.1.0]\n\nOra e' **veloce**.\n")),
             ("senza LEGGIMI", "Leggere crates/firma-rilascio/LEGGIMI.txt", m(|m| drop(m.commit.remove(FILE_LEGGIMI)))),
         ];
         for (caso, frase, guasta) in casi {
@@ -759,28 +835,156 @@ pub(crate) mod test {
         assert_eq!(p.finto.mondo.borrow().tag.as_ref().unwrap().0, ALTRO_COMMIT);
     }
 
-    /// Ogni comando dopo i controlli, uno per volta: l'errore si vede e di nostro non resta niente.
+    /// Ogni sorgente dello strumento è confrontato col commit, anche uno aggiunto domani.
+    #[test]
+    fn strumento_del_commit() {
+        let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+        for voce in std::fs::read_dir(src).unwrap() {
+            let nome = voce.unwrap().file_name().into_string().unwrap();
+            let p = Prova::nuova();
+            p.mondo(|m| m.commit.get_mut(&format!("crates/firma-rilascio/src/{nome}")).unwrap_or_else(|| panic!("{nome}")).push(b' '));
+            let errore = p.rilascia().unwrap_err();
+            assert!(errore.contains("ricompilalo") && errore.contains(&nome), "{nome}: {errore}");
+        }
+        // Con gli a capo di Windows è lo stesso file.
+        let p = Prova::nuova();
+        p.mondo(|m| {
+            let f = m.commit.get_mut("crates/firma-rilascio/src/main.rs").unwrap();
+            *f = String::from_utf8(f.clone()).unwrap().replace("\r\n", "\n").replace('\n', "\r\n").into();
+        });
+        assert_eq!(p.rilascia(), Ok(()));
+    }
+
+    /// L'archivio di Skia si guarda dopo la compilazione e prima della frase.
+    #[test]
+    fn archivio_di_skia_estraneo() {
+        let dove = |n: &str, nome: &str| format!("release/build/skia-bindings/{n}/out/.cache/{nome}");
+        for (caso, archivi) in [
+            ("nessuno", vec![]),
+            ("sostituito", vec![(dove("1", ARCHIVIO.0), b"le librerie di skiA".to_vec())]),
+            ("altro nome", vec![(dove("1", "skia-binaries-altro.tar.gz"), ARCHIVIO.1.to_vec())]),
+            ("due", vec![(dove("1", ARCHIVIO.0), ARCHIVIO.1.to_vec()), (dove("2", ARCHIVIO.0), ARCHIVIO.1.to_vec())]),
+        ] {
+            let p = Prova::nuova();
+            p.mondo(|m| m.archivi = archivi);
+            let errore = p.rilascia().err().unwrap_or_default();
+            assert!(errore.contains("Skia"), "{caso}: {errore}");
+            assert!(p.finto.visti("cargo") == 1 && p.console.domande.borrow().is_empty() && p.pulito(), "{caso}");
+        }
+    }
+
+    /// Un percorso di questo PC in uno dei tre eseguibili: niente firma, e l'errore non lo ripete.
+    #[test]
+    fn percorsi_mai_firmati() {
+        for (dove, nome) in [("altro/utente/x.rs", "il profilo"), ("altro/utente/.cargo/registry/x.rs", "profilo"), ("repo/crates/x.rs", "il repository")] {
+            for (n, file) in FILE.iter().enumerate() {
+                let p = Prova::nuova();
+                let scritto = p.base.path().join(dove).to_str().unwrap().to_owned();
+                p.mondo(|m| m.prodotti[n].extend(scritto.as_bytes()));
+                let errore = p.rilascia().err().unwrap_or_default();
+                assert!(errore.contains(file) && errore.contains(nome), "{dove} {file}: {errore}");
+                assert!(!errore.contains(p.base.path().to_str().unwrap()), "{errore}");
+                assert!(p.console.domande.borrow().is_empty() && p.pulito(), "{dove} {file}");
+            }
+        }
+        let p = Prova::nuova();
+        p.mondo(|m| m.scrive_la_cartella = true);
+        let errore = p.rilascia().err().unwrap_or_default();
+        assert!(errore.contains("la cartella temporanea") && p.console.domande.borrow().is_empty(), "{errore}");
+    }
+
+    /// Le opzioni per `rustc`: le cartelle private e quella del giro, che è la più specifica.
+    #[test]
+    fn percorsi_rimappati() {
+        let p = Prova::nuova();
+        p.rilascia().unwrap();
+        let opzioni = p.finto.opzioni.borrow()[0].clone();
+        let regole: Vec<&str> = opzioni.split('\x1f').collect();
+        assert!(regole.iter().all(|r| r.starts_with("--remap-path-prefix=")), "{regole:?}");
+        let altro = p.base.path().join("altro").join("utente");
+        assert!(regole.contains(&format!("--remap-path-prefix={}=/profilo", altro.display()).as_str()), "{regole:?}");
+        assert!(regole.contains(&format!("--remap-path-prefix={}=/cargo", altro.join(".cargo").display()).as_str()), "{regole:?}");
+        let del_giro = regole.iter().filter(|r| r.ends_with("=/isola") && r.contains("isola-firma-")).count();
+        assert!(del_giro >= 1, "{regole:?}");
+    }
+
+    /// Ciò che si firma si vede prima di scrivere la frase.
+    #[test]
+    fn note_mostrate_prima_della_frase() {
+        let p = Prova::nuova();
+        p.console.frasi.borrow_mut().clear();
+        assert!(p.rilascia().is_err());
+        let detto = p.console.detto();
+        for serve in ["Rispondi a Claude dall'isola. Storico delle attività.", "3.1.0", MINIMA, COMMIT] {
+            assert!(detto.contains(serve), "{serve}: {detto}");
+        }
+    }
+
+    /// `git worktree add` che non riesce dopo averlo creato: anche quello si toglie.
+    #[test]
+    fn worktree_creato_a_meta() {
+        let p = Prova::nuova();
+        p.mondo(|m| m.worktree_a_meta = true);
+        let errore = p.rilascia().unwrap_err();
+        assert!(errore.contains("post-checkout") && errore.contains("Ho tolto il worktree"), "{errore}");
+        assert!(p.pulito());
+        // Non si lascia togliere: si dice come fare.
+        let p = Prova::nuova();
+        p.mondo(|m| m.worktree_a_meta = true);
+        *p.finto.guasto.borrow_mut() = Some("git worktree remove".into());
+        let errore = p.rilascia().unwrap_err();
+        assert!(errore.contains("post-checkout") && errore.contains("git worktree prune"), "{errore}");
+        // Mai creato: niente da dire.
+        let p = Prova::nuova();
+        *p.finto.guasto.borrow_mut() = Some("git worktree add".into());
+        let errore = p.rilascia().unwrap_err();
+        assert!(errore.contains("guasto di prova") && !errore.contains("prune") && !errore.contains("not a working tree"), "{errore}");
+        assert!(p.pulito());
+    }
+
+    /// Le istruzioni che il proprietario deve trovare.
+    #[test]
+    fn istruzioni_di_rilascio() {
+        let testo = include_str!("../../../docs/RILASCIO.md");
+        for serve in ["Non pubblicarla dal sito", "non rinominare", "SKIA_BINDINGS", "--remap-path-prefix", "salta il rilascio di passaggio", ".curlrc"] {
+            assert!(testo.contains(serve), "{serve}");
+        }
+        let p = Prova::nuova();
+        p.rilascia().unwrap();
+        assert!(p.console.detto().contains("non pubblicarla da lì"), "{}", p.console.detto());
+    }
+
+    /// Ogni comando dopo i controlli, uno per volta e al suo posto: l'errore si vede e di nostro non resta
+    /// niente.
     #[test]
     fn fallimento_in_ogni_punto_pulisce() {
         let buona = Prova::nuova();
         buona.rilascia().unwrap();
+        let comandi = buona.finto.comandi.borrow();
         let da = buona.finto.posto("git worktree add");
-        let mut visti = 0;
-        for comando in &buona.finto.comandi.borrow()[da..] {
-            let inizio: String = comando.split(' ').take(3).collect::<Vec<_>>().join(" ");
-            if inizio == "git worktree remove" {
+        assert_eq!(comandi.len() - da, 18, "{comandi:#?}");
+        let mut dopo_la_frase = 0;
+        for (n, comando) in comandi.iter().enumerate().skip(da) {
+            if comando.starts_with("git worktree remove") {
                 continue; // sotto
             }
             let p = Prova::nuova();
-            *p.finto.guasto.borrow_mut() = Some(if inizio.starts_with("cargo") { "cargo".into() } else { inizio.clone() });
+            p.finto.guasto_al.set(Some(n));
             let errore = p.rilascia().unwrap_err();
-            assert!(errore.contains("guasto di prova"), "{inizio}: {errore}");
-            if inizio != "git rev-parse --verify" {
-                assert!(p.pulito(), "{inizio}");
+            assert!(errore.contains("guasto di prova"), "{n} {comando}: {errore}");
+            let suoi = p.finto.comandi.borrow();
+            assert_eq!(suoi[n].split(' ').take(3).collect::<Vec<_>>(), comando.split(' ').take(3).collect::<Vec<_>>());
+            assert_eq!(p.finto.visti("gh release create"), usize::from(comando.starts_with("gh")), "{n} {comando}");
+            dopo_la_frase += p.console.domande.borrow().len();
+            if comando.starts_with("git rev-parse --verify refs/tags/") {
+                // Non si sa quale oggetto togliere: il tag resta, e si dice come fare.
+                assert!(errore.contains("git tag -d v3.1.0") && p.finto.mondo.borrow().tag.is_some(), "{errore}");
+                p.mondo(|m| m.tag = None);
             }
-            visti += 1;
+            assert!(p.pulito(), "{n} {comando}");
         }
-        assert!(visti >= 14, "{visti}");
+        // I cinque `tar` dell'autoverifica, il tag, la sua lettura e la bozza.
+        assert_eq!(dopo_la_frase, 8);
         // Il worktree che non si toglie non ferma il rilascio: la cartella va via lo stesso, e si dice.
         let p = Prova::nuova();
         *p.finto.guasto.borrow_mut() = Some("git worktree remove".into());
@@ -789,7 +993,7 @@ pub(crate) mod test {
         assert_eq!(std::fs::read_dir(p.temporanei()).unwrap().count(), 0);
         // Il terminale chiuso a bozza fatta: errore, ma il tag serve ancora.
         let mut p = Prova::nuova();
-        p.console.chiusa_dopo = Some(2);
+        p.console.chiusa_dopo = buona.console.righe.borrow().iter().position(|r| r.starts_with("La bozza"));
         assert!(p.rilascia().is_err());
         assert!(p.finto.mondo.borrow().tag.is_some() && p.finto.mondo.borrow().github.len() == 1);
     }
@@ -920,6 +1124,11 @@ pub(crate) mod test {
         assert_eq!(sua("## [3.1.0]\nSubito sotto.\n### Added\n- x").as_deref(), Some("Subito sotto."));
         assert_eq!(sua(&format!("## [3.1.0]\n\n{}\n", "è".repeat(500))).map(|n| n.chars().count()), Some(500));
         assert_eq!(sua(&format!("## [3.1.0]\n\n{}\n", "è".repeat(501))), None);
+        // Segni che isola mostrerebbe come sono, e ciò che toglierebbe in silenzio.
+        for no in ["Ora è **veloce**.", "> Citazione", "1. Una voce", "2) Una voce", "+ una voce", "Usa `isola`.", "Vedi [qui](x).", "<b>Ora</b>", "| a | b |", "Una _cosa_ nuova", "Novità: https://example.com/x per tutti", "Con un carattere\u{200b} invisibile"] {
+            assert_eq!(sua(&format!("## [3.1.0]\n\n{no}\n")), None, "{no}");
+        }
+        assert_eq!(sua("## [3.1.0]\n\nSi avvia in 1.5 secondi,  e 2 volte su 3 prima (davvero).\n").as_deref(), Some("Si avvia in 1.5 secondi, e 2 volte su 3 prima (davvero)."));
         assert_eq!(sua("## [3.1.0]\n## [3.0.0]\n\nLa prima.\n"), None, "le note di un'altra versione");
         assert_eq!(sezione(NOVITA, versione()).unwrap(), "Rispondi a Claude dall'isola.\nStorico delle attività.\n\n### Added\n- **Una cosa**.");
     }
