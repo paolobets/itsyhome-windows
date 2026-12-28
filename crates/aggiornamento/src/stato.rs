@@ -9,6 +9,7 @@ use crate::versione::Versione;
 use serde::de::{DeserializeOwned, Deserializer, Error};
 use serde::{Deserialize, Serialize, Serializer};
 use serde_json::{Map, Value};
+use std::collections::BTreeMap;
 use std::io::{self, Write};
 use std::path::Path;
 
@@ -29,9 +30,14 @@ pub struct Stato {
     /// Le versioni che non si ripropongono: non partite, o abbandonate da Paolo.
     #[serde(deserialize_with = "lista_tollerante", skip_serializing_if = "Vec::is_empty")]
     pub escluse: Vec<Versione>,
-    /// Il registro dello scambio (D9): c'è dalla prima rinomina finché l'esito non è deciso.
+    /// Il registro dello scambio (D9): c'è da prima della prima rinomina finché l'esito non è deciso.
+    /// È quello che regge la ripresa.
     #[serde(deserialize_with = "o_zero", skip_serializing_if = "Option::is_none")]
     pub scambio: Option<ScambioInCorso>,
+    /// Il ritorno manuale chiesto e non ancora riuscito: i file di questa versione stanno in
+    /// `.precedente` o fra le versioni pronte, e sono l'unica copia.
+    #[serde(deserialize_with = "o_zero", skip_serializing_if = "Option::is_none")]
+    pub ritorno: Option<Versione>,
     /// L'ultima versione i cui file installati sono risultati quelli del rilascio.
     #[serde(deserialize_with = "o_zero", skip_serializing_if = "Option::is_none")]
     pub propria_verificata: Option<Versione>,
@@ -44,6 +50,9 @@ pub struct Stato {
 pub struct ScambioInCorso {
     pub da: Versione,
     pub a: Versione,
+    /// Lo SHA-256 (esadecimale) di ogni file installato prima dello scambio, per nome. Manifest e
+    /// firma mancano se la versione di prima non li aveva.
+    pub impronte: BTreeMap<String, String>,
     #[serde(flatten)]
     pub extra: Map<String, Value>,
 }
@@ -139,7 +148,8 @@ mod test {
             "pronta": "3.1.0",
             "alProssimoAvvio": "3.1.0",
             "escluse": ["3.0.8", "3.0.9"],
-            "scambio": { "da": "3.0.0", "a": "3.1.0", "domani": [1] },
+            "scambio": { "da": "3.0.0", "a": "3.1.0", "impronte": { "assistente.exe": "ab12" }, "domani": [1] },
+            "ritorno": "2.9.0",
             "propriaVerificata": "3.0.0",
             "canale": { "nome": "prova", "n": 1.5 }
         })
@@ -157,6 +167,8 @@ mod test {
         assert_eq!(letto.escluse, [v("3.0.8"), v("3.0.9")]);
         let scambio = letto.scambio.clone().unwrap();
         assert_eq!((scambio.da, scambio.a), (v("3.0.0"), v("3.1.0")));
+        assert_eq!(scambio.impronte, [("assistente.exe".to_owned(), "ab12".to_owned())].into());
+        assert_eq!(letto.ritorno, Some(v("2.9.0")));
         // In un'altra cartella, che `salva` crea.
         let altra = base.path().join("altra").join("dati");
         letto.salva(&altra).unwrap();
@@ -180,7 +192,7 @@ mod test {
         let buono = Stato::leggi(dati);
         assert_ne!(buono, Stato::default());
         type Caso = (&'static str, Value, fn(&mut Stato));
-        let casi: [Caso; 9] = [
+        let casi: [Caso; 11] = [
             ("ultimoControllo", json!("ieri"), |s| s.ultimo_controllo = None),
             ("pronta", json!("3.1"), |s| s.pronta = None),
             ("pronta", json!(31), |s| s.pronta = None),
@@ -188,7 +200,10 @@ mod test {
             ("escluse", json!("3.0.9"), |s| s.escluse.clear()),
             ("escluse", json!(["3.0.8", "3.x", 7, "3.0.9"]), |_| {}),
             ("scambio", json!({ "da": "3.0.0" }), |s| s.scambio = None),
-            ("scambio", json!({ "da": "3.0.0", "a": "../.." }), |s| s.scambio = None),
+            ("scambio", json!({ "da": "3.0.0", "a": "../..", "impronte": {} }), |s| s.scambio = None),
+            // Senza le impronte non si saprebbe che cosa rimettere.
+            ("scambio", json!({ "da": "3.0.0", "a": "3.1.0" }), |s| s.scambio = None),
+            ("ritorno", json!("indietro"), |s| s.ritorno = None),
             ("propriaVerificata", json!({}), |s| s.propria_verificata = None),
         ];
         for (campo, valore, a_zero) in casi {

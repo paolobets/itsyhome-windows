@@ -13,6 +13,10 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 - **Scambio con ritorno** in `aggiornamento`: prima di toccare i file si rifanno firma e impronte sul disco; i file tolti restano in `.precedente`, `assistente.exe` è l'ultimo. Un errore a metà rimette tutto com'era; dopo uno spegnimento lo fa l'avvio seguente, o riconosce che lo scambio era completo.
 - **Sorvegliante**: avvia la versione nuova e aspetta che dica di essere sana. Se esce, tace o non parte la ferma, rimette quella di prima e non la ripropone.
 - **Ritorno manuale**: la versione precedente si riverifica e si rimette con lo stesso scambio.
+- **Il ritorno rimette i file di prima, riconosciuti dall'impronta**: se uno è bloccato si aspetta fino a circa 2 secondi e se ne rimette una copia; la versione appena fallita resta solo se quella di prima non si può né spostare né copiare. Un file sparito non passa per già rimesso.
+- **Il ritorno manuale si può richiedere** se non riesce o se il PC si spegne a metà: la versione da rimettere è annotata e la pulizia non la tocca. Quella abbandonata si esclude solo a ritorno riuscito.
+- **Un guasto del sorvegliante non esclude la versione nuova**, e chi installa sa se l'esclusione è stata scritta e se la versione nuova è rimasta aperta.
+- **Limite**: se la versione nuova non parte e il PC si spegne mentre è in prova, al riavvio isola non parte da sola; i file di prima sono in `.precedente`.
 - **`aggiornamento.json`** con lettura tollerante e chiavi sconosciute conservate; riconosciute le copie di sviluppo e le cartelle non scrivibili; spazio libero su disco.
 - **Le prove che avviano o sostituiscono eseguibili girano solo su GitHub Actions**: su questo PC l'antivirus ha preso per malevola una sonda simile.
 - **Isola non lo usa ancora**: nessun aggiornamento si installa in questo passo.

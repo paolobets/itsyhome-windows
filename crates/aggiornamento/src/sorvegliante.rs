@@ -9,13 +9,16 @@
 //! Fuori da Windows l'evento non si può creare, quindi `installa` non tocca nulla.
 
 use crate::scambio::{conferma, scambia, torna_indietro, EsitoInstalla, ErroreScambio, Installazione};
+use crate::stato::ScambioInCorso;
 use crate::versione::FILE;
 use std::io;
 use std::process::{Child, Command, Stdio};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 /// L'argomento con cui parte la versione nuova.
 const ARGOMENTO: &str = "--dopo-aggiornamento";
+/// Quanto si aspetta che la versione nuova si fermi, dopo averglielo imposto.
+const FERMARSI: Duration = Duration::from_secs(10);
 
 /// Verifica di nuovo i file pronti, li scambia, avvia la versione nuova e aspetta il suo esito. Dopo
 /// `TornatoIndietro` e `NonFatto` riavviare isola spetta a chi chiama.
@@ -23,34 +26,77 @@ pub fn installa(i: &Installazione) -> EsitoInstalla {
     let Ok(evento) = EventoSano::crea(i.evento) else {
         return EsitoInstalla::NonFatto(ErroreScambio::Sorvegliante);
     };
-    if let Err(e) = scambia(i) {
-        return EsitoInstalla::NonFatto(e);
-    }
-    if parte(i, &evento) {
-        conferma(i.dati);
-        EsitoInstalla::Sano
-    } else {
-        torna_indietro(i)
+    match scambia(i) {
+        Ok(registro) => concludi(i, &registro, parte(i, &evento)),
+        Err(e) => EsitoInstalla::NonFatto(e),
     }
 }
 
-/// Vero se la versione nuova ha detto di essere sana. Altrimenti al ritorno non gira più.
-fn parte(i: &Installazione, evento: &EventoSano) -> bool {
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Avvio {
+    Sana,
+    /// Non ha detto di essere sana.
+    Ritirata {
+        /// È colpa sua: non è partita, è uscita o è rimasta muta. Falso se si è guastata l'attesa, e
+        /// di lei non si sa niente.
+        sua: bool,
+        /// Non si è lasciata fermare.
+        viva: bool,
+    },
+}
+
+/// Dall'avvio della versione nuova all'esito: tiene lei, o rimette quella di prima.
+fn concludi(i: &Installazione, registro: &ScambioInCorso, avvio: Avvio) -> EsitoInstalla {
+    match avvio {
+        Avvio::Sana => {
+            conferma(i.dati);
+            EsitoInstalla::Sano
+        }
+        // Anche con la nuova ancora viva: un eseguibile che gira si lascia rinominare.
+        Avvio::Ritirata { sua, viva } => match torna_indietro(i, registro, sua) {
+            Ok(esclusa) => EsitoInstalla::TornatoIndietro { esclusa, viva },
+            Err(e) => EsitoInstalla::NonFatto(e),
+        },
+    }
+}
+
+/// Avvia la versione nuova, ne aspetta l'esito e, se non è sana, la ferma.
+fn parte(i: &Installazione, evento: &EventoSano) -> Avvio {
     let avviata = Command::new(i.cartelle.app().join(FILE[2]))
         .arg(ARGOMENTO)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .spawn();
-    let Ok(mut nuova) = avviata else { return false };
-    if evento.prima_del_processo(&nuova, i.limite) {
-        return true;
+    let Ok(mut nuova) = avviata else { return Avvio::Ritirata { sua: true, viva: false } };
+    let sua = match evento.prima_del_processo(&nuova, i.limite) {
+        Attesa::Sana => return Avvio::Sana,
+        Attesa::NonSana => true,
+        Attesa::Guasta => false,
+    };
+    // Con la sua maniglia, mai per nome. Che sia ferma lo dice lei, non l'esito di `kill`; e non la si
+    // aspetta all'infinito.
+    let _ = nuova.kill();
+    let inizio = Instant::now();
+    while !matches!(nuova.try_wait(), Ok(Some(_))) {
+        if inizio.elapsed() > FERMARSI {
+            return Avvio::Ritirata { sua, viva: true };
+        }
+        std::thread::sleep(Duration::from_millis(20));
     }
-    // Con la sua maniglia, mai per nome. Se è già uscita non c'è niente da fermare.
-    if nuova.kill().is_ok() {
-        let _ = nuova.wait();
-    }
-    false
+    Avvio::Ritirata { sua, viva: false }
+}
+
+/// Come è finita l'attesa.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+// Fuori da Windows non si aspetta niente: resta solo `Guasta`.
+#[cfg_attr(not(windows), allow(dead_code))]
+enum Attesa {
+    Sana,
+    /// È uscita, o è passato il limite.
+    NonSana,
+    /// L'attesa non è riuscita: della versione nuova non si sa niente.
+    Guasta,
 }
 
 /// L'evento con cui la versione nuova dice di essere sana.
@@ -99,18 +145,31 @@ impl EventoSano {
         }
     }
 
-    /// Aspetta che si accenda, che `figlio` esca o che passi `limite`; vero solo nel primo caso.
-    fn prima_del_processo(&self, figlio: &Child, limite: Duration) -> bool {
+    /// Aspetta che si accenda, che `figlio` esca o che passi `limite`.
+    fn prima_del_processo(&self, figlio: &Child, limite: Duration) -> Attesa {
         use std::os::windows::io::AsRawHandle;
-        use windows_sys::Win32::Foundation::WAIT_OBJECT_0;
-        use windows_sys::Win32::System::Threading::WaitForMultipleObjects;
-        // L'evento per primo: se tutti e due sono pronti Windows dà l'indice più basso, e chi ha
-        // detto di essere sano e poi è uscito resta sano (D10).
-        let maniglie = [self.maniglia, figlio.as_raw_handle() as isize];
-        // `u32::MAX` vorrebbe dire senza limite.
-        let millis = u32::try_from(limite.as_millis()).unwrap_or(u32::MAX).min(u32::MAX - 1);
         // SAFETY: due maniglie valide per tutta l'attesa: `self` e `figlio` sono in prestito.
-        unsafe { WaitForMultipleObjects(2, maniglie.as_ptr(), 0, millis) == WAIT_OBJECT_0 }
+        unsafe { aspetta(self.maniglia, figlio.as_raw_handle() as isize, limite) }
+    }
+}
+
+/// # Safety
+/// Nessuna delle due maniglie si chiude durante l'attesa.
+#[cfg(windows)]
+unsafe fn aspetta(evento: isize, processo: isize, limite: Duration) -> Attesa {
+    use windows_sys::Win32::Foundation::{WAIT_OBJECT_0, WAIT_TIMEOUT};
+    use windows_sys::Win32::System::Threading::WaitForMultipleObjects;
+    const USCITA: u32 = WAIT_OBJECT_0 + 1;
+    // L'evento per primo: se tutti e due sono pronti Windows dà l'indice più basso, e chi ha detto di
+    // essere sano e poi è uscito resta sano (D10).
+    let maniglie = [evento, processo];
+    // `u32::MAX` vorrebbe dire senza limite.
+    let millis = u32::try_from(limite.as_millis()).unwrap_or(u32::MAX).min(u32::MAX - 1);
+    // SAFETY: due maniglie valide per tutta l'attesa, lo assicura chi chiama.
+    match unsafe { WaitForMultipleObjects(2, maniglie.as_ptr(), 0, millis) } {
+        WAIT_OBJECT_0 => Attesa::Sana,
+        USCITA | WAIT_TIMEOUT => Attesa::NonSana,
+        _ => Attesa::Guasta,
     }
 }
 
@@ -137,8 +196,44 @@ impl EventoSano {
         false
     }
 
-    fn prima_del_processo(&self, _figlio: &Child, _limite: Duration) -> bool {
-        false
+    fn prima_del_processo(&self, _figlio: &Child, _limite: Duration) -> Attesa {
+        Attesa::Guasta
+    }
+}
+
+/// La decisione dopo l'avvio, senza avviare niente: gira su ogni sistema.
+#[cfg(test)]
+mod test_esito {
+    use super::*;
+    use crate::scambio::banco::{di, Banco};
+    use crate::scambio::RinominaVera;
+    use crate::stato::Stato;
+
+    /// Scambia, poi conclude come se l'avvio fosse andato così.
+    fn dopo(b: &Banco, avvio: Avvio) -> EsitoInstalla {
+        let i = b.installazione(&RinominaVera);
+        let registro = scambia(&i).unwrap();
+        assert!(b.app() == di(&b.nuovo));
+        concludi(&i, &registro, avvio)
+    }
+
+    #[test]
+    fn esito_di_ogni_avvio() {
+        let b = Banco::nuovo();
+        assert_eq!(dopo(&b, Avvio::Sana), EsitoInstalla::Sano);
+        assert!(b.app() == di(&b.nuovo));
+        assert_eq!(b.stato(), Stato { pronta: None, ..b.stato_prima() });
+        for viva in [false, true] {
+            let b = Banco::nuovo();
+            assert_eq!(dopo(&b, Avvio::Ritirata { sua: true, viva }), EsitoInstalla::TornatoIndietro { esclusa: true, viva });
+            assert!(b.app() == b.vecchi());
+            assert!(b.stato().escluse.contains(&b.nuovo.versione) && b.stato().pronta.is_none());
+            // Un guasto nostro non condanna la versione: resta pronta com'era.
+            let b = Banco::nuovo();
+            assert_eq!(dopo(&b, Avvio::Ritirata { sua: false, viva }), EsitoInstalla::TornatoIndietro { esclusa: false, viva });
+            assert!(b.app() == b.vecchi() && b.pronta() == di(&b.nuovo));
+            assert_eq!(b.stato(), b.stato_prima());
+        }
     }
 }
 
@@ -157,6 +252,8 @@ mod test {
 
     /// Quanto si aspetta ciò che deve arrivare: il primo avvio di un eseguibile nuovo può essere lento.
     const LARGO: Duration = Duration::from_secs(20);
+
+    const NON_PARTITA: EsitoInstalla = EsitoInstalla::TornatoIndietro { esclusa: true, viva: false };
 
     /// Le prove che avviano o sostituiscono eseguibili girano solo su GitHub Actions, che imposta
     /// `CI`: su un PC con un antivirus che guarda i comportamenti possono sembrare un attacco (è
@@ -283,7 +380,7 @@ mod test {
             let Some(mut p) = Prova::nuova(&format!("esce\n{codice}")) else { return };
             p.b.limite = LARGO;
             let inizio = Instant::now();
-            assert_eq!(installa(&p.b.installazione(&RinominaVera)), EsitoInstalla::TornatoIndietro, "{codice}");
+            assert_eq!(installa(&p.b.installazione(&RinominaVera)), NON_PARTITA, "{codice}");
             assert!(inizio.elapsed() < LARGO, "{codice}: ha aspettato il limite invece dell'uscita");
             assert_eq!(p.argomenti(), "--dopo-aggiornamento");
             p.tornata_indietro();
@@ -294,7 +391,7 @@ mod test {
     fn nuovo_muto() {
         let Some(p) = Prova::nuova("muto") else { return };
         let inizio = Instant::now();
-        assert_eq!(installa(&p.b.installazione(&RinominaVera)), EsitoInstalla::TornatoIndietro);
+        assert_eq!(installa(&p.b.installazione(&RinominaVera)), NON_PARTITA);
         let durata = inizio.elapsed();
         assert!(p.b.limite <= durata && durata < LARGO, "{durata:?}");
         p.tornata_indietro();
@@ -310,7 +407,7 @@ mod test {
         b.limite = LARGO;
         let p = Prova { b };
         let inizio = Instant::now();
-        assert_eq!(installa(&p.b.installazione(&RinominaVera)), EsitoInstalla::TornatoIndietro);
+        assert_eq!(installa(&p.b.installazione(&RinominaVera)), NON_PARTITA);
         assert!(inizio.elapsed() < LARGO);
         p.tornata_indietro();
     }
@@ -326,7 +423,7 @@ mod test {
         std::fs::write(b.cartelle.app().join("comportamento.txt"), "muto").unwrap();
         // Tutti e tre girano, come isola, la gestione e un aiutante in attesa.
         let mut vivi = FILE.map(|nome| avvia(&b.cartelle.app().join(nome)));
-        assert_eq!(scambia(&b.installazione(&RinominaVera)), Ok(()));
+        assert!(scambia(&b.installazione(&RinominaVera)).is_ok());
         assert!(b.app() == di(&b.nuovo));
         let precedente: PathBuf = b.cartelle.precedente();
         for (nome, vivo) in FILE.iter().zip(&mut vivi) {
@@ -347,15 +444,17 @@ mod test {
         std::fs::write(fermo.join(FILE[0]), exe).unwrap();
         std::fs::write(fermo.join("comportamento.txt"), "muto").unwrap();
         let vivo = avvia(&fermo.join(FILE[0]));
-        assert_eq!(scambia(&p.b.installazione(&RinominaVera)), Ok(()));
+        assert!(scambia(&p.b.installazione(&RinominaVera)).is_ok());
         assert_eq!(c.precedente(), fermo, "il posto di sempre si è liberato");
         assert!(p.b.precedente() == p.b.vecchi());
         assert!(in_esecuzione(&c.scartata().join(FILE[0])));
-        crate::scambio::pulisci(c, None);
+        // Con lo scambio ancora aperto non pulirebbe niente.
+        conferma(&p.b.dati);
+        crate::scambio::pulisci(c, &p.b.dati, None);
         assert!(c.scartata().join(FILE[0]).exists(), "in uso: si riprova al prossimo avvio");
         drop(vivo);
         assert!(entro_poco(|| {
-            crate::scambio::pulisci(c, None);
+            crate::scambio::pulisci(c, &p.b.dati, None);
             !c.scartata().exists()
         }));
     }
@@ -370,9 +469,28 @@ mod test {
         let mut finito = avvia(&app.join(FILE[2]));
         finito.0.wait().unwrap();
         let evento = EventoSano::crea(&p.b.evento).unwrap();
-        assert!(!evento.prima_del_processo(&finito.0, LARGO), "uscito senza dire nulla");
+        assert_eq!(evento.prima_del_processo(&finito.0, LARGO), Attesa::NonSana, "uscito senza dire nulla");
         assert!(EventoSano::segnala(&p.b.evento));
-        assert!(evento.prima_del_processo(&finito.0, LARGO));
+        assert_eq!(evento.prima_del_processo(&finito.0, LARGO), Attesa::Sana);
+    }
+
+    /// L'attesa senza avviare niente: al posto del processo c'è un altro evento, acceso = uscito.
+    #[test]
+    fn esiti_dell_attesa() {
+        let nomi = [evento_unico(), evento_unico()];
+        let [evento, processo] = [&nomi[0], &nomi[1]].map(|n| EventoSano::crea(n).unwrap());
+        // SAFETY: le maniglie vere restano aperte fino alla fine della prova; quella nulla non è di
+        // nessuno, e Windows la rifiuta.
+        let attesa = |e: isize, limite| unsafe { aspetta(e, processo.maniglia, limite) };
+        let poco = Duration::from_millis(30);
+        assert_eq!(attesa(evento.maniglia, poco), Attesa::NonSana, "muta");
+        assert_eq!(attesa(0, poco), Attesa::Guasta, "non è colpa sua");
+        assert!(EventoSano::segnala(&nomi[1]));
+        let inizio = Instant::now();
+        assert_eq!(attesa(evento.maniglia, LARGO), Attesa::NonSana, "uscita");
+        assert!(inizio.elapsed() < LARGO);
+        assert!(EventoSano::segnala(&nomi[0]));
+        assert_eq!(attesa(evento.maniglia, LARGO), Attesa::Sana, "sana, e poi uscita (D10)");
     }
 
     /// Un evento che c'è già potrebbe essere già acceso, o di un altro sorvegliante: non si scambia.
