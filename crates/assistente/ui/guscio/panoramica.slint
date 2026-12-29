@@ -4,10 +4,11 @@
 // (G0.2) le carte vanno su due righe e riempiono il corpo: niente orologio grande (l'ora va
 // piccola nella riga alta) e la voce che ti aspetta copre la prima riga. In modalità Orologio
 // (Task 9) gli stessi posti diventano tessere 182 × 84 sotto la fascia «parlata»; oltre 4 moduli
-// (G0.3) le tessere sono i primi 4 fissati e gli altri parlano nei compatti della fascia.
+// (G0.3) le tessere sono i primi 4 fissati e gli altri parlano nei compatti della fascia. Oltre 8
+// moduli (F6) la Griglia va a pagine da 8, coi puntini fra il corpo e la barra.
 //
 // Il fuoco da tastiera è un numero (`fuoco`) che il pannello muove con Tab (l'ordine lo calcola
-// Rust, `moduli::panoramica::ordine_tab`): `2k` il corpo della carta k (k da 0 a 7), `2k + 1` il
+// Rust, `moduli::panoramica::ordine_tab`): `2k` il corpo della carta del modulo k, `2k + 1` il
 // suo bottone d'azione, 100/101/102 «Nega», l'altro pulsante e «+N» della voce, 350–352 i compatti
 // e 360 «Tutte le app» della fascia (G0.3). Le costanti sono
 // le stesse di `panoramica.rs` (un test le confronta). I bersagli sono posti fissi, mai dentro `if`/`for`: un
@@ -30,7 +31,8 @@ export global Bersagli {
     out property <int> in-attesa: 330;
     // «Non disturbare ×» della riga alta (spegnibile dall'interruttore).
     out property <int> non-disturbare: 340;
-    // I posti delle carte (G0.2: 8, due righe da 4): le carte sono i bersagli 0 … 2 × posti − 1.
+    // I posti delle carte di una pagina (G0.2: 8, due righe da 4). I bersagli sono dei moduli, non
+    // dei posti: 0 … 2 × moduli − 1.
     out property <int> posti: 8;
     // Le carte per riga (e le tessere dell'Orologio): la voce, con due righe, copre le prime.
     out property <int> per-riga: 4;
@@ -291,6 +293,9 @@ export component Fascia inherits Rectangle {
 //   e 8 valgono uguali. Le tessere non si muovono mai.
 export component Panoramica inherits Rectangle {
     in property <[ModuloUi]> moduli;
+    // F6: la pagina mostrata (da 0, sempre 0 nell'Orologio) e tutti i moduli della Griglia.
+    in property <int> pagina;
+    in property <int> totale;
     in property <string> ora;
     in property <[string]> cifre-ora;
     // La modalità Orologio (falso: Griglia).
@@ -335,13 +340,17 @@ export component Panoramica inherits Rectangle {
     callback tieni-completato(int);
 
     // Le righe di carte (G0.2, `moduli::panoramica::righe`): nella Griglia una fino a 4 moduli
-    // (sopra l'orologio grande), due da 5 a 8 (l'ora va piccola nella riga alta: il pannello lo
+    // (sopra l'orologio grande), due da 5 in su (l'ora va piccola nella riga alta: il pannello lo
     // legge da qui). L'Orologio resta a una riga di al più 4 tessere (G0.3: gli altri moduli nei
-    // compatti della fascia).
-    out property <int> righe: !root.orologio && moduli.length > Bersagli.per-riga ? 2 : 1;
-    property <int> carte: min(root.orologio ? min(root.tessere.length, Bersagli.per-riga) : Bersagli.posti, moduli.length);
+    // compatti della fascia). Righe e colonne le decide `totale`, non le carte della pagina: a pagina
+    // 2 la carta 8 sta dove sta la 0, anche da sola.
+    out property <int> righe: !root.orologio && root.totale > Bersagli.per-riga ? 2 : 1;
+    out property <int> pagine: root.orologio ? 1 : max(1, ceil(root.totale / Bersagli.posti));
+    // Il primo modulo della pagina e quante carte ha.
+    property <int> primo: root.pagina * Bersagli.posti;
+    property <int> carte: root.orologio ? min(root.tessere.length, Bersagli.per-riga, moduli.length) : min(Bersagli.posti, root.totale - primo);
     // La prima riga centra il gruppo; la seconda comincia sotto la prima carta.
-    property <int> colonne: min(Bersagli.per-riga, carte);
+    property <int> colonne: min(Bersagli.per-riga, root.orologio ? carte : root.totale);
     property <length> passo: 182px + 8px;
     property <length> x0: (root.width - colonne * passo + 8px) / 2;
     property <length> alta-carta: root.orologio ? 84px : 108px;
@@ -416,7 +425,7 @@ export component Panoramica inherits Rectangle {
     // La prima riga: nell'Orologio il posto j mostra la tessera j (`tessere[j]`, G0.3), e `k` è
     // l'indice del modulo (i bersagli 2k e 2k + 1 restano quelli del modulo).
     p0 := Posto {
-        k: root.orologio ? root.tessere[0] : 0;
+        k: root.orologio ? root.tessere[0] : root.primo;
         x: x0;
         y: y-carte;
         coperta: root.coperte;
@@ -435,7 +444,7 @@ export component Panoramica inherits Rectangle {
         ripara(id) => { root.ripara(id); }
     }
     p1 := Posto {
-        k: root.orologio ? root.tessere[1] : 1;
+        k: root.orologio ? root.tessere[1] : root.primo + 1;
         x: x0 + passo;
         y: y-carte;
         coperta: root.coperte;
@@ -453,7 +462,7 @@ export component Panoramica inherits Rectangle {
         ripara(id) => { root.ripara(id); }
     }
     p2 := Posto {
-        k: root.orologio ? root.tessere[2] : 2;
+        k: root.orologio ? root.tessere[2] : root.primo + 2;
         x: x0 + 2 * passo;
         y: y-carte;
         coperta: root.coperte;
@@ -471,7 +480,7 @@ export component Panoramica inherits Rectangle {
         ripara(id) => { root.ripara(id); }
     }
     p3 := Posto {
-        k: root.orologio ? root.tessere[3] : 3;
+        k: root.orologio ? root.tessere[3] : root.primo + 3;
         x: x0 + 3 * passo;
         y: y-carte;
         coperta: root.coperte;
@@ -488,16 +497,16 @@ export component Panoramica inherits Rectangle {
         scelta(id) => { root.scelta(id); }
         ripara(id) => { root.ripara(id); }
     }
-    // La seconda riga (G0.2, da 5 a 8 moduli): quattro posti fissi come i primi, sotto la prima
+    // La seconda riga (G0.2, da 5 moduli in su): quattro posti fissi come i primi, sotto la prima
     // riga e allineati a sinistra con lei; mai coperti dalla voce.
     p4 := Posto {
-        k: 4;
+        k: root.primo + 4;
         x: x0;
         y: y-seconda;
         altezza: alta-carta;
         azione-sempre: root.orologio;
         presente: root.carte > 4;
-        modulo: root.moduli[4];
+        modulo: root.moduli[self.k];
         attiva: root.attiva;
         tieni-premuto(k) => { return root.tieni-premuto(k); }
         tieni-rilasciato => { root.tieni-rilasciato(); }
@@ -508,13 +517,13 @@ export component Panoramica inherits Rectangle {
         ripara(id) => { root.ripara(id); }
     }
     p5 := Posto {
-        k: 5;
+        k: root.primo + 5;
         x: x0 + passo;
         y: y-seconda;
         altezza: alta-carta;
         azione-sempre: root.orologio;
         presente: root.carte > 5;
-        modulo: root.moduli[5];
+        modulo: root.moduli[self.k];
         attiva: root.attiva;
         tieni-premuto(k) => { return root.tieni-premuto(k); }
         tieni-rilasciato => { root.tieni-rilasciato(); }
@@ -525,13 +534,13 @@ export component Panoramica inherits Rectangle {
         ripara(id) => { root.ripara(id); }
     }
     p6 := Posto {
-        k: 6;
+        k: root.primo + 6;
         x: x0 + 2 * passo;
         y: y-seconda;
         altezza: alta-carta;
         azione-sempre: root.orologio;
         presente: root.carte > 6;
-        modulo: root.moduli[6];
+        modulo: root.moduli[self.k];
         attiva: root.attiva;
         tieni-premuto(k) => { return root.tieni-premuto(k); }
         tieni-rilasciato => { root.tieni-rilasciato(); }
@@ -542,13 +551,13 @@ export component Panoramica inherits Rectangle {
         ripara(id) => { root.ripara(id); }
     }
     p7 := Posto {
-        k: 7;
+        k: root.primo + 7;
         x: x0 + 3 * passo;
         y: y-seconda;
         altezza: alta-carta;
         azione-sempre: root.orologio;
         presente: root.carte > 7;
-        modulo: root.moduli[7];
+        modulo: root.moduli[self.k];
         attiva: root.attiva;
         tieni-premuto(k) => { return root.tieni-premuto(k); }
         tieni-rilasciato => { root.tieni-rilasciato(); }
@@ -557,5 +566,23 @@ export component Panoramica inherits Rectangle {
         anello: root.anello;
         scelta(id) => { root.scelta(id); }
         ripara(id) => { root.ripara(id); }
+    }
+
+    // A che pagina si è (F6), come i passi del benvenuto: quello di adesso è più lungo, oltre che più
+    // chiaro. Fra il corpo (finisce a 268 del pannello) e la barra (276). Non si cliccano.
+    if root.pagine > 1: HorizontalLayout {
+        x: (root.width - self.width) / 2;
+        y: root.height + 1px;
+        width: self.preferred-width;
+        height: 6px;
+        spacing: 6px;
+        accessible-role: text;
+        accessible-label: "Pagina " + (root.pagina + 1) + " di " + root.pagine;
+
+        for i in root.pagine: puntino := Rectangle {
+            width: i == root.pagina ? 18px : 6px;
+            border-radius: self.height / 2;
+            background: i == root.pagina ? Tema.testo : Tema.bordo-ctl;
+        }
     }
 }

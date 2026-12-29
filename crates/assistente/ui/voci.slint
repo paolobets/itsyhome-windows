@@ -70,6 +70,10 @@ export struct ModuloUi {
     misura: float,
 }
 
+// Dove porta un gesto nella Panoramica (`moduli::panoramica::Salto`): la pagina da mostrare e il
+// bersaglio (−1: lo sceglie il pannello). `valido` falso: il gesto non fa niente.
+export struct SaltoUi { valido: bool, pagina: int, fuoco: int }
+
 // Un interruttore di Impostazioni › Isola › Moduli (G1, Task 1, D4): un modulo che si può spegnere
 // (oggi la Musica, solo su Windows), dato da `moduli::modulo::interruttori`.
 export struct InterruttoreModuloUi {

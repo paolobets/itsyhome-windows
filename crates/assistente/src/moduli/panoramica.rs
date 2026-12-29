@@ -49,6 +49,9 @@ pub const COMPATTI: usize = 3;
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Composizione {
     pub voce: bool,
+    /// La voce ha un pulsante solo: manca «Nega», o manca l'altro («Consenti» o «Apri»).
+    pub senza_nega: bool,
+    pub senza_altro: bool,
     pub altre: bool,
     pub in_attesa: bool,
     pub non_disturbare: bool,
@@ -65,7 +68,7 @@ pub struct Composizione {
     pub pagina: usize,
 }
 
-/// L'ordine di Tab della Panoramica: voce («Nega» → «Consenti» → «+N»), «Non disturbare ×» (se c'è,
+/// L'ordine di Tab della Panoramica, coi soli bersagli che ci sono adesso: voce («Nega» → «Consenti» → «+N»), «Non disturbare ×» (se c'è,
 /// prima di «N in attesa ›» come nella riga alta), «N in attesa ›» (spec
 /// §5.9, C11: la riga alta in cima, prima delle carte), carte (corpo → azione, solo se c'è),
 /// schede, ricerca, volume (se c'è), «⋯». Nella Griglia ci sono le sole carte della pagina; quelle
@@ -75,7 +78,12 @@ pub struct Composizione {
 pub fn ordine_tab(c: &Composizione) -> Vec<i32> {
     let mut ordine = Vec::new();
     if c.voce {
-        ordine.extend([ID_NEGA, ID_CONSENTI]);
+        if !c.senza_nega {
+            ordine.push(ID_NEGA);
+        }
+        if !c.senza_altro {
+            ordine.push(ID_CONSENTI);
+        }
         if c.altre {
             ordine.push(ID_ALTRE);
         }
@@ -172,7 +180,6 @@ pub fn prossimo(ordine: &[i32], attuale: i32, avanti: bool) -> i32 {
 /// I gesti che muovono il fuoco fra le carte. Gli indici (0…5, in quest'ordine) sono quelli che
 /// passa Slint.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-#[allow(dead_code)] // tolto in F6, Task 2
 pub enum Gesto {
     Destra,
     Sinistra,
@@ -183,7 +190,6 @@ pub enum Gesto {
 }
 
 impl Gesto {
-    #[allow(dead_code)] // tolto in F6, Task 2
     pub fn da_indice(i: i32) -> Option<Gesto> {
         use Gesto::*;
         [Destra, Sinistra, Su, Giu, PaginaSu, PaginaGiu].get(usize::try_from(i).ok()?).copied()
@@ -193,7 +199,6 @@ impl Gesto {
 /// Dove porta un gesto: la pagina da mostrare e il bersaglio. `fuoco` −1: sceglie il pannello (la
 /// voce, o nessuna carta raggiungibile).
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-#[allow(dead_code)] // tolto in F6, Task 2
 pub struct Salto {
     pub pagina: usize,
     pub fuoco: i32,
@@ -223,7 +228,6 @@ fn posto_del_fuoco(attuale: i32, carte: &Range<usize>) -> Option<usize> {
 ///
 /// Nella Griglia ←/→ scorrono voce e carte della pagina e ai due capi la voltano, ↑/↓ cambiano
 /// riga, PagSu/PagGiù voltano tenendo il posto. Nell'Orologio le frecce non hanno pagine.
-#[allow(dead_code)] // tolto in F6, Task 2
 pub fn naviga(c: &Composizione, attuale: i32, gesto: Gesto) -> Option<Salto> {
     match &c.tessere {
         None => naviga_griglia(c, attuale, gesto),
@@ -808,6 +812,20 @@ mod test {
         // ↓ da fuori delle carte (scheda, «N in attesa ›»): la prima carta raggiungibile.
         assert_eq!(naviga(&p0, ID_SCHEDA, Giu), salto(0, 8));
         assert_eq!(naviga(&p0, ID_IN_ATTESA, Giu), salto(0, 8));
+    }
+
+    /// Una voce con un pulsante solo: quello che manca non è una tappa, e dall'altro ← volta pagina.
+    #[test]
+    fn voce_con_un_pulsante_solo() {
+        use Gesto::*;
+        let p1 = griglia(12, 1, true);
+        let solo_altro = Composizione { senza_nega: true, ..p1.clone() };
+        assert_eq!(ordine_tab(&solo_altro)[..2], [ID_CONSENTI, ID_IN_ATTESA]);
+        assert_eq!(naviga(&solo_altro, ID_CONSENTI, Sinistra), salto(0, 14));
+        let solo_nega = Composizione { senza_altro: true, ..p1 };
+        assert_eq!(ordine_tab(&solo_nega)[..2], [ID_NEGA, ID_IN_ATTESA]);
+        assert_eq!(naviga(&solo_nega, ID_NEGA, Sinistra), salto(0, 14));
+        assert_eq!(naviga(&solo_nega, ID_NEGA, Destra), None);
     }
 
     #[test]

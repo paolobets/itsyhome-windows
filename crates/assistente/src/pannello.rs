@@ -7,7 +7,7 @@
 //! la sua finestra né i suoi buffer né animazioni in sospeso, e la pillola torna al suo peso.
 //! I dati della casa e l'umore arrivano dal `Ponte`, che il pannello riprende a ogni apertura.
 
-use crate::moduli::panoramica::{contatore, dividi_orologio, fascia, ordine_tab, prossimo, Composizione};
+use crate::moduli::panoramica::{contatore, dividi_orologio, fascia, naviga, ordine_tab, prossimo, Composizione, Gesto};
 use crate::moduli::registro::{tono_ui, Registro};
 use crate::moduli::{panoramica, Tono};
 use crate::pc_stats::{Campionatore, Fonti, TintaBatteria};
@@ -15,7 +15,7 @@ use crate::ponte::{DallaPillola, Ponte};
 use crate::sistema::menu::{self, Voce};
 use crate::sistema::servizi;
 use crate::{
-    finestra_impostazioni, finestre, orologio, CompattoUi, LivelloUi, Movimento, Pannello, Pillola, SchedaBarraUi, SchermoMenuUi,
+    finestra_impostazioni, finestre, orologio, CompattoUi, LivelloUi, Movimento, Pannello, Pillola, SaltoUi, SchedaBarraUi, SchermoMenuUi,
     TintaBatteriaUi, VoceMenuUi,
 };
 use crate::pillola;
@@ -189,6 +189,8 @@ pub(crate) fn composizione(p: &Pannello) -> Composizione {
     let orologio = p.get_panoramica_mostrata() == 1;
     Composizione {
         voce: p.get_voce_mostrata(),
+        senza_nega: !p.get_voce_nega(),
+        senza_altro: !p.get_voce_altro(),
         altre: p.get_voce_altre(),
         // Il contatore si vede nella riga alta (Griglia) o nella fascia (Orologio); nell'Orologio con
         // la voce al posto dell'orologio la fascia tace: nessun bersaglio, Tab non ci si ferma.
@@ -202,8 +204,7 @@ pub(crate) fn composizione(p: &Pannello) -> Composizione {
         tessere: orologio.then(|| p.get_tessere().iter().filter_map(|k| usize::try_from(k).ok()).collect()),
         compatti: if orologio { p.get_compatti().row_count() } else { 0 },
         tutte: orologio && p.get_tutte_le_app(),
-        // La Griglia a pagine arriva col Task 2 della F6: fino ad allora la prima.
-        pagina: 0,
+        pagina: usize::try_from(p.get_pagina_mostrata()).unwrap_or(0),
     }
 }
 
@@ -243,13 +244,19 @@ pub(crate) fn scrivi_orologio(p: &Pannello, registro: &Registro) {
     }
 }
 
-/// Collega Tab nella Panoramica: il pannello chiede il bersaglio dopo (o prima) di quello di
-/// adesso, e Rust lo calcola da ciò che c'è (`ordine_tab`, `prossimo`).
+/// Collega i tasti della Panoramica: per Tab il pannello chiede il bersaglio dopo (o prima) di
+/// quello di adesso (`ordine_tab`, `prossimo`), per le frecce, PagSu e PagGiù la pagina e il bersaglio
+/// (`naviga`). Rust li calcola da ciò che c'è.
 pub(crate) fn collega_fuoco(p: &Pannello) {
     let debole = p.as_weak();
     p.on_prossimo_fuoco(move |attuale, avanti| {
         let Some(p) = debole.upgrade() else { return attuale };
         prossimo(&ordine_tab(&composizione(&p)), attuale, avanti)
+    });
+    let debole = p.as_weak();
+    p.on_naviga(move |attuale, gesto| {
+        let salto = debole.upgrade().zip(Gesto::da_indice(gesto)).and_then(|(p, g)| naviga(&composizione(&p), attuale, g));
+        salto.map_or(SaltoUi::default(), |s| SaltoUi { valido: true, pagina: s.pagina as i32, fuoco: s.fuoco })
     });
 }
 

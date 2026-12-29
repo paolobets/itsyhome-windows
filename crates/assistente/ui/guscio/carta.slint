@@ -13,7 +13,7 @@
 //   Narrator) e si vede al passaggio o col fuoco sulla carta (dissolvenza 120 ms); nella tessera
 //   dell'Orologio si vede sempre.
 import { Tema, Movimento } from "../tema.slint";
-import { Anello, EtichettaMono, Fuoco } from "../componenti.slint";
+import { Anello, EtichettaMono, Fuoco, Fuochi } from "../componenti.slint";
 import { ModuloUi, TonoModuloUi } from "../voci.slint";
 import { Luce } from "luce.slint";
 import { Occhietti } from "occhietti.slint";
@@ -188,7 +188,7 @@ export component CartaVista inherits Rectangle {
 }
 
 export component Posto inherits Rectangle {
-    // Il posto k: il corpo è il bersaglio `2k`, il bottone d'azione `2k + 1`.
+    // Il modulo k: il corpo è il bersaglio `2k`, il bottone d'azione `2k + 1`.
     in property <int> k;
     in property <ModuloUi> modulo;
     in property <bool> presente;
@@ -220,8 +220,17 @@ export component Posto inherits Rectangle {
     callback tieni-completato(int);
 
     // Se l'azione cambia (o sparisce, o diventa un'altra) la pressione in corso non vale più.
-    property <string> chiave-azione: (presente ? "1" : "0") + (modulo.azione-delicata ? "!" : "") + modulo.azione-id;
+    // Lo stesso se il posto passa a un altro modulo (la pagina voltata).
+    property <string> chiave-azione: (presente ? "1" : "0") + (modulo.azione-delicata ? "!" : "") + k + " " + modulo.azione-id;
     changed chiave-azione => { tieni.ferma(); }
+
+    // Voltata la pagina, il fuoco può restare su questo posto con un altro modulo (dalla carta 2 alla
+    // 10): `chiede` resta vero e `Fuoco` da solo non riprenderebbe il fuoco lasciato a `tasti`.
+    changed k => {
+        if (corpo.chiede && Fuochi.pronti) {
+            corpo.focus();
+        }
+    }
 
     property <bool> azione-viva: presente && modulo.con-azione;
     changed azione-viva => {

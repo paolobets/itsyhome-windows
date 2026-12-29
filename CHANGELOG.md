@@ -9,8 +9,10 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 > **Nota sul trasporto di M3.** Le sezioni «Task 1», «Task 2», «Task 4», «Task 6» e «Task 7» qui sotto raccontano il primo giro, con hook HTTP su `127.0.0.1`, porta, codice segreto, variabile `ISOLA_HOOK_TOKEN`, `assistente --barra-stato` e «Rigenera il codice». **Nulla di tutto ciò è mai stato rilasciato**: i Task 7A/7B (18/11) lo hanno sostituito con l'aiutante `isola-hook.exe` e un tubo con nome riservato all'utente (spec M3 §10). Le sezioni restano come storia.
 
-### Added (F6: la Panoramica a pagine, le regole)
-- **Oltre 8 moduli la Griglia avrà pagine da 8** (Task 1: solo le regole, ancora senza interfaccia). Tab resta nella pagina mostrata, ←/→ ai due capi la voltano, PagSu e PagGiù tengono il posto, e la voce che ti aspetta copre la prima riga di ogni pagina.
+### Added (F6: la Panoramica a pagine)
+- **Oltre 8 moduli la Griglia va a pagine da 8**, coi puntini fra le carte e la barra (Narrator legge «Pagina 1 di 2»). Le carte stanno sempre agli stessi posti, anche nell'ultima pagina. Tab resta nella pagina mostrata, ←/→ ai due capi la voltano, PagSu e PagGiù tengono il posto, e la voce che ti aspetta copre la prima riga di ogni pagina.
+- **All'apertura, dalla scheda Panoramica e da «Tutte le app» si parte da pagina 1.** Con Backspace si torna alla pagina lasciata, col fuoco sulla carta da cui si era usciti.
+- **Nella Griglia ↑ e ↓ passano fra le due righe di carte** (prima solo fra le carte e la voce).
 
 ### Added (H4: rilascio d'emergenza)
 - **Se la chiave di firma viene rubata**, `isola-firma` può firmare con la vecchia una sola versione esatta, scritta in `passaggio.rs` (di norma vuoto), mentre `chiavi.rs` ha già solo la nuova. Isola non ne sa niente. I passi sono in `docs/RILASCIO.md`.

@@ -26,7 +26,8 @@
 // un consenso); un permesso si apre (Invio, «Apri», clic) col testo
 // intero: ↑/↓ lo scorrono, «Consenti» c'è solo dopo il fondo del testo e solo con Ctrl+Invio
 // esatto, Esc o Backspace lo richiudono; nella
-// Panoramica ←/→ fra i bersagli (voce e carte), ↑/↓ fra la voce e le carte; Invio su una carta
+// Panoramica ←/→ fra i bersagli (voce e carte), ↑/↓ fra le righe di carte e la voce; oltre 8 moduli
+// (F6) ←/→ ai due capi voltano la pagina della Griglia, PagSu e PagGiù sempre; Invio su una carta
 // apre la sua pagina, sul suo bottone fa l'azione; sulla voce Invio preme «Nega» (mai un consenso:
 // «Consenti» solo con Ctrl+Invio esatto); nelle schede ←/→ cambiano scheda.
 // Nella pagina Casa (impianto Comandi, ridisegno F3) il contenuto ha tre lati: i filtri (0), le card
@@ -52,7 +53,8 @@
 // cursore ←/→ ±2 punti e Home/Fine 0/100; Invio o Spazio accende/spegne, apre la pagina di Windows
 // o fa muto sì/no.
 // Invio o Spazio attivano (su «N in attesa ›»: apre la Coda); Backspace o Alt+← = indietro (nei
-// Comandi prima dal filtro scelto a quello iniziale; dalla Coda alla Panoramica); Esc un livello
+// Comandi prima dal filtro scelto a quello iniziale; dalla Coda alla Panoramica, sulla pagina e sulla
+// carta lasciate); Esc un livello
 // alla volta: il filtro iniziale, poi chiude il pannello.
 // Un unico FocusScope tiene il fuoco e l'anello (visibile solo da tastiera) segue la
 // zona scelta.
@@ -60,7 +62,7 @@ import { Tema, Movimento, Moto } from "tema.slint";
 import { Occhi } from "faccia.slint";
 import { Anello, Fuoco, Fuochi, Inerzia, CasellaTesto, CampoTesto } from "componenti.slint";
 import { ContornoIsola, RigaAlta, Barra } from "guscio/cornice.slint";
-import { SchedaBarraUi, PulsanteUi, VoceAttesaUi, RigaCodaUi, RisultatoUi, UmoreUi, VoceMenuUi, SchermoMenuUi, ModuloUi, CompattoUi, TonoModuloUi, LivelloUi, RigaModuloUi, RispostaUi, DettaglioValoreUi, SintesiUi, StatoPaginaUi, TipoStatoPaginaUi, CardUi, FiltroUi, MisuraUi, RigaMisuraUi, TipoRigaMisuraUi, RigaAgendaUi, BenvenutoUi, ScorciatoiaUi, InterruttoreModuloUi } from "voci.slint";
+import { SchedaBarraUi, PulsanteUi, VoceAttesaUi, RigaCodaUi, RisultatoUi, UmoreUi, VoceMenuUi, SchermoMenuUi, ModuloUi, SaltoUi, CompattoUi, TonoModuloUi, LivelloUi, RigaModuloUi, RispostaUi, DettaglioValoreUi, SintesiUi, StatoPaginaUi, TipoStatoPaginaUi, CardUi, FiltroUi, MisuraUi, RigaMisuraUi, TipoRigaMisuraUi, RigaAgendaUi, BenvenutoUi, ScorciatoiaUi, InterruttoreModuloUi } from "voci.slint";
 import { ImpiantoElenco } from "impianti/elenco.slint";
 import { ImpiantoElencoDettaglio, GeometriaElencoDettaglio } from "impianti/elenco_dettaglio.slint";
 import { ImpiantoComandi } from "impianti/comandi.slint";
@@ -105,6 +107,9 @@ export component Pannello inherits Window {
     // bloccante, nella Panoramica. Le altre voci le conta il suo «+N».
     out property <bool> voce-mostrata: vista == "panoramica" && attese.length > 0 && attese[0].livello == LivelloUi.bloccante;
     out property <bool> voce-altre: voce-mostrata && attese.length > 1;
+    // I suoi pulsanti che ci sono adesso («Nega», e l'altro: «Consenti» o «Apri»): può averne uno solo.
+    out property <bool> voce-nega: voce-mostrata && panoramica-el.indice-nega >= 0;
+    out property <bool> voce-altro: voce-mostrata && panoramica-el.indice-altro >= 0;
     // Quante voci sono in attesa, tutte (`pannello::scrivi_in_attesa`, scritto da Rust solo quando
     // cambia): il contatore della riga alta (Griglia) o della fascia (Orologio, senza la voce).
     in property <int> in-attesa;
@@ -136,9 +141,20 @@ export component Pannello inherits Window {
     in property <bool> tutte-le-app;
     // La modalità che la Panoramica mostra davvero (0 Griglia, 1 Orologio): Rust la legge per le
     // carte coperte dalla voce, e `panoramica-mostrata-cambiata` gli dice quando cambia a pannello
-    // aperto (D2: «Tutte le app» e ritorno).
+    // aperto (D2: «Tutte le app» e ritorno), o quando cambia la pagina.
     out property <int> panoramica-mostrata: orologio ? 1 : 0;
     callback panoramica-mostrata-cambiata();
+    // Le pagine della Griglia (F6): quella chiesta e, sempre nei limiti, quella mostrata (da 0; 0
+    // nell'Orologio). La cambia solo `mostra-pagina`; se i moduli calano segue i limiti, così un modulo
+    // che torna non la volta da solo.
+    property <int> pagina: 0;
+    out property <int> pagine: panoramica-el.pagine;
+    out property <int> pagina-mostrata: orologio ? 0 : min(pagina, pagine - 1);
+    changed pagine => {
+        if (!orologio && pagina > pagine - 1) {
+            pagina = pagine - 1;
+        }
+    }
     // La fascia dell'Orologio (`moduli::panoramica::fascia`, scritta da Rust solo se cambia).
     in property <string> fascia-testo;
     in property <string> fascia-nome;
@@ -151,6 +167,9 @@ export component Pannello inherits Window {
     // da ciò che c'è adesso).
     in-out property <int> fuoco: -1;
     callback prossimo-fuoco(int, bool) -> int;
+    // Le frecce, PagSu e PagGiù nella Panoramica (`moduli::panoramica::naviga`): dal bersaglio di
+    // adesso, con l'indice di `Gesto`. Lo chiama solo `volta`.
+    callback naviga(int, int) -> SaltoUi;
     // L'app mostrata al centro; "panoramica" è la schermata principale. È l'id di un'app del
     // registro (un dato, non uno stato con un nome: resta una stringa); "coda" è la Coda del guscio
     // (le voci in attesa), che non ha una scheda.
@@ -473,10 +492,13 @@ export component Pannello inherits Window {
     // ─── Panoramica: il pool di fuoco (spike 11 §1) ───
     // Il pool vale solo nella Panoramica col fuoco sul contenuto.
     property <bool> pool-attivo: vista == "panoramica" && zona == Zona.contenuto;
-    // Le carte della Panoramica: fino a 8 nella Griglia (due righe, G0.2), al più 4 tessere
+    // Le carte della Panoramica, di tutte le pagine: i moduli nella Griglia, al più 4 tessere
     // nell'Orologio (G0.3: i moduli `tessere`, non per forza i primi).
-    property <int> carte: min(root.orologio ? min(tessere.length, Bersagli.per-riga) : Bersagli.posti, moduli.length);
-    // La voce copre la prima riga (5+ moduli, `moduli::panoramica::coperta`): le carte 0–3 non
+    property <int> carte: root.orologio ? min(tessere.length, Bersagli.per-riga, moduli.length) : moduli.length;
+    // Il primo modulo della pagina mostrata (F6) e quello dopo l'ultimo.
+    property <int> pagina-da: pagina-mostrata * Bersagli.posti;
+    property <int> pagina-a: min(pagina-da + Bersagli.posti, moduli.length);
+    // La voce copre la prima riga (5+ moduli, `moduli::panoramica::coperta`): le sue carte non
     // sono bersagli finché la voce si vede.
     property <bool> carte-coperte: voce-mostrata && panoramica-el.righe == 2;
     // Il modulo k ha la tessera nell'Orologio (uno dei primi `carte` di `tessere`).
@@ -485,17 +507,21 @@ export component Pannello inherits Window {
             || (carte > 3 && tessere[3] == k);
     }
     // La carta del modulo k si vede e si raggiunge adesso: una tessera nell'Orologio; nella Griglia
-    // una delle prime `carte`, non coperta dalla voce.
+    // una della pagina mostrata, non coperta dalla voce.
     pure function carta-c-e(k: int) -> bool {
-        return k >= 0 && k < moduli.length && (orologio ? tessera(k) : k < carte && !(carte-coperte && k < Bersagli.per-riga));
+        return k >= 0 && k < moduli.length
+            && (orologio ? tessera(k) : k >= pagina-da && k < pagina-a && !(carte-coperte && k < pagina-da + Bersagli.per-riga));
     }
-    // La prima carta che si può raggiungere (-1: nessuna): la 4 se la prima riga è coperta; nell'Orologio la prima tessera.
+    // La prima carta della pagina che si può raggiungere (-1: nessuna): la quinta se la prima riga è
+    // coperta; nell'Orologio la prima tessera.
     pure function prima-carta() -> int {
-        return orologio ? (carte > 0 ? 2 * tessere[0] : -1) : carte-coperte ? 2 * Bersagli.per-riga : (carte > 0 ? 0 : -1);
+        let k = orologio ? (carte > 0 ? tessere[0] : -1) : pagina-da + (carte-coperte ? Bersagli.per-riga : 0);
+        return carta-c-e(k) ? 2 * k : -1;
     }
-    // L'ultima carta (-1: nessuna).
+    // L'ultima (-1: nessuna).
     pure function ultima-carta() -> int {
-        return carte <= 0 ? -1 : orologio ? 2 * tessere[carte - 1] : 2 * (carte - 1);
+        let k = orologio ? (carte > 0 ? tessere[carte - 1] : -1) : pagina-a - 1;
+        return carta-c-e(k) ? 2 * k : -1;
     }
     // Il compatto i (G0.3) c'è adesso: nell'Orologio, fra quelli scritti da Rust.
     pure function compatto-c-e(i: int) -> bool {
@@ -504,7 +530,7 @@ export component Pannello inherits Window {
     // Il fuoco è sul bottone «tieni premuto» di una carta (azione delicata): Spazio tenuto giù lo
     // governa lui, Invio non fa nulla.
     // Anche nella Casa: la card delicata (garage, cancello, serratura: `verbo` pieno) col fuoco.
-    property <bool> fuoco-su-delicata: (pool-attivo && fuoco >= 0 && fuoco < 2 * Bersagli.posti && carta-c-e(floor(fuoco / 2)) && mod(fuoco, 2) == 1
+    property <bool> fuoco-su-delicata: (pool-attivo && fuoco >= 0 && fuoco < 2 * moduli.length && carta-c-e(floor(fuoco / 2)) && mod(fuoco, 2) == 1
         && moduli[floor(fuoco / 2)].azione-delicata)
         || (vista == "casa" && zona == Zona.contenuto && comandi-pieno && comandi-lato-valido == 1 && n-card > 0
         && comandi-card[card-valida].verbo != "");
@@ -524,6 +550,10 @@ export component Pannello inherits Window {
             return Bersagli.altre;
         }
         return prima-carta();
+    }
+    // Dove va il fuoco della Panoramica quando il suo posto non c'è più: alla voce, o alla prima carta.
+    pure function bersaglio-iniziale() -> int {
+        return voce-mostrata ? bersaglio-iniziale-voce() : prima-carta();
     }
     // Porta il fuoco della Panoramica su `id`. Se cambia, col fuoco sul contenuto, il fuoco vero
     // passa prima a `tasti`: l'elemento di prima può essere sparito (il «Nega» di una voce che non
@@ -575,14 +605,15 @@ export component Pannello inherits Window {
     // iniziale della voce.
     changed voce-altre => {
         if (!voce-altre && fuoco == Bersagli.altre) {
-            sposta-fuoco-voce(voce-mostrata ? bersaglio-iniziale-voce() : prima-carta());
+            sposta-fuoco-voce(bersaglio-iniziale());
         }
     }
-    // Le carte calano col fuoco sull'ultima: il fuoco va alla più vicina. (Nell'Orologio vale per
-    // le tessere: un modulo che non ha più la tessera lascia il fuoco all'ultima.)
+    // Le carte calano col fuoco sull'ultima: il fuoco va alla più vicina, o alla voce se la copre.
+    // (Nell'Orologio vale per le tessere: un modulo che non ha più la tessera lascia il fuoco
+    // all'ultima.) Qui il limite non è `moduli.length`, che è già calato.
     changed carte => {
-        if (fuoco >= 0 && fuoco < 2 * Bersagli.posti && (orologio ? !tessera(floor(fuoco / 2)) : floor(fuoco / 2) >= carte)) {
-            fuoco = ultima-carta();
+        if (fuoco >= 0 && fuoco < Bersagli.nega && (orologio ? !tessera(floor(fuoco / 2)) : floor(fuoco / 2) >= carte)) {
+            fuoco = ultima-carta() >= 0 ? ultima-carta() : bersaglio-iniziale();
         }
     }
     // Un compatto sparisce col fuoco addosso (il suo modulo si è calmato) o «Tutte le app» con lui
@@ -603,14 +634,14 @@ export component Pannello inherits Window {
     changed in-attesa => {
         if (in-attesa == 0 && zona == Zona.attesa) {
             zona = Zona.contenuto;
-            fuoco = voce-mostrata ? bersaglio-iniziale-voce() : prima-carta();
+            fuoco = bersaglio-iniziale();
         }
     }
     // «Non disturbare ×» sparisce col fuoco addosso (spento con Invio): il fuoco va al contenuto.
     changed capsula-nd => {
         if (!capsula-nd && zona == Zona.silenzio) {
             zona = ha-zona(Zona.contenuto) ? Zona.contenuto : Zona.dock;
-            fuoco = vista == "panoramica" ? (voce-mostrata ? bersaglio-iniziale-voce() : prima-carta()) : fuoco;
+            fuoco = vista == "panoramica" ? bersaglio-iniziale() : fuoco;
         }
     }
 
@@ -1229,13 +1260,9 @@ export component Pannello inherits Window {
     // della testata («Spegni tutte», «Spegni la stanza», «Riprova», «Modifica»), Tab da lì torna al
     // primo bersaglio, Maiusc+Tab da lì lascia il contenuto.
     function premi-tab(avanti: bool) {
-        // Panoramica: l'ordine lo calcola Rust; un bersaglio che non c'è (il secondo pulsante di
-        // una voce che ne ha uno) si salta.
+        // Panoramica: l'ordine lo calcola Rust, coi soli bersagli che ci sono.
         if (vista == "panoramica") {
-            let n1 = root.prossimo-fuoco(id-attuale(), avanti);
-            let n2 = esiste(n1) ? n1 : root.prossimo-fuoco(n1, avanti);
-            let n3 = esiste(n2) ? n2 : root.prossimo-fuoco(n2, avanti);
-            vai-a(n3);
+            vai-a(root.prossimo-fuoco(id-attuale(), avanti));
             return;
         }
         if (zona == Zona.contenuto && vista == "pc" && misure-fuoco-valido > -2) {
@@ -1445,29 +1472,6 @@ export component Pannello inherits Window {
             : zona == Zona.attesa ? Bersagli.in-attesa : zona == Zona.silenzio ? Bersagli.non-disturbare : fuoco;
     }
 
-    // Il bersaglio `id` c'è adesso nella Panoramica.
-    pure function esiste(id: int) -> bool {
-        if (id == Bersagli.nega) {
-            return voce-mostrata && panoramica-el.indice-nega >= 0;
-        }
-        if (id == Bersagli.consenti) {
-            return voce-mostrata && panoramica-el.indice-altro >= 0;
-        }
-        if (id == Bersagli.altre) {
-            return voce-altre;
-        }
-        if (id >= 0 && id < 2 * Bersagli.posti) {
-            return carta-c-e(floor(id / 2)) && (mod(id, 2) == 0 || moduli[floor(id / 2)].con-azione);
-        }
-        if (id >= Bersagli.compatto && id < Bersagli.compatto + Bersagli.compatti) {
-            return compatto-c-e(id - Bersagli.compatto);
-        }
-        if (id == Bersagli.tutte) {
-            return tutte-c-e;
-        }
-        return true;
-    }
-
     // Porta il fuoco della Panoramica sul bersaglio `id`.
     function vai-a(id: int) {
         if (id >= Bersagli.scheda && id < Bersagli.ricerca) {
@@ -1489,18 +1493,33 @@ export component Pannello inherits Window {
         }
     }
 
-    // ←/→ nella Panoramica: il bersaglio accanto fra voce e carte (le schede e il resto no).
-    function freccia-panoramica(avanti: bool) {
-        let n1 = root.prossimo-fuoco(fuoco, avanti);
-        let n2 = esiste(n1) ? n1 : root.prossimo-fuoco(n1, avanti);
-        if ((n2 >= 0 && n2 < 2 * Bersagli.posti) || (n2 >= Bersagli.nega && n2 <= Bersagli.altre)) {
-            fuoco = n2;
+    // Mostra la pagina `n` della Griglia e lo dice a Rust (la misura delle carte si ricalcola solo se
+    // si vedono).
+    function mostra-pagina(n: int) {
+        if (n != pagina-mostrata) {
+            pagina = n;
+            root.panoramica-mostrata-cambiata();
+        }
+    }
+
+    // Un gesto nella Panoramica (l'indice di `moduli::panoramica::Gesto`: 0 →, 1 ←, 2 ↑, 3 ↓, 4 PagSu,
+    // 5 PagGiù): dove porta lo decide Rust. Tutti i cambi di pagina dell'utente passano di qui; il
+    // fuoco fuori dal contenuto (la barra) resta dov'è, e su «Consenti» non va mai da sé.
+    function volta(gesto: int) {
+        let salto = root.naviga(id-attuale(), gesto);
+        // ↑ verso una voce che non può avere il fuoco (il solo «Consenti»): si resta.
+        if (!salto.valido || (gesto == 2 && salto.fuoco < 0 && bersaglio-iniziale() < Bersagli.nega)) {
+            return;
+        }
+        mostra-pagina(salto.pagina);
+        if (zona == Zona.contenuto) {
+            sposta-fuoco-voce(salto.fuoco >= 0 ? salto.fuoco : bersaglio-iniziale());
         }
     }
 
     // Invio (o Ctrl+Invio) su un bersaglio della Panoramica.
     function attiva-panoramica(ctrl: bool) {
-        if (fuoco >= 0 && fuoco < 2 * Bersagli.posti) {
+        if (fuoco >= 0 && fuoco < 2 * moduli.length) {
             if (!ctrl) {
                 scegli-carta(fuoco);
             }
@@ -1536,14 +1555,16 @@ export component Pannello inherits Window {
     }
 
     // «Tutte le app» (D2): la Panoramica in Griglia, e Rust lo sa (le carte coperte dalla voce
-    // seguono la modalità mostrata). Il fuoco, che stava nella fascia, va alla prima carta.
+    // seguono la modalità mostrata). Sempre dalla prima pagina. Il fuoco, che stava nella fascia, va
+    // alla prima carta.
     function tutte-le-app-scelta() {
         if (griglia-di-passaggio) {
             return;
         }
+        pagina = 0;
         griglia-di-passaggio = true;
         root.panoramica-mostrata-cambiata();
-        sposta-fuoco-voce(voce-mostrata ? bersaglio-iniziale-voce() : prima-carta());
+        sposta-fuoco-voce(bersaglio-iniziale());
     }
 
     // Un pulsante della voce che ti aspetta (`id` 100 o 101), con un gesto: 0 clic o Narrator,
@@ -1990,6 +2011,9 @@ export component Pannello inherits Window {
         if (zona != Zona.dock) {
             tasti.focus();
         }
+        if (vista == "panoramica") {
+            fuoco-lasciato = zona == Zona.contenuto ? fuoco : -1;
+        }
         vista = v;
         // Nella Panoramica il fuoco riparte dal bersaglio iniziale della voce che ti aspetta (di
         // solito «Nega»), altrimenti da nessuno.
@@ -2019,7 +2043,9 @@ export component Pannello inherits Window {
     }
 
     // Backspace o Alt+←, un livello alla volta: nei Comandi prima il filtro iniziale, poi la
-    // Panoramica.
+    // Panoramica: alla pagina lasciata e, se la voce non ti aspetta, col fuoco sulla carta dov'era (sul
+    // corpo, mai sull'azione).
+    property <int> fuoco-lasciato: -1;
     function indietro() {
         if (vista == "coda" && coda-aperta-valida) {
             chiudi-permesso();
@@ -2033,6 +2059,13 @@ export component Pannello inherits Window {
         } else if (vista != "panoramica") {
             fuoco-dock = 0;
             vai("panoramica");
+            if (fuoco-lasciato >= 0 && (voce-mostrata || carta-c-e(floor(fuoco-lasciato / 2)))) {
+                // Una pagina senza niente da scegliere aveva passato la tastiera alla barra.
+                zona = Zona.contenuto;
+                if (!voce-mostrata) {
+                    fuoco = 2 * floor(fuoco-lasciato / 2);
+                }
+            }
         }
     }
 
@@ -2042,6 +2075,10 @@ export component Pannello inherits Window {
         if (id == "panoramica" && griglia-di-passaggio) {
             griglia-di-passaggio = false;
             root.panoramica-mostrata-cambiata();
+        }
+        // La scheda riparte dalla prima pagina.
+        if (id == "panoramica") {
+            mostra-pagina(0);
         }
         vai(id);
         dal-dock = zona == Zona.dock;
@@ -2318,19 +2355,8 @@ export component Pannello inherits Window {
                 fuoco-filtro-coda = filtro-coda;
             }
         } else if (zona == Zona.contenuto && vista == "panoramica") {
-            // ←/→ fra voce e carte; ↑ dalle carte alla voce, ↓ dalla voce alle carte.
-            if (k == Key.LeftArrow) {
-                freccia-panoramica(false);
-            } else if (k == Key.RightArrow) {
-                freccia-panoramica(true);
-            } else if (k == Key.UpArrow && fuoco < Bersagli.nega && voce-mostrata
-                && bersaglio-iniziale-voce() >= Bersagli.nega) {
-                // ↑ dalle carte alla voce: il suo bersaglio iniziale, se è sulla voce.
-                fuoco = bersaglio-iniziale-voce();
-            } else if (k == Key.DownArrow && (fuoco < 0 || fuoco >= Bersagli.nega) && carte > 0) {
-                // ↓ dalla voce: la prima carta non coperta (la 4 con la prima riga sotto la voce).
-                fuoco = prima-carta();
-            }
+            // ←/→ fra voce e carte, ai due capi voltano pagina; ↑/↓ fra le righe e la voce.
+            volta(k == Key.RightArrow ? 0 : k == Key.LeftArrow ? 1 : k == Key.UpArrow ? 2 : 3);
         } else if (zona == Zona.contenuto && pagina-comandi) {
             freccia-comandi(k);
         } else if (zona == Zona.contenuto && vista == "pc") {
@@ -2548,6 +2574,13 @@ export component Pannello inherits Window {
                 freccia(evento.text);
                 return accept;
             }
+            // PagSu e PagGiù (senza modificatori) voltano la pagina della Griglia, anche dalla barra.
+            if ((evento.text == Key.PageUp || evento.text == Key.PageDown) && !evento.modifiers.shift
+                    && vista == "panoramica" && pagine > 1) {
+                da-tastiera = true;
+                volta(evento.text == Key.PageUp ? 4 : 5);
+                return accept;
+            }
             if (evento.text == Key.Return || evento.text == Key.Space) {
                 da-tastiera = true;
                 attiva(false);
@@ -2675,6 +2708,8 @@ export component Pannello inherits Window {
                     width: parent.width;
                     height: corpo-a;
                     moduli: root.moduli;
+                    pagina: root.pagina-mostrata;
+                    totale: root.moduli.length;
                     ora: root.ora;
                     cifre-ora: root.ora-cifre;
                     orologio: root.orologio;

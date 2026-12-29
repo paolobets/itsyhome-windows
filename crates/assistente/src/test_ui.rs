@@ -5162,6 +5162,392 @@ mod accessibilita {
         assert_eq!(p.get_vista(), "prova3", "il clic sul secondo posto apre il terzo modulo");
     }
 
+    // ─── F6, Task 2: la Griglia a pagine ───
+
+    type ModelloModuli = std::rc::Rc<VecModel<crate::ModuloUi>>;
+
+    /// La Griglia con `n` moduli di prova (senza azioni) e il loro modello.
+    fn griglia_di_prova(n: usize) -> (Pannello, ModelloModuli) {
+        let modello = std::rc::Rc::new(VecModel::from(carte_di_prova(n, false)));
+        (pannello_panoramica(ModelRc::from(modello.clone())), modello)
+    }
+
+    /// La voce che ti aspetta arriva, come la scrive il ponte: le carte coperte dicono «Aspetta».
+    fn arriva_voce(p: &Pannello, modello: &ModelloModuli, voce: VoceAttesaUi) -> std::rc::Rc<VecModel<VoceAttesaUi>> {
+        modello.set_vec(carte_di_prova(modello.row_count(), true));
+        let voci = std::rc::Rc::new(VecModel::from(vec![voce]));
+        p.set_attese(ModelRc::from(voci.clone()));
+        slint::platform::update_timers_and_animations();
+        voci
+    }
+
+    /// I nomi dei nodi «Pagina … di …» per Narrator, tutti testi.
+    fn pagine_dette(p: &Pannello) -> Vec<String> {
+        // `from_root` scende già ai discendenti: un altro `match_descendants` conterebbe il nodo una
+        // volta per ogni antenato.
+        i_slint_backend_testing::ElementQuery::from_root(p)
+            .find_all()
+            .into_iter()
+            .filter(|e| e.accessible_label().is_some_and(|l| l.starts_with("Pagina ")))
+            .map(|e| {
+                assert_eq!(e.accessible_role(), Some(AccessibleRole::Text));
+                e.accessible_label().unwrap_or_default().to_string()
+            })
+            .collect()
+    }
+
+    /// La carta col fuoco (da 0), dal «modulo K di N» del suo nome; `None`: il fuoco è altrove.
+    fn carta_col_fuoco(p: &Pannello) -> Option<usize> {
+        let nome = etichetta_col_fuoco(p);
+        let (_, resto) = nome.split_once("modulo ")?;
+        resto.split_once(" di ")?.0.parse::<usize>().ok()?.checked_sub(1)
+    }
+
+    fn misure(p: &Pannello) -> Vec<(f32, f32, f32, f32)> {
+        posti(p).iter().map(misura).collect()
+    }
+
+    /// Nove moduli: a pagina 1 gli otto posti di sempre, a pagina 2 una carta sola dove sta la prima.
+    #[test]
+    fn griglia_nove_moduli_due_pagine() {
+        use slint::platform::Key;
+        let otto = misure(&griglia_di_prova(8).0);
+        let (p, modello) = griglia_di_prova(9);
+        assert_eq!(misure(&p), otto, "le prime otto agli stessi posti");
+        assert_eq!(pagine_dette(&p), ["Pagina 1 di 2"], "un solo nodo per Narrator");
+        tasto(&p, Key::PageDown);
+        assert_eq!(misure(&p), otto[..1], "una carta sola, dove sta la carta 0");
+        let nono = modello.row_data(8).map(|m| m.narratore.to_string()).unwrap_or_default();
+        assert!(nono.ends_with("modulo 9 di 9"), "{nono}");
+        assert_eq!(elemento(&p, &nono).accessible_role(), Some(AccessibleRole::Button));
+        assert_eq!(pagine_dette(&p), ["Pagina 2 di 2"]);
+        assert!(p.get_ora_riga_visibile(), "l'ora piccola nella riga alta anche qui");
+        assert!(orologio_grande(&p).is_none(), "nessun orologio grande nel posto vuoto");
+        tasto(&p, Key::PageUp);
+        assert_eq!(misure(&p), otto);
+        assert_eq!(pagine_dette(&p), ["Pagina 1 di 2"]);
+    }
+
+    #[test]
+    fn griglia_dodici_moduli() {
+        use slint::platform::Key;
+        let (p, _) = griglia_di_prova(12);
+        let prima = misure(&p);
+        tasto(&p, Key::PageDown);
+        assert_eq!(misure(&p), prima[..4], "quattro carte sulla prima riga, ai posti 0–3");
+        // Il clic su un posto apre il modulo della pagina mostrata.
+        let senza_pagina = std::rc::Rc::new(std::cell::RefCell::new(Vec::<String>::new()));
+        let s = senza_pagina.clone();
+        p.on_corpo_carta(move |id| s.borrow_mut().push(id.to_string()));
+        let (x, y) = centro(&posti(&p)[1]);
+        clic_in(&p, x, y);
+        assert_eq!(*senza_pagina.borrow(), ["prova10"]);
+    }
+
+    #[test]
+    fn otto_moduli_niente_puntini() {
+        use slint::platform::Key;
+        let (p, _) = griglia_di_prova(8);
+        let prima = misure(&p);
+        tasto(&p, Key::Tab);
+        tasto(&p, Key::PageDown);
+        assert_eq!(carta_col_fuoco(&p), Some(0));
+        assert_eq!(misure(&p), prima);
+        assert!(pagine_dette(&p).is_empty());
+        assert_eq!(ElementHandle::find_by_element_id(&p, "Panoramica::puntino").count(), 0);
+    }
+
+    /// I puntini stanno fra il corpo (268) e la barra (276), centrati, coi colori dei passi del
+    /// benvenuto; quello della pagina mostrata è lungo. Anche con 9 moduli niente scende nella barra.
+    #[test]
+    fn puntini_fra_corpo_e_barra() {
+        use slint::platform::Key;
+        super::piattaforma_che_disegna();
+        let (p, _) = griglia_di_prova(9);
+        fine_arrivo();
+        for acceso in [0, 1] {
+            if acceso == 1 {
+                tasto(&p, Key::PageDown);
+            }
+            let puntini: Vec<_> = ElementHandle::find_by_element_id(&p, "Panoramica::puntino").map(|e| misura(&e)).collect();
+            assert_eq!(puntini.len(), 2);
+            let foto = p.window().take_snapshot().expect("il disegno del pannello");
+            let scala = foto.width() as f32 / p.window().size().to_logical(p.window().scale_factor()).width;
+            for (i, &(x, y, w, h)) in puntini.iter().enumerate() {
+                assert_eq!((y, h), (269.0, 6.0), "puntino {i}");
+                assert_eq!(w, if i == acceso { 18.0 } else { 6.0 }, "puntino {i}");
+                let colore = rgb_del_token(if i == acceso { "testo" } else { "bordo-ctl" });
+                assert_eq!(pixel(&foto, scala, x + w / 2.0, y + 3.0), colore, "puntino {i}");
+            }
+            let (primo, ultimo) = (puntini[0], puntini[1]);
+            assert!(((primo.0 + ultimo.0 + ultimo.2) / 2.0 - 410.0).abs() < 0.5, "centrati: {puntini:?}");
+            for tipo in ["Posto", "CartaVista", "OrologioGrande", "VoceInAttesa", "Text", "Image"] {
+                for e in ElementHandle::find_by_element_type_name(&p, tipo).filter(|e| e.size().height > 0.0) {
+                    let (_, y, _, h) = misura(&e);
+                    assert!(y >= 276.0 || y + h <= 276.01, "{tipo} scende nella barra: fondo {}", y + h);
+                }
+            }
+        }
+    }
+
+    /// I salti di `panoramica::naviga` arrivano al fuoco vero, anche quando il posto che ha il fuoco
+    /// è lo stesso e cambia solo il modulo (dalla carta 2 alla 10).
+    #[test]
+    fn tasti_fra_le_pagine() {
+        use slint::platform::Key;
+        let (p, _) = griglia_di_prova(12);
+        for _ in 0..3 {
+            tasto(&p, Key::Tab);
+        }
+        assert_eq!(carta_col_fuoco(&p), Some(2));
+        let passi = [
+            (Key::DownArrow, 6),
+            (Key::DownArrow, 6),
+            (Key::UpArrow, 2),
+            (Key::UpArrow, 2),
+            (Key::PageDown, 10),
+            (Key::PageDown, 10),
+            (Key::DownArrow, 10),
+            (Key::PageUp, 2),
+            (Key::PageUp, 2),
+            (Key::DownArrow, 6),
+            (Key::RightArrow, 7),
+            (Key::RightArrow, 8),
+            (Key::LeftArrow, 7),
+            (Key::PageDown, 11),
+            (Key::RightArrow, 11),
+        ];
+        for (i, (t, attesa)) in passi.into_iter().enumerate() {
+            tasto(&p, t);
+            assert_eq!(carta_col_fuoco(&p), Some(attesa), "passo {i}");
+        }
+        // Tab resta nella pagina: dall'ultima carta alla barra, e indietro.
+        tasto(&p, Key::Tab);
+        assert_eq!(etichetta_col_fuoco(&p), "Panoramica, scheda 1 di 5");
+        // Dalla barra PagSu e PagGiù voltano e il fuoco non si muove; coi modificatori niente.
+        tasto(&p, Key::PageUp);
+        assert_eq!((pagine_dette(&p)[0].as_str(), etichetta_col_fuoco(&p).as_str()), ("Pagina 1 di 2", "Panoramica, scheda 1 di 5"));
+        for m in [Key::Shift, Key::Control, Key::Alt] {
+            con_modificatori_pannello(&p, &[m], Key::PageDown);
+            assert_eq!(pagine_dette(&p), ["Pagina 1 di 2"]);
+        }
+        con_modificatori_pannello(&p, &[Key::Shift], Key::Tab);
+        assert_eq!(carta_col_fuoco(&p), Some(7), "l'ultima della pagina mostrata");
+        // Senza fuoco: la prima carta della pagina.
+        let (p, _) = griglia_di_prova(12);
+        tasto(&p, Key::PageDown);
+        assert_eq!(carta_col_fuoco(&p), Some(8));
+        tasto(&p, Key::PageUp);
+        assert_eq!(carta_col_fuoco(&p), Some(0));
+    }
+
+    #[test]
+    fn voce_a_pagina_due() {
+        use slint::platform::Key;
+        let (p, modello) = griglia_di_prova(9);
+        let prima = misure(&p);
+        tasto(&p, Key::PageDown);
+        let voci = arriva_voce(&p, &modello, permesso_corto());
+        let voce = elemento(&p, "Ti aspetta · Agenti: Claude chiede: PowerShell npm test");
+        assert_eq!(misura(&voce), (prima[0].0, prima[0].1, 752.0, 108.0), "la voce sulla prima riga");
+        assert_eq!(pagine_dette(&p), ["Pagina 2 di 2"], "la pagina resta");
+        assert_eq!(etichetta_col_fuoco(&p), "Nega");
+        tasto(&p, Key::Tab);
+        assert_eq!(etichetta_col_fuoco(&p), "Consenti");
+        tasto(&p, Key::Tab);
+        assert_eq!(etichetta_col_fuoco(&p), "Panoramica, scheda 1 di 5", "la carta coperta non è una tappa");
+        con_modificatori_pannello(&p, &[Key::Shift], Key::Tab);
+        assert_eq!(etichetta_col_fuoco(&p), "Consenti");
+        voci.remove(0);
+        modello.set_vec(carte_di_prova(9, false));
+        slint::platform::update_timers_and_animations();
+        assert_eq!(carta_col_fuoco(&p), Some(8), "risolto: la prima carta della pagina");
+
+        let (p, modello) = griglia_di_prova(12);
+        tasto(&p, Key::PageDown);
+        let _voci = arriva_voce(&p, &modello, permesso_corto());
+        let nona = posti(&p)[0].clone();
+        assert_eq!(misura(&nona), prima[0]);
+        assert_eq!(elemento(&p, "Prova 9, Aspetta, modulo 9 di 12").accessible_role(), Some(AccessibleRole::Button));
+    }
+
+    #[test]
+    fn voce_a_pagina_due_non_consente() {
+        use slint::platform::Key;
+        let sul_consenso = || {
+            let (p, modello) = griglia_di_prova(12);
+            let azioni = std::rc::Rc::new(std::cell::RefCell::new(Vec::<String>::new()));
+            let a = azioni.clone();
+            p.on_azione_voce(move |_, id| a.borrow_mut().push(id.to_string()));
+            tasto(&p, Key::PageDown);
+            arriva_voce(&p, &modello, permesso_corto());
+            tasto(&p, Key::Tab);
+            assert_eq!((pagine_dette(&p)[0].as_str(), etichetta_col_fuoco(&p).as_str()), ("Pagina 2 di 2", "Consenti"));
+            (p, azioni)
+        };
+        for (modificatori, t) in [
+            (&[][..], Key::Return),
+            (&[], Key::Space),
+            (&[Key::Control], Key::Space),
+            (&[Key::Shift, Key::Control], Key::Return),
+            (&[Key::Alt], Key::Return),
+        ] {
+            let (p, azioni) = sul_consenso();
+            con_modificatori(&p, modificatori, t);
+            assert!(azioni.borrow().is_empty(), "{:?}", azioni.borrow());
+        }
+        let (p, azioni) = sul_consenso();
+        con_modificatori(&p, &[Key::Control], Key::Return);
+        assert_eq!(*azioni.borrow(), ["consenti"], "solo Ctrl+Invio esatto");
+
+        // Voltando pagina il fuoco non arriva mai su «Consenti»: né da «Nega», né da una carta, né
+        // con una voce che ha solo quel pulsante.
+        for n in [9, 12] {
+            for voce in [permesso_corto(), solo_delicato("b", permesso_corto())] {
+                for giu in 0..2 {
+                    let (p, modello) = griglia_di_prova(n);
+                    arriva_voce(&p, &modello, voce.clone());
+                    for _ in 0..giu {
+                        tasto(&p, Key::DownArrow);
+                    }
+                    for t in [Key::PageDown, Key::PageUp, Key::PageDown, Key::PageDown, Key::PageUp] {
+                        tasto(&p, t);
+                        assert_ne!(etichetta_col_fuoco(&p), "Consenti", "{n} moduli, {giu} volte ↓");
+                    }
+                }
+            }
+        }
+    }
+
+    /// Una voce con un pulsante solo: a pagina 2, tutta coperta, ← da lui torna a pagina 1. (`naviga`
+    /// non deve fermarsi sul pulsante che non c'è.)
+    #[test]
+    fn voce_con_un_pulsante_e_la_pagina_coperta() {
+        use slint::platform::Key;
+        let mut solo_nega = permesso_corto();
+        solo_nega.pulsanti = ModelRc::new(VecModel::from(vec![PulsanteUi { id: "nega".into(), testo: "Nega".into(), delicato: false }]));
+        for (voce, nome) in [(solo_delicato("b", permesso_lungo(2)), "Apri"), (solo_nega, "Nega")] {
+            let (p, modello) = griglia_di_prova(12);
+            tasto(&p, Key::PageDown);
+            arriva_voce(&p, &modello, voce);
+            assert_eq!(etichetta_col_fuoco(&p), nome);
+            tasto(&p, Key::RightArrow);
+            assert_eq!((pagine_dette(&p)[0].as_str(), etichetta_col_fuoco(&p).as_str()), ("Pagina 2 di 2", nome), "non c'è una pagina 3");
+            tasto(&p, Key::LeftArrow);
+            assert_eq!((pagine_dette(&p)[0].as_str(), carta_col_fuoco(&p)), ("Pagina 1 di 2", Some(7)), "da «{nome}»");
+            tasto(&p, Key::RightArrow);
+            assert_eq!((pagine_dette(&p)[0].as_str(), etichetta_col_fuoco(&p).as_str()), ("Pagina 2 di 2", nome));
+        }
+    }
+
+    #[test]
+    fn moduli_calati_riportano_la_pagina() {
+        use slint::platform::Key;
+        let (p, modello) = griglia_di_prova(9);
+        tasto(&p, Key::PageDown);
+        assert_eq!(carta_col_fuoco(&p), Some(8));
+        modello.set_vec(carte_di_prova(8, false));
+        slint::platform::update_timers_and_animations();
+        assert_eq!(posti(&p).len(), 8, "pagina 1");
+        assert!(pagine_dette(&p).is_empty());
+        assert_eq!(carta_col_fuoco(&p), Some(7), "la più vicina");
+        // Un modulo che torna non volta la pagina da solo.
+        modello.set_vec(carte_di_prova(9, false));
+        slint::platform::update_timers_and_animations();
+        assert_eq!((pagine_dette(&p)[0].as_str(), carta_col_fuoco(&p)), ("Pagina 1 di 2", Some(7)));
+
+        // Con la voce, se l'ultima carta rimasta è coperta il fuoco va alla voce (mai «Consenti»).
+        let (p, modello) = griglia_di_prova(12);
+        modello.push(crate::ModuloUi { narratore: "Prova 13, modulo 13 di 13".into(), ..modulo("prova13", "Prova 13", "—", None) });
+        tasto(&p, Key::PageDown);
+        arriva_voce_con(&p, permesso_corto());
+        tasto(&p, Key::DownArrow);
+        assert_eq!(carta_col_fuoco(&p), Some(12), "la seconda riga di pagina 2");
+        modello.set_vec(carte_di_prova(9, true));
+        slint::platform::update_timers_and_animations();
+        assert_eq!((pagine_dette(&p)[0].as_str(), etichetta_col_fuoco(&p).as_str()), ("Pagina 2 di 2", "Nega"));
+    }
+
+    /// Solo la voce, col modello delle carte com'è.
+    fn arriva_voce_con(p: &Pannello, voce: VoceAttesaUi) {
+        p.set_attese(ModelRc::new(VecModel::from(vec![voce])));
+        slint::platform::update_timers_and_animations();
+    }
+
+    /// D2: con Backspace si ritrova la pagina lasciata col fuoco dov'era; dalla scheda si riparte da
+    /// pagina 1.
+    #[test]
+    fn ritorno_alla_panoramica() {
+        use slint::platform::Key;
+        let (p, modello) = griglia_di_prova(9);
+        // Il nono modulo è Agenti: ha una scheda, quindi si apre.
+        modello.set_row_data(8, crate::ModuloUi { narratore: "Agenti, modulo 9 di 9".into(), ..modulo("agenti", "Agenti", "2 al lavoro", None) });
+        let apri = |p: &Pannello| {
+            tasto(p, Key::PageDown);
+            assert_eq!(carta_col_fuoco(p), Some(8));
+            tasto(p, Key::Return);
+            slint::platform::update_timers_and_animations();
+            assert_eq!(p.get_vista(), "agenti");
+        };
+        apri(&p);
+        tasto(&p, Key::Backspace);
+        slint::platform::update_timers_and_animations();
+        assert_eq!(p.get_vista(), "panoramica");
+        assert_eq!((pagine_dette(&p)[0].as_str(), carta_col_fuoco(&p)), ("Pagina 2 di 2", Some(8)));
+        // Con una voce arrivata nel frattempo il fuoco è il suo, e la pagina resta.
+        tasto(&p, Key::Return);
+        slint::platform::update_timers_and_animations();
+        assert_eq!(p.get_vista(), "agenti");
+        arriva_voce_con(&p, permesso_corto());
+        tasto(&p, Key::Backspace);
+        slint::platform::update_timers_and_animations();
+        assert_eq!((pagine_dette(&p)[0].as_str(), etichetta_col_fuoco(&p).as_str()), ("Pagina 2 di 2", "Nega"));
+
+        elemento(&p, "Panoramica, scheda 1 di 5").invoke_accessible_default_action();
+        slint::platform::update_timers_and_animations();
+        assert_eq!(pagine_dette(&p), ["Pagina 1 di 2"], "la scheda, anche dalla Panoramica");
+        let (p, modello) = griglia_di_prova(9);
+        modello.set_row_data(8, crate::ModuloUi { narratore: "Agenti, modulo 9 di 9".into(), ..modulo("agenti", "Agenti", "2 al lavoro", None) });
+        apri(&p);
+        elemento(&p, "Panoramica, scheda 1 di 5").invoke_accessible_default_action();
+        slint::platform::update_timers_and_animations();
+        assert_eq!((p.get_vista().as_str(), pagine_dette(&p)[0].as_str()), ("panoramica", "Pagina 1 di 2"));
+    }
+
+    #[test]
+    fn tutte_le_app_a_pagine() {
+        use slint::platform::Key;
+        let (_spegni, ponte, _pillola, _cartella) = crate::ponte::test::ponte_di_prova();
+        let p = orologio_dal_ponte(&ponte, Some(registro_prove(12, &[])));
+        let tutte = |p: &Pannello| {
+            elemento(p, "Tutte le app").invoke_accessible_default_action();
+            slint::platform::update_timers_and_animations();
+            assert_eq!((posti(p).len(), pagine_dette(p)), (8, vec!["Pagina 1 di 2".to_owned()]), "sempre dalla prima");
+        };
+        tasto(&p, Key::Tab);
+        assert_eq!(carta_col_fuoco(&p), Some(0));
+        tasto(&p, Key::PageDown);
+        assert_eq!((posti(&p).len(), carta_col_fuoco(&p)), (4, Some(0)), "nell'Orologio PagGiù non fa niente");
+        assert!(pagine_dette(&p).is_empty(), "nessun puntino");
+        tutte(&p);
+        tasto(&p, Key::PageDown);
+        assert_eq!((posti(&p).len(), pagine_dette(&p)), (4, vec!["Pagina 2 di 2".to_owned()]));
+        elemento(&p, "Panoramica, scheda 1 di 13").invoke_accessible_default_action();
+        slint::platform::update_timers_and_animations();
+        assert_eq!(p.get_panoramica_mostrata(), 1, "l'Orologio");
+        tutte(&p);
+
+        // Anche se a pagina 2 c'era la Griglia salvata, poi cambiata in Orologio dalle Impostazioni.
+        let p = orologio_dal_ponte(&ponte, None);
+        p.set_panoramica(0);
+        tasto(&p, Key::PageDown);
+        assert_eq!(pagine_dette(&p), ["Pagina 2 di 2"]);
+        p.set_panoramica(1);
+        slint::platform::update_timers_and_animations();
+        assert!(pagine_dette(&p).is_empty());
+        tutte(&p);
+    }
+
     /// Impostazioni › Isola: la riga «Panoramica» («Griglia» / «Orologio») c'è, nessuna riga dei
     /// quadranti; scegliere «Orologio» chiama `scegli-panoramica(1)`.
     #[test]

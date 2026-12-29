@@ -12,7 +12,7 @@ use crate::attenzione::Livello;
 use crate::claude;
 use crate::delicata::Esito;
 use crate::finestra_impostazioni::{apri_al_punto, PUNTO_CASA, PUNTO_CHIAVE, PUNTO_CLAUDE, PUNTO_COLLEGAMENTI};
-use crate::moduli::panoramica::ModoPanoramica;
+use crate::moduli::panoramica::{carte_della_pagina, ModoPanoramica};
 use crate::moduli::modulo::{attivo, interruttori, spegnibile};
 use crate::moduli::registro::{con_attivo, tono_ui};
 use crate::moduli::{agenti, casa, collegamenti, pagina_agenti, pagina_casa, pagina_collegamenti, pc, Riassunto, Tono, FOCUS};
@@ -201,15 +201,18 @@ impl Ponte {
     }
 
     /// D5: il ricalcolo della `misura` serve solo a pannello aperto (`p`) sulla Panoramica, per la
-    /// carta visibile (nell'Orologio solo le tessere) di un modulo vivo al lavoro con una misura.
+    /// carta visibile (nella Griglia quelle della pagina mostrata, nell'Orologio solo le tessere) di
+    /// un modulo vivo al lavoro con una misura.
     fn misura_serve(&self, p: Option<&Pannello>) -> bool {
         let Some(p) = p.filter(|p| self.modelli_vivi.get() && p.get_vista() == "panoramica") else { return false };
         let orologio = ModoPanoramica::da_indice(p.get_panoramica_mostrata()) == ModoPanoramica::Orologio;
         let tessere: Vec<i32> = if orologio { p.get_tessere().iter().collect() } else { Vec::new() };
         let r = self.registro.borrow();
         let ordine = r.ordine_id();
+        let pagina = carte_della_pagina(usize::try_from(p.get_pagina_mostrata()).unwrap_or(0), ordine.len());
         self.ids_vivi().into_iter().any(|id| {
-            let visibile = ordine.iter().position(|o| *o == id).is_some_and(|i| !orologio || tessere.contains(&(i as i32)));
+            let mostrata = |i: usize| if orologio { tessere.contains(&(i as i32)) } else { pagina.contains(&i) };
+            let visibile = ordine.iter().position(|o| *o == id).is_some_and(mostrata);
             visibile && r.riassunto(id).is_some_and(|x| x.misura.is_some() && x.tono == Tono::Attivo)
         })
     }
@@ -444,7 +447,9 @@ impl Ponte {
     }
 
     /// Le voci «In attesa» sono cambiate: alzano (o non alzano più) il tono delle carte e, con
-    /// 5+ moduli, la voce che compare o sparisce copre o scopre la prima riga (G0.2).
+    /// 5+ moduli, la voce che compare o sparisce copre o scopre la prima riga (G0.2). La chiama
+    /// anche `panoramica-mostrata-cambiata`: con un'altra modalità o pagina si vedono altre carte, e
+    /// il ricalcolo della misura (D5) le segue anche se nessuna è cambiata.
     pub(super) fn moduli_livelli(&self) {
         if !self.modelli_vivi.get() {
             self.moduli_vecchi.set(true);
@@ -461,6 +466,8 @@ impl Ponte {
         };
         if cambiato {
             self.moduli_scrivi();
+        } else {
+            self.segui_misura(p.as_ref());
         }
     }
 
@@ -894,6 +901,48 @@ mod test {
         assert_eq!(ids(&p), ["agenti", "musica", "casa", "pc", "collegamenti"], "riaccesa al suo posto");
         assert_eq!(*fatti.borrow(), ["ferma", "avvia"]);
         assert_eq!(ponte.interruttori_moduli.row_data(0).map(|i| i.acceso), Some(true));
+    }
+
+    /// F6: il ricalcolo della misura vale solo se la carta è nella pagina mostrata, e il cambio di
+    /// pagina lo accende e lo spegne subito.
+    #[test]
+    fn misura_solo_nella_pagina_mostrata() {
+        use crate::moduli::modulo::Modulo;
+        use crate::moduli::{Identita, Riassunto, Tono, MUSICA};
+        use slint::platform::Key;
+        struct Vivo;
+        impl Modulo for Vivo {
+            fn identita(&self) -> &'static Identita {
+                &MUSICA
+            }
+            fn avvia(&mut self) {}
+            fn ferma(&mut self) {}
+            fn riassunto(&self, _ora: Instant) -> Riassunto {
+                Riassunto { tono: Tono::Attivo, misura: Some(0.5), ..Riassunto::primo_avvio("Prova") }
+            }
+            fn azione(&mut self, _id: &str) -> bool {
+                false
+            }
+        }
+        let (_spegni, ponte, _pillola, _cartella) = ponte_di_prova();
+        let mut moduli = crate::moduli::prove(8);
+        moduli.push(&MUSICA);
+        ponte.usa_registro(crate::moduli::registro::Registro::con_moduli(&[], &moduli));
+        ponte.usa_modulo_vivo(Box::new(Vivo));
+        let p = Pannello::new().expect("pannello");
+        crate::pannello::collega_fuoco(&p);
+        ponte.riempi(&p);
+        ponte.pannello_aperto(&p);
+        ponte.moduli_aggiorna("musica");
+        p.set_aperto(true);
+        p.show().expect("pannello mostrato");
+        p.window().dispatch_event(slint::platform::WindowEvent::WindowActiveChanged(true));
+        assert_eq!(p.get_moduli().row_data(8).map(|m| (m.id.to_string(), m.misura)), Some(("musica".to_owned(), 0.5)));
+        assert!(!ponte.sveglia_misura.running(), "la carta è a pagina 2");
+        tasto(&p, Key::PageDown);
+        assert!(ponte.sveglia_misura.running(), "pagina 2: si vede");
+        tasto(&p, Key::PageUp);
+        assert!(!ponte.sveglia_misura.running(), "tornando a pagina 1");
     }
 
     /// G0.3: il ponte scrive nel pannello la divisione dell'Orologio (`dividi_orologio`): le
