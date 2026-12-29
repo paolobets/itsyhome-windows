@@ -20707,30 +20707,249 @@ mod benvenuto {
             if caso == "errore" {
                 b.avanti(1);
             }
+            niente_tagliato(&b.pannello(), &format!("passo {passo} {caso}"));
+        }
+    }
+
+    /// L'elenco dei moduli. Ciò che ne esce tutto è ritagliato, e il backend di prova non lo trova.
+    fn elenco(p: &Pannello) -> Option<ElementHandle> {
+        ElementHandle::find_by_element_id(p, "Benvenuto::lista").next()
+    }
+
+    fn sovrapposti(a: &[f32; 4], b: &[f32; 4]) -> bool {
+        a[0] < b[2] - 0.5 && b[0] < a[2] - 0.5 && a[1] < b[3] - 0.5 && b[1] < a[3] - 0.5
+    }
+
+    /// Tutto ciò che si vede sta dentro l'isola, niente si copre e nessun testo è accorciato. Una riga dell'elenco
+    /// dei moduli si vede intera o per niente.
+    fn niente_tagliato(p: &Pannello, dove: &str) {
+        if let Some(lista) = elenco(p) {
+            let vista = posto(&lista);
+            let righe = lista.query_descendants().find_all();
+            for e in righe.iter().filter(|e| e.type_name().is_some_and(|t| t == "Text" || t == "Interruttore")) {
+                let e = posto(e);
+                assert!(e[1] >= vista[1] - 0.5 && e[3] <= vista[3] + 0.5, "{dove}: a metà, {e:?} in {vista:?}");
+            }
+        }
+        let testi = del_giro(p, &["Text"]);
+        assert!(testi.len() >= 3, "{dove}: {}", testi.len());
+        for e in &testi {
+            let [x, y, destra, fondo] = posto(e);
+            assert!(x >= 34.0 && y >= 12.0 && destra <= 786.5 && fondo <= 328.0, "{dove}: {:?} a {:?}", e.accessible_label(), posto(e));
+        }
+        for pulsante in del_giro(p, &["Pulsante"]) {
+            for t in pulsante.query_descendants().find_all().iter().filter(|t| t.type_name().as_deref() == Some("Text")) {
+                assert!(t.size().width <= pulsante.size().width - 12.5, "{dove}: {:?} accorciato", pulsante.accessible_label());
+            }
+        }
+        // Testi e comandi, senza il testo dentro il suo pulsante.
+        let comandi = del_giro(p, &["Pulsante", "Interruttore"]);
+        let mut blocchi: Vec<_> = comandi.iter().map(posto).collect();
+        let dentro = |t: &[f32; 4], c: &[f32; 4]| t[0] >= c[0] && t[1] >= c[1] && t[2] <= c[2] && t[3] <= c[3];
+        let sciolti: Vec<_> = testi.iter().map(posto).filter(|t| !blocchi.iter().any(|c| dentro(t, c))).collect();
+        blocchi.extend(sciolti);
+        for (i, a) in blocchi.iter().enumerate() {
+            for c in &blocchi[i + 1..] {
+                assert!(!sovrapposti(a, c), "{dove}: {a:?} copre {c:?}");
+            }
+        }
+    }
+
+    /// Il passo dei moduli con le prime `n` righe scritte a mano.
+    fn con_righe(n: usize) -> (Banco, Pannello) {
+        let (b, p) = al_passo(2);
+        b.righe(&p, n);
+        (b, p)
+    }
+
+    /// Le righe del passo 3 che si vedono sono `n`, una ogni `passo` px, coi testi interi. Dà il nome della prima e la
+    /// cima del suo interruttore.
+    fn righe_ordinate(p: &Pannello, n: usize, passo: f32) -> (String, f32) {
+        use crate::moduli::misura::{larghezza, Stile};
+        let interruttori: Vec<_> = del_giro(p, &["Interruttore"]).iter().map(posto).collect();
+        assert_eq!(interruttori.len(), n);
+        for (i, e) in interruttori.iter().enumerate() {
+            let atteso = interruttori[0][1] + i as f32 * passo;
+            assert!((e[1] - atteso).abs() < 0.01 && e[0] == interruttori[0][0], "riga {i}: {e:?}, attesa a {atteso}");
+        }
+        let testi = del_giro(p, &["Text"]);
+        let si_vede = |m: &crate::InterruttoreModuloUi| testi.iter().any(|e| e.accessible_label().as_ref() == Some(&m.nome));
+        let viste: Vec<_> = p.get_benvenuto_moduli().iter().filter(si_vede).collect();
+        assert_eq!(viste.len(), n);
+        for m in &viste {
+            for (testo, corpo) in [(&m.nome, 14.0), (&m.descrizione, 13.0)] {
+                let e = testi.iter().find(|e| e.accessible_label().as_ref() == Some(testo)).expect("il testo");
+                // Il nome è 700, la descrizione no: 700 a 12 px è la capsula.
+                let serve = larghezza(testo, if corpo == 14.0 { Stile::Capsula } else { Stile::Riga }) * corpo / 12.0;
+                assert!(serve <= e.size().width, "«{testo}»: {serve} in {}", e.size().width);
+            }
+        }
+        (viste[0].nome.to_string(), interruttori[0][1])
+    }
+
+    fn cima_dei_pulsanti(p: &Pannello) -> f32 {
+        del_giro(p, &["Pulsante"]).iter().map(|e| posto(e)[1]).fold(f32::MAX, f32::min)
+    }
+
+    /// Fino a quattro moduli il passo è quello di sempre: righe da 44, niente che scorra.
+    #[test]
+    fn quattro_moduli_come_prima() {
+        for n in [1, 4] {
+            let (_b, p) = con_righe(n);
+            niente_tagliato(&p, &format!("{n} moduli"));
+            let (_, cima) = righe_ordinate(&p, n, 44.0);
+            if n == 4 {
+                assert!((cima - 102.0).abs() < 0.6, "dov'era prima di F6: {cima}");
+            }
+        }
+    }
+
+    /// Cinque moduli (F6, D16): righe da 36, tutte in vista senza scorrere, e Tab arriva alla quinta.
+    #[test]
+    fn cinque_moduli_nel_giro() {
+        let (_b, p) = con_righe(5);
+        niente_tagliato(&p, "cinque moduli");
+        let cima = righe_ordinate(&p, 5, 36.0);
+        let ultimo = posto(del_giro(&p, &["Interruttore"]).last().unwrap());
+        assert!(ultimo[3] <= cima_dei_pulsanti(&p), "l'ultimo sopra i pulsanti: {ultimo:?}");
+        for nome in ["Focus", "Musica", "Agenda", "Mail", "Documenti"] {
+            tasto(&p, Key::Tab);
+            passa(50);
+            assert_eq!(etichetta_col_fuoco(&p), nome);
+            assert_eq!(righe_ordinate(&p, 5, 36.0), cima, "{nome}: niente scorre");
+        }
+        assert_eq!(p.get_benvenuto_ordine().row_data(p.get_benvenuto_posto() as usize), Some(14), "BersagliBenvenuto.modulo + 4");
+        tasto(&p, Key::Tab);
+        assert_eq!(etichetta_col_fuoco(&p), "Salta il giro");
+    }
+
+    /// La riga col fuoco si vede intera dentro l'elenco.
+    fn riga_in_vista(p: &Pannello, dove: &str) {
+        let nome = etichetta_col_fuoco(p);
+        let vista = posto(&elenco(p).expect("l'elenco"));
+        assert!(vista[3] <= cima_dei_pulsanti(p), "{dove}: l'elenco sta sopra i pulsanti: {vista:?}");
+        let testo = del_giro(p, &["Text"]).into_iter().find(|e| e.accessible_label().as_deref() == Some(&nome));
+        let riga = posto(&testo.unwrap_or_else(|| panic!("{dove}: «{nome}» non si vede")));
+        assert!(riga[1] >= vista[1] && riga[3] <= vista[3], "{dove}: «{nome}» {riga:?} in {vista:?}");
+        niente_tagliato(p, dove);
+    }
+
+    /// Sei moduli (F6, D16): stanno in cinque righe e scorrono. Quella col fuoco resta in vista nei due versi, anche
+    /// dopo la rotella.
+    #[test]
+    fn sei_moduli_scorrono() {
+        let (_b, p) = con_righe(6);
+        niente_tagliato(&p, "sei moduli");
+        // La prima riga che si vede, sempre allo stesso posto.
+        let ferma = righe_ordinate(&p, 5, 36.0);
+        assert_eq!(ferma.0, "Focus");
+        let prima = || {
+            let (nome, cima) = righe_ordinate(&p, 5, 36.0);
+            assert!((cima - ferma.1).abs() < 0.01, "{cima}, prima {}", ferma.1);
+            nome
+        };
+        let righe = ["Focus", "Musica", "Agenda", "Mail", "Documenti", "Disco"];
+        let giro = [&righe[..], &["Salta il giro", "Indietro", "Avanti"]].concat();
+        let vai = |tasto_: Key, atteso: &str| {
+            tasto(&p, tasto_);
+            passa(50);
+            assert_eq!(etichetta_col_fuoco(&p), atteso);
+            if righe.contains(&atteso) {
+                riga_in_vista(&p, atteso);
+            }
+            prima()
+        };
+        for _ in 0..2 {
+            for nome in &giro {
+                assert_eq!(vai(Key::Tab, nome), if *nome == "Disco" || !righe.contains(nome) { "Musica" } else { "Focus" }, "{nome}");
+            }
+        }
+        for _ in 0..2 {
+            for nome in giro.iter().rev().skip(1).chain(["Avanti"].iter()) {
+                vai(Key::Backtab, nome);
+            }
+        }
+        // La rotella porta via la prima riga, e poi l'ultima: Tab la riporta.
+        for (delta, primo, tasto_) in [(-120.0, "Focus", Key::Tab), (120.0, "Disco", Key::Backtab)] {
+            while etichetta_col_fuoco(&p) != if tasto_ == Key::Tab { "Avanti" } else { "Salta il giro" } {
+                tasto(&p, Key::Tab);
+            }
+            passa(50);
+            rotella(&p, delta);
+            assert_eq!(prima(), if delta < 0.0 { "Musica" } else { "Focus" }, "la rotella scorre");
+            niente_tagliato(&p, "dopo la rotella");
+            vai(tasto_, primo);
+        }
+    }
+
+    /// Uno scatto della rotella a metà dell'elenco, e il tempo di scorrere.
+    fn rotella(p: &Pannello, delta_y: f32) {
+        let position = slint::LogicalPosition::new(400.0, 180.0);
+        p.window().dispatch_event(WindowEvent::PointerMoved { position });
+        p.window().dispatch_event(WindowEvent::PointerScrolled { position, delta_x: 0.0, delta_y });
+        passa(1000);
+    }
+
+    /// La rotella sull'elenco, anche ai suoi limiti, non cambia passo né pagina della Panoramica, né il volume.
+    #[test]
+    fn rotella_sui_moduli_solo_per_loro() {
+        for n in [4, 5, 6] {
+            let b = banco();
+            b.ponte.usa_registro(crate::moduli::registro::Registro::con_moduli(&[], &crate::moduli::prove(12)));
+            b.nuova();
             let p = b.pannello();
-            let dove = format!("passo {passo} {caso}");
-            let testi = del_giro(&p, &["Text"]);
-            assert!(testi.len() >= 3, "{dove}: {}", testi.len());
-            for e in &testi {
-                let [x, y, destra, fondo] = posto(e);
-                assert!(x >= 34.0 && y >= 12.0 && destra <= 786.5 && fondo <= 328.0, "{dove}: {:?} a {:?}", e.accessible_label(), posto(e));
+            p.set_volume_disponibile(true);
+            p.set_volume(0.4);
+            p.set_rotella_volume(true);
+            p.on_imposta_volume(|_| panic!("il volume"));
+            b.avanti(2);
+            passa(50);
+            b.righe(&p, n);
+            for delta in [120.0, 120.0, -120.0, -120.0, -120.0, -120.0, 120.0] {
+                rotella(&p, delta);
+                assert_eq!((p.get_benvenuto().passo, p.get_vista().as_str(), p.get_pagina_mostrata()), (2, "benvenuto", 0), "{n} moduli, {delta}");
             }
-            for pulsante in del_giro(&p, &["Pulsante"]) {
-                for t in pulsante.query_descendants().find_all().iter().filter(|t| t.type_name().as_deref() == Some("Text")) {
-                    assert!(t.size().width <= pulsante.size().width - 12.5, "{dove}: {:?} accorciato", pulsante.accessible_label());
-                }
-            }
-            // Testi e comandi, senza il testo dentro il suo pulsante.
-            let comandi = del_giro(&p, &["Pulsante", "Interruttore"]);
-            let mut blocchi: Vec<_> = comandi.iter().map(posto).collect();
-            let dentro = |t: &[f32; 4], c: &[f32; 4]| t[0] >= c[0] && t[1] >= c[1] && t[2] <= c[2] && t[3] <= c[3];
-            let sciolti: Vec<_> = testi.iter().map(posto).filter(|t| !blocchi.iter().any(|c| dentro(t, c))).collect();
-            blocchi.extend(sciolti);
-            for (i, a) in blocchi.iter().enumerate() {
-                for c in &blocchi[i + 1..] {
-                    let sopra = a[0] < c[2] - 0.5 && c[0] < a[2] - 0.5 && a[1] < c[3] - 0.5 && c[1] < a[3] - 0.5;
-                    assert!(!sopra, "{dove}: {a:?} copre {c:?}");
-                }
+            niente_tagliato(&p, &format!("{n} moduli dopo la rotella"));
+        }
+    }
+
+    /// Un clic sull'interruttore vale subito anche quando l'elenco scorre.
+    #[test]
+    fn clic_su_un_interruttore_con_l_elenco_che_scorre() {
+        use slint::platform::PointerEventButton;
+        for n in [4, 5, 6] {
+            let (b, p) = con_righe(n);
+            let [x, y, destra, fondo] = posto(&del_giro(&p, &["Interruttore"])[0]);
+            let position = slint::LogicalPosition::new((x + destra) / 2.0, (y + fondo) / 2.0);
+            p.window().dispatch_event(WindowEvent::PointerMoved { position });
+            p.window().dispatch_event(WindowEvent::PointerPressed { position, button: PointerEventButton::Left });
+            p.window().dispatch_event(WindowEvent::PointerReleased { position, button: PointerEventButton::Left });
+            passa(50);
+            assert_eq!(b.ponte.casa().config().moduli.iter().find(|m| m.id == "focus").map(|m| m.attivo), Some(false), "{n} moduli");
+        }
+    }
+
+    /// Un permesso durante il passo con cinque o sei moduli: il contenuto non scorre, né andando né tornando, e il
+    /// fuoco va su «Nega», mai su «Consenti».
+    #[test]
+    fn permesso_con_cinque_e_sei_moduli() {
+        for (n, collegato) in [(5, true), (5, false), (6, true), (6, false)] {
+            let b = banco();
+            b.ponte.casa().aggiorna_config(|c| c.claude.collegato = collegato);
+            b.nuova();
+            b.avanti(2);
+            let p = b.pannello();
+            b.righe(&p, n);
+            // Col fuoco sull'ultima riga: con sei l'elenco è scorso. E l'arrivo dell'apertura finisce.
+            (0..n).for_each(|_| tasto(&p, Key::Tab));
+            passa(1000);
+            let _rx = b.ponte.permesso_di_prova(1, "s1", 10);
+            for (vista, fuoco) in [(if collegato { "agenti" } else { "coda" }, "Nega"), ("benvenuto", "Avanti")] {
+                passa(0);
+                assert_eq!((p.get_vista().as_str(), p.get_scarto_contenuto()), (vista, 0.0), "{n} moduli");
+                passa(300);
+                assert_eq!(etichetta_col_fuoco(&p), fuoco, "{n} moduli");
+                b.ponte.permesso_finito_di_prova(1);
             }
         }
     }
@@ -20909,6 +21128,14 @@ mod benvenuto {
                 b.avanti(1);
                 scatta(&p, "5-rifiutato");
             }
+        }
+        for n in 4..=6 {
+            let (_b, p) = con_righe(n);
+            scatta(&p, &format!("moduli-{n}"));
+            tasto(&p, Key::Tab);
+            scatta(&p, &format!("moduli-{n}-primo"));
+            (1..n).for_each(|_| tasto(&p, Key::Tab));
+            scatta(&p, &format!("moduli-{n}-ultimo"));
         }
         let b = banco();
         b.mezzi(senza_claude);

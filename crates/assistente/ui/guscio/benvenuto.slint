@@ -3,7 +3,7 @@
 
 import { Tema, Movimento } from "../tema.slint";
 import { Occhi } from "../faccia.slint";
-import { Pulsante, Interruttore, TipoPulsante } from "../componenti.slint";
+import { Pulsante, Interruttore, Cursore, TipoPulsante } from "../componenti.slint";
 import { BenvenutoUi, ScorciatoiaUi, InterruttoreModuloUi } from "../voci.slint";
 
 // Gli elementi che si premono (gli stessi numeri in `con_benvenuto.rs`).
@@ -92,36 +92,69 @@ export component Benvenuto inherits Rectangle {
         if passo.passo == 2: VerticalLayout {
             padding-top: 12px;
 
-            for modulo[i] in moduli: Rectangle {
-                height: 44px;
+            // Fino a quattro righe da 44; oltre, da 36, e cinque riempiono il corpo: le altre scorrono (F6, D16).
+            Rectangle {
+                height: min(moduli.length, 5) * lista.alto-riga;
 
-                VerticalLayout {
-                    x: 0;
-                    width: parent.width - 60px;
-                    alignment: center;
-
-                    Text {
-                        text: modulo.nome;
-                        font-size: Tema.testo-medio;
-                        font-weight: 700;
-                        color: Tema.testo;
+                lista := Flickable {
+                    property <length> alto-riga: moduli.length > 4 ? 36px : 44px;
+                    property <int> riga-fuoco: root.fuoco - BersagliBenvenuto.modulo;
+                    interactive: moduli.length > 5;
+                    content-width: self.width;
+                    content-height: moduli.length * self.alto-riga;
+                    // La riga che prende il fuoco torna in vista. A mano: la rotella toglierebbe un legame.
+                    changed riga-fuoco => {
+                        let cima = self.riga-fuoco * self.alto-riga;
+                        if (self.riga-fuoco >= 0 && self.riga-fuoco < moduli.length) {
+                            if (cima + self.content-y < 0px) {
+                                self.content-y = -cima;
+                            } else if (cima + self.alto-riga + self.content-y > self.height) {
+                                self.content-y = self.height - self.alto-riga - cima;
+                            }
+                        }
                     }
 
-                    Text {
-                        text: modulo.descrizione;
-                        font-size: Tema.testo-corpo;
-                        color: Tema.testo-2;
+                    for modulo[i] in moduli: Rectangle {
+                        y: i * lista.alto-riga;
+                        width: lista.width;
+                        height: lista.alto-riga;
+
+                        VerticalLayout {
+                            x: 0;
+                            width: parent.width - 60px;
+                            alignment: center;
+
+                            Text {
+                                text: modulo.nome;
+                                font-size: Tema.testo-medio;
+                                font-weight: 700;
+                                color: Tema.testo;
+                            }
+
+                            Text {
+                                text: modulo.descrizione;
+                                font-size: Tema.testo-corpo;
+                                color: Tema.testo-2;
+                            }
+                        }
+
+                        Interruttore {
+                            x: parent.width - self.width - 8px;
+                            y: (parent.height - self.height) / 2;
+                            acceso: modulo.acceso;
+                            con-tastiera: true;
+                            nome: modulo.nome;
+                            chiede-fuoco: root.fuoco == BersagliBenvenuto.modulo + i;
+                            commutato => { root.premuto(BersagliBenvenuto.modulo + i); }
+                        }
                     }
                 }
 
-                Interruttore {
-                    x: parent.width - self.width - 8px;
-                    y: (parent.height - self.height) / 2;
-                    acceso: modulo.acceso;
-                    con-tastiera: true;
-                    nome: modulo.nome;
-                    chiede-fuoco: root.fuoco == BersagliBenvenuto.modulo + i;
-                    commutato => { root.premuto(BersagliBenvenuto.modulo + i); }
+                Cursore {
+                    x: parent.width - self.width;
+                    alto-pista: lista.height;
+                    content-y: lista.content-y;
+                    alto-contenuto: lista.content-height;
                 }
             }
         }

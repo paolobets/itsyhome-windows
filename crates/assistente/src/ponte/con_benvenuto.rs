@@ -654,6 +654,29 @@ pub(crate) mod test {
             *self.avvio.borrow_mut() = Err("rifiutato".into());
         }
 
+        /// Al passo dei moduli i primi `n` di sei, uguali su ogni sistema: i quattro veri e due che verranno. Vanno
+        /// rimesse dopo ogni `scrivi_interruttori` (un passo scritto, un ritorno da un permesso, un interruttore).
+        pub fn righe(&self, p: &Pannello, n: usize) {
+            let voci = [
+                ("focus", "Focus", "Timer e modalità per concentrarti."),
+                ("musica", "Musica", "Cosa suona sul PC, nella Panoramica e nella pillola."),
+                ("agenda", "Agenda", "Il prossimo impegno di Google Calendar, nella Panoramica e nella pillola."),
+                ("mail", "Mail", "Quante mail hai da leggere in Gmail, nella Panoramica."),
+                ("documenti", "Documenti", "Crea e rivedi documenti con Claude."),
+                ("disco", "Disco", "Tiene in ordine il PC e libera spazio."),
+            ]
+            .map(|(id, nome, descrizione)| crate::InterruttoreModuloUi { id: id.into(), nome: nome.into(), descrizione: descrizione.into(), acceso: true });
+            let veri: Vec<_> = self.ponte.interruttori_moduli.iter().collect();
+            assert!(veri.iter().all(|m| voci.contains(m)), "le righe a mano sono quelle vere: {veri:?}");
+            self.ponte.interruttori_moduli.set_vec(voci[..n].to_vec());
+            let ui = BenvenutoUi { testo: "Agenda e Mail si collegano a Google dalle Impostazioni.".into(), ..p.get_benvenuto() };
+            let ordine = ordine(&ui, n);
+            p.set_benvenuto_posto(ordine.len() as i32 - 1);
+            p.set_benvenuto_ordine(ModelRc::new(VecModel::from(ordine)));
+            p.set_benvenuto(ui);
+            passa(50);
+        }
+
         /// Un gesto fatto con calma, dopo ogni inerzia.
         fn premi(&self, id: i32) {
             self.ponte.benvenuto_premuto(id, Instant::now() + ARMAMENTO_CONSENTI);
