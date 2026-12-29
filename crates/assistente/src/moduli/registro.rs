@@ -276,7 +276,7 @@ impl Registro {
 
     /// La carta in `posizione` è coperta dalla voce che ti aspetta (G0.2, `panoramica::coperta`).
     fn coperta(&self, posizione: usize) -> bool {
-        super::panoramica::coperta(posizione, self.posti.len().min(super::panoramica::POSTI), self.voce)
+        super::panoramica::coperta(posizione, self.posti.len(), self.voce)
     }
 
     /// Il nome per Narrator della carta in `posizione` (da 0): «{nome}, {titolo intero}, {riga
@@ -623,6 +623,17 @@ mod test {
         let prima = quattro.moduli_ui();
         quattro.voce_mostrata(true);
         assert_eq!(quattro.moduli_ui(), prima, "con 4 moduli nessuna carta è coperta");
+    }
+
+    /// F6: le coperte sono la prima riga di ogni pagina: la carta 8 (pagina 2) dice «Aspetta».
+    #[test]
+    fn aspetta_a_pagina_due() {
+        use crate::moduli::prove;
+        let mut r = Registro::con_moduli(&[], &prove(9));
+        r.voce_mostrata(true);
+        assert_eq!(r.nome_narrator(8), "Prova 9, Aspetta, modulo 9 di 9");
+        assert!(!r.nome_narrator(4).contains("Aspetta"), "{}", r.nome_narrator(4));
+        assert_eq!(r.moduli_ui()[8].parola, "Aspetta");
     }
 
     #[test]

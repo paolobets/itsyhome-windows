@@ -194,7 +194,7 @@ pub(crate) fn composizione(p: &Pannello) -> Composizione {
         // la voce al posto dell'orologio la fascia tace: nessun bersaglio, Tab non ci si ferma.
         in_attesa: p.get_in_attesa() > 0 && !(orologio && p.get_voce_mostrata()),
         non_disturbare: p.get_non_disturbare() && p.get_non_disturbare_spegnibile(),
-        // Tutti i moduli: la Griglia ne prende i primi `POSTI`, l'Orologio le tessere (G0.3),
+        // Tutti i moduli: la Griglia ne prende quelli della pagina, l'Orologio le tessere (G0.3),
         // che la voce (al posto dell'orologio) non copre.
         azioni: p.get_moduli().iter().map(|m| m.con_azione).collect(),
         schede: p.get_schede().row_count(),
@@ -202,6 +202,8 @@ pub(crate) fn composizione(p: &Pannello) -> Composizione {
         tessere: orologio.then(|| p.get_tessere().iter().filter_map(|k| usize::try_from(k).ok()).collect()),
         compatti: if orologio { p.get_compatti().row_count() } else { 0 },
         tutte: orologio && p.get_tutte_le_app(),
+        // La Griglia a pagine arriva col Task 2 della F6: fino ad allora la prima.
+        pagina: 0,
     }
 }
 

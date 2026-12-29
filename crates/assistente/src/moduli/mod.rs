@@ -168,10 +168,10 @@ pub fn di_f1() -> [&'static Identita; 4] {
     [&AGENTI, &CASA, &PC, &COLLEGAMENTI]
 }
 
-/// Solo nei test: `n` moduli finti «prova1»…«prova8» (nome «Prova 1»…, icona «pc», con pagina).
+/// Solo nei test: `n` moduli finti «prova1»…«prova12» (nome «Prova 1»…, icona «pc», con pagina).
 #[cfg(test)]
 pub fn prove(n: usize) -> Vec<&'static Identita> {
-    const PROVE: [Identita; 8] = [
+    const PROVE: [Identita; 12] = [
         Identita { id: "prova1", nome: "Prova 1", nome_breve: "Prova 1", icona: "pc", pagina: true },
         Identita { id: "prova2", nome: "Prova 2", nome_breve: "Prova 2", icona: "pc", pagina: true },
         Identita { id: "prova3", nome: "Prova 3", nome_breve: "Prova 3", icona: "pc", pagina: true },
@@ -180,6 +180,10 @@ pub fn prove(n: usize) -> Vec<&'static Identita> {
         Identita { id: "prova6", nome: "Prova 6", nome_breve: "Prova 6", icona: "pc", pagina: true },
         Identita { id: "prova7", nome: "Prova 7", nome_breve: "Prova 7", icona: "pc", pagina: true },
         Identita { id: "prova8", nome: "Prova 8", nome_breve: "Prova 8", icona: "pc", pagina: true },
+        Identita { id: "prova9", nome: "Prova 9", nome_breve: "Prova 9", icona: "pc", pagina: true },
+        Identita { id: "prova10", nome: "Prova 10", nome_breve: "Prova 10", icona: "pc", pagina: true },
+        Identita { id: "prova11", nome: "Prova 11", nome_breve: "Prova 11", icona: "pc", pagina: true },
+        Identita { id: "prova12", nome: "Prova 12", nome_breve: "Prova 12", icona: "pc", pagina: true },
     ];
     assert!(n <= PROVE.len(), "i moduli di prova sono al più {}", PROVE.len());
     PROVE.iter().take(n).collect()

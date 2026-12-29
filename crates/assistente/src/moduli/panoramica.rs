@@ -3,7 +3,9 @@
 //!
 //! La Panoramica a griglia (Task 8): i bersagli del fuoco da tastiera sono numeri fissi (le
 //! stesse costanti stanno in `ui/guscio/panoramica.slint`, un test le confronta) e l'ordine di Tab
-//! lo decide `ordine_tab` da ciò che c'è adesso (`Composizione`).
+//! lo decide `ordine_tab` da ciò che c'è adesso (`Composizione`). Oltre 8 moduli la Griglia va a
+//! pagine (F6): `pagine` e `carte_della_pagina` le contano, `naviga` dice dove portano le frecce e
+//! PagSu/PagGiù. Gli id dei bersagli restano assoluti (la carta 8 è 16 anche a pagina 2).
 //!
 //! L'Orologio (Task 9) usa gli stessi posti e lo stesso ordine: la modalità (`ModoPanoramica`) e
 //! il testo della fascia (`fascia`) sono qui. Oltre 4 moduli (G0.3) `dividi_orologio` decide chi ha
@@ -13,6 +15,7 @@ use super::misura::{larghezza, Stile};
 use super::registro::Registro;
 use super::Tono;
 use crate::attenzione::Livello;
+use std::ops::Range;
 
 /// La voce che ti aspetta: «Nega» (il primo pulsante non delicato), l'altro pulsante («Consenti»
 /// o «Apri») e «+N in attesa ›».
@@ -28,8 +31,9 @@ pub const ID_MENU: i32 = 320;
 pub const ID_IN_ATTESA: i32 = 330;
 /// «Non disturbare ×» della riga alta (c'è solo se l'ha acceso l'interruttore: si spegne da qui).
 pub const ID_NON_DISTURBARE: i32 = 340;
-/// I posti delle carte: la carta k è `2k`, il suo bottone d'azione `2k + 1` (con 8 posti: 0…15).
-/// Le carte stanno 4 per riga (`PER_RIGA`), in una o due righe (`righe`).
+/// I posti delle carte di una pagina: la carta del modulo k è `2k`, il suo bottone d'azione
+/// `2k + 1` (pagina 0: 0…15, pagina 1: 16…31). Le carte stanno 4 per riga (`PER_RIGA`), in una o
+/// due righe (`righe`).
 pub const POSTI: usize = 8;
 pub const PER_RIGA: usize = 4;
 /// I compatti della fascia dell'Orologio (G0.3): il compatto i è `ID_COMPATTO + i` (i da 0 a
@@ -52,18 +56,21 @@ pub struct Composizione {
     pub schede: usize,
     pub volume: bool,
     /// Solo nell'Orologio (G0.3): le tessere, come indici in `azioni` nell'ordine dei posti
-    /// (`None`: la Griglia, dove le carte sono le prime `POSTI`).
+    /// (`None`: la Griglia, dove le carte sono quelle della pagina).
     pub tessere: Option<Vec<usize>>,
     /// Quanti compatti mostra la fascia (al più `COMPATTI`) e se c'è «Tutte le app».
     pub compatti: usize,
     pub tutte: bool,
+    /// La pagina mostrata dalla Griglia, da 0 (l'Orologio la ignora).
+    pub pagina: usize,
 }
 
 /// L'ordine di Tab della Panoramica: voce («Nega» → «Consenti» → «+N»), «Non disturbare ×» (se c'è,
 /// prima di «N in attesa ›» come nella riga alta), «N in attesa ›» (spec
 /// §5.9, C11: la riga alta in cima, prima delle carte), carte (corpo → azione, solo se c'è),
-/// schede, ricerca, volume (se c'è), «⋯». Le carte coperte dalla voce (`coperta`: la prima riga
-/// con 5+ moduli) non sono tappe finché la voce si vede. Nell'Orologio (G0.3) le carte sono le
+/// schede, ricerca, volume (se c'è), «⋯». Nella Griglia ci sono le sole carte della pagina; quelle
+/// coperte dalla voce (`coperta`: la prima riga con 5+ moduli) non sono tappe finché la voce si
+/// vede. Nell'Orologio (G0.3) le carte sono le
 /// tessere, e dopo di loro vengono i compatti e «Tutte le app».
 pub fn ordine_tab(c: &Composizione) -> Vec<i32> {
     let mut ordine = Vec::new();
@@ -79,12 +86,11 @@ pub fn ordine_tab(c: &Composizione) -> Vec<i32> {
     if c.in_attesa {
         ordine.push(ID_IN_ATTESA);
     }
-    let moduli = c.azioni.len().min(POSTI);
-    // Le carte: nella Griglia le prime `POSTI` meno le coperte, nell'Orologio le tessere (la voce
-    // non ne copre nessuna).
+    // Le carte: nella Griglia quelle della pagina meno le coperte, nell'Orologio le tessere (la
+    // voce non ne copre nessuna).
     let carte: Vec<usize> = match &c.tessere {
-        None => (0..moduli).filter(|&k| !coperta(k, moduli, c.voce)).collect(),
-        Some(tessere) => tessere.iter().copied().filter(|&k| k < c.azioni.len()).take(PER_RIGA).collect(),
+        None => raggiungibili(c, c.pagina),
+        Some(tessere) => tessere_presenti(c, tessere).collect(),
     };
     for k in carte {
         let azione = c.azioni[k];
@@ -118,12 +124,34 @@ pub fn righe(moduli: usize) -> usize {
     }
 }
 
+/// Le pagine della Griglia: `POSTI` moduli l'una, almeno una.
+pub fn pagine(moduli: usize) -> usize {
+    moduli.div_ceil(POSTI).max(1)
+}
+
+/// I moduli della pagina (da 0; oltre l'ultima vale l'ultima).
+pub fn carte_della_pagina(pagina: usize, moduli: usize) -> Range<usize> {
+    let inizio = pagina.min(pagine(moduli) - 1) * POSTI;
+    inizio..(inizio + POSTI).min(moduli)
+}
+
+/// Le carte della pagina che la voce non copre.
+fn raggiungibili(c: &Composizione, pagina: usize) -> Vec<usize> {
+    let moduli = c.azioni.len();
+    carte_della_pagina(pagina, moduli).filter(|&k| !coperta(k, moduli, c.voce)).collect()
+}
+
+/// Le tessere dell'Orologio che corrispondono a un modulo, al più `PER_RIGA`.
+fn tessere_presenti<'a>(c: &'a Composizione, tessere: &'a [usize]) -> impl Iterator<Item = usize> + 'a {
+    tessere.iter().copied().filter(|&k| k < c.azioni.len()).take(PER_RIGA)
+}
+
 /// La carta k è coperta dalla voce che ti aspetta (spec §5.5): con 5+ moduli la voce sta sulla
-/// prima riga, alta come una carta, finché non rispondi. Coperta, la carta dice «Aspetta» e non
-/// è una tappa di Tab; nessuna carta si sposta. Con al più 4 moduli la voce sta al posto
-/// dell'orologio e non copre nulla.
+/// prima riga di ogni pagina, alta come una carta, finché non rispondi. Coperta, la carta dice
+/// «Aspetta» e non è una tappa di Tab; nessuna carta si sposta. Con al più 4 moduli la voce sta al
+/// posto dell'orologio e non copre nulla.
 pub fn coperta(k: usize, moduli: usize, voce: bool) -> bool {
-    voce && righe(moduli) == 2 && k < PER_RIGA
+    voce && righe(moduli) == 2 && k % POSTI < PER_RIGA
 }
 
 /// Il bersaglio dopo (o prima) di `attuale`, in giro; un `attuale` che non è nell'elenco (nessun
@@ -138,6 +166,148 @@ pub fn prossimo(ordine: &[i32], attuale: i32, avanti: bool) -> i32 {
         Some(i) => ordine[(i + n - 1) % n],
         None if avanti => ordine[0],
         None => ordine[n - 1],
+    }
+}
+
+/// I gesti che muovono il fuoco fra le carte. Gli indici (0…5, in quest'ordine) sono quelli che
+/// passa Slint.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[allow(dead_code)] // tolto in F6, Task 2
+pub enum Gesto {
+    Destra,
+    Sinistra,
+    Su,
+    Giu,
+    PaginaSu,
+    PaginaGiu,
+}
+
+impl Gesto {
+    #[allow(dead_code)] // tolto in F6, Task 2
+    pub fn da_indice(i: i32) -> Option<Gesto> {
+        use Gesto::*;
+        [Destra, Sinistra, Su, Giu, PaginaSu, PaginaGiu].get(usize::try_from(i).ok()?).copied()
+    }
+}
+
+/// Dove porta un gesto: la pagina da mostrare e il bersaglio. `fuoco` −1: sceglie il pannello (la
+/// voce, o nessuna carta raggiungibile).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[allow(dead_code)] // tolto in F6, Task 2
+pub struct Salto {
+    pub pagina: usize,
+    pub fuoco: i32,
+}
+
+/// I bersagli che le frecce toccano: la voce (coi suoi pulsanti) e le carte.
+fn voce_o_carta(id: i32) -> bool {
+    (0..=ID_ALTRE).contains(&id)
+}
+
+/// Il corpo della carta k (`None`: nessuna carta, −1).
+fn corpo(k: Option<usize>) -> i32 {
+    k.map_or(-1, |k| 2 * k as i32)
+}
+
+/// Il posto nella pagina (0…7) della carta che ha il fuoco; `None`: il fuoco non è su una sua carta.
+fn posto_del_fuoco(attuale: i32, carte: &Range<usize>) -> Option<usize> {
+    if !(0..ID_NEGA).contains(&attuale) {
+        return None;
+    }
+    let k = attuale as usize / 2;
+    carte.contains(&k).then(|| k - carte.start)
+}
+
+/// Dove va il fuoco per un gesto; `None`: il gesto non fa niente. Non porta mai su «Consenti» se
+/// non con ←/→ dal bersaglio accanto (permessi M3).
+///
+/// Nella Griglia ←/→ scorrono voce e carte della pagina e ai due capi la voltano, ↑/↓ cambiano
+/// riga, PagSu/PagGiù voltano tenendo il posto. Nell'Orologio le frecce non hanno pagine.
+#[allow(dead_code)] // tolto in F6, Task 2
+pub fn naviga(c: &Composizione, attuale: i32, gesto: Gesto) -> Option<Salto> {
+    match &c.tessere {
+        None => naviga_griglia(c, attuale, gesto),
+        Some(tessere) => naviga_orologio(c, tessere, attuale, gesto),
+    }
+}
+
+fn naviga_orologio(c: &Composizione, tessere: &[usize], attuale: i32, gesto: Gesto) -> Option<Salto> {
+    let fuoco = match gesto {
+        Gesto::Destra | Gesto::Sinistra => {
+            Some(prossimo(&ordine_tab(c), attuale, gesto == Gesto::Destra)).filter(|&id| voce_o_carta(id))?
+        }
+        // ↑ dalle tessere alla voce: il suo bersaglio lo sceglie il pannello.
+        Gesto::Su if c.voce && attuale < ID_NEGA => -1,
+        Gesto::Giu if !(0..ID_NEGA).contains(&attuale) => corpo(Some(tessere_presenti(c, tessere).next()?)),
+        _ => return None,
+    };
+    Some(Salto { pagina: c.pagina, fuoco })
+}
+
+fn naviga_griglia(c: &Composizione, attuale: i32, gesto: Gesto) -> Option<Salto> {
+    let moduli = c.azioni.len();
+    let pagina = c.pagina.min(pagine(moduli) - 1);
+    let carte = carte_della_pagina(pagina, moduli);
+    let posto = posto_del_fuoco(attuale, &carte);
+    let resta = |fuoco| Some(Salto { pagina, fuoco });
+    // La pagina accanto; `None` ai due capi.
+    let volta = |avanti: bool| {
+        if avanti {
+            Some(pagina + 1).filter(|&p| p < pagine(moduli))
+        } else {
+            pagina.checked_sub(1)
+        }
+    };
+    match gesto {
+        Gesto::Destra | Gesto::Sinistra => {
+            let avanti = gesto == Gesto::Destra;
+            // Voce e carte della pagina, senza ciò che Tab mette in mezzo («N in attesa ›»).
+            let bersagli: Vec<i32> = ordine_tab(c).into_iter().filter(|&id| voce_o_carta(id)).collect();
+            match bersagli.iter().position(|&id| id == attuale) {
+                Some(i) => match if avanti { bersagli.get(i + 1) } else { i.checked_sub(1).map(|i| &bersagli[i]) } {
+                    Some(&id) => resta(id),
+                    None => {
+                        let pagina = volta(avanti)?;
+                        let carte = raggiungibili(c, pagina);
+                        let k = if avanti { carte.first() } else { carte.last() };
+                        Some(Salto { pagina, fuoco: corpo(k.copied()) })
+                    }
+                },
+                // Nessun fuoco fra voce e carte: → comincia dal primo, ← non fa niente.
+                None => resta(*bersagli.first().filter(|_| avanti)?),
+            }
+        }
+        Gesto::Su => match posto {
+            Some(i) if i >= PER_RIGA => {
+                let k = carte.start + i - PER_RIGA;
+                resta(corpo(Some(k).filter(|&k| !coperta(k, moduli, c.voce))))
+            }
+            _ if c.voce && attuale < ID_NEGA => resta(-1),
+            _ => None,
+        },
+        Gesto::Giu => match posto {
+            // La stessa colonna della seconda riga, o l'ultima carta.
+            Some(i) if i < PER_RIGA && carte.len() > PER_RIGA => {
+                resta(corpo(Some(carte.start + (i + PER_RIGA).min(carte.len() - 1))))
+            }
+            Some(_) => None,
+            None => resta(corpo(Some(*raggiungibili(c, pagina).first()?))),
+        },
+        Gesto::PaginaSu | Gesto::PaginaGiu => {
+            let nuova = volta(gesto == Gesto::PaginaGiu)?;
+            let Some(i) = posto else {
+                return Some(Salto { pagina: nuova, fuoco: attuale });
+            };
+            let carte = carte_della_pagina(nuova, moduli);
+            let mut i = i.min(carte.len() - 1);
+            if coperta(carte.start + i, moduli, c.voce) {
+                if carte.len() <= PER_RIGA {
+                    return Some(Salto { pagina: nuova, fuoco: -1 });
+                }
+                i = (PER_RIGA + i % PER_RIGA).min(carte.len() - 1);
+            }
+            Some(Salto { pagina: nuova, fuoco: corpo(Some(carte.start + i)) })
+        }
     }
 }
 
@@ -518,9 +688,153 @@ mod test {
         atteso.extend(200..205);
         atteso.extend([300, 310, 320]);
         assert_eq!(ordine_tab(&otto), atteso, "senza voce");
-        // Le carte oltre i posti non esistono.
+        // Nella pagina 0 le carte oltre i posti non ci sono.
         let nove = Composizione { azioni: vec![true; 9], ..Composizione::default() };
-        assert!(!ordine_tab(&nove).contains(&16), "nessun posto 8");
+        assert!(!ordine_tab(&nove).contains(&16), "il posto 8 è della pagina dopo");
+    }
+
+    // ─── F6, Task 1: le pagine della Griglia ───
+
+    #[test]
+    fn pagine_per_moduli() {
+        for (moduli, attese) in [(0, 1), (1, 1), (8, 1), (9, 2), (12, 2), (16, 2), (17, 3)] {
+            assert_eq!(pagine(moduli), attese, "{moduli} moduli");
+        }
+        assert_eq!(carte_della_pagina(1, 9), 8..9);
+        assert_eq!(carte_della_pagina(1, 12), 8..12);
+        assert_eq!(carte_della_pagina(5, 9), 8..9, "oltre l'ultima: l'ultima");
+        assert_eq!(carte_della_pagina(0, 3), 0..3);
+        assert_eq!(carte_della_pagina(0, 0), 0..0);
+    }
+
+    #[test]
+    fn coperte_in_ogni_pagina() {
+        let coperte = |moduli, voce| (0..moduli).filter(|&k| coperta(k, moduli, voce)).collect::<Vec<_>>();
+        assert_eq!(coperte(12, true), [0, 1, 2, 3, 8, 9, 10, 11], "libere 4–7");
+        assert!(coperte(4, true).is_empty());
+        assert!(coperte(12, false).is_empty());
+    }
+
+    #[test]
+    fn tab_nella_pagina() {
+        let nove = Composizione { azioni: vec![true; 9], schede: 1, ..Composizione::default() };
+        let mut atteso: Vec<i32> = (0..16).collect();
+        atteso.extend([200, 300, 320]);
+        assert_eq!(ordine_tab(&nove), atteso, "pagina 0");
+        let due = Composizione { pagina: 1, ..nove };
+        assert_eq!(ordine_tab(&due), [16, 17, 200, 300, 320], "pagina 1");
+        assert_eq!(ordine_tab(&Composizione { voce: true, ..due }), [100, 101, 200, 300, 320], "coperta");
+    }
+
+    /// `n` moduli senza azioni, sulla pagina data.
+    fn griglia(n: usize, pagina: usize, voce: bool) -> Composizione {
+        Composizione { azioni: vec![false; n], schede: 5, volume: true, pagina, voce, in_attesa: voce, ..Composizione::default() }
+    }
+
+    fn salto(pagina: usize, fuoco: i32) -> Option<Salto> {
+        Some(Salto { pagina, fuoco })
+    }
+
+    #[test]
+    fn frecce_fra_righe_e_pagine() {
+        use Gesto::*;
+        let (p0, p1) = (griglia(12, 0, false), griglia(12, 1, false));
+        assert_eq!(naviga(&p0, 4, Giu), salto(0, 12));
+        assert_eq!(naviga(&p0, 12, Su), salto(0, 4));
+        assert_eq!(naviga(&p0, 14, Destra), salto(1, 16));
+        assert_eq!(naviga(&p1, 16, Sinistra), salto(0, 14));
+        assert_eq!(naviga(&p1, 16, Giu), None, "la pagina 2 ha una riga sola");
+        assert_eq!(naviga(&p1, 22, Destra), None, "non c'è una pagina 3");
+        assert_eq!(naviga(&p0, 0, Sinistra), None);
+        assert_eq!(naviga(&p0, 4, Su), None, "già nella prima riga");
+        assert_eq!(naviga(&p0, 12, Giu), None, "già nella seconda");
+        assert_eq!(naviga(&p0, 2, Destra), salto(0, 4), "dentro la pagina");
+        assert_eq!(naviga(&p0, 8, Sinistra), salto(0, 6), "da una riga all'altra");
+        assert_eq!(naviga(&p0, -1, Giu), salto(0, 0), "nessun fuoco: la prima carta");
+        assert_eq!(naviga(&p0, -1, Destra), salto(0, 0));
+        assert_eq!(naviga(&p0, -1, Sinistra), None);
+        // Sei moduli: nella colonna 3 la seconda riga non ha carte, si va all'ultima.
+        assert_eq!(naviga(&griglia(6, 0, false), 6, Giu), salto(0, 10));
+        // Una pagina riportata nei limiti.
+        assert_eq!(naviga(&griglia(9, 5, false), 16, Sinistra), salto(0, 14));
+    }
+
+    /// Con le azioni: → corpo, azione, corpo; ↑ e ↓ finiscono sempre sul corpo.
+    #[test]
+    fn frecce_fra_corpo_e_azione() {
+        use Gesto::*;
+        let c = Composizione { azioni: vec![true; 9], ..Composizione::default() };
+        assert_eq!(naviga(&c, 0, Destra), salto(0, 1));
+        assert_eq!(naviga(&c, 1, Destra), salto(0, 2));
+        assert_eq!(naviga(&c, 2, Sinistra), salto(0, 1));
+        assert_eq!(naviga(&c, 9, Su), salto(0, 0), "dall'azione al corpo");
+        assert_eq!(naviga(&c, 1, Giu), salto(0, 8));
+        assert_eq!(naviga(&c, 14, Destra), salto(0, 15), "l'azione è ancora della pagina");
+        assert_eq!(naviga(&c, 15, Destra), salto(1, 16));
+        assert_eq!(naviga(&Composizione { pagina: 1, ..c }, 16, Sinistra), salto(0, 14), "al corpo dell'ultima");
+    }
+
+    #[test]
+    fn frecce_con_la_voce() {
+        use Gesto::*;
+        let (p0, p1) = (griglia(12, 0, true), griglia(12, 1, true));
+        assert_eq!(naviga(&p0, 12, Su), salto(0, -1), "sopra c'è la voce");
+        assert_eq!(naviga(&p0, ID_NEGA, Giu), salto(0, 8));
+        assert_eq!(naviga(&p0, 14, Destra), salto(1, -1), "la pagina dopo è tutta coperta");
+        assert_eq!(naviga(&p0, ID_NEGA, Destra), salto(0, ID_CONSENTI));
+        assert_eq!(naviga(&p0, ID_CONSENTI, Destra), salto(0, 8), "dalla voce alle carte");
+        assert_eq!(naviga(&p0, ID_NEGA, Sinistra), None);
+        assert_eq!(naviga(&p0, -1, Su), salto(0, -1));
+        assert_eq!(naviga(&p0, ID_NEGA, Su), None);
+        // Pagina tutta coperta: restano i bersagli della voce.
+        assert_eq!(naviga(&p1, ID_NEGA, Sinistra), salto(0, 14));
+        assert_eq!(naviga(&p1, ID_CONSENTI, Destra), None, "non c'è una pagina 3");
+        assert_eq!(naviga(&p1, ID_NEGA, Giu), None, "nessuna carta");
+        // Il cambio pagina e PagSu/PagGiù non portano mai su «Consenti».
+        for (c, attuale, gesto) in [(&p0, 14, Destra), (&p1, ID_NEGA, Sinistra), (&p0, 14, PaginaGiu), (&p1, -1, PaginaSu)] {
+            assert_ne!(naviga(c, attuale, gesto).map(|s| s.fuoco), Some(ID_CONSENTI), "{attuale} {gesto:?}");
+        }
+    }
+
+    #[test]
+    fn pag_tiene_la_posizione() {
+        use Gesto::*;
+        let (p0, p1) = (griglia(12, 0, false), griglia(12, 1, false));
+        assert_eq!(naviga(&p0, 4, PaginaGiu), salto(1, 20));
+        assert_eq!(naviga(&p0, 12, PaginaGiu), salto(1, 22));
+        assert_eq!(naviga(&p0, 5, PaginaGiu), salto(1, 20), "sempre sul corpo");
+        assert_eq!(naviga(&p0, ID_SCHEDA, PaginaGiu), salto(1, ID_SCHEDA), "il fuoco fuori dalle carte resta");
+        assert_eq!(naviga(&p1, 16, PaginaGiu), None);
+        assert_eq!(naviga(&p0, 0, PaginaSu), None);
+        assert_eq!(naviga(&p1, 20, PaginaSu), salto(0, 4));
+        assert_eq!(naviga(&griglia(9, 0, true), 8, PaginaGiu), salto(1, -1), "coperta, seconda riga vuota");
+        // Tornando dalla pagina 2 coperta: il fuoco sulla voce resta.
+        assert_eq!(naviga(&griglia(12, 1, true), ID_NEGA, PaginaSu), salto(0, ID_NEGA));
+    }
+
+    #[test]
+    fn naviga_nell_orologio() {
+        use Gesto::*;
+        let c = Composizione { tessere: Some(vec![0, 2, 3, 4]), ..griglia(12, 0, false) };
+        assert_eq!(naviga(&c, 0, Destra), salto(0, 4));
+        assert_eq!(naviga(&c, 4, Sinistra), salto(0, 0));
+        assert_eq!(naviga(&c, 8, Destra), None, "dall'ultima tessera non si va oltre");
+        assert_eq!(naviga(&c, -1, Giu), salto(0, 0), "alla prima tessera");
+        assert_eq!(naviga(&c, 0, Giu), None);
+        assert_eq!(naviga(&c, 0, Su), None);
+        assert_eq!(naviga(&c, 0, PaginaGiu), None);
+        assert_eq!(naviga(&c, 0, PaginaSu), None);
+        let voce = Composizione { voce: true, ..c };
+        assert_eq!(naviga(&voce, 4, Su), salto(0, -1), "il bersaglio della voce lo sceglie il pannello");
+        assert_eq!(naviga(&voce, ID_NEGA, Giu), salto(0, 0));
+    }
+
+    #[test]
+    fn gesti_dagli_indici_di_slint() {
+        use Gesto::*;
+        let tutti: Vec<_> = (0..6).map(Gesto::da_indice).collect();
+        assert_eq!(tutti, [Destra, Sinistra, Su, Giu, PaginaSu, PaginaGiu].map(Some));
+        assert_eq!((Gesto::da_indice(-1), Gesto::da_indice(6)), (None, None));
     }
 
     #[test]
