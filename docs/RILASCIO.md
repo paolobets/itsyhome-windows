@@ -13,7 +13,7 @@ cargo build --release --locked -p firma-rilascio --target-dir "$env:TEMP\isola-f
 
 ## Prima della chiave vera: la console, a mano
 
-Le prove automatiche usano una console finta. Con un file di prova, da buttare subito dopo, in **Windows Terminal** e poi nella **console classica** (`conhost.exe`), lancia `isola-firma genera-chiave --file <cartella fuori dal repository>\prova.cifrata` e guarda che:
+Le prove automatiche usano una console finta. Con un file di prova, da buttare subito dopo, in **Windows Terminal** e poi nella **console classica** (`conhost.exe powershell.exe`), lancia `isola-firma genera-chiave --file <cartella fuori dal repository>\prova.cifrata` e guarda che:
 
 1. mentre scrivi la frase non si veda niente, nemmeno asterischi;
 2. con due frasi diverse non nasca nessun file;
@@ -96,7 +96,7 @@ Ogni rilascio dice da quale versione ci si può arrivare: è `MINIMA` in `crates
 Riportarlo in bozza o cancellarlo da GitHub **non basta**:
 
 - ferma solo le isole **aperte**, e solo al loro prossimo controllo (fino a 4 ore dopo);
-- chi l'ha già scaricato e pronto, e spegne isola o il PC prima di quel controllo, **lo installa all'avvio dopo**;
+- chi l'ha già scaricato e pronto, e sceglie «Esci» prima di quel controllo, **lo installa all'avvio dopo**. Se invece spegne il PC senza «Esci» non si installa da solo: isola lo ripropone, finché un controllo non vede che è stato ritirato;
 - a chi l'ha già installato non cambia niente.
 
 **Il rimedio vero è pubblicare una versione più alta**, corretta: ritira, correggi, e rilascia subito la successiva. Il numero di un rilascio ritirato non si riusa mai.

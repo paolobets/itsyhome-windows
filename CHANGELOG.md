@@ -9,13 +9,17 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 > **Nota sul trasporto di M3.** Le sezioni «Task 1», «Task 2», «Task 4», «Task 6» e «Task 7» qui sotto raccontano il primo giro, con hook HTTP su `127.0.0.1`, porta, codice segreto, variabile `ISOLA_HOOK_TOKEN`, `assistente --barra-stato` e «Rigenera il codice». **Nulla di tutto ciò è mai stato rilasciato**: i Task 7A/7B (18/11) lo hanno sostituito con l'aiutante `isola-hook.exe` e un tubo con nome riservato all'utente (spec M3 §10). Le sezioni restano come storia.
 
+### Changed (H4, Task 9, giro 1: documenti)
+- **`docs/RILASCIO.md`**: chi ha già pronto un rilascio ritirato lo installa all'avvio dopo solo se ha scelto «Esci», non se spegne il PC. La prova della console classica si apre con `conhost.exe powershell.exe`.
+- **`docs/superpowers/test-finale-isola.md`**: corretti i passi su «Esci» e riavvio, sul collegamento di Claude Code con la copia installata, sulla versione che non parte e sulle pulizie finali.
+
 ### Changed (H4, chiusura: misure a riposo)
 - **A riposo** (pannello chiuso; Claude collegato nella configurazione finta, nessuna sessione; 4 giri da 3 corse di circa 150 secondi, ordine che ruota). Medie dal secondo 75, cioè dopo il primo controllo degli aggiornamenti: RAM privata BASE `bdddd11` **6,23 MB**, H4 senza chiave **6,30 MB**, H4 in prova con un GitHub finto che risponde «nessun rilascio» **6,60 MB**. Nel primo minuto (secondi 10–60): 6,33, 6,39 e 6,45 MB. CPU media 0,001 %, 0,002 % e 0,004 %; picco di 1 s 0,7 %.
 - **Senza chiave, com'è oggi, H4 costa +0,07 MB** (per giro da −0,16 a +0,27): dentro la soglia di +0,2 MB e la forbice fra avvii. Nessun `aggiornamento.json`, nessuna richiesta.
 - **Con gli aggiornamenti attivi la soglia della RAM è superata**: +0,36 MB dopo il primo controllo (per giro da +0,16 a +0,52). In una coppia di corse di 9 minuti 6,95 MB contro 6,19, circa **+0,75 MB**, senza crescita continua. Per ogni corsa una sola richiesta, a circa 60 secondi dall'avvio, e nessuna versione trovata.
 - **Da dove viene**: con una porta chiusa, quindi senza nessuna risposta, sono 6,67 MB (3 avvii), +0,43 rispetto a BASE. Il costo nasce quindi al primo tentativo di collegarsi, come in H3, non da ciò che si legge; le singole parti non sono misurate. Nessuna correzione in questa fetta: decide Paolo nel test finale.
 - **Eseguibili**: `assistente.exe` 33.929.216 byte contro 33.065.984 di BASE (+0,86 milioni, +2,6 %); `isola-hook.exe` e `itsyhome-gestione.exe` della stessa dimensione.
-- Schermo bloccato e utente assente in tutte le corse; isola di Paolo mai toccata. Il server finto non fa TLS. I valori assoluti non si confrontano con quelli di H3: in queste copie l'antivirus non ha caricato i suoi moduli, là sì.
+- Schermo bloccato e utente assente in tutte le corse; isola di Paolo mai toccata. Il server finto non fa TLS. I valori assoluti non si confrontano con quelli di H3: nell'unico avvio guardato qui l'antivirus non aveva caricato i suoi moduli, là sì.
 - **H4 è chiusa nel codice.** Restano le prove dal vivo e le decisioni in `docs/superpowers/test-finale-isola.md`, la chiave di firma e il primo rilascio; la sezione `[3.0.0]` di questo file nasce con quello.
 
 ### Fixed (H4, Task 9)
