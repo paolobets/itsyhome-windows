@@ -140,6 +140,10 @@ impl Ponte {
             // Il modello delle carte sempre; schede, fascia e Orologio solo a pannello aperto
             // (all'apertura `moduli_nel_pannello` li riscrive dal registro).
             self.moduli_scrivi();
+            // Le righe della Coda aperta non portano più (o portano di nuovo) alla sua pagina.
+            if self.vista_coda.get() {
+                self.coda_scrivi();
+            }
         }
         self.scrivi_interruttori();
     }
@@ -287,12 +291,19 @@ impl Ponte {
         self.segui_misura(p);
     }
 
-    /// Riscrive le schede della barra per la vista di adesso (geometria, segni, nomi per Narrator)
-    /// e restituisce le righe riscritte: solo quelle cambiate (`aggiorna_modello`). La chiamano il
-    /// cambio di vista (`vista-cambiata`) e `moduli_scrivi`.
+    /// Riscrive le schede della barra per la vista di adesso (geometria, segni, nomi per Narrator) e quella
+    /// accesa, e restituisce le righe riscritte: solo quelle cambiate (`aggiorna_modello`). La chiamano il
+    /// cambio di vista (`vista-cambiata`) e della Panoramica mostrata (`panoramica-mostrata-cambiata`: «Tutte
+    /// le app» e ritorno), la modalità scelta nelle Impostazioni e `moduli_scrivi`.
     pub fn scrivi_schede(&self, p: &Pannello) -> u64 {
-        let schede = schede_ui(&self.registro.borrow(), p.get_vista().as_str());
-        aggiorna_modello(&self.modello_schede, schede)
+        let salvata = ModoPanoramica::da_indice(p.get_panoramica());
+        let di_passaggio = p.get_panoramica() != p.get_panoramica_mostrata();
+        let schede = schede_ui(&self.registro.borrow(), p.get_vista().as_str(), salvata, di_passaggio);
+        let riscritte = aggiorna_modello(&self.modello_schede, schede.voci);
+        if p.get_scheda_attiva() != schede.attiva {
+            p.set_scheda_attiva(schede.attiva);
+        }
+        riscritte
     }
 
     /// Il pannello appena creato: i riassunti cambiati da chiuso si ricalcolano (una volta), il PC
@@ -961,6 +972,7 @@ mod test {
         ponte.pannello_aperto(&p);
         assert_eq!(p.get_tessere().iter().collect::<Vec<_>>(), [0, 2, 3, 4]);
         assert_eq!((p.get_compatti().row_count(), p.get_tutte_le_app()), (0, true));
+        assert_eq!(p.get_tutte_nome(), "Tutte le app, 8 moduli");
         for id in ["prova2", "prova6", "prova7", "prova8"] {
             ponte.tono_di_prova(id, Tono::Attivo);
         }
@@ -974,6 +986,7 @@ mod test {
                 ("prova7".to_owned(), "Prova 7".to_owned(), "Al lavoro".to_owned(), TonoModuloUi::Attivo),
             ]
         );
+        assert!(p.get_compatti().iter().all(|c| c.con_pagina));
         assert_eq!(p.get_compatti().row_data(0).map(|c| c.narratore.to_string()).as_deref(), Some("Prova 2, al lavoro, modulo 2 di 8"));
         assert_eq!((p.get_compatti_altri().as_str(), p.get_compatti_altri_nome().as_str()), ("+1", "Un altro modulo ha qualcosa da dire"));
         ponte.tono_di_prova("prova2", Tono::Calmo);
@@ -1023,7 +1036,7 @@ mod test {
         ponte.metti_voce(voce_bloccante("prova.tutte"), false);
         assert_eq!(parola(0), "", "nell'Orologio nessuna tessera è coperta");
         let elemento = |nome: &str| ElementHandle::find_by_accessible_label(&p, nome).next().unwrap_or_else(|| panic!("«{nome}»"));
-        elemento("Tutte le app").invoke_accessible_default_action();
+        elemento("Tutte le app, 6 moduli").invoke_accessible_default_action();
         assert_eq!(p.get_panoramica_mostrata(), 0);
         for k in 0..4 {
             assert_eq!(parola(k), "Aspetta", "carta {k} coperta nella Griglia di «Tutte le app»");
@@ -1031,6 +1044,23 @@ mod test {
         elemento("Panoramica, scheda 1 di 7").invoke_accessible_default_action();
         assert_eq!(p.get_panoramica_mostrata(), 1);
         assert_eq!(parola(0), "", "di nuovo l'Orologio: scoperta");
+    }
+
+    /// La modalità scelta nelle Impostazioni a pannello aperto mette o toglie subito «Tutte le app».
+    #[test]
+    fn modalita_scelta_cambia_le_schede() {
+        let (_spegni, ponte, _pillola, _cartella) = ponte_di_prova();
+        ponte.usa_registro(crate::moduli::registro::Registro::con_moduli(&[], &crate::moduli::prove(7)));
+        ponte.casa().aggiorna_config(|c| c.panoramica = "orologio".into());
+        let p = Pannello::new().expect("pannello");
+        ponte.riempi(&p);
+        ponte.pannello_aperto(&p);
+        let ultima = || p.get_schede().iter().last().map(|s| s.id.to_string()).unwrap_or_default();
+        assert_eq!(ultima(), "tutte", "già all'apertura");
+        ponte.scegli_panoramica(0);
+        assert_eq!(ultima(), "prova6");
+        ponte.scegli_panoramica(1);
+        assert_eq!(ultima(), "tutte");
     }
 
     /// I quattro moduli di F1, uguali su ogni sistema: i test che contano le carte per posizione

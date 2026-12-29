@@ -111,6 +111,14 @@ pub(crate) fn filtro(id: &str, nome: &str) -> crate::FiltroUi {
     crate::FiltroUi { id: id.into(), nome: nome.into(), icona: -5, numero: Default::default(), filo: false, narratore: nome.into() }
 }
 
+/// Accende la scheda della vista di adesso (nessuna, se non ne ha una), come `Ponte::scrivi_schede` nella
+/// Griglia: per i pannelli di prova senza ponte.
+pub(crate) fn accendi_la_scheda(p: &Pannello) {
+    use slint::Model;
+    let vista = p.get_vista();
+    p.set_scheda_attiva(p.get_schede().iter().position(|s| s.id == vista).map_or(-1, |i| i as i32));
+}
+
 /// Un pannello mostrato sulla pagina `modulo` dell'impianto Comandi, con questi filtri, card e
 /// scene, la pagina piena e la tastiera pronta (il fuoco sulle card). Restituisce gli eventi
 /// verso Rust: «filtro-pagina {modulo} {filtro}», «tocca-card {modulo} {id}», «azione-pagina
@@ -130,7 +138,13 @@ pub(crate) fn pannello_comandi(
     p.set_aperto(true);
     p.show().expect("pannello mostrato nel backend di prova");
     let registro = crate::moduli::registro::Registro::con_moduli(&[], &crate::moduli::di_f1());
-    p.set_schede(ModelRc::new(VecModel::from(crate::pannello::schede_ui(&registro, modulo))));
+    p.set_schede(ModelRc::new(VecModel::from(crate::pannello::schede_ui(&registro, modulo, crate::moduli::panoramica::ModoPanoramica::Griglia, false).voci)));
+    let debole = p.as_weak();
+    p.on_vista_cambiata(move || {
+        if let Some(p) = debole.upgrade() {
+            accendi_la_scheda(&p);
+        }
+    });
     p.window().dispatch_event(slint::platform::WindowEvent::WindowActiveChanged(true));
     p.global::<crate::Fuochi>().set_pronti(true);
     p.set_comandi_modulo(modulo.into());
@@ -140,6 +154,7 @@ pub(crate) fn pannello_comandi(
     p.set_comandi_card(ModelRc::new(VecModel::from(card)));
     p.set_comandi_scene(ModelRc::new(VecModel::from(scene)));
     p.set_vista(modulo.into());
+    accendi_la_scheda(&p);
     let eventi = std::rc::Rc::new(std::cell::RefCell::new(Vec::<String>::new()));
     let (e1, e2, e3, e4) = (eventi.clone(), eventi.clone(), eventi.clone(), eventi.clone());
     p.on_filtro_pagina(move |m, f| e1.borrow_mut().push(format!("filtro-pagina {m} {f}")));
@@ -1330,7 +1345,9 @@ mod accessibilita {
         // test le ha già scritte lui, restano le sue).
         let debole = p.as_weak();
         p.on_vista_cambiata(move || {
-            if let Some(p) = debole.upgrade().filter(|p| p.get_vista() == "coda" && p.get_righe_coda().row_count() == 0) {
+            let Some(p) = debole.upgrade() else { return };
+            super::accendi_la_scheda(&p);
+            if p.get_vista() == "coda" && p.get_righe_coda().row_count() == 0 {
                 righe_coda_da_voci(&p, p.get_attese());
             }
         });
@@ -1343,7 +1360,7 @@ mod accessibilita {
     /// Collegamenti; senza la Musica di Windows), con la vista `vista` aperta.
     fn schede_di(vista: &str) -> ModelRc<SchedaBarraUi> {
         let registro = crate::moduli::registro::Registro::con_moduli(&[], &crate::moduli::di_f1());
-        ModelRc::new(VecModel::from(crate::pannello::schede_ui(&registro, vista)))
+        ModelRc::new(VecModel::from(crate::pannello::schede_ui(&registro, vista, crate::moduli::panoramica::ModoPanoramica::Griglia, false).voci))
     }
 
     fn schede() -> ModelRc<SchedaBarraUi> {
@@ -1370,6 +1387,7 @@ mod accessibilita {
         assert_eq!(elemento(&p, "Pannello di ItsyHome").accessible_role(), Some(AccessibleRole::Groupbox));
         // La vista `agenti` è la scheda Agenti.
         p.set_vista("agenti".into());
+        super::accendi_la_scheda(&p);
         assert_eq!(elemento(&p, "Agenti, scheda 2 di 5").accessible_item_selected(), Some(true));
     }
 
@@ -1605,13 +1623,14 @@ mod accessibilita {
         let p = pannello();
         let mut registro = crate::moduli::registro::Registro::con_moduli(&[], &crate::moduli::di_f1());
         registro.livelli_voci(&[("agenti", crate::attenzione::Livello::Bloccante)]);
-        p.set_schede(ModelRc::new(VecModel::from(crate::pannello::schede_ui(&registro, "panoramica"))));
+        p.set_schede(ModelRc::new(VecModel::from(crate::pannello::schede_ui(&registro, "panoramica", crate::moduli::panoramica::ModoPanoramica::Griglia, false).voci)));
         let agenti = elemento(&p, "Agenti, ti aspetta, scheda 2 di 5");
         assert_eq!(agenti.accessible_role(), Some(AccessibleRole::Tab));
         assert_eq!(agenti.accessible_item_selected(), Some(false));
         assert_eq!(agenti.size().width, 36.0);
         p.set_vista("agenti".into());
-        p.set_schede(ModelRc::new(VecModel::from(crate::pannello::schede_ui(&registro, "agenti"))));
+        p.set_schede(ModelRc::new(VecModel::from(crate::pannello::schede_ui(&registro, "agenti", crate::moduli::panoramica::ModoPanoramica::Griglia, false).voci)));
+        super::accendi_la_scheda(&p);
         let agenti = elemento(&p, "Agenti, ti aspetta, scheda 2 di 5");
         assert_eq!(agenti.accessible_item_selected(), Some(true));
         assert!(agenti.size().width > 36.0, "attiva: col nome");
@@ -3779,7 +3798,8 @@ mod accessibilita {
         ModelRc::new(VecModel::from(crate::moduli::registro::Registro::con_moduli(&[], &crate::moduli::di_f1()).moduli_ui()))
     }
 
-    /// Un modulo di prova: nome per Narrator «{nome}, {titolo}», l'azione «{azione}, {nome}».
+    /// Un modulo di prova: nome per Narrator «{nome}, {titolo}», l'azione «{azione}, {nome}». Ha una pagina se
+    /// l'id è di un modulo vero che ne ha una.
     fn modulo(id: &str, nome: &str, titolo: &str, azione: Option<&str>) -> crate::ModuloUi {
         crate::ModuloUi {
             id: id.into(),
@@ -3792,6 +3812,7 @@ mod accessibilita {
             azione_testo: azione.unwrap_or_default().into(),
             narratore: format!("{nome}, {titolo}").into(),
             narratore_azione: azione.map(|a| format!("{a}, {nome}")).unwrap_or_default().into(),
+            con_pagina: crate::moduli::disponibili().iter().any(|m| m.id == id && m.pagina),
             ..Default::default()
         }
     }
@@ -4955,11 +4976,22 @@ mod accessibilita {
     /// come lo apre l'isola (tessere, compatti e «Tutte le app» li scrive il ponte), con l'ora
     /// «09:45» e la tastiera pronta.
     fn orologio_dal_ponte(ponte: &crate::ponte::Ponte, registro: Option<crate::moduli::registro::Registro>) -> Pannello {
+        dal_ponte(ponte, "orologio", registro)
+    }
+
+    /// Lo stesso con la modalità `modo` («griglia», «orologio»).
+    fn dal_ponte(ponte: &crate::ponte::Ponte, modo: &str, registro: Option<crate::moduli::registro::Registro>) -> Pannello {
         if let Some(r) = registro {
             ponte.usa_registro(r);
         }
-        ponte.casa().aggiorna_config(|c| c.panoramica = "orologio".into());
+        ponte.casa().aggiorna_config(|c| c.panoramica = modo.into());
         let p = pannello();
+        let debole = p.as_weak();
+        p.on_vista_cambiata(move || {
+            if let (Some(p), Some(ponte)) = (debole.upgrade(), crate::ponte::ponte()) {
+                ponte.vista_cambiata(&p);
+            }
+        });
         ponte.riempi(&p);
         ponte.pannello_aperto(&p);
         crate::pannello::scrivi_ora(&p, "09:45");
@@ -4967,6 +4999,21 @@ mod accessibilita {
         p.global::<crate::Fuochi>().set_pronti(true);
         slint::platform::update_timers_and_animations();
         p
+    }
+
+    /// «Tutte le app» coi suoi due ingressi, che per Narrator hanno lo stesso nome (spec §5.7): il pulsante
+    /// della fascia e la scheda della barra.
+    fn tutte_le_app(p: &Pannello, moduli: usize, ruolo: AccessibleRole) -> Option<ElementHandle> {
+        ElementHandle::find_by_accessible_label(p, &crate::moduli::panoramica::nome_tutte(moduli))
+            .find(|e| e.accessible_role() == Some(ruolo))
+    }
+
+    fn tutte_nella_fascia(p: &Pannello, moduli: usize) -> ElementHandle {
+        tutte_le_app(p, moduli, AccessibleRole::Button).expect("«Tutte le app» nella fascia")
+    }
+
+    fn tutte_nella_barra(p: &Pannello, moduli: usize) -> ElementHandle {
+        tutte_le_app(p, moduli, AccessibleRole::Tab).expect("«Tutte le app» nella barra")
     }
 
     /// `n` moduli di prova («prova1»…), coi fissati dati (gli altri fissati).
@@ -4993,9 +5040,8 @@ mod accessibilita {
         };
         assert_eq!(p.get_panoramica_mostrata(), 1);
         assert!(tessere(&p), "quattro tessere");
-        let tutte = elemento(&p, "Tutte le app");
-        assert_eq!(tutte.accessible_role(), Some(AccessibleRole::Button));
-        tutte.invoke_accessible_default_action();
+        assert!(tutte_le_app(&p, 5, AccessibleRole::Tab).is_none(), "cinque moduli stanno tutti nella barra");
+        tutte_nella_fascia(&p, 5).invoke_accessible_default_action();
         slint::platform::update_timers_and_animations();
         assert_eq!(p.get_panoramica_mostrata(), 0, "la Griglia");
         let carte = posti(&p);
@@ -5003,7 +5049,8 @@ mod accessibilita {
         assert!(carte.iter().all(|e| e.size().height == 108.0), "carte della Griglia");
         assert_eq!(misura(&carte[4]).1, misura(&carte[0]).1 + 116.0, "due righe");
         assert!(p.get_ora_riga_visibile(), "l'ora piccola nella riga alta");
-        assert!(ElementHandle::find_by_accessible_label(&p, "Tutte le app").next().is_none(), "nella Griglia non c'è");
+        assert!(tutte_le_app(&p, 5, AccessibleRole::Button).is_none(), "nella Griglia non c'è");
+        assert_eq!(p.get_scheda_attiva(), 0, "senza la sua scheda è accesa la Panoramica");
         assert_eq!(ponte.casa().config().panoramica, "orologio", "la scelta salvata non cambia");
 
         // La scheda Panoramica riporta l'Orologio.
@@ -5013,7 +5060,7 @@ mod accessibilita {
         assert!(tessere(&p), "di nuovo le tessere");
 
         // Di nuovo la Griglia, poi il pannello si chiude e si riapre: l'Orologio.
-        elemento(&p, "Tutte le app").invoke_accessible_default_action();
+        tutte_nella_fascia(&p, 5).invoke_accessible_default_action();
         assert_eq!(p.get_panoramica_mostrata(), 0);
         ponte.pannello_chiuso();
         let p = orologio_dal_ponte(&ponte, None);
@@ -5035,7 +5082,8 @@ mod accessibilita {
         let carte: Vec<_> = posti(&p).iter().map(misura).collect();
         let attese: Vec<_> = [34.0, 224.0, 414.0, 604.0].into_iter().map(|x| (x, 184.0, 182.0, 84.0)).collect();
         assert_eq!(carte, attese, "le tessere del Task 9");
-        assert!(ElementHandle::find_by_accessible_label(&p, "Tutte le app").next().is_none());
+        assert!([AccessibleRole::Button, AccessibleRole::Tab].iter().all(|r| tutte_le_app(&p, 4, *r).is_none()));
+        assert_eq!((p.get_schede().row_count(), p.get_scheda_attiva()), (5, 0));
         let testo = elemento(&p, "Niente ti aspetta");
         let (x, _, w, _) = misura(&testo);
         assert!((x + w / 2.0 - 410.0).abs() < 1.0, "il testo della fascia al centro del corpo: {x} + {w}");
@@ -5047,8 +5095,8 @@ mod accessibilita {
     /// tre compatti (nome breve + parola del tono, bottoni alti 32 col nome per Narrator), «+1»,
     /// gli avvisi e «Tutte le app», tutti dentro il corpo e in fila (la frase cede il posto; con
     /// due compatti torna, prima di loro). Tab: avvisi
-    /// → tessere → compatti → «Tutte le app» → schede. Invio su un compatto apre il suo modulo; un
-    /// compatto senza scheda (l'ottavo modulo: la barra ha otto posti) mostra la Griglia.
+    /// → tessere → compatti → «Tutte le app» → schede. Invio su un compatto apre il suo modulo, anche se
+    /// non ha una scheda (l'ottavo).
     #[test]
     fn orologio_compatti_nella_fascia() {
         use crate::moduli::Tono;
@@ -5074,7 +5122,7 @@ mod accessibilita {
         let altri = elemento(&p, "Un altro modulo ha qualcosa da dire");
         assert_eq!(altri.accessible_role(), Some(AccessibleRole::Text));
         let avvisi = elemento(&p, "In attesa: 2 da guardare");
-        let tutte = elemento(&p, "Tutte le app");
+        let tutte = tutte_nella_fascia(&p, 8);
         // Tutto insieme (7–8 moduli) la fila non starebbe nel corpo: la frase cede il posto.
         assert!(ElementHandle::find_by_accessible_label(&p, "Niente ti aspetta").next().is_none(), "la frase cede il posto");
         let fila: Vec<&ElementHandle> = compatti.iter().chain([&altri, &avvisi, &tutte]).collect();
@@ -5097,7 +5145,7 @@ mod accessibilita {
             assert_eq!(etichetta_col_fuoco(&p), n);
         }
         tasto(&p, Key::Tab);
-        assert_eq!(etichetta_col_fuoco(&p), "Tutte le app");
+        assert_eq!(etichetta_col_fuoco(&p), "Tutte le app, 8 moduli");
         tasto(&p, Key::Tab);
         assert!(etichetta_col_fuoco(&p).starts_with("Panoramica, scheda 1"), "{}", etichetta_col_fuoco(&p));
         // Indietro da «Tutte le app» al terzo compatto, poi Invio: la pagina del modulo.
@@ -5118,11 +5166,12 @@ mod accessibilita {
         let ottavo = elemento(&p, "Prova 8, al lavoro, modulo 8 di 8");
         let settimo = elemento(&p, "Prova 7, al lavoro, modulo 7 di 8");
         let avvisi = elemento(&p, "In attesa: 2 da guardare");
-        let tutte = elemento(&p, "Tutte le app");
+        let tutte = tutte_nella_fascia(&p, 8);
         in_fila_nella_fascia(&p, &[&testo, &settimo, &ottavo, &avvisi, &tutte]);
         ottavo.invoke_accessible_default_action();
         slint::platform::update_timers_and_animations();
-        assert_eq!((p.get_vista().as_str(), p.get_panoramica_mostrata()), ("panoramica", 0), "senza scheda: la Griglia");
+        assert_eq!(p.get_vista(), "prova8", "senza scheda si apre lo stesso");
+        assert_eq!(p.get_scheda_attiva(), 7, "è accesa «Tutte le app»");
     }
 
     /// Gli elementi `fila` stanno nella fascia, dentro il corpo (34..786), da sinistra a destra
@@ -5241,13 +5290,207 @@ mod accessibilita {
         let prima = misure(&p);
         volta_pagina(&p, Key::PageDown);
         assert_eq!(misure(&p), prima[..4], "quattro carte sulla prima riga, ai posti 0–3");
-        // Il clic su un posto apre il modulo della pagina mostrata.
-        let senza_pagina = std::rc::Rc::new(std::cell::RefCell::new(Vec::<String>::new()));
-        let s = senza_pagina.clone();
-        p.on_corpo_carta(move |id| s.borrow_mut().push(id.to_string()));
+        // Il clic su un posto apre il modulo della pagina mostrata, anche senza una scheda nella barra.
         let (x, y) = centro(&posti(&p)[1]);
         clic_in(&p, x, y);
-        assert_eq!(*senza_pagina.borrow(), ["prova10"]);
+        assert_eq!(p.get_vista(), "prova10");
+    }
+
+    // ─── F6, Task 4: la barra fino a sei moduli, «ha una pagina» a parte ───
+
+    /// L'ottavo modulo non ha una scheda: si apre lo stesso da ogni ingresso, il contenuto entra da destra
+    /// e Backspace torna alla Panoramica col fuoco.
+    #[test]
+    fn modulo_senza_scheda_si_apre() {
+        use crate::moduli::Tono;
+        use crate::ponte::Ponte;
+        use slint::platform::Key;
+        type Ingresso<'a> = &'a dyn Fn(&Ponte, &Pannello);
+        let carta: Ingresso = &|_, p| {
+            let nome = p.get_moduli().row_data(7).expect("l'ottavo").narratore;
+            elemento(p, &nome).invoke_accessible_default_action();
+        };
+        let compatto: Ingresso = &|ponte, p| {
+            ponte.tono_di_prova("prova8", Tono::Attivo);
+            slint::platform::update_timers_and_animations();
+            elemento(p, "Prova 8, al lavoro, modulo 8 di 8").invoke_accessible_default_action();
+        };
+        let ricerca: Ingresso = &|_, p| p.invoke_vai_alla_vista("prova8".into());
+        let coda: Ingresso = &|ponte, p| {
+            let voce = crate::attenzione::Voce {
+                id: "prova.vai".into(),
+                livello: crate::attenzione::Livello::Attenzione,
+                fonte: crate::attenzione::Fonte::Prova,
+                titolo: "Da vedere".into(),
+                dettaglio: String::new(),
+                pulsanti: vec![],
+                creata: std::time::Instant::now(),
+                permesso: None,
+                destinazione: "prova8",
+                raggruppa_come: None,
+            };
+            ponte.metti_voce(voce, false);
+            p.set_vista("coda".into());
+            fine_arrivo();
+            assert_eq!(p.get_scheda_attiva(), -1, "la Coda non accende niente");
+            tasto(p, Key::Return);
+        };
+        let pillola: Ingresso = &|ponte, p| {
+            ponte.chiedi_vista("prova8");
+            ponte.pannello_aperto(p);
+        };
+        for (nome, modo, entra) in
+            [("carta", "griglia", carta), ("compatto", "orologio", compatto), ("ricerca", "griglia", ricerca), ("coda", "orologio", coda), ("pillola", "griglia", pillola)]
+        {
+            let (_spegni, ponte, _pillola, _cartella) = crate::ponte::test::ponte_di_prova();
+            let p = dal_ponte(&ponte, modo, Some(registro_prove(8, &[])));
+            fine_arrivo();
+            entra(&ponte, &p);
+            avanza(0);
+            assert_eq!((p.get_vista().as_str(), p.get_scarto_contenuto()), ("prova8", 26.0), "{nome}: da destra");
+            assert_eq!(p.get_scheda_attiva(), if modo == "orologio" { 7 } else { -1 }, "{nome}");
+            fine_arrivo();
+            tasto(&p, Key::Backspace);
+            avanza(0);
+            assert_eq!((p.get_vista().as_str(), p.get_scarto_contenuto()), ("panoramica", -26.0), "{nome}: indietro");
+            assert_eq!(p.get_scheda_attiva(), 0, "{nome}");
+            fine_arrivo();
+            tasto(&p, Key::Tab);
+            assert_ne!(etichetta_col_fuoco(&p), "", "{nome}: il fuoco non si perde");
+        }
+    }
+
+    /// Dec. 14 con Casa al settimo posto, senza una scheda: la carta apre la Casa sulle luci accese.
+    #[test]
+    fn casa_senza_scheda() {
+        let mut moduli = crate::moduli::prove(6);
+        moduli.push(&crate::moduli::CASA);
+        let registro = crate::moduli::registro::Registro::con_moduli(&[], &moduli);
+        let mut carte = registro.moduli_ui();
+        carte[6] = crate::ModuloUi { azione_id: "casa.spegni".into(), ..modulo("casa", "Casa", "2 luci accese", Some("Spegni tutte")) };
+        let p = pannello_panoramica(ModelRc::new(VecModel::from(carte)));
+        let schede = crate::pannello::schede_ui(&registro, "panoramica", crate::moduli::panoramica::ModoPanoramica::Griglia, false);
+        assert!(schede.voci.iter().all(|s| s.id != "casa"), "la Casa è fuori dalla barra");
+        p.set_schede(ModelRc::new(VecModel::from(schede.voci)));
+        let filtri: Eventi = Default::default();
+        let f = filtri.clone();
+        p.on_filtro_pagina(move |m, id| f.borrow_mut().push(format!("{m} {id}")));
+        elemento(&p, "Casa, 2 luci accese").invoke_accessible_default_action();
+        avanza(0);
+        assert_eq!((p.get_vista().as_str(), eventi_di(&filtri)), ("casa", vec!["casa casa.luci".to_owned()]));
+        assert_eq!(p.get_scheda_attiva(), -1);
+    }
+
+    /// Musica e Mail non hanno una pagina: la loro carta chiede a Rust cosa fare, e nessuna vista cambia.
+    #[test]
+    fn modulo_senza_pagina_resta_senza() {
+        use crate::moduli::{CASA, MAIL, MUSICA};
+        let registro = crate::moduli::registro::Registro::con_moduli(&[], &[&CASA, &MUSICA, &MAIL]);
+        assert_eq!(["casa", "musica", "mail", "agenda"].map(|id| registro.ha_pagina(id)), [true, false, false, false], "l'Agenda è spenta");
+        let p = pannello_panoramica(ModelRc::new(VecModel::from(registro.moduli_ui())));
+        let chieste: Eventi = Default::default();
+        let c = chieste.clone();
+        p.on_corpo_carta(move |id| c.borrow_mut().push(id.to_string()));
+        for k in 0..3 {
+            let m = p.get_moduli().row_data(k).expect("modulo");
+            if m.id != "casa" {
+                elemento(&p, &m.narratore).invoke_accessible_default_action();
+                assert_eq!(p.get_vista(), "panoramica");
+            }
+        }
+        assert_eq!(eventi_di(&chieste), ["musica", "mail"]);
+    }
+
+    /// D5: la scheda «Tutte le app» porta alla Griglia di passaggio da ogni vista; ripremuta non fa
+    /// niente; la scheda Panoramica riporta l'Orologio. La scelta salvata non cambia.
+    #[test]
+    fn tutte_le_app_dalla_barra() {
+        use slint::platform::Key;
+        let (_spegni, ponte, _pillola, _cartella) = crate::ponte::test::ponte_di_prova();
+        let p = orologio_dal_ponte(&ponte, Some(registro_prove(7, &[])));
+        let aperte: Eventi = Default::default();
+        let a = aperte.clone();
+        p.on_apri_app(move |id| a.borrow_mut().push(id.to_string()));
+        let stato = |p: &Pannello| {
+            fine_arrivo();
+            (p.get_vista().to_string(), p.get_panoramica_mostrata(), p.get_scheda_attiva())
+        };
+        let griglia = ("panoramica".to_owned(), 0, 7);
+        assert_eq!(stato(&p), ("panoramica".to_owned(), 1, 0));
+        // Dall'Orologio e, due volte, dalla pagina di un modulo (la seconda uscendo dalla Griglia di passaggio).
+        tutte_nella_barra(&p, 7).invoke_accessible_default_action();
+        assert_eq!(stato(&p), griglia);
+        for _ in 0..2 {
+            elemento(&p, "Prova 1, scheda 2 di 7").invoke_accessible_default_action();
+            assert_eq!(stato(&p), ("prova1".to_owned(), if aperte.borrow().len() == 1 { 0 } else { 1 }, 1));
+            tutte_nella_barra(&p, 7).invoke_accessible_default_action();
+            assert_eq!(stato(&p), griglia);
+            assert_eq!(tutte_nella_barra(&p, 7).accessible_item_selected(), Some(true));
+            // Ripremuta: niente.
+            tutte_nella_barra(&p, 7).invoke_accessible_default_action();
+            assert_eq!(stato(&p), griglia);
+            elemento(&p, "Panoramica, scheda 1 di 7").invoke_accessible_default_action();
+            assert_eq!(stato(&p), ("panoramica".to_owned(), 1, 0), "l'Orologio");
+        }
+        assert_eq!(eventi_di(&aperte), ["prova1", "panoramica", "prova1", "panoramica"], "«tutte» non è un'app");
+        assert_eq!(ponte.casa().config().panoramica, "orologio");
+        // Da tastiera: Tab la raggiunge dopo la sesta scheda, Invio la sceglie e il fuoco ci resta.
+        let mut prima = String::new();
+        for _ in 0..30 {
+            tasto(&p, Key::Tab);
+            if etichetta_col_fuoco(&p) == "Tutte le app, 7 moduli" && prima.starts_with("Prova 6, scheda") {
+                break;
+            }
+            prima = etichetta_col_fuoco(&p);
+        }
+        assert_eq!((prima.as_str(), etichetta_col_fuoco(&p).as_str()), ("Prova 6, scheda 7 di 7", "Tutte le app, 7 moduli"));
+        tasto(&p, Key::Return);
+        assert_eq!(stato(&p), griglia);
+        assert_eq!(etichetta_col_fuoco(&p), "Tutte le app, 7 moduli");
+        // Le frecce della barra.
+        tasto(&p, Key::LeftArrow);
+        assert_eq!(etichetta_col_fuoco(&p), "Prova 6, scheda 7 di 7");
+        tasto(&p, Key::Return);
+        assert_eq!(stato(&p).0, "prova6");
+        tasto(&p, Key::RightArrow);
+        tasto(&p, Key::Return);
+        assert_eq!(stato(&p), griglia);
+        // La scheda se ne va col fuoco addosso (la Griglia scelta nelle Impostazioni): va alla vicina.
+        ponte.casa().aggiorna_config(|c| c.panoramica = "griglia".into());
+        p.set_panoramica(0);
+        ponte.scrivi_schede(&p);
+        lascia_girare(&p);
+        assert_eq!((p.get_schede().row_count(), etichetta_col_fuoco(&p).as_str()), (7, "Prova 6, scheda 7 di 7"));
+    }
+
+    /// Con otto schede, ognuna accesa a turno (e nessuna), la barra sta fra ricerca e volume.
+    #[test]
+    fn geometria_con_tutte() {
+        use crate::moduli::panoramica::ModoPanoramica::Orologio;
+        let registro = registro_prove(12, &[]);
+        let p = pannello_panoramica(ModelRc::new(VecModel::from(registro.moduli_ui())));
+        p.set_volume_disponibile(true);
+        p.set_volume(1.0);
+        let viste = ["panoramica", "prova1", "prova2", "prova3", "prova4", "prova5", "prova6", "prova9", "coda"];
+        for (vista, di_passaggio) in viste.into_iter().map(|v| (v, false)).chain([("panoramica", true)]) {
+            let schede = crate::pannello::schede_ui(&registro, vista, Orologio, di_passaggio);
+            assert_eq!(schede.voci.len(), 8);
+            p.set_schede(ModelRc::new(VecModel::from(schede.voci.clone())));
+            p.set_scheda_attiva(schede.attiva);
+            fine_arrivo();
+            let bordi = |nome: &str, ruolo| {
+                let e = ElementHandle::find_by_accessible_label(&p, nome).find(|e| e.accessible_role() == Some(ruolo)).unwrap_or_else(|| panic!("{nome}"));
+                (e.absolute_position().x, e.absolute_position().x + e.size().width)
+            };
+            let (cerca, volume) = (bordi("Cerca, Ctrl K", AccessibleRole::Button), bordi("Volume 100 %", AccessibleRole::Button));
+            let posti: Vec<_> = schede.voci.iter().map(|s| bordi(&s.narratore, AccessibleRole::Tab)).collect();
+            assert!(cerca.1 + 8.0 <= posti[0].0 && posti[7].1 + 8.0 <= volume.0, "{vista}: {cerca:?} {posti:?} {volume:?}");
+            assert!(posti.windows(2).all(|c| c[0].1 < c[1].0), "{vista}: {posti:?}");
+            // Il divisore prima di «Tutte le app» sta nel suo spazio.
+            let filo = ElementHandle::find_by_element_id(&p, "Barra::divisore-tutte").next().expect("il secondo divisore");
+            let x = filo.absolute_position().x;
+            assert!(posti[6].1 < x && x + 1.0 < posti[7].0, "{vista}: {x} {posti:?}");
+        }
     }
 
     #[test]
@@ -5530,7 +5773,7 @@ mod accessibilita {
         let (_spegni, ponte, _pillola, _cartella) = crate::ponte::test::ponte_di_prova();
         let p = orologio_dal_ponte(&ponte, Some(registro_prove(12, &[])));
         let tutte = |p: &Pannello| {
-            elemento(p, "Tutte le app").invoke_accessible_default_action();
+            tutte_nella_fascia(p, 12).invoke_accessible_default_action();
             slint::platform::update_timers_and_animations();
             assert_eq!((posti(p).len(), pagine_dette(p)), (8, vec!["Pagina 1 di 2".to_owned()]), "sempre dalla prima");
         };
@@ -5542,7 +5785,7 @@ mod accessibilita {
         tutte(&p);
         volta_pagina(&p, Key::PageDown);
         assert_eq!((posti(&p).len(), pagine_dette(&p)), (4, vec!["Pagina 2 di 2".to_owned()]));
-        elemento(&p, "Panoramica, scheda 1 di 13").invoke_accessible_default_action();
+        elemento(&p, "Panoramica, scheda 1 di 7").invoke_accessible_default_action();
         slint::platform::update_timers_and_animations();
         assert_eq!(p.get_panoramica_mostrata(), 1, "l'Orologio");
         // La Griglia scelta adesso nelle Impostazioni non ritrova la pagina 2 di «Tutte le app».
@@ -6110,11 +6353,12 @@ mod accessibilita {
         // «Tutte le app» dopo l'Orologio, con lo scivolo ancora in corso.
         let (p, _, _) = griglia_con_azioni(12);
         p.set_tutte_le_app(true);
+        p.set_tutte_nome(crate::moduli::panoramica::nome_tutte(12).into());
         occhi_chiusi(&p);
         tasto(&p, Key::PageDown);
         nel_cambio(100);
         p.set_panoramica(1);
-        elemento(&p, "Tutte le app").invoke_accessible_default_action();
+        tutte_nella_fascia(&p, 12).invoke_accessible_default_action();
         assert_fermo(&p, "tutte le app");
         assert_eq!(pagine_dette(&p), ["Pagina 1 di 2"]);
     }
@@ -18746,7 +18990,7 @@ mod agenda {
 
     fn pagina(stato: &StatoGoogle, e: &[Evento]) -> (Pannello, Rc<RefCell<Vec<String>>>) {
         let (p, eventi) = super::pannello_comandi("agenda", vec![], vec![], vec![]);
-        p.set_schede(ModelRc::new(VecModel::from(crate::pannello::schede_ui(&registro(), "agenda"))));
+        p.set_schede(ModelRc::new(VecModel::from(crate::pannello::schede_ui(&registro(), "agenda", crate::moduli::panoramica::ModoPanoramica::Griglia, false).voci)));
         let ev = eventi.clone();
         p.on_azione_pagina(move |m, a, r| ev.borrow_mut().push(format!("{m} {a} {r}")));
         scrivi(&p, stato, e);
@@ -19042,11 +19286,11 @@ mod agenda {
         p.set_volume_disponibile(true);
         p.set_volume(1.0);
         let registro = registro();
-        let schede = crate::pannello::schede_ui(&registro, "agenda");
+        let schede = crate::pannello::schede_ui(&registro, "agenda", crate::moduli::panoramica::ModoPanoramica::Griglia, false).voci;
         assert_eq!(schede.len(), 7);
         assert_eq!(schede[6].nome, "AGENDA");
         for s in &schede {
-            p.set_schede(ModelRc::new(VecModel::from(crate::pannello::schede_ui(&registro, &s.id))));
+            p.set_schede(ModelRc::new(VecModel::from(crate::pannello::schede_ui(&registro, &s.id, crate::moduli::panoramica::ModoPanoramica::Griglia, false).voci)));
             p.set_vista(s.id.clone());
             passa(400);
             let bordi = |nome: &str| {

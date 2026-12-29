@@ -139,6 +139,8 @@ export component Pannello inherits Window {
     in property <string> compatti-altri;
     in property <string> compatti-altri-nome;
     in property <bool> tutte-le-app;
+    // Il nome per Narrator di «Tutte le app» (`moduli::panoramica::nome_tutte`), lo stesso nella barra.
+    in property <string> tutte-nome;
     // La modalità che la Panoramica mostra davvero (0 Griglia, 1 Orologio): Rust la legge per le
     // carte coperte dalla voce, e `panoramica-mostrata-cambiata` gli dice quando cambia a pannello
     // aperto (D2: «Tutte le app» e ritorno), o quando cambia la pagina.
@@ -146,7 +148,7 @@ export component Pannello inherits Window {
     callback panoramica-mostrata-cambiata();
     // Le pagine della Griglia (F6): quella chiesta e, sempre nei limiti, quella mostrata (da 0; 0
     // nell'Orologio). La scrivono in tre: `mostra-pagina` (i gesti e la scheda Panoramica),
-    // `tutte-le-app-scelta` (di nuovo la prima) e `changed pagine` qui sotto (se i moduli calano segue i
+    // `griglia-da-capo` (di nuovo la prima) e `changed pagine` qui sotto (se i moduli calano segue i
     // limiti, così un modulo che torna non la volta da solo).
     property <int> pagina: 0;
     out property <int> pagine: panoramica-el.pagine;
@@ -181,6 +183,9 @@ export component Pannello inherits Window {
     // segno e nome per Narrator li scrive Rust (`Ponte::scrivi_schede`) all'apertura, a ogni cambio
     // di vista e quando cambia il tono di un modulo; solo le righe cambiate.
     in property <[SchedaBarraUi]> schede;
+    // La scheda accesa (−1: nessuna), scritta da Rust con le schede: la pagina di un modulo che non ne ha una
+    // accende «Tutte le app», se c'è.
+    in property <int> scheda-attiva;
     // La rotella sul pulsante del volume (impostazione «volume con la rotella», solo Windows).
     in property <bool> rotella-volume;
     // I moduli per le carte della Panoramica (ridisegno F1), nell'ordine del registro, e il tono
@@ -661,15 +666,18 @@ export component Pannello inherits Window {
     animate scarto-contenuto { duration: in-arrivo ? Moto.pagina : 0ms; easing: ease-out; }
     animate opacita-contenuto { duration: in-arrivo ? (Movimento.ridotto ? Moto.breve : Moto.pagina) : 0ms; easing: ease-out; }
 
-    // Posizione di una vista fra le schede (-1: nessuna scheda la mostra).
+    // Dove sta una scheda nella barra (-1: non c'è): la Panoramica, al più sei moduli
+    // (`moduli::panoramica::MODULI_DOCK`) e «Tutte le app». Che un modulo non ce l'abbia non vuol dire che non
+    // si apre: quello lo dicono `con-pagina` e, per la Coda, `destinazione`.
     pure function scheda-di(v: string) -> int {
         return schede[0].id == v ? 0 : schede[1].id == v ? 1 : schede[2].id == v ? 2 : schede[3].id == v ? 3
             : schede[4].id == v ? 4 : schede[5].id == v ? 5 : schede[6].id == v ? 6 : schede[7].id == v ? 7 : -1;
     }
 
-    // Posizione di una vista nella barra (la Panoramica è la prima); sconosciuta: dopo la Panoramica.
+    // Da che parte entra una vista: la Panoramica è la prima, la Coda e HIRIS le stanno accanto, un modulo
+    // senza scheda viene dopo l'ultima.
     pure function posizione(v: string) -> int {
-        return v == "panoramica" ? 0 : scheda-di(v) >= 0 ? scheda-di(v) : 1;
+        return v == "panoramica" ? 0 : scheda-di(v) >= 0 ? scheda-di(v) : v == "coda" || v == "hiris" ? 1 : schede.length;
     }
 
     // L'uscita audio sparisce col fuoco sul volume: il fuoco va al vicino (la ricerca), non si perde.
@@ -717,6 +725,11 @@ export component Pannello inherits Window {
     // L'anello si vede solo dopo un tasto; un clic lo spegne.
     property <bool> da-tastiera: false;
     property <int> fuoco-dock: 0;
+    // Le schede calano col fuoco sull'ultima («Tutte le app» tolta, un modulo spento): passa alla vicina.
+    property <int> quante-schede: schede.length;
+    changed quante-schede => {
+        fuoco-dock = max(0, min(fuoco-dock, quante-schede - 1));
+    }
     // La pagina è appena stata scelta dalla barra (Invio sulla scheda, o un clic): il primo Tab entra
     // nel suo corpo, non salta alla ricerca (Giro grafico, Task 6, A6). Cade al primo Tab o alle frecce.
     property <bool> dal-dock: false;
@@ -1556,32 +1569,35 @@ export component Pannello inherits Window {
         }
     }
 
-    // Il compatto i (G0.3): la pagina del suo modulo; senza scheda nella barra (oltre l'ottava),
-    // la Griglia come «Tutte le app».
+    // Il compatto i (G0.3): la pagina del suo modulo; se non ne ha una, la Griglia come «Tutte le app».
     function scegli-compatto(i: int) {
         if (!compatto-c-e(i)) {
             return;
         }
         let id = compatti[i].id;
-        if (scheda-di(id) >= 0) {
+        if (compatti[i].con-pagina) {
             apri(scheda-di(id), id);
         } else {
             tutte-le-app-scelta();
         }
     }
 
-    // «Tutte le app» (D2): la Panoramica in Griglia, e Rust lo sa (le carte coperte dalla voce
-    // seguono la modalità mostrata). Sempre dalla prima pagina, senza scivolo. Il fuoco, che stava nella fascia, va
-    // alla prima carta.
-    function tutte-le-app-scelta() {
-        if (griglia-di-passaggio) {
-            return;
-        }
+    // La Griglia di passaggio (D2), e Rust lo sa (le carte coperte dalla voce e la scheda accesa seguono la
+    // modalità mostrata). Sempre dalla prima pagina, senza scivolo.
+    function griglia-da-capo() {
         panoramica-el.ferma-cambio();
         pagina = 0;
         griglia-di-passaggio = true;
         root.panoramica-mostrata-cambiata();
-        sposta-fuoco-voce(bersaglio-iniziale());
+    }
+
+    // «Tutte le app» della fascia (la scheda passa da `apri`). Il fuoco, che stava nella fascia, va alla
+    // prima carta.
+    function tutte-le-app-scelta() {
+        if (!griglia-di-passaggio) {
+            griglia-da-capo();
+            sposta-fuoco-voce(bersaglio-iniziale());
+        }
     }
 
     // Un pulsante della voce che ti aspetta (`id` 100 o 101), con un gesto: 0 clic o Narrator,
@@ -1628,7 +1644,7 @@ export component Pannello inherits Window {
             fuoco-dock = max(0, scheda-di("casa"));
             vai("casa");
             root.filtro-pagina("casa", "casa.luci");
-        } else if (scheda-di(moduli[k].id) >= 0) {
+        } else if (moduli[k].con-pagina) {
             apri(scheda-di(moduli[k].id), moduli[k].id);
         } else {
             // Un modulo senza pagina (Musica, Mail): lo decide Rust (D7).
@@ -1874,10 +1890,10 @@ export component Pannello inherits Window {
     }
 
     // La destinazione della riga `i` della Coda (clic o Invio sulla riga): la pagina della sua destinazione, come una carta della
-    // Panoramica (la vista, la barra e Rust che la scrive).
+    // Panoramica (la vista, la barra e Rust che la scrive). Vuota se non porta da nessuna parte: decide Rust.
     function vai-alla-destinazione(i: int) {
         let d = righe-coda[i].destinazione;
-        if (d != "" && scheda-di(d) >= 0) {
+        if (d != "") {
             apri(scheda-di(d), d);
         }
     }
@@ -2086,8 +2102,19 @@ export component Pannello inherits Window {
         }
     }
 
+    // Apre `id`, che nella barra è la scheda `i` (-1: non ne ha una, e il fuoco della barra va alla prima).
     function apri(i: int, id: string) {
-        fuoco-dock = i;
+        fuoco-dock = max(0, i);
+        // «Tutte le app» (`moduli::panoramica::TUTTE`) non è una vista: è la Panoramica in Griglia di
+        // passaggio, da qualunque vista. Se si vede già, niente.
+        if (id == "tutte") {
+            if (vista != "panoramica" || !griglia-di-passaggio) {
+                vai("panoramica");
+                griglia-da-capo();
+                dal-dock = zona == Zona.dock;
+            }
+            return;
+        }
         // La scheda Panoramica riparte dalla prima pagina (prima di lasciare la Griglia di passaggio:
         // nell'Orologio la pagina mostrata è già 0 e quella chiesta resterebbe). Senza scivolo.
         if (id == "panoramica") {
@@ -2745,6 +2772,7 @@ export component Pannello inherits Window {
                     compatti-altri: root.compatti-altri;
                     compatti-altri-nome: root.compatti-altri-nome;
                     tutte-le-app: root.tutte-le-app;
+                    tutte-nome: root.tutte-nome;
                     avvisi-premuto => {
                         da-tastiera = false;
                         apri-elenco(0);
@@ -3452,7 +3480,7 @@ export component Pannello inherits Window {
                 width: root.larghezza-isola;
                 schede: root.schede;
                 ricerca-bloccata: root.permesso-aperto;
-                attiva: scheda-di(vista);
+                attiva: root.scheda-attiva;
                 fuoco-scheda: da-tastiera && zona == Zona.dock ? fuoco-dock : -1;
                 fuoco-ricerca: da-tastiera && zona == Zona.ricerca;
                 fuoco-volume: da-tastiera && zona == Zona.volume && volume-disponibile;

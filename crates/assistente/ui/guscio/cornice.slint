@@ -354,6 +354,16 @@ export component SchedaBarra inherits Rectangle {
         accessible-role: none;
     }
 
+    // «Tutte le app» a riposo: il totale accanto all'icona (`geometria_schede` gli fa posto). Narrator lo
+    // legge nel nome.
+    if root.scheda.conteggio != "" && !root.attiva: EtichettaMono {
+        x: 35px;
+        height: root.height;
+        text: root.scheda.conteggio;
+        color: Tema.testo-2;
+        vertical-alignment: center;
+    }
+
     if root.scheda.segno > 0 && !root.attiva: Occhietti {
         x: root.width - self.width;
         y: 2px;
@@ -472,7 +482,7 @@ export component PulsanteVolume inherits Rectangle {
 // barra le centra. Senza volume il suo posto resta vuoto: le schede non si spostano.
 export component Barra inherits Rectangle {
     in property <[SchedaBarraUi]> schede;
-    // Posizione della scheda della vista di adesso (-1: nessuna, la capsula non c'è).
+    // La scheda accesa, scelta da Rust (-1: nessuna, la capsula non c'è).
     in property <int> attiva;
     // Scheda col fuoco da tastiera (-1 nessuna), ricerca e volume col fuoco.
     in property <int> fuoco-scheda: -1;
@@ -530,6 +540,16 @@ export component Barra inherits Rectangle {
         // Il divisore dopo la Panoramica.
         if root.schede.length > 1: divisore := Rectangle {
             x: root.schede[1].x - 7px;
+            animate x { duration: Movimento.ridotto ? 0ms : 200ms; easing: ease-out; }
+            y: 9px;
+            width: Tema.filo-1;
+            height: 18px;
+            background: Tema.g4;
+        }
+
+        // Il divisore prima di «Tutte le app», se c'è (è l'ultima, la sola col conteggio).
+        if root.schede.length > 1 && root.schede[root.schede.length - 1].conteggio != "": divisore-tutte := Rectangle {
+            x: root.schede[root.schede.length - 1].x - 7px;
             animate x { duration: Movimento.ridotto ? 0ms : 200ms; easing: ease-out; }
             y: 9px;
             width: Tema.filo-1;

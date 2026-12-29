@@ -111,7 +111,7 @@ pub(super) fn righe_coda_ui(
                     genere: 1,
                     voce,
                     aperto: rientrata,
-                    destinazione: destinazione_vai(v).into(),
+                    destinazione: destinazione_vai(v, registro).into(),
                     fatto: crate::claude::voce_e_fatto(&v.id),
                     y,
                     ..Default::default()
@@ -159,12 +159,13 @@ pub(super) fn righe_coda_ui(
 }
 
 /// La vista a cui «vai» porta: quella della voce, ma non la Coda stessa (le voci di prova) e non un
-/// permesso (si decide aprendolo, col suo «Apri»: nessun pulsante in più accanto a «Nega»).
-fn destinazione_vai(v: &Voce) -> &'static str {
-    if v.permesso.is_some() || v.destinazione == "coda" {
-        ""
-    } else {
+/// permesso (si decide aprendolo, col suo «Apri»: nessun pulsante in più accanto a «Nega»). Un modulo
+/// deve avere una pagina da aprire oggi: spento, la riga non porta da nessuna parte. Slint non ricontrolla.
+fn destinazione_vai(v: &Voce, registro: &Registro) -> &'static str {
+    if v.permesso.is_none() && (v.destinazione == "panoramica" || registro.ha_pagina(v.destinazione)) {
         v.destinazione
+    } else {
+        ""
     }
 }
 
@@ -623,6 +624,28 @@ mod test {
         assert_eq!(ids, ["b", "x", "d"]);
         aggiorna_righe(&modello, Vec::new());
         assert_eq!(modello.row_count(), 0);
+    }
+
+    /// F6: «vai» c'è solo se il modulo ha una pagina oggi (la scheda non conta); spento a Coda aperta, la
+    /// riga lo perde subito. La Panoramica non è un modulo e resta.
+    #[test]
+    fn destinazione_solo_verso_una_pagina() {
+        let (_s, ponte, _pillola, _c) = ponte_di_prova();
+        let mut moduli = crate::moduli::prove(8);
+        moduli.extend([&crate::moduli::FOCUS, &crate::moduli::MUSICA]);
+        ponte.usa_registro(Registro::con_moduli(&[], &moduli));
+        let p = Pannello::new().expect("pannello");
+        ponte.riempi(&p);
+        ponte.pannello_aperto(&p);
+        let t = Instant::now();
+        for (i, d) in ["prova8", "focus", "musica", "agenda", "panoramica", "coda"].into_iter().enumerate() {
+            ponte.metti_voce(Voce { destinazione: d, ..voce(d, Livello::Attenzione, t - Duration::from_secs(i as u64)) }, false);
+        }
+        ponte.vista_coda(true);
+        let vai = || -> Vec<String> { ponte.modello_coda.iter().map(|r| r.destinazione.to_string()).collect() };
+        assert_eq!(vai(), ["prova8", "focus", "", "", "panoramica", ""], "senza pagina, spento o la Coda stessa: niente");
+        ponte.cambia_modulo_attivo("focus", false);
+        assert_eq!(vai(), ["prova8", "", "", "", "panoramica", ""]);
     }
 
     #[test]

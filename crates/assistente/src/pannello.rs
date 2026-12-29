@@ -7,7 +7,7 @@
 //! la sua finestra né i suoi buffer né animazioni in sospeso, e la pillola torna al suo peso.
 //! I dati della casa e l'umore arrivano dal `Ponte`, che il pannello riprende a ogni apertura.
 
-use crate::moduli::panoramica::{contatore, dividi_orologio, fascia, naviga, ordine_tab, prossimo, Composizione, Gesto};
+use crate::moduli::panoramica::{contatore, dividi_orologio, fascia, naviga, nome_tutte, ordine_tab, prossimo, Composizione, Gesto, ModoPanoramica, MODULI_DOCK, TUTTE};
 use crate::moduli::registro::{tono_ui, Registro};
 use crate::moduli::{panoramica, Tono};
 use crate::pc_stats::{Campionatore, Fonti, TintaBatteria};
@@ -73,7 +73,7 @@ thread_local! {
 }
 
 /// Le icone che Rust passa all'interfaccia: un solo elenco, nome e SVG insieme.
-const ICONE_SVG: [(&str, &[u8]); 31] = [
+const ICONE_SVG: [(&str, &[u8]); 32] = [
     ("panoramica", include_bytes!("../assets/icone/panoramica.svg")),
     // Il modulo Agenti (ridisegno F1): il terminale di Lucide (ISC).
     ("agenti", include_bytes!("../assets/icone/lucide/terminal.svg")),
@@ -122,6 +122,8 @@ const ICONE_SVG: [(&str, &[u8]); 31] = [
     // L'Agenda e la Mail (H3; Lucide «calendar» e «mail», ISC); la busta è anche dell'account Google.
     ("agenda", include_bytes!("../assets/icone/lucide/calendar.svg")),
     ("mail", include_bytes!("../assets/icone/lucide/mail.svg")),
+    // La scheda «Tutte le app» (F6; Lucide «layout-grid», ISC).
+    ("tutte", include_bytes!("../assets/icone/lucide/layout-grid.svg")),
     // Un'icona che non disegna nulla, per i posti dove un'azione non ne ha una. Non si lascia
     // l'`Image` vuota: in Slint un'immagine vuota non è uguale a se stessa, e una riga che la
     // contiene risulterebbe sempre cambiata (e sempre riscritta).
@@ -137,39 +139,64 @@ pub fn icona(nome: &str) -> Image {
     })
 }
 
-/// Le schede della barra con la vista `vista` aperta: la Panoramica (la schermata principale) e poi
-/// i moduli **con una pagina** nell'ordine del registro (una scheda apre una pagina: la Musica, che
-/// non ne ha, sta solo nella Panoramica, nella ricerca e nella pillola; correzioni di G1.1). Sulla
-/// scheda il nome breve maiuscolo (spec C12: «LINK», non «COLLEGAMENTI»), per Narrator il nome
-/// intero col tono effettivo; la geometria la dà `panoramica::geometria_schede` (la scheda della
-/// vista aperta è larga, col nome). Le Impostazioni non sono una scheda (Task 14i): si aprono dal
-/// menu «⋯» in alto a destra e dalla tray.
-pub(crate) fn schede_ui(registro: &Registro, vista: &str) -> Vec<SchedaBarraUi> {
-    let voci: Vec<(&str, &str, String, &str, Tono)> = std::iter::once(("panoramica", "Panoramica", "PANORAMICA".to_owned(), "panoramica", Tono::Calmo))
-        .chain(
-            registro
-                .ordine()
-                .into_iter()
-                .filter(|m| m.pagina)
-                .map(|m| (m.id, m.nome, m.nome_breve.to_uppercase(), m.icona, registro.tono_effettivo(m.id))),
-        )
+/// Le schede della barra e quella accesa (−1: nessuna).
+pub(crate) struct Schede {
+    pub voci: Vec<SchedaBarraUi>,
+    pub attiva: i32,
+}
+
+/// Le schede della barra con la vista `vista` aperta: la Panoramica (la schermata principale) e poi i
+/// primi sei moduli **con una pagina** nell'ordine del registro (una scheda apre una pagina: la Musica, che
+/// non ne ha, sta solo nella Panoramica, nella ricerca e nella pillola; correzioni di G1.1). Se ce ne sono
+/// di più e la modalità `salvata` è l'Orologio, in fondo c'è «Tutte le app» col totale di tutti i moduli
+/// accesi (F6, D5); nella Griglia no, perché mostra già tutto.
+///
+/// Accesa è la scheda della vista. Con la Griglia `di_passaggio`, o sulla pagina di un modulo senza scheda,
+/// è «Tutte le app», se c'è; se no la Panoramica nel primo caso, nessuna nel secondo.
+///
+/// Sulla scheda il nome breve maiuscolo (spec C12: «LINK», non «COLLEGAMENTI»), per Narrator il nome
+/// intero col tono effettivo; la geometria la dà `panoramica::geometria_schede` (la scheda accesa è
+/// larga, col nome). Le Impostazioni non sono una scheda (Task 14i): si aprono dal menu «⋯» in alto a
+/// destra e dalla tray.
+pub(crate) fn schede_ui(registro: &Registro, vista: &str, salvata: ModoPanoramica, di_passaggio: bool) -> Schede {
+    let ordine = registro.ordine();
+    let con_pagina = || ordine.iter().filter(|m| m.pagina);
+    let mut voci: Vec<(&str, &str, String, &str, Tono)> = std::iter::once(("panoramica", "Panoramica", "PANORAMICA".to_owned(), "panoramica", Tono::Calmo))
+        .chain(con_pagina().take(MODULI_DOCK).map(|m| (m.id, m.nome, m.nome_breve.to_uppercase(), m.icona, registro.tono_effettivo(m.id))))
         .collect();
+    let contate = voci.len();
+    let conteggio = (salvata == ModoPanoramica::Orologio && con_pagina().count() > MODULI_DOCK).then(|| ordine.len().to_string());
+    let tutte = conteggio.is_some().then_some(contate);
+    let attiva = if vista == "panoramica" && di_passaggio {
+        tutte.or(Some(0))
+    } else {
+        voci.iter().position(|v| v.0 == vista).or(tutte.filter(|_| registro.ha_pagina(vista)))
+    };
+    if tutte.is_some() {
+        voci.push((TUTTE, "Tutte le app", "TUTTE LE APP".to_owned(), TUTTE, Tono::Calmo));
+    }
     let nomi: Vec<&str> = voci.iter().map(|v| v.2.as_str()).collect();
-    let attiva = voci.iter().position(|v| v.0 == vista).unwrap_or(usize::MAX);
-    let geometria = panoramica::geometria_schede(&nomi, attiva);
-    voci.iter()
+    let geometria = panoramica::geometria_schede(&nomi, attiva.unwrap_or(usize::MAX), conteggio.as_deref());
+    let voci = voci
+        .iter()
         .zip(geometria)
         .enumerate()
-        .map(|(i, (&(id, nome, ref breve, icona_id, tono), (x, larghezza)))| SchedaBarraUi {
-            id: id.into(),
-            nome: breve.as_str().into(),
-            icona: icona(icona_id),
-            x,
-            larghezza,
-            segno: panoramica::segno(tono),
-            narratore: panoramica::narratore(nome, tono, i, voci.len()).into(),
+        .map(|(i, (&(id, nome, ref breve, icona_id, tono), (x, larghezza)))| {
+            let conteggio = conteggio.as_deref().filter(|_| i == contate);
+            SchedaBarraUi {
+                id: id.into(),
+                nome: breve.as_str().into(),
+                icona: icona(icona_id),
+                x,
+                larghezza,
+                segno: panoramica::segno(tono),
+                // «Tutte le app» non è una delle schede contate, e si chiama come nella fascia.
+                narratore: if conteggio.is_some() { nome_tutte(ordine.len()) } else { panoramica::narratore(nome, tono, i, contate) }.into(),
+                conteggio: conteggio.unwrap_or_default().into(),
+            }
         })
-        .collect()
+        .collect();
+    Schede { voci, attiva: attiva.map_or(-1, |i| i as i32) }
 }
 
 /// L'ora «09:45» nel pannello: la stringa (riga alta, Narrator) e le sue cifre divise per l'ora
@@ -227,6 +254,7 @@ pub(crate) fn scrivi_orologio(p: &Pannello, registro: &Registro) {
             valore: c.valore.as_str().into(),
             tono: tono_ui(c.tono),
             narratore: c.narratore.as_str().into(),
+            con_pagina: registro.ha_pagina(c.id),
         })
         .collect();
     if !p.get_compatti().iter().eq(compatti.iter().cloned()) {
@@ -241,6 +269,10 @@ pub(crate) fn scrivi_orologio(p: &Pannello, registro: &Registro) {
     }
     if p.get_tutte_le_app() != d.tutte {
         p.set_tutte_le_app(d.tutte);
+    }
+    let nome = nome_tutte(ordine.len());
+    if p.get_tutte_nome() != nome.as_str() {
+        p.set_tutte_nome(nome.into());
     }
 }
 
@@ -977,7 +1009,7 @@ mod test {
         use crate::moduli::{AGENTI, CASA, COLLEGAMENTI, MUSICA, PC};
         // La Musica non ha una pagina (spec §5.2), gli altri sì.
         let r = Registro::con_moduli(&[], &[&AGENTI, &MUSICA, &CASA, &PC, &COLLEGAMENTI]);
-        let voci = schede_ui(&r, "casa");
+        let voci = schede_ui(&r, "casa", ModoPanoramica::Griglia, false).voci;
         let ids: Vec<String> = voci.iter().map(|v| v.id.to_string()).collect();
         assert_eq!(ids, ["panoramica", "agenti", "casa", "pc", "collegamenti"], "Panoramica + 4 schede");
         for (k, v) in voci.iter().enumerate() {
@@ -986,17 +1018,94 @@ mod test {
         // La geometria è quella di cinque schede, con Casa (la vista aperta) larga.
         assert_eq!(voci.iter().map(|v| (v.x, v.larghezza)).collect::<Vec<_>>(), {
             let nomi = ["PANORAMICA", "AGENTI", "CASA", "PC", "COLLEG."];
-            panoramica::geometria_schede(&nomi, 2)
+            panoramica::geometria_schede(&nomi, 2, None)
         });
         assert!(r.moduli_ui().iter().any(|m| m.id == "musica"), "la carta resta");
         assert_eq!(r.ordine_id()[1], "musica", "e l'ordine dell'utente (pillola, ricerca)");
         // Il registro vero: sei schede col Focus (G2.5); su Windows Musica e Mail non ne aggiungono, l'Agenda sì.
-        assert_eq!(schede_ui(&Registro::nuovo(&[]), "panoramica").len(), if cfg!(windows) { 7 } else { 6 });
+        assert_eq!(schede_ui(&Registro::nuovo(&[]), "panoramica", ModoPanoramica::Griglia, false).voci.len(), if cfg!(windows) { 7 } else { 6 });
+    }
+
+    fn ids(s: &Schede) -> Vec<String> {
+        s.voci.iter().map(|v| v.id.to_string()).collect()
+    }
+
+    /// D5: al più sei moduli nella barra; oltre, con l'Orologio salvato, «Tutte le app» col totale.
+    #[test]
+    fn schede_al_piu_sei() {
+        use ModoPanoramica::{Griglia, Orologio};
+        let prove = |n: usize| Registro::con_moduli(&[], &crate::moduli::prove(n));
+        let sei = ["panoramica", "prova1", "prova2", "prova3", "prova4", "prova5", "prova6"];
+        for n in [6, 7, 12] {
+            assert_eq!(ids(&schede_ui(&prove(n), "panoramica", Griglia, false)), sei, "Griglia, {n}");
+        }
+        assert_eq!(ids(&schede_ui(&prove(6), "panoramica", Orologio, false)), sei);
+        for n in [7, 12] {
+            // Conta la modalità salvata: la Griglia di passaggio non toglie la scheda.
+            for di_passaggio in [false, true] {
+                let s = schede_ui(&prove(n), "panoramica", Orologio, di_passaggio);
+                assert_eq!((ids(&s)[..7].to_vec(), s.voci.len()), (sei.map(String::from).to_vec(), 8), "Orologio, {n}");
+                let tutte = &s.voci[7];
+                assert_eq!((tutte.id.as_str(), tutte.nome.as_str()), (panoramica::TUTTE, "TUTTE LE APP"));
+                assert_eq!((tutte.conteggio.to_string(), tutte.narratore.to_string()), (n.to_string(), format!("Tutte le app, {n} moduli")));
+                assert!(tutte.icona == icona("tutte"));
+                assert!(s.voci[..7].iter().all(|v| v.conteggio.is_empty()));
+                assert_eq!(s.voci[6].narratore, "Prova 6, scheda 7 di 7", "«Tutte le app» non si conta");
+            }
+        }
+        // Musica e Mail non hanno una pagina: non contano nei sei, ma nel totale sì.
+        let con = |n: usize| {
+            let mut moduli = crate::moduli::prove(n);
+            moduli.splice(1..1, [&crate::moduli::MUSICA, &crate::moduli::MAIL]);
+            schede_ui(&Registro::con_moduli(&[], &moduli), "panoramica", Orologio, false)
+        };
+        assert_eq!(ids(&con(6)), sei);
+        assert_eq!((con(7).voci.len(), con(7).voci.last().map(|v| v.conteggio.to_string())), (8, Some("9".to_owned())));
+    }
+
+    /// D5: quale scheda è accesa.
+    #[test]
+    fn scheda_accesa() {
+        use ModoPanoramica::{Griglia, Orologio};
+        let prove = |n: usize| Registro::con_moduli(&[], &crate::moduli::prove(n));
+        for (n, vista, salvata, di_passaggio, attesa) in [
+            (7, "panoramica", Griglia, false, 0),
+            (7, "panoramica", Orologio, false, 0),
+            (7, "prova3", Orologio, false, 3),
+            // La Griglia di passaggio: «Tutte le app» se c'è, se no la Panoramica; la pagina di un modulo resta sua.
+            (7, "panoramica", Orologio, true, 7),
+            (6, "panoramica", Orologio, true, 0),
+            (7, "prova3", Orologio, true, 3),
+            // Un modulo senza scheda.
+            (8, "prova8", Orologio, false, 7),
+            (8, "prova8", Orologio, true, 7),
+            (8, "prova8", Griglia, false, -1),
+            // Le viste che non sono moduli.
+            (7, "coda", Orologio, false, -1),
+            (7, "coda", Orologio, true, -1),
+            (7, "hiris", Orologio, false, -1),
+        ] {
+            let s = schede_ui(&prove(n), vista, salvata, di_passaggio);
+            assert_eq!(s.attiva, attesa, "{n} moduli, {vista}, {salvata:?}, di passaggio {di_passaggio}");
+            for (i, v) in s.voci.iter().enumerate() {
+                assert_eq!(v.larghezza > 60.0, i as i32 == attesa, "{vista}: larga solo quella accesa ({})", v.id);
+            }
+        }
+    }
+
+    /// Coi moduli di oggi la barra non cambia, nelle due modalità.
+    #[test]
+    fn registro_vero_senza_tutte() {
+        for modo in [ModoPanoramica::Griglia, ModoPanoramica::Orologio] {
+            let s = schede_ui(&Registro::nuovo(&[]), "panoramica", modo, false);
+            assert_eq!(s.voci.len(), if cfg!(windows) { 7 } else { 6 });
+            assert!(s.voci.iter().all(|v| v.id != panoramica::TUTTE));
+        }
     }
 
     #[test]
     fn ogni_app_del_registro_ha_la_sua_icona() {
-        let voci = schede_ui(&Registro::nuovo(&[]), "panoramica");
+        let voci = schede_ui(&Registro::nuovo(&[]), "panoramica", ModoPanoramica::Griglia, false).voci;
         let ids: Vec<String> = voci.iter().map(|v| v.id.to_string()).collect();
         // Sulla scheda il nome breve maiuscolo, per Narrator il nome intero.
         let nomi: Vec<String> = voci.iter().map(|v| v.nome.to_string()).collect();

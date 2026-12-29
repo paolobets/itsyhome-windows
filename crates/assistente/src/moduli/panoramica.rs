@@ -508,6 +508,17 @@ pub fn altri(n: usize) -> (String, String) {
     }
 }
 
+/// Quanti moduli hanno una scheda nella barra (spec §5.4): i primi con una pagina.
+pub const MODULI_DOCK: usize = 6;
+
+/// L'id della scheda «Tutte le app»: non è di nessun modulo.
+pub const TUTTE: &str = "tutte";
+
+/// Il nome per Narrator di «Tutte le app», uguale sulla scheda e nella fascia (spec §5.7).
+pub fn nome_tutte(moduli: usize) -> String {
+    format!("Tutte le app, {moduli} moduli")
+}
+
 /// Una scheda inattiva: solo l'icona, in un cerchio di 36.
 const INATTIVA: f32 = 36.0;
 /// La scheda attiva: margine sinistro, icona, spazio fra icona e nome, (nome), margine destro.
@@ -515,7 +526,11 @@ const MARGINE_SINISTRO: f32 = 12.0;
 const ICONA: f32 = 18.0;
 const SPAZIO_ICONA: f32 = 8.0;
 const MARGINE_DESTRO: f32 = 14.0;
-/// Dopo la Panoramica: il divisore (1) e i suoi margini (12 in tutto).
+/// Accanto all'icona di «Tutte le app» a riposo c'è il totale: margine sinistro dell'icona (com'è al centro
+/// del cerchio di 36) e margine destro del numero.
+const MARGINE_ICONA: f32 = 9.0;
+const MARGINE_CONTEGGIO: f32 = 12.0;
+/// Dopo la Panoramica e prima di «Tutte le app»: il divisore (1) e i suoi margini (12 in tutto).
 const DIVISORE: f32 = 1.0 + 12.0;
 /// Spazio fra due schede.
 const PASSO: f32 = 2.0;
@@ -523,17 +538,21 @@ const PASSO: f32 = 2.0;
 /// `(x, larghezza)` di ogni scheda: inattiva 36; attiva 12 + 18 + 8 + nome + 14, col nome misurato
 /// coi caratteri incorporati (`Stile::Etichetta`, lo stesso stile con cui Slint lo disegna) e
 /// arrotondato in su al pixel. Dopo la prima (la Panoramica) c'è il divisore. `attiva` fuori
-/// dall'elenco (una vista che non è una scheda): tutte inattive. I nomi arrivano già maiuscoli.
-pub fn geometria_schede(nomi: &[&str], attiva: usize) -> Vec<(f32, f32)> {
+/// dall'elenco (una vista che non è una scheda): tutte inattive. I nomi arrivano già maiuscoli. Con un
+/// `conteggio` l'ultima è «Tutte le app»: prima un altro divisore e, a riposo, il numero accanto all'icona.
+pub fn geometria_schede(nomi: &[&str], attiva: usize, conteggio: Option<&str>) -> Vec<(f32, f32)> {
     let mut x = 0.0;
     nomi.iter()
         .enumerate()
         .map(|(i, nome)| {
-            if i == 1 {
+            let conteggio = conteggio.filter(|_| i + 1 == nomi.len());
+            if i == 1 || conteggio.is_some() {
                 x += DIVISORE;
             }
             let w = if i == attiva {
                 MARGINE_SINISTRO + ICONA + SPAZIO_ICONA + larghezza(nome, Stile::Etichetta).ceil() + MARGINE_DESTRO
+            } else if let Some(n) = conteggio {
+                MARGINE_ICONA + ICONA + SPAZIO_ICONA + larghezza(n, Stile::Etichetta).ceil() + MARGINE_CONTEGGIO
             } else {
                 INATTIVA
             };
@@ -581,7 +600,7 @@ mod test {
 
     #[test]
     fn geometria_delle_schede() {
-        let g = geometria_schede(&NOMI, 0);
+        let g = geometria_schede(&NOMI, 0, None);
         assert_eq!(g.len(), 5);
         assert!(g[0].1 > INATTIVA, "la Panoramica attiva è larga col nome: {g:?}");
         assert!(g[1..].iter().all(|&(_, w)| w == INATTIVA), "{g:?}");
@@ -589,7 +608,7 @@ mod test {
         assert_eq!(g[1].0, g[0].1 + PASSO + DIVISORE, "divisore dopo la Panoramica");
         senza_sovrapposizioni(&g);
 
-        let g = geometria_schede(&NOMI, 2);
+        let g = geometria_schede(&NOMI, 2, None);
         assert!(g[2].1 > INATTIVA, "la terza (Casa) larga: {g:?}");
         assert_eq!(g[0].1, INATTIVA, "la Panoramica torna a 36");
         assert_eq!(g[1].1, INATTIVA);
@@ -599,7 +618,7 @@ mod test {
         assert_eq!(g[2].1, 12.0 + 18.0 + 8.0 + nome + 14.0);
 
         // Una vista che non è una scheda: tutte inattive.
-        assert!(geometria_schede(&NOMI, 9).iter().all(|&(_, w)| w == INATTIVA));
+        assert!(geometria_schede(&NOMI, 9, None).iter().all(|&(_, w)| w == INATTIVA));
     }
 
     #[test]

@@ -162,6 +162,7 @@ export component Fascia inherits Rectangle {
     in property <string> altri;
     in property <string> altri-nome;
     in property <bool> tutte-le-app;
+    in property <string> tutte-nome;
     in property <int> fuoco: -1;
     in property <bool> anello;
     callback scelta(int);
@@ -275,6 +276,7 @@ export component Fascia inherits Rectangle {
         x: x-avvisi + (con-avvisi ? 6px + punto.preferred-width + 2px + avvisi-el.width : 0px) + 4px;
         y: (root.height - self.height) / 2;
         testo: "Tutte le app";
+        nome: root.tutte-nome;
         chiede-fuoco: root.tutte-le-app && root.fuoco == Bersagli.tutte;
         anello: root.tutte-le-app && root.anello && root.fuoco == Bersagli.tutte;
         premuto => { root.scelta(Bersagli.tutte); }
@@ -324,6 +326,7 @@ export component Panoramica inherits Rectangle {
     in property <string> compatti-altri;
     in property <string> compatti-altri-nome;
     in property <bool> tutte-le-app;
+    in property <string> tutte-nome;
     // Le misure della voce, per il pannello (che decide Invio e Ctrl+Invio).
     out property <int> indice-nega: voce-el.indice-nega;
     out property <int> indice-altro: voce-el.indice-altro;
@@ -474,6 +477,7 @@ export component Panoramica inherits Rectangle {
         altri: root.compatti-altri;
         altri-nome: root.compatti-altri-nome;
         tutte-le-app: root.tutte-le-app;
+        tutte-nome: root.tutte-nome;
         fuoco: root.orologio ? root.fuoco : -1;
         anello: root.anello;
         scelta(id) => { root.scelta(id); }

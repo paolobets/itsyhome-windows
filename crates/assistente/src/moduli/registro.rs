@@ -274,6 +274,11 @@ impl Registro {
         self.posto(id).map(|p| p.identita)
     }
 
+    /// Il modulo è acceso e ha una pagina da aprire. Non dipende dalla scheda, che oltre i primi sei non c'è.
+    pub fn ha_pagina(&self, id: &str) -> bool {
+        self.identita(id).is_some_and(|m| m.pagina)
+    }
+
     /// La carta in `posizione` è coperta dalla voce che ti aspetta (G0.2, `panoramica::coperta`).
     fn coperta(&self, posizione: usize) -> bool {
         super::panoramica::coperta(posizione, self.posti.len(), self.voce)
@@ -343,6 +348,7 @@ impl Registro {
                         .into(),
                     // −1 = nessuna linea (assenza ≠ zero); `controlla` tiene la misura in 0..=1.
                     misura: r.misura.unwrap_or(-1.0),
+                    con_pagina: m.pagina,
                 }
             })
             .collect()
@@ -587,8 +593,9 @@ mod test {
     /// non hanno pagina), dopo la Panoramica.
     #[test]
     fn dock_con_focus() {
+        use crate::moduli::panoramica::ModoPanoramica;
         let r = Registro::con_moduli(&[], &con_focus());
-        let schede: Vec<String> = crate::pannello::schede_ui(&r, "panoramica").iter().map(|s| s.id.to_string()).collect();
+        let schede: Vec<String> = crate::pannello::schede_ui(&r, "panoramica", ModoPanoramica::Griglia, false).voci.iter().map(|s| s.id.to_string()).collect();
         assert_eq!(schede, ["panoramica", "agenti", "focus", "casa", "pc", "collegamenti", "agenda"]);
     }
 

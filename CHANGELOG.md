@@ -17,6 +17,8 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 - **La pagina si volta anche con la rotellina e trascinando le carte di lato** (almeno 60 px, al rilascio). Non mentre è aperta la ricerca o un menu.
 - **Ritocchi al cambio pagina**: con PagGiù ravvicinati le carte non spariscono più per un attimo; Tab durante il cambio porta via il fuoco dalla voce subito, non alla fine; tornando a pagina 1 dalla scheda le luci delle carte cambiano di colpo invece di sfumare da quelle dell'altra pagina.
 - **Un clic cominciato su una carta non vale più per quella che ne prende il posto** (pagina voltata, un modulo in meno), e un «tieni premuto» in corso si annulla. AltGr con PagSu e PagGiù non volta pagina.
+- **La barra ha al più sei moduli.** Con la Panoramica a Orologio, oltre i sei c'è in fondo «Tutte le app» col totale dei moduli accesi: porta alla griglia di tutte le carte da qualunque pagina, e per Narrator ha lo stesso nome del pulsante nella fascia («Tutte le app, 12 moduli»). La scheda Panoramica riporta l'Orologio. Nella Griglia non c'è, perché mostra già tutto. Coi moduli di oggi la barra non cambia.
+- **Un modulo fuori dalla barra si apre lo stesso** dalla sua carta, dalla fascia, dalla ricerca, dalla Coda e dalla pillola. Le righe della Coda non portano più alla pagina di un modulo spento.
 
 ### Added (H4: rilascio d'emergenza)
 - **Se la chiave di firma viene rubata**, `isola-firma` può firmare con la vecchia una sola versione esatta, scritta in `passaggio.rs` (di norma vuoto), mentre `chiavi.rs` ha già solo la nuova. Isola non ne sa niente. I passi sono in `docs/RILASCIO.md`.

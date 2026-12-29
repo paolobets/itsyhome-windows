@@ -1873,6 +1873,8 @@ impl Ponte {
         let modo = self.casa.con_config(|c| ModoPanoramica::da_config(&c.panoramica)).indice();
         if p.get_panoramica() != modo {
             p.set_panoramica(modo);
+            // «Tutte le app» sta nella barra solo con l'Orologio.
+            self.scrivi_schede(p);
         }
     }
 
@@ -2594,9 +2596,11 @@ impl Ponte {
         self.scrivi_panoramica(p);
         // D2 (G0.3): «Tutte le app» mostra la Griglia, la scheda Panoramica riporta l'Orologio. La
         // voce che ti aspetta copre o scopre subito la prima riga, come per la scelta salvata.
-        p.on_panoramica_mostrata_cambiata(|| {
-            if let Some(ponte) = ponte() {
+        let debole = p.as_weak();
+        p.on_panoramica_mostrata_cambiata(move || {
+            if let (Some(ponte), Some(p)) = (ponte(), debole.upgrade()) {
                 ponte.moduli_livelli();
+                ponte.scrivi_schede(&p);
             }
         });
         self.scrivi_moduli_in_attesa(p);

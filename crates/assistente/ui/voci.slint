@@ -27,7 +27,8 @@ export enum TonoUi { spento, ok, attesa, errore }
 // nell'ordine. Tutto lo calcola Rust (`Ponte::scrivi_schede`): `nome` è il nome breve maiuscolo
 // mostrato sulla scheda attiva, `x` e `larghezza` la geometria (`panoramica::geometria_schede`,
 // la capsula scivola fra una e l'altra), `segno` gli occhietti (0 nessuno, 1 ti aspetta, 2 guarda
-// presto), `narratore` il nome intero per Narrator («Agenti, ti aspetta, scheda 2 di 5»).
+// presto), `narratore` il nome intero per Narrator («Agenti, ti aspetta, scheda 2 di 5»). `conteggio`:
+// il totale dei moduli accanto all'icona di «Tutte le app» («12»); vuoto per le altre.
 export struct SchedaBarraUi {
     id: string,
     nome: string,
@@ -36,6 +37,7 @@ export struct SchedaBarraUi {
     larghezza: length,
     segno: int,
     narratore: string,
+    conteggio: string,
 }
 
 // Il tono di un modulo (spec §5.3, `moduli::Tono`): vocabolario chiuso, uguale per ogni modulo.
@@ -68,6 +70,8 @@ export struct ModuloUi {
     // L'avanzamento (G1, Task 1; spec Focus + Musica §5.2): da 0 a 1, la linea in fondo alla
     // carta; −1 = nessuna linea (assenza ≠ zero: un'app che non dichiara la durata non ne ha una).
     misura: float,
+    // La carta apre una pagina. Non lo dice la scheda: nella barra ce ne sono al più sei (F6).
+    con-pagina: bool,
 }
 
 // Dove porta un gesto nella Panoramica (`moduli::panoramica::Salto`): la pagina da mostrare e il
@@ -156,6 +160,7 @@ export struct CompattoUi {
     valore: string,
     tono: TonoModuloUi,
     narratore: string,
+    con-pagina: bool,
 }
 
 // Una riga del menu «⋯» del pannello (Task 8), nell'ordine di `voci_pannello`. `id` è quello che
