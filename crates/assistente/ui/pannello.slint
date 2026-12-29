@@ -842,9 +842,9 @@ export component Pannello inherits Window {
             return;
         }
         da-tastiera = true;
-        // `vai` toglie il fuoco vero agli elementi della vista, tranne che dalla barra. Se la vista è già
-        // questa restano, e quello col fuoco non lo richiederebbe: si passa dalla barra.
-        if (vista == schede[i].id) {
+        // `vai` toglie il fuoco vero agli elementi della vista, tranne che dalla barra: qui lo si toglie prima.
+        // Ma se la vista è già questa quello col fuoco resta, e non lo richiederebbe: si passa dalla barra.
+        if (vista == schede[i].id && zona == Zona.contenuto) {
             zona = Zona.dock;
         } else {
             tasti.focus();
@@ -2642,7 +2642,8 @@ export component Pannello inherits Window {
             }
             // Ctrl+0…6: la Panoramica e le schede, nell'ordine della barra. Gli stessi modificatori di Ctrl+K,
             // ma vale anche con un permesso aperto, come il clic sulla scheda (non concede niente). Il
-            // tastierino dà le stesse cifre. Tenuto giù vale una volta.
+            // tastierino dà le stesse cifre. Tenuto giù vale una volta. Maiusc non esclude, ma conta il
+            // carattere prodotto: sulla tastiera italiana Ctrl+Maiusc+1 è «!» e non fa niente.
             if (evento.modifiers.control && !evento.modifiers.alt && !evento.modifiers.meta
                     && posto-della-cifra(evento.text) >= 0 && !root.alt-premuto()) {
                 if (!evento.repeat) {
@@ -2656,8 +2657,8 @@ export component Pannello inherits Window {
             // «Comincia a scrivere»: un carattere da scrivere, senza modificatori (Maiusc sì, per
             // le maiuscole; mai AltGr), fuori dal menu e dai permessi aperti, apre la ricerca con
             // quel carattere già scritto. Spazio, Invio e Tab non sono caratteri (restano ai loro
-            // gesti).
-            if (!root.alt-premuto() && !permesso-aperto && zona != Zona.menu && root.carattere-stampabile(evento.text)) {
+            // gesti). Non la ripetizione: di Ctrl+1 tenuto giù, lasciando prima Ctrl, resta «1».
+            if (!evento.repeat && !root.alt-premuto() && !permesso-aperto && zona != Zona.menu && root.carattere-stampabile(evento.text)) {
                 apri-ricerca(evento.text, false);
                 return accept;
             }

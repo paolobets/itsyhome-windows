@@ -5665,6 +5665,53 @@ mod accessibilita {
         assert_eq!(etichetta_col_fuoco(&p), "my-shop, Claude");
     }
 
+    /// La cifra della vista già aperta, premuta dalla barra o dalla riga alta, in una pagina senza niente da
+    /// scegliere: il fuoco vero le lascia, e Tab torna alla barra.
+    #[test]
+    fn ctrl_cifra_dalla_barra_sulla_vista_aperta() {
+        use slint::platform::Key;
+        let (_spegni, ponte, _pillola, _cartella) = crate::ponte::test::ponte_di_prova();
+        ponte.usa_registro(crate::moduli::registro::Registro::con_moduli(&[], &crate::moduli::di_f1()));
+        let p = dal_ponte(&ponte, "griglia", None);
+        fine_arrivo();
+        for (cifra, vista) in [("3", "pc"), ("0", "panoramica")] {
+            for (da, avanti) in [("scheda", true), ("Altre opzioni", false)] {
+                ctrl_cifra(&p, cifra);
+                assert_eq!(p.get_vista(), vista);
+                for _ in 0..30 {
+                    let nome = etichetta_col_fuoco(&p);
+                    if nome.contains(da) && !nome.starts_with("Pannello") {
+                        break;
+                    }
+                    if avanti { tasto(&p, Key::Tab) } else { con_modificatori_pannello(&p, &[Key::Shift], Key::Tab) }
+                }
+                assert!(etichetta_col_fuoco(&p).contains(da), "{vista}: «{}»", etichetta_col_fuoco(&p));
+                ctrl_cifra(&p, cifra);
+                assert_eq!(p.get_vista(), vista);
+                assert!(fuoco_su_tasti(&p), "{vista}, da «{da}»: il fuoco è su «{}»", etichetta_col_fuoco(&p));
+            }
+        }
+    }
+
+    /// Lo stesso in una pagina che dice d'avere qualcosa ma non ce l'ha ancora (la Casa prima che Rust la scriva):
+    /// lì nessun elemento toglie il fuoco vero alla scheda.
+    #[test]
+    fn ctrl_cifra_dalla_barra_sulla_pagina_non_ancora_scritta() {
+        use slint::platform::Key;
+        let p = pannello_panoramica(ModelRc::from(quattro_moduli()));
+        ctrl_cifra(&p, "2");
+        assert_eq!(p.get_vista(), "casa");
+        for _ in 0..30 {
+            if etichetta_col_fuoco(&p).contains("scheda") {
+                break;
+            }
+            tasto(&p, Key::Tab);
+        }
+        assert!(etichetta_col_fuoco(&p).contains("scheda"), "«{}»", etichetta_col_fuoco(&p));
+        ctrl_cifra(&p, "2");
+        assert!(fuoco_su_tasti(&p), "il fuoco è su «{}»", etichetta_col_fuoco(&p));
+    }
+
     /// La posizione è quella della barra: l'ordine scelto, non quello di fabbrica.
     #[test]
     fn ctrl_cifra_segue_l_ordine() {
@@ -5692,7 +5739,7 @@ mod accessibilita {
         p.set_schede(ModelRc::new(VecModel::from(schede_prove.voci)));
         for (nome, altro) in [("Alt", Key::Alt), ("Win", Key::Meta)] {
             scrivi_con(&p, &[Key::Control, altro], "1");
-            assert_eq!(p.get_vista(), "panoramica", "Ctrl+{nome}");
+            assert_eq!((p.get_vista().as_str(), p.get_ricerca_aperta()), ("panoramica", false), "Ctrl+{nome}");
         }
         // AltGr: Slint può togliere i modificatori o lasciare Ctrl; lo dice lo stato vero di Alt.
         p.on_alt_premuto(|| true);
@@ -5827,6 +5874,30 @@ mod accessibilita {
         }
     }
 
+    /// Ctrl+1 tenuto giù, con Ctrl lasciato per primo: le ripetizioni di «1» non aprono la ricerca. Una lettera
+    /// tenuta giù la apre alla prima pressione, e le ripetizioni si scrivono nel campo.
+    #[test]
+    fn cifra_ripetuta_senza_ctrl() {
+        use slint::platform::{Key, WindowEvent};
+        let (p, _, _, _) = pannello_ricerca();
+        p.set_schede(schede());
+        let premi = |t: slint::SharedString| p.window().dispatch_event(WindowEvent::KeyPressed { text: t });
+        let ripeti = |t: slint::SharedString| p.window().dispatch_event(WindowEvent::KeyPressRepeated { text: t });
+        premi(Key::Control.into());
+        premi("1".into());
+        ripeti("1".into());
+        p.window().dispatch_event(WindowEvent::KeyReleased { text: Key::Control.into() });
+        ripeti("1".into());
+        ripeti("1".into());
+        p.window().dispatch_event(WindowEvent::KeyReleased { text: "1".into() });
+        assert_eq!((p.get_vista().as_str(), p.get_ricerca_aperta()), ("agenti", false));
+
+        premi("a".into());
+        ripeti("a".into());
+        ripeti("a".into());
+        assert_eq!((p.get_ricerca_aperta(), p.get_testo_ricerca().as_str()), (true, "aaa"));
+    }
+
     /// M3: col fuoco su «Consenti» una cifra con Ctrl vale, ma non concede e non lascia il fuoco lì: Ctrl+0
     /// lo riporta su «Nega», le altre aprono la pagina. Lo stesso dal dettaglio di Agenti.
     #[test]
@@ -5867,6 +5938,17 @@ mod accessibilita {
             assert_ne!(etichetta_col_fuoco(&p), "Consenti", "Ctrl+{cifra}");
             con_modificatori(&p, &[Key::Control], Key::Return);
             assert!(!eventi.borrow()[prima..].iter().any(|e| e.contains("consenti")), "{:?}", eventi.borrow());
+        }
+
+        // Dal permesso aperto nella Coda.
+        for (cifra, vista) in [("0", "panoramica"), ("1", "agenti"), ("2", "casa")] {
+            let (p, azioni) = coda_sul_consenso();
+            p.set_schede(schede());
+            ctrl_cifra(&p, cifra);
+            assert_eq!(p.get_vista(), vista, "dalla Coda Ctrl+{cifra} vale");
+            assert_ne!(etichetta_col_fuoco(&p), "Consenti", "Ctrl+{cifra}");
+            con_modificatori(&p, &[Key::Control], Key::Return);
+            assert!(azioni.borrow().is_empty(), "Ctrl+{cifra}, poi Ctrl+Invio: {:?}", azioni.borrow());
         }
     }
 
