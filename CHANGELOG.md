@@ -9,6 +9,10 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 > **Nota sul trasporto di M3.** Le sezioni «Task 1», «Task 2», «Task 4», «Task 6» e «Task 7» qui sotto raccontano il primo giro, con hook HTTP su `127.0.0.1`, porta, codice segreto, variabile `ISOLA_HOOK_TOKEN`, `assistente --barra-stato` e «Rigenera il codice». **Nulla di tutto ciò è mai stato rilasciato**: i Task 7A/7B (18/11) lo hanno sostituito con l'aiutante `isola-hook.exe` e un tubo con nome riservato all'utente (spec M3 §10). Le sezioni restano come storia.
 
+### Added (H4: rilascio d'emergenza)
+- **Se la chiave di firma viene rubata**, `isola-firma` può firmare con la vecchia una sola versione esatta, scritta in `passaggio.rs` (di norma vuoto), mentre `chiavi.rs` ha già solo la nuova. Isola non ne sa niente. I passi sono in `docs/RILASCIO.md`.
+- **`rilascia`, `pubblica` e `verifica` mostrano le impronte di tutti e sei i file**, `pubblica` prima della conferma. `pubblica` ora rifiuta uno strumento compilato da un altro commit, come `rilascia`.
+
 ### Changed (H4, Task 9, giro 1: documenti)
 - **`docs/RILASCIO.md`**: chi ha già pronto un rilascio ritirato lo installa all'avvio dopo solo se ha scelto «Esci», non se spegne il PC. La prova della console classica si apre con `conhost.exe powershell.exe`.
 - **`docs/superpowers/test-finale-isola.md`**: corretti i passi su «Esci» e riavvio, sul collegamento di Claude Code con la copia installata, sulla versione che non parte e sulle pulizie finali.

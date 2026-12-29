@@ -14,6 +14,7 @@ mod chiave;
 mod console;
 mod deposito;
 mod esterni;
+mod passaggio;
 mod percorsi;
 mod pubblica;
 mod rilascia;
@@ -23,6 +24,7 @@ mod verifica;
 use aggiornamento::{spazio_libero, Versione};
 use chiave::{cifra, decifra, frase_ammessa, ChiavePrivata, Parametri};
 use console::{Console, ConsoleVera};
+use passaggio::{Chiavi, PASSAGGIO};
 use percorsi::Privato;
 use rilascia::Banco;
 use std::ffi::OsString;
@@ -39,7 +41,7 @@ const COPIA: &str = "Copia questo file su una chiavetta USB: senza il file o sen
 
 fn main() -> ExitCode {
     let argomenti: Vec<OsString> = std::env::args_os().skip(1).collect();
-    match esegui(&argomenti, &ConsoleVera, &StrumentiVeri, aggiornamento::CHIAVI) {
+    match esegui(&argomenti, &ConsoleVera, &StrumentiVeri, Chiavi { elenco: aggiornamento::CHIAVI, passaggio: PASSAGGIO }) {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
             eprintln!("{e}");
@@ -87,13 +89,14 @@ fn comando(argomenti: &[OsString]) -> Option<Comando> {
     }
 }
 
-fn esegui(argomenti: &[OsString], console: &dyn Console, strumenti: &dyn Strumenti, chiavi: &[[u8; 32]]) -> Result<(), String> {
+fn esegui(argomenti: &[OsString], console: &dyn Console, strumenti: &dyn Strumenti, chiavi: Chiavi) -> Result<(), String> {
     match comando(argomenti).ok_or(USO)? {
         Comando::Genera(file) => {
             let file = file_della_chiave(file)?;
-            genera_chiave(&file, console, chiavi, Parametri::VERI)
+            genera_chiave(&file, console, chiavi.elenco, Parametri::VERI)
         }
-        _ if chiavi.is_empty() => Err(SENZA_CHIAVI.to_owned()),
+        _ if chiavi.elenco.is_empty() => Err(SENZA_CHIAVI.to_owned()),
+        _ if chiavi.controlla().is_err() => chiavi.controlla(),
         Comando::Verifica(che_cosa, evento, commit) => {
             let bersaglio = verifica::bersaglio(&che_cosa)?;
             let esito = match bersaglio {
@@ -113,8 +116,14 @@ fn esegui(argomenti: &[OsString], console: &dyn Console, strumenti: &dyn Strumen
             console.dici(&verifica::provenienza(&bersaglio, omonima))?;
             let m = esito.firmato.manifest();
             console.dici(&format!("isola {} del {}: la firma è valida e questi file sono quelli firmati.", m.versione, m.pubblicata))?;
+            if chiavi.di_passaggio(m.versione) {
+                console.dici(&format!("{} Chi ha rubato la chiave può firmare allo stesso modo: confronta le impronte con quelle stampate da rilascia.", passaggio::AVVISO))?;
+            }
             for file in m.file.iter().chain([&m.zip]) {
-                console.dici(&format!("  {} ({} byte)", file.nome, file.dimensione))?;
+                console.dici(&format!("  {} ({} byte) {}", file.nome, file.dimensione, verifica::esadecimale(&file.sha256)))?;
+            }
+            for (nome, byte) in [(aggiornamento::MANIFEST, esito.firmato.byte()), (aggiornamento::FIRMA, esito.firmato.firma().as_bytes())] {
+                console.dici(&format!("  {nome} ({} byte) {}", byte.len(), verifica::esadecimale(&verifica::sha256(byte))))?;
             }
             if !esito.altri.is_empty() {
                 console.dici(&format!("Non controllati: {}", esito.altri.join(", ")))?;
@@ -142,7 +151,7 @@ fn di_resti(console: &dyn Console, temporanei: &Path) -> Result<(), String> {
 }
 
 /// Prepara ciò che serve a `rilascia` e `pubblica`. Solo Windows: la frase, lo zip e gli eseguibili sono lì.
-fn al_banco(console: &dyn Console, strumenti: &dyn Strumenti, chiavi: &[[u8; 32]], chiave: Option<PathBuf>, fai: &dyn Fn(&Banco) -> Result<(), String>) -> Result<(), String> {
+fn al_banco(console: &dyn Console, strumenti: &dyn Strumenti, chiavi: Chiavi, chiave: Option<PathBuf>, fai: &dyn Fn(&Banco) -> Result<(), String>) -> Result<(), String> {
     if !cfg!(windows) {
         return Err("Un rilascio si prepara e si pubblica solo da Windows.".to_owned());
     }
@@ -255,7 +264,7 @@ mod test {
             assert_eq!(comando(&parole(no)), None, "{no}");
         }
         // Una frase scritta per sbaglio fra gli argomenti non torna sullo schermo.
-        let errore = esegui(&parole("genera-chiave --frase cavallibluinriva"), &ConsoleFinta::default(), &Finto::solo_tar(), &[]).unwrap_err();
+        let errore = esegui(&parole("genera-chiave --frase cavallibluinriva"), &ConsoleFinta::default(), &Finto::solo_tar(), Chiavi::sole(&[])).unwrap_err();
         assert_eq!(errore, USO);
     }
 
@@ -374,22 +383,48 @@ mod test {
         verifica::test::metti(base.path(), &r);
         let c = ConsoleFinta::default();
         let argomenti = [OsString::from("verifica"), base.path().into()];
-        assert_eq!(esegui(&argomenti, &c, &Finto::solo_tar(), &[pubblica(&SEME)]), Ok(()));
+        assert_eq!(esegui(&argomenti, &c, &Finto::solo_tar(), Chiavi::sole(&[pubblica(&SEME)])), Ok(()));
         let detto = c.detto();
         assert!(detto.contains("3.1.0") && detto.contains("isola-3.1.0-windows-x64.zip"), "{detto}");
         assert!(detto.contains(&base.path().display().to_string()) && !detto.contains("on controllat"), "{detto}");
         std::fs::write(base.path().join("version.dll"), "x").unwrap();
         let con_uno_in_piu = ConsoleFinta::default();
-        assert_eq!(esegui(&argomenti, &con_uno_in_piu, &Finto::solo_tar(), &[pubblica(&SEME)]), Ok(()));
+        assert_eq!(esegui(&argomenti, &con_uno_in_piu, &Finto::solo_tar(), Chiavi::sole(&[pubblica(&SEME)])), Ok(()));
         assert!(con_uno_in_piu.righe.borrow().last().unwrap().contains("Non controllati: version.dll"), "{}", con_uno_in_piu.detto());
         // Senza chiavi non c'è niente con cui verificare: né un tag, e nessuna rete, né una cartella buona.
         for argomenti in [&argomenti[..], &parole("verifica v3.1.0"), &parole("rilascia 3.1.0"), &parole("pubblica 3.1.0")] {
-            assert_eq!(esegui(argomenti, &c, &Finto::solo_tar(), &[]), Err("Nessuna chiave pubblica in chiavi.rs.".to_owned()));
+            assert_eq!(esegui(argomenti, &c, &Finto::solo_tar(), Chiavi::sole(&[])), Err("Nessuna chiave pubblica in chiavi.rs.".to_owned()));
         }
         std::fs::write(base.path().join(aggiornamento::FILE[0]), "altro").unwrap();
         let c = ConsoleFinta::default();
-        assert!(esegui(&argomenti, &c, &Finto::solo_tar(), &[pubblica(&SEME)]).is_err());
+        assert!(esegui(&argomenti, &c, &Finto::solo_tar(), Chiavi::sole(&[pubblica(&SEME)])).is_err());
         assert_eq!(c.detto(), "", "niente di rassicurante prima dell'errore");
+    }
+
+    /// Il passaggio si dice; scritto male, ferma tutto prima di guardare i file.
+    #[test]
+    fn verifica_un_passaggio() {
+        let base = tempfile::tempdir().unwrap();
+        let r = verifica::test::rilascio("3.1.0");
+        verifica::test::metti(base.path(), &r);
+        let argomenti = [OsString::from("verifica"), base.path().into()];
+        let con = |elenco: &[[u8; 32]], passaggio| {
+            let c = ConsoleFinta::default();
+            let esito = esegui(&argomenti, &c, &Finto::solo_tar(), Chiavi { elenco, passaggio });
+            (esito, c.detto())
+        };
+        let passaggio = Some((r.versione, pubblica(&SEME)));
+        let (esito, detto) = con(&[[1; 32]], passaggio);
+        assert_eq!(esito, Ok(()));
+        assert!(detto.contains(passaggio::AVVISO) && detto.contains("confronta le impronte"), "{detto}");
+        // Le stesse sei impronte di `rilascia`.
+        for byte in r.file.iter().map(Vec::as_slice).chain([&r.zip[..], &r.manifest, r.firma.trim_ascii_end()]) {
+            assert!(detto.contains(&verifica::esadecimale(&verifica::sha256(byte))), "{detto}");
+        }
+        let (esito, detto) = con(&[pubblica(&SEME)], passaggio);
+        assert!(esito.unwrap_err().contains("non più la vecchia") && detto.is_empty(), "{detto}");
+        let (esito, detto) = con(&[pubblica(&SEME)], None);
+        assert!(esito.is_ok() && !detto.contains(passaggio::AVVISO), "{detto}");
     }
 
     /// La CI dice il commit del tag: il manifest firmato deve venire da quello.
@@ -402,7 +437,7 @@ mod test {
         for (nome, byte) in &p.finto.mondo.borrow().github[0].file {
             std::fs::write(dove.path().join(nome), byte).unwrap();
         }
-        let con = |cartella: &Path, commit: &str, chiavi: &[[u8; 32]]| esegui(&["verifica".into(), cartella.into(), "--commit".into(), commit.into()], &ConsoleFinta::default(), &Finto::solo_tar(), chiavi);
+        let con = |cartella: &Path, commit: &str, chiavi: &[[u8; 32]]| esegui(&["verifica".into(), cartella.into(), "--commit".into(), commit.into()], &ConsoleFinta::default(), &Finto::solo_tar(), Chiavi::sole(chiavi));
         assert_eq!(con(dove.path(), COMMIT, &p.chiavi), Ok(()));
         assert!(con(dove.path(), ALTRO_COMMIT, &p.chiavi).is_err_and(|e| e.contains("un altro commit")));
         // Un manifest che non dice il commit non basta.

@@ -846,6 +846,10 @@ non hanno il «Mark of the Web»: SmartScreen non interviene (va visto nel test 
 costante con **al più due** chiavi (rotazione: un rilascio firmato con la vecchia porta la nuova; la successiva può
 togliere la vecchia).
 
+**Chiave rubata (deciso il 29/12/2026).** Una sola versione esatta, scritta in `crates/firma-rilascio/src/passaggio.rs`
+(di norma `None`), si firma con la vecchia mentre `chiavi.rs` ha già solo la nuova. Lo sa lo strumento, mai isola
+(`docs/RILASCIO.md`).
+
 ### 5.6 Lo strumento di firma (`crates/firma-rilascio`, binario `isola-firma`, mai distribuito)
 - `isola-firma genera-chiave`: crea la coppia Ed25519, chiede la frase segreta due volte (≥ 16 caratteri, non mostrata),
   scrive `%APPDATA%\isola-firma\chiave.cifrata` (scrypt con parametri robusti + XChaCha20-Poly1305, sale e nonce

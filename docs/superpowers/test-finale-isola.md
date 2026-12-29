@@ -682,8 +682,7 @@ Se compare «Collegamento Claude da aggiornare»: Impostazioni › Agenti › «
 - `assistente.exe` passa da 33,07 a 33,93 milioni di byte (+2,6 %); gli altri due programmi non cambiano.
 
 ### Da decidere
-1. **Il rilascio d'emergenza, da decidere prima di creare la chiave vera.** Se qualcuno ruba la chiave, bisogna pubblicare subito una versione che riconosca **solo** la chiave nuova. Le isole già installate però accettano solo la firma vecchia: quella versione va quindi firmata con la vecchia. Oggi `isola-firma` si rifiuta, in cinque punti, perché vuole sempre una chiave che la versione stessa riconosce.
-   Proposta: un'eccezione scritta solo nello strumento, mai in isola, che ammette la chiave vecchia per **una sola versione esatta**; di norma è vuota, e lo strumento lo dice prima di chiedere la frase. È una modifica piccola, con le sue prove. Le altre strade: non farla, e se succede chiedere a tutti di reinstallare a mano. Consiglio: farla ora, perché quel giorno ci sarà fretta.
+1. **Il rilascio d'emergenza: deciso il 29/12/2026, costruito.** Se qualcuno ruba la chiave, `isola-firma` sa firmare con la vecchia **una sola versione esatta**, scritta in `passaggio.rs` (di norma vuoto); isola non ne sa niente. I passi sono in `docs/RILASCIO.md`, «Se la chiave è rubata». Provato solo con chiavi e GitHub finti.
 2. **«Latest» su GitHub** resta la v2.1.2 (serve a chi usa ItsyHome v2). Quando passa alla 3.x? Basta aggiungere `--rendi-latest` a `pubblica`.
 3. **I file di Microsoft che possono mancare** (runtime Visual C++). Oggi il `LEGGIMI.txt` dice di installarli. L'alternativa è metterli dentro isola: più comodo per chi installa, ma tocca anche Skia, può ingrandire il programma e va provato su un PC pulito.
 4. **Il nome «Avvia isola con Windows»**: ora è uguale nel giro, nelle Impostazioni e nel `LEGGIMI.txt`. Va bene?
@@ -765,7 +764,7 @@ Se compare «Collegamento Claude da aggiornare»: Impostazioni › Agenti › «
     - Una versione non partita si ritenta solo con «Riprova» (costo: un pulsante in più).
     - I rinviati che non toccano la sicurezza restano aperti (costo: vedi «Da sapere», Sviluppo).
     - Gli ultimi tre rilievi corretti in testa al Task 9, con una revisione mirata (costo: un controllo in più).
-    - Il rilascio d'emergenza non si costruisce ora (costo: va deciso prima della chiave vera).
+    - Il rilascio d'emergenza: la versione di passaggio si firma **solo** con la chiave vecchia, non con una delle due (costo: con la chiave sbagliata `rilascia` si ferma e lo dice).
     - Un passaggio intermedio si propone da solo, corretto ora perché dopo il primo rilascio le copie installate non si correggono più (costo: qualche riga e una prova in più).
     - I rilievi sui testi di questa lista e di `docs/RILASCIO.md` corretti tutti insieme (costo nullo).
 - **Scelte degli implementatori accettate** (dai rapporti dei task):

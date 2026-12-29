@@ -28,6 +28,7 @@ use crate::chiave::{self, Parametri};
 use crate::console::Console;
 use crate::deposito;
 use crate::esterni::{self, Archivio};
+use crate::passaggio::{Chiavi, AVVISO};
 use crate::percorsi::{rimappatura, trovato, Privato};
 use crate::strumenti::{chiedi, pulito, testo, Programma, Strumenti};
 use crate::verifica::{self, Temporanea};
@@ -42,12 +43,13 @@ const MINIMA: &str = "3.0.0";
 pub const LEGGIMI: &str = "LEGGIMI.txt";
 const FILE_LEGGIMI: &str = "crates/firma-rilascio/LEGGIMI.txt";
 const FILE_CHIAVI: &str = "crates/aggiornamento/src/chiavi.rs";
-/// Lo strumento com'era quando è stato compilato: chi ne ha uno di prima firmerebbe con regole vecchie. Con
-/// le regole di isola (`aggiornamento`, meno le chiavi, che guarda `Repo::stesse_chiavi`; e la pulizia delle
-/// note) e le versioni delle dipendenze.
-const SORGENTI: [(&str, &str); 27] = [
+/// Lo strumento com'era quando è stato compilato: chi ne ha uno di prima lavorerebbe con regole vecchie. Con
+/// le regole di isola (`aggiornamento`, chiavi pubbliche comprese, e la pulizia delle note) e le versioni
+/// delle dipendenze.
+const SORGENTI: [(&str, &str); 29] = [
     ("Cargo.lock", include_str!("../../../Cargo.lock")),
     ("crates/aggiornamento/Cargo.toml", include_str!("../../aggiornamento/Cargo.toml")),
+    (FILE_CHIAVI, include_str!("../../aggiornamento/src/chiavi.rs")),
     ("crates/aggiornamento/src/client.rs", include_str!("../../aggiornamento/src/client.rs")),
     ("crates/aggiornamento/src/impronta.rs", include_str!("../../aggiornamento/src/impronta.rs")),
     ("crates/aggiornamento/src/lib.rs", include_str!("../../aggiornamento/src/lib.rs")),
@@ -68,6 +70,7 @@ const SORGENTI: [(&str, &str); 27] = [
     ("crates/firma-rilascio/src/deposito.rs", include_str!("deposito.rs")),
     ("crates/firma-rilascio/src/esterni.rs", include_str!("esterni.rs")),
     ("crates/firma-rilascio/src/main.rs", include_str!("main.rs")),
+    ("crates/firma-rilascio/src/passaggio.rs", include_str!("passaggio.rs")),
     ("crates/firma-rilascio/src/percorsi.rs", include_str!("percorsi.rs")),
     ("crates/firma-rilascio/src/pubblica.rs", include_str!("pubblica.rs")),
     ("crates/firma-rilascio/src/rilascia.rs", include_str!("rilascia.rs")),
@@ -88,7 +91,7 @@ pub struct Banco<'a> {
     pub strumenti: &'a dyn Strumenti,
     pub console: &'a dyn Console,
     /// Le chiavi pubbliche di questo eseguibile.
-    pub chiavi: &'a [[u8; 32]],
+    pub chiavi: Chiavi<'a>,
     /// Una cartella dentro il repository.
     pub qui: &'a Path,
     /// Il file della chiave privata.
@@ -177,10 +180,10 @@ impl<'a> Repo<'a> {
         Ok(tutti.into_iter().filter(|r| r.tag_name == v.tag()).collect())
     }
 
-    /// Le chiavi pubbliche del commit sono quelle di questo eseguibile: la verifica della propria firma vale
-    /// per l'isola che esce, e non per una compilata prima di una rotazione.
-    pub fn stesse_chiavi(&self, commit: &str) -> Result<(), String> {
-        self.stesso(commit, FILE_CHIAVI, include_str!("../../aggiornamento/src/chiavi.rs"))
+    /// Questo eseguibile è compilato dai sorgenti del commit, chiavi pubbliche comprese: le sue verifiche
+    /// valgono per l'isola che esce, e non per una di prima di una rotazione.
+    pub fn stesso_strumento(&self, commit: &str) -> Result<(), String> {
+        SORGENTI.iter().try_for_each(|(percorso, mio)| self.stesso(commit, percorso, mio))
     }
 
     /// `percorso` nel commit è `mio`, cioè quello con cui è compilato questo eseguibile.
@@ -267,13 +270,15 @@ fn controlla(v: Versione, r: &Repo) -> Result<Piano, String> {
     }
     ci_verde(r, &commit)?;
     let pubblica = chiave::pubblica_dichiarata(&deposito::leggi(r.b.chiave)?).map_err(|e| e.to_string())?;
-    if !r.b.chiavi.contains(&pubblica) {
-        return Err(format!("La chiave pubblica di {} non è in chiavi.rs: isola rifiuterebbe questo rilascio.", r.b.chiave.display()));
+    if !r.b.chiavi.per(v).contains(&pubblica) {
+        let file = r.b.chiave.display();
+        return Err(match r.b.chiavi.passaggio {
+            Some((sua, _)) if sua == v => format!("isola {v} è un rilascio d'emergenza: si firma con la chiave vecchia, quella scritta in passaggio.rs, e {file} è un'altra. Indicala con --file."),
+            Some((sua, vecchia)) if vecchia == pubblica => format!("La chiave di {file} è quella vecchia, che firma solo isola {sua}, la versione scritta in passaggio.rs."),
+            _ => format!("La chiave pubblica di {file} non è in chiavi.rs: isola rifiuterebbe questo rilascio."),
+        });
     }
-    r.stesse_chiavi(&commit)?;
-    for (percorso, mio) in SORGENTI {
-        r.stesso(&commit, percorso, mio)?;
-    }
+    r.stesso_strumento(&commit)?;
     for (di, file) in [("cargo", r.b.config), ("curl", r.b.curl)] {
         if !file.is_empty() {
             let quali: Vec<String> = file.iter().map(|c| c.display().to_string()).collect();
@@ -531,6 +536,9 @@ fn prepara(v: Versione, b: &Banco, fatto: &mut Fatto) -> Result<Bozza, String> {
     verifica::zip(b.strumenti, &pronti, &zip, &attesi, Some(piano.leggimi.as_bytes()))?;
 
     b.console.dici(&format!("Sto per firmare isola {v}, commit {}. Può saltarci chi ha almeno la {MINIMA}. Le note che isola mostrerà:\n  {}", piano.commit, piano.note))?;
+    if b.chiavi.di_passaggio(v) {
+        b.console.dici(AVVISO)?;
+    }
     let firma = firma(v, b, &manifest)?;
     scrivi(&pronti.join(MANIFEST), &manifest)?;
     scrivi(&pronti.join(FIRMA), firma.as_bytes())?;
@@ -555,7 +563,7 @@ fn prepara(v: Versione, b: &Banco, fatto: &mut Fatto) -> Result<Bozza, String> {
     b.console.dici("Firmato e verificato. Carico la bozza su GitHub.")?;
     let indirizzo = testo(b.strumenti, Programma::Gh, &bozza, &pronti, "Creare la bozza")
         .map_err(|e| format!("{e}\nSu GitHub può essere rimasta una bozza {tag} a metà: guarda nella pagina dei rilasci e, se c'è, cancellala a mano."))?;
-    voci.push(voce_zip);
+    voci.extend([voce_zip, Voce::di(MANIFEST, &manifest), Voce::di(FIRMA, firma.as_bytes())]);
     Ok(Bozza { commit: piano.commit, file: voci, indirizzo })
 }
 
@@ -566,7 +574,7 @@ fn firma(v: Versione, b: &Banco, manifest: &[u8]) -> Result<String, String> {
         let frase = b.console.frase(&format!("Frase segreta per firmare isola {v}:"))?;
         match chiave::decifra(&file, &frase, b.costo) {
             // Il file è riletto adesso: la chiave potrebbe non essere più quella dei controlli.
-            Ok(k) if !b.chiavi.contains(&k.pubblica()) => return Err("La chiave privata non è una di quelle in chiavi.rs.".to_owned()),
+            Ok(k) if !b.chiavi.per(v).contains(&k.pubblica()) => return Err("La chiave privata non è una di quelle che valgono per questa versione.".to_owned()),
             Ok(k) => return Ok(k.firma(manifest)),
             Err(e) if resta == 0 || e != chiave::ErroreChiave::FraseSbagliata => return Err(e.to_string()),
             Err(e) => b.console.dici(&format!("{e} Riprova."))?,
@@ -598,6 +606,7 @@ pub(crate) mod test {
     use crate::chiave::test::{contiene, FRASE};
     use crate::chiave::{cifra, ChiavePrivata};
     use crate::console::test::ConsoleFinta;
+    use crate::passaggio::Passaggio;
     use crate::strumenti::test::{sei_nomi, zip_finto, Finto, Mondo, SuGitHub, ALTRO_COMMIT, ARCHIVIO, COMMIT, OGGETTO, REGISTRO};
     use serde_json::json;
     use tempfile::TempDir;
@@ -615,6 +624,7 @@ pub(crate) mod test {
         pub finto: Finto,
         pub console: ConsoleFinta,
         pub chiavi: Vec<[u8; 32]>,
+        pub passaggio: Passaggio,
         pub config: Vec<PathBuf>,
         pub curl: Vec<PathBuf>,
         pub liberi: Option<u64>,
@@ -632,11 +642,9 @@ pub(crate) mod test {
             let file_della_chiave = cifra(&k, FRASE, PROVA).unwrap();
             std::fs::write(base.path().join("chiave"), &file_della_chiave).unwrap();
             let mut mondo = Mondo::di(&base.path().join("repo"));
-            let chiavi_rs = include_str!("../../aggiornamento/src/chiavi.rs").replace("\r\n", "\n");
             for (nome, testo) in [
                 ("crates/assistente/Cargo.toml", "[package]\nname = \"assistente\"\nversion = \"3.1.0\"\n\n[dependencies]\nversion = \"9.9.9\"\n"),
                 ("CHANGELOG.md", NOVITA),
-                (FILE_CHIAVI, &chiavi_rs),
                 (FILE_LEGGIMI, "Come si installa isola.\n"),
             ] {
                 mondo.commit.insert(nome.to_owned(), testo.as_bytes().to_vec());
@@ -644,7 +652,15 @@ pub(crate) mod test {
             mondo.commit.extend(SORGENTI.map(|(nome, testo)| (nome.to_owned(), testo.into())));
             let privati = [("il profilo", "/profilo", "utente"), ("CARGO_HOME", "/cargo", "utente/.cargo")];
             let privati = privati.map(|(nome, al_posto, dove)| Privato { nome, al_posto, percorso: base.path().join("altro").join(dove.split('/').collect::<PathBuf>()) }).into();
-            Prova { finto: Finto::nuovo(mondo), console: ConsoleFinta::con(&[FRASE]), chiavi: vec![k.pubblica()], config: Vec::new(), curl: Vec::new(), liberi: None, privati, file_della_chiave, base }
+            Prova { finto: Finto::nuovo(mondo), console: ConsoleFinta::con(&[FRASE]), chiavi: vec![k.pubblica()], passaggio: None, config: Vec::new(), curl: Vec::new(), liberi: None, privati, file_della_chiave, base }
+        }
+
+        /// Il rilascio d'emergenza: questa chiave è la vecchia, ammessa solo per la versione `v`.
+        pub fn di_passaggio(v: &str) -> Prova {
+            let mut p = Prova::nuova();
+            p.passaggio = Some((Versione::leggi(v).unwrap(), p.chiavi[0]));
+            p.chiavi = vec![[1; 32]];
+            p
         }
 
         pub fn temporanei(&self) -> PathBuf {
@@ -660,7 +676,7 @@ pub(crate) mod test {
             fai(&Banco {
                 strumenti: &self.finto,
                 console: &self.console,
-                chiavi: &self.chiavi,
+                chiavi: Chiavi { elenco: &self.chiavi, passaggio: self.passaggio },
                 qui: self.base.path(),
                 chiave: &self.chiave(),
                 temporanei: &self.temporanei(),
@@ -869,6 +885,65 @@ pub(crate) mod test {
         let errore = p.rilascia().unwrap_err();
         assert!(errore.contains("resta") && !errore.contains("Ho tolto il tag"), "{errore}");
         assert_eq!(p.finto.mondo.borrow().tag.as_ref().unwrap().0, ALTRO_COMMIT);
+    }
+
+    /// Firmato con la vecchia, che questa isola non conosce più: lo accetta chi ha quella di prima. L'avviso
+    /// arriva prima della frase.
+    #[test]
+    fn rilascio_di_passaggio() {
+        let p = Prova::di_passaggio("3.1.0");
+        let vecchia = p.passaggio.unwrap().1;
+        assert_eq!(p.rilascia(), Ok(()));
+        assert!(p.console.detto().contains(AVVISO));
+        // Le impronte di tutti e sei i file, da confrontare prima di pubblicare.
+        for (nome, byte) in &p.finto.mondo.borrow().github[0].file {
+            let riga = format!("  {nome} ({} byte) {}", byte.len(), verifica::esadecimale(&verifica::sha256(byte)));
+            assert!(p.console.righe.borrow().contains(&riga), "{riga}\n{}", p.console.detto());
+        }
+        let dove = tempfile::tempdir().unwrap();
+        for (nome, byte) in &p.finto.mondo.borrow().github[0].file {
+            std::fs::write(dove.path().join(nome), byte).unwrap();
+        }
+        assert!(aggiornamento::verifica_cartella(dove.path(), &[vecchia]).is_ok());
+        assert!(aggiornamento::verifica_cartella(dove.path(), &p.chiavi).is_err());
+        // Senza la frase non si firma, ma l'avviso c'è già stato.
+        let p = Prova { console: ConsoleFinta::default(), ..Prova::di_passaggio("3.1.0") };
+        assert!(p.rilascia().is_err());
+        assert!(p.console.detto().contains(AVVISO) && p.pulito());
+        let p = Prova::nuova();
+        p.rilascia().unwrap();
+        assert!(!p.console.detto().contains(AVVISO));
+    }
+
+    /// Ogni altra combinazione si ferma: nei controlli, e di nuovo quando il file della chiave si rilegge.
+    #[test]
+    fn chiave_sbagliata_per_il_passaggio() {
+        for altra in ["3.0.9", "3.1.1"] {
+            let p = Prova::di_passaggio(altra);
+            assert!(p.rilascia().unwrap_err().contains(&format!("firma solo isola {altra}")), "{altra}");
+            assert!(p.finto.visti("cargo") == 0 && p.console.domande.borrow().is_empty(), "{altra}");
+        }
+        // La chiave nuova per la versione di passaggio.
+        let mut p = Prova::nuova();
+        p.passaggio = Some((versione(), [1; 32]));
+        let errore = p.rilascia().unwrap_err();
+        assert!(errore.contains("si firma con la chiave vecchia") && errore.contains("--file"), "{errore}");
+        assert!(p.finto.visti("cargo") == 0 && p.console.domande.borrow().is_empty());
+        // Scambiato durante la compilazione con l'altra chiave ammessa per le altre versioni.
+        let nuova = ChiavePrivata::genera().unwrap();
+        for passaggio in [true, false] {
+            let mut p = Prova::nuova();
+            let sua = p.chiavi[0];
+            (p.chiavi, p.passaggio) = match passaggio {
+                true => (vec![nuova.pubblica()], Some((versione(), sua))),
+                false => (vec![sua], Some((Versione::leggi("3.1.1").unwrap(), nuova.pubblica()))),
+            };
+            let (file, byte) = (p.chiave(), cifra(&nuova, FRASE, PROVA).unwrap());
+            p.finto.prima_di("cargo build", move |_| std::fs::write(&file, &byte).unwrap());
+            let errore = p.rilascia().unwrap_err();
+            assert!(errore.contains("non è una di quelle che valgono"), "{passaggio}: {errore}");
+            assert!(p.finto.visti("gh release create") == 0 && p.pulito());
+        }
     }
 
     /// Ogni sorgente dello strumento, regole di isola comprese, è confrontato col commit: anche uno aggiunto

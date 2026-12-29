@@ -17,6 +17,7 @@
 //! solo insieme a `--tag`, e `--latest=false` diventa `make_latest=false`. La versione installata può essere
 //! diversa: a pubblicazione fatta si guarda.
 
+use crate::passaggio::AVVISO;
 use crate::rilascia::{da_gh, percorso, repo_di_gh, Banco, Repo};
 use crate::strumenti::pulito;
 use crate::verifica::{self, Temporanea};
@@ -101,7 +102,7 @@ pub fn pubblica(v: Versione, rendi_latest: bool, b: &Banco) -> Result<(), String
     }
     let oggetto = r.commit(&suo, "Leggere il tag")?;
     let commit = r.commit(&format!("{suo}^{{commit}}"), "Leggere il commit del tag")?;
-    r.stesse_chiavi(&commit)?;
+    r.stesso_strumento(&commit)?;
     let origin = r.tag_su_origin(v)?;
     if origin.as_ref().is_some_and(|o| *o != oggetto) {
         return Err(format!("Su origin c'è già un altro tag {tag}: non pubblico."));
@@ -110,8 +111,17 @@ pub fn pubblica(v: Versione, rendi_latest: bool, b: &Banco) -> Result<(), String
 
     b.console.dici(&format!("Sto per pubblicare isola {v}, per tutti: {}", pulito(&prima.url)))?;
     b.console.dici(&format!("  tag {tag}, commit {commit}"))?;
+    // Le impronte che dà GitHub: a bozza scaricata si confrontano coi file.
     for f in &prima.assets {
-        b.console.dici(&format!("  {} ({} byte)", f.name, f.size))?;
+        let impronta = f.digest.as_deref().map_or("GitHub non ne dice l'impronta".to_owned(), |d| pulito(d.strip_prefix("sha256:").unwrap_or(d)));
+        b.console.dici(&format!("  {} ({} byte) {impronta}", f.name, f.size))?;
+    }
+    if b.chiavi.di_passaggio(v) {
+        // La firma non basta: con la stessa chiave firma anche chi l'ha rubata.
+        if prima.assets.iter().any(|f| f.digest.is_none()) {
+            return Err("GitHub non dice l'impronta di tutti i file, e per un rilascio d'emergenza serve: aggiorna gh, o riprova più tardi.".to_owned());
+        }
+        b.console.dici(&format!("{AVVISO} Anche chi ha rubato la chiave può firmare così: conferma solo se le sei impronte qui sopra sono quelle che ha stampato rilascia."))?;
     }
     b.console.dici(match rendi_latest {
         true => "  Diventa «Latest» al posto di quella di adesso.",
@@ -177,7 +187,10 @@ mod test {
 
     /// Una bozza appena fatta da `rilascia`, e una console che scrive questo alla conferma.
     fn con_bozza(conferma: &str) -> Prova {
-        let mut p = Prova::nuova();
+        bozza_di(Prova::nuova(), conferma)
+    }
+
+    fn bozza_di(mut p: Prova, conferma: &str) -> Prova {
         p.rilascia().unwrap();
         p.finto.comandi.borrow_mut().clear();
         p.console = ConsoleFinta { conferma: conferma.into(), ..ConsoleFinta::default() };
@@ -287,6 +300,51 @@ mod test {
         let errore = fai(&p, false).unwrap_err();
         assert!(errore.contains("viene da un altro commit"), "{errore}");
         assert!(intatta(&p) && p.finto.visti("git push") == 0);
+    }
+
+    /// Il rilascio d'emergenza si pubblica, e si dice; con un'altra versione nel passaggio, o firmato con la
+    /// chiave nuova, no.
+    #[test]
+    fn rilascio_di_passaggio() {
+        // Avviso e impronte prima della conferma: chi non conferma li ha già visti.
+        for conferma in ["no", "3.1.0"] {
+            let p = bozza_di(Prova::di_passaggio("3.1.0"), conferma);
+            assert_eq!(fai(&p, false).is_ok(), conferma == "3.1.0");
+            let detto = p.console.detto();
+            assert!(detto.contains(AVVISO), "{detto}");
+            for (nome, byte) in &p.finto.mondo.borrow().github[0].file {
+                assert!(detto.contains(&format!("{nome} ({} byte) {}", byte.len(), verifica::esadecimale(&verifica::sha256(byte)))), "{nome}: {detto}");
+            }
+        }
+        // Senza un'impronta non c'è niente da confrontare.
+        let p = bozza_di(Prova::di_passaggio("3.1.0"), "3.1.0");
+        p.mondo(|m| m.github[0].impronte = false);
+        assert!(fai(&p, false).unwrap_err().contains("non dice l'impronta"));
+        assert!(p.console.conferme.borrow().is_empty() && intatta(&p) && p.finto.visti("git push") == 0);
+
+        for altra in ["3.0.9", "3.1.1"] {
+            let mut p = con_bozza("3.1.0");
+            p.passaggio = Some((Versione::leggi(altra).unwrap(), p.chiavi[0]));
+            p.chiavi = vec![[1; 32]];
+            assert!(fai(&p, false).unwrap_err().contains("non vale per isola 3.1.0"), "{altra}");
+            assert!(intatta(&p) && p.finto.visti("git push") == 0 && !p.console.detto().contains(AVVISO));
+        }
+        let mut p = con_bozza("3.1.0");
+        p.passaggio = Some((versione(), [1; 32]));
+        assert!(fai(&p, false).unwrap_err().contains("non vale per isola 3.1.0"));
+        assert!(intatta(&p) && p.finto.visti("git push") == 0);
+    }
+
+    /// Uno strumento di un altro commit ha altre regole: si ferma prima della conferma.
+    #[test]
+    fn strumento_di_un_altro_commit() {
+        for nome in ["Cargo.lock", "crates/aggiornamento/src/chiavi.rs", "crates/firma-rilascio/src/passaggio.rs", "crates/firma-rilascio/src/verifica.rs"] {
+            let p = con_bozza("3.1.0");
+            p.mondo(|m| m.commit.get_mut(nome).unwrap().push(b' '));
+            let errore = fai(&p, false).unwrap_err();
+            assert!(errore.contains("ricompilalo") && errore.contains(nome), "{errore}");
+            assert!(p.console.conferme.borrow().is_empty() && intatta(&p));
+        }
     }
 
     /// Un file sostituito dopo la verifica.

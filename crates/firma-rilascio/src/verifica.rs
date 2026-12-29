@@ -15,6 +15,7 @@
 //! fotografati alla pubblicazione: senza token le richieste all'API sono 60 l'ora per indirizzo, e quelli
 //! dei runner sono condivisi. Altrimenti si chiedono a GitHub.
 
+use crate::passaggio::Chiavi;
 use crate::rilascia::LEGGIMI;
 use crate::strumenti::{chiedi, pulito, Programma, Strumenti};
 use aggiornamento::{impronta_file, nome_zip, scarica, spazio_libero, verifica_cartella, Client, ErroreAggiornamento, Firmato, Versione, FILE, FIRMA, MANIFEST};
@@ -166,9 +167,13 @@ fn altri(cartella: &Path, firmato: &Firmato) -> Result<Vec<String>, String> {
 }
 
 /// Tutto il rilascio in `cartella`: manifest, firma, i tre eseguibili, lo zip e ciò che contiene.
-pub fn cartella(cartella: &Path, chiavi: &[[u8; 32]], s: &dyn Strumenti) -> Result<Verificato, String> {
-    let firmato = verifica_cartella(cartella, chiavi).map_err(non_va)?;
+pub fn cartella(cartella: &Path, chiavi: Chiavi, s: &dyn Strumenti) -> Result<Verificato, String> {
+    let firmato = verifica_cartella(cartella, &chiavi.tutte()).map_err(non_va)?;
     let m = firmato.manifest();
+    // La versione si sa solo adesso, ed è firmata: la chiave deve essere una di quelle che valgono per lei.
+    if aggiornamento::verifica(firmato.byte(), firmato.firma(), &chiavi.per(m.versione)).is_err() {
+        return Err(format!("Il rilascio non è verificato: la chiave che l'ha firmato non vale per isola {}.", m.versione));
+    }
     if impronta_file(&cartella.join(&m.zip.nome), m.zip.dimensione) != Ok(m.zip.sha256) {
         return Err(format!("Il rilascio non è verificato: {} manca o non è quello firmato.", m.zip.nome));
     }
@@ -183,10 +188,10 @@ pub fn cartella(cartella: &Path, chiavi: &[[u8; 32]], s: &dyn Strumenti) -> Resu
 /// Scarica il rilascio `v` in una cartella nuova dentro `temporanei` e lo verifica lì. La cartella alla
 /// fine non c'è più, tranne che con Ctrl+C. `trovati` sono i nomi dei file sulla pagina del rilascio, se si
 /// sanno già; se no si chiedono a GitHub.
-pub fn tag(v: Versione, client: &Client, chiavi: &[[u8; 32]], temporanei: &Path, trovati: Option<Vec<String>>, s: &dyn Strumenti) -> Result<Verificato, String> {
+pub fn tag(v: Versione, client: &Client, chiavi: Chiavi, temporanei: &Path, trovati: Option<Vec<String>>, s: &dyn Strumenti) -> Result<Verificato, String> {
     let trovati = trovati.map_or_else(|| client.nomi_dei_file(v).map_err(|e| format!("Non so quali file ci sono nel rilascio: {e}.")), Ok)?;
     nomi(&trovati, v)?;
-    let firmato = client.manifest(v, chiavi).map_err(non_va)?;
+    let firmato = client.manifest(v, &chiavi.per(v)).map_err(non_va)?;
     let dove = Temporanea::nuova(temporanei)?;
     let zip = firmato.manifest().zip.dimensione;
     // `scarica` conta solo gli eseguibili: lo spazio dello zip si toglie prima.
@@ -287,13 +292,13 @@ pub(crate) mod test {
         for (caso, va, voci) in casi {
             let base = tempfile::tempdir().unwrap();
             metti(base.path(), &Rilascio::con_zip("3.1.0", file.clone(), zip_finto(&voci)));
-            let esito = cartella(base.path(), &[pubblica(&SEME)], &Finto::solo_tar());
+            let esito = cartella(base.path(), Chiavi::sole(&[pubblica(&SEME)]), &Finto::solo_tar());
             assert_eq!(esito.is_ok(), va, "{caso}: {:?}", esito.err());
         }
         // Uno zip che non è uno zip, ma firmato; e il testo di LEGGIMI, per chi lo sa.
         let base = tempfile::tempdir().unwrap();
         metti(base.path(), &Rilascio::con_zip("3.1.0", file.clone(), vec![9; 3_000]));
-        assert!(cartella(base.path(), &[pubblica(&SEME)], &Finto::solo_tar()).is_err());
+        assert!(cartella(base.path(), Chiavi::sole(&[pubblica(&SEME)]), &Finto::solo_tar()).is_err());
         let r = rilascio("3.1.0");
         metti(base.path(), &r);
         let attesi: Vec<_> = FILE.iter().zip(&r.file).map(|(n, b)| (*n, b.len() as u64, esadecimale(&sha256(b)))).collect();
@@ -329,7 +334,7 @@ pub(crate) mod test {
         for (nomi, sulla_pagina, va) in [(None, sei_nomi(), true), (None, sette.clone(), false), (Some(sette.clone()), sei_nomi(), false), (Some(sei_nomi()), sette, true)] {
             let dato = r.clone();
             let s = ServerFinto::avvia(move |q| if q.bersaglio.starts_with("/repos/") { pagina(&sulla_pagina) } else { dato.risposta(&q.bersaglio) });
-            let esito = tag(r.versione, &finto(&s.base()).unwrap(), &[pubblica(&SEME)], temporanei.path(), nomi.clone(), &Finto::solo_tar());
+            let esito = tag(r.versione, &finto(&s.base()).unwrap(), Chiavi::sole(&[pubblica(&SEME)]), temporanei.path(), nomi.clone(), &Finto::solo_tar());
             assert_eq!(esito.is_ok(), va, "{nomi:?} {:?}", esito.err());
             // Coi nomi già in mano all'API non si chiede niente.
             assert_eq!(s.bersagli().iter().any(|b| b.starts_with("/repos/")), nomi.is_none());
@@ -361,9 +366,10 @@ pub(crate) mod test {
         let base = tempfile::tempdir().unwrap();
         let dove = base.path();
         let chiavi = [pubblica(&SEME)];
+        let chiavi = Chiavi::sole(&chiavi);
         metti(dove, &r);
-        assert_eq!(cartella(dove, &chiavi, &Finto::solo_tar()).unwrap().firmato.manifest().versione, r.versione);
-        assert!(cartella(dove, &[pubblica(&ALTRO_SEME)], &Finto::solo_tar()).is_err(), "un'altra chiave");
+        assert_eq!(cartella(dove, chiavi, &Finto::solo_tar()).unwrap().firmato.manifest().versione, r.versione);
+        assert!(cartella(dove, Chiavi::sole(&[pubblica(&ALTRO_SEME)]), &Finto::solo_tar()).is_err(), "un'altra chiave");
         // Ogni file, zip compreso: un byte diverso, uno in più, o il file che manca.
         for nome in FILE.into_iter().chain([MANIFEST, FIRMA, &nome_zip(r.versione)]) {
             let file = dove.join(nome);
@@ -375,11 +381,40 @@ pub(crate) mod test {
                     Some(byte) => std::fs::write(&file, byte).unwrap(),
                     None => std::fs::remove_file(&file).unwrap(),
                 }
-                assert!(cartella(dove, &chiavi, &Finto::solo_tar()).is_err(), "{nome} {:?}", byte.map(|b| b.len()));
+                assert!(cartella(dove, chiavi, &Finto::solo_tar()).is_err(), "{nome} {:?}", byte.map(|b| b.len()));
             }
             std::fs::write(&file, &buono).unwrap();
-            assert!(cartella(dove, &chiavi, &Finto::solo_tar()).is_ok(), "{nome} rimesso");
+            assert!(cartella(dove, chiavi, &Finto::solo_tar()).is_ok(), "{nome} rimesso");
         }
+    }
+
+    /// Il rilascio finto è firmato con `SEME`: qui è la chiave vecchia, e poi la nuova.
+    #[test]
+    fn la_chiave_vecchia_solo_per_il_passaggio() {
+        let (vecchia, nuova) = ([pubblica(&SEME)], [pubblica(&ALTRO_SEME)]);
+        let v = |s: &str| Versione::leggi(s).unwrap();
+        let r = rilascio("3.1.0");
+        let base = tempfile::tempdir().unwrap();
+        metti(base.path(), &r);
+        let dato = r.clone();
+        let s = ServerFinto::avvia(move |q| dato.risposta(&q.bersaglio));
+        let temporanei = tempfile::tempdir().unwrap();
+        let prova = |chiavi: Chiavi| {
+            let da_cartella = cartella(base.path(), chiavi, &Finto::solo_tar()).map(drop);
+            let da_tag = tag(r.versione, &finto(&s.base()).unwrap(), chiavi, temporanei.path(), Some(sei_nomi()), &Finto::solo_tar()).map(drop);
+            assert_eq!(da_cartella.is_ok(), da_tag.is_ok(), "{da_cartella:?} {da_tag:?}");
+            da_cartella
+        };
+        assert_eq!(prova(Chiavi { elenco: &nuova, passaggio: Some((v("3.1.0"), vecchia[0])) }), Ok(()));
+        for altra in ["3.0.9", "3.1.1"] {
+            let errore = prova(Chiavi { elenco: &nuova, passaggio: Some((v(altra), vecchia[0])) }).unwrap_err();
+            assert!(errore.contains("non vale per isola 3.1.0"), "{altra}: {errore}");
+        }
+        assert!(prova(Chiavi::sole(&nuova)).is_err(), "senza passaggio");
+        // La versione di passaggio firmata con la chiave nuova: nessuna isola installata la accetterebbe.
+        let rovescio = Chiavi { elenco: &vecchia, passaggio: Some((v("3.1.0"), nuova[0])) };
+        assert!(prova(rovescio).unwrap_err().contains("non vale per isola 3.1.0"));
+        assert_eq!(prova(Chiavi { passaggio: Some((v("3.1.1"), nuova[0])), ..rovescio }), Ok(()), "le altre come sempre");
     }
 
     /// Quello che non è del rilascio non lo fa cadere, ma si dice.
@@ -388,10 +423,10 @@ pub(crate) mod test {
         let r = rilascio("3.1.0");
         let base = tempfile::tempdir().unwrap();
         metti(base.path(), &r);
-        assert!(cartella(base.path(), &[pubblica(&SEME)], &Finto::solo_tar()).unwrap().altri.is_empty());
+        assert!(cartella(base.path(), Chiavi::sole(&[pubblica(&SEME)]), &Finto::solo_tar()).unwrap().altri.is_empty());
         std::fs::write(base.path().join("version.dll"), "x").unwrap();
         std::fs::create_dir(base.path().join("altra")).unwrap();
-        assert_eq!(cartella(base.path(), &[pubblica(&SEME)], &Finto::solo_tar()).unwrap().altri, ["altra", "version.dll"]);
+        assert_eq!(cartella(base.path(), Chiavi::sole(&[pubblica(&SEME)]), &Finto::solo_tar()).unwrap().altri, ["altra", "version.dll"]);
     }
 
     #[test]
@@ -436,7 +471,7 @@ pub(crate) mod test {
         });
         let client = finto(&s.base()).unwrap();
         for nomi in [None, Some(sei_nomi())] {
-            let v = tag(r.versione, &client, &[pubblica(&SEME)], temporanei.path(), nomi, &Finto::solo_tar()).unwrap();
+            let v = tag(r.versione, &client, Chiavi::sole(&[pubblica(&SEME)]), temporanei.path(), nomi, &Finto::solo_tar()).unwrap();
             assert_eq!(v.firmato.byte(), r.manifest);
             assert!(v.altri.is_empty(), "{:?}", v.altri);
             assert!(vuota(temporanei.path()));
@@ -461,14 +496,14 @@ pub(crate) mod test {
             for codice in [200, 404] {
                 let (dato, male) = (r.clone(), r.percorso(guasto));
                 let s = ServerFinto::avvia(move |q| if q.bersaglio == male { Risposta::nuova(codice, "altro") } else { dato.risposta(&q.bersaglio) });
-                assert!(tag(r.versione, &finto(&s.base()).unwrap(), &[pubblica(&SEME)], temporanei.path(), Some(sei_nomi()), &Finto::solo_tar()).is_err(), "{guasto} {codice}");
+                assert!(tag(r.versione, &finto(&s.base()).unwrap(), Chiavi::sole(&[pubblica(&SEME)]), temporanei.path(), Some(sei_nomi()), &Finto::solo_tar()).is_err(), "{guasto} {codice}");
                 assert!(vuota(temporanei.path()), "{guasto} {codice}");
             }
         }
         // Un rilascio autentico, ma di un'altra versione, sotto questo tag.
         let altro = rilascio("3.0.9");
         let s = ServerFinto::avvia(move |q| altro.risposta(&q.bersaglio.replace("3.1.0", "3.0.9")));
-        assert!(tag(r.versione, &finto(&s.base()).unwrap(), &[pubblica(&SEME)], temporanei.path(), Some(sei_nomi()), &Finto::solo_tar()).is_err());
+        assert!(tag(r.versione, &finto(&s.base()).unwrap(), Chiavi::sole(&[pubblica(&SEME)]), temporanei.path(), Some(sei_nomi()), &Finto::solo_tar()).is_err());
         assert!(vuota(temporanei.path()));
     }
 

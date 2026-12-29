@@ -38,11 +38,19 @@ Isola guarda le tre versioni più alte, dalla prima: chi **salta il rilascio di 
 Vale se qualcuno può avere **il file e la frase**, anche solo nel dubbio. Aggiungere una chiave nuova non basta: finché la vecchia è in `chiavi.rs`, isola accetta anche ciò che firma chi l'ha presa.
 
 1. **Blocca l'account GitHub**: cambia la password, chiudi le altre sessioni, revoca token, chiavi SSH e applicazioni, controlla l'accesso in due passaggi e chi può scrivere nel repository.
-2. **Ritira i rilasci che non hai fatto tu** (vedi in fondo), e guarda ogni file di quelli buoni con `isola-firma verifica`: anche un rilascio vecchio può essere stato sostituito. Una firma buona non basta più: confronta il commit che stampa.
-3. Su un PC di cui ti fidi: `genera-chiave --file <altro file>`, con una frase mai usata.
-4. **Pubblica subito una versione più alta di ogni rilascio falso, con la sola chiave nuova in `chiavi.rs`, firmata ancora con la vecchia.** Chi la installa non accetta più niente dalla chiave rubata. **Oggi `isola-firma` questo rilascio non lo sa fare**: `rilascia`, `pubblica`, `verifica` e `verifica-rilascio.yml` vogliono la firma di una chiave che sia in `chiavi.rs`. Serve prima una modifica allo strumento, meglio se preparata e provata prima che ce ne sia bisogno.
-5. **Avvisa di reinstallare a mano**, dalla pagina del progetto e nelle note del rilascio: scaricare lo zip nuovo, chiudere isola, sostituire i file.
-6. Dal rilascio dopo si firma con la nuova. Distruggi il file vecchio e le sue copie.
+2. **Ritira i rilasci che non hai fatto tu** (vedi in fondo), e guarda ogni file di quelli buoni con `isola-firma verifica`: anche un rilascio vecchio può essere stato sostituito. Una firma buona non basta più, e nemmeno il commit che stampa: chi ha la chiave ci scrive quello che vuole. **Confronta le impronte** con quelle che hai conservato (vedi «Un rilascio»); se di un rilascio non le hai, ritiralo.
+3. **Su un PC di cui ti fidi**, da qui in poi per tutto: creare la chiave, compilare, firmare. Portaci il file della chiave vecchia, che serve ancora una volta; `git` e `gh` vanno ricollegati, dopo le revoche del punto 1; e rifai lì i confronti del punto 2. `genera-chiave --file <altro file>`, con una frase mai usata.
+4. **Il rilascio d'emergenza: una versione più alta di ogni rilascio falso, con la sola chiave nuova in `chiavi.rs`, firmata ancora con la vecchia.** Chi la installa non accetta più niente dalla chiave rubata. In un commit solo, insieme alla versione e al CHANGELOG (vedi «Un rilascio»; le note le legge chi aggiorna: di' lì di reinstallare a mano se qualcosa non torna):
+   - in `crates/aggiornamento/src/chiavi.rs` lascia **soltanto** la chiave nuova. La riga stampata da `genera-chiave` tiene anche la vecchia: toglila;
+   - in `crates/firma-rilascio/src/passaggio.rs` scrivi quella versione e la chiave **pubblica** vecchia, coi numeri appena tolti: `pub const PASSAGGIO: Passaggio = Some((Versione { maggiore: 3, minore: X, correzione: Y }, [0x…]));`. Se in `chiavi.rs` ce n'erano due, è quella che riconoscono **tutte** le isole installate, di solito la prima. Se è stata rubata l'altra, si firma lo stesso con questa.
+
+   Poi push, CI verde, `isola-firma` ricompilato da lì e `isola-firma rilascia 3.X.Y --file <la chiave vecchia>`. Vale per quella versione soltanto, e non si può firmare con la chiave nuova: le isole installate la rifiuterebbero. Lo strumento avvisa prima di chiedere la frase.
+   **Copia le sei impronte che `rilascia` stampa**, e prova lo zip: da questa versione non si torna a quella di prima, che è firmata con la vecchia.
+   Poi `isola-firma pubblica 3.X.Y`: prima della conferma mostra le impronte dei file su GitHub. **Conferma solo se sono le stesse.** La firma qui non basta, e nemmeno `verifica` e `verifica-rilascio.yml` verdi: dicono che ha firmato la chiave vecchia, e lo sa fare anche chi l'ha presa.
+   A pubblicazione fatta, e di nuovo nei giorni dopo, lancia `isola-firma verifica v3.X.Y` e confronta ancora le sei impronte.
+5. **Avvisa di reinstallare a mano** dalla pagina del progetto: scaricare lo zip nuovo, chiudere isola, sostituire i file.
+6. Al commit dopo rimetti `PASSAGGIO` a `None`: dal rilascio dopo si firma con la nuova (`rilascia … --file <la chiave nuova>`: nel posto predefinito c'è ancora la vecchia). Per ricontrollare quello d'emergenza usa lo strumento compilato dal suo tag. Isola guarda solo le tre versioni più alte: dopo tre rilasci firmati con la nuova, chi era spento non trova più quello d'emergenza e deve reinstallare a mano. Aspetta qualche settimana, se puoi.
+7. **Tieni il file vecchio e la sua frase** finché il rilascio d'emergenza non è confermato buono e diffuso: se ha un difetto, chi ha ancora solo la chiave vecchia ne può ricevere un altro solo così. Chi ha già il primo rifiuta il secondo: per tutti e due serve poi una versione più alta, firmata con la nuova. Distruggerli prima non toglie niente a chi li ha presi.
 
 **Che cosa non si recupera:**
 
@@ -61,7 +69,8 @@ Se il file è perso ma nessuno lo ha preso la chiave non è rubata: vedi sopra, 
 5. `isola-firma rilascia 3.X.Y`. Controlla tutto, compila da zero in una cartella temporanea, chiede la frase, firma, verifica, crea il tag **solo in locale** e una **bozza** su GitHub.
    Prima della frase mostra versione, commit e note che sta per firmare: leggile.
 6. Guarda la bozza su GitHub. **Non pubblicarla dal sito** («Publish release»): salterebbe la verifica, creerebbe un tag non annotato e potrebbe diventare «Latest» al posto della v2.1.2. Prova lo zip su un PC, se puoi.
-7. `isola-firma pubblica 3.X.Y`. Chiede di scrivere la versione, riscarica la bozza, la verifica, spinge il tag e pubblica. «Latest» resta la v2.1.2, che serve a chi usa ItsyHome v2; si sposta solo con `--rendi-latest`.
+   **Conserva sempre le impronte stampate da `rilascia`, fuori da GitHub** e non sullo stesso PC: se un giorno la chiave viene rubata, sono l'unico modo di riconoscere i tuoi rilasci. Al primo rilascio guarda che `pubblica` le mostri tutte e sei: se dice che GitHub non ne dice l'impronta, aggiorna `gh`.
+7. `isola-firma pubblica 3.X.Y`. Mostra le impronte dei file su GitHub, chiede di scrivere la versione, riscarica la bozza, la verifica, spinge il tag e pubblica. «Latest» resta la v2.1.2, che serve a chi usa ItsyHome v2; si sposta solo con `--rendi-latest`.
 8. Guarda che `verifica-rilascio.yml` sia verde. Se è rosso, o se non è partito, lancia `isola-firma verifica v3.X.Y` e, se non torna, ritira il rilascio.
 
 ### Se qualcosa si ferma a metà
@@ -73,7 +82,7 @@ Se il file è perso ma nessuno lo ha preso la chiave non è rubata: vedi sopra, 
 
 ### Che cosa resta scoperto
 
-- Fra l'ultima lettura della bozza e la pubblicazione passano uno o due secondi, e chi avesse accesso al repository su GitHub potrebbe cambiare un file anche dopo. Isola verifica sempre la firma e rifiuterebbe quei file; **chi installa a mano dallo zip no**. Per questo la verifica si può ripetere in ogni momento.
+- Fra l'ultima lettura della bozza e la pubblicazione passano uno o due secondi, e chi avesse accesso al repository su GitHub potrebbe cambiare un file anche dopo. Isola verifica sempre la firma e rifiuterebbe quei file (non se sono firmati con una chiave rubata che riconosce ancora); **chi installa a mano dallo zip no**. Per questo la verifica si può ripetere in ogni momento.
 - La verifica su GitHub usa il codice del tag: trova gli errori, non difende da chi controllasse il repository. Da quello difende la chiave, che su GitHub non c'è.
 - **Chi controlla il repository può nascondere i rilasci nuovi**: se li toglie, isola non ha modo di saperlo e dice di essere aggiornata. Con rilasci falsi sopra a quelli buoni li nasconde solo se ne mette almeno tre, e in quel caso isola dice che la più alta non è valida.
 - **Una versione firmata e poi ritirata resta firmata.** Chi controlla il repository può ripubblicarla: la installerebbe solo chi ha una versione ancora più vecchia, perché isola non scende mai da sola. Non c'è un elenco di versioni revocate; il rimedio è pubblicarne una più alta.
