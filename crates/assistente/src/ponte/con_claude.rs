@@ -3070,6 +3070,11 @@ pub(crate) mod test {
         p.claude_armamento.borrow().dal.set(Instant::now());
     }
 
+    /// Quando finisce l'armamento.
+    pub(crate) fn armato_dal(p: &Ponte) -> Instant {
+        p.claude_armamento.borrow().dal.get()
+    }
+
     fn consenti(p: &Ponte, id: u64) {
         armato(p);
         p.azione(&voce_di(id), PULSANTE_CONSENTI);

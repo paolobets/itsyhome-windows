@@ -40,6 +40,8 @@ pub const PER_RIGA: usize = 4;
 /// `COMPATTI - 1`), «Tutte le app» è `ID_TUTTE`.
 pub const ID_COMPATTO: i32 = 350;
 pub const ID_TUTTE: i32 = 360;
+/// «in prestito» sulla quarta tessera (F6): il pulsante del suo menu.
+pub const PRESTITO: i32 = 370;
 /// I posti fissi dei compatti nella fascia (spec §5.5).
 pub const COMPATTI: usize = 3;
 
@@ -61,6 +63,8 @@ pub struct Composizione {
     /// Solo nell'Orologio (G0.3): le tessere, come indici in `azioni` nell'ordine dei posti
     /// (`None`: la Griglia, dove le carte sono quelle della pagina).
     pub tessere: Option<Vec<usize>>,
+    /// Il modulo della quarta tessera in prestito (F6): dopo di lei viene il suo pulsante.
+    pub ospite: Option<usize>,
     /// Quanti compatti mostra la fascia (al più `COMPATTI`) e se c'è «Tutte le app».
     pub compatti: usize,
     pub tutte: bool,
@@ -74,7 +78,7 @@ pub struct Composizione {
 /// schede, ricerca, volume (se c'è), «⋯». Nella Griglia ci sono le sole carte della pagina; quelle
 /// coperte dalla voce (`coperta`: la prima riga con 5+ moduli) non sono tappe finché la voce si
 /// vede. Nell'Orologio (G0.3) le carte sono le
-/// tessere, e dopo di loro vengono i compatti e «Tutte le app».
+/// tessere (dopo l'ospite, se c'è, il suo «in prestito»), e dopo di loro vengono i compatti e «Tutte le app».
 pub fn ordine_tab(c: &Composizione) -> Vec<i32> {
     let mut ordine = Vec::new();
     if c.voce {
@@ -106,6 +110,9 @@ pub fn ordine_tab(c: &Composizione) -> Vec<i32> {
         ordine.push(2 * k);
         if azione {
             ordine.push(2 * k + 1);
+        }
+        if c.ospite.is_some_and(|o| o as i32 == k) {
+            ordine.push(PRESTITO);
         }
     }
     // G0.3: dopo le tessere i compatti della fascia e «Tutte le app» (spec §5.9).
@@ -244,7 +251,9 @@ fn naviga_orologio(c: &Composizione, tessere: &[usize], attuale: i32, gesto: Ges
     let fuoco = match gesto {
         Gesto::Destra | Gesto::Sinistra => accanto(c, attuale, gesto == Gesto::Destra)?,
         // ↑ dalle tessere alla voce: il suo bersaglio lo sceglie il pannello.
-        Gesto::Su if c.voce && attuale < ID_NEGA => -1,
+        Gesto::Su if c.voce && (attuale < ID_NEGA || attuale == PRESTITO) => -1,
+        // «in prestito» sta in cima alla sua tessera.
+        Gesto::Giu if attuale == PRESTITO => corpo(c.ospite),
         Gesto::Giu if !(0..ID_NEGA).contains(&attuale) => corpo(Some(tessere_presenti(c, tessere).next()?)),
         _ => return None,
     };
@@ -505,6 +514,18 @@ pub fn decidi_prestito(registro: &Registro) -> Option<Prestito> {
         registro.ordine_id().into_iter().filter(puo).rev().max_by_key(|id| registro.tono_effettivo(id).priorita())
     })?;
     Some(Prestito { ospite, cede })
+}
+
+/// Le voci del menu di «in prestito» (F6, D11): id e testo, col nome intero di chi ha ceduto.
+pub const TIENI_QUI: &str = "tieni";
+pub const RIMETTI: &str = "rimetti";
+pub fn voci_prestito(cede: &str) -> [(&'static str, String); 2] {
+    [(TIENI_QUI, "Tieni qui".into()), (RIMETTI, format!("Rimetti {cede}"))]
+}
+
+/// Il nome del pulsante «in prestito» per Narrator.
+pub fn nome_prestito(ospite: &str, cede: &str) -> String {
+    format!("{ospite}, in prestito al posto di {cede}")
 }
 
 /// A chi ha ceduto il posto: «ad Agenda», «a Mail».
@@ -1351,5 +1372,30 @@ mod test {
         // I compatti sono al più tre; le costanti sono quelle della spec.
         assert!(!ordine_tab(&Composizione { compatti: 5, ..c }).contains(&353));
         assert_eq!((ID_COMPATTO, ID_TUTTE, COMPATTI), (350, 360, 3));
+    }
+
+    /// F6: «in prestito» viene dopo il corpo e l'azione dell'ospite, prima dei compatti. Le frecce: ← e ↓ alla
+    /// sua tessera, ↑ alla voce; → non c'è (i compatti sono sopra).
+    #[test]
+    fn tab_passa_dal_prestito() {
+        let c = Composizione {
+            azioni: vec![true, false, false, true, true, true],
+            schede: 0,
+            tessere: Some(vec![0, 1, 2, 5]),
+            ospite: Some(5),
+            compatti: 1,
+            tutte: true,
+            ..Composizione::default()
+        };
+        assert_eq!(ordine_tab(&c), [0, 1, 2, 4, 10, 11, PRESTITO, 350, 360, 300, 320]);
+        let mut senza_azione = c.clone();
+        senza_azione.azioni[5] = false;
+        assert_eq!(ordine_tab(&senza_azione)[4..6], [10, PRESTITO]);
+        assert!(!ordine_tab(&Composizione { ospite: None, ..c.clone() }).contains(&PRESTITO));
+        assert!(!ordine_tab(&Composizione { tessere: None, ospite: None, ..c.clone() }).contains(&PRESTITO));
+        let da_li = |c: &Composizione, gesto| naviga(c, PRESTITO, gesto).map(|s| s.fuoco);
+        assert_eq!((da_li(&c, Gesto::Sinistra), da_li(&c, Gesto::Giu)), (Some(11), Some(10)));
+        assert_eq!((da_li(&c, Gesto::Destra), da_li(&c, Gesto::Su)), (None, None));
+        assert_eq!(da_li(&Composizione { voce: true, ..c }, Gesto::Su), Some(-1));
     }
 }

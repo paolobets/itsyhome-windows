@@ -70,9 +70,10 @@ export component CartaVista inherits Rectangle {
     // L'azione è delicata (Task 6, F5): al posto del bottone tondo c'è «tieni premuto», largo
     // quanto la carta e sul fondo; mentre si vede copre valore e riga, che si fanno da parte.
     in property <bool> azione-delicata;
-    // La tessera è in prestito a questo modulo (F6): al posto della capsula lo dice un segno, nel colore del
-    // tono. Per Narrator lo dice il compatto di chi l'ha ceduta.
-    in property <bool> in-prestito;
+    // Quanto è largo il pulsante «in prestito» (F6), che la Panoramica mette sopra la tessera al posto della
+    // capsula: l'etichetta finisce prima. 0: niente prestito.
+    in property <length> largo-prestito;
+    property <bool> in-prestito: largo-prestito > 0px;
     // La carta diventa quella di un altro modulo (la pagina voltata, F6): la luce cambia di colpo, non
     // sfuma dal tono dell'altra. Lo dice chi la volta scivolando, o l'id diverso da quello `visto` (i cambi
     // secchi): la luce si legge prima di segnarlo, così il salto è già fatto.
@@ -141,7 +142,7 @@ export component CartaVista inherits Rectangle {
         x: 36px;
         y: 12px;
         height: 18px;
-        width: max(0px, root.width - 36px - margine - (con-capsula ? capsula.width + 6px : in-prestito ? prestito.width + 6px : 0px));
+        width: max(0px, root.width - 36px - (in-prestito ? largo-prestito + 8px : con-capsula ? margine + capsula.width + 6px : margine));
         text: (con-capsula || in-prestito ? root.modulo.nome-breve : root.modulo.nome).to-uppercase();
         color: Tema.testo-2;
         vertical-alignment: center;
@@ -156,19 +157,6 @@ export component CartaVista inherits Rectangle {
         tono: root.modulo.tono;
         parola: root.modulo.parola;
         con-occhi: false;
-    }
-
-    prestito := Text {
-        visible: in-prestito;
-        x: root.width - margine - self.width;
-        y: 12px;
-        width: self.preferred-width;
-        height: 18px;
-        text: "in prestito";
-        font-size: Tema.testo-piccolo;
-        color: Tema.colore-tono(root.modulo.tono);
-        vertical-alignment: center;
-        accessible-role: none;
     }
 
     valore := Text {
@@ -234,8 +222,8 @@ export component Posto inherits Rectangle {
     // stesso posto del pool nelle due modalità.
     in property <length> altezza: 108px;
     in property <bool> azione-sempre;
-    // La quarta tessera, data in prestito (F6).
-    in property <bool> in-prestito;
+    // La quarta tessera, data in prestito (F6): quanto è largo il suo pulsante.
+    in property <length> largo-prestito;
     // Il pannello è aperto sulla Panoramica: fuori da qui un «tieni premuto» in corso si annulla.
     in property <bool> attiva: true;
     // La pagina sta cambiando (F6, D4): niente clic, azione, «tieni premuto» né richiesta di fuoco. Alla
@@ -311,7 +299,7 @@ export component Posto inherits Rectangle {
         sopra: root.sopra;
         azione-visibile: root.mostra-azione;
         azione-delicata: root.modulo.azione-delicata;
-        in-prestito: root.in-prestito;
+        largo-prestito: root.largo-prestito;
         di-colpo: root.ferma;
     }
 

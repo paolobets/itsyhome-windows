@@ -232,6 +232,7 @@ pub(crate) fn composizione(p: &Pannello) -> Composizione {
         schede: p.get_schede().row_count(),
         volume: p.get_volume_disponibile(),
         tessere: orologio.then(|| p.get_tessere().iter().filter_map(|k| usize::try_from(k).ok()).collect()),
+        ospite: usize::try_from(p.get_ospite()).ok().filter(|_| orologio),
         compatti: if orologio { p.get_compatti().row_count() } else { 0 },
         tutte: orologio && p.get_tutte_le_app(),
         pagina: usize::try_from(p.get_pagina_mostrata()).unwrap_or(0),
@@ -262,6 +263,18 @@ pub(crate) fn scrivi_orologio(p: &Pannello, registro: &Registro) {
         .collect();
     if !p.get_compatti().iter().eq(compatti.iter().cloned()) {
         p.set_compatti(ModelRc::new(VecModel::from(compatti)));
+    }
+    // Il pulsante «in prestito» e il suo menu. Se il prestito finisce (o cambia) il menu aperto si chiude, prima
+    // che chi riscrive le tessere decida dove va il fuoco.
+    let nomi = registro.prestito().and_then(|x| Some((registro.identita(x.ospite)?.nome, registro.identita(x.cede)?.nome)));
+    let nome = nomi.map_or_else(String::new, |(ospite, cede)| panoramica::nome_prestito(ospite, cede));
+    if p.get_prestito_nome() != nome.as_str() {
+        p.invoke_chiudi_menu_prestito();
+        p.set_prestito_nome(nome.into());
+        let voci = nomi.map_or_else(Vec::new, |(_, cede)| panoramica::voci_prestito(cede).into());
+        let voci: Vec<VoceMenuUi> =
+            voci.into_iter().map(|(id, testo)| VoceMenuUi { id: id.into(), testo: testo.into(), ..Default::default() }).collect();
+        p.set_voci_prestito(ModelRc::new(VecModel::from(voci)));
     }
     let ospite = d.ospite.map_or(-1, |i| i as i32);
     if p.get_ospite() != ospite {
@@ -520,7 +533,7 @@ pub(crate) fn collega_tastiera(p: &Pannello) {
     p.on_carattere_stampabile(|t| crate::sistema::tastiera::carattere_stampabile(t.as_str()));
 }
 
-/// Collega la ricerca per iniziale del menu «⋯» (la lettera premuta a menu aperto).
+/// Collega la ricerca per iniziale del menu «⋯» e di quello di «in prestito» (la lettera premuta a menu aperto).
 pub(crate) fn collega_iniziali(p: &Pannello) {
     let debole = p.as_weak();
     p.on_cerca_iniziale_menu(move |lettera, sotto, da| {
@@ -530,6 +543,12 @@ pub(crate) fn collega_iniziali(p: &Pannello) {
         } else {
             p.get_voci_menu().iter().map(|v| v.testo.to_string()).collect()
         };
+        prossima_iniziale(&testi, da, lettera.as_str())
+    });
+    let debole = p.as_weak();
+    p.on_cerca_iniziale_prestito(move |lettera, da| {
+        let Some(p) = debole.upgrade() else { return -1 };
+        let testi: Vec<String> = p.get_voci_prestito().iter().map(|v| v.testo.to_string()).collect();
         prossima_iniziale(&testi, da, lettera.as_str())
     });
 }

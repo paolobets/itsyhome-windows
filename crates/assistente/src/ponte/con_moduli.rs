@@ -12,13 +12,14 @@ use crate::attenzione::Livello;
 use crate::claude;
 use crate::delicata::Esito;
 use crate::finestra_impostazioni::{apri_al_punto, PUNTO_CASA, PUNTO_CHIAVE, PUNTO_CLAUDE, PUNTO_COLLEGAMENTI};
-use crate::moduli::panoramica::{carte_della_pagina, decidi_prestito, ModoPanoramica, ID_COMPATTO, ID_NEGA, TUTTE};
+use crate::moduli::panoramica::{carte_della_pagina, decidi_prestito, ModoPanoramica, ID_COMPATTO, ID_NEGA, PRESTITO, RIMETTI, TIENI_QUI, TUTTE};
 use crate::moduli::modulo::{attivo, interruttori, righe_ordine, spegnibile};
-use crate::moduli::registro::{con_attivo, sposta, tono_ui};
-use crate::moduli::{agenti, casa, collegamenti, pagina_agenti, pagina_casa, pagina_collegamenti, pc, Riassunto, Tono, FOCUS};
+use crate::moduli::registro::{con_attivo, con_ospite, sposta, tono_ui};
+use crate::moduli::{agenti, casa, collegamenti, pagina_agenti, pagina_casa, pagina_collegamenti, pc, Identita, Riassunto, Tono, FOCUS};
 use crate::orologio::adesso_unix;
 use crate::pannello::schede_ui;
 use crate::{Pannello, TonoModuloUi};
+use casa_core::config::ConfigModulo;
 use slint::{Model, ModelRc, SharedString};
 use std::time::{Duration, Instant};
 
@@ -41,7 +42,7 @@ fn azione_di_casa<'a>(modulo: &str, azione: &'a str) -> Option<(&'a str, &'a str
 }
 
 /// Dove stanno i moduli nel pannello aperto: per ritrovarli dopo un ordine nuovo (`segui_ordine`).
-struct Posti {
+pub(super) struct Posti {
     carte: Vec<SharedString>,
     /// Le tessere dell'Orologio, come indici delle carte.
     tessere: Vec<i32>,
@@ -52,7 +53,7 @@ struct Posti {
 }
 
 impl Posti {
-    fn di(p: &Pannello) -> Posti {
+    pub(super) fn di(p: &Pannello) -> Posti {
         Posti {
             carte: p.get_moduli().iter().map(|m| m.id).collect(),
             tessere: p.get_tessere().iter().collect(),
@@ -64,9 +65,12 @@ impl Posti {
 
     /// Il bersaglio della Panoramica `fuoco` (`panoramica::ordine_tab`) nei posti `dopo`: la carta (`2k`) o il suo
     /// bottone (`2k + 1`) seguono il modulo; nell'Orologio un modulo passa fra tessera e compatto; −1 se non si
-    /// vede più. Finito un prestito, dalla tessera dell'ospite il fuoco va al corpo della nuova quarta (F6): chi
-    /// era lì guardava quel posto. Ciò che non è di un modulo (la voce, «Tutte le app») resta com'è.
+    /// vede più. Finito un prestito, dalla tessera dell'ospite o da «in prestito» il fuoco va al corpo della nuova
+    /// quarta (F6): chi era lì guardava quel posto. Ciò che non è di un modulo (la voce, «Tutte le app») resta com'è.
     fn segui(&self, dopo: &Posti, fuoco: i32, orologio: bool) -> i32 {
+        if fuoco == PRESTITO {
+            return dopo.tessere.last().filter(|_| dopo.ospite < 0).map_or(fuoco, |k| 2 * k);
+        }
         let (id, bottone) = match fuoco {
             0..ID_NEGA => (self.carte.get(fuoco as usize / 2), fuoco % 2),
             _ => (usize::try_from(fuoco - ID_COMPATTO).ok().and_then(|i| self.compatti.get(i)), 0),
@@ -88,7 +92,7 @@ impl Posti {
 
 /// L'ordine è cambiato a pannello aperto (i modelli sono già riscritti; `prima`, com'erano): il fuoco segue il
 /// modulo, non il posto.
-fn segui_ordine(p: &Pannello, prima: &Posti) {
+pub(super) fn segui_ordine(p: &Pannello, prima: &Posti) {
     let dopo = Posti::di(p);
     let orologio = p.get_panoramica_mostrata() == 1;
     let segui = |fuoco| prima.segui(&dopo, fuoco, orologio);
@@ -215,9 +219,14 @@ impl Ponte {
     /// aperto, dove il fuoco resta sul modulo che l'aveva (`segui_ordine`). Nessun modulo si avvia o si ferma.
     /// Al limite, o per un modulo che qui non c'è, non si salva niente.
     pub fn sposta_modulo(&self, id: &str, su: bool) {
+        self.riordina(|config, moduli| sposta(config, moduli, id, su));
+    }
+
+    /// L'ordine salvato riscritto da `nuovo`, dappertutto. Se non cambia non si salva niente.
+    fn riordina(&self, nuovo: impl FnOnce(&[ConfigModulo], &[&'static Identita]) -> Vec<ConfigModulo>) {
         let moduli = self.registro.borrow().moduli().to_vec();
         let prima = self.casa.con_config(|c| c.moduli.clone());
-        self.casa.aggiorna_config(|c| c.moduli = sposta(&c.moduli, &moduli, id, su));
+        self.casa.aggiorna_config(|c| c.moduli = nuovo(&c.moduli, &moduli));
         let config = self.casa.con_config(|c| c.moduli.clone());
         if config == prima {
             return;
@@ -232,6 +241,28 @@ impl Ponte {
         self.aggiorna_umore_a(Instant::now());
         self.ricerca_aggiorna();
         self.scrivi_interruttori();
+    }
+
+    /// Una voce del menu di «in prestito» (F6): «Tieni qui» dà all'ospite il posto di chi gliel'ha ceduto, per
+    /// sempre (`registro::con_ospite`); «Rimetti …» lo dice guardato e rimette chi c'era. Il prestito finisce
+    /// subito e il fuoco va alla quarta tessera. Finito prima, non fa niente.
+    pub fn prestito_scelto(&self, voce: &str) {
+        let Some(x) = self.registro.borrow().prestito() else { return };
+        if voce == TIENI_QUI {
+            self.riordina(|config, moduli| con_ospite(config, moduli, x.ospite, x.cede));
+        } else if voce == RIMETTI {
+            let p = self.pannello.borrow().upgrade();
+            let posti = p.as_ref().map(Posti::di);
+            {
+                let mut r = self.registro.borrow_mut();
+                r.visto(x.ospite);
+                r.usa_prestito(None);
+            }
+            self.moduli_scrivi();
+            if let Some((p, posti)) = p.zip(posti) {
+                segui_ordine(&p, &posti);
+            }
+        }
     }
 
     /// La vista `vista` è aperta: se è la pagina dell'ospite, l'utente l'ha guardato e il prestito finisce (F6).
@@ -1734,6 +1765,277 @@ mod test {
         }
     }
 
+    // ─── F6, Task 8: «Tieni qui» e «Rimetti …» ───
+
+    /// L'Orologio con sei moduli di prova: il sesto è ospite al posto del quarto.
+    fn con_prestito(ponte: &super::Ponte) -> Pannello {
+        orologio_chiuso(ponte, 6);
+        ponte.tono_di_prova("prova6", Tono::Guarda);
+        let p = apri(ponte, 1);
+        crate::pannello::collega_iniziali(&p);
+        assert_eq!(tessere(&p), [0, 1, 2, 5]);
+        p
+    }
+
+    const IN_PRESTITO: &str = "Prova 6, in prestito al posto di Prova 4";
+
+    fn voce_menu(p: &Pannello, nome: &str) -> Option<ElementHandle> {
+        ElementHandle::find_by_accessible_label(p, nome).next()
+    }
+
+    fn menu_aperto(p: &Pannello) -> bool {
+        voce_menu(p, "Tieni qui").is_some()
+    }
+
+    /// Da tastiera: Tab fino al pulsante e Invio.
+    fn apri_menu_prestito(p: &Pannello) {
+        tab_fino_a(p, IN_PRESTITO);
+        tasto(p, Key::Return);
+        passa_il_tempo();
+        assert_eq!(etichetta_col_fuoco(p), "Tieni qui");
+    }
+
+    /// Le voci coi nomi interi, i tasti del menu «⋯», Esc che chiude solo il menu e il fuoco che torna al
+    /// pulsante; dopo la scelta va al corpo della quarta.
+    #[test]
+    fn menu_del_prestito_da_tastiera() {
+        use i_slint_backend_testing::AccessibleRole;
+        let (_spegni, ponte, _pillola, _cartella) = ponte_di_prova();
+        let p = con_prestito(&ponte);
+        let chiusure = std::rc::Rc::new(std::cell::Cell::new(0));
+        let c = chiusure.clone();
+        p.on_chiudi(move || c.set(c.get() + 1));
+        tab_fino_a(&p, "Prova 6,");
+        assert_eq!(p.get_fuoco(), 10);
+        tasto(&p, Key::Tab);
+        assert_eq!((etichetta_col_fuoco(&p).as_str(), p.get_fuoco()), (IN_PRESTITO, crate::moduli::panoramica::PRESTITO), "dopo la tessera");
+        let pulsante = || voce_menu(&p, IN_PRESTITO).expect("il pulsante");
+        assert_eq!(pulsante().accessible_role(), Some(AccessibleRole::Button));
+        assert_eq!((pulsante().accessible_expandable(), pulsante().accessible_expanded()), (Some(true), Some(false)));
+
+        apri_menu_prestito(&p);
+        assert_eq!(pulsante().accessible_expanded(), Some(true));
+        assert!(voce_menu(&p, "Menu In prestito").is_some());
+        tasto(&p, Key::DownArrow);
+        assert_eq!(etichetta_col_fuoco(&p), "Rimetti Prova 4");
+        tasto(&p, Key::Tab);
+        assert_eq!(etichetta_col_fuoco(&p), "Tieni qui", "gira intorno");
+        tasto(&p, "r");
+        assert_eq!(etichetta_col_fuoco(&p), "Rimetti Prova 4", "l'iniziale");
+        tasto(&p, Key::Escape);
+        passa_il_tempo();
+        assert!(!menu_aperto(&p));
+        assert_eq!((etichetta_col_fuoco(&p).as_str(), chiusure.get()), (IN_PRESTITO, 0), "il pannello resta");
+        assert_eq!(tessere(&p), [0, 1, 2, 5]);
+
+        apri_menu_prestito(&p);
+        tasto(&p, Key::DownArrow);
+        tasto(&p, Key::Return);
+        passa_il_tempo();
+        assert!(!menu_aperto(&p) && voce_menu(&p, IN_PRESTITO).is_none());
+        assert_eq!((tessere(&p), compatti(&p)), (vec![0, 1, 2, 3], vec!["prova6".to_owned()]));
+        assert_eq!(p.get_fuoco(), 6);
+        assert!(etichetta_col_fuoco(&p).starts_with("Prova 4,"), "{}", etichetta_col_fuoco(&p));
+    }
+
+    /// «Tieni qui»: la tessera resta dov'è, senza il segno, salvata prima di chi ha ceduto e fissata; vale anche
+    /// riaprendo, coi toni calmi.
+    #[test]
+    fn tieni_qui_si_salva() {
+        let (_spegni, ponte, _pillola, _cartella) = ponte_di_prova();
+        let p = con_prestito(&ponte);
+        apri_menu_prestito(&p);
+        tasto(&p, Key::Return);
+        passa_il_tempo();
+        let salvati = ponte.casa().con_config(|c| c.moduli.iter().map(|m| (m.id.clone(), m.fissato)).collect::<Vec<_>>());
+        let atteso = ["prova1", "prova2", "prova3", "prova6", "prova4", "prova5"];
+        assert_eq!(salvati, atteso.map(|id| (id.to_owned(), true)));
+        let [carte, _, in_tessera, ricerca, registro] = ordini(&ponte, &p);
+        assert_eq!((&carte[..], &ricerca[..], &registro[..]), (&atteso.map(str::to_owned)[..], &atteso.map(str::to_owned)[..], &atteso.map(str::to_owned)[..]));
+        assert_eq!(in_tessera, atteso[..4]);
+        assert_eq!((ponte.registro().prestito(), p.get_ospite(), menu_aperto(&p)), (None, -1, false));
+        assert!(voce_menu(&p, IN_PRESTITO).is_none(), "niente segno");
+        assert_eq!(p.get_fuoco(), 6);
+        assert!(etichetta_col_fuoco(&p).starts_with("Prova 6,"), "{}", etichetta_col_fuoco(&p));
+        ponte.tono_di_prova("prova6", Tono::Calmo);
+        let p = riapri(&ponte, p, 1);
+        assert_eq!(ordini(&ponte, &p)[2], atteso[..4]);
+        // Finito il prestito una scelta arrivata tardi non fa niente.
+        ponte.prestito_scelto("tieni");
+        ponte.prestito_scelto("rimetti");
+        assert_eq!(ordini(&ponte, &p)[2], atteso[..4]);
+    }
+
+    /// D12: dopo «Rimetti …» lo stesso modulo non torna ospite finché il suo tono non scende. L'ordine salvato
+    /// non cambia.
+    #[test]
+    fn rimetti_non_si_ripete() {
+        let (_spegni, ponte, _pillola, _cartella) = ponte_di_prova();
+        let p = con_prestito(&ponte);
+        let salvati = ponte.casa().con_config(|c| c.moduli.clone());
+        apri_menu_prestito(&p);
+        tasto(&p, Key::UpArrow);
+        tasto(&p, Key::Space);
+        passa_il_tempo();
+        assert_eq!(tessere(&p), [0, 1, 2, 3]);
+        assert_eq!(ponte.casa().con_config(|c| c.moduli.clone()), salvati);
+        let p = riapri(&ponte, p, 1);
+        assert_eq!(tessere(&p), [0, 1, 2, 3], "già guardato");
+        ponte.tono_di_prova("prova6", Tono::Calmo);
+        ponte.tono_di_prova("prova6", Tono::Guarda);
+        let p = riapri(&ponte, p, 1);
+        assert_eq!(tessere(&p), [0, 1, 2, 5], "sceso e risalito");
+    }
+
+    /// Il prestito finisce sotto il menu aperto: il menu se ne va e il fuoco è sulla quarta. Col fuoco sul solo
+    /// pulsante, lo stesso.
+    #[test]
+    fn menu_si_chiude_se_il_prestito_finisce() {
+        type Fine<'a> = &'a dyn Fn(&super::Ponte);
+        let ordine: Fine = &|ponte| ponte.sposta_modulo("prova4", false);
+        let griglia: Fine = &|ponte| ponte.scegli_panoramica(0);
+        for (nome, finisce, quarta) in [("ordine", ordine, "Prova 5,"), ("griglia", griglia, "Prova 4,")] {
+            for aperto in [true, false] {
+                let (_spegni, ponte, _pillola, _cartella) = ponte_di_prova();
+                let p = con_prestito(&ponte);
+                if aperto {
+                    apri_menu_prestito(&p);
+                } else {
+                    tab_fino_a(&p, IN_PRESTITO);
+                }
+                finisce(&ponte);
+                passa_il_tempo();
+                assert_eq!((tessere(&p), menu_aperto(&p)), (vec![0, 1, 2, 3], false), "{nome}");
+                assert!(etichetta_col_fuoco(&p).starts_with(quarta), "{nome}, menu {aperto}: il fuoco è su «{}»", etichetta_col_fuoco(&p));
+                tasto(&p, Key::Return);
+                passa_il_tempo();
+                assert_eq!(p.get_vista(), if nome == "ordine" { "prova5" } else { "prova4" }, "i tasti sono del pannello");
+            }
+        }
+        // Spento l'ospite.
+        use crate::moduli::{AGENDA, AGENTI, CASA, COLLEGAMENTI, MAIL, PC};
+        let (_spegni, ponte, _pillola, _cartella) = ponte_di_prova();
+        orologio_coi_veri(&ponte, &[&AGENTI, &CASA, &PC, &MAIL, &COLLEGAMENTI, &AGENDA]);
+        ponte.tono_di_prova("agenda", Tono::Guarda);
+        let p = apri(&ponte, 1);
+        ponte.tono_di_prova("agenda", Tono::Guarda);
+        tab_fino_a(&p, "Agenda, in prestito al posto di Mail");
+        tasto(&p, Key::Return);
+        assert!(menu_aperto(&p));
+        ponte.cambia_modulo_attivo("agenda", false);
+        passa_il_tempo();
+        assert!(!menu_aperto(&p));
+        assert!(etichetta_col_fuoco(&p).starts_with("Mail"), "{}", etichetta_col_fuoco(&p));
+    }
+
+    /// Un ordine che non tocca il prestito lascia il menu aperto. Una vista chiesta da Rust e la ricerca lo
+    /// chiudono; tornando con Backspace il fuoco è sulla tessera dell'ospite, o su quella che ne ha preso il posto.
+    #[test]
+    fn menu_del_prestito_e_il_resto_del_pannello() {
+        let (_spegni, ponte, _pillola, _cartella) = ponte_di_prova();
+        let p = con_prestito(&ponte);
+        apri_menu_prestito(&p);
+        ponte.sposta_modulo("prova2", true);
+        passa_il_tempo();
+        assert_eq!((menu_aperto(&p), etichetta_col_fuoco(&p).as_str()), (true, "Tieni qui"));
+        p.invoke_vai_alla_vista("prova5".into());
+        passa_il_tempo();
+        assert!(!menu_aperto(&p));
+        tasto(&p, Key::Backspace);
+        passa_il_tempo();
+        assert!(etichetta_col_fuoco(&p).starts_with("Prova 6, "), "{}", etichetta_col_fuoco(&p));
+        assert_eq!(p.get_fuoco(), 10);
+
+        apri_menu_prestito(&p);
+        p.invoke_apri_ricerca("".into(), false);
+        passa_il_tempo();
+        assert_eq!((menu_aperto(&p), etichetta_col_fuoco(&p).as_str()), (false, "Cerca"));
+        ponte.sposta_modulo("prova4", false);
+        passa_il_tempo();
+        assert_eq!(etichetta_col_fuoco(&p), "Cerca", "il campo tiene il fuoco");
+        p.invoke_chiudi_ricerca();
+        passa_il_tempo();
+        assert!(etichetta_col_fuoco(&p).starts_with("Prova 5,"), "{}", etichetta_col_fuoco(&p));
+
+        let (_spegni, ponte, _pillola, _cartella) = ponte_di_prova();
+        let p = con_prestito(&ponte);
+        tab_fino_a(&p, IN_PRESTITO);
+        p.invoke_vai_alla_vista("prova6".into());
+        passa_il_tempo();
+        tasto(&p, Key::Backspace);
+        passa_il_tempo();
+        assert!(etichetta_col_fuoco(&p).starts_with("Prova 4,"), "{}", etichetta_col_fuoco(&p));
+    }
+
+    /// M3: un permesso che arriva sotto il menu aperto fa quello che fa con «⋯»: il menu resta, il fuoco pure, e
+    /// Ctrl+Invio non concede. Chiuso il menu il fuoco torna al pulsante; né il menu né le sue scelte toccano i 600 ms.
+    #[test]
+    fn permesso_sotto_un_menu_aperto() {
+        use slint::platform::WindowEvent;
+        let ctrl_invio = |p: &Pannello| {
+            p.window().dispatch_event(WindowEvent::KeyPressed { text: Key::Control.into() });
+            tasto(p, Key::Return);
+            p.window().dispatch_event(WindowEvent::KeyReleased { text: Key::Control.into() });
+        };
+        for (pulsante, riga, scelta) in [("Altre opzioni", "Impostazioni", ""), (IN_PRESTITO, "Tieni qui", "tieni"), (IN_PRESTITO, "Tieni qui", "rimetti")] {
+            let (_spegni, ponte, _pillola, _cartella) = ponte_di_prova();
+            let p = con_prestito(&ponte);
+            crate::pannello::riempi_menu(&p, &crate::sistema::menu::voci_pannello(false, &[], false));
+            tab_fino_a(&p, pulsante);
+            tasto(&p, Key::Return);
+            passa_il_tempo();
+            assert_eq!(etichetta_col_fuoco(&p), riga);
+            let rx = ponte.permesso_di_prova(1, "s1", 1);
+            passa_il_tempo();
+            assert!(p.get_voce_mostrata());
+            let armamenti = p.get_armamenti();
+            let dal = crate::ponte::con_claude::test::armato_dal(&ponte);
+            assert_eq!(etichetta_col_fuoco(&p), riga, "{pulsante}: il menu tiene il fuoco");
+            ctrl_invio(&p);
+            assert_eq!(etichetta_col_fuoco(&p), riga, "{pulsante}");
+            tasto(&p, Key::Escape);
+            passa_il_tempo();
+            assert_eq!(etichetta_col_fuoco(&p), pulsante);
+            ctrl_invio(&p);
+            if !scelta.is_empty() {
+                tasto(&p, Key::Return);
+                passa_il_tempo();
+                if scelta == "rimetti" {
+                    tasto(&p, Key::DownArrow);
+                }
+                tasto(&p, Key::Return);
+                passa_il_tempo();
+                assert_eq!(ponte.registro().prestito(), None, "{scelta}");
+                assert!(etichetta_col_fuoco(&p).starts_with(if scelta == "tieni" { "Prova 6," } else { "Prova 4," }), "{}", etichetta_col_fuoco(&p));
+                ctrl_invio(&p);
+            }
+            assert_eq!((p.get_armamenti(), crate::ponte::con_claude::test::armato_dal(&ponte)), (armamenti, dal), "{pulsante} {scelta}: i 600 ms sono quelli del permesso");
+            assert!(rx.try_recv().is_err(), "{pulsante} {scelta}: niente concesso");
+        }
+    }
+
+    /// Mai due menu: Narrator può premere «⋯» sotto il menu del prestito, e viceversa.
+    #[test]
+    fn mai_due_menu_insieme() {
+        let (_spegni, ponte, _pillola, _cartella) = ponte_di_prova();
+        let p = con_prestito(&ponte);
+        crate::pannello::riempi_menu(&p, &crate::sistema::menu::voci_pannello(false, &[], false));
+        let premi = |nome: &str| {
+            voce_menu(&p, nome).unwrap_or_else(|| panic!("«{nome}»")).invoke_accessible_default_action();
+            passa_il_tempo();
+        };
+        let aperti = || (menu_aperto(&p), voce_menu(&p, "Impostazioni").is_some());
+        premi(IN_PRESTITO);
+        assert_eq!((aperti(), etichetta_col_fuoco(&p).as_str()), ((true, false), "Tieni qui"));
+        premi("Altre opzioni");
+        assert_eq!((aperti(), etichetta_col_fuoco(&p).as_str()), ((false, true), "Impostazioni"));
+        premi(IN_PRESTITO);
+        assert_eq!((aperti(), etichetta_col_fuoco(&p).as_str()), ((true, false), "Tieni qui"));
+        tasto(&p, Key::Escape);
+        passa_il_tempo();
+        assert_eq!((aperti(), etichetta_col_fuoco(&p).as_str()), ((false, false), IN_PRESTITO));
+    }
+
     /// Sotto la ricerca aperta il prestito che finisce non toglie il fuoco al campo: la quarta lo ha a velo
     /// chiuso.
     #[test]
@@ -1802,6 +2104,10 @@ mod test {
             ponte.usa_registro(crate::moduli::registro::Registro::con_moduli(&[], &crate::moduli::di_f1()));
             ponte.sposta_modulo("casa", true);
             assert_eq!(ponte.registro().ordine_id(), ["casa", "agenti", "pc", "collegamenti"]);
+            // Anche con «Tieni qui» (F6, Task 8).
+            ponte.registro.borrow_mut().usa_prestito(Some(crate::moduli::panoramica::Prestito { ospite: "collegamenti", cede: "pc" }));
+            ponte.prestito_scelto("tieni");
+            assert_eq!(ponte.registro().ordine_id(), ["casa", "agenti", "collegamenti", "pc"]);
             // Spento il ponte il servizio finisce i salvataggi e lascia il canale: da lì il file non cambia più.
             drop((spegni, ponte, pillola));
             while arrivati.recv_timeout(std::time::Duration::from_secs(5)).map_err(|e| assert_eq!(e, std::sync::mpsc::RecvTimeoutError::Disconnected)).is_ok() {}
@@ -1810,7 +2116,7 @@ mod test {
                 assert_eq!(dopo, testo);
             } else {
                 let c: casa_core::config::Config = serde_json::from_str(&dopo).unwrap();
-                assert_eq!(c.moduli.iter().map(|m| m.id.as_str()).collect::<Vec<_>>(), ["casa", "agenti", "pc", "collegamenti"]);
+                assert_eq!(c.moduli.iter().map(|m| m.id.as_str()).collect::<Vec<_>>(), ["casa", "agenti", "collegamenti", "pc"]);
             }
         }
     }

@@ -3983,6 +3983,7 @@ mod accessibilita {
         assert_eq!(b.get_posti(), r::POSTI as i32, "G0.2: i posti delle carte");
         assert_eq!(b.get_per_riga(), r::PER_RIGA as i32, "G0.2: le carte per riga");
         assert_eq!((b.get_compatto(), b.get_compatti(), b.get_tutte()), (r::ID_COMPATTO, r::COMPATTI as i32, r::ID_TUTTE), "G0.3: compatti e «Tutte le app»");
+        assert_eq!(b.get_prestito(), r::PRESTITO, "F6: «in prestito»");
     }
 
     /// Con quattro moduli: l'orologio grande in alto, le carte in una riga, e nessun elemento
@@ -5213,13 +5214,13 @@ mod accessibilita {
 
     // ─── F6, Task 7: la tessera in prestito ───
 
-    /// Il segno «in prestito», se si vede: fuori dalla tessera ospite non c'è.
+    /// Il pulsante «in prestito», se si vede: fuori dalla tessera ospite non c'è.
     fn segni_prestito(p: &Pannello) -> Vec<(f32, f32, f32, f32)> {
-        ElementHandle::find_by_element_id(p, "CartaVista::prestito").map(|e| misura(&e)).filter(|m| m.2 > 0.0).collect()
+        ElementHandle::find_by_element_id(p, "Panoramica::prestito-el").map(|e| misura(&e)).filter(|m| m.2 > 0.0).collect()
     }
 
-    /// L'ospite sta al quarto posto, col segno al posto della capsula: dentro la tessera e senza coprire
-    /// l'etichetta, per ogni modulo. Nella Griglia di passaggio il segno non c'è.
+    /// L'ospite sta al quarto posto, col pulsante «in prestito» al posto della capsula: alto 32, dentro la tessera
+    /// e senza coprire l'etichetta, per ogni modulo. Nella Griglia di passaggio non c'è.
     #[test]
     fn tessera_in_prestito() {
         use crate::moduli::misura::{larghezza, Stile};
@@ -5245,14 +5246,17 @@ mod accessibilita {
             let segni = segni_prestito(&p);
             assert_eq!(segni.len(), 1, "{}: un segno solo", ospite.id);
             let (x, y, w, h) = segni[0];
-            assert!((x + w - (604.0 + 182.0 - 14.0)).abs() < 0.01, "al margine destro: {x} + {w}");
-            assert!(y >= 184.0 && y + h <= 184.0 + 40.0, "nella riga dell'etichetta: {y} + {h}");
+            assert!((x + w - 8.0 - (604.0 + 182.0 - 14.0)).abs() < 0.01, "il testo al margine destro: {x} + {w}");
+            assert_eq!((y, h), (184.0 + 5.0, 32.0), "in riga con l'etichetta");
+            let testo = misura(&ElementHandle::find_by_element_id(&p, "Prestito::testo-el").next().expect("il testo"));
+            assert!((testo.0 - x - 8.0).abs() < 0.01 && (w - testo.2 - 16.0).abs() < 0.01, "8 px per lato: {testo:?} in {:?}", segni[0]);
             let (nx, _, nw, _) = misura(&nella_carta(&p, 3, "CartaVista::nome"));
             assert!(nx + nw <= x, "{}: l'etichetta finisce prima del segno", ospite.id);
             let serve = larghezza(&ospite.nome_breve.to_uppercase(), Stile::Etichetta);
             assert!(serve <= nw, "{}: «{}» si legge intero: {serve} in {nw}", ospite.id, ospite.nome_breve);
             assert!(ElementHandle::find_by_element_id(&p, "CartaVista::capsula").next().is_none(), "niente capsula");
-            assert!(ElementHandle::find_by_accessible_label(&p, "in prestito").next().is_none(), "lo dice chi ha ceduto");
+            let pulsante = elemento(&p, &format!("{}, in prestito al posto di {}", ospite.nome, moduli[3].nome));
+            assert_eq!((pulsante.accessible_role(), pulsante.accessible_expandable()), (Some(AccessibleRole::Button), Some(true)));
 
             tutte_nella_fascia(&p, 5).invoke_accessible_default_action();
             slint::platform::update_timers_and_animations();
@@ -5264,7 +5268,10 @@ mod accessibilita {
         let sorgente = include_str!("../ui/guscio/carta.slint");
         let parte = |da: &str| sorgente[sorgente.find(da).expect(da)..].split("\n    }").next().unwrap_or_default().to_owned();
         assert!(parte("nome := EtichettaMono {").contains("in-prestito ? root.modulo.nome-breve : root.modulo.nome)"), "il nome breve");
-        assert!(parte("prestito := Text {").contains("color: Tema.colore-tono(root.modulo.tono);"), "il colore del tono");
+        let sorgente = include_str!("../ui/guscio/panoramica.slint");
+        let parte = |da: &str| sorgente[sorgente.find(da).expect(da)..].split("\n}").next().unwrap_or_default().to_owned();
+        assert!(parte("component Prestito").contains("color: Tema.colore-tono(root.tono);"), "il colore del tono");
+        assert!(sorgente.contains("tono: root.moduli[root.ospite].tono;"), "dell'ospite");
     }
 
     /// Col prestito la fascia più piena: chi ha ceduto, due compatti, «+N», gli avvisi e «Tutte le app», in
@@ -5384,6 +5391,153 @@ mod accessibilita {
             assert!(segni_prestito(&p).is_empty(), "il segno se ne va");
             tasto(&p, Key::Return);
             assert_eq!(p.get_vista(), "prova5");
+        }
+    }
+
+    // ─── F6, Task 8: il menu di «in prestito» ───
+
+    /// Il pannello con `ospite` in prestito al posto di `cede`, già misurabile.
+    fn orologio_in_prestito(ponte: &crate::ponte::Ponte, cede: &'static crate::moduli::Identita, ospite: &'static crate::moduli::Identita) -> Pannello {
+        use crate::moduli::{registro::Registro, Tono};
+        let mut moduli = crate::moduli::prove(12);
+        moduli.retain(|m| m.id != cede.id && m.id != ospite.id);
+        moduli.truncate(3);
+        moduli.extend([cede, ospite]);
+        ponte.usa_registro(Registro::con_moduli(&[], &moduli));
+        let p = orologio_dal_ponte(ponte, None);
+        ponte.tono_di_prova(cede.id, Tono::Calmo);
+        ponte.tono_di_prova(ospite.id, Tono::Guarda);
+        ponte.moduli_nel_pannello(&p);
+        fine_arrivo();
+        assert_eq!(p.get_tessere().iter().collect::<Vec<_>>(), [0, 1, 2, 4], "{} e {}", cede.id, ospite.id);
+        p
+    }
+
+    fn apri_menu_prestito(p: &Pannello) {
+        let (x, y, w, h) = segni_prestito(p)[0];
+        clic_in(p, x + w / 2.0, y + h / 2.0);
+        crescita_del_menu();
+        assert!(riga_menu(p, "Tieni qui").is_some(), "il clic apre il menu");
+    }
+
+    /// Per chiunque ceda il posto il menu sta dentro il pannello, sotto il pulsante e a filo della tessera, e
+    /// «Rimetti …» si legge intero.
+    #[test]
+    fn menu_dentro_il_pannello() {
+        use crate::moduli::misura::{larghezza, Stile};
+        let (_spegni, ponte, _pillola, _cartella) = crate::ponte::test::ponte_di_prova();
+        let ospite = crate::moduli::prove(12)[11];
+        for cede in crate::moduli::disponibili().iter().copied().filter(|m| m.id != "pc") {
+            let p = orologio_in_prestito(&ponte, cede, ospite);
+            let (_, py, _, ph) = segni_prestito(&p)[0];
+            apri_menu_prestito(&p);
+            let (x, y, w, h) = misura(&elemento(&p, "Menu In prestito"));
+            assert!((x + w - 786.0).abs() < 0.01, "a filo della tessera: {x} + {w}");
+            assert!((y - (py + ph + 4.0)).abs() < 0.01 && y + h <= p.get_altezza_pannello() - 8.0, "dentro il pannello: {y} + {h}");
+            let righe = ["Tieni qui".to_owned(), format!("Rimetti {}", cede.nome)].map(|t| misura(&riga_menu(&p, &t).unwrap_or_else(|| panic!("«{t}»"))));
+            assert!((righe[0].1 - y - 6.0).abs() < 0.01 && (y + h - righe[1].1 - righe[1].3 - 6.0).abs() < 0.01, "6 px sopra e sotto: {righe:?} in {y} + {h}");
+            // Inter 500 a 13 px: lo stile della riga, che è a 12.
+            let serve = larghezza(&format!("Rimetti {}", cede.nome), Stile::Riga) * 13.0 / 12.0;
+            for testo in ElementHandle::find_by_element_id(&p, "RigaMenu::testo-riga") {
+                assert!(serve <= testo.size().width, "«Rimetti {}» si legge intero: {serve} in {}", cede.nome, testo.size().width);
+            }
+            tasto(&p, slint::platform::Key::Escape);
+            ponte.pannello_chiuso();
+        }
+    }
+
+    /// Il secondo clic di un doppio clic su una voce non tocca ciò che sta sotto il menu (la tessera, la barra),
+    /// nemmeno a pulsante tremante; mosso il puntatore, il clic vale.
+    #[test]
+    fn doppio_clic_su_rimetti() {
+        use slint::platform::WindowEvent;
+        let prove = crate::moduli::prove(5);
+        for (voce, sul_bordo) in [("Rimetti Prova 4", true), ("Rimetti Prova 4", false), ("Tieni qui", false)] {
+            let (_spegni, ponte, _pillola, _cartella) = crate::ponte::test::ponte_di_prova();
+            let p = orologio_in_prestito(&ponte, prove[3], prove[4]);
+            apri_menu_prestito(&p);
+            let riga = misura(&riga_menu(&p, voce).expect("la voce"));
+            // Sul bordo alto «Rimetti …» sta ancora sopra la tessera; il suo centro è fra lei e la barra.
+            let (x, y) = (riga.0 + riga.2 / 2.0, if sul_bordo { riga.1 + 2.0 } else { riga.1 + riga.3 / 2.0 });
+            clic_in(&p, x, y);
+            slint::platform::update_timers_and_animations();
+            assert_eq!((ponte.registro().prestito(), p.get_fuoco()), (None, 6), "{voce}");
+            for _ in 0..2 {
+                clic_fermo(&p, x, y);
+                fine_arrivo();
+                assert_eq!((p.get_vista().as_str(), p.get_fuoco(), p.get_ricerca_aperta()), ("panoramica", 6, false), "{voce}: il clic in più non fa niente");
+            }
+            // Il gesto vero: il puntatore va sulla tessera e preme.
+            let (x, y) = centro(&posti(&p)[3]);
+            p.window().dispatch_event(WindowEvent::PointerMoved { position: slint::LogicalPosition::new(x, y + 1.0) });
+            clic_in(&p, x, y);
+            fine_arrivo();
+            assert_eq!(p.get_vista(), if voce == "Tieni qui" { "prova5" } else { "prova4" });
+        }
+    }
+
+    /// Col mouse: un clic fuori chiude il menu e basta, e il fuoco torna al pulsante. La rotella, le cifre con Ctrl e
+    /// Alt+← non lo attraversano, come con «⋯».
+    #[test]
+    fn menu_del_prestito_col_mouse() {
+        use slint::platform::Key;
+        let prove = crate::moduli::prove(5);
+        let (_spegni, ponte, _pillola, _cartella) = crate::ponte::test::ponte_di_prova();
+        let p = orologio_in_prestito(&ponte, prove[3], prove[4]);
+        p.set_volume_disponibile(true);
+        p.set_volume(0.4);
+        p.set_rotella_volume(true);
+        let scorsi = std::rc::Rc::new(std::cell::Cell::new(0));
+        let s = scorsi.clone();
+        p.on_imposta_volume(move |_| s.set(s.get() + 1));
+        apri_menu_prestito(&p);
+        rotella_in(&p, centro(&elemento(&p, "Volume 40 %")), 0.0, 60.0);
+        ctrl_cifra(&p, "1");
+        con_modificatori_pannello(&p, &[Key::Alt], Key::LeftArrow);
+        assert_eq!((scorsi.get(), p.get_vista().as_str(), riga_menu(&p, "Tieni qui").is_some()), (0, "panoramica", true));
+        let (x, y) = centro(&posti(&p)[0]);
+        clic_in(&p, x, y);
+        fine_arrivo();
+        assert_eq!((p.get_vista().as_str(), riga_menu(&p, "Tieni qui").is_some()), ("panoramica", false), "un clic fuori lo chiude e basta");
+        assert_eq!(p.get_fuoco(), crate::moduli::panoramica::PRESTITO);
+        clic_fermo(&p, x, y);
+        fine_arrivo();
+        assert_eq!(p.get_vista(), "prova1", "il clic dopo è della tessera");
+    }
+
+    /// Le immagini del rapporto, come `foto_del_prestito`: `FOTO_PRESTITO=<cartella> cargo test foto_del_menu_del_prestito -- --ignored`.
+    #[cfg(windows)]
+    #[test]
+    #[ignore = "scrive le foto del rapporto: si lancia a mano con FOTO_PRESTITO"]
+    fn foto_del_menu_del_prestito() {
+        use crate::moduli::{Tono, AGENDA, AGENTI, CASA, COLLEGAMENTI, MAIL, PC};
+        use slint::platform::Key;
+        let Some(cartella) = std::env::var_os("FOTO_PRESTITO") else { return };
+        super::piattaforma_che_disegna();
+        let scatta = |p: &Pannello, nome: &str| {
+            fine_arrivo();
+            passa(1300);
+            let foto = p.window().take_snapshot().expect("il disegno del pannello");
+            let byte: Vec<u8> = foto.as_slice().iter().flat_map(|px| [px.r, px.g, px.b, px.a]).collect();
+            image::save_buffer(std::path::Path::new(&cartella).join(nome), &byte, foto.width(), foto.height(), image::ExtendedColorType::Rgba8).expect("foto scritta");
+        };
+        let (_spegni, ponte, _pillola, _cartella) = crate::ponte::test::ponte_di_prova();
+        for (cede, altro, nome) in [(&MAIL, &COLLEGAMENTI, "mail"), (&COLLEGAMENTI, &MAIL, "collegamenti")] {
+            ponte.usa_registro(crate::moduli::registro::Registro::con_moduli(&[], &[&AGENTI, &CASA, &PC, cede, altro, &AGENDA]));
+            ponte.tono_di_prova(cede.id, Tono::Calmo);
+            ponte.tono_di_prova("agenda", Tono::Guarda);
+            let p = orologio_dal_ponte(&ponte, None);
+            scatta(&p, &format!("t8-tessera-{nome}.png"));
+            while !etichetta_col_fuoco(&p).contains("in prestito al posto di") {
+                tasto(&p, Key::Tab);
+            }
+            scatta(&p, &format!("t8-pulsante-col-fuoco-{nome}.png"));
+            tasto(&p, Key::Return);
+            scatta(&p, &format!("t8-menu-{nome}.png"));
+            tasto(&p, Key::DownArrow);
+            tasto(&p, Key::Return);
+            scatta(&p, &format!("t8-rimessa-{nome}.png"));
+            ponte.pannello_chiuso();
         }
     }
 

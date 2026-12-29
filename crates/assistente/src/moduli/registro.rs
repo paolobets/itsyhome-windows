@@ -160,6 +160,19 @@ pub fn sposta(config: &[ConfigModulo], moduli: &[&'static Identita], id: &str, s
     riscrivi(config, moduli, &ordine)
 }
 
+/// L'elenco salvato con l'ospite della quarta tessera al suo posto per sempre (F6, D13): subito prima di chi gliel'ha
+/// ceduta, e fissato. Se uno dei due non c'è, le voci restano tali e quali.
+pub fn con_ospite(config: &[ConfigModulo], moduli: &[&'static Identita], ospite: &str, cede: &str) -> Vec<ConfigModulo> {
+    let mut ordine = ordine_completo(config, moduli);
+    let Some(da) = ordine.iter().position(|m| m.id == ospite) else { return config.to_vec() };
+    let m = ordine.remove(da);
+    let Some(a) = ordine.iter().position(|m| m.id == cede) else { return config.to_vec() };
+    ordine.insert(a, m);
+    let mut nuove = riscrivi(config, moduli, &ordine);
+    nuove.iter_mut().filter(|c| c.id == ospite).for_each(|c| c.fissato = true);
+    nuove
+}
+
 impl Registro {
     /// I moduli disponibili nell'ordine scelto dall'utente (`ordine_completo`), senza quelli spenti
     /// (G1: un modulo spento non c'è da nessuna parte; si spengono solo i moduli `spegnibile`).
@@ -657,6 +670,58 @@ mod test {
         let nuove = sposta(&[], &con_musica(), "casa", true);
         assert_eq!(nuove, config(&["agenti", "casa", "musica", "pc", "collegamenti"]));
         assert_eq!(sposta(&[], &con_musica(), "agenti", true), []);
+    }
+
+    /// D13: «Tieni qui» mette l'ospite subito prima di chi ha ceduto, fissato; gli altri restano com'erano.
+    #[test]
+    fn con_ospite_mette_prima_di_chi_cede() {
+        let mut utente = config(&["agenti", "musica", "casa", "pc", "collegamenti"]);
+        utente[4].fissato = false;
+        utente[1].attivo = false;
+        let nuove = con_ospite(&utente, &con_musica(), "collegamenti", "pc");
+        assert_eq!(id_salvati(&nuove), ["agenti", "musica", "casa", "collegamenti", "pc"]);
+        assert_eq!(nuove.iter().map(|c| (c.fissato, c.attivo)).collect::<Vec<_>>(), [(true, true), (true, false), (true, true), (true, true), (true, true)]);
+        // Senza un ordine salvato si parte da quello predefinito.
+        assert_eq!(con_ospite(&[], &con_musica(), "collegamenti", "agenti"), config(&["collegamenti", "agenti", "musica", "casa", "pc"]));
+    }
+
+    /// Un ospite non fissato che stava più in alto scende accanto a chi ha ceduto: la sua tessera è la quarta.
+    #[test]
+    fn con_ospite_non_fissato_piu_in_alto() {
+        let moduli = crate::moduli::prove(6);
+        let mut utente = config(&["prova1", "prova2", "prova3", "prova4", "prova5", "prova6"]);
+        utente[1].fissato = false;
+        let nuove = con_ospite(&utente, &moduli, "prova2", "prova5");
+        let d = crate::moduli::panoramica::dividi_orologio(&Registro::con_moduli(&nuove, &moduli));
+        assert_eq!(d.tessere, ["prova1", "prova3", "prova4", "prova2"]);
+    }
+
+    /// I moduli di una versione più nuova, le loro chiavi e le voci senza id restano.
+    #[test]
+    fn con_ospite_conserva_gli_sconosciuti() {
+        let utente = salvate(serde_json::json!([
+            { "id": "agenti", "nuovo": 1 },
+            { "id": "futuro", "fissato": false, "attivo": false, "colore": "blu" },
+            { "b": 2 },
+            { "id": "casa" },
+            { "id": "pc" },
+            { "id": "collegamenti", "fissato": false, "link": [1] }
+        ]));
+        let nuove = con_ospite(&utente, &crate::moduli::di_f1(), "collegamenti", "pc");
+        assert_eq!(
+            serde_json::to_value(&nuove).unwrap(),
+            serde_json::json!([
+                { "id": "agenti", "fissato": true, "nuovo": 1 },
+                { "id": "futuro", "fissato": false, "attivo": false, "colore": "blu" },
+                { "id": "casa", "fissato": true },
+                { "id": "collegamenti", "fissato": true, "link": [1] },
+                { "id": "pc", "fissato": true },
+                { "id": "", "fissato": true, "b": 2 }
+            ])
+        );
+        // Chi non c'è non cambia niente.
+        assert_eq!(con_ospite(&utente, &crate::moduli::di_f1(), "mail", "pc"), utente);
+        assert_eq!(con_ospite(&utente, &crate::moduli::di_f1(), "casa", "mail"), utente);
     }
 
     /// G1, Task 1: la `misura` del riassunto arriva alla carta; senza, −1 (nessuna linea).

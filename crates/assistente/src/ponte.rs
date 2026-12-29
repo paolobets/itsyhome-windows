@@ -1860,12 +1860,18 @@ impl Ponte {
         }
         self.casa.aggiorna_config(|c| c.panoramica = scelta.into());
         // Il prestito è dell'Orologio e si decide aprendo il pannello (F6): scelta la Griglia, finisce.
+        let p = self.pannello.borrow().upgrade();
+        let posti = p.as_ref().map(con_moduli::Posti::di);
         let finito = self.registro.borrow_mut().usa_prestito(None);
-        if let Some(p) = self.pannello.borrow().upgrade() {
-            self.scrivi_panoramica(&p);
+        if let Some(p) = &p {
+            self.scrivi_panoramica(p);
         }
         if finito {
             self.moduli_scrivi();
+            // Il fuoco poteva essere su «in prestito», che non c'è più.
+            if let Some((p, posti)) = p.zip(posti) {
+                con_moduli::segui_ordine(&p, &posti);
+            }
         }
         // La voce che ti aspetta copre la prima riga solo nella Griglia (G0.2): con la modalità
         // nuova le carte coperte cambiano subito.
@@ -2646,6 +2652,12 @@ impl Ponte {
         p.on_corpo_carta(|modulo| {
             if let Some(ponte) = ponte() {
                 ponte.corpo_carta(&modulo);
+            }
+        });
+        // Il menu di «in prestito» (F6): «Tieni qui» o «Rimetti …».
+        p.on_prestito_scelto(|voce| {
+            if let Some(ponte) = ponte() {
+                ponte.prestito_scelto(&voce);
             }
         });
         // L'azione delicata di una carta: «tieni premuto» (ridisegno F5, Task 6). Il completato

@@ -8,7 +8,8 @@
 // Maiusc+Tab) girano intorno, Invio e Spazio attivano, → apre «Schermo» e ← lo chiude, Esc chiude un
 // livello per volta (prima il sottomenu, poi il menu) e il pannello resta. Il fuoco vero sta sulla
 // riga scelta (Narrator ne legge ruolo e nome) e, chiuso il menu, torna su «⋯». Un clic fuori
-// chiude il menu e basta. Nessun timer: il passaggio del mouse apre «Schermo» e un altro passaggio
+// chiude il menu e basta. Lo stesso menu, con altre voci, è quello di «in prestito» (F6).
+// Nessun timer: il passaggio del mouse apre «Schermo» e un altro passaggio
 // lo chiude.
 import { Tema, Movimento, Moto } from "tema.slint";
 import { Icone } from "icone.slint";
@@ -140,6 +141,16 @@ export component MenuScuro inherits Rectangle {
     // Il monitor con la spunta (posizione in `schermi`, -1 nessuno): il sottomenu aperto da tastiera
     // parte da lui.
     in property <int> schermo-scelto: -1;
+    // Il nome per Narrator.
+    in property <string> nome: "Menu Altre opzioni";
+    // Scelta una voce col mouse, il secondo clic di un doppio clic non tocca ciò che sta sotto (F6: la tessera
+    // appena tornata). Come i pulsanti della voce che ti aspetta (`Pulsante.chiede-movimento`): si aspetta che
+    // il puntatore si muova a pulsante alzato, senza timer.
+    in property <bool> para-doppio-clic;
+    property <bool> para;
+    property <bool> con-punto;
+    property <length> punto-x;
+    property <length> punto-y;
     // Il bordo destro e il bordo alto del menu, nelle coordinate di questo elemento (sotto «⋯»).
     in property <length> destra;
     in property <length> alto;
@@ -186,6 +197,7 @@ export component MenuScuro inherits Rectangle {
         fuoco-sotto = -1;
         fuoco = tastiera ? 0 : -1;
         cresciuto = false;
+        para = false;
         aperto = true;
         comparsa.running = true;
     }
@@ -243,6 +255,8 @@ export component MenuScuro inherits Rectangle {
             root.usato-mouse();
         }
         if (!voci[i].sotto) {
+            con-punto = false;
+            para = mouse && para-doppio-clic;
             scegli(voci[i].id);
         } else if (mouse) {
             // Col mouse il passaggio l'ha già aperto: il clic non lo richiude (si chiude con Esc,
@@ -296,9 +310,19 @@ export component MenuScuro inherits Rectangle {
     // Il clic fuori chiude il menu (spento a menu chiuso: lascia passare i clic agli elementi sotto).
     // A menu aperto si tiene anche la rotella: non cambia il layout né scorre le sessioni sotto.
     TouchArea {
-        enabled: root.aperto;
+        enabled: root.aperto || root.para;
         pointer-event(evento) => {
-            if (evento.kind == PointerEventKind.down) {
+            if (!root.aperto) {
+                // Slint manda dopo ogni rilascio un movimento finto nello stesso punto: non conta.
+                let mosso = evento.kind == PointerEventKind.move && !self.pressed;
+                if (mosso && root.con-punto && (abs(self.mouse-x - root.punto-x) > 0.5px || abs(self.mouse-y - root.punto-y) > 0.5px)) {
+                    root.para = false;
+                } else if (mosso || evento.kind == PointerEventKind.up) {
+                    root.punto-x = self.mouse-x;
+                    root.punto-y = self.mouse-y;
+                    root.con-punto = true;
+                }
+            } else if (evento.kind == PointerEventKind.down) {
                 root.usato-mouse();
                 root.chiudi();
             }
@@ -312,8 +336,7 @@ export component MenuScuro inherits Rectangle {
         x: root.destra - self.width;
         y: root.alto;
         width: root.larghezza-menu;
-        // Le righe più il filo di «Esci» (9 px, sempre l'ultima voce) e il margine sopra e sotto.
-        height: root.voci.length * root.altezza-riga + 9px + 2 * root.margine;
+        height: colonna.preferred-height;
         background: Tema.menu-fondo;
         border-radius: Tema.raggio-menu;
         border-width: Tema.filo-1;
@@ -328,7 +351,7 @@ export component MenuScuro inherits Rectangle {
 
         // Narrator: un gruppo col nome del pulsante che l'ha aperto.
         accessible-role: groupbox;
-        accessible-label: "Menu Altre opzioni";
+        accessible-label: root.nome;
 
         // I clic sul fondo del menu non arrivano al «fuori».
         TouchArea { }

@@ -80,7 +80,8 @@ export { SchedaBarraUi, PulsanteUi, VoceAttesaUi, RisultatoUi }
 
 // Zona del pannello col fuoco da tastiera (`dock`: le schede della barra). I filtri dei Comandi non
 // sono una zona: sono il lato 0 del contenuto (`comandi-lato`, pre-flight C4).
-enum Zona { silenzio, attesa, contenuto, dock, ricerca, volume, menu }
+// `prestito`: il menu di «in prestito» è aperto (F6); chiuso, si torna al contenuto, sul suo pulsante.
+enum Zona { silenzio, attesa, contenuto, dock, ricerca, volume, menu, prestito }
 
 export component Pannello inherits Window {
     in property <UmoreUi> umore: UmoreUi.tranquillo;
@@ -137,6 +138,12 @@ export component Pannello inherits Window {
     // il modulo che ha la quarta tessera in prestito (F6; −1 nessuno).
     in property <[int]> tessere: [0, 1, 2, 3];
     in property <int> ospite: -1;
+    // Il pulsante «in prestito» e il suo menu, scritti da Rust: il nome per Narrator, le voci, quella scelta e,
+    // come per «⋯», la prossima riga che comincia con una lettera.
+    in property <string> prestito-nome;
+    in property <[VoceMenuUi]> voci-prestito;
+    callback prestito-scelto(string);
+    callback cerca-iniziale-prestito(string, int) -> int;
     in property <[CompattoUi]> compatti;
     in property <string> compatti-altri;
     in property <string> compatti-altri-nome;
@@ -787,7 +794,9 @@ export component Pannello inherits Window {
             return;
         }
         ricerca-da-pulsante = tastiera;
-        ricerca-nel-cambio = panoramica-el.in-cambio;
+        // Col menu di «in prestito» aperto il suo pulsante riprenderebbe il fuoco al campo.
+        ricerca-nel-cambio = panoramica-el.in-cambio || menu-prestito.aperto;
+        chiudi-menu-prestito();
         testo-ricerca = iniziale;
         risultato-scelto = 0;
         ricerca-aperta = true;
@@ -854,6 +863,29 @@ export component Pannello inherits Window {
             } else {
                 sposta-fuoco-voce(persa ? bersaglio-iniziale() : carta);
             }
+        }
+    }
+
+    // Il menu di «in prestito» (F6). Chiuso senza scelta, il fuoco torna al pulsante. La zona è la sua: sotto un
+    // menu aperto le voci che arrivano non muovono il fuoco, come con «⋯».
+    function apri-menu-prestito(tastiera: bool) {
+        if (vista != "panoramica" || !panoramica-el.prestito-c-e) {
+            return;
+        }
+        chiudi-ricerca();
+        if (menu-scuro.aperto) {
+            menu-scuro.chiudi();
+        }
+        fuoco = Bersagli.prestito;
+        zona = Zona.prestito;
+        da-tastiera = tastiera;
+        menu-prestito.apri(tastiera);
+    }
+
+    // Anche da Rust: il prestito è finito.
+    public function chiudi-menu-prestito() {
+        if (menu-prestito.aperto) {
+            menu-prestito.chiudi();
         }
     }
 
@@ -1635,6 +1667,10 @@ export component Pannello inherits Window {
             if (!ctrl) {
                 tutte-le-app-scelta();
             }
+        } else if (fuoco == Bersagli.prestito) {
+            if (!ctrl) {
+                apri-menu-prestito(true);
+            }
         }
     }
 
@@ -2107,6 +2143,7 @@ export component Pannello inherits Window {
     }
 
     function vai(v: string) {
+        chiudi-menu-prestito();
         // La vista che se ne va (con «In attesa»; «Indietro» non c'è più) può avere l'elemento col fuoco:
         // distrutto lui, il pannello resterebbe senza fuoco e senza tastiera. Il fuoco passa prima
         // a `tasti`; l'elemento scelto nella vista nuova lo riprende da sé (`Fuoco`). Le schede restano.
@@ -2114,7 +2151,8 @@ export component Pannello inherits Window {
             tasti.focus();
         }
         if (vista == "panoramica") {
-            fuoco-lasciato = zona == Zona.contenuto ? fuoco : -1;
+            // Da «in prestito» si torna alla sua tessera.
+            fuoco-lasciato = zona != Zona.contenuto ? -1 : fuoco == Bersagli.prestito ? 2 * ospite : fuoco;
         }
         vista = v;
         // Nella Panoramica il fuoco riparte dal bersaglio iniziale della voce che ti aspetta (di
@@ -2214,6 +2252,7 @@ export component Pannello inherits Window {
     function apri-menu(tastiera: bool) {
         // Un solo livello prende i tasti: il velo della ricerca si chiude prima.
         chiudi-ricerca();
+        chiudi-menu-prestito();
         zona = Zona.menu;
         da-tastiera = tastiera;
         root.menu();
@@ -2567,9 +2606,9 @@ export component Pannello inherits Window {
         accessible-role: groupbox;
         accessible-label: "Pannello di ItsyHome";
         capture-key-pressed(evento) => {
-            // Menu «⋯» aperto: i tasti sono suoi (Esc chiude solo lui, un livello alla volta). Le
-            // combinazioni con Alt, Ctrl o Win restano al sistema.
-            if (menu-scuro.aperto) {
+            // Un menu aperto («⋯» o «in prestito», mai insieme): i tasti sono suoi (Esc chiude solo lui, un
+            // livello alla volta). Le combinazioni con Alt, Ctrl o Win restano al sistema.
+            if (menu-scuro.aperto || menu-prestito.aperto) {
                 if (evento.modifiers.alt || evento.modifiers.control || evento.modifiers.meta) {
                     return reject;
                 }
@@ -2578,7 +2617,11 @@ export component Pannello inherits Window {
                     return accept;
                 }
                 da-tastiera = true;
-                menu-scuro.tasto(evento.text, evento.modifiers.shift);
+                if (menu-scuro.aperto) {
+                    menu-scuro.tasto(evento.text, evento.modifiers.shift);
+                } else {
+                    menu-prestito.tasto(evento.text, evento.modifiers.shift);
+                }
                 return accept;
             }
             // Il giro di benvenuto: niente ricerca, niente barra, niente «Indietro» del pannello.
@@ -2849,6 +2892,9 @@ export component Pannello inherits Window {
                     anello-avvisi: da-tastiera && zona == Zona.attesa;
                     tessere: root.tessere;
                     ospite: root.ospite;
+                    prestito-nome: root.prestito-nome;
+                    prestito-aperto: menu-prestito.aperto;
+                    prestito-premuto(narratore) => { apri-menu-prestito(narratore); }
                     compatti: root.compatti;
                     compatti-altri: root.compatti-altri;
                     compatti-altri-nome: root.compatti-altri-nome;
@@ -3628,6 +3674,28 @@ export component Pannello inherits Window {
                     } else {
                         tasti.focus();
                     }
+                }
+            }
+
+            // Il menu di «in prestito» (F6): sotto il pulsante, a filo della tessera.
+            menu-prestito := MenuScuro {
+                x: 0;
+                y: 0;
+                width: parent.width;
+                height: parent.height;
+                nome: "Menu In prestito";
+                para-doppio-clic: true;
+                voci: root.voci-prestito;
+                destra: root.centro-x + panoramica-el.prestito-destra;
+                alto: root.centro-y + panoramica-el.prestito-sotto + 4px;
+                anello: da-tastiera;
+                scelta(id) => { root.prestito-scelto(id); }
+                usato-mouse => { da-tastiera = false; }
+                cerca-iniziale(lettera, sotto, da) => { return root.cerca-iniziale-prestito(lettera, da); }
+                // Il pulsante chiede il fuoco da sé quando la zona torna al contenuto.
+                rilascia-fuoco => {
+                    tasti.focus();
+                    zona = Zona.contenuto;
                 }
             }
 

@@ -10,13 +10,13 @@
 // Il fuoco da tastiera è un numero (`fuoco`) che il pannello muove con Tab (l'ordine lo calcola
 // Rust, `moduli::panoramica::ordine_tab`): `2k` il corpo della carta del modulo k, `2k + 1` il
 // suo bottone d'azione, 100/101/102 «Nega», l'altro pulsante e «+N» della voce, 350–352 i compatti
-// e 360 «Tutte le app» della fascia (G0.3). Le costanti sono
+// e 360 «Tutte le app» della fascia (G0.3), 370 «in prestito» (F6). Le costanti sono
 // le stesse di `panoramica.rs` (un test le confronta). I bersagli sono posti fissi, mai dentro `if`/`for`: un
 // elemento distrutto col fuoco addosso lascerebbe il pannello senza tastiera.
 import { Tema, Movimento, Moto } from "../tema.slint";
 import { Anello, EtichettaMono, Fuoco, PulsanteTesto } from "../componenti.slint";
 import { Icone } from "../icone.slint";
-import { CompattoUi, ModuloUi, VoceAttesaUi, LivelloUi } from "../voci.slint";
+import { CompattoUi, ModuloUi, TonoModuloUi, VoceAttesaUi, LivelloUi } from "../voci.slint";
 import { CartaVista, Posto } from "carta.slint";
 import { VoceInAttesa } from "voce.slint";
 
@@ -41,6 +41,8 @@ export global Bersagli {
     out property <int> compatto: 350;
     out property <int> compatti: 3;
     out property <int> tutte: 360;
+    // «in prestito» sulla quarta tessera (F6).
+    out property <int> prestito: 370;
 }
 
 // L'ora grande (Inter 700 96): cinque celle ferme, ognuna larga come la cifra più larga («0»,
@@ -126,6 +128,49 @@ component Compatto inherits Rectangle {
     area := TouchArea {
         mouse-cursor: pointer;
         clicked => { root.premuto(); }
+    }
+
+    Fuoco { chiede: root.chiede-fuoco; }
+
+    if root.anello: Anello { raggio: root.height / 2; }
+}
+
+// «in prestito» (F6, D11): sulla quarta tessera al posto della capsula, nel colore del tono dell'ospite. È il
+// pulsante del menu «Tieni qui» / «Rimetti …». Assente: largo 0 e invisibile (il posto resta nel pool).
+component Prestito inherits Rectangle {
+    in property <bool> presente;
+    in property <string> nome;
+    in property <TonoModuloUi> tono;
+    in property <bool> aperto;
+    in property <bool> chiede-fuoco;
+    in property <bool> anello;
+    // Col mouse (falso) o da Narrator (vero).
+    callback premuto(bool);
+
+    visible: root.presente;
+    width: root.presente ? testo-el.preferred-width + 16px : 0px;
+    height: 32px;
+    border-radius: self.height / 2;
+    background: area.has-hover || root.aperto ? Tema.g3 : transparent;
+    accessible-role: button;
+    accessible-label: root.nome;
+    accessible-expandable: true;
+    accessible-expanded: root.aperto;
+    accessible-action-default => { root.premuto(true); }
+
+    testo-el := Text {
+        x: 8px;
+        height: parent.height;
+        text: "in prestito";
+        font-size: Tema.testo-piccolo;
+        color: Tema.colore-tono(root.tono);
+        vertical-alignment: center;
+        accessible-role: none;
+    }
+
+    area := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.premuto(false); }
     }
 
     Fuoco { chiede: root.chiede-fuoco; }
@@ -326,6 +371,14 @@ export component Panoramica inherits Rectangle {
     // tessera in prestito (F6; −1 nessuno).
     in property <[int]> tessere: [0, 1, 2, 3];
     in property <int> ospite: -1;
+    // Il pulsante «in prestito»: il nome per Narrator, se il suo menu è aperto (lo tiene il pannello), se c'è, e
+    // dove va il menu: sotto di lui, a filo del bordo destro della tessera.
+    in property <string> prestito-nome;
+    in property <bool> prestito-aperto;
+    out property <bool> prestito-c-e: root.orologio && root.ospite >= 0 && carte == Bersagli.per-riga && root.tessere[3] == root.ospite;
+    out property <length> prestito-destra: p3.x + p3.width;
+    out property <length> prestito-sotto: prestito-el.y + prestito-el.height;
+    callback prestito-premuto(bool);
     in property <[CompattoUi]> compatti;
     in property <string> compatti-altri;
     in property <string> compatti-altri-nome;
@@ -615,7 +668,7 @@ export component Panoramica inherits Rectangle {
                 azione-sempre: root.orologio;
                 presente: root.carte > 3;
                 modulo: root.moduli[self.k];
-                in-prestito: root.orologio && self.k == root.ospite;
+                largo-prestito: prestito-el.width;
                 attiva: root.attiva;
                 ferma: root.in-cambio || root.trattieni;
                 tieni-premuto(k) => { return root.tieni-premuto(k); }
@@ -625,6 +678,18 @@ export component Panoramica inherits Rectangle {
                 anello: root.anello;
                 scelta(id) => { root.scelta(id); }
                 ripara(id) => { root.ripara(id); }
+            }
+            // Sopra la quarta tessera: il testo sta dov'era la capsula, a 14 px dal bordo e in riga col nome.
+            prestito-el := Prestito {
+                x: p3.x + p3.width - 6px - self.width;
+                y: p3.y + 5px;
+                presente: root.prestito-c-e;
+                nome: root.prestito-nome;
+                tono: root.moduli[root.ospite].tono;
+                aperto: root.prestito-aperto;
+                chiede-fuoco: self.presente && !root.trattieni && root.fuoco == Bersagli.prestito;
+                anello: self.presente && root.anello && root.fuoco == Bersagli.prestito;
+                premuto(narratore) => { root.prestito-premuto(narratore); }
             }
             // La seconda riga (G0.2, da 5 moduli in su): quattro posti fissi come i primi, sotto la prima
             // riga e allineati a sinistra con lei; mai coperti dalla voce.
