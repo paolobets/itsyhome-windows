@@ -303,6 +303,9 @@ impl Ponte {
         if p.get_scheda_attiva() != schede.attiva {
             p.set_scheda_attiva(schede.attiva);
         }
+        if p.get_vista_senza_scheda() != schede.senza_scheda {
+            p.set_vista_senza_scheda(schede.senza_scheda);
+        }
         riscritte
     }
 

@@ -186,6 +186,8 @@ export component Pannello inherits Window {
     // La scheda accesa (−1: nessuna), scritta da Rust con le schede: la pagina di un modulo che non ne ha una
     // accende «Tutte le app», se c'è.
     in property <int> scheda-attiva;
+    // La vista è la pagina di un modulo che non ha una scheda (oltre i primi sei): la scrive Rust con le schede.
+    in property <bool> vista-senza-scheda;
     // La rotella sul pulsante del volume (impostazione «volume con la rotella», solo Windows).
     in property <bool> rotella-volume;
     // I moduli per le carte della Panoramica (ridisegno F1), nell'ordine del registro, e il tono
@@ -674,10 +676,15 @@ export component Pannello inherits Window {
             : schede[4].id == v ? 4 : schede[5].id == v ? 5 : schede[6].id == v ? 6 : schede[7].id == v ? 7 : -1;
     }
 
-    // Da che parte entra una vista: la Panoramica è la prima, la Coda e HIRIS le stanno accanto, un modulo
-    // senza scheda viene dopo l'ultima.
-    pure function posizione(v: string) -> int {
-        return v == "panoramica" ? 0 : scheda-di(v) >= 0 ? scheda-di(v) : v == "coda" || v == "hiris" ? 1 : schede.length;
+    // La scheda della Panoramica come si vede adesso: con la Griglia di passaggio è «Tutte le app», se c'è.
+    pure function scheda-panoramica() -> int {
+        return griglia-di-passaggio ? max(0, scheda-di("tutte")) : 0;
+    }
+
+    // Da che parte entra la vista di adesso: la Panoramica è la prima, un modulo senza scheda viene dopo
+    // l'ultima, e quelle che non sono moduli (Coda, HIRIS, giro di benvenuto) stanno accanto alla Panoramica.
+    pure function posizione() -> int {
+        return scheda-di(vista) >= 0 ? scheda-di(vista) : vista-senza-scheda ? schede.length : vista == "panoramica" ? 0 : 1;
     }
 
     // L'uscita audio sparisce col fuoco sul volume: il fuoco va al vicino (la ricerca), non si perde.
@@ -696,12 +703,13 @@ export component Pannello inherits Window {
     }
 
     changed vista => {
+        // Prima di `posizione`: Rust riscrive qui le schede e `vista-senza-scheda` per la vista nuova.
         root.vista-cambiata();
         // Il velo non sopravvive a un cambio di pagina (da una scheda, da Rust): fuoco compreso.
         if (ricerca-aperta) {
             chiudi-ricerca();
         }
-        let nuova = posizione(vista);
+        let nuova = posizione();
         if (nuova != posizione-prec) {
             // Prima il punto di partenza, senza animazione (`in-arrivo` falso = 0 ms); poi, 16 ms
             // dopo, l'arrivo animato.
@@ -2090,7 +2098,7 @@ export component Pannello inherits Window {
         } else if (puo-tornare-al-filtro) {
             torna-al-filtro-iniziale();
         } else if (vista != "panoramica") {
-            fuoco-dock = 0;
+            fuoco-dock = scheda-panoramica();
             vai("panoramica");
             if (fuoco-lasciato >= 0 && (voce-mostrata || carta-c-e(floor(fuoco-lasciato / 2)))) {
                 // Una pagina senza niente da scegliere aveva passato la tastiera alla barra.
@@ -2460,7 +2468,7 @@ export component Pannello inherits Window {
             // Sul filtro lo sceglie; su un gruppo lo apre o lo chiude (il fuoco resta lì); su una
             // riga con una destinazione porta alla pagina.
             if (righe-coda.length == 0 && filtri-coda.length == 0) {
-                fuoco-dock = 0;
+                fuoco-dock = scheda-panoramica();
                 vai("panoramica");
             } else if (coda-aperta-valida) {
                 coda-permesso.tasto(Key.Return, false);
@@ -2485,7 +2493,7 @@ export component Pannello inherits Window {
             attiva-agenda();
         } else if (vista == "hiris") {
             // L'unico bersaglio è «Torna alla Panoramica».
-            fuoco-dock = 0;
+            fuoco-dock = scheda-panoramica();
             vai("panoramica");
         }
     }
@@ -3098,7 +3106,7 @@ export component Pannello inherits Window {
                     con-fuoco: da-tastiera && zona == Zona.contenuto && vista == "hiris";
                     torna => {
                         da-tastiera = false;
-                        fuoco-dock = 0;
+                        fuoco-dock = scheda-panoramica();
                         vai("panoramica");
                     }
                 }
@@ -3147,7 +3155,7 @@ export component Pannello inherits Window {
                     }
                     torna => {
                         da-tastiera = false;
-                        fuoco-dock = 0;
+                        fuoco-dock = scheda-panoramica();
                         vai("panoramica");
                     }
                 }

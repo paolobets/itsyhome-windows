@@ -5307,8 +5307,11 @@ mod accessibilita {
         use slint::platform::Key;
         type Ingresso<'a> = &'a dyn Fn(&Ponte, &Pannello);
         let carta: Ingresso = &|_, p| {
-            let nome = p.get_moduli().row_data(7).expect("l'ottavo").narratore;
-            elemento(p, &nome).invoke_accessible_default_action();
+            for _ in 0..8 {
+                tasto(p, Key::Tab);
+            }
+            assert_eq!(carta_col_fuoco(p), Some(7));
+            tasto(p, Key::Return);
         };
         let compatto: Ingresso = &|ponte, p| {
             ponte.tono_di_prova("prova8", Tono::Attivo);
@@ -5355,8 +5358,102 @@ mod accessibilita {
             assert_eq!((p.get_vista().as_str(), p.get_scarto_contenuto()), ("panoramica", -26.0), "{nome}: indietro");
             assert_eq!(p.get_scheda_attiva(), 0, "{nome}");
             fine_arrivo();
-            tasto(&p, Key::Tab);
-            assert_ne!(etichetta_col_fuoco(&p), "", "{nome}: il fuoco non si perde");
+            // Dalla carta il fuoco torna lì. Aprendo dal pannello la tastiera era passata alla barra (la pagina
+            // di prova non ha niente da scegliere): resta sulla scheda accesa. La ricerca e la pillola la
+            // lasciano al contenuto: il fuoco è al pannello e Tab parte dalla prima carta.
+            match nome {
+                "carta" => assert_eq!(carta_col_fuoco(&p), Some(7), "la carta da cui si era usciti"),
+                "compatto" | "coda" => assert_eq!(etichetta_col_fuoco(&p), "Panoramica, scheda 1 di 7", "{nome}"),
+                _ => {
+                    assert!(fuoco_su_tasti(&p), "{nome}: il fuoco è su «{}»", etichetta_col_fuoco(&p));
+                    tasto(&p, Key::Tab);
+                    assert_eq!(carta_col_fuoco(&p), Some(0), "{nome}");
+                }
+            }
+        }
+    }
+
+    /// Dal giro di benvenuto a un permesso (Agenti o la Coda) e ritorno il contenuto non scorre: il giro sta
+    /// accanto alla Panoramica, come la Coda. Verso un'altra pagina entra da destra.
+    #[test]
+    fn dal_giro_ai_permessi_niente_scorrimento() {
+        for modo in ["griglia", "orologio"] {
+            let (_spegni, ponte, _pillola, _cartella) = crate::ponte::test::ponte_di_prova();
+            let f1 = crate::moduli::registro::Registro::con_moduli(&[], &crate::moduli::di_f1());
+            let p = dal_ponte(&ponte, modo, Some(f1));
+            p.set_vista("benvenuto".into());
+            fine_arrivo();
+            for vista in ["agenti", "benvenuto", "coda", "benvenuto"] {
+                p.set_vista(vista.into());
+                avanza(0);
+                assert_eq!(p.get_scarto_contenuto(), 0.0, "{modo}: verso «{vista}»");
+                fine_arrivo();
+            }
+            p.set_vista("casa".into());
+            avanza(0);
+            assert_eq!(p.get_scarto_contenuto(), 26.0, "{modo}: Casa entra da destra");
+        }
+    }
+
+    /// Backspace verso la Griglia di passaggio, col fuoco nella barra: va sulla scheda accesa, e Invio non
+    /// riporta all'Orologio. Senza «Tutte le app» (cinque moduli) è la Panoramica.
+    #[test]
+    fn backspace_verso_la_griglia_di_passaggio() {
+        use slint::platform::Key;
+        for (n, accesa, nome) in [(7, 7, "Tutte le app, 7 moduli"), (5, 0, "Panoramica, scheda 1 di 6")] {
+            let (_spegni, ponte, _pillola, _cartella) = crate::ponte::test::ponte_di_prova();
+            let p = orologio_dal_ponte(&ponte, Some(registro_prove(n, &[])));
+            tutte_nella_fascia(&p, n).invoke_accessible_default_action();
+            fine_arrivo();
+            for _ in 0..30 {
+                if etichetta_col_fuoco(&p).starts_with("Prova 1, scheda") {
+                    break;
+                }
+                tasto(&p, Key::Tab);
+            }
+            tasto(&p, Key::Return);
+            fine_arrivo();
+            assert_eq!(p.get_vista(), "prova1");
+            tasto(&p, Key::Backspace);
+            fine_arrivo();
+            assert_eq!((p.get_vista().as_str(), p.get_panoramica_mostrata(), p.get_scheda_attiva()), ("panoramica", 0, accesa));
+            assert_eq!(etichetta_col_fuoco(&p), nome);
+            if n == 7 {
+                tasto(&p, Key::Return);
+                fine_arrivo();
+                assert_eq!(p.get_panoramica_mostrata(), 0, "resta la Griglia di passaggio");
+            }
+        }
+    }
+
+    /// Il totale di «Tutte le app» sfuma mentre il nome compare o se ne va, mai uno sopra l'altro interi; col
+    /// movimento ridotto cambia di colpo.
+    #[test]
+    fn il_totale_sfuma_col_nome() {
+        let opacita = |p: &Pannello| {
+            ElementHandle::find_by_element_id(p, "SchedaBarra::totale").next().map_or(-1.0, |e| e.computed_opacity())
+        };
+        for ridotto in [false, true] {
+            let (_spegni, ponte, _pillola, _cartella) = crate::ponte::test::ponte_di_prova();
+            let p = orologio_dal_ponte(&ponte, Some(registro_prove(7, &[])));
+            p.global::<crate::Movimento>().set_ridotto(ridotto);
+            fine_arrivo();
+            assert_eq!(opacita(&p), 1.0, "a riposo il totale si vede");
+            for (accesa, fine) in [(true, 0.0), (false, 1.0)] {
+                let scheda = if accesa { tutte_nella_barra(&p, 7) } else { elemento(&p, "Panoramica, scheda 1 di 7") };
+                scheda.invoke_accessible_default_action();
+                slint::platform::update_timers_and_animations();
+                opacita(&p);
+                avanza(80);
+                let a_meta = opacita(&p);
+                if ridotto {
+                    assert_eq!(a_meta, fine, "accesa {accesa}: di colpo");
+                } else {
+                    assert!(a_meta > 0.0 && a_meta < 1.0, "accesa {accesa}: {a_meta}");
+                }
+                avanza(200);
+                assert_eq!(opacita(&p), fine, "accesa {accesa}");
+            }
         }
     }
 
@@ -5461,6 +5558,16 @@ mod accessibilita {
         ponte.scrivi_schede(&p);
         lascia_girare(&p);
         assert_eq!((p.get_schede().row_count(), etichetta_col_fuoco(&p).as_str()), (7, "Prova 6, scheda 7 di 7"));
+
+        // Ripremuta stando a pagina 2: ci si resta.
+        let p = orologio_dal_ponte(&ponte, Some(registro_prove(12, &[])));
+        tutte_nella_barra(&p, 12).invoke_accessible_default_action();
+        assert_eq!(stato(&p), griglia);
+        volta_pagina(&p, Key::PageDown);
+        assert_eq!(pagine_dette(&p), ["Pagina 2 di 2"]);
+        tutte_nella_barra(&p, 12).invoke_accessible_default_action();
+        assert_eq!(stato(&p), griglia);
+        assert_eq!((pagine_dette(&p), posti(&p).len()), (vec!["Pagina 2 di 2".to_owned()], 4));
     }
 
     /// Con otto schede, ognuna accesa a turno (e nessuna), la barra sta fra ricerca e volume.

@@ -355,12 +355,14 @@ export component SchedaBarra inherits Rectangle {
     }
 
     // «Tutte le app» a riposo: il totale accanto all'icona (`geometria_schede` gli fa posto). Narrator lo
-    // legge nel nome.
-    if root.scheda.conteggio != "" && !root.attiva: EtichettaMono {
+    // legge nel nome. Sfuma all'inverso del nome, che accendendosi ne prende il posto.
+    if root.scheda.conteggio != "": totale := EtichettaMono {
         x: 35px;
         height: root.height;
         text: root.scheda.conteggio;
         color: Tema.testo-2;
+        opacity: root.attiva ? 0 : 1;
+        animate opacity { duration: Movimento.ridotto ? 0ms : 160ms; }
         vertical-alignment: center;
     }
 

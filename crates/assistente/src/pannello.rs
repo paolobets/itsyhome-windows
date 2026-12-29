@@ -139,10 +139,11 @@ pub fn icona(nome: &str) -> Image {
     })
 }
 
-/// Le schede della barra e quella accesa (−1: nessuna).
+/// Le schede della barra, quella accesa (−1: nessuna) e se la vista è la pagina di un modulo che non ne ha una.
 pub(crate) struct Schede {
     pub voci: Vec<SchedaBarraUi>,
     pub attiva: i32,
+    pub senza_scheda: bool,
 }
 
 /// Le schede della barra con la vista `vista` aperta: la Panoramica (la schermata principale) e poi i
@@ -167,10 +168,12 @@ pub(crate) fn schede_ui(registro: &Registro, vista: &str, salvata: ModoPanoramic
     let contate = voci.len();
     let conteggio = (salvata == ModoPanoramica::Orologio && con_pagina().count() > MODULI_DOCK).then(|| ordine.len().to_string());
     let tutte = conteggio.is_some().then_some(contate);
+    let della_vista = voci.iter().position(|v| v.0 == vista);
+    let senza_scheda = della_vista.is_none() && registro.ha_pagina(vista);
     let attiva = if vista == "panoramica" && di_passaggio {
         tutte.or(Some(0))
     } else {
-        voci.iter().position(|v| v.0 == vista).or(tutte.filter(|_| registro.ha_pagina(vista)))
+        della_vista.or(tutte.filter(|_| senza_scheda))
     };
     if tutte.is_some() {
         voci.push((TUTTE, "Tutte le app", "TUTTE LE APP".to_owned(), TUTTE, Tono::Calmo));
@@ -196,7 +199,7 @@ pub(crate) fn schede_ui(registro: &Registro, vista: &str, salvata: ModoPanoramic
             }
         })
         .collect();
-    Schede { voci, attiva: attiva.map_or(-1, |i| i as i32) }
+    Schede { voci, attiva: attiva.map_or(-1, |i| i as i32), senza_scheda }
 }
 
 /// L'ora «09:45» nel pannello: la stringa (riga alta, Narrator) e le sue cifre divise per l'ora
