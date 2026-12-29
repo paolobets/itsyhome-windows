@@ -566,6 +566,38 @@ pub(crate) mod test {
         assert!(ospite(&apri()));
     }
 
+    /// F6: a pannello chiuso, «Archivia» e «Apri» dalla pillola tolgono l'ultima voce di un'Agenda già guardata.
+    /// Il suo riassunto si calcola lì dentro, mentre la voce se ne va.
+    #[test]
+    fn prestito_visto_e_voce_tolta_dalla_pillola() {
+        for (pulsante, aperti) in [(PULSANTE_HO_CAPITO, 0), (PULSANTE_APRI_EVENTO, 1)] {
+            let s = prova(COLLEGATO);
+            s.p.casa().aggiorna_config(|c| c.panoramica = "orologio".into());
+            s.p.pannello_chiuso();
+            let t = s.adesso.get();
+            s.legge(t, vec![ore("uno", "Riunione SAL", t + 3600, 30), ore("due", "Consegna", t + 3900, 30)]);
+            s.sveglia(t + 50 * 60);
+            let p = crate::Pannello::new().unwrap();
+            s.p.riempi(&p);
+            s.p.pannello_aperto(&p);
+            p.set_vista("agenda".into());
+            s.p.vista_cambiata(&p);
+            s.p.pannello_chiuso();
+            // La seconda voce arriva da chiuso, prima che la prima finisca: l'Agenda resta guardata, e in pillola
+            // c'è lei (la prima, vista nel pannello, non la allarga più).
+            s.sveglia(t + 56 * 60);
+            s.sveglia(t + 3600);
+            let voci = s.voci();
+            assert_eq!((voci.len(), s.p.registro().visti()), (1, vec!["agenda"]));
+            assert_eq!(s.p.mostrato.borrow().as_ref().and_then(|v| v.voce_allargata().map(str::to_owned)).as_ref(), Some(&voci[0].0));
+            crate::ponte::con_claude::test::armato(&s.p);
+            s.p.azione_pillola(&voci[0].0, pulsante);
+            assert!(s.voci().is_empty(), "{pulsante}");
+            assert!(s.p.registro().visti().is_empty(), "{pulsante}");
+            assert_eq!(s.aperti.borrow().len(), aperti, "{pulsante}: il browser finto");
+        }
+    }
+
     /// Dalla lettura alla carta, alla pillola e alla voce; la sveglia dei moduli fa il resto.
     #[test]
     fn dalla_lettura_alla_voce() {

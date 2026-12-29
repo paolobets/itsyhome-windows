@@ -1283,8 +1283,7 @@ mod test {
 
     /// Il ponte con `n` moduli di prova e l'Orologio salvato, a pannello chiuso.
     fn orologio_chiuso(ponte: &super::Ponte, n: usize) {
-        ponte.usa_registro(crate::moduli::registro::Registro::con_moduli(&[], &crate::moduli::prove(n)));
-        ponte.casa().aggiorna_config(|c| c.panoramica = "orologio".into());
+        orologio_coi_veri(ponte, &crate::moduli::prove(n));
     }
 
     /// Chiude il pannello e lo riapre.

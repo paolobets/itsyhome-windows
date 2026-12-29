@@ -863,6 +863,7 @@ pub(crate) mod test {
     fn ricalcolo_della_misura_solo_se_visibile() {
         let (_s, p, _pillola, _d) = ponte_di_prova();
         let _fatti = con_musica(&p);
+        p.pannello_chiuso();
         let s = Duration::from_secs;
         p.musica_letta(Some(LetturaMedia { tempo: Some((s(50), s(200))), ..lettura("Yellow", Riproduzione::Suona) }));
         assert!(!p.sveglia_misura.running(), "pannello chiuso");

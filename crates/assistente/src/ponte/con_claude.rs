@@ -3066,7 +3066,7 @@ pub(crate) mod test {
     }
 
     /// «Consenti» armato: è passato il tempo dall'ultimo cambio della voce mostrata.
-    fn armato(p: &Ponte) {
+    pub(crate) fn armato(p: &Ponte) {
         p.claude_armamento.borrow().dal.set(Instant::now());
     }
 
@@ -3642,6 +3642,7 @@ pub(crate) mod test {
     #[test]
     fn pannello_che_si_apre_durante_la_guardia_conta_un_armamento() {
         let (_s, p, _pillola, _d) = ponte_di_prova();
+        p.pannello_chiuso();
         armato(&p);
         p.metti_voce(voce_di_prova("casa.blocco", Fonte::Casa, Livello::Bloccante, false), false);
         assert!(p.claude_armamento.borrow().dal.get() > Instant::now(), "dal spostato a pannello chiuso");
