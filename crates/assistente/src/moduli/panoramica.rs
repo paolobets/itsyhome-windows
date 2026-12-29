@@ -244,7 +244,7 @@ fn naviga_orologio(c: &Composizione, tessere: &[usize], attuale: i32, gesto: Ges
         Gesto::Giu if !(0..ID_NEGA).contains(&attuale) => corpo(Some(tessere_presenti(c, tessere).next()?)),
         _ => return None,
     };
-    Some(Salto { pagina: c.pagina, fuoco })
+    Some(Salto { pagina: 0, fuoco })
 }
 
 fn naviga_griglia(c: &Composizione, attuale: i32, gesto: Gesto) -> Option<Salto> {
@@ -267,10 +267,12 @@ fn naviga_griglia(c: &Composizione, attuale: i32, gesto: Gesto) -> Option<Salto>
             if let Some(id) = accanto(c, attuale, avanti) {
                 return resta(id);
             }
-            // La pagina si volta solo dall'ultimo (→) o dal primo (←) fra voce e carte.
+            // La pagina si volta solo dall'ultimo (→) o dal primo (←) fra voce e carte; ← anche
+            // dalla prima carta, che con la voce ha «N in attesa ›» fra sé e lei.
             let mut bersagli = ordine_tab(c).into_iter().filter(|&id| voce_o_carta(id));
             let capo = if avanti { bersagli.next_back() } else { bersagli.next() };
-            if capo != Some(attuale) {
+            let prima_carta = !avanti && raggiungibili(c, pagina).first().is_some_and(|&k| attuale == corpo(Some(k)));
+            if capo != Some(attuale) && !prima_carta {
                 return None;
             }
             let pagina = volta(avanti)?;
@@ -305,7 +307,7 @@ fn naviga_griglia(c: &Composizione, attuale: i32, gesto: Gesto) -> Option<Salto>
                 if carte.len() <= PER_RIGA {
                     return Some(Salto { pagina: nuova, fuoco: -1 });
                 }
-                i = (PER_RIGA + i % PER_RIGA).min(carte.len() - 1);
+                i = (PER_RIGA + i).min(carte.len() - 1);
             }
             Some(Salto { pagina: nuova, fuoco: corpo(Some(carte.start + i)) })
         }
@@ -796,10 +798,16 @@ mod test {
         assert_eq!(naviga(&p1, ID_NEGA, Sinistra), salto(0, 14));
         assert_eq!(naviga(&p1, ID_CONSENTI, Destra), None, "non c'è una pagina 3");
         assert_eq!(naviga(&p1, ID_NEGA, Giu), None, "nessuna carta");
-        // Il cambio pagina e PagSu/PagGiù non portano mai su «Consenti».
-        for (c, attuale, gesto) in [(&p0, 14, Destra), (&p1, ID_NEGA, Sinistra), (&p0, 14, PaginaGiu), (&p1, -1, PaginaSu)] {
-            assert_ne!(naviga(c, attuale, gesto).map(|s| s.fuoco), Some(ID_CONSENTI), "{attuale} {gesto:?}");
+        assert_eq!(naviga(&p1, -1, Sinistra), None, "senza fuoco ← non volta");
+        // La pagina 2 con la seconda riga: dalla sua prima carta ← torna indietro, anche se in
+        // mezzo Tab ha «N in attesa ›».
+        for n in [13, 14, 16] {
+            assert_eq!(naviga(&griglia(n, 0, true), 14, Destra), salto(1, 24), "{n} moduli");
+            assert_eq!(naviga(&griglia(n, 1, true), 24, Sinistra), salto(0, 14), "{n} moduli");
         }
+        // ↓ da fuori delle carte (scheda, «N in attesa ›»): la prima carta raggiungibile.
+        assert_eq!(naviga(&p0, ID_SCHEDA, Giu), salto(0, 8));
+        assert_eq!(naviga(&p0, ID_IN_ATTESA, Giu), salto(0, 8));
     }
 
     #[test]
@@ -833,9 +841,12 @@ mod test {
         assert_eq!(naviga(&c, 0, Su), None);
         assert_eq!(naviga(&c, 0, PaginaGiu), None);
         assert_eq!(naviga(&c, 0, PaginaSu), None);
-        let voce = Composizione { voce: true, ..c };
+        let voce = Composizione { voce: true, ..c.clone() };
         assert_eq!(naviga(&voce, 4, Su), salto(0, -1), "il bersaglio della voce lo sceglie il pannello");
         assert_eq!(naviga(&voce, ID_NEGA, Giu), salto(0, 0));
+        // La pagina lì non esiste: qualunque sia quella della Griglia, il salto dice 0.
+        let c = Composizione { pagina: 1, ..c };
+        assert_eq!(naviga(&c, 0, Destra), salto(0, 4));
     }
 
     #[test]
