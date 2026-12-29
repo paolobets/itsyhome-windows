@@ -362,7 +362,8 @@ export component Panoramica inherits Rectangle {
     // La rotellina o il trascinamento, col numero di `moduli::panoramica::Gesto` (4 PagSu, 5 PagGiù).
     callback volta(int);
 
-    // Da chiamare prima di cambiare `pagina`. Con uno scivolo in corso si riparte da dove si è.
+    // Da chiamare prima di cambiare `pagina`. Con uno scivolo in corso si riparte da dove si è, ma mai da
+    // più di una pagina: con PagGiù ravvicinati gli scarti si sommerebbero e il corpo resterebbe vuoto.
     public function comincia-cambio(avanti: bool) {
         partenza = true;
         if (Movimento.ridotto) {
@@ -372,7 +373,7 @@ export component Panoramica inherits Rectangle {
         uscente = pagina;
         passo-uscente = avanti ? 760px : -760px;
         arriva = false;
-        scarto-pagina = qui + passo-uscente;
+        scarto-pagina = clamp(qui + passo-uscente, -760px, 760px);
     }
 
     // Un cambio secco: lo scivolo in corso finisce subito.

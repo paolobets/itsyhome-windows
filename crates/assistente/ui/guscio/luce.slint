@@ -32,6 +32,11 @@ export component Luce inherits Rectangle {
     property <float> forza: tinta == transparent || !accesa ? 0 : 1;
     animate c { duration: Movimento.ridotto ? 0ms : root.durata-colore; }
     animate forza { duration: Movimento.ridotto ? 0ms : root.durata-forza; }
+    // Porta colore e forza al tono di adesso con le durate di adesso: un'animazione di Slint nasce quando il
+    // valore si legge, e chi le mette a 0 per un momento le fa valere così. Il risultato non serve.
+    public function leggi() -> float {
+        return c.alpha * forza;
+    }
     property <length> rx: root.width * root.rx-pct;
     property <length> ry: root.height * root.ry-pct;
     property <length> cx: root.width / 2;

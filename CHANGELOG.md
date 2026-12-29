@@ -15,6 +15,7 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 - **Nella Griglia ↑ e ↓ passano fra le due righe di carte** (prima solo fra le carte e la voce).
 - **Cambiando pagina le carte scivolano** (280 ms); la voce che ti aspetta e i puntini restano fermi. Col movimento ridotto la pagina cambia subito. Durante il cambio le carte non rispondono a clic, Invio e «tieni premuto»; PagSu e PagGiù sì.
 - **La pagina si volta anche con la rotellina e trascinando le carte di lato** (almeno 60 px, al rilascio). Non mentre è aperta la ricerca o un menu.
+- **Ritocchi al cambio pagina**: con PagGiù ravvicinati le carte non spariscono più per un attimo; Tab durante il cambio porta via il fuoco dalla voce subito, non alla fine; tornando a pagina 1 dalla scheda le luci delle carte cambiano di colpo invece di sfumare da quelle dell'altra pagina.
 - **Un clic cominciato su una carta non vale più per quella che ne prende il posto** (pagina voltata, un modulo in meno), e un «tieni premuto» in corso si annulla. AltGr con PagSu e PagGiù non volta pagina.
 
 ### Added (H4: rilascio d'emergenza)

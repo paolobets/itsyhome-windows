@@ -1480,8 +1480,12 @@ export component Pannello inherits Window {
             : zona == Zona.attesa ? Bersagli.in-attesa : zona == Zona.silenzio ? Bersagli.non-disturbare : fuoco;
     }
 
-    // Porta il fuoco della Panoramica sul bersaglio `id`.
+    // Porta il fuoco della Panoramica sul bersaglio `id`. Mentre la pagina scivola le carte sono ferme e non
+    // lo prendono: intanto il fuoco vero passa a `tasti`, o resterebbe sulla voce (su «Consenti»).
     function vai-a(id: int) {
+        if (panoramica-el.in-cambio) {
+            tasti.focus();
+        }
         if (id >= Bersagli.scheda && id < Bersagli.ricerca) {
             zona = Zona.dock;
             fuoco-dock = id - Bersagli.scheda;

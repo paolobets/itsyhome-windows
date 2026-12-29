@@ -71,8 +71,17 @@ export component CartaVista inherits Rectangle {
     // quanto la carta e sul fondo; mentre si vede copre valore e riga, che si fanno da parte.
     in property <bool> azione-delicata;
     // La carta diventa quella di un altro modulo (la pagina voltata, F6): la luce cambia di colpo, non
-    // sfuma dal tono dell'altra.
+    // sfuma dal tono dell'altra. Lo dice chi la volta scivolando, o l'id diverso da quello `visto` (i cambi
+    // secchi): la luce si legge prima di segnarlo, così il salto è già fatto.
     in property <bool> di-colpo;
+    property <string> visto: "";
+    property <string> id: modulo.id;
+    init => { visto = id; }
+    changed id => {
+        luce.leggi();
+        visto = id;
+    }
+    property <bool> salta: di-colpo || visto != id;
     property <bool> copre: azione-visibile && azione-delicata;
     // 108 la carta della Griglia, 84 la tessera dell'Orologio (spec §5.5, Task 9): nella tessera
     // il valore è più piccolo (Inter 700 16, Mono 500 20) e tutto sta 2 px più in basso.
@@ -100,12 +109,12 @@ export component CartaVista inherits Rectangle {
     background: sopra ? Tema.g2 : Tema.g1;
     accessible-role: none;
 
-    Luce {
+    luce := Luce {
         width: parent.width;
         height: parent.height;
         tono: root.modulo.tono;
-        durata-colore: root.di-colpo ? 0ms : 1200ms;
-        durata-forza: root.di-colpo ? 0ms : 1200ms;
+        durata-colore: root.salta ? 0ms : 1200ms;
+        durata-forza: root.salta ? 0ms : 1200ms;
     }
 
     Rectangle {

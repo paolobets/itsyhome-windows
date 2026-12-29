@@ -5878,7 +5878,7 @@ mod accessibilita {
         assert_eq!(voce(), ferma);
     }
 
-    /// PagGiù durante il cambio vale: si riparte da dove si è, senza salti, e lo stesso tornando.
+    /// PagGiù durante il cambio vale subito; tornando indietro si riparte da dove si è, senza salti.
     #[test]
     fn pagina_voltata_durante_il_cambio() {
         use slint::platform::Key;
@@ -5889,7 +5889,9 @@ mod accessibilita {
         let qui = p.get_scarto_pagina();
         tasto(&p, Key::PageDown);
         assert_eq!(pagine_dette(&p), ["Pagina 3 di 3"], "subito");
-        assert_due_pagine(&p, qui + 760.0, qui);
+        // Avanti ancora: la nuova parte al più da 760 (m4), e quella che esce le sta accanto.
+        assert!(qui > 0.0);
+        assert_due_pagine(&p, 760.0, 0.0);
         nel_cambio(100);
         let qui = p.get_scarto_pagina();
         tasto(&p, Key::PageUp);
@@ -5897,6 +5899,35 @@ mod accessibilita {
         assert_due_pagine(&p, qui - 760.0, qui);
         nel_cambio(296);
         assert_fermo(&p, "alla fine");
+    }
+
+    /// m4: molti PagGiù ravvicinati, con cinque pagine: la pagina nuova non parte mai da più lontano di
+    /// 760 px e il corpo non resta mai vuoto.
+    #[test]
+    fn pag_giu_ravvicinati_mai_vuoto() {
+        use slint::platform::Key;
+        for ogni in [5, 30, 60] {
+            for (tasti, da) in [([Key::PageDown; 4], 0), ([Key::PageUp; 4], 4)] {
+                let (p, _, _) = griglia_con_azioni(40);
+                for _ in 0..da {
+                    volta_pagina(&p, Key::PageDown);
+                }
+                for t in tasti {
+                    tasto(&p, t);
+                    for passati in 0..=ogni {
+                        let detto = format!("ogni {ogni} ms, da pagina {da}, a {passati}");
+                        assert!(p.get_scarto_pagina().abs() <= 760.0, "{detto}: {}", p.get_scarto_pagina());
+                        let in_vista = ElementHandle::find_by_element_type_name(&p, "CartaVista")
+                            .map(|e| misura(&e))
+                            .any(|m| m.2 > 0.0 && m.0 < 776.0 && m.0 + m.2 > 24.0);
+                        assert!(in_vista, "{detto}: il corpo è vuoto");
+                        passa(1);
+                    }
+                }
+                nel_cambio(300);
+                assert_eq!(pagine_dette(&p), [format!("Pagina {} di 5", if da == 0 { 5 } else { 1 })]);
+            }
+        }
     }
 
     #[test]
@@ -6002,6 +6033,40 @@ mod accessibilita {
         assert!(si_anima(&p));
         passa(600);
         assert!(si_anima(&p));
+    }
+
+    /// m3: lo stesso nei cambi secchi, senza scivolo: la scheda Panoramica da pagina 2.
+    #[test]
+    fn nei_cambi_secchi_la_luce_non_sfuma() {
+        use crate::TonoModuloUi::{Attivo, Calmo, Guarda};
+        super::piattaforma_che_disegna();
+        let (p, modello) = griglia_di_prova(12);
+        let tono = |k: usize, tono| {
+            let mut m = modello.row_data(k).expect("modulo");
+            m.tono = tono;
+            modello.set_row_data(k, m);
+        };
+        tono(0, Attivo);
+        tono(8, Guarda);
+        tono(9, Guarda);
+        occhi_chiusi(&p);
+        volta_disegnando(&p, slint::platform::Key::PageDown);
+        assert!(!si_anima(&p));
+        elemento(&p, "Panoramica, scheda 1 di 5").invoke_accessible_default_action();
+        assert_eq!(pagine_dette(&p), ["Pagina 1 di 2"]);
+        // Il fuoco che passa alla barra ha la sua dissolvenza breve; la luce durerebbe 1,2 s.
+        passa(1);
+        si_anima(&p);
+        passa(200);
+        assert!(!si_anima(&p), "le carte di pagina 1 hanno già la loro luce");
+        // Lo stesso modulo che cambia tono, invece, sfuma.
+        tono(0, Calmo);
+        passa(1);
+        assert!(si_anima(&p));
+        passa(600);
+        assert!(si_anima(&p));
+        passa(700);
+        assert!(!si_anima(&p));
     }
 
     /// I cambi secchi (la scheda, i moduli che calano, l'Orologio scelto) fermano lo scivolo in corso, in
@@ -6137,6 +6202,25 @@ mod accessibilita {
             passa(1);
             assert!(etichetta_col_fuoco(&p).ends_with("modulo 10 di 12"), "{}", etichetta_col_fuoco(&p));
         }
+    }
+
+    /// m2: Tab durante lo scivolo. Il fuoco vero lascia «Consenti» subito, anche se la carta scelta è
+    /// ferma e lo prenderà solo alla fine.
+    #[test]
+    fn tab_durante_il_cambio_lascia_la_voce() {
+        use slint::platform::Key;
+        let (p, modello) = griglia_di_prova(12);
+        volta_pagina(&p, Key::PageDown);
+        arriva_voce(&p, &modello, permesso_corto());
+        assert_eq!(etichetta_col_fuoco(&p), "Nega");
+        tasto(&p, Key::PageUp);
+        passa(16);
+        tasto(&p, Key::Tab);
+        assert_eq!(etichetta_col_fuoco(&p), "Consenti", "la voce non cambia: ci si arriva");
+        tasto(&p, Key::Tab);
+        assert!(fuoco_su_tasti(&p), "il fuoco è su «{}»", etichetta_col_fuoco(&p));
+        passa(400);
+        assert_eq!(carta_col_fuoco(&p), Some(4), "la prima carta non coperta");
     }
 
     /// La ricerca aperta scrivendo durante il cambio: alla fine la carta non si riprende il fuoco; lo
@@ -6311,8 +6395,14 @@ mod accessibilita {
     }
 
     /// Un trascinamento a pulsante giù da `da`, a passi, di (dx, dy).
-    fn trascina(p: &Pannello, (x, y): (f32, f32), dx: f32, dy: f32) {
+    fn trascina(p: &Pannello, da: (f32, f32), dx: f32, dy: f32) {
+        trascina_dopo(p, 0, da, dx, dy);
+    }
+
+    /// Lo stesso, col puntatore fermo per `attesa` ms prima di muoversi.
+    fn trascina_dopo(p: &Pannello, attesa: u64, (x, y): (f32, f32), dx: f32, dy: f32) {
         premi_in(p, (x, y));
+        passa(attesa);
         for i in 1..=8 {
             let f = i as f32 / 8.0;
             passa(10);
@@ -6359,11 +6449,38 @@ mod accessibilita {
         assert_eq!(pagina(&p), "Pagina 2 di 2");
         passa(400);
         assert!(eventi_di(&eventi).is_empty(), "{:?}", eventi_di(&eventi));
-        // Con otto moduli niente, e il «premuto» arriva subito.
+        // Con otto moduli niente.
         let (p, _, _) = griglia_con_azioni(8);
         let da = centro(&posti(&p)[5]);
         trascina(&p, da, -80.0, 0.0);
         assert_eq!((pagina(&p).as_str(), p.get_scarto_pagina()), ("", 0.0));
+    }
+
+    /// Il trascinamento lento: dopo 100 ms il «premuto» è già arrivato alla carta (o al suo tondo). La pagina
+    /// si volta lo stesso e niente si apre. Un «tieni premuto» già partito invece non la volta: uscendo dal
+    /// pulsante si annulla.
+    #[test]
+    fn trascinamento_lento_volta() {
+        for sul_tondo in [false, true] {
+            let (p, _, eventi) = griglia_con_azioni(12);
+            occhi_chiusi(&p);
+            let (x, y) = centro(&posti(&p)[5]);
+            p.window().dispatch_event(slint::platform::WindowEvent::PointerMoved { position: slint::LogicalPosition::new(x, y) });
+            let da = if sul_tondo { centro(&nella_carta(&p, 5, "Posto::tondo")) } else { (x, y) };
+            trascina_dopo(&p, 150, da, -80.0, 0.0);
+            assert_eq!(pagine_dette(&p), ["Pagina 2 di 2"], "sul tondo {sul_tondo}");
+            passa(20);
+            passa(400);
+            assert!(eventi_di(&eventi).is_empty(), "sul tondo {sul_tondo}: {:?}", eventi_di(&eventi));
+            assert_fermo(&p, "dopo il trascinamento lento");
+        }
+        let (p, eventi) = delicate_a_pagine();
+        let (x, y) = centro(&posti(&p)[1]);
+        p.window().dispatch_event(slint::platform::WindowEvent::PointerMoved { position: slint::LogicalPosition::new(x, y) });
+        trascina_dopo(&p, 150, centro(&nella_carta(&p, 1, "TieniPremuto::area")), -80.0, 0.0);
+        assert_eq!(pagine_dette(&p), ["Pagina 1 di 2"]);
+        passa(9000);
+        assert_eq!(eventi_di(&eventi), ["premuto casa garage.chiudi", "rilasciato"], "annullato, mai completato");
     }
 
     /// Impostazioni › Isola: la riga «Panoramica» («Griglia» / «Orologio») c'è, nessuna riga dei
