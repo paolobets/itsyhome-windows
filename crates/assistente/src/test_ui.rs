@@ -5642,6 +5642,41 @@ mod accessibilita {
         }
     }
 
+    /// F6, Task 10: anche a ricerca aperta Narrator preme «Tutte le app» della fascia, o un compatto senza pagina: la
+    /// ricerca si chiude e si vede la Griglia, col fuoco sulla prima carta.
+    #[test]
+    fn tutte_le_app_da_narrator_chiude_la_ricerca() {
+        use crate::moduli::MAIL;
+        use slint::platform::Key;
+        let ospite = crate::moduli::prove(12)[11];
+        for dal_compatto in [false, true] {
+            for da_pulsante in [false, true] {
+                let dove = format!("dal compatto {dal_compatto}, da pulsante {da_pulsante}");
+                let (_spegni, ponte, _pillola, _cartella) = crate::ponte::test::ponte_di_prova();
+                let p = orologio_in_prestito(&ponte, &MAIL, ospite);
+                let premuto = if dal_compatto {
+                    let c = p.get_compatti().row_data(0).expect("chi ha ceduto");
+                    assert!(!c.con_pagina);
+                    elemento(&p, &c.narratore)
+                } else {
+                    tutte_nella_fascia(&p, 5)
+                };
+                // Premuto di nuovo, la Griglia di passaggio c'è già (il compatto invece se n'è andato).
+                for volta in 1..=if dal_compatto { 1 } else { 2 } {
+                    p.invoke_apri_ricerca("x".into(), da_pulsante);
+                    assert!(p.get_ricerca_aperta());
+                    premuto.invoke_accessible_default_action();
+                    fine_arrivo();
+                    assert_eq!((p.get_ricerca_aperta(), p.get_panoramica_mostrata()), (false, 0), "{dove}, {volta}: il velo resta");
+                    let carta = if volta == 1 { "Prova 1, In attesa di dati, modulo 1 di 5" } else { "Pannello di ItsyHome" };
+                    assert_eq!(etichetta_col_fuoco(&p), carta, "{dove}, {volta}");
+                    tasto(&p, Key::RightArrow);
+                    assert!(etichetta_col_fuoco(&p).starts_with("Prova "), "{dove}, {volta}: «{}»", etichetta_col_fuoco(&p));
+                }
+            }
+        }
+    }
+
     /// Col mouse, scelta una voce e mosso il puntatore, il primo clic vale già.
     #[test]
     fn mosso_il_puntatore_dopo_una_voce_il_clic_vale() {
@@ -16548,6 +16583,152 @@ mod accessibilita {
         assert!(fuoco_nel_campo(&p));
         tasto(&p, Key::Escape);
         assert_eq!(etichetta_col_fuoco(&p), "Pannello di ItsyHome");
+    }
+
+    /// Un clic vero, col puntatore che arriva, al centro di `nome`; poi girano i `changed`.
+    fn clic_su(p: &Pannello, nome: &str) {
+        let (x, y) = centro(&elemento(p, nome));
+        clic_deciso(p, x, y);
+        fine_arrivo();
+    }
+
+    /// I modi in cui, a ricerca aperta, il fuoco da tastiera sotto il velo non ha più un posto.
+    const SOTTO_IL_VELO: [&str; 7] = [
+        "clic su Cerca",
+        "clic sul muto",
+        "muto, dal pulsante",
+        "volume sparito",
+        "avvisi spariti",
+        "Non disturbare sparito",
+        "Non disturbare sparito nella Coda",
+    ];
+
+    /// La ricerca aperta dopo aver usato la tastiera, col fuoco sotto il velo che perde il posto nel modo `come`.
+    fn ricerca_col_fuoco_spostato(come: &str) -> Pannello {
+        use slint::platform::Key;
+        let (p, _, _, _) = pannello_ricerca();
+        p.set_schede(schede());
+        p.set_volume_disponibile(true);
+        p.set_volume(0.4);
+        let passa_i_changed = slint::platform::update_timers_and_animations;
+        let fino_a = |nome: &str| {
+            for _ in 0..40 {
+                if etichetta_col_fuoco(&p) == nome {
+                    return;
+                }
+                tasto(&p, Key::Tab);
+                passa_i_changed();
+            }
+            panic!("«{nome}» non si raggiunge, il fuoco è su «{}»", etichetta_col_fuoco(&p));
+        };
+        match come {
+            "clic su Cerca" => {
+                fino_a("Volume 40 %");
+                clic_su(&p, "Cerca, Ctrl K");
+            }
+            "clic sul muto" => {
+                fino_a("Volume 40 %");
+                tasto(&p, "l");
+                clic_su(&p, "Volume 40 %");
+            }
+            "muto, dal pulsante" => {
+                fino_a("Cerca, Ctrl K");
+                tasto(&p, Key::Return);
+                clic_su(&p, "Volume 40 %");
+            }
+            "volume sparito" => {
+                fino_a("Volume 40 %");
+                tasto(&p, "l");
+                p.set_volume_disponibile(false);
+                fine_arrivo();
+            }
+            "avvisi spariti" => {
+                p.set_moduli(moduli_di_prova());
+                p.set_attesa_testo("1 in attesa ›".into());
+                p.set_attesa_nome("1 in attesa".into());
+                p.set_in_attesa(1);
+                fino_a("1 in attesa");
+                tasto(&p, "l");
+                p.set_in_attesa(0);
+                fine_arrivo();
+            }
+            "Non disturbare sparito" | "Non disturbare sparito nella Coda" => {
+                p.set_moduli(moduli_di_prova());
+                if come.ends_with("Coda") {
+                    p.set_vista("coda".into());
+                    fine_arrivo();
+                }
+                p.set_non_disturbare(true);
+                p.set_non_disturbare_spegnibile(true);
+                fino_a("Non disturbare attivo, spegni");
+                tasto(&p, "l");
+                p.set_non_disturbare(false);
+                fine_arrivo();
+            }
+            _ => unreachable!(),
+        }
+        assert!(p.get_ricerca_aperta(), "{come}");
+        p
+    }
+
+    /// F6, Task 10: usata la tastiera, un clic su «Cerca» o sul muto, o il volume che sparisce, non tolgono il
+    /// fuoco al campo: la lettera dopo si scrive lì.
+    #[test]
+    fn la_tastiera_resta_al_campo() {
+        let mut perse = Vec::new();
+        for come in SOTTO_IL_VELO {
+            let p = ricerca_col_fuoco_spostato(come);
+            let prima = p.get_testo_ricerca();
+            tasto(&p, "x");
+            if !fuoco_nel_campo(&p) || p.get_testo_ricerca() != format!("{prima}x") {
+                perse.push(format!("{come}: «{}», fuoco su «{}»", p.get_testo_ricerca(), etichetta_col_fuoco(&p)));
+            }
+        }
+        assert!(perse.is_empty(), "{perse:#?}");
+    }
+
+    /// E chiusa la ricerca la tastiera ha sempre un padrone: il pulsante se era nata da lì con la tastiera ed è
+    /// chiusa con Esc, la prima carta se il fuoco era passato alle carte, se no il pannello. Il Tab dopo va avanti.
+    #[test]
+    fn chiusa_la_ricerca_la_tastiera_ha_un_padrone() {
+        use slint::platform::Key;
+        const PANNELLO: &str = "Pannello di ItsyHome";
+        for come in SOTTO_IL_VELO {
+            // Dove va il Tab dopo Esc o un clic fuori.
+            let tab = match come {
+                "muto, dal pulsante" => "Volume 40 %",
+                "avvisi spariti" | "Non disturbare sparito" => "Casa, In attesa di dati, modulo 2 di 4",
+                "Non disturbare sparito nella Coda" => "Panoramica, scheda 1 di 5",
+                _ => "Altre opzioni",
+            };
+            let carte = tab.starts_with("Casa");
+            for chiusa in ["Esc", "clic fuori", "clic su una scheda"] {
+                let p = ricerca_col_fuoco_spostato(come);
+                let atteso = match chiusa {
+                    "Esc" => {
+                        tasto(&p, Key::Escape);
+                        if come == "muto, dal pulsante" { ("Cerca, Ctrl K", tab) } else { (PANNELLO, tab) }
+                    }
+                    "clic fuori" => {
+                        let velo = ElementHandle::find_by_element_type_name(&p, "VeloRicerca").next().expect("il velo");
+                        let (pos, lato) = (velo.absolute_position(), velo.size());
+                        clic_deciso(&p, pos.x + lato.width / 2.0, pos.y + lato.height - 3.0);
+                        (PANNELLO, tab)
+                    }
+                    _ => {
+                        clic_su(&p, "Agenti, scheda 2 di 5");
+                        (PANNELLO, "Cerca, Ctrl K")
+                    }
+                };
+                // Nella Panoramica il fuoco andato alle carte arriva quando il velo si chiude.
+                let atteso = if carte && chiusa != "clic su una scheda" { ("Agenti, In attesa di dati, modulo 1 di 4", tab) } else { atteso };
+                fine_arrivo();
+                assert!(!p.get_ricerca_aperta(), "{come}, {chiusa}");
+                let dove = etichetta_col_fuoco(&p);
+                tasto(&p, Key::Tab);
+                assert_eq!((dove.as_str(), etichetta_col_fuoco(&p).as_str()), atteso, "{come}, {chiusa}");
+            }
+        }
     }
 
     #[test]

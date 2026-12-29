@@ -652,17 +652,27 @@ export component Pannello inherits Window {
             sposta-fuoco-voce(prima-carta());
         }
     }
+    // La zona col fuoco sparisce e il fuoco passa a `z`. Con la ricerca aperta il fuoco vero resta nel campo: le carte
+    // aspettano che il velo si chiuda (`ricerca-nel-cambio`), barra e pagine senza `da-tastiera` non lo chiedono e
+    // chiuso il velo la tastiera è del pannello.
+    function zona-persa(z: Zona) {
+        if (ricerca-aperta) {
+            ricerca-nel-cambio = true;
+            da-tastiera = da-tastiera && vista == "panoramica" && z == Zona.contenuto;
+        }
+        zona = z;
+    }
     // «N in attesa ›» sparisce col fuoco addosso: il fuoco va al contenuto.
     changed in-attesa => {
         if (in-attesa == 0 && zona == Zona.attesa) {
-            zona = Zona.contenuto;
+            zona-persa(Zona.contenuto);
             fuoco = bersaglio-iniziale();
         }
     }
     // «Non disturbare ×» sparisce col fuoco addosso (spento con Invio): il fuoco va al contenuto.
     changed capsula-nd => {
         if (!capsula-nd && zona == Zona.silenzio) {
-            zona = ha-zona(Zona.contenuto) ? Zona.contenuto : Zona.dock;
+            zona-persa(ha-zona(Zona.contenuto) ? Zona.contenuto : Zona.dock);
             fuoco = vista == "panoramica" ? bersaglio-iniziale() : fuoco;
         }
     }
@@ -702,7 +712,7 @@ export component Pannello inherits Window {
     // L'uscita audio sparisce col fuoco sul volume: il fuoco va al vicino (la ricerca), non si perde.
     changed volume-disponibile => {
         if (!volume-disponibile && zona == Zona.volume) {
-            zona = Zona.ricerca;
+            zona-persa(Zona.ricerca);
         }
     }
 
@@ -1700,7 +1710,9 @@ export component Pannello inherits Window {
     // «Tutte le app» della fascia (la scheda passa da `apri`). Il fuoco, che stava nella fascia, va alla
     // prima carta.
     function tutte-le-app-scelta() {
-        // Narrator ci arriva anche col menu aperto.
+        // Narrator ci arriva anche con la ricerca o col menu aperti.
+        ricerca-da-pulsante = false;
+        chiudi-ricerca();
         chiudi-menu-prestito();
         if (!griglia-di-passaggio) {
             griglia-da-capo();
@@ -3776,7 +3788,8 @@ export component Pannello inherits Window {
     }
 
     // C'è un elemento per la zona e l'indice col fuoco da tastiera? Se no (clic col mouse, voce
-    // sparita, pagina svuotata) il fuoco torna a `tasti`, che tiene comunque la tastiera.
+    // sparita, pagina svuotata) il fuoco torna a `tasti`, che tiene comunque la tastiera. Con la ricerca aperta il
+    // fuoco è del campo: a `tasti` lo dà `chiudi-ricerca`.
     property <bool> bersaglio: zona == Zona.silenzio ? ha-zona(Zona.silenzio)
         : zona == Zona.attesa ? ha-zona(Zona.attesa)
         : zona == Zona.contenuto ? ha-zona(Zona.contenuto) && (vista == "panoramica" || vista == "agenti" || vista == "pc" || vista == "coda" || vista == "agenda"
@@ -3785,7 +3798,7 @@ export component Pannello inherits Window {
         : true;
     property <bool> fuoco-su-elemento: nel-giro || (da-tastiera && bersaglio);
     changed fuoco-su-elemento => {
-        if (!self.fuoco-su-elemento) {
+        if (!self.fuoco-su-elemento && !ricerca-aperta) {
             tasti.focus();
         }
     }
