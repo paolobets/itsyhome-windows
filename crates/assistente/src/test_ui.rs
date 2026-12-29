@@ -5447,7 +5447,7 @@ mod accessibilita {
     }
 
     /// Il secondo clic di un doppio clic su una voce non tocca ciò che sta sotto il menu (la tessera, la barra),
-    /// nemmeno a pulsante tremante; mosso il puntatore, il clic vale.
+    /// nemmeno sul bordo di una voce; mosso il puntatore, il clic vale.
     #[test]
     fn doppio_clic_su_rimetti() {
         use slint::platform::WindowEvent;
@@ -5474,7 +5474,42 @@ mod accessibilita {
         }
     }
 
-    /// A dito non arrivano movimenti a pulsante alzato: dopo una voce, al più un tocco va perso e il pannello risponde.
+    /// La mano trema fra i due clic: fino a 4 px dal punto del primo il secondo è ancora trattenuto, oltre vale, anche
+    /// arrivandoci a passi piccoli.
+    #[test]
+    fn doppio_clic_tremante_sul_menu_del_prestito() {
+        use slint::platform::WindowEvent;
+        let prove = crate::moduli::prove(5);
+        for (passi, vale) in [
+            (&[(1.0, 0.0)][..], false),
+            (&[(0.0, -2.0)], false),
+            (&[(2.0, 0.0), (2.0, 2.0), (-1.0, 1.0)], false),
+            (&[(4.0, 0.0)], false),
+            (&[(5.0, 0.0)], true),
+            (&[(0.0, -5.0)], true),
+            (&[(2.0, 0.0), (4.0, 0.0), (6.0, 0.0)], true),
+        ] {
+            let (_spegni, ponte, _pillola, _cartella) = crate::ponte::test::ponte_di_prova();
+            let p = orologio_in_prestito(&ponte, prove[3], prove[4]);
+            apri_menu_prestito(&p);
+            // «Tieni qui» sta tutta sopra la tessera.
+            let (x, y) = centro(&riga_menu(&p, "Tieni qui").expect("la voce"));
+            clic_in(&p, x, y);
+            slint::platform::update_timers_and_animations();
+            assert_eq!(ponte.registro().prestito(), None);
+            let mut punto = (x, y);
+            for (dx, dy) in passi {
+                punto = (x + dx, y + dy);
+                p.window().dispatch_event(WindowEvent::PointerMoved { position: slint::LogicalPosition::new(punto.0, punto.1) });
+            }
+            clic_fermo(&p, punto.0, punto.1);
+            fine_arrivo();
+            assert_eq!(p.get_vista(), if vale { "prova5" } else { "panoramica" }, "{passi:?}");
+        }
+    }
+
+    /// A dito non arrivano movimenti a pulsante alzato: dopo una voce va perso al più un tocco, e solo dove stava il
+    /// menu.
     #[test]
     fn a_dito_dopo_una_voce_il_pannello_risponde() {
         let prove = crate::moduli::prove(5);
@@ -5487,13 +5522,123 @@ mod accessibilita {
             clic_fermo(&p, sulla_voce.0, sulla_voce.1);
             fine_arrivo();
             assert_eq!(ponte.registro().prestito(), None, "{voce}");
-            let primo = if altrove { centro(&posti(&p)[1]) } else { sulla_voce };
-            let viste = [primo, centro(&posti(&p)[0])].map(|(x, y)| {
+            if !altrove {
+                clic_fermo(&p, sulla_voce.0, sulla_voce.1);
+                fine_arrivo();
+                assert_eq!(p.get_vista(), "panoramica", "{voce}: dov'era il menu il primo tocco va perso");
+            }
+            let (x, y) = centro(&posti(&p)[0]);
+            clic_fermo(&p, x, y);
+            fine_arrivo();
+            assert_eq!(p.get_vista(), "prova1", "{voce}, altrove {altrove}: questo tocco vale");
+        }
+    }
+
+    /// Scelta una voce a dito, la guardia non resta ad aspettare: cambiata pagina, passati dalla Griglia o aperto
+    /// «⋯», un tocco dove stava il menu vale.
+    #[test]
+    fn la_guardia_del_menu_non_sopravvive_a_cio_che_viene_dopo() {
+        let prove = crate::moduli::prove(5);
+        for strada in ["pagina", "griglia", "altre opzioni"] {
+            let (_spegni, ponte, _pillola, _cartella) = crate::ponte::test::ponte_di_prova();
+            let p = orologio_in_prestito(&ponte, prove[3], prove[4]);
+            apri_menu_prestito(&p);
+            let (x, y) = centro(&riga_menu(&p, "Tieni qui").expect("la voce"));
+            clic_fermo(&p, x, y);
+            fine_arrivo();
+            let tocca = |e: ElementHandle| {
+                let (x, y) = centro(&e);
                 clic_fermo(&p, x, y);
                 fine_arrivo();
-                p.get_vista().to_string()
-            });
-            assert_eq!(viste, ["panoramica", "prova1"], "{voce}, altrove {altrove}: il primo tocco va perso, il secondo vale");
+            };
+            match strada {
+                "pagina" => {
+                    tocca(posti(&p).remove(0));
+                    assert_eq!(p.get_vista(), "prova1");
+                    p.invoke_vai_alla_vista("panoramica".into());
+                    fine_arrivo();
+                }
+                "griglia" => {
+                    tocca(tutte_nella_fascia(&p, 5));
+                    assert_eq!(p.get_panoramica_mostrata(), 0);
+                    tocca(elemento(&p, &format!("Panoramica, scheda 1 di {}", p.get_schede().row_count())));
+                    assert_eq!(p.get_panoramica_mostrata(), 1);
+                }
+                _ => {
+                    let voci = (0..8).map(|i| crate::VoceMenuUi { id: format!("v{i}").into(), testo: format!("Voce {i}").into(), ..Default::default() });
+                    p.set_voci_menu(ModelRc::new(VecModel::from(voci.collect::<Vec<_>>())));
+                    let scelta = std::rc::Rc::new(std::cell::RefCell::new(String::new()));
+                    let s = scelta.clone();
+                    p.on_scelta_menu(move |id| *s.borrow_mut() = id.to_string());
+                    tocca(elemento(&p, "Altre opzioni"));
+                    crescita_del_menu();
+                    let riga = riga_menu(&p, "Voce 6").expect("«⋯» aperto");
+                    let (_, cima, _, alto) = misura(&riga);
+                    assert!((cima..cima + alto).contains(&y), "la riga sta dov'era l'altro menu: {cima} + {alto}, {y}");
+                    clic_fermo(&p, x, y);
+                    assert_eq!(*scelta.borrow(), "v6");
+                    continue;
+                }
+            }
+            clic_fermo(&p, x, y);
+            fine_arrivo();
+            assert_eq!(p.get_vista(), "prova5", "{strada}");
+        }
+    }
+
+    /// Scelta una voce, la rotella vale subito, anche a puntatore fermo e dov'era il menu.
+    #[test]
+    fn dopo_una_voce_la_rotella_vale() {
+        use slint::platform::WindowEvent;
+        let prove = crate::moduli::prove(5);
+        let (_spegni, ponte, _pillola, _cartella) = crate::ponte::test::ponte_di_prova();
+        let p = orologio_in_prestito(&ponte, prove[3], prove[4]);
+        p.set_volume_disponibile(true);
+        p.set_volume(0.4);
+        p.set_rotella_volume(true);
+        let scorsi = std::rc::Rc::new(std::cell::Cell::new(0));
+        let s = scorsi.clone();
+        p.on_imposta_volume(move |_| s.set(s.get() + 1));
+        apri_menu_prestito(&p);
+        let (_, foglio_y, _, foglio_h) = misura(&elemento(&p, "Menu In prestito"));
+        let (x, y) = centro(&riga_menu(&p, "Rimetti Prova 4").expect("la voce"));
+        clic_fermo(&p, x, y);
+        fine_arrivo();
+        let (vx, vy, vw, _) = misura(&elemento(&p, "Volume 40 %"));
+        assert!(vy + 2.0 < foglio_y + foglio_h, "il menu copriva la cima del volume: {vy}, {foglio_y} + {foglio_h}");
+        // Senza muovere il puntatore: niente `rotella_in`.
+        p.window().dispatch_event(WindowEvent::PointerScrolled {
+            position: slint::LogicalPosition::new(vx + vw / 2.0, vy + 2.0),
+            delta_x: 0.0,
+            delta_y: 60.0,
+        });
+        slint::platform::update_timers_and_animations();
+        assert_eq!(scorsi.get(), 1);
+    }
+
+    /// Dal menu aperto Narrator può premere ciò che sta fuori: «Tutte le app», o un compatto senza pagina, chiudono il
+    /// menu prima di mostrare la Griglia.
+    #[test]
+    fn tutte_le_app_chiude_il_menu_del_prestito() {
+        use crate::moduli::MAIL;
+        let ospite = crate::moduli::prove(12)[11];
+        for dal_compatto in [false, true] {
+            let (_spegni, ponte, _pillola, _cartella) = crate::ponte::test::ponte_di_prova();
+            let p = orologio_in_prestito(&ponte, &MAIL, ospite);
+            apri_menu_prestito(&p);
+            if dal_compatto {
+                let c = p.get_compatti().row_data(0).expect("chi ha ceduto");
+                assert!(!c.con_pagina);
+                elemento(&p, &c.narratore).invoke_accessible_default_action();
+            } else {
+                tutte_nella_fascia(&p, 5).invoke_accessible_default_action();
+            }
+            fine_arrivo();
+            assert_eq!((p.get_panoramica_mostrata(), riga_menu(&p, "Tieni qui").is_some()), (0, false), "dal compatto: {dal_compatto}");
+            assert_ne!(p.get_fuoco(), crate::moduli::panoramica::PRESTITO);
+            // I tasti sono della Griglia, non del menu.
+            tasto(&p, slint::platform::Key::RightArrow);
+            assert!(etichetta_col_fuoco(&p).contains("Prova"), "{}", etichetta_col_fuoco(&p));
         }
     }
 

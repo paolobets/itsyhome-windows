@@ -144,10 +144,14 @@ export component MenuScuro inherits Rectangle {
     // Il nome per Narrator.
     in property <string> nome: "Menu Altre opzioni";
     // Scelta una voce col mouse, il secondo clic di un doppio clic non tocca ciò che sta sotto (F6: la tessera
-    // appena tornata). Come i pulsanti della voce che ti aspetta (`Pulsante.chiede-movimento`): si aspetta che
-    // il puntatore si muova a pulsante alzato, senza timer; un clic trattenuto basta.
+    // appena tornata). Vale solo dove stava il foglio, senza timer: finisce quando il puntatore si allontana di
+    // oltre 4 px dal clic a pulsante alzato (prima è la mano che trema), o dopo un clic trattenuto.
     in property <bool> para-doppio-clic;
     property <bool> para;
+    // Il foglio com'era alla scelta: chiuso il menu non c'è più.
+    property <length> foglio-x;
+    property <length> foglio-y;
+    property <length> foglio-alto;
     property <bool> con-punto;
     property <length> punto-x;
     property <length> punto-y;
@@ -209,6 +213,11 @@ export component MenuScuro inherits Rectangle {
         aperto = false;
         fuoco = -1;
         fuoco-sotto = -1;
+    }
+
+    // Sotto è cambiato tutto (un'altra vista, «⋯»): il secondo clic non arriva più.
+    public function lascia-doppio-clic() {
+        para = false;
     }
 
     function chiudi-sotto() {
@@ -308,15 +317,25 @@ export component MenuScuro inherits Rectangle {
     }
 
     // Il clic fuori chiude il menu (spento a menu chiuso: lascia passare i clic agli elementi sotto).
-    // A menu aperto si tiene anche la rotella: non cambia il layout né scorre le sessioni sotto.
+    // A menu aperto si tiene anche la rotella: non cambia il layout né scorre le sessioni sotto. Chiuso, con
+    // `para`, copre solo dove stava il foglio.
     TouchArea {
+        x: root.aperto ? 0px : root.foglio-x;
+        y: root.aperto ? 0px : root.foglio-y;
+        width: root.aperto ? root.width : root.larghezza-menu;
+        height: root.aperto ? root.height : root.foglio-alto;
         enabled: root.aperto || root.para;
         pointer-event(evento) => {
             if (!root.aperto) {
                 // Slint manda dopo ogni rilascio un movimento finto nello stesso punto: non conta.
                 let mosso = evento.kind == PointerEventKind.move && !self.pressed;
-                if (mosso && root.con-punto && (abs(self.mouse-x - root.punto-x) > 0.5px || abs(self.mouse-y - root.punto-y) > 0.5px)) {
-                    root.para = false;
+                let dx = self.mouse-x - root.punto-x;
+                let dy = self.mouse-y - root.punto-y;
+                if (mosso && root.con-punto) {
+                    // Dal punto del clic, che resta quello: contano anche i passi piccoli.
+                    if (dx * dx + dy * dy > 4px * 4px) {
+                        root.para = false;
+                    }
                 } else if (evento.kind == PointerEventKind.up) {
                     // Il secondo clic è uno solo. A dito non arrivano movimenti: senza questo il pannello non risponderebbe più.
                     root.para = false;
@@ -331,7 +350,7 @@ export component MenuScuro inherits Rectangle {
             }
         }
         scroll-event(evento) => {
-            return accept;
+            return root.aperto ? accept : reject;
         }
     }
 
@@ -373,7 +392,12 @@ export component MenuScuro inherits Rectangle {
                 anello: root.anello;
                 chiede-fuoco: root.fuoco == i && !root.sotto-aperto;
                 altezza: root.altezza-riga;
-                premuta(mouse) => { root.riga-premuta(i, mouse); }
+                premuta(mouse) => {
+                    root.foglio-x = foglio.x;
+                    root.foglio-y = foglio.y;
+                    root.foglio-alto = foglio.height;
+                    root.riga-premuta(i, mouse);
+                }
                 sopra => {
                     if (v.sotto && !root.sotto-aperto) {
                         root.apri-sotto(i, false);

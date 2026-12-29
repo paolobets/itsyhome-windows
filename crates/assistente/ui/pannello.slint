@@ -711,7 +711,11 @@ export component Pannello inherits Window {
         }
     }
 
+    // Le tessere lasciano il posto alla Griglia, o tornano: sotto il menu del prestito c'è altro.
+    changed orologio => { menu-prestito.lascia-doppio-clic(); }
+
     changed vista => {
+        menu-prestito.lascia-doppio-clic();
         // Prima di `posizione`: Rust riscrive qui le schede e `vista-senza-scheda` per la vista nuova.
         root.vista-cambiata();
         // Il velo non sopravvive a un cambio di pagina (da una scheda, da Rust): fuoco compreso.
@@ -1699,6 +1703,8 @@ export component Pannello inherits Window {
     // «Tutte le app» della fascia (la scheda passa da `apri`). Il fuoco, che stava nella fascia, va alla
     // prima carta.
     function tutte-le-app-scelta() {
+        // Narrator ci arriva anche col menu aperto.
+        chiudi-menu-prestito();
         if (!griglia-di-passaggio) {
             griglia-da-capo();
             sposta-fuoco-voce(bersaglio-iniziale());
@@ -2253,6 +2259,7 @@ export component Pannello inherits Window {
         // Un solo livello prende i tasti: il velo della ricerca si chiude prima.
         chiudi-ricerca();
         chiudi-menu-prestito();
+        menu-prestito.lascia-doppio-clic();
         zona = Zona.menu;
         da-tastiera = tastiera;
         root.menu();
