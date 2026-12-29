@@ -13,6 +13,9 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 - **Oltre 8 moduli la Griglia va a pagine da 8**, coi puntini fra le carte e la barra (Narrator legge «Pagina 1 di 2»). Le carte stanno sempre agli stessi posti, anche nell'ultima pagina. Tab resta nella pagina mostrata, ←/→ ai due capi la voltano, PagSu e PagGiù tengono il posto, e la voce che ti aspetta copre la prima riga di ogni pagina.
 - **All'apertura, dalla scheda Panoramica e da «Tutte le app» si parte da pagina 1.** Con Backspace si torna alla pagina lasciata, col fuoco sulla carta da cui si era usciti.
 - **Nella Griglia ↑ e ↓ passano fra le due righe di carte** (prima solo fra le carte e la voce).
+- **Cambiando pagina le carte scivolano** (280 ms); la voce che ti aspetta e i puntini restano fermi. Col movimento ridotto la pagina cambia subito. Durante il cambio le carte non rispondono a clic, Invio e «tieni premuto»; PagSu e PagGiù sì.
+- **La pagina si volta anche con la rotellina e trascinando le carte di lato** (almeno 60 px, al rilascio). Non mentre è aperta la ricerca o un menu.
+- **Un clic cominciato su una carta non vale più per quella che ne prende il posto** (pagina voltata, un modulo in meno), e un «tieni premuto» in corso si annulla. AltGr con PagSu e PagGiù non volta pagina.
 
 ### Added (H4: rilascio d'emergenza)
 - **Se la chiave di firma viene rubata**, `isola-firma` può firmare con la vecchia una sola versione esatta, scritta in `passaggio.rs` (di norma vuoto), mentre `chiavi.rs` ha già solo la nuova. Isola non ne sa niente. I passi sono in `docs/RILASCIO.md`.

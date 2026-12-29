@@ -70,6 +70,9 @@ export component CartaVista inherits Rectangle {
     // L'azione è delicata (Task 6, F5): al posto del bottone tondo c'è «tieni premuto», largo
     // quanto la carta e sul fondo; mentre si vede copre valore e riga, che si fanno da parte.
     in property <bool> azione-delicata;
+    // La carta diventa quella di un altro modulo (la pagina voltata, F6): la luce cambia di colpo, non
+    // sfuma dal tono dell'altra.
+    in property <bool> di-colpo;
     property <bool> copre: azione-visibile && azione-delicata;
     // 108 la carta della Griglia, 84 la tessera dell'Orologio (spec §5.5, Task 9): nella tessera
     // il valore è più piccolo (Inter 700 16, Mono 500 20) e tutto sta 2 px più in basso.
@@ -101,6 +104,8 @@ export component CartaVista inherits Rectangle {
         width: parent.width;
         height: parent.height;
         tono: root.modulo.tono;
+        durata-colore: root.di-colpo ? 0ms : 1200ms;
+        durata-forza: root.di-colpo ? 0ms : 1200ms;
     }
 
     Rectangle {
@@ -206,6 +211,16 @@ export component Posto inherits Rectangle {
     in property <bool> azione-sempre;
     // Il pannello è aperto sulla Panoramica: fuori da qui un «tieni premuto» in corso si annulla.
     in property <bool> attiva: true;
+    // La pagina sta cambiando (F6, D4): niente clic, azione, «tieni premuto» né richiesta di fuoco. Alla
+    // fine il posto lo richiede da sé, se tocca a lui (`Fuoco`): intanto il fuoco vero sta su `tasti`.
+    in property <bool> ferma;
+    changed ferma => {
+        // Una pressione cominciata prima o durante non vale dopo.
+        if (ferma) {
+            premuta = "";
+        }
+    }
+    out property <bool> premendo: tieni.premendo;
     out property <bool> sopra: !coperta && (area.has-hover || area-azione.has-hover || tieni.sopra);
     // Il bottone si vede sempre (tessera) o al passaggio o col fuoco sulla carta o sul bottone.
     out property <bool> mostra-azione: modulo.con-azione && !coperta && (azione-sempre || sopra || fuoco == k * 2 || fuoco == k * 2 + 1);
@@ -238,11 +253,16 @@ export component Posto inherits Rectangle {
     property <string> premuta;
     function annota(evento: PointerEvent) {
         if (evento.kind == PointerEventKind.down && evento.button == PointerEventButton.left) {
-            premuta = modulo.id;
+            premuta = ferma ? "" : modulo.id;
         }
     }
     function clic(id: int) {
         if (premuta == modulo.id) {
+            root.scegli(id);
+        }
+    }
+    function scegli(id: int) {
+        if (!ferma) {
             root.scelta(id);
         }
     }
@@ -264,6 +284,7 @@ export component Posto inherits Rectangle {
         sopra: root.sopra;
         azione-visibile: root.mostra-azione;
         azione-delicata: root.modulo.azione-delicata;
+        di-colpo: root.ferma;
     }
 
     area := TouchArea {
@@ -274,10 +295,10 @@ export component Posto inherits Rectangle {
     }
 
     corpo := Fuoco {
-        chiede: root.presente && !root.coperta && root.fuoco == root.k * 2;
+        chiede: root.presente && !root.coperta && !root.ferma && root.fuoco == root.k * 2;
         accessible-role: button;
         accessible-label: root.modulo.narratore;
-        accessible-action-default => { root.scelta(root.k * 2); }
+        accessible-action-default => { root.scegli(root.k * 2); }
     }
 
     if root.anello && root.fuoco == root.k * 2: Anello { raggio: Tema.raggio-carta; }
@@ -318,10 +339,10 @@ export component Posto inherits Rectangle {
             }
 
             Fuoco {
-                chiede: root.presente && !root.coperta && root.modulo.con-azione && !root.modulo.azione-delicata && root.fuoco == root.k * 2 + 1;
+                chiede: root.presente && !root.coperta && !root.ferma && root.modulo.con-azione && !root.modulo.azione-delicata && root.fuoco == root.k * 2 + 1;
                 accessible-role: button;
                 accessible-label: root.modulo.narratore-azione;
-                accessible-action-default => { root.scelta(root.k * 2 + 1); }
+                accessible-action-default => { root.scegli(root.k * 2 + 1); }
             }
         }
 
@@ -333,8 +354,8 @@ export component Posto inherits Rectangle {
             height: parent.height;
             verbo: root.modulo.azione-testo;
             ridotto: Movimento.ridotto;
-            attivo: root.attiva && root.presente && root.modulo.azione-delicata && root.mostra-azione;
-            chiede: root.presente && !root.coperta && root.modulo.con-azione && root.modulo.azione-delicata && root.fuoco == root.k * 2 + 1;
+            attivo: root.attiva && !root.ferma && root.presente && root.modulo.azione-delicata && root.mostra-azione;
+            chiede: root.presente && !root.coperta && !root.ferma && root.modulo.con-azione && root.modulo.azione-delicata && root.fuoco == root.k * 2 + 1;
             premuto => { return root.tieni-premuto(root.k); }
             rilasciato => { root.tieni-rilasciato(); }
             completato => { root.tieni-completato(root.k); }

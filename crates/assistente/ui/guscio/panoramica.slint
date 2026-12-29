@@ -13,11 +13,11 @@
 // e 360 «Tutte le app» della fascia (G0.3). Le costanti sono
 // le stesse di `panoramica.rs` (un test le confronta). I bersagli sono posti fissi, mai dentro `if`/`for`: un
 // elemento distrutto col fuoco addosso lascerebbe il pannello senza tastiera.
-import { Tema, Movimento } from "../tema.slint";
+import { Tema, Movimento, Moto } from "../tema.slint";
 import { Anello, EtichettaMono, Fuoco, PulsanteTesto } from "../componenti.slint";
 import { Icone } from "../icone.slint";
 import { CompattoUi, ModuloUi, VoceAttesaUi, LivelloUi } from "../voci.slint";
-import { Posto } from "carta.slint";
+import { CartaVista, Posto } from "carta.slint";
 import { VoceInAttesa } from "voce.slint";
 
 export global Bersagli {
@@ -339,6 +339,62 @@ export component Panoramica inherits Rectangle {
     callback tieni-rilasciato();
     callback tieni-completato(int);
 
+    // ─── Il cambio di pagina (F6) ───
+    // La pagina nuova parte da ±760 px (il corpo e uno spazio) e arriva a 0 in 280 ms, quella che esce le
+    // sta accanto. Come `scarto-contenuto` del pannello: prima il punto di partenza senza animazione, 16 ms
+    // dopo l'arrivo animato; il `Timer` (nel pannello: nei file delle carte non ce ne sono) gira solo finché
+    // `partenza` è vero, cioè quei 16 ms, e la fine la dice lo scarto. Col movimento
+    // ridotto niente scivola, ma un giro del `Timer` resta: il fuoco vero deve passare da `tasti`, o Narrator
+    // tacerebbe. È di 120 ms, più dei 100 per cui `trascina` trattiene una pressione: quella fatta sulla
+    // pagina di prima arriva ai posti ancora fermi e non vale per la carta nuova.
+    out property <length> scarto-pagina: 0px;
+    animate scarto-pagina { duration: arriva ? Moto.pagina : 0ms; easing: ease-out; }
+    property <bool> arriva;
+    out property <bool> partenza;
+    property <bool> scivola: scarto-pagina != 0px;
+    // I posti stanno fermi (`Posto.ferma`).
+    out property <bool> in-cambio: partenza || scivola;
+    // Restano fermi anche dopo: la ricerca si è aperta durante il cambio e il fuoco è suo.
+    in property <bool> trattieni;
+    // La pagina che esce e dove sta rispetto a quella nuova (a sinistra andando avanti).
+    property <int> uscente;
+    property <length> passo-uscente;
+    // La rotellina o il trascinamento, col numero di `moduli::panoramica::Gesto` (4 PagSu, 5 PagGiù).
+    callback volta(int);
+
+    // Da chiamare prima di cambiare `pagina`. Con uno scivolo in corso si riparte da dove si è.
+    public function comincia-cambio(avanti: bool) {
+        partenza = true;
+        if (Movimento.ridotto) {
+            return;
+        }
+        let qui = scarto-pagina;
+        uscente = pagina;
+        passo-uscente = avanti ? 760px : -760px;
+        arriva = false;
+        scarto-pagina = qui + passo-uscente;
+    }
+
+    // Un cambio secco: lo scivolo in corso finisce subito.
+    public function ferma-cambio() {
+        partenza = false;
+        arriva = false;
+        scarto-pagina = 0px;
+    }
+    // Anche se i moduli cambiano di numero o si passa all'Orologio: lo strato non sarebbe più la pagina di prima.
+    changed totale => { ferma-cambio(); }
+    changed orologio => { ferma-cambio(); }
+
+    // Il giro è passato: la pagina nuova arriva. (Col movimento ridotto è già a 0: un'animazione da 0 a 0
+    // chiederebbe fotogrammi per niente.)
+    public function arriva-pagina() {
+        if (scivola) {
+            arriva = true;
+            scarto-pagina = 0px;
+        }
+        partenza = false;
+    }
+
     // Le righe di carte (G0.2, `moduli::panoramica::righe`): nella Griglia una fino a 4 moduli
     // (sopra l'orologio grande), due da 5 in su (l'ora va piccola nella riga alta: il pannello lo
     // legge da qui). L'Orologio resta a una riga di al più 4 tessere (G0.3: gli altri moduli nei
@@ -422,150 +478,216 @@ export component Panoramica inherits Rectangle {
         scelta(id) => { root.scelta(id); }
     }
 
-    // La prima riga: nell'Orologio il posto j mostra la tessera j (`tessere[j]`, G0.3), e `k` è
-    // l'indice del modulo (i bersagli 2k e 2k + 1 restano quelli del modulo).
-    p0 := Posto {
-        k: root.orologio ? root.tessere[0] : root.primo;
-        x: x0;
-        y: y-carte;
-        coperta: root.coperte;
-        altezza: alta-carta;
-        azione-sempre: root.orologio;
-        presente: root.carte > 0;
-        // Fuori dall'elenco Slint dà il modulo vuoto (e il posto non si vede).
-        modulo: root.moduli[self.k];
-        attiva: root.attiva;
-        tieni-premuto(k) => { return root.tieni-premuto(k); }
-        tieni-rilasciato => { root.tieni-rilasciato(); }
-        tieni-completato(k) => { root.tieni-completato(k); }
-        fuoco: root.fuoco;
-        anello: root.anello;
-        scelta(id) => { root.scelta(id); }
-        ripara(id) => { root.ripara(id); }
+    // La rotellina (F6), sotto i posti e la voce: chi sta sopra la rifiuta e arriva qui. Uno scatto (30 px,
+    // come per il volume; un touchpad manda passi piccoli) volta una pagina: giù o a destra quella dopo.
+    // Durante il cambio gli scatti si perdono.
+    TouchArea {
+        property <length> resto;
+        enabled: root.pagine > 1;
+        scroll-event(evento) => {
+            let delta = abs(evento.delta-x) > abs(evento.delta-y) ? evento.delta-x : evento.delta-y;
+            // Cambiando verso il resto riparte da zero.
+            if (root.in-cambio || (self.resto > 0 && delta < 0) || (self.resto < 0 && delta > 0)) {
+                self.resto = 0px;
+            }
+            if (!root.in-cambio) {
+                self.resto += delta;
+                if (abs(self.resto) >= 30px) {
+                    let gesto = self.resto < 0 ? 5 : 4;
+                    self.resto = 0px;
+                    root.volta(gesto);
+                }
+            }
+            return accept;
+        }
     }
-    p1 := Posto {
-        k: root.orologio ? root.tessere[1] : root.primo + 1;
-        x: x0 + passo;
-        y: y-carte;
-        coperta: root.coperte;
-        altezza: alta-carta;
-        azione-sempre: root.orologio;
-        presente: root.carte > 1;
-        modulo: root.moduli[self.k];
-        attiva: root.attiva;
-        tieni-premuto(k) => { return root.tieni-premuto(k); }
-        tieni-rilasciato => { root.tieni-rilasciato(); }
-        tieni-completato(k) => { root.tieni-completato(k); }
-        fuoco: root.fuoco;
-        anello: root.anello;
-        scelta(id) => { root.scelta(id); }
-        ripara(id) => { root.ripara(id); }
-    }
-    p2 := Posto {
-        k: root.orologio ? root.tessere[2] : root.primo + 2;
-        x: x0 + 2 * passo;
-        y: y-carte;
-        coperta: root.coperte;
-        altezza: alta-carta;
-        azione-sempre: root.orologio;
-        presente: root.carte > 2;
-        modulo: root.moduli[self.k];
-        attiva: root.attiva;
-        tieni-premuto(k) => { return root.tieni-premuto(k); }
-        tieni-rilasciato => { root.tieni-rilasciato(); }
-        tieni-completato(k) => { root.tieni-completato(k); }
-        fuoco: root.fuoco;
-        anello: root.anello;
-        scelta(id) => { root.scelta(id); }
-        ripara(id) => { root.ripara(id); }
-    }
-    p3 := Posto {
-        k: root.orologio ? root.tessere[3] : root.primo + 3;
-        x: x0 + 3 * passo;
-        y: y-carte;
-        coperta: root.coperte;
-        altezza: alta-carta;
-        azione-sempre: root.orologio;
-        presente: root.carte > 3;
-        modulo: root.moduli[self.k];
-        attiva: root.attiva;
-        tieni-premuto(k) => { return root.tieni-premuto(k); }
-        tieni-rilasciato => { root.tieni-rilasciato(); }
-        tieni-completato(k) => { root.tieni-completato(k); }
-        fuoco: root.fuoco;
-        anello: root.anello;
-        scelta(id) => { root.scelta(id); }
-        ripara(id) => { root.ripara(id); }
-    }
-    // La seconda riga (G0.2, da 5 moduli in su): quattro posti fissi come i primi, sotto la prima
-    // riga e allineati a sinistra con lei; mai coperti dalla voce.
-    p4 := Posto {
-        k: root.primo + 4;
-        x: x0;
-        y: y-seconda;
-        altezza: alta-carta;
-        azione-sempre: root.orologio;
-        presente: root.carte > 4;
-        modulo: root.moduli[self.k];
-        attiva: root.attiva;
-        tieni-premuto(k) => { return root.tieni-premuto(k); }
-        tieni-rilasciato => { root.tieni-rilasciato(); }
-        tieni-completato(k) => { root.tieni-completato(k); }
-        fuoco: root.fuoco;
-        anello: root.anello;
-        scelta(id) => { root.scelta(id); }
-        ripara(id) => { root.ripara(id); }
-    }
-    p5 := Posto {
-        k: root.primo + 5;
-        x: x0 + passo;
-        y: y-seconda;
-        altezza: alta-carta;
-        azione-sempre: root.orologio;
-        presente: root.carte > 5;
-        modulo: root.moduli[self.k];
-        attiva: root.attiva;
-        tieni-premuto(k) => { return root.tieni-premuto(k); }
-        tieni-rilasciato => { root.tieni-rilasciato(); }
-        tieni-completato(k) => { root.tieni-completato(k); }
-        fuoco: root.fuoco;
-        anello: root.anello;
-        scelta(id) => { root.scelta(id); }
-        ripara(id) => { root.ripara(id); }
-    }
-    p6 := Posto {
-        k: root.primo + 6;
-        x: x0 + 2 * passo;
-        y: y-seconda;
-        altezza: alta-carta;
-        azione-sempre: root.orologio;
-        presente: root.carte > 6;
-        modulo: root.moduli[self.k];
-        attiva: root.attiva;
-        tieni-premuto(k) => { return root.tieni-premuto(k); }
-        tieni-rilasciato => { root.tieni-rilasciato(); }
-        tieni-completato(k) => { root.tieni-completato(k); }
-        fuoco: root.fuoco;
-        anello: root.anello;
-        scelta(id) => { root.scelta(id); }
-        ripara(id) => { root.ripara(id); }
-    }
-    p7 := Posto {
-        k: root.primo + 7;
-        x: x0 + 3 * passo;
-        y: y-seconda;
-        altezza: alta-carta;
-        azione-sempre: root.orologio;
-        presente: root.carte > 7;
-        modulo: root.moduli[self.k];
-        attiva: root.attiva;
-        tieni-premuto(k) => { return root.tieni-premuto(k); }
-        tieni-rilasciato => { root.tieni-rilasciato(); }
-        tieni-completato(k) => { root.tieni-completato(k); }
-        fuoco: root.fuoco;
-        anello: root.anello;
-        scelta(id) => { root.scelta(id); }
-        ripara(id) => { root.ripara(id); }
+
+    // Il trascinamento (F6, D3): si volta al rilascio, da 60 px in su. Trattiene per 100 ms il «premuto» ai
+    // posti, quindi c'è solo con più pagine; mentre si tiene premuta un'azione delicata si fa da parte, o un
+    // tremolio della mano la annullerebbe. Spento anche durante il cambio: la pressione arriva subito ai posti
+    // fermi, invece che a cambio finito. Ciò che parte dalla voce non conta.
+    trascina := SwipeGestureHandler {
+        enabled: root.pagine > 1 && !root.in-cambio && !(p0.premendo || p1.premendo || p2.premendo || p3.premendo
+            || p4.premendo || p5.premendo || p6.premendo || p7.premendo);
+        handle-swipe-left: true;
+        handle-swipe-right: true;
+        swiped => {
+            let dx = self.current-position.x - self.pressed-position.x;
+            if (abs(dx) >= 60px && !(root.coperte && self.pressed-position.y < y-seconda)) {
+                root.volta(dx < 0 ? 5 : 4);
+            }
+        }
+
+        // Le due pagine si vedono solo dentro il corpo, e solo mentre scivolano.
+        Rectangle {
+            clip: root.scivola;
+
+            // La pagina che esce: solo l'aspetto, senza bersagli né nodi per Narrator.
+            if root.scivola: Rectangle {
+                x: root.scarto-pagina - root.passo-uscente;
+                width: parent.width;
+
+                for j in max(0, min(Bersagli.posti, root.totale - root.uscente * Bersagli.posti)): CartaVista {
+                    x: x0 + mod(j, Bersagli.per-riga) * passo;
+                    y: j < Bersagli.per-riga ? y-carte : y-seconda;
+                    modulo: root.moduli[root.uscente * Bersagli.posti + j];
+                }
+            }
+
+            // La prima riga: nell'Orologio il posto j mostra la tessera j (`tessere[j]`, G0.3), e `k` è
+            // l'indice del modulo (i bersagli 2k e 2k + 1 restano quelli del modulo).
+            p0 := Posto {
+                k: root.orologio ? root.tessere[0] : root.primo;
+                x: root.scarto-pagina + x0;
+                y: y-carte;
+                coperta: root.coperte;
+                altezza: alta-carta;
+                azione-sempre: root.orologio;
+                presente: root.carte > 0;
+                // Fuori dall'elenco Slint dà il modulo vuoto (e il posto non si vede).
+                modulo: root.moduli[self.k];
+                attiva: root.attiva;
+                ferma: root.in-cambio || root.trattieni;
+                tieni-premuto(k) => { return root.tieni-premuto(k); }
+                tieni-rilasciato => { root.tieni-rilasciato(); }
+                tieni-completato(k) => { root.tieni-completato(k); }
+                fuoco: root.fuoco;
+                anello: root.anello;
+                scelta(id) => { root.scelta(id); }
+                ripara(id) => { root.ripara(id); }
+            }
+            p1 := Posto {
+                k: root.orologio ? root.tessere[1] : root.primo + 1;
+                x: root.scarto-pagina + x0 + passo;
+                y: y-carte;
+                coperta: root.coperte;
+                altezza: alta-carta;
+                azione-sempre: root.orologio;
+                presente: root.carte > 1;
+                modulo: root.moduli[self.k];
+                attiva: root.attiva;
+                ferma: root.in-cambio || root.trattieni;
+                tieni-premuto(k) => { return root.tieni-premuto(k); }
+                tieni-rilasciato => { root.tieni-rilasciato(); }
+                tieni-completato(k) => { root.tieni-completato(k); }
+                fuoco: root.fuoco;
+                anello: root.anello;
+                scelta(id) => { root.scelta(id); }
+                ripara(id) => { root.ripara(id); }
+            }
+            p2 := Posto {
+                k: root.orologio ? root.tessere[2] : root.primo + 2;
+                x: root.scarto-pagina + x0 + 2 * passo;
+                y: y-carte;
+                coperta: root.coperte;
+                altezza: alta-carta;
+                azione-sempre: root.orologio;
+                presente: root.carte > 2;
+                modulo: root.moduli[self.k];
+                attiva: root.attiva;
+                ferma: root.in-cambio || root.trattieni;
+                tieni-premuto(k) => { return root.tieni-premuto(k); }
+                tieni-rilasciato => { root.tieni-rilasciato(); }
+                tieni-completato(k) => { root.tieni-completato(k); }
+                fuoco: root.fuoco;
+                anello: root.anello;
+                scelta(id) => { root.scelta(id); }
+                ripara(id) => { root.ripara(id); }
+            }
+            p3 := Posto {
+                k: root.orologio ? root.tessere[3] : root.primo + 3;
+                x: root.scarto-pagina + x0 + 3 * passo;
+                y: y-carte;
+                coperta: root.coperte;
+                altezza: alta-carta;
+                azione-sempre: root.orologio;
+                presente: root.carte > 3;
+                modulo: root.moduli[self.k];
+                attiva: root.attiva;
+                ferma: root.in-cambio || root.trattieni;
+                tieni-premuto(k) => { return root.tieni-premuto(k); }
+                tieni-rilasciato => { root.tieni-rilasciato(); }
+                tieni-completato(k) => { root.tieni-completato(k); }
+                fuoco: root.fuoco;
+                anello: root.anello;
+                scelta(id) => { root.scelta(id); }
+                ripara(id) => { root.ripara(id); }
+            }
+            // La seconda riga (G0.2, da 5 moduli in su): quattro posti fissi come i primi, sotto la prima
+            // riga e allineati a sinistra con lei; mai coperti dalla voce.
+            p4 := Posto {
+                k: root.primo + 4;
+                x: root.scarto-pagina + x0;
+                y: y-seconda;
+                altezza: alta-carta;
+                azione-sempre: root.orologio;
+                presente: root.carte > 4;
+                modulo: root.moduli[self.k];
+                attiva: root.attiva;
+                ferma: root.in-cambio || root.trattieni;
+                tieni-premuto(k) => { return root.tieni-premuto(k); }
+                tieni-rilasciato => { root.tieni-rilasciato(); }
+                tieni-completato(k) => { root.tieni-completato(k); }
+                fuoco: root.fuoco;
+                anello: root.anello;
+                scelta(id) => { root.scelta(id); }
+                ripara(id) => { root.ripara(id); }
+            }
+            p5 := Posto {
+                k: root.primo + 5;
+                x: root.scarto-pagina + x0 + passo;
+                y: y-seconda;
+                altezza: alta-carta;
+                azione-sempre: root.orologio;
+                presente: root.carte > 5;
+                modulo: root.moduli[self.k];
+                attiva: root.attiva;
+                ferma: root.in-cambio || root.trattieni;
+                tieni-premuto(k) => { return root.tieni-premuto(k); }
+                tieni-rilasciato => { root.tieni-rilasciato(); }
+                tieni-completato(k) => { root.tieni-completato(k); }
+                fuoco: root.fuoco;
+                anello: root.anello;
+                scelta(id) => { root.scelta(id); }
+                ripara(id) => { root.ripara(id); }
+            }
+            p6 := Posto {
+                k: root.primo + 6;
+                x: root.scarto-pagina + x0 + 2 * passo;
+                y: y-seconda;
+                altezza: alta-carta;
+                azione-sempre: root.orologio;
+                presente: root.carte > 6;
+                modulo: root.moduli[self.k];
+                attiva: root.attiva;
+                ferma: root.in-cambio || root.trattieni;
+                tieni-premuto(k) => { return root.tieni-premuto(k); }
+                tieni-rilasciato => { root.tieni-rilasciato(); }
+                tieni-completato(k) => { root.tieni-completato(k); }
+                fuoco: root.fuoco;
+                anello: root.anello;
+                scelta(id) => { root.scelta(id); }
+                ripara(id) => { root.ripara(id); }
+            }
+            p7 := Posto {
+                k: root.primo + 7;
+                x: root.scarto-pagina + x0 + 3 * passo;
+                y: y-seconda;
+                altezza: alta-carta;
+                azione-sempre: root.orologio;
+                presente: root.carte > 7;
+                modulo: root.moduli[self.k];
+                attiva: root.attiva;
+                ferma: root.in-cambio || root.trattieni;
+                tieni-premuto(k) => { return root.tieni-premuto(k); }
+                tieni-rilasciato => { root.tieni-rilasciato(); }
+                tieni-completato(k) => { root.tieni-completato(k); }
+                fuoco: root.fuoco;
+                anello: root.anello;
+                scelta(id) => { root.scelta(id); }
+                ripara(id) => { root.ripara(id); }
+            }
+        }
     }
 
     // A che pagina si è (F6), come i passi del benvenuto: quello di adesso è più lungo, oltre che più

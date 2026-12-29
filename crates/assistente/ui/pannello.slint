@@ -151,6 +151,8 @@ export component Pannello inherits Window {
     property <int> pagina: 0;
     out property <int> pagine: panoramica-el.pagine;
     out property <int> pagina-mostrata: orologio ? 0 : min(pagina, pagine - 1);
+    // Di quanto è spostata la pagina mentre cambia (0 a riposo).
+    out property <length> scarto-pagina: panoramica-el.scarto-pagina;
     changed pagine => {
         if (!orologio && pagina > pagine - 1) {
             pagina = pagine - 1;
@@ -577,7 +579,7 @@ export component Pannello inherits Window {
                 sposta-fuoco-voce(bersaglio-iniziale-voce());
             }
         } else if (fuoco >= Bersagli.nega && fuoco <= Bersagli.altre) {
-            fuoco = prima-carta();
+            sposta-fuoco-voce(prima-carta());
         }
     }
     // Un'altra voce al posto della prima: mai il fuoco sul consenso o su «+N» di una richiesta che
@@ -742,6 +744,9 @@ export component Pannello inherits Window {
     pure callback carattere-stampabile(string) -> bool;
     // Il velo è stato aperto dal pulsante con la tastiera: chiuso, il fuoco torna lì.
     property <bool> ricerca-da-pulsante: false;
+    // Il velo si è aperto mentre la pagina della Griglia cambiava (F6): finché c'è le carte non chiedono il
+    // fuoco, o alla fine del cambio lo toglierebbero al campo.
+    property <bool> ricerca-nel-cambio: false;
     // Sullo schermo c'è un «Consenti» possibile: il permesso aperto nella Coda, quello nel
     // dettaglio di Agenti, la voce che ti aspetta nella Panoramica se è un permesso. La ricerca
     // non si apre (né Ctrl+K, né scrivendo, né col pulsante): chiuso il velo, «Consenti» tornerebbe
@@ -758,6 +763,7 @@ export component Pannello inherits Window {
             return;
         }
         ricerca-da-pulsante = tastiera;
+        ricerca-nel-cambio = panoramica-el.in-cambio;
         testo-ricerca = iniziale;
         risultato-scelto = 0;
         ricerca-aperta = true;
@@ -779,6 +785,7 @@ export component Pannello inherits Window {
             tasti.focus();
         }
         ricerca-aperta = false;
+        ricerca-nel-cambio = false;
         testo-ricerca = "";
         risultato-scelto = 0;
         root.ricerca-chiusa();
@@ -1512,7 +1519,10 @@ export component Pannello inherits Window {
         if (!salto.valido || (gesto == 2 && salto.fuoco < 0 && bersaglio-iniziale() < Bersagli.nega)) {
             return;
         }
-        mostra-pagina(salto.pagina);
+        if (salto.pagina != pagina-mostrata) {
+            panoramica-el.comincia-cambio(salto.pagina > pagina-mostrata);
+            mostra-pagina(salto.pagina);
+        }
         if (zona == Zona.contenuto) {
             sposta-fuoco-voce(salto.fuoco >= 0 ? salto.fuoco : bersaglio-iniziale());
         }
@@ -1521,7 +1531,8 @@ export component Pannello inherits Window {
     // Invio (o Ctrl+Invio) su un bersaglio della Panoramica.
     function attiva-panoramica(ctrl: bool) {
         if (fuoco >= 0 && fuoco < 2 * moduli.length) {
-            if (!ctrl) {
+            // Mentre la pagina cambia le carte non rispondono (D4); la voce, che non cambia, sì.
+            if (!ctrl && !panoramica-el.in-cambio) {
                 scegli-carta(fuoco);
             }
         } else if (fuoco == Bersagli.altre) {
@@ -1556,12 +1567,13 @@ export component Pannello inherits Window {
     }
 
     // «Tutte le app» (D2): la Panoramica in Griglia, e Rust lo sa (le carte coperte dalla voce
-    // seguono la modalità mostrata). Sempre dalla prima pagina. Il fuoco, che stava nella fascia, va
+    // seguono la modalità mostrata). Sempre dalla prima pagina, senza scivolo. Il fuoco, che stava nella fascia, va
     // alla prima carta.
     function tutte-le-app-scelta() {
         if (griglia-di-passaggio) {
             return;
         }
+        panoramica-el.ferma-cambio();
         pagina = 0;
         griglia-di-passaggio = true;
         root.panoramica-mostrata-cambiata();
@@ -2073,8 +2085,9 @@ export component Pannello inherits Window {
     function apri(i: int, id: string) {
         fuoco-dock = i;
         // La scheda Panoramica riparte dalla prima pagina (prima di lasciare la Griglia di passaggio:
-        // nell'Orologio la pagina mostrata è già 0 e quella chiesta resterebbe).
+        // nell'Orologio la pagina mostrata è già 0 e quella chiesta resterebbe). Senza scivolo.
         if (id == "panoramica") {
+            panoramica-el.ferma-cambio();
             mostra-pagina(0);
         }
         // D2: e riporta la modalità salvata (l'Orologio dopo «Tutte le app»).
@@ -2759,6 +2772,18 @@ export component Pannello inherits Window {
                         }
                     }
                     ripara(id) => { root.fuoco = id; }
+                    trattieni: ricerca-nel-cambio;
+                    // La rotellina e il trascinamento: mai sotto la ricerca o il giro, e chi non aveva un
+                    // fuoco da tastiera non se lo trova su una carta.
+                    volta(gesto) => {
+                        if (!ricerca-aperta && !nel-giro) {
+                            let senza-fuoco = root.fuoco < 0;
+                            root.volta(gesto);
+                            if (senza-fuoco) {
+                                root.fuoco = -1;
+                            }
+                        }
+                    }
                 }
 
                 // La pagina Casa sull'impianto Comandi (ridisegno F3, Task 4b): la testata comune con
@@ -3535,6 +3560,14 @@ export component Pannello inherits Window {
             scarto-contenuto = 0px;
             opacita-contenuto = 1;
         }
+    }
+
+    // Lo stesso per la pagina della Griglia che cambia (F6): acceso solo in quell'istante. Perché col
+    // movimento ridotto siano 120 ms lo dice `Panoramica`, al cambio di pagina.
+    Timer {
+        interval: Movimento.ridotto ? 120ms : 16ms;
+        running: panoramica-el.partenza;
+        triggered => { panoramica-el.arriva-pagina(); }
     }
 
     // Il fuoco vero sugli elementi solo a pannello sceso (vedi `Fuochi`): l'apertura dura 420 ms

@@ -5181,6 +5181,12 @@ mod accessibilita {
         voci
     }
 
+    /// Un tasto che può voltare pagina, e il tempo perché lo scivolo finisca (F6, Task 3).
+    fn volta_pagina(p: &Pannello, t: slint::platform::Key) {
+        tasto(p, t);
+        nel_cambio(300);
+    }
+
     /// I nomi dei nodi «Pagina … di …» per Narrator, tutti testi.
     fn pagine_dette(p: &Pannello) -> Vec<String> {
         // `from_root` scende già ai discendenti: un altro `match_descendants` conterebbe il nodo una
@@ -5215,7 +5221,7 @@ mod accessibilita {
         let (p, modello) = griglia_di_prova(9);
         assert_eq!(misure(&p), otto, "le prime otto agli stessi posti");
         assert_eq!(pagine_dette(&p), ["Pagina 1 di 2"], "un solo nodo per Narrator");
-        tasto(&p, Key::PageDown);
+        volta_pagina(&p, Key::PageDown);
         assert_eq!(misure(&p), otto[..1], "una carta sola, dove sta la carta 0");
         let nono = modello.row_data(8).map(|m| m.narratore.to_string()).unwrap_or_default();
         assert!(nono.ends_with("modulo 9 di 9"), "{nono}");
@@ -5223,7 +5229,7 @@ mod accessibilita {
         assert_eq!(pagine_dette(&p), ["Pagina 2 di 2"]);
         assert!(p.get_ora_riga_visibile(), "l'ora piccola nella riga alta anche qui");
         assert!(orologio_grande(&p).is_none(), "nessun orologio grande nel posto vuoto");
-        tasto(&p, Key::PageUp);
+        volta_pagina(&p, Key::PageUp);
         assert_eq!(misure(&p), otto);
         assert_eq!(pagine_dette(&p), ["Pagina 1 di 2"]);
     }
@@ -5233,7 +5239,7 @@ mod accessibilita {
         use slint::platform::Key;
         let (p, _) = griglia_di_prova(12);
         let prima = misure(&p);
-        tasto(&p, Key::PageDown);
+        volta_pagina(&p, Key::PageDown);
         assert_eq!(misure(&p), prima[..4], "quattro carte sulla prima riga, ai posti 0–3");
         // Il clic su un posto apre il modulo della pagina mostrata.
         let senza_pagina = std::rc::Rc::new(std::cell::RefCell::new(Vec::<String>::new()));
@@ -5318,14 +5324,14 @@ mod accessibilita {
             (Key::RightArrow, 11),
         ];
         for (i, (t, attesa)) in passi.into_iter().enumerate() {
-            tasto(&p, t);
+            volta_pagina(&p, t);
             assert_eq!(carta_col_fuoco(&p), Some(attesa), "passo {i}");
         }
         // Tab resta nella pagina: dall'ultima carta alla barra, e indietro.
         tasto(&p, Key::Tab);
         assert_eq!(etichetta_col_fuoco(&p), "Panoramica, scheda 1 di 5");
         // Dalla barra PagSu e PagGiù voltano e il fuoco non si muove; coi modificatori niente.
-        tasto(&p, Key::PageUp);
+        volta_pagina(&p, Key::PageUp);
         assert_eq!((pagine_dette(&p)[0].as_str(), etichetta_col_fuoco(&p).as_str()), ("Pagina 1 di 2", "Panoramica, scheda 1 di 5"));
         for m in [Key::Shift, Key::Control, Key::Alt] {
             con_modificatori_pannello(&p, &[m], Key::PageDown);
@@ -5335,13 +5341,13 @@ mod accessibilita {
         assert_eq!(carta_col_fuoco(&p), Some(7), "l'ultima della pagina mostrata");
         // Senza fuoco: la prima carta della pagina.
         let (p, _) = griglia_di_prova(12);
-        tasto(&p, Key::PageDown);
+        volta_pagina(&p, Key::PageDown);
         assert_eq!(carta_col_fuoco(&p), Some(8));
         for k in 9..12 {
             tasto(&p, Key::Tab);
             assert_eq!(carta_col_fuoco(&p), Some(k), "Tab dentro pagina 2");
         }
-        tasto(&p, Key::PageUp);
+        volta_pagina(&p, Key::PageUp);
         assert_eq!(carta_col_fuoco(&p), Some(3));
     }
 
@@ -5350,7 +5356,7 @@ mod accessibilita {
         use slint::platform::Key;
         let (p, modello) = griglia_di_prova(9);
         let prima = misure(&p);
-        tasto(&p, Key::PageDown);
+        volta_pagina(&p, Key::PageDown);
         let voci = arriva_voce(&p, &modello, permesso_corto());
         let voce = elemento(&p, "Ti aspetta · Agenti: Claude chiede: PowerShell npm test");
         assert_eq!(misura(&voce), (prima[0].0, prima[0].1, 752.0, 108.0), "la voce sulla prima riga");
@@ -5368,7 +5374,7 @@ mod accessibilita {
         assert_eq!(carta_col_fuoco(&p), Some(8), "risolto: la prima carta della pagina");
 
         let (p, modello) = griglia_di_prova(12);
-        tasto(&p, Key::PageDown);
+        volta_pagina(&p, Key::PageDown);
         let _voci = arriva_voce(&p, &modello, permesso_corto());
         let nona = posti(&p)[0].clone();
         assert_eq!(misura(&nona), prima[0]);
@@ -5432,14 +5438,14 @@ mod accessibilita {
         solo_nega.pulsanti = ModelRc::new(VecModel::from(vec![PulsanteUi { id: "nega".into(), testo: "Nega".into(), delicato: false }]));
         for (voce, nome) in [(solo_delicato("b", permesso_lungo(2)), "Apri"), (solo_nega, "Nega")] {
             let (p, modello) = griglia_di_prova(12);
-            tasto(&p, Key::PageDown);
+            volta_pagina(&p, Key::PageDown);
             arriva_voce(&p, &modello, voce);
             assert_eq!(etichetta_col_fuoco(&p), nome);
-            tasto(&p, Key::RightArrow);
+            volta_pagina(&p, Key::RightArrow);
             assert_eq!((pagine_dette(&p)[0].as_str(), etichetta_col_fuoco(&p).as_str()), ("Pagina 2 di 2", nome), "non c'è una pagina 3");
-            tasto(&p, Key::LeftArrow);
+            volta_pagina(&p, Key::LeftArrow);
             assert_eq!((pagine_dette(&p)[0].as_str(), carta_col_fuoco(&p)), ("Pagina 1 di 2", Some(7)), "da «{nome}»");
-            tasto(&p, Key::RightArrow);
+            volta_pagina(&p, Key::RightArrow);
             assert_eq!((pagine_dette(&p)[0].as_str(), etichetta_col_fuoco(&p).as_str()), ("Pagina 2 di 2", nome));
         }
     }
@@ -5448,7 +5454,7 @@ mod accessibilita {
     fn moduli_calati_riportano_la_pagina() {
         use slint::platform::Key;
         let (p, modello) = griglia_di_prova(9);
-        tasto(&p, Key::PageDown);
+        volta_pagina(&p, Key::PageDown);
         assert_eq!(carta_col_fuoco(&p), Some(8));
         modello.set_vec(carte_di_prova(8, false));
         slint::platform::update_timers_and_animations();
@@ -5463,7 +5469,7 @@ mod accessibilita {
         // Con la voce, se l'ultima carta rimasta è coperta il fuoco va alla voce (mai «Consenti»).
         let (p, modello) = griglia_di_prova(12);
         modello.push(crate::ModuloUi { narratore: "Prova 13, modulo 13 di 13".into(), ..modulo("prova13", "Prova 13", "—", None) });
-        tasto(&p, Key::PageDown);
+        volta_pagina(&p, Key::PageDown);
         arriva_voce_con(&p, permesso_corto());
         tasto(&p, Key::DownArrow);
         assert_eq!(carta_col_fuoco(&p), Some(12), "la seconda riga di pagina 2");
@@ -5487,7 +5493,7 @@ mod accessibilita {
         // Il nono modulo è Agenti: ha una scheda, quindi si apre.
         modello.set_row_data(8, crate::ModuloUi { narratore: "Agenti, modulo 9 di 9".into(), ..modulo("agenti", "Agenti", "2 al lavoro", None) });
         let apri = |p: &Pannello| {
-            tasto(p, Key::PageDown);
+            volta_pagina(p, Key::PageDown);
             assert_eq!(carta_col_fuoco(p), Some(8));
             tasto(p, Key::Return);
             slint::platform::update_timers_and_animations();
@@ -5530,11 +5536,11 @@ mod accessibilita {
         };
         tasto(&p, Key::Tab);
         assert_eq!(carta_col_fuoco(&p), Some(0));
-        tasto(&p, Key::PageDown);
+        volta_pagina(&p, Key::PageDown);
         assert_eq!((posti(&p).len(), carta_col_fuoco(&p)), (4, Some(0)), "nell'Orologio PagGiù non fa niente");
         assert!(pagine_dette(&p).is_empty(), "nessun puntino");
         tutte(&p);
-        tasto(&p, Key::PageDown);
+        volta_pagina(&p, Key::PageDown);
         assert_eq!((posti(&p).len(), pagine_dette(&p)), (4, vec!["Pagina 2 di 2".to_owned()]));
         elemento(&p, "Panoramica, scheda 1 di 13").invoke_accessible_default_action();
         slint::platform::update_timers_and_animations();
@@ -5550,7 +5556,7 @@ mod accessibilita {
         // Anche se a pagina 2 c'era la Griglia salvata, poi cambiata in Orologio dalle Impostazioni.
         let p = orologio_dal_ponte(&ponte, None);
         p.set_panoramica(0);
-        tasto(&p, Key::PageDown);
+        volta_pagina(&p, Key::PageDown);
         assert_eq!(pagine_dette(&p), ["Pagina 2 di 2"]);
         p.set_panoramica(1);
         slint::platform::update_timers_and_animations();
@@ -5631,10 +5637,24 @@ mod accessibilita {
             let (p, _, eventi) = griglia_con_azioni(12);
             let dove = punto(&p);
             premi_in(&p, dove);
-            tasto(&p, Key::PageDown);
-            fine_arrivo();
+            passa(150);
+            volta_pagina(&p, Key::PageDown);
             rilascia_in(&p, dove);
             assert!(eventi_di(&eventi).is_empty(), "pagina voltata: {:?}", eventi_di(&eventi));
+            // Voltata nei 100 ms in cui il trascinamento trattiene la pressione, anche col cambio secco.
+            for ridotto in [false, true] {
+                let (p, _, eventi) = griglia_con_azioni(12);
+                p.global::<crate::Movimento>().set_ridotto(ridotto);
+                let dove = punto(&p);
+                premi_in(&p, dove);
+                passa(10);
+                tasto(&p, Key::PageDown);
+                for _ in 0..20 {
+                    passa(20);
+                }
+                rilascia_in(&p, dove);
+                assert!(eventi_di(&eventi).is_empty(), "voltata subito, ridotto {ridotto}: {:?}", eventi_di(&eventi));
+            }
             // Un modulo prima di questo se ne va: il numero del posto è lo stesso, la carta no.
             let (p, modello, eventi) = griglia_con_azioni(8);
             let dove = punto(&p);
@@ -5646,10 +5666,10 @@ mod accessibilita {
         }
         // I moduli calano e la pagina 2 non c'è più.
         let (p, modello, eventi) = griglia_con_azioni(9);
-        tasto(&p, Key::PageDown);
-        fine_arrivo();
+        volta_pagina(&p, Key::PageDown);
         let dove = sul_corpo(&p);
         premi_in(&p, dove);
+        passa(150);
         modello.remove(8);
         fine_arrivo();
         rilascia_in(&p, dove);
@@ -5718,6 +5738,632 @@ mod accessibilita {
         p.set_moduli(ModelRc::new(VecModel::from(moduli)));
         slint::platform::update_timers_and_animations();
         (p, eventi)
+    }
+
+    // ─── F6, Task 3: scivolo, rotellina e trascinamento ───
+
+    /// Con più pagine il trascinamento sta attorno ai posti e trattiene il «premuto» per 100 ms: clic,
+    /// azione e «tieni premuto» restano quelli di sempre, col rilascio prima e dopo quei 100 ms.
+    #[test]
+    fn nove_moduli_clic_come_prima() {
+        for attesa in [0, 150] {
+            let clic = |p: &Pannello, dove| {
+                premi_in(p, dove);
+                passa(attesa);
+                rilascia_in(p, dove);
+            };
+            let (p, _, eventi) = griglia_con_azioni(9);
+            clic(&p, centro(&posti(&p)[2]));
+            assert_eq!(eventi_di(&eventi), ["apre m3"], "rilascio dopo {attesa} ms");
+            let (p, _, eventi) = griglia_con_azioni(9);
+            let (x, y) = centro(&posti(&p)[2]);
+            p.window().dispatch_event(slint::platform::WindowEvent::PointerMoved { position: slint::LogicalPosition::new(x, y) });
+            clic(&p, centro(&nella_carta(&p, 2, "Posto::tondo")));
+            passa(1000);
+            assert_eq!(eventi_di(&eventi), ["azione m3 fai3"], "una volta sola, rilascio dopo {attesa} ms");
+        }
+        // «Tieni premuto» parte, regge un tremolio della mano e si completa a 4 s dalla pressione vera.
+        let (p, eventi) = delicate_a_pagine();
+        premi_col_mouse(&p);
+        passa(100);
+        assert_eq!(eventi_di(&eventi), ["premuto casa garage.chiudi"]);
+        passa(2000);
+        let (x, y) = centro(&nella_carta(&p, 1, "TieniPremuto::area"));
+        p.window().dispatch_event(slint::platform::WindowEvent::PointerMoved { position: slint::LogicalPosition::new(x + 15.0, y) });
+        passa(1900);
+        assert_eq!(eventi_di(&eventi).len(), 1, "non ancora: {:?}", eventi_di(&eventi));
+        passa(200);
+        assert_eq!(eventi_di(&eventi), ["premuto casa garage.chiudi", "completato casa garage.chiudi"]);
+        rilascia_il_mouse(&p);
+        passa(9000);
+        assert_eq!(eventi_di(&eventi).len(), 2);
+        // Un rilascio prima dei 4 s non fa niente, come sempre.
+        let (p, eventi) = delicate_a_pagine();
+        premi_col_mouse(&p);
+        passa(1000);
+        rilascia_il_mouse(&p);
+        passa(9000);
+        assert_eq!(eventi_di(&eventi), ["premuto casa garage.chiudi", "rilasciato"]);
+    }
+
+    fn carte_disegnate(p: &Pannello) -> usize {
+        ElementHandle::find_by_element_type_name(p, "CartaVista").filter(|e| e.size().width > 0.0).count()
+    }
+
+    /// La pagina nuova è spostata di `nuova` e quella che esce di `vecchia`: ogni carta che si vede sta in
+    /// una colonna dell'una (dentro un posto) o dell'altra (fuori), e la vecchia c'è.
+    fn assert_due_pagine(p: &Pannello, nuova: f32, vecchia: f32) {
+        let in_colonna = |x: f32, scarto: f32| (0..4).any(|c| (x - (34.0 + 190.0 * c as f32 + scarto)).abs() < 0.01);
+        assert_eq!(p.get_scarto_pagina(), nuova);
+        let nei_posti = misure(p);
+        assert!(nei_posti.iter().all(|m| in_colonna(m.0, nuova)), "la nuova a {nuova}: {nei_posti:?}");
+        let fuori: Vec<_> = ElementHandle::find_by_element_type_name(p, "CartaVista")
+            .map(|e| misura(&e))
+            .filter(|m| m.2 > 0.0 && !nei_posti.contains(m))
+            .collect();
+        assert!(!fuori.is_empty() && fuori.iter().all(|m| in_colonna(m.0, vecchia)), "la vecchia a {vecchia}: {fuori:?}");
+    }
+
+    /// Gli occhi dormono: il battito di ciglia è l'unico timer del pannello fermo.
+    fn occhi_chiusi(p: &Pannello) {
+        p.set_umore(crate::UmoreUi::Dorme);
+        fine_arrivo();
+    }
+
+    /// C'è ancora qualcosa che si anima. Un valore si anima solo se qualcuno lo legge, e appena letto chiede
+    /// sempre ancora un fotogramma: si legge tutto, passa un istante, si rilegge. (Le proprietà che si
+    /// vedono soltanto, come colori e trasparenze, le legge il disegno: `piattaforma_che_disegna`.)
+    fn si_anima(p: &Pannello) -> bool {
+        let leggi = || {
+            i_slint_backend_testing::ElementQuery::from_root(p).find_all().len();
+            let _ = p.window().take_snapshot();
+        };
+        leggi();
+        passa(1);
+        leggi();
+        i_slint_core::animations::CURRENT_ANIMATION_DRIVER.with(|d| d.has_active_animations())
+    }
+
+    /// Il cambio è finito e non ha lasciato niente (a `occhi_chiusi`): né strato, né scarto, né timer.
+    fn assert_fermo(p: &Pannello, quando: &str) {
+        slint::platform::update_timers_and_animations();
+        assert_eq!(carte_disegnate(p), posti(p).len(), "{quando}: solo le carte dei posti");
+        assert_eq!(p.get_scarto_pagina(), 0.0, "{quando}");
+        assert_eq!(slint::platform::duration_until_next_timer_update(), None, "{quando}: timer");
+    }
+
+    /// `ms` dal gesto che ha voltato: i 16 del punto di partenza, poi lo scivolo.
+    fn nel_cambio(ms: u64) {
+        passa(16);
+        passa(ms - 16);
+    }
+
+    #[test]
+    fn cambio_pagina_scivola() {
+        use slint::platform::Key;
+        let (p, _) = griglia_di_prova(12);
+        let prima = misure(&p);
+        tasto(&p, Key::PageDown);
+        let puntini = |p: &Pannello| ElementHandle::find_by_element_id(p, "Panoramica::puntino").map(|e| misura(&e)).collect::<Vec<_>>();
+        let fermi = puntini(&p);
+        assert_eq!(fermi.len(), 2);
+        assert_eq!(carte_disegnate(&p), 8, "la vecchia intera al suo posto, la nuova ancora fuori a destra");
+        assert_due_pagine(&p, 760.0, 0.0);
+        nel_cambio(150);
+        let meta = p.get_scarto_pagina();
+        assert!(meta > 0.0 && meta < 760.0, "{meta}");
+        assert_due_pagine(&p, meta, meta - 760.0);
+        assert_eq!(puntini(&p), fermi);
+        passa(146);
+        assert_eq!(misure(&p), prima[..4], "ferma dopo 280 ms");
+        assert_eq!((carte_disegnate(&p), puntini(&p)), (4, fermi));
+        // Indietro parte da sinistra.
+        tasto(&p, Key::PageUp);
+        assert_due_pagine(&p, -760.0, 0.0);
+        nel_cambio(150);
+        let meta = p.get_scarto_pagina();
+        assert!(meta < 0.0 && meta > -760.0);
+        assert_due_pagine(&p, meta, meta + 760.0);
+        passa(146);
+        assert_eq!(misure(&p), prima);
+
+        // La voce resta ferma sopra le due pagine.
+        let (p, modello) = griglia_di_prova(12);
+        arriva_voce(&p, &modello, permesso_corto());
+        let voce = || misura(&elemento(&p, "Ti aspetta · Agenti: Claude chiede: PowerShell npm test"));
+        let ferma = voce();
+        tasto(&p, Key::PageDown);
+        assert_eq!((p.get_scarto_pagina(), voce()), (760.0, ferma));
+        nel_cambio(150);
+        assert_eq!(voce(), ferma);
+    }
+
+    /// PagGiù durante il cambio vale: si riparte da dove si è, senza salti, e lo stesso tornando.
+    #[test]
+    fn pagina_voltata_durante_il_cambio() {
+        use slint::platform::Key;
+        let (p, _, _) = griglia_con_azioni(20);
+        occhi_chiusi(&p);
+        tasto(&p, Key::PageDown);
+        nel_cambio(100);
+        let qui = p.get_scarto_pagina();
+        tasto(&p, Key::PageDown);
+        assert_eq!(pagine_dette(&p), ["Pagina 3 di 3"], "subito");
+        assert_due_pagine(&p, qui + 760.0, qui);
+        nel_cambio(100);
+        let qui = p.get_scarto_pagina();
+        tasto(&p, Key::PageUp);
+        assert_eq!(pagine_dette(&p), ["Pagina 2 di 3"]);
+        assert_due_pagine(&p, qui - 760.0, qui);
+        nel_cambio(296);
+        assert_fermo(&p, "alla fine");
+    }
+
+    #[test]
+    fn cambio_pagina_senza_movimento() {
+        use slint::platform::Key;
+        let (p, _) = griglia_di_prova(12);
+        p.global::<crate::Movimento>().set_ridotto(true);
+        occhi_chiusi(&p);
+        let prima = misure(&p);
+        for (t, carte) in [(Key::PageDown, 4), (Key::PageUp, 8)] {
+            tasto(&p, t);
+            for _ in 0..16 {
+                assert_eq!(misure(&p), prima[..carte]);
+                assert_eq!((p.get_scarto_pagina(), carte_disegnate(&p)), (0.0, carte), "nessuno strato");
+                passa(8);
+            }
+            assert!(!si_anima(&p));
+            assert_fermo(&p, "col movimento ridotto");
+        }
+    }
+
+    #[test]
+    fn a_riposo_nessuno_strato() {
+        use slint::platform::Key;
+        super::piattaforma_che_disegna();
+        let (p, _) = griglia_di_prova(12);
+        occhi_chiusi(&p);
+        assert!(!si_anima(&p));
+        assert_fermo(&p, "prima");
+        for t in [Key::PageDown, Key::PageUp] {
+            volta_disegnando(&p, t);
+            assert!(!si_anima(&p), "nessun fotogramma dopo il cambio");
+            assert_fermo(&p, "dopo");
+        }
+    }
+
+    /// Volta la pagina disegnando un fotogramma ogni 20 ms, fino alla fine dello scivolo: ciò che si anima
+    /// parte quando lo si disegna, come dal vivo.
+    fn volta_disegnando(p: &Pannello, t: slint::platform::Key) {
+        tasto(p, t);
+        for ms in [0, 16].into_iter().chain([20; 14]) {
+            assert!(p.get_scarto_pagina() != 0.0);
+            passa(ms);
+            let _ = p.window().take_snapshot().expect("il disegno del pannello");
+        }
+    }
+
+    /// Le foto del cambio di pagina (a riposo, a metà, alla fine, a metà del ritorno con una voce), nella
+    /// cartella di `FOTO_PAGINE`. Non gira nella suite:
+    /// `FOTO_PAGINE=<cartella> cargo test foto_del_cambio_pagina -- --ignored`.
+    // `image` è una dipendenza solo di Windows (icona della tray).
+    #[cfg(windows)]
+    #[test]
+    #[ignore = "scrive le foto del rapporto: si lancia a mano con FOTO_PAGINE"]
+    fn foto_del_cambio_pagina() {
+        use slint::platform::Key;
+        let Some(cartella) = std::env::var_os("FOTO_PAGINE") else { return };
+        super::piattaforma_che_disegna();
+        let (p, modello) = griglia_di_prova(12);
+        fine_arrivo();
+        let scatta = |nome: &str| {
+            let foto = p.window().take_snapshot().expect("il disegno del pannello");
+            let byte: Vec<u8> = foto.as_slice().iter().flat_map(|px| [px.r, px.g, px.b, px.a]).collect();
+            image::save_buffer(std::path::Path::new(&cartella).join(nome), &byte, foto.width(), foto.height(), image::ExtendedColorType::Rgba8).expect("foto scritta");
+        };
+        scatta("t3-1-riposo.png");
+        tasto(&p, Key::PageDown);
+        let _ = p.window().take_snapshot();
+        nel_cambio(80);
+        scatta("t3-2-meta.png");
+        passa(300);
+        scatta("t3-3-fine.png");
+        arriva_voce(&p, &modello, permesso_corto());
+        passa(1300);
+        tasto(&p, Key::PageUp);
+        let _ = p.window().take_snapshot();
+        nel_cambio(80);
+        scatta("t3-4-meta-ritorno-voce.png");
+    }
+
+    /// La luce delle carte cambia di colpo con la pagina: non sfuma per 1,2 s dal tono dell'altra carta.
+    #[test]
+    fn nel_cambio_la_luce_non_sfuma() {
+        use crate::TonoModuloUi::{Attivo, Calmo, Guarda};
+        use slint::platform::Key;
+        super::piattaforma_che_disegna();
+        let (p, modello) = griglia_di_prova(12);
+        let tono = |k: usize, tono| {
+            let mut m = modello.row_data(k).expect("modulo");
+            m.tono = tono;
+            modello.set_row_data(k, m);
+        };
+        tono(0, Attivo);
+        tono(9, Guarda);
+        occhi_chiusi(&p);
+        assert!(!si_anima(&p));
+        for t in [Key::PageDown, Key::PageUp] {
+            volta_disegnando(&p, t);
+            assert!(!si_anima(&p), "finito lo scivolo niente sfuma ancora");
+        }
+        // Senza cambio di pagina la luce sfuma come sempre.
+        tono(0, Calmo);
+        assert!(si_anima(&p));
+        passa(600);
+        assert!(si_anima(&p));
+    }
+
+    /// I cambi secchi (la scheda, i moduli che calano, l'Orologio scelto) fermano lo scivolo in corso, in
+    /// ogni suo momento, e la carta risponde subito.
+    #[test]
+    fn cambi_secchi_fermano_lo_scivolo() {
+        use slint::platform::Key;
+        type Cambio<'a> = &'a dyn Fn(&Pannello, &ModelloModuli);
+        let scheda: Cambio = &|p, _| elemento(p, "Panoramica, scheda 1 di 5").invoke_accessible_default_action();
+        let calati: Cambio = &|_, m| {
+            while m.row_count() > 8 {
+                m.remove(8);
+            }
+        };
+        let calati_nella_pagina: Cambio = &|_, m| {
+            m.remove(11);
+        };
+        let orologio: Cambio = &|p, _| p.set_panoramica(1);
+        for (nome, cambio) in [("scheda", scheda), ("calati", calati), ("calati nella pagina", calati_nella_pagina), ("orologio", orologio)] {
+            for quando in [0, 8, 100] {
+                for ridotto in [false, true] {
+                    let (p, modello, eventi) = griglia_con_azioni(12);
+                    p.global::<crate::Movimento>().set_ridotto(ridotto);
+                    occhi_chiusi(&p);
+                    tasto(&p, Key::PageDown);
+                    passa(quando.min(16));
+                    passa(quando.saturating_sub(16));
+                    cambio(&p, &modello);
+                    let detto = format!("{nome}, a {quando} ms, ridotto {ridotto}");
+                    assert_fermo(&p, &detto);
+                    let (x, y) = centro(&posti(&p)[0]);
+                    premi_in(&p, (x, y));
+                    passa(150);
+                    rilascia_in(&p, (x, y));
+                    assert_eq!(eventi_di(&eventi).len(), 1, "{detto}: la carta risponde");
+                    passa(300);
+                    assert_fermo(&p, &detto);
+                }
+            }
+        }
+        // «Tutte le app» dopo l'Orologio, con lo scivolo ancora in corso.
+        let (p, _, _) = griglia_con_azioni(12);
+        p.set_tutte_le_app(true);
+        occhi_chiusi(&p);
+        tasto(&p, Key::PageDown);
+        nel_cambio(100);
+        p.set_panoramica(1);
+        elemento(&p, "Tutte le app").invoke_accessible_default_action();
+        assert_fermo(&p, "tutte le app");
+        assert_eq!(pagine_dette(&p), ["Pagina 1 di 2"]);
+    }
+
+    /// D4: durante il cambio clic, azione, Invio, Narrator e «tieni premuto» non valgono; dopo sì. La voce
+    /// non cambia, quindi risponde sempre.
+    #[test]
+    fn nel_cambio_niente_clic() {
+        use slint::platform::Key;
+        let a_cento = || {
+            let (p, _, eventi) = griglia_con_azioni(12);
+            tasto(&p, Key::PageDown);
+            nel_cambio(100);
+            (p, eventi)
+        };
+        // Il clic dove la carta è adesso e dove starà.
+        for dove_sta in [true, false] {
+            let (p, eventi) = a_cento();
+            let (x, y) = centro(&posti(&p)[0]);
+            clic_in(&p, if dove_sta { x } else { x - p.get_scarto_pagina() }, y);
+            passa(400);
+            assert!(eventi_di(&eventi).is_empty(), "{:?}", eventi_di(&eventi));
+        }
+        let (p, eventi) = a_cento();
+        tasto(&p, Key::Return);
+        elemento(&p, "Modulo 9, Bene").invoke_accessible_default_action();
+        elemento(&p, "fai9, Modulo 9").invoke_accessible_default_action();
+        clic_in(&p, centro(&nella_carta(&p, 0, "Posto::tondo")).0, centro(&nella_carta(&p, 0, "Posto::tondo")).1);
+        assert!(eventi_di(&eventi).is_empty(), "{:?}", eventi_di(&eventi));
+        // Premuto durante e rilasciato dopo non vale, neanche negli ultimi 100 ms del cambio (quelli per cui
+        // il trascinamento tratterrebbe la pressione).
+        let (x, y) = centro(&posti(&p)[0]);
+        let fermo = (x - p.get_scarto_pagina(), y);
+        passa(150);
+        premi_in(&p, fermo);
+        for _ in 0..20 {
+            passa(10);
+        }
+        rilascia_in(&p, fermo);
+        assert!(eventi_di(&eventi).is_empty(), "{:?}", eventi_di(&eventi));
+        // A 300 ms sì.
+        tasto(&p, Key::Return);
+        clic_in(&p, fermo.0, fermo.1);
+        assert_eq!(eventi_di(&eventi), ["apre m9", "apre m9"]);
+        // Una pressione che attraversa due cambi, con la stessa carta di nuovo sotto: non vale.
+        let (p, _, eventi) = griglia_con_azioni(12);
+        let dove = centro(&posti(&p)[0]);
+        premi_in(&p, dove);
+        passa(150);
+        for t in [Key::PageDown, Key::PageUp] {
+            tasto(&p, t);
+            nel_cambio(300);
+        }
+        rilascia_in(&p, dove);
+        assert!(eventi_di(&eventi).is_empty(), "{:?}", eventi_di(&eventi));
+        // «Tieni premuto»: una pressione durante il cambio non parte.
+        let (p, eventi) = delicate_a_pagine();
+        tasto(&p, Key::PageDown);
+        nel_cambio(200);
+        premi_in(&p, centro(&nella_carta(&p, 1, "TieniPremuto::area")));
+        passa(20);
+        passa(9000);
+        assert!(eventi_di(&eventi).is_empty(), "{:?}", eventi_di(&eventi));
+    }
+
+    #[test]
+    fn pag_giu_rida_il_fuoco() {
+        use slint::platform::Key;
+        for ridotto in [false, true] {
+            let (p, _) = griglia_di_prova(12);
+            p.global::<crate::Movimento>().set_ridotto(ridotto);
+            tasto(&p, Key::Tab);
+            tasto(&p, Key::Tab);
+            assert_eq!(carta_col_fuoco(&p), Some(1));
+            tasto(&p, Key::PageDown);
+            assert!(fuoco_su_tasti(&p), "ridotto {ridotto}: durante il cambio");
+            passa(15);
+            assert!(fuoco_su_tasti(&p), "ridotto {ridotto}: per tutto il primo giro");
+            passa(1);
+            assert!(fuoco_su_tasti(&p));
+            // Col movimento ridotto un giro solo, di 120 ms; se no la fine dello scivolo.
+            let resto = if ridotto { 120 - 16 } else { 280 };
+            passa(resto - 1);
+            assert!(fuoco_su_tasti(&p));
+            passa(1);
+            assert!(etichetta_col_fuoco(&p).ends_with("modulo 10 di 12"), "{}", etichetta_col_fuoco(&p));
+        }
+    }
+
+    /// La ricerca aperta scrivendo durante il cambio: alla fine la carta non si riprende il fuoco; lo
+    /// rifà quando la ricerca si chiude.
+    #[test]
+    fn ricerca_aperta_durante_il_cambio() {
+        use slint::platform::Key;
+        let (p, _) = griglia_di_prova(12);
+        occhi_chiusi(&p);
+        tasto(&p, Key::PageDown);
+        nel_cambio(100);
+        tasto(&p, "m");
+        assert!(p.get_ricerca_aperta() && fuoco_nel_campo(&p));
+        passa(400);
+        assert!(fuoco_nel_campo(&p), "il fuoco è su «{}»", etichetta_col_fuoco(&p));
+        tasto(&p, Key::Escape);
+        passa(20);
+        assert!(!p.get_ricerca_aperta());
+        assert_eq!(carta_col_fuoco(&p), Some(8));
+        assert_fermo(&p, "a ricerca chiusa");
+    }
+
+    /// Permessi M3 durante il cambio: la voce che arriva prende il fuoco su «Nega» (mai su «Consenti») e
+    /// lo tiene; se ne va, il fuoco torna alla carta; Invio non concede, solo Ctrl+Invio esatto.
+    #[test]
+    fn voce_e_permessi_durante_il_cambio() {
+        use slint::platform::Key;
+        let in_cambio = |p: &Pannello| {
+            tasto(p, Key::PageDown);
+            nel_cambio(100);
+        };
+        // Arriva.
+        let (p, modello) = griglia_di_prova(12);
+        in_cambio(&p);
+        arriva_voce(&p, &modello, permesso_corto());
+        assert_eq!(etichetta_col_fuoco(&p), "Nega");
+        passa(400);
+        assert_eq!(etichetta_col_fuoco(&p), "Nega");
+        // Arriva con il solo «Consenti»: il fuoco non è mai suo.
+        let (p, modello) = griglia_di_prova(12);
+        in_cambio(&p);
+        arriva_voce(&p, &modello, solo_delicato("b", permesso_corto()));
+        assert_ne!(etichetta_col_fuoco(&p), "Consenti");
+        passa(400);
+        assert_ne!(etichetta_col_fuoco(&p), "Consenti");
+        // Se ne va: il fuoco vero passa subito a `tasti`, poi alla prima carta della pagina.
+        let (p, modello) = griglia_di_prova(12);
+        let voci = arriva_voce(&p, &modello, permesso_corto());
+        in_cambio(&p);
+        assert_eq!(etichetta_col_fuoco(&p), "Nega", "la voce non cambia con la pagina");
+        voci.remove(0);
+        modello.set_vec(carte_di_prova(12, false));
+        slint::platform::update_timers_and_animations();
+        assert!(fuoco_su_tasti(&p), "il fuoco è su «{}»", etichetta_col_fuoco(&p));
+        passa(400);
+        assert_eq!(carta_col_fuoco(&p), Some(8));
+        // I tasti della voce valgono come sempre.
+        for (tab, modificatori, atteso) in
+            [(false, &[][..], &["nega"][..]), (true, &[], &[]), (true, &[Key::Shift, Key::Control], &[]), (true, &[Key::Control], &["consenti"])]
+        {
+            let (p, modello) = griglia_di_prova(12);
+            let azioni: Eventi = Default::default();
+            let a = azioni.clone();
+            p.on_azione_voce(move |_, id| a.borrow_mut().push(id.to_string()));
+            arriva_voce(&p, &modello, permesso_corto());
+            in_cambio(&p);
+            if tab {
+                tasto(&p, Key::Tab);
+                assert_eq!(etichetta_col_fuoco(&p), "Consenti");
+            }
+            con_modificatori(&p, modificatori, Key::Return);
+            assert_eq!(eventi_di(&azioni), atteso);
+        }
+    }
+
+    fn rotella_in(p: &Pannello, (x, y): (f32, f32), delta_x: f32, delta_y: f32) {
+        use slint::platform::WindowEvent;
+        let position = slint::LogicalPosition::new(x, y);
+        p.window().dispatch_event(WindowEvent::PointerMoved { position });
+        p.window().dispatch_event(WindowEvent::PointerScrolled { position, delta_x, delta_y });
+        slint::platform::update_timers_and_animations();
+    }
+
+    #[test]
+    fn rotellina_volta() {
+        let pagina = |p: &Pannello| pagine_dette(p).first().cloned().unwrap_or_default();
+        const SULLA_CARTA: (f32, f32) = (100.0, 100.0);
+        const SUL_VUOTO: (f32, f32) = (600.0, 220.0);
+        let (p, _, _) = griglia_con_azioni(20);
+        // Giù (o a destra) la pagina dopo, su (o a sinistra) quella prima; ai limiti niente.
+        for (dx, dy, attesa) in [
+            (0.0, 30.0, 1),
+            (0.0, -30.0, 2),
+            (-30.0, 0.0, 3),
+            (0.0, -30.0, 3),
+            (30.0, 0.0, 2),
+            (0.0, 30.0, 1),
+            (0.0, -60.0, 2),
+            (0.0, 300.0, 1),
+        ] {
+            rotella_in(&p, SULLA_CARTA, dx, dy);
+            assert_eq!(pagina(&p), format!("Pagina {attesa} di 3"), "{dx}, {dy}");
+            nel_cambio(300);
+        }
+        assert_eq!(p.get_fuoco(), -1, "senza un fuoco da tastiera la rotellina non ne dà uno");
+        assert!(fuoco_su_tasti(&p));
+        // Due mezzi scatti ne fanno uno; cambiando verso il resto riparte.
+        rotella_in(&p, SULLA_CARTA, 0.0, -15.0);
+        rotella_in(&p, SULLA_CARTA, 0.0, 15.0);
+        rotella_in(&p, SULLA_CARTA, 0.0, -15.0);
+        assert_eq!(pagina(&p), "Pagina 1 di 3");
+        rotella_in(&p, SULLA_CARTA, 0.0, -15.0);
+        assert_eq!(pagina(&p), "Pagina 2 di 3");
+        // Durante il cambio gli scatti si perdono, resto compreso.
+        nel_cambio(100);
+        rotella_in(&p, SULLA_CARTA, 0.0, -30.0);
+        rotella_in(&p, SULLA_CARTA, 0.0, -15.0);
+        nel_cambio(300);
+        rotella_in(&p, SULLA_CARTA, 0.0, -15.0);
+        assert_eq!(pagina(&p), "Pagina 2 di 3");
+        // Il fuoco che c'era passa alla pagina nuova, come con PagGiù.
+        let (p, _) = griglia_di_prova(12);
+        tasto(&p, slint::platform::Key::Tab);
+        rotella_in(&p, SULLA_CARTA, 0.0, -30.0);
+        nel_cambio(300);
+        assert_eq!(carta_col_fuoco(&p), Some(8));
+        // Sul vuoto (il posto 7 di pagina 2) e sopra la voce è uguale.
+        rotella_in(&p, SUL_VUOTO, 0.0, 30.0);
+        assert_eq!(pagina(&p), "Pagina 1 di 2");
+        let (p, modello) = griglia_di_prova(12);
+        arriva_voce(&p, &modello, permesso_corto());
+        let voce = centro(&elemento(&p, "Ti aspetta · Agenti: Claude chiede: PowerShell npm test"));
+        rotella_in(&p, voce, 0.0, -30.0);
+        assert_eq!((pagina(&p).as_str(), etichetta_col_fuoco(&p).as_str()), ("Pagina 2 di 2", "Nega"));
+        nel_cambio(300);
+        rotella_in(&p, centro(&elemento(&p, "Consenti")), 0.0, 30.0);
+        assert_eq!((pagina(&p).as_str(), etichetta_col_fuoco(&p).as_str()), ("Pagina 1 di 2", "Nega"));
+        // Sul pulsante del volume cambia solo il volume.
+        let (p, _) = griglia_di_prova(12);
+        p.set_volume_disponibile(true);
+        p.set_volume(0.4);
+        p.set_rotella_volume(true);
+        rotella_in(&p, centro(&elemento(&p, "Volume 40 %")), 0.0, -60.0);
+        assert_eq!((pagina(&p).as_str(), (p.get_volume() * 100.0).round()), ("Pagina 1 di 2", 38.0));
+        // Con una pagina sola niente.
+        let (p, _) = griglia_di_prova(8);
+        let prima = misure(&p);
+        rotella_in(&p, SULLA_CARTA, 0.0, -60.0);
+        assert_eq!((misure(&p), p.get_scarto_pagina()), (prima, 0.0));
+    }
+
+    /// Menu «⋯» e ricerca aperti stanno sopra: la rotellina non volta la pagina sotto.
+    #[test]
+    fn rotellina_non_attraversa_menu_e_ricerca() {
+        let (p, _, _) = pannello_con_menu(false, &[]);
+        p.set_vista("panoramica".into());
+        p.set_moduli(ModelRc::new(VecModel::from(carte_di_prova(12, false))));
+        fine_arrivo();
+        apri_menu(&p);
+        rotella_in(&p, (100.0, 100.0), 0.0, -60.0);
+        assert_eq!(pagine_dette(&p), ["Pagina 1 di 2"], "menu");
+        tasto(&p, slint::platform::Key::Escape);
+        rotella_in(&p, (100.0, 100.0), 0.0, -60.0);
+        assert_eq!(pagine_dette(&p), ["Pagina 2 di 2"], "chiuso il menu sì");
+        let (p, _) = griglia_di_prova(12);
+        tasto(&p, "m");
+        assert!(p.get_ricerca_aperta());
+        for y in [55.0, 100.0, 250.0] {
+            rotella_in(&p, (100.0, y), 0.0, -60.0);
+            assert_eq!(pagine_dette(&p), ["Pagina 1 di 2"], "ricerca, y {y}");
+        }
+    }
+
+    /// Un trascinamento a pulsante giù da `da`, a passi, di (dx, dy).
+    fn trascina(p: &Pannello, (x, y): (f32, f32), dx: f32, dy: f32) {
+        premi_in(p, (x, y));
+        for i in 1..=8 {
+            let f = i as f32 / 8.0;
+            passa(10);
+            p.window()
+                .dispatch_event(slint::platform::WindowEvent::PointerMoved { position: slint::LogicalPosition::new(x + dx * f, y + dy * f) });
+        }
+        rilascia_in(p, (x + dx, y + dy));
+    }
+
+    #[test]
+    fn trascinamento_volta() {
+        let pagina = |p: &Pannello| pagine_dette(p).first().cloned().unwrap_or_default();
+        for (dx, dy, attesa) in [
+            (-80.0, 0.0, "Pagina 2 di 2"),
+            (-60.0, 0.0, "Pagina 2 di 2"),
+            (-59.0, 0.0, "Pagina 1 di 2"),
+            (-40.0, 0.0, "Pagina 1 di 2"),
+            (80.0, 0.0, "Pagina 1 di 2"),
+            (0.0, 80.0, "Pagina 1 di 2"),
+            (0.0, -80.0, "Pagina 1 di 2"),
+        ] {
+            let (p, _, eventi) = griglia_con_azioni(12);
+            occhi_chiusi(&p);
+            let da = centro(&posti(&p)[5]);
+            trascina(&p, da, dx, dy);
+            assert_eq!(pagina(&p), attesa, "{dx}, {dy}");
+            passa(20);
+            passa(400);
+            assert!(eventi_di(&eventi).is_empty(), "{dx}, {dy}: {:?}", eventi_di(&eventi));
+            assert_fermo(&p, "dopo il trascinamento");
+        }
+        // Dal vuoto di pagina 2, verso destra: pagina 1.
+        let (p, _, eventi) = griglia_con_azioni(12);
+        tasto(&p, slint::platform::Key::PageDown);
+        nel_cambio(300);
+        trascina(&p, (500.0, 220.0), 80.0, 0.0);
+        assert_eq!(pagina(&p), "Pagina 1 di 2");
+        nel_cambio(300);
+        // Con la voce: dalla voce niente, dalle carte sotto sì.
+        arriva_voce_con(&p, permesso_corto());
+        trascina(&p, (300.0, 100.0), -80.0, 0.0);
+        assert_eq!(pagina(&p), "Pagina 1 di 2", "la voce resta fuori");
+        trascina(&p, (300.0, 220.0), -80.0, 0.0);
+        assert_eq!(pagina(&p), "Pagina 2 di 2");
+        passa(400);
+        assert!(eventi_di(&eventi).is_empty(), "{:?}", eventi_di(&eventi));
+        // Con otto moduli niente, e il «premuto» arriva subito.
+        let (p, _, _) = griglia_con_azioni(8);
+        let da = centro(&posti(&p)[5]);
+        trascina(&p, da, -80.0, 0.0);
+        assert_eq!((pagina(&p).as_str(), p.get_scarto_pagina()), ("", 0.0));
     }
 
     /// Impostazioni › Isola: la riga «Panoramica» («Griglia» / «Orologio») c'è, nessuna riga dei
