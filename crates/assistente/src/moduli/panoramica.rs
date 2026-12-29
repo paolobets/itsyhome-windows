@@ -451,19 +451,73 @@ pub struct Compatto {
 }
 
 /// Come l'Orologio divide i moduli: le tessere (gli id, nell'ordine dei posti), i compatti (al
-/// più `COMPATTI`), quanti altri moduli hanno qualcosa da dire ma non ci stanno («+N») e se c'è
-/// «Tutte le app» (più moduli dei posti delle tessere).
+/// più `COMPATTI`), quanti altri moduli hanno qualcosa da dire ma non ci stanno («+N»), se c'è
+/// «Tutte le app» (più moduli dei posti delle tessere) e il modulo della tessera in prestito (la sua
+/// posizione nell'ordine).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct DivisioneOrologio {
     pub tessere: Vec<&'static str>,
     pub compatti: Vec<Compatto>,
     pub altri: usize,
     pub tutte: bool,
+    pub ospite: Option<usize>,
 }
 
-/// Tessere = i primi 4 fissati nell'ordine; compatti = gli altri con un tono che non è Calmo né
+/// Il prestito della quarta tessera (F6): `ospite` ha qualcosa da guardare e non ha una tessera, `cede` è il
+/// quarto fissato, calmo, che gli lascia il posto.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct Prestito {
+    pub ospite: &'static str,
+    pub cede: &'static str,
+}
+
+/// Il valore del compatto di chi ha ceduto il posto e non ha altro da dire.
+const TORNA: &str = "tornerà qui";
+
+/// Le tessere senza prestito: i primi 4 fissati nell'ordine.
+fn fissate(registro: &Registro) -> Vec<&'static str> {
+    registro.ordine_id().into_iter().filter(|id| registro.fissato(id)).take(PER_RIGA).collect()
+}
+
+/// Un prestito in corso ha ancora il suo posto: chi ha ceduto è il quarto fissato e l'ospite c'è, senza una
+/// tessera sua. I toni non contano.
+pub(super) fn prestito_al_suo_posto(registro: &Registro, p: Prestito) -> bool {
+    let tessere = fissate(registro);
+    tessere.get(PER_RIGA - 1) == Some(&p.cede) && !tessere.contains(&p.ospite) && registro.identita(p.ospite).is_some()
+}
+
+/// Chi prende in prestito la quarta tessera, all'apertura del pannello (F6). Il quarto fissato la cede solo da
+/// calmo o vuoto (D10). La prende un modulo senza tessera che ha da guardare, che non è già nella voce
+/// mostrata e che non è già stato visto: l'ospite di adesso finché vale, se no il più urgente (a parità, il
+/// primo nell'ordine).
+pub fn decidi_prestito(registro: &Registro) -> Option<Prestito> {
+    let tessere = fissate(registro);
+    let cede = *tessere.get(PER_RIGA - 1)?;
+    if !matches!(registro.tono_effettivo(cede), Tono::Calmo | Tono::Vuoto) {
+        return None;
+    }
+    let puo = |id: &&'static str| {
+        !tessere.contains(id) && registro.da_guardare(id) && !registro.gia_visto(id) && registro.modulo_voce() != Some(*id)
+    };
+    let di_adesso = registro.prestito().map(|p| p.ospite).filter(puo);
+    // `max_by_key` tiene l'ultimo a parità: all'indietro è il primo nell'ordine.
+    let ospite = di_adesso.or_else(|| {
+        registro.ordine_id().into_iter().filter(puo).rev().max_by_key(|id| registro.tono_effettivo(id).priorita())
+    })?;
+    Some(Prestito { ospite, cede })
+}
+
+/// A chi ha ceduto il posto: «ad Agenda», «a Mail».
+pub fn torna_da(ospite: &str) -> String {
+    let a = if ospite.starts_with(['a', 'A']) { "ad" } else { "a" };
+    format!("{a} {ospite}")
+}
+
+/// Tessere = i primi 4 fissati nell'ordine, con l'ospite al posto del quarto se c'è un prestito (deciso
+/// prima, `Registro::prestito`: qui i toni non lo toccano); compatti = gli altri con un tono che non è Calmo né
 /// Vuoto (tranne il modulo della voce mostrata), al più 3,
 /// nell'ordine; `altri` = quanti ne restano con qualcosa da dire; `tutte` = vero con più di 4 moduli.
+/// Chi ha ceduto il posto è sempre il primo compatto e dice che tornerà, anche se è il modulo della voce (D14).
 /// Fuori dalle tessere un modulo «ha qualcosa da dire» con ogni tono tranne calmo e vuoto (al
 /// lavoro, fatto, guarda, errore, aspetta e anche fermo: non raggiungibile è una notizia). Il
 /// modulo della voce che ti aspetta già mostrata (`Registro::modulo_voce`) non dà anche un
@@ -472,30 +526,45 @@ pub struct DivisioneOrologio {
 pub fn dividi_orologio(registro: &Registro) -> DivisioneOrologio {
     let ordine = registro.ordine();
     let n = ordine.len();
-    let tessere: Vec<&'static str> =
-        ordine.iter().map(|m| m.id).filter(|id| registro.fissato(id)).take(PER_RIGA).collect();
-    let da_dire: Vec<(usize, Tono)> = ordine
+    let posto = |id: &str| ordine.iter().position(|m| m.id == id);
+    let prestito = registro.prestito();
+    let mut tessere = fissate(registro);
+    if let Some((quarta, p)) = tessere.get_mut(PER_RIGA - 1).zip(prestito) {
+        *quarta = p.ospite;
+    }
+    let muto = |tono: Tono| matches!(tono, Tono::Calmo | Tono::Vuoto);
+    let ha_ceduto = |id: &str| prestito.is_some_and(|p| p.cede == id);
+    let altri_da_dire = ordine
         .iter()
         .enumerate()
-        .filter(|(_, m)| !tessere.contains(&m.id) && registro.modulo_voce() != Some(m.id))
-        .map(|(i, m)| (i, registro.tono_effettivo(m.id)))
-        .filter(|(_, tono)| !matches!(tono, Tono::Calmo | Tono::Vuoto))
-        .collect();
+        .filter(|(_, m)| !tessere.contains(&m.id) && !ha_ceduto(m.id) && registro.modulo_voce() != Some(m.id))
+        .map(|(i, _)| i)
+        .filter(|&i| !muto(registro.tono_effettivo(ordine[i].id)));
+    let da_dire: Vec<usize> = prestito.and_then(|p| posto(p.cede)).into_iter().chain(altri_da_dire).collect();
     let compatti = da_dire
         .iter()
         .take(COMPATTI)
-        .map(|&(i, tono)| {
+        .map(|&i| {
             let m = ordine[i];
+            let tono = registro.tono_effettivo(m.id);
+            let mut dice = vec![m.nome.to_owned()];
+            if !muto(tono) {
+                dice.push(tono.per_narrator().to_owned());
+            }
+            if let Some(ospite) = prestito.filter(|p| p.cede == m.id).and_then(|p| registro.identita(p.ospite)) {
+                dice.push(format!("ha ceduto il posto {}", torna_da(ospite.nome)));
+            }
             Compatto {
                 id: m.id,
                 nome_breve: m.nome_breve.to_owned(),
-                valore: tono.parola().to_owned(),
+                valore: if muto(tono) { TORNA.to_owned() } else { tono.parola().to_owned() },
                 tono,
-                narratore: format!("{}, {}, modulo {} di {n}", m.nome, tono.per_narrator(), i + 1),
+                narratore: format!("{}, modulo {} di {n}", dice.join(", "), i + 1),
             }
         })
         .collect();
-    DivisioneOrologio { tessere, compatti, altri: da_dire.len().saturating_sub(COMPATTI), tutte: n > PER_RIGA }
+    let ospite = prestito.and_then(|p| posto(p.ospite));
+    DivisioneOrologio { tessere, compatti, altri: da_dire.len().saturating_sub(COMPATTI), tutte: n > PER_RIGA, ospite }
 }
 
 /// «+N» della fascia per `altri` moduli che hanno qualcosa da dire senza un compatto, e la frase
@@ -1086,6 +1155,175 @@ mod test {
         }
         let d = dividi_orologio(&Registro::con_moduli(&[], &crate::moduli::di_f1()));
         assert_eq!(d.tessere, ["agenti", "casa", "pc", "collegamenti"]);
+    }
+
+    use casa_core::config::{ConfigModulo, Extra};
+
+    /// `registro_di_prova` col prestito che si decide aprendo.
+    fn aperto(n: usize, fissati: &[bool], toni: &[(usize, Tono)]) -> Registro {
+        let mut r = registro_di_prova(n, fissati, toni);
+        r.usa_prestito(decidi_prestito(&r));
+        r
+    }
+
+    fn di_tono(r: &mut Registro, id: &'static str, tono: Tono) {
+        let mut riassunto = r.riassunto(id).expect("il modulo").clone();
+        riassunto.tono = tono;
+        r.aggiorna(id, riassunto).expect("sta nella carta");
+    }
+
+    fn ospite(r: &Registro) -> Option<&'static str> {
+        decidi_prestito(r).map(|p| p.ospite)
+    }
+
+    /// F6 (spec §5.5): il prestito tocca solo il quarto posto, e solo se i posti sono quattro.
+    #[test]
+    fn prestito_solo_al_quarto_posto() {
+        let r = aperto(6, &[], &[(5, Tono::Guarda)]);
+        assert_eq!(r.prestito(), Some(Prestito { ospite: "prova6", cede: "prova4" }));
+        let d = dividi_orologio(&r);
+        assert_eq!((&d.tessere[..], d.ospite), (&["prova1", "prova2", "prova3", "prova6"][..], Some(5)));
+        assert_eq!(decidi_prestito(&registro_di_prova(4, &[], &[(3, Tono::Guarda)])), None, "quattro moduli");
+        assert_eq!(decidi_prestito(&registro_di_prova(5, &[true, false, false], &[(1, Tono::Guarda)])), None, "tre tessere");
+        // Il quarto fissato, non il quarto dell'ordine; l'ospite può stargli davanti.
+        let r = aperto(6, &[true, false], &[(1, Tono::Errore)]);
+        assert_eq!(r.prestito(), Some(Prestito { ospite: "prova2", cede: "prova5" }));
+        let d = dividi_orologio(&r);
+        assert_eq!((&d.tessere[..], d.ospite), (&["prova1", "prova3", "prova4", "prova2"][..], Some(1)));
+        assert_eq!(dividi_orologio(&registro_di_prova(6, &[], &[(5, Tono::Guarda)])).ospite, None, "senza decisione niente prestito");
+    }
+
+    /// D10: cede il posto solo chi è calmo o vuoto, anche se il prestito c'è già.
+    #[test]
+    fn prestito_solo_se_il_quarto_e_calmo() {
+        use Tono::*;
+        for (tono, cede) in [(Calmo, true), (Vuoto, true), (Attivo, false), (Fatto, false), (Fermo, false), (Guarda, false), (Errore, false), (Aspetta, false)] {
+            let mut r = registro_di_prova(6, &[], &[(3, tono), (5, Guarda)]);
+            assert_eq!(ospite(&r).is_some(), cede, "{tono:?}");
+            r.usa_prestito(Some(Prestito { ospite: "prova6", cede: "prova4" }));
+            assert_eq!(ospite(&r).is_some(), cede, "{tono:?}, col prestito in corso");
+        }
+    }
+
+    #[test]
+    fn prestito_chi_puo_essere_ospite() {
+        use Tono::*;
+        for (tono, puo) in [(Guarda, true), (Errore, true), (Aspetta, true), (Fatto, false), (Attivo, false), (Fermo, false), (Calmo, false), (Vuoto, false)] {
+            assert_eq!(ospite(&registro_di_prova(6, &[], &[(5, tono)])).is_some(), puo, "{tono:?}");
+        }
+        assert_eq!(ospite(&registro_di_prova(7, &[], &[(4, Guarda), (6, Aspetta)])), Some("prova7"), "il più urgente");
+        assert_eq!(ospite(&registro_di_prova(7, &[], &[(5, Errore), (6, Guarda)])), Some("prova6"), "a pari merito il primo");
+        assert_eq!(ospite(&registro_di_prova(7, &[], &[(5, Guarda), (6, Errore)])), Some("prova6"), "a pari merito il primo");
+        assert_eq!(ospite(&registro_di_prova(6, &[], &[(0, Guarda)])), None, "chi ha già la tessera no");
+    }
+
+    #[test]
+    fn prestito_mai_doppione_della_voce() {
+        let mut r = registro_di_prova(7, &[], &[(4, Tono::Aspetta)]);
+        r.modulo_della_voce(Some("prova5"));
+        assert_eq!(ospite(&r), None);
+        di_tono(&mut r, "prova7", Tono::Guarda);
+        assert_eq!(ospite(&r), Some("prova7"), "tocca all'altro");
+    }
+
+    /// Chi è già ospite resta finché ha qualcosa da guardare, anche se un altro è più urgente.
+    #[test]
+    fn prestito_tiene_l_ospite() {
+        let mut r = aperto(7, &[], &[(6, Tono::Guarda)]);
+        di_tono(&mut r, "prova5", Tono::Aspetta);
+        assert_eq!(ospite(&r), Some("prova7"));
+        di_tono(&mut r, "prova7", Tono::Fatto);
+        assert_eq!(ospite(&r), Some("prova5"));
+        assert_eq!(dividi_orologio(&r).tessere[3], "prova7", "i toni da soli non toccano le tessere");
+    }
+
+    /// Chi è già stato guardato non torna ospite finché il suo tono non scende: dal riassunto o dalle voci.
+    #[test]
+    fn prestito_visto_non_torna() {
+        let mut r = aperto(6, &[], &[(5, Tono::Guarda)]);
+        r.visto("prova6");
+        assert_eq!(ospite(&r), None);
+        di_tono(&mut r, "prova6", Tono::Errore);
+        assert_eq!(ospite(&r), None, "ancora da guardare: è sempre quello di prima");
+        di_tono(&mut r, "prova6", Tono::Calmo);
+        assert_eq!(ospite(&r), None);
+        di_tono(&mut r, "prova6", Tono::Guarda);
+        assert_eq!(ospite(&r), Some("prova6"));
+        // Lo stesso con le voci.
+        let mut r = registro_di_prova(6, &[], &[]);
+        r.livelli_voci(&[("prova6", Livello::Attenzione)]);
+        r.visto("prova6");
+        r.livelli_voci(&[("prova6", Livello::Bloccante)]);
+        assert_eq!(ospite(&r), None);
+        r.livelli_voci(&[]);
+        r.livelli_voci(&[("prova6", Livello::Attenzione)]);
+        assert_eq!(ospite(&r), Some("prova6"));
+        // Guardato da calmo non conta: quello che arriva dopo è nuovo.
+        let mut r = registro_di_prova(6, &[], &[]);
+        r.visto("prova6");
+        di_tono(&mut r, "prova6", Tono::Guarda);
+        assert_eq!(ospite(&r), Some("prova6"));
+    }
+
+    /// D14: chi ha ceduto è il primo compatto e dice a chi; se ha qualcosa da dire, anche quello.
+    #[test]
+    fn chi_ha_ceduto_nei_compatti() {
+        use crate::moduli::{AGENDA, AGENTI, CASA, COLLEGAMENTI, FOCUS, MAIL, MUSICA, PC};
+        assert_eq!((torna_da("Agenda"), torna_da("Mail"), torna_da("agenti")), ("ad Agenda".into(), "a Mail".into(), "ad agenti".into()));
+        // Mail è l'ottava ma la quarta fissata; poi, scambiate, l'Agenda.
+        for (ospite, cede, nome, testo, detto) in [
+            (&AGENDA, &MAIL, "Mail", "Mail, ha ceduto il posto ad Agenda, modulo 8 di 8", "Mail, guarda presto, ha ceduto il posto ad Agenda, modulo 8 di 8"),
+            (&MAIL, &AGENDA, "Agenda", "Agenda, ha ceduto il posto a Mail, modulo 8 di 8", "Agenda, guarda presto, ha ceduto il posto a Mail, modulo 8 di 8"),
+        ] {
+            let moduli = [&AGENTI, &FOCUS, &MUSICA, &CASA, &PC, &COLLEGAMENTI, ospite, cede];
+            let fissati = ["agenti", "focus", "musica", cede.id];
+            let config: Vec<ConfigModulo> =
+                moduli.iter().map(|m| ConfigModulo { id: m.id.into(), fissato: fissati.contains(&m.id), attivo: true, extra: Extra::new() }).collect();
+            let mut r = Registro::con_moduli(&config, &moduli);
+            di_tono(&mut r, ospite.id, Tono::Guarda);
+            r.usa_prestito(decidi_prestito(&r));
+            let primo = |r: &Registro| dividi_orologio(r).compatti.first().cloned().expect("chi ha ceduto");
+            let c = primo(&r);
+            assert_eq!((c.id, c.nome_breve.as_str(), c.valore.as_str(), c.narratore.as_str()), (cede.id, nome, "tornerà qui", testo));
+            assert_eq!(dividi_orologio(&r).compatti.len(), 1, "l'ospite non è un compatto");
+            di_tono(&mut r, cede.id, Tono::Guarda);
+            let c = primo(&r);
+            assert_eq!((c.valore.as_str(), c.tono, c.narratore.as_str()), ("Guarda", Tono::Guarda, detto));
+        }
+        // Con altri tre che hanno da dire, uno non ci sta.
+        let toni = [(4, Tono::Attivo), (5, Tono::Attivo), (6, Tono::Fatto), (7, Tono::Guarda)];
+        let d = dividi_orologio(&aperto(8, &[], &toni));
+        assert_eq!(d.compatti.iter().map(|c| c.id).collect::<Vec<_>>(), ["prova4", "prova5", "prova6"]);
+        assert_eq!(d.altri, 1);
+        // Anche se la voce che ti aspetta è sua.
+        let mut r = aperto(6, &[], &[(5, Tono::Guarda)]);
+        r.livelli_voci(&[("prova4", Livello::Bloccante)]);
+        r.modulo_della_voce(Some("prova4"));
+        assert_eq!(dividi_orologio(&r).compatti.iter().map(|c| c.id).collect::<Vec<_>>(), ["prova4"]);
+    }
+
+    /// Un modulo spento o un ordine nuovo chiudono il prestito se tolgono l'ospite, chi ha ceduto o il suo
+    /// quarto posto; se no resta. Ciò che è già stato guardato non si dimentica.
+    #[test]
+    fn prestito_e_registro_rifatto() {
+        let config = |ids: &[&str]| -> Vec<ConfigModulo> {
+            ids.iter().map(|id| ConfigModulo { id: (*id).into(), fissato: true, attivo: true, extra: Extra::new() }).collect()
+        };
+        for (ordine, resta) in [
+            (["prova1", "prova2", "prova3", "prova4", "prova6", "prova5"], true),
+            (["prova3", "prova2", "prova1", "prova4", "prova5", "prova6"], true),
+            (["prova1", "prova2", "prova3", "prova5", "prova4", "prova6"], false),
+            (["prova1", "prova2", "prova3", "prova6", "prova4", "prova5"], false),
+            (["prova1", "prova2", "prova4", "prova3", "prova5", "prova6"], false),
+        ] {
+            let mut r = aperto(6, &[], &[(5, Tono::Guarda)]);
+            r.ricostruisci(&config(&ordine));
+            assert_eq!(r.prestito().is_some(), resta, "{ordine:?}");
+        }
+        let mut r = registro_di_prova(6, &[], &[(5, Tono::Guarda)]);
+        r.visto("prova6");
+        r.ricostruisci(&config(&["prova2", "prova1"]));
+        assert_eq!(ospite(&r), None, "già guardato");
     }
 
     /// L'ordine di Tab dell'Orologio (spec §5.9): tessere (nell'ordine dei posti, corpo → azione)

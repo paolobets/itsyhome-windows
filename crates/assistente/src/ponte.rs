@@ -1859,8 +1859,13 @@ impl Ponte {
             return;
         }
         self.casa.aggiorna_config(|c| c.panoramica = scelta.into());
+        // Il prestito è dell'Orologio e si decide aprendo il pannello (F6): scelta la Griglia, finisce.
+        let finito = self.registro.borrow_mut().usa_prestito(None);
         if let Some(p) = self.pannello.borrow().upgrade() {
             self.scrivi_panoramica(&p);
+        }
+        if finito {
+            self.moduli_scrivi();
         }
         // La voce che ti aspetta copre la prima riga solo nella Griglia (G0.2): con la modalità
         // nuova le carte coperte cambiano subito.

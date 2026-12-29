@@ -12,7 +12,7 @@ use crate::attenzione::Livello;
 use crate::claude;
 use crate::delicata::Esito;
 use crate::finestra_impostazioni::{apri_al_punto, PUNTO_CASA, PUNTO_CHIAVE, PUNTO_CLAUDE, PUNTO_COLLEGAMENTI};
-use crate::moduli::panoramica::{carte_della_pagina, ModoPanoramica, ID_COMPATTO, ID_NEGA, TUTTE};
+use crate::moduli::panoramica::{carte_della_pagina, decidi_prestito, ModoPanoramica, ID_COMPATTO, ID_NEGA, TUTTE};
 use crate::moduli::modulo::{attivo, interruttori, righe_ordine, spegnibile};
 use crate::moduli::registro::{con_attivo, sposta, tono_ui};
 use crate::moduli::{agenti, casa, collegamenti, pagina_agenti, pagina_casa, pagina_collegamenti, pc, Riassunto, Tono, FOCUS};
@@ -45,6 +45,8 @@ struct Posti {
     carte: Vec<SharedString>,
     /// Le tessere dell'Orologio, come indici delle carte.
     tessere: Vec<i32>,
+    /// La carta della tessera in prestito (−1: nessuna).
+    ospite: i32,
     compatti: Vec<SharedString>,
     schede: Vec<SharedString>,
 }
@@ -54,6 +56,7 @@ impl Posti {
         Posti {
             carte: p.get_moduli().iter().map(|m| m.id).collect(),
             tessere: p.get_tessere().iter().collect(),
+            ospite: p.get_ospite(),
             compatti: p.get_compatti().iter().map(|c| c.id).collect(),
             schede: p.get_schede().iter().map(|s| s.id).collect(),
         }
@@ -61,7 +64,8 @@ impl Posti {
 
     /// Il bersaglio della Panoramica `fuoco` (`panoramica::ordine_tab`) nei posti `dopo`: la carta (`2k`) o il suo
     /// bottone (`2k + 1`) seguono il modulo; nell'Orologio un modulo passa fra tessera e compatto; −1 se non si
-    /// vede più. Ciò che non è di un modulo (la voce, «Tutte le app») resta com'è.
+    /// vede più. Finito un prestito, dalla tessera dell'ospite il fuoco va al corpo della nuova quarta (F6): chi
+    /// era lì guardava quel posto. Ciò che non è di un modulo (la voce, «Tutte le app») resta com'è.
     fn segui(&self, dopo: &Posti, fuoco: i32, orologio: bool) -> i32 {
         let (id, bottone) = match fuoco {
             0..ID_NEGA => (self.carte.get(fuoco as usize / 2), fuoco % 2),
@@ -70,7 +74,8 @@ impl Posti {
         let Some(id) = id else { return fuoco };
         let posto = |v: &[SharedString]| v.iter().position(|x| x == id).map(|i| i as i32);
         let carta = posto(&dopo.carte).filter(|k| !orologio || dopo.tessere.contains(k));
-        carta.map(|k| 2 * k + bottone).or_else(|| posto(&dopo.compatti).map(|i| ID_COMPATTO + i)).unwrap_or(-1)
+        let quarta = || dopo.tessere.last().filter(|_| orologio && fuoco < ID_NEGA && fuoco / 2 == self.ospite).map(|k| 2 * k);
+        carta.map(|k| 2 * k + bottone).or_else(quarta).or_else(|| posto(&dopo.compatti).map(|i| ID_COMPATTO + i)).unwrap_or(-1)
     }
 
     /// La scheda `i` nei posti `dopo`; una uscita dalla barra lascia il fuoco a «Tutte le app», se c'è, o a
@@ -140,6 +145,9 @@ impl Ponte {
         let moduli = self.registro.borrow().moduli().to_vec();
         let gia_cosi = self.casa.con_config(|c| attivo(&c.moduli, id)) == acceso;
         if spegnibile(id) && moduli.iter().any(|m| m.id == id) && !gia_cosi {
+            // Col prestito in corso le tessere possono cambiare senza calare: il fuoco va ritrovato (F6).
+            let p = self.pannello.borrow().upgrade().filter(|_| self.registro.borrow().prestito().is_some());
+            let mut posti = p.as_ref().map(Posti::di);
             self.casa.aggiorna_config(|c| c.moduli = con_attivo(&c.moduli, &moduli, id, acceso));
             let config = self.casa.con_config(|c| c.moduli.clone());
             self.registro.borrow_mut().ricostruisci(&config);
@@ -150,6 +158,7 @@ impl Ponte {
             if !acceso {
                 let aperto = self.pannello.borrow().upgrade().filter(|p| p.get_vista() == id);
                 if let Some(p) = aperto {
+                    posti = None;
                     p.invoke_vai_alla_vista("panoramica".into());
                     self.vista_claude(false);
                     self.vista_coda(false);
@@ -190,6 +199,9 @@ impl Ponte {
             // Il modello delle carte sempre; schede, fascia e Orologio solo a pannello aperto
             // (all'apertura `moduli_nel_pannello` li riscrive dal registro).
             self.moduli_scrivi();
+            if let Some((p, posti)) = p.zip(posti) {
+                segui_ordine(&p, &posti);
+            }
             // Le righe della Coda aperta non portano più (o portano di nuovo) alla sua pagina.
             if self.vista_coda.get() {
                 self.coda_scrivi();
@@ -220,6 +232,22 @@ impl Ponte {
         self.aggiorna_umore_a(Instant::now());
         self.ricerca_aggiorna();
         self.scrivi_interruttori();
+    }
+
+    /// La vista `vista` è aperta: se è la pagina dell'ospite, l'utente l'ha guardato e il prestito finisce (F6).
+    /// Tornando indietro il fuoco va alla quarta tessera di adesso. Richiamata non fa più nulla.
+    pub(super) fn prestito_visto(&self, p: &Pannello, vista: &str) {
+        if self.registro.borrow().prestito().is_none_or(|x| x.ospite != vista) {
+            return;
+        }
+        {
+            let mut r = self.registro.borrow_mut();
+            r.visto(vista);
+            r.usa_prestito(None);
+        }
+        let prima = Posti::di(p);
+        crate::pannello::scrivi_orologio(p, &self.registro.borrow());
+        p.invoke_segui_lasciata(prima.segui(&Posti::di(p), p.get_fuoco_lasciato(), p.get_panoramica_mostrata() == 1));
     }
 
     /// Avvia o ferma il modulo con una vita propria che ha questo id (G1.4: la Musica). Per un
@@ -388,7 +416,8 @@ impl Ponte {
 
     /// Il pannello appena creato: i riassunti cambiati da chiuso si ricalcolano (una volta), il PC
     /// torna a «—» (i campioni ripartono con il pannello), poi il modello delle carte e il tono
-    /// dell'isola, scritti una volta sola.
+    /// dell'isola, scritti una volta sola. Qui, e solo qui, si decide il prestito della quarta tessera (F6): coi
+    /// toni di adesso e solo se la modalità salvata è l'Orologio.
     pub fn moduli_nel_pannello(&self, p: &Pannello) {
         if self.moduli_vecchi.replace(false) {
             // Anche i moduli vivi (la Musica): una lettura arrivata a pannello chiuso si vede ora.
@@ -409,6 +438,12 @@ impl Ponte {
             r.modulo_della_voce(modulo);
         }
         self.moduli_accetta("pc", pc::riassunto(None));
+        let orologio = self.casa.con_config(|c| ModoPanoramica::da_config(&c.panoramica)) == ModoPanoramica::Orologio;
+        {
+            let mut r = self.registro.borrow_mut();
+            let prestito = if orologio { decidi_prestito(&r) } else { None };
+            r.usa_prestito(prestito);
+        }
         p.set_moduli(ModelRc::from(self.modello_moduli.clone()));
         p.set_schede(ModelRc::from(self.modello_schede.clone()));
         self.moduli_scrivi_in(Some(p));
@@ -574,14 +609,20 @@ impl Ponte {
         if self.dal_velo_inerte(Instant::now()) {
             return;
         }
+        // Un ospite senza pagina è guardato, ma la tessera non si muove sotto il puntatore (D12): il prestito
+        // finisce alla prossima apertura.
+        {
+            let mut r = self.registro.borrow_mut();
+            if r.prestito().is_some_and(|p| p.ospite == modulo) {
+                r.visto(modulo);
+            }
+        }
         #[cfg(any(windows, test))]
         if modulo == crate::moduli::MUSICA.id {
             self.musica_in_primo_piano();
         } else if modulo == crate::moduli::MAIL.id {
             self.mail_corpo();
         }
-        #[cfg(not(any(windows, test)))]
-        let _ = modulo;
     }
 
     /// L'azione delicata di una carta (ridisegno F5, Task 6): «tieni premuto» è partito.
@@ -1008,6 +1049,11 @@ mod test {
     /// Il pannello aperto del ponte su questi moduli, con la tastiera pronta.
     fn aperto_su(ponte: &super::Ponte, moduli: &[&'static crate::moduli::Identita], panoramica: i32) -> Pannello {
         ponte.usa_registro(crate::moduli::registro::Registro::con_moduli(&[], moduli));
+        apri(ponte, panoramica)
+    }
+
+    /// Il pannello del ponte, aperto coi moduli che ha adesso.
+    fn apri(ponte: &super::Ponte, panoramica: i32) -> Pannello {
         let p = Pannello::new().expect("pannello");
         crate::pannello::collega_fuoco(&p);
         let debole = p.as_weak();
@@ -1204,6 +1250,281 @@ mod test {
         passa_il_tempo();
         assert_eq!(etichetta_col_fuoco(&p), "Ho capito");
         assert_eq!(p.get_armamenti(), armamenti, "nessun riarmo");
+    }
+
+    // ─── F6, Task 7: il prestito della quarta tessera ───
+
+    use crate::moduli::Tono;
+
+    /// Il ponte con `n` moduli di prova e l'Orologio salvato, a pannello chiuso.
+    fn orologio_chiuso(ponte: &super::Ponte, n: usize) {
+        ponte.usa_registro(crate::moduli::registro::Registro::con_moduli(&[], &crate::moduli::prove(n)));
+        ponte.casa().aggiorna_config(|c| c.panoramica = "orologio".into());
+    }
+
+    /// Chiude il pannello e lo riapre.
+    fn riapri(ponte: &super::Ponte, p: Pannello, panoramica: i32) -> Pannello {
+        ponte.pannello_chiuso();
+        p.hide().expect("pannello chiuso");
+        drop(p);
+        apri(ponte, panoramica)
+    }
+
+    fn tessere(p: &Pannello) -> Vec<i32> {
+        p.get_tessere().iter().collect()
+    }
+
+    fn compatti(p: &Pannello) -> Vec<String> {
+        p.get_compatti().iter().map(|c| c.id.to_string()).collect()
+    }
+
+    #[test]
+    fn prestito_deciso_solo_all_apertura() {
+        let (_spegni, ponte, _pillola, _cartella) = ponte_di_prova();
+        orologio_chiuso(&ponte, 6);
+        let p = apri(&ponte, 1);
+        assert_eq!(tessere(&p), [0, 1, 2, 3]);
+        ponte.tono_di_prova("prova6", Tono::Guarda);
+        ponte.metti_voce(voce_bloccante("prova.voce"), false);
+        ponte.togli_voce("prova.voce");
+        assert_eq!((tessere(&p), compatti(&p)), (vec![0, 1, 2, 3], vec!["prova6".to_owned()]), "a pannello aperto un compatto");
+        let p = riapri(&ponte, p, 1);
+        assert_eq!((tessere(&p), compatti(&p)), (vec![0, 1, 2, 5], vec!["prova4".to_owned()]));
+        assert!(p.get_moduli().row_data(5).is_some_and(|m| m.narratore.starts_with("Prova 6,")), "la tessera è la sua");
+    }
+
+    #[test]
+    fn prestito_fermo_a_pannello_aperto() {
+        let (_spegni, ponte, _pillola, _cartella) = ponte_di_prova();
+        orologio_chiuso(&ponte, 7);
+        ponte.tono_di_prova("prova6", Tono::Guarda);
+        let p = apri(&ponte, 1);
+        for (id, tono) in [("prova7", Tono::Aspetta), ("prova4", Tono::Attivo), ("prova6", Tono::Calmo)] {
+            ponte.tono_di_prova(id, tono);
+            passa_il_tempo();
+            assert_eq!(tessere(&p), [0, 1, 2, 5], "{id} {tono:?}");
+        }
+        assert_eq!(compatti(&p), ["prova4", "prova7"], "chi ha ceduto per primo");
+        ponte.tono_di_prova("prova7", Tono::Calmo);
+        let p = riapri(&ponte, p, 1);
+        assert_eq!((tessere(&p), compatti(&p)), (vec![0, 1, 2, 3], vec![]));
+    }
+
+    /// Da ogni ingresso alla sua pagina il prestito finisce, la quarta tessera torna e con lei il fuoco
+    /// lasciato; riaprendo, l'ospite ha ancora da guardare ma non torna.
+    #[test]
+    fn prestito_finisce_aprendo_l_ospite() {
+        type Ingresso<'a> = &'a dyn Fn(&super::Ponte, &Pannello);
+        let tessera: Ingresso = &|_, p| {
+            tab_fino_a(p, "Prova 6,");
+            tasto(p, Key::Return);
+        };
+        let barra: Ingresso = &|_, p| {
+            let scheda = p.get_schede().iter().find(|s| s.id == "prova6").expect("la scheda");
+            let e = ElementHandle::find_by_accessible_label(p, &scheda.narratore).next().expect("nella barra");
+            e.invoke_accessible_default_action();
+        };
+        let cifra: Ingresso = &|_, p| {
+            use slint::platform::WindowEvent;
+            p.window().dispatch_event(WindowEvent::KeyPressed { text: Key::Control.into() });
+            tasto(p, "6");
+            p.window().dispatch_event(WindowEvent::KeyReleased { text: Key::Control.into() });
+        };
+        let ricerca: Ingresso = &|ponte, p| {
+            p.invoke_apri_ricerca("".into(), false);
+            ponte.cerca("");
+            ponte.apri_risultato("prova6", false);
+        };
+        let tutte: Ingresso = &|_, p| {
+            tab_fino_a(p, "Tutte le app");
+            tasto(p, Key::Return);
+            passa_il_tempo();
+            tab_fino_a(p, "Prova 6,");
+            tasto(p, Key::Return);
+        };
+        let pillola: Ingresso = &|_, _| {};
+        for (nome, entra) in [("tessera", tessera), ("barra", barra), ("cifra", cifra), ("ricerca", ricerca), ("tutte", tutte), ("pillola", pillola)] {
+            let (_spegni, ponte, _pillola, _cartella) = ponte_di_prova();
+            orologio_chiuso(&ponte, 6);
+            ponte.tono_di_prova("prova6", Tono::Guarda);
+            if nome == "pillola" {
+                ponte.chiedi_vista("prova6");
+            }
+            let p = apri(&ponte, 1);
+            if nome != "pillola" {
+                assert_eq!(tessere(&p), [0, 1, 2, 5], "{nome}");
+            }
+            entra(&ponte, &p);
+            passa_il_tempo();
+            assert_eq!(p.get_vista(), "prova6", "{nome}");
+            assert_eq!((tessere(&p), compatti(&p)), (vec![0, 1, 2, 3], vec!["prova6".to_owned()]), "{nome}");
+            tasto(&p, Key::Backspace);
+            passa_il_tempo();
+            assert_eq!(p.get_vista(), "panoramica", "{nome}");
+            match nome {
+                "tessera" => assert!(etichetta_col_fuoco(&p).starts_with("Prova 4,"), "{}", etichetta_col_fuoco(&p)),
+                "tutte" => assert!(etichetta_col_fuoco(&p).starts_with("Prova 6,"), "{}", etichetta_col_fuoco(&p)),
+                _ => {}
+            }
+            let p = riapri(&ponte, p, 1);
+            assert_eq!(tessere(&p), [0, 1, 2, 3], "{nome}: già guardato");
+        }
+        // La pagina di un altro modulo non lo tocca.
+        let (_spegni, ponte, _pillola, _cartella) = ponte_di_prova();
+        orologio_chiuso(&ponte, 6);
+        ponte.tono_di_prova("prova6", Tono::Guarda);
+        let p = apri(&ponte, 1);
+        p.invoke_vai_alla_vista("prova4".into());
+        passa_il_tempo();
+        assert_eq!(tessere(&p), [0, 1, 2, 5]);
+    }
+
+    /// D12: la Mail non ha una pagina. Il clic la dice guardata, ma la tessera resta fino alla riapertura.
+    #[test]
+    fn prestito_di_mail_finisce_alla_riapertura() {
+        use crate::moduli::{AGENTI, CASA, COLLEGAMENTI, MAIL, PC};
+        let (_spegni, ponte, _pillola, _cartella) = ponte_di_prova();
+        ponte.usa_registro(crate::moduli::registro::Registro::con_moduli(&[], &[&AGENTI, &CASA, &PC, &COLLEGAMENTI, &MAIL]));
+        ponte.casa().aggiorna_config(|c| c.panoramica = "orologio".into());
+        ponte.tono_di_prova("mail", Tono::Guarda);
+        let p = apri(&ponte, 1);
+        assert_eq!((tessere(&p), compatti(&p)), (vec![0, 1, 2, 4], vec!["collegamenti".to_owned()]));
+        ponte.corpo_carta("collegamenti");
+        let p = riapri(&ponte, p, 1);
+        assert_eq!(tessere(&p), [0, 1, 2, 4], "il clic su un altro non conta");
+        ponte.corpo_carta("mail");
+        passa_il_tempo();
+        assert_eq!(tessere(&p), [0, 1, 2, 4]);
+        let p = riapri(&ponte, p, 1);
+        assert_eq!((tessere(&p), compatti(&p)), (vec![0, 1, 2, 3], vec!["mail".to_owned()]));
+    }
+
+    /// Spento l'ospite o chi ha ceduto il prestito finisce; col fuoco sulla sua tessera, va alla quarta nuova.
+    #[test]
+    fn prestito_e_modulo_spento() {
+        use crate::moduli::{AGENDA, AGENTI, CASA, COLLEGAMENTI, MAIL, PC};
+        for (spento, dopo, quarta) in
+            [("agenda", vec!["agenti", "casa", "pc", "mail"], "Mail"), ("mail", vec!["agenti", "casa", "pc", "collegamenti"], "Collegamenti")]
+        {
+            let (_spegni, ponte, _pillola, _cartella) = ponte_di_prova();
+            ponte.usa_registro(crate::moduli::registro::Registro::con_moduli(&[], &[&AGENTI, &CASA, &PC, &MAIL, &COLLEGAMENTI, &AGENDA]));
+            ponte.casa().aggiorna_config(|c| c.panoramica = "orologio".into());
+            ponte.tono_di_prova("agenda", Tono::Guarda);
+            let p = apri(&ponte, 1);
+            let in_tessera = |p: &Pannello| ordini(&ponte, p)[2].clone();
+            assert_eq!(in_tessera(&p), ["agenti", "casa", "pc", "agenda"]);
+            tab_fino_a(&p, "Agenda");
+            ponte.cambia_modulo_attivo(spento, false);
+            passa_il_tempo();
+            assert_eq!(in_tessera(&p), dopo, "spento {spento}");
+            assert!(etichetta_col_fuoco(&p).starts_with(quarta), "spento {spento}: il fuoco è su «{}»", etichetta_col_fuoco(&p));
+            assert_eq!(p.get_fuoco(), 2 * tessere(&p)[3], "spento {spento}: anche per i tasti, sul corpo");
+        }
+    }
+
+    /// Chi ha ceduto si spegne dalla sua pagina: si torna alla Panoramica con lo scivolo di sempre.
+    #[test]
+    fn prestito_e_modulo_spento_dalla_sua_pagina() {
+        use crate::moduli::{AGENDA, AGENTI, CASA, COLLEGAMENTI, FOCUS, PC};
+        let (_spegni, ponte, _pillola, _cartella) = ponte_di_prova();
+        ponte.usa_registro(crate::moduli::registro::Registro::con_moduli(&[], &[&AGENTI, &CASA, &PC, &FOCUS, &COLLEGAMENTI, &AGENDA]));
+        ponte.casa().aggiorna_config(|c| c.panoramica = "orologio".into());
+        ponte.tono_di_prova("agenda", Tono::Guarda);
+        let p = apri(&ponte, 1);
+        p.invoke_vai_alla_vista("focus".into());
+        passa_il_tempo();
+        assert_eq!(tessere(&p), [0, 1, 2, 5]);
+        ponte.cambia_modulo_attivo("focus", false);
+        i_slint_backend_testing::mock_elapsed_time(std::time::Duration::ZERO);
+        assert_eq!((p.get_vista().as_str(), p.get_scarto_contenuto()), ("panoramica", -26.0));
+        assert_eq!(tessere(&p), [0, 1, 2, 3]);
+    }
+
+    /// Un ordine nuovo che toglie il quarto posto a chi ha ceduto chiude il prestito, e il fuoco va alla quarta;
+    /// gli altri spostamenti no.
+    #[test]
+    fn prestito_e_ordine_cambiato() {
+        let (_spegni, ponte, _pillola, _cartella) = ponte_di_prova();
+        orologio_chiuso(&ponte, 7);
+        ponte.tono_di_prova("prova7", Tono::Guarda);
+        let p = apri(&ponte, 1);
+        let in_tessera = |p: &Pannello| ordini(&ponte, p)[2].clone();
+        tab_fino_a(&p, "Prova 7,");
+        ponte.sposta_modulo("prova7", true);
+        ponte.sposta_modulo("prova2", true);
+        passa_il_tempo();
+        assert_eq!(in_tessera(&p), ["prova2", "prova1", "prova3", "prova7"], "il prestito resta");
+        assert!(etichetta_col_fuoco(&p).starts_with("Prova 7,"), "{}", etichetta_col_fuoco(&p));
+        ponte.sposta_modulo("prova4", false);
+        passa_il_tempo();
+        assert_eq!(in_tessera(&p), ["prova2", "prova1", "prova3", "prova5"]);
+        assert!(etichetta_col_fuoco(&p).starts_with("Prova 5,"), "{}", etichetta_col_fuoco(&p));
+        assert_eq!(p.get_fuoco(), 2 * tessere(&p)[3]);
+        ponte.sposta_modulo("prova4", true);
+        passa_il_tempo();
+        assert_eq!(in_tessera(&p), ["prova2", "prova1", "prova3", "prova4"], "finito, a pannello aperto non torna");
+    }
+
+    #[test]
+    fn niente_prestito_in_griglia() {
+        let (_spegni, ponte, _pillola, _cartella) = ponte_di_prova();
+        orologio_chiuso(&ponte, 6);
+        ponte.casa().aggiorna_config(|c| c.panoramica = "griglia".into());
+        ponte.tono_di_prova("prova6", Tono::Guarda);
+        let p = apri(&ponte, 0);
+        assert_eq!((ponte.registro().prestito(), tessere(&p)), (None, vec![0, 1, 2, 3]));
+        ponte.scegli_panoramica(1);
+        assert_eq!(tessere(&p), [0, 1, 2, 3], "si decide aprendo");
+        let p = riapri(&ponte, p, 1);
+        assert_eq!(tessere(&p), [0, 1, 2, 5]);
+        tab_fino_a(&p, "Prova 6,");
+        ponte.scegli_panoramica(0);
+        passa_il_tempo();
+        assert_eq!((ponte.registro().prestito(), tessere(&p)), (None, vec![0, 1, 2, 3]));
+        assert!(etichetta_col_fuoco(&p).starts_with("Prova 6,"), "la sua carta: {}", etichetta_col_fuoco(&p));
+        ponte.scegli_panoramica(1);
+        assert_eq!(tessere(&p), [0, 1, 2, 3]);
+    }
+
+    /// M3: un prestito che finisce con un permesso mostrato non porta il fuoco su «Consenti» e non tocca i
+    /// 600 ms, né dalla tessera dell'ospite né da «Nega».
+    #[test]
+    fn prestito_finito_con_la_voce_mostrata() {
+        for (sulla_tessera, dopo) in [(true, "Prova 5,"), (false, "Nega")] {
+            let (_spegni, ponte, _pillola, _cartella) = ponte_di_prova();
+            orologio_chiuso(&ponte, 6);
+            ponte.tono_di_prova("prova6", Tono::Guarda);
+            let p = apri(&ponte, 1);
+            let _attesa = ponte.permesso_di_prova(1, "s1", 1);
+            passa_il_tempo();
+            assert!(p.get_voce_mostrata());
+            tab_fino_a(&p, if sulla_tessera { "Prova 6," } else { "Nega" });
+            let armamenti = p.get_armamenti();
+            ponte.sposta_modulo("prova4", false);
+            passa_il_tempo();
+            assert_eq!(tessere(&p), [0, 1, 2, 3]);
+            assert!(etichetta_col_fuoco(&p).starts_with(dopo), "{}", etichetta_col_fuoco(&p));
+            assert_eq!(p.get_armamenti(), armamenti, "nessun riarmo");
+        }
+    }
+
+    /// Sotto la ricerca aperta il prestito che finisce non toglie il fuoco al campo: la quarta lo ha a velo
+    /// chiuso.
+    #[test]
+    fn prestito_finito_sotto_la_ricerca() {
+        let (_spegni, ponte, _pillola, _cartella) = ponte_di_prova();
+        orologio_chiuso(&ponte, 6);
+        ponte.tono_di_prova("prova6", Tono::Guarda);
+        let p = apri(&ponte, 1);
+        tab_fino_a(&p, "Prova 6,");
+        p.invoke_apri_ricerca("".into(), false);
+        passa_il_tempo();
+        ponte.sposta_modulo("prova4", false);
+        passa_il_tempo();
+        assert_eq!(etichetta_col_fuoco(&p), "Cerca");
+        p.invoke_chiudi_ricerca();
+        passa_il_tempo();
+        assert!(etichetta_col_fuoco(&p).starts_with("Prova 5,"), "{}", etichetta_col_fuoco(&p));
     }
 
     /// M3: con un permesso mostrato, riordinare non porta il fuoco su «Consenti» (nemmeno se la carta che

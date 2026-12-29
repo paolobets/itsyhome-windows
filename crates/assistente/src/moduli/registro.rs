@@ -2,6 +2,7 @@
 //! livello delle sue voci «In attesa». Da qui le schede del dock, le carte e il tono dell'isola.
 
 use super::modulo::attivo;
+use super::panoramica::{prestito_al_suo_posto, Prestito};
 use super::{controlla, disponibili, FuoriMisura, Identita, Riassunto, Tono};
 use crate::attenzione::Livello;
 use crate::pannello::icona;
@@ -25,9 +26,19 @@ struct Posto {
     /// Fissato dall'utente (`ConfigModulo::fissato`, vero se l'ordine salvato non lo nomina):
     /// solo i fissati diventano tessere dell'Orologio (G0.3).
     fissato: bool,
+    /// È stato ospite della quarta tessera e l'utente l'ha guardato (F6): non torna ospite finché il suo tono
+    /// non scende sotto `DA_GUARDARE`.
+    visto: bool,
 }
 
+/// L'urgenza da cui un modulo ha qualcosa da guardare: guarda, errore, aspetta (`Tono::priorita`).
+const DA_GUARDARE: u8 = 4;
+
 impl Posto {
+    fn da_guardare(&self) -> bool {
+        self.tono().priorita() >= DA_GUARDARE
+    }
+
     /// Il tono mostrato: quello del riassunto, alzato dalla voce se la voce è più urgente.
     fn tono(&self) -> Tono {
         let dalla_voce = self.livello.map_or(Tono::Calmo, Tono::da_livello);
@@ -49,6 +60,9 @@ pub struct Registro {
     voce: bool,
     /// Il modulo della voce che ti aspetta mostrata, in ogni modalità (G0.3: niente compatto doppione).
     modulo_voce: Option<&'static str>,
+    /// Il prestito della quarta tessera in corso (F6): lo decide l'apertura del pannello, e fino alla
+    /// prossima i toni non lo toccano.
+    prestito: Option<Prestito>,
 }
 
 /// L'urgenza di un livello, per scegliere fra più voci dello stesso modulo.
@@ -166,23 +180,27 @@ impl Registro {
                 riassunto: Riassunto::primo_avvio(MOTIVO_AVVIO),
                 livello: None,
                 fissato: fissato_in(config, identita.id),
+                visto: false,
             })
             .collect();
-        Registro { moduli: moduli.to_vec(), posti, voce: false, modulo_voce: None }
+        Registro { moduli: moduli.to_vec(), posti, voce: false, modulo_voce: None, prestito: None }
     }
 
     /// L'ordine o i moduli accesi sono cambiati (G1: un interruttore delle Impostazioni): il
     /// registro si rifà con la configurazione nuova, sugli stessi moduli, e i moduli che restano
-    /// tengono l'ultimo riassunto e il livello delle loro voci (nessun «In attesa di dati» finto).
+    /// tengono l'ultimo riassunto e il livello delle loro voci (nessun «In attesa di dati» finto). Il prestito
+    /// finisce se uno dei due moduli non c'è più o se il quarto posto non è più di chi l'ha ceduto.
     pub fn ricostruisci(&mut self, config: &[ConfigModulo]) {
         let mut nuovo = Registro::con_moduli(config, &self.moduli);
         for posto in &mut nuovo.posti {
             if let Some(vecchio) = self.posti.iter_mut().find(|p| p.identita.id == posto.identita.id) {
                 posto.riassunto = std::mem::replace(&mut vecchio.riassunto, Riassunto::primo_avvio(MOTIVO_AVVIO));
                 posto.livello = vecchio.livello;
+                posto.visto = vecchio.visto;
             }
         }
         self.posti = nuovo.posti;
+        self.prestito = self.prestito.filter(|&p| prestito_al_suo_posto(self, p));
     }
 
     /// I moduli che esistono per questo registro (anche gli spenti), nell'ordine predefinito.
@@ -196,6 +214,31 @@ impl Registro {
     pub fn modulo_della_voce(&mut self, modulo: Option<&'static str>) -> bool {
         let prima = std::mem::replace(&mut self.modulo_voce, modulo);
         prima != modulo
+    }
+
+    pub fn prestito(&self) -> Option<Prestito> {
+        self.prestito
+    }
+
+    /// Il prestito deciso (`panoramica::decidi_prestito`) o finito; vero se cambia.
+    pub fn usa_prestito(&mut self, p: Option<Prestito>) -> bool {
+        std::mem::replace(&mut self.prestito, p) != p
+    }
+
+    /// L'utente ha guardato il modulo `id`: non torna ospite finché ha da guardare questo.
+    pub fn visto(&mut self, id: &str) {
+        if let Some(posto) = self.posti.iter_mut().find(|p| p.identita.id == id) {
+            posto.visto = posto.da_guardare();
+        }
+    }
+
+    pub(super) fn gia_visto(&self, id: &str) -> bool {
+        self.posto(id).is_some_and(|p| p.visto)
+    }
+
+    /// Il modulo ha qualcosa da guardare (`DA_GUARDARE`).
+    pub(super) fn da_guardare(&self, id: &str) -> bool {
+        self.posto(id).is_some_and(Posto::da_guardare)
     }
 
     /// Il modulo della voce che ti aspetta mostrata, se c'è (`modulo_della_voce`).
@@ -223,6 +266,7 @@ impl Registro {
             return Ok(false);
         }
         posto.riassunto = r;
+        posto.visto &= posto.da_guardare();
         Ok(true)
     }
 
@@ -237,6 +281,7 @@ impl Registro {
                 .filter(|(id, _)| *id == posto.identita.id)
                 .map(|&(_, l)| l)
                 .max_by_key(|&l| urgenza(l));
+            posto.visto &= posto.da_guardare();
             cambiato |= posto.tono() != prima;
         }
         cambiato

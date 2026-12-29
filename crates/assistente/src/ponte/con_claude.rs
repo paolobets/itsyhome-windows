@@ -1122,6 +1122,8 @@ impl Ponte {
         self.vista_coda(vista == "coda");
         // Le pagine sugli impianti di F3 (Comandi, Misure) si scrivono solo aperte.
         self.vista_pagina(vista.as_str());
+        // La pagina dell'ospite è aperta: la quarta tessera torna a chi l'ha ceduta (F6).
+        self.prestito_visto(p, vista.as_str());
         // La scheda della vista nuova si allarga col nome (la capsula scivola).
         self.scrivi_schede(p);
         // La misura delle carte si ricalcola solo nella Panoramica (D5).

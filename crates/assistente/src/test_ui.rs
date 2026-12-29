@@ -5211,6 +5211,181 @@ mod accessibilita {
         assert_eq!(p.get_vista(), "prova3", "il clic sul secondo posto apre il terzo modulo");
     }
 
+    // ─── F6, Task 7: la tessera in prestito ───
+
+    /// Il segno «in prestito», se si vede: fuori dalla tessera ospite non c'è.
+    fn segni_prestito(p: &Pannello) -> Vec<(f32, f32, f32, f32)> {
+        ElementHandle::find_by_element_id(p, "CartaVista::prestito").map(|e| misura(&e)).filter(|m| m.2 > 0.0).collect()
+    }
+
+    /// L'ospite sta al quarto posto, col segno al posto della capsula: dentro la tessera e senza coprire
+    /// l'etichetta, per ogni modulo. Nella Griglia di passaggio il segno non c'è.
+    #[test]
+    fn tessera_in_prestito() {
+        use crate::moduli::misura::{larghezza, Stile};
+        use crate::moduli::registro::Registro;
+        use crate::moduli::Tono;
+        let (_spegni, ponte, _pillola, _cartella) = crate::ponte::test::ponte_di_prova();
+        // Il PC no: all'apertura riparte sempre da «—».
+        let ospiti = crate::moduli::disponibili().iter().copied().filter(|m| m.id != "pc");
+        for ospite in ospiti.chain(crate::moduli::prove(12)) {
+            let mut moduli = crate::moduli::prove(12);
+            moduli.retain(|m| m.id != ospite.id);
+            moduli.truncate(4);
+            moduli.push(ospite);
+            ponte.usa_registro(Registro::con_moduli(&[], &moduli));
+            // Aprendo, i moduli veri rileggono i loro dati: il tono di prova si dà dopo, e si decide di nuovo.
+            let p = orologio_dal_ponte(&ponte, None);
+            ponte.tono_di_prova(ospite.id, Tono::Guarda);
+            ponte.moduli_nel_pannello(&p);
+            slint::platform::update_timers_and_animations();
+            assert_eq!(p.get_tessere().iter().collect::<Vec<_>>(), [0, 1, 2, 4], "{}", ospite.id);
+            assert_eq!(misura(&posti(&p)[3]), (604.0, 184.0, 182.0, 84.0));
+            let segni = segni_prestito(&p);
+            assert_eq!(segni.len(), 1, "{}: un segno solo", ospite.id);
+            let (x, y, w, h) = segni[0];
+            assert!((x + w - (604.0 + 182.0 - 14.0)).abs() < 0.01, "al margine destro: {x} + {w}");
+            assert!(y >= 184.0 && y + h <= 184.0 + 40.0, "nella riga dell'etichetta: {y} + {h}");
+            let (nx, _, nw, _) = misura(&nella_carta(&p, 3, "CartaVista::nome"));
+            assert!(nx + nw <= x, "{}: l'etichetta finisce prima del segno", ospite.id);
+            let serve = larghezza(&ospite.nome_breve.to_uppercase(), Stile::Etichetta);
+            assert!(serve <= nw, "{}: «{}» si legge intero: {serve} in {nw}", ospite.id, ospite.nome_breve);
+            assert!(ElementHandle::find_by_element_id(&p, "CartaVista::capsula").next().is_none(), "niente capsula");
+            assert!(ElementHandle::find_by_accessible_label(&p, "in prestito").next().is_none(), "lo dice chi ha ceduto");
+
+            tutte_nella_fascia(&p, 5).invoke_accessible_default_action();
+            slint::platform::update_timers_and_animations();
+            assert_eq!(p.get_panoramica_mostrata(), 0);
+            assert!(segni_prestito(&p).is_empty(), "nella Griglia no");
+            ponte.pannello_chiuso();
+        }
+        // Il testo di un elemento decorativo e il suo colore l'API dei test non li legge: si guarda il sorgente.
+        let sorgente = include_str!("../ui/guscio/carta.slint");
+        let parte = |da: &str| sorgente[sorgente.find(da).expect(da)..].split("\n    }").next().unwrap_or_default().to_owned();
+        assert!(parte("nome := EtichettaMono {").contains("in-prestito ? root.modulo.nome-breve : root.modulo.nome)"), "il nome breve");
+        assert!(parte("prestito := Text {").contains("color: Tema.colore-tono(root.modulo.tono);"), "il colore del tono");
+    }
+
+    /// Col prestito la fascia più piena: chi ha ceduto, due compatti, «+N», gli avvisi e «Tutte le app», in
+    /// fila e dentro il corpo.
+    #[test]
+    fn fascia_piena_col_prestito() {
+        let (_spegni, ponte, _pillola, _cartella) = crate::ponte::test::ponte_di_prova();
+        let p = fascia_piena(&ponte, false);
+        let nomi = ["Prova 4, ha ceduto il posto a Prova 9, modulo 4 di 9", "Prova 5, al lavoro, modulo 5 di 9", "Prova 6, al lavoro, modulo 6 di 9"];
+        let mut fila: Vec<ElementHandle> = nomi.iter().map(|n| elemento(&p, n)).collect();
+        fila.push(elemento(&p, "Altri 2 moduli hanno qualcosa da dire"));
+        fila.push(elemento(&p, "In attesa: 2 da guardare"));
+        fila.push(tutte_nella_fascia(&p, 9));
+        in_fila_nella_fascia(&p, &fila.iter().collect::<Vec<_>>());
+        assert_eq!(p.get_compatti().row_data(0).map(|c| c.valore.to_string()).as_deref(), Some("tornerà qui"));
+        // Coi nomi veri, i più lunghi: Mail, Colleg. e Musica.
+        let (_spegni, ponte, _pillola, _cartella) = crate::ponte::test::ponte_di_prova();
+        let veri = fascia_piena(&ponte, true);
+        let mut nella_fascia: Vec<ElementHandle> = veri.get_compatti().iter().map(|c| elemento(&veri, &c.narratore)).collect();
+        assert_eq!(nella_fascia.len(), 3);
+        nella_fascia.push(elemento(&veri, "Un altro modulo ha qualcosa da dire"));
+        nella_fascia.push(elemento(&veri, "In attesa: 2 da guardare"));
+        nella_fascia.push(tutte_nella_fascia(&veri, 8));
+        in_fila_nella_fascia(&veri, &nella_fascia.iter().collect::<Vec<_>>());
+
+        // Chi ha ceduto porta alla sua pagina, come gli altri compatti.
+        fila[0].invoke_accessible_default_action();
+        slint::platform::update_timers_and_animations();
+        assert_eq!(p.get_vista(), "prova4");
+    }
+
+    /// Le immagini del rapporto. Non gira nella suite:
+    /// `FOTO_PRESTITO=<cartella> cargo test foto_del_prestito -- --ignored`.
+    #[cfg(windows)]
+    #[test]
+    #[ignore = "scrive le foto del rapporto: si lancia a mano con FOTO_PRESTITO"]
+    fn foto_del_prestito() {
+        use crate::moduli::{Tono, AGENDA, AGENTI, CASA, COLLEGAMENTI, MAIL, PC};
+        use slint::platform::Key;
+        let Some(cartella) = std::env::var_os("FOTO_PRESTITO") else { return };
+        super::piattaforma_che_disegna();
+        let scatta = |p: &Pannello, nome: &str| {
+            fine_arrivo();
+            passa(1300);
+            let foto = p.window().take_snapshot().expect("il disegno del pannello");
+            let byte: Vec<u8> = foto.as_slice().iter().flat_map(|px| [px.r, px.g, px.b, px.a]).collect();
+            image::save_buffer(std::path::Path::new(&cartella).join(nome), &byte, foto.width(), foto.height(), image::ExtendedColorType::Rgba8).expect("foto scritta");
+        };
+        let (_spegni, ponte, _pillola, _cartella) = crate::ponte::test::ponte_di_prova();
+        for (nome, tono) in [("guarda", Tono::Guarda), ("errore", Tono::Errore), ("aspetta", Tono::Aspetta)] {
+            ponte.usa_registro(crate::moduli::registro::Registro::con_moduli(&[], &[&AGENTI, &CASA, &PC, &MAIL, &COLLEGAMENTI, &AGENDA]));
+            ponte.tono_di_prova("mail", Tono::Calmo);
+            ponte.tono_di_prova("agenda", tono);
+            let p = orologio_dal_ponte(&ponte, None);
+            scatta(&p, &format!("t7-tessera-{nome}.png"));
+            ponte.pannello_chiuso();
+        }
+        let p = fascia_piena(&ponte, true);
+        scatta(&p, "t7-fascia-piena.png");
+        for _ in 0..6 {
+            tasto(&p, Key::Tab);
+        }
+        scatta(&p, "t7-tessera-col-fuoco.png");
+        ponte.sposta_modulo("mail", false);
+        scatta(&p, "t7-quarta-dopo.png");
+    }
+
+    /// Nove moduli, il nono in prestito, altri quattro al lavoro, due avvisi. `veri`: i nomi dei moduli veri
+    /// (otto: ne parlano tre).
+    fn fascia_piena(ponte: &crate::ponte::Ponte, veri: bool) -> Pannello {
+        use crate::moduli::{Tono, AGENDA, AGENTI, CASA, COLLEGAMENTI, FOCUS, MAIL, MUSICA, PC};
+        let moduli = if veri { vec![&AGENTI, &CASA, &PC, &MAIL, &COLLEGAMENTI, &MUSICA, &FOCUS, &AGENDA] } else { crate::moduli::prove(9) };
+        ponte.usa_registro(crate::moduli::registro::Registro::con_moduli(&[], &moduli));
+        for (i, m) in moduli.iter().enumerate() {
+            let tono = if i + 1 == moduli.len() { Tono::Guarda } else if i < 4 { Tono::Calmo } else { Tono::Attivo };
+            ponte.tono_di_prova(m.id, tono);
+        }
+        let p = orologio_dal_ponte(ponte, None);
+        if veri {
+            // Riletto dalla configurazione all'apertura.
+            ponte.tono_di_prova("collegamenti", Tono::Attivo);
+        }
+        let voci: Vec<VoceAttesaUi> =
+            (0..2).map(|i| voce_coda(&format!("a{i}"), &format!("Avviso {i}"), LivelloUi::Attenzione, "Guarda presto · Casa", false)).collect();
+        p.set_attese(ModelRc::new(VecModel::from(voci)));
+        crate::pannello::scrivi_in_attesa(&p, [2, 0, 2, 0]);
+        crate::pannello::scrivi_fascia(&p, 0);
+        slint::platform::update_timers_and_animations();
+        p
+    }
+
+    /// La quarta tessera cambia col fuoco addosso (sul corpo o sull'azione): il fuoco va al corpo della nuova,
+    /// e Invio apre quella.
+    #[test]
+    fn quarta_tessera_cambia_col_fuoco() {
+        use crate::moduli::{Azione, Tono};
+        use slint::platform::Key;
+        for su_azione in [false, true] {
+            let (_spegni, ponte, _pillola, _cartella) = crate::ponte::test::ponte_di_prova();
+            ponte.usa_registro(registro_prove(6, &[]));
+            ponte.tono_di_prova("prova6", Tono::Guarda);
+            if su_azione {
+                let mut r = ponte.registro().riassunto("prova6").expect("il modulo").clone();
+                r.azione = Some(Azione { id: "prova", testo: "Prova".into(), icona: "apri", delicata: false });
+                ponte.moduli_aggiorna_con("prova6", r);
+            }
+            let p = orologio_dal_ponte(&ponte, None);
+            for _ in 0..4 + i32::from(su_azione) {
+                tasto(&p, Key::Tab);
+            }
+            assert_eq!(p.get_fuoco(), 10 + i32::from(su_azione));
+            assert!(etichetta_col_fuoco(&p).contains("Prova 6"), "{}", etichetta_col_fuoco(&p));
+            ponte.sposta_modulo("prova4", false);
+            fine_arrivo();
+            assert_eq!(p.get_tessere().iter().collect::<Vec<_>>(), [0, 1, 2, 3]);
+            assert_eq!(etichetta_col_fuoco(&p), p.get_moduli().row_data(3).map(|m| m.narratore.to_string()).unwrap_or_default());
+            assert!(segni_prestito(&p).is_empty(), "il segno se ne va");
+            tasto(&p, Key::Return);
+            assert_eq!(p.get_vista(), "prova5");
+        }
+    }
+
     // ─── F6, Task 2: la Griglia a pagine ───
 
     type ModelloModuli = std::rc::Rc<VecModel<crate::ModuloUi>>;

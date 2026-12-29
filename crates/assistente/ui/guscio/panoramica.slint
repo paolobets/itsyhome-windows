@@ -322,8 +322,10 @@ export component Panoramica inherits Rectangle {
     in property <bool> anello-avvisi;
     // G0.3, l'Orologio oltre 4 moduli: gli indici in `moduli` di chi ha la tessera (nell'ordine dei
     // posti: il posto j mostra `moduli[tessere[j]]` e i suoi bersagli sono quelli di quel modulo,
-    // 2k e 2k + 1), i compatti, «+N» e «Tutte le app» della fascia.
+    // 2k e 2k + 1), i compatti, «+N» e «Tutte le app» della fascia. `ospite`: il modulo della quarta
+    // tessera in prestito (F6; −1 nessuno).
     in property <[int]> tessere: [0, 1, 2, 3];
+    in property <int> ospite: -1;
     in property <[CompattoUi]> compatti;
     in property <string> compatti-altri;
     in property <string> compatti-altri-nome;
@@ -613,6 +615,7 @@ export component Panoramica inherits Rectangle {
                 azione-sempre: root.orologio;
                 presente: root.carte > 3;
                 modulo: root.moduli[self.k];
+                in-prestito: root.orologio && self.k == root.ospite;
                 attiva: root.attiva;
                 ferma: root.in-cambio || root.trattieni;
                 tieni-premuto(k) => { return root.tieni-premuto(k); }

@@ -133,8 +133,10 @@ export component Pannello inherits Window {
     // G0.3: l'Orologio oltre 4 moduli (`moduli::panoramica::dividi_orologio`, scritto da Rust solo
     // se cambia). `tessere`: gli indici in `moduli` dei moduli che hanno la tessera, nell'ordine dei
     // posti (di serie i primi quattro, come prima di G0.3); `compatti`: al più tre, nei posti fissi
-    // della fascia; «+N» (testo e nome per Narrator) e «Tutte le app» (più di quattro moduli).
+    // della fascia; «+N» (testo e nome per Narrator) e «Tutte le app» (più di quattro moduli). `ospite`:
+    // il modulo che ha la quarta tessera in prestito (F6; −1 nessuno).
     in property <[int]> tessere: [0, 1, 2, 3];
+    in property <int> ospite: -1;
     in property <[CompattoUi]> compatti;
     in property <string> compatti-altri;
     in property <string> compatti-altri-nome;
@@ -853,6 +855,12 @@ export component Pannello inherits Window {
                 sposta-fuoco-voce(persa ? bersaglio-iniziale() : carta);
             }
         }
+    }
+
+    // Da Rust: da un'altra vista, le tessere sono cambiate (l'ospite è stato guardato, F6). Qui solo il posto
+    // a cui tornare con Backspace: il fuoco e lo scivolo sono della vista nuova.
+    public function segui-lasciata(lasciata: int) {
+        fuoco-lasciato = lasciata;
     }
 
     // La posizione di una cifra di Ctrl+0…6 (-1: un altro tasto).
@@ -2840,6 +2848,7 @@ export component Pannello inherits Window {
                     fuoco-avvisi: da-tastiera && zona == Zona.attesa && vista == "panoramica" && root.in-attesa > 0;
                     anello-avvisi: da-tastiera && zona == Zona.attesa;
                     tessere: root.tessere;
+                    ospite: root.ospite;
                     compatti: root.compatti;
                     compatti-altri: root.compatti-altri;
                     compatti-altri-nome: root.compatti-altri-nome;

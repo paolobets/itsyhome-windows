@@ -239,7 +239,7 @@ pub(crate) fn composizione(p: &Pannello) -> Composizione {
 }
 
 /// L'Orologio oltre 4 moduli (G0.3, `dividi_orologio`): le tessere come indici dei moduli
-/// nell'ordine del registro, i compatti, «+N» e «Tutte le app». Ogni proprietà solo se cambia.
+/// nell'ordine del registro, i compatti, l'ospite, «+N» e «Tutte le app». Ogni proprietà solo se cambia.
 pub(crate) fn scrivi_orologio(p: &Pannello, registro: &Registro) {
     let d = dividi_orologio(registro);
     let ordine = registro.ordine_id();
@@ -262,6 +262,10 @@ pub(crate) fn scrivi_orologio(p: &Pannello, registro: &Registro) {
         .collect();
     if !p.get_compatti().iter().eq(compatti.iter().cloned()) {
         p.set_compatti(ModelRc::new(VecModel::from(compatti)));
+    }
+    let ospite = d.ospite.map_or(-1, |i| i as i32);
+    if p.get_ospite() != ospite {
+        p.set_ospite(ospite);
     }
     let (altri, nome) = panoramica::altri(d.altri);
     if p.get_compatti_altri() != altri.as_str() {
