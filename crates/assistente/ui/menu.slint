@@ -145,7 +145,7 @@ export component MenuScuro inherits Rectangle {
     in property <string> nome: "Menu Altre opzioni";
     // Scelta una voce col mouse, il secondo clic di un doppio clic non tocca ciò che sta sotto (F6: la tessera
     // appena tornata). Come i pulsanti della voce che ti aspetta (`Pulsante.chiede-movimento`): si aspetta che
-    // il puntatore si muova a pulsante alzato, senza timer.
+    // il puntatore si muova a pulsante alzato, senza timer; un clic trattenuto basta.
     in property <bool> para-doppio-clic;
     property <bool> para;
     property <bool> con-punto;
@@ -317,7 +317,10 @@ export component MenuScuro inherits Rectangle {
                 let mosso = evento.kind == PointerEventKind.move && !self.pressed;
                 if (mosso && root.con-punto && (abs(self.mouse-x - root.punto-x) > 0.5px || abs(self.mouse-y - root.punto-y) > 0.5px)) {
                     root.para = false;
-                } else if (mosso || evento.kind == PointerEventKind.up) {
+                } else if (evento.kind == PointerEventKind.up) {
+                    // Il secondo clic è uno solo. A dito non arrivano movimenti: senza questo il pannello non risponderebbe più.
+                    root.para = false;
+                } else if (mosso) {
                     root.punto-x = self.mouse-x;
                     root.punto-y = self.mouse-y;
                     root.con-punto = true;

@@ -5462,11 +5462,9 @@ mod accessibilita {
             clic_in(&p, x, y);
             slint::platform::update_timers_and_animations();
             assert_eq!((ponte.registro().prestito(), p.get_fuoco()), (None, 6), "{voce}");
-            for _ in 0..2 {
-                clic_fermo(&p, x, y);
-                fine_arrivo();
-                assert_eq!((p.get_vista().as_str(), p.get_fuoco(), p.get_ricerca_aperta()), ("panoramica", 6, false), "{voce}: il clic in più non fa niente");
-            }
+            clic_fermo(&p, x, y);
+            fine_arrivo();
+            assert_eq!((p.get_vista().as_str(), p.get_fuoco(), p.get_ricerca_aperta()), ("panoramica", 6, false), "{voce}: il secondo clic non fa niente");
             // Il gesto vero: il puntatore va sulla tessera e preme.
             let (x, y) = centro(&posti(&p)[3]);
             p.window().dispatch_event(WindowEvent::PointerMoved { position: slint::LogicalPosition::new(x, y + 1.0) });
@@ -5474,6 +5472,45 @@ mod accessibilita {
             fine_arrivo();
             assert_eq!(p.get_vista(), if voce == "Tieni qui" { "prova5" } else { "prova4" });
         }
+    }
+
+    /// A dito non arrivano movimenti a pulsante alzato: dopo una voce, al più un tocco va perso e il pannello risponde.
+    #[test]
+    fn a_dito_dopo_una_voce_il_pannello_risponde() {
+        let prove = crate::moduli::prove(5);
+        for (voce, altrove) in [("Rimetti Prova 4", true), ("Rimetti Prova 4", false), ("Tieni qui", true), ("Tieni qui", false)] {
+            let (_spegni, ponte, _pillola, _cartella) = crate::ponte::test::ponte_di_prova();
+            let p = orologio_in_prestito(&ponte, prove[3], prove[4]);
+            apri_menu_prestito(&p);
+            let riga = misura(&riga_menu(&p, voce).expect("la voce"));
+            let sulla_voce = (riga.0 + riga.2 / 2.0, riga.1 + riga.3 / 2.0);
+            clic_fermo(&p, sulla_voce.0, sulla_voce.1);
+            fine_arrivo();
+            assert_eq!(ponte.registro().prestito(), None, "{voce}");
+            let primo = if altrove { centro(&posti(&p)[1]) } else { sulla_voce };
+            let viste = [primo, centro(&posti(&p)[0])].map(|(x, y)| {
+                clic_fermo(&p, x, y);
+                fine_arrivo();
+                p.get_vista().to_string()
+            });
+            assert_eq!(viste, ["panoramica", "prova1"], "{voce}, altrove {altrove}: il primo tocco va perso, il secondo vale");
+        }
+    }
+
+    /// Col mouse, scelta una voce e mosso il puntatore, il primo clic vale già.
+    #[test]
+    fn mosso_il_puntatore_dopo_una_voce_il_clic_vale() {
+        let prove = crate::moduli::prove(5);
+        let (_spegni, ponte, _pillola, _cartella) = crate::ponte::test::ponte_di_prova();
+        let p = orologio_in_prestito(&ponte, prove[3], prove[4]);
+        apri_menu_prestito(&p);
+        let (x, y) = centro(&riga_menu(&p, "Rimetti Prova 4").expect("la voce"));
+        clic_in(&p, x, y);
+        fine_arrivo();
+        let (x, y) = centro(&posti(&p)[0]);
+        clic_deciso(&p, x, y);
+        fine_arrivo();
+        assert_eq!(p.get_vista(), "prova1");
     }
 
     /// Col mouse: un clic fuori chiude il menu e basta, e il fuoco torna al pulsante. La rotella, le cifre con Ctrl e
