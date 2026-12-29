@@ -1752,14 +1752,17 @@ mod test {
             orologio_chiuso(&ponte, 6);
             ponte.tono_di_prova("prova6", Tono::Guarda);
             let p = apri(&ponte, 1);
-            let _attesa = ponte.permesso_di_prova(1, "s1", 1);
+            let rx = ponte.permesso_di_prova(1, "s1", 1);
             passa_il_tempo();
             assert!(p.get_voce_mostrata());
             tab_fino_a(&p, if sulla_tessera { "Prova 6," } else { "Nega" });
             let armamenti = p.get_armamenti();
+            // Armato: un consenso partito per errore non lo ferma la guardia, che conta il tempo vero.
+            ponte.arma_di_prova();
             ponte.sposta_modulo("prova4", false);
             passa_il_tempo();
             assert_eq!(tessere(&p), [0, 1, 2, 3]);
+            assert!(rx.try_recv().is_err(), "niente concesso");
             assert!(etichetta_col_fuoco(&p).starts_with(dopo), "{}", etichetta_col_fuoco(&p));
             assert_eq!(p.get_armamenti(), armamenti, "nessun riarmo");
         }
@@ -1972,10 +1975,16 @@ mod test {
     #[test]
     fn permesso_sotto_un_menu_aperto() {
         use slint::platform::WindowEvent;
-        let ctrl_invio = |p: &Pannello| {
+        use crate::ponte::con_claude::test::armato_dal;
+        // «Consenti» armato prima: la guardia conta il tempo vero, e un consenso partito qui per errore lo
+        // scarterebbe lei. Dà la fine dell'armamento, che poi non si deve più muovere.
+        let ctrl_invio = |ponte: &super::Ponte, p: &Pannello| {
+            ponte.arma_di_prova();
+            let dal = armato_dal(ponte);
             p.window().dispatch_event(WindowEvent::KeyPressed { text: Key::Control.into() });
             tasto(p, Key::Return);
             p.window().dispatch_event(WindowEvent::KeyReleased { text: Key::Control.into() });
+            dal
         };
         for (pulsante, riga, scelta) in [("Altre opzioni", "Impostazioni", ""), (IN_PRESTITO, "Tieni qui", "tieni"), (IN_PRESTITO, "Tieni qui", "rimetti")] {
             let (_spegni, ponte, _pillola, _cartella) = ponte_di_prova();
@@ -1989,14 +1998,16 @@ mod test {
             passa_il_tempo();
             assert!(p.get_voce_mostrata());
             let armamenti = p.get_armamenti();
-            let dal = crate::ponte::con_claude::test::armato_dal(&ponte);
             assert_eq!(etichetta_col_fuoco(&p), riga, "{pulsante}: il menu tiene il fuoco");
-            ctrl_invio(&p);
+            let dal = ctrl_invio(&ponte, &p);
+            assert!(rx.try_recv().is_err(), "{pulsante}: a menu aperto niente concesso");
             assert_eq!(etichetta_col_fuoco(&p), riga, "{pulsante}");
             tasto(&p, Key::Escape);
             passa_il_tempo();
             assert_eq!(etichetta_col_fuoco(&p), pulsante);
-            ctrl_invio(&p);
+            assert_eq!(armato_dal(&ponte), dal, "{pulsante}: il menu non riarma");
+            let mut dal = ctrl_invio(&ponte, &p);
+            assert!(rx.try_recv().is_err(), "{pulsante}: dal pulsante niente concesso");
             if !scelta.is_empty() {
                 tasto(&p, Key::Return);
                 passa_il_tempo();
@@ -2007,10 +2018,19 @@ mod test {
                 passa_il_tempo();
                 assert_eq!(ponte.registro().prestito(), None, "{scelta}");
                 assert!(etichetta_col_fuoco(&p).starts_with(if scelta == "tieni" { "Prova 6," } else { "Prova 4," }), "{}", etichetta_col_fuoco(&p));
-                ctrl_invio(&p);
+                assert_eq!(armato_dal(&ponte), dal, "{scelta}: la scelta non riarma");
+                dal = ctrl_invio(&ponte, &p);
             }
-            assert_eq!((p.get_armamenti(), crate::ponte::con_claude::test::armato_dal(&ponte)), (armamenti, dal), "{pulsante} {scelta}: i 600 ms sono quelli del permesso");
+            assert_eq!((p.get_armamenti(), armato_dal(&ponte)), (armamenti, dal), "{pulsante} {scelta}: i 600 ms sono quelli del permesso");
             assert!(rx.try_recv().is_err(), "{pulsante} {scelta}: niente concesso");
+            // La prova vede davvero un consenso: aperto il permesso, su «Consenti» lo stesso gesto concede.
+            tab_fino_a(&p, "Apri");
+            tasto(&p, Key::Return);
+            passa_il_tempo();
+            tasto(&p, Key::RightArrow);
+            assert_eq!(etichetta_col_fuoco(&p), "Consenti");
+            ctrl_invio(&ponte, &p);
+            assert_eq!(rx.try_recv(), Ok(claude_hook::tubo::Decisione::Consenti), "{pulsante} {scelta}");
         }
     }
 
@@ -2066,13 +2086,20 @@ mod test {
             let (_spegni, ponte, _pillola, _cartella) = ponte_di_prova();
             ponte.casa().aggiorna_config(|c| c.claude.collegato = true);
             let p = aperto_su(&ponte, &[&AGENTI, &MUSICA, &CASA, &PC, &COLLEGAMENTI], panoramica);
-            let _rx = ponte.permesso_di_prova(1, "s1", 10);
+            let rx = ponte.permesso_di_prova(1, "s1", 10);
             passa_il_tempo();
             assert!(p.get_voce_mostrata(), "la voce si vede");
             let armamenti = p.get_armamenti();
             let prima = p.get_fuoco();
-            ponte.sposta_modulo("casa", true);
-            passa_il_tempo();
+            // Armato a ogni spostamento: un consenso partito per errore non lo ferma la guardia, che conta il
+            // tempo vero.
+            let sposta = |id: &str, su: bool| {
+                ponte.arma_di_prova();
+                ponte.sposta_modulo(id, su);
+                passa_il_tempo();
+                assert!(rx.try_recv().is_err(), "{id}: niente concesso");
+            };
+            sposta("casa", true);
             assert_eq!(p.get_fuoco(), prima, "resta sulla voce");
             for _ in 0..20 {
                 if etichetta_col_fuoco(&p).starts_with(nome) {
@@ -2082,8 +2109,7 @@ mod test {
             }
             assert!(etichetta_col_fuoco(&p).starts_with(nome), "{}", etichetta_col_fuoco(&p));
             for _ in 0..3 {
-                ponte.sposta_modulo(id, su);
-                passa_il_tempo();
+                sposta(id, su);
                 assert_eq!(etichetta_col_fuoco(&p), "Nega");
             }
             assert_eq!(p.get_armamenti(), armamenti, "nessun riarmo");
