@@ -497,3 +497,272 @@ $file = "$env:ITSYHOME_ASSISTENTE_DIR\assistente.json"
   - Se parte delle mail nuove si legge altrove, l'avviso scende di numero senza farsi notare di nuovo.
   - Da ricollegare, la carta della Mail non mostra i numeri vecchi.
   - Nelle Impostazioni i titoli lunghi delle righe con una scelta vanno a capo: vale in tutte le sezioni.
+
+## H4 — Aggiornamento firmato e giro di benvenuto (codice fino a 19dfed1)
+
+In breve: isola ora sa aggiornarsi da sola, ma solo con file firmati da una chiave che **non esiste ancora**. Finché non la si crea, l'aggiornamento è spento. In più c'è un giro di benvenuto al primo avvio.
+
+L'ordine conta: A, B, C e D si provano **senza chiave**. Poi si leggono le decisioni 1–3 di «Da decidere». Solo dopo si creano la chiave (E) e il primo rilascio (F), e si prova l'aggiornamento vero (G e H).
+
+### Da provare
+
+**A. Il giro di benvenuto** (con una cartella di prova: le impostazioni vere non si toccano). Chiudere prima l'isola in uso. In PowerShell, con il percorso dell'exe di prova al posto di `<exe>`:
+```powershell
+$env:ITSYHOME_ASSISTENTE_DIR = "$env:TEMP\isola-prova"
+New-Item -ItemType Directory -Force "$env:ITSYHOME_ASSISTENTE_DIR\claude-finto" | Out-Null
+& '<exe>'
+```
+In prova il giro non parte da solo, e l'avvio con Windows si scrive in una chiave di prova del registro.
+- [ ] 1. Aprire il pannello, menu «⋯» › «Giro di benvenuto». Atteso: «Ciao, sono isola.», l'anello su «Comincia».
+- [ ] 2. Andare avanti e indietro nei cinque passi: saluto, «Collega Claude Code», «Moduli», «Scorciatoie», «Fatto. Clicca la pillola quando vuoi.». «Salta il giro» c'è in tutti tranne l'ultimo; anche Esc salta.
+- [ ] 3. Doppio clic veloce su «Comincia» e «Avanti», con il mouse vero: si avanza di **un passo solo**.
+- [ ] 4. Al passo di Claude premere «Vedi cosa scrivo». Atteso: si aprono le Impostazioni sul collegamento, con l'anteprima. Chiuderle, una volta senza confermare e una dopo aver confermato: il giro torna allo stesso passo, davanti e con la tastiera attiva. (In prova il file di Claude è finto e sta nella cartella `claude-finto`. Senza quella cartella il passo dice che Claude Code non c'è.)
+- [ ] 5. Al passo «Moduli» spegnere e riaccendere un modulo: cambia davvero in Panoramica.
+- [ ] 6. Al passo «Scorciatoie» lo stato è quello vero. Per vederne una occupata, tenere aperta un'altra app che usa la stessa combinazione.
+- [ ] 7. Cliccare un'altra finestra durante il giro: il pannello resta. Rifarlo con le Impostazioni aperte: il pannello **non** deve restare sopra a coprirle.
+- [ ] 8. Col giro aperto, scegliere di nuovo «Giro di benvenuto» dall'icona nella barra (si accende in Impostazioni › Sistema): il pannello riprende la tastiera, allo stesso passo.
+- [ ] 9. Ultimo passo: «Inizia». Il giro si chiude. Impostazioni › Informazioni › «Rifai il giro» lo riapre dall'inizio.
+- [ ] 10. Tutto da tastiera (Tab, Invio, Spazio) e con Narrator (Ctrl+Win+Invio): a **ogni** passo si devono sentire titolo e testo, una volta sola.
+- [ ] 11. Aspetto con la scala di Windows a 125, 150 e 200 %, spostando isola su un altro monitor, e bloccando e sbloccando lo schermo a metà giro: nessun testo tagliato, il giro resta al suo passo. Le foto fatte finora sono solo a scala 100 %.
+
+**B. Un permesso di Claude durante il giro** (è una prova di sicurezza: farla con calma). Usare l'isola di sempre, con Claude già collegato: chiudere quella di prova, chiudere quella finestra di PowerShell e avviare l'exe nuovo con un doppio clic.
+- [ ] 1. Aprire il giro da «⋯». In un terminale far chiedere a Claude Code un permesso. Atteso: il giro lascia il posto al permesso, con l'anello su **«Nega»**.
+- [ ] 2. Deciderlo. Atteso: il giro torna da solo allo stesso passo, e per un attimo i pulsanti sono spenti.
+- [ ] 3. Rifarlo tenendo **premuto Spazio**, e poi Invio, su un pulsante del giro mentre arriva il permesso. Atteso: il permesso **non** viene negato né concesso da quel tasto.
+- [ ] 4. Con due permessi insieme: il giro torna solo dopo l'ultimo.
+- [ ] 5. Le azioni «Tieni premuto» (garage, cancello), anche da tastiera: tenendo Spazio 4 secondi partono come prima.
+
+**C. Il primo avvio da zero** (serve un utente di Windows nuovo: Impostazioni di Windows › Account › Altri utenti). È l'unico modo di vederlo senza toccare le proprie impostazioni.
+- [ ] 1. Entrare con l'utente nuovo. Copiare i tre programmi (`assistente.exe`, `isola-hook.exe`, `itsyhome-gestione.exe`) in `%LOCALAPPDATA%\Programs\isola\` e avviare `assistente.exe`. Atteso: il pannello si apre da solo sul saluto.
+- [ ] 2. Chiudere isola a metà giro e riavviarla: il giro riparte dal saluto.
+- [ ] 3. Arrivare in fondo e premere «Inizia» con «Avvia isola con Windows» acceso. Uscire dall'utente e rientrare: isola parte da sola, senza giro.
+- [ ] 4. Facoltativo, con ItsyHome v2 configurata in quell'utente: togliere `%APPDATA%\itsyhome\assistente` e riavviare isola. Atteso: ambienti e dispositivi della v2 ci sono, e il giro parte lo stesso.
+- [ ] 5. Facoltativo, **import non riuscito**: chiudere isola, togliere di nuovo quella cartella, poi in PowerShell tenere bloccato il file della v2 e avviare isola:
+  ```powershell
+  $v2 = [IO.File]::Open("$env:APPDATA\com.itsyhome.app\itsyhome-config.json", 'Open', 'Read', 'None')
+  & "$env:LOCALAPPDATA\Programs\isola\assistente.exe"
+  ```
+  Atteso: il giro **non** parte. Uscire da isola senza cambiare nulla, `$v2.Close()`, riavviarla: ora ci sono i dati della v2 e il giro parte.
+
+**D. Aggiornamenti, ancora senza chiave**
+- [ ] 1. Con l'exe nuovo e le proprie impostazioni (come in B), Impostazioni › Informazioni › «Aggiornamenti». Atteso: «Gli aggiornamenti automatici non sono ancora attivi.» e nessun pulsante. In `%LOCALAPPDATA%\itsyhome\assistente\data` non c'è `aggiornamento.json`.
+- [ ] 2. Impostazioni › Avvisi: ci sono «Aggiornamento pronto» e «Aggiornamento non riuscito», con «Prova» che funziona.
+- [ ] 3. **Il controllo, con un GitHub finto.** Chiudere l'isola in uso. In una finestra di PowerShell incollare questo: risponde sempre «nessun rilascio» e scrive ogni richiesta che riceve.
+  ```powershell
+  $server = [Net.Sockets.TcpListener]::new([Net.IPAddress]::Loopback, 18777)
+  $server.Start()
+  try { while ($true) {
+    if (-not $server.Pending()) { Start-Sleep -Milliseconds 200; continue }
+    $c = $server.AcceptTcpClient(); $f = $c.GetStream()
+    $r = [IO.StreamReader]::new($f); $riga = $r.ReadLine(); while ($r.ReadLine()) { }
+    "$(Get-Date -Format HH:mm:ss)  $riga"
+    $b = [Text.Encoding]::ASCII.GetBytes("HTTP/1.1 200 OK`r`nContent-Type: application/json`r`nContent-Length: 2`r`nConnection: close`r`n`r`n[]")
+    $f.Write($b, 0, $b.Length); $c.Close()
+  } } finally { $server.Stop() }
+  ```
+  In una **seconda** finestra:
+  ```powershell
+  $env:ITSYHOME_ASSISTENTE_DIR = "$env:TEMP\isola-prova"
+  $env:ITSYHOME_AGGIORNAMENTO_FINTO = 'http://127.0.0.1:18777'
+  New-Item -ItemType Directory -Force $env:ITSYHOME_ASSISTENTE_DIR | Out-Null
+  & '<exe>'
+  ```
+  Atteso: dopo circa un minuto **una sola** richiesta, che comincia con `GET /repos/paolobets/itsyhome-windows/releases`. In Informazioni «isola è aggiornata.» e «Ultimo controllo alle …».
+- [ ] 4. «Controlla ora»: arriva una seconda richiesta e l'ora cambia.
+- [ ] 5. Fermare il server con Ctrl+C e premere «Controlla ora». Atteso: «Non riesco a raggiungere GitHub. Riprovo più tardi.».
+- [ ] 6. Alla fine uscire da isola, `Remove-Item -Recurse $env:ITSYHOME_ASSISTENTE_DIR`, chiudere le due finestre e riaprire isola come al solito. La chiave di prova del registro, se c'è, si toglie con `Remove-Item -Recurse HKCU:\Software\ItsyHomeProva`.
+
+**E. La chiave di firma.** Prima leggere «Da decidere», 1–3. Le istruzioni complete sono in `docs/RILASCIO.md`; nei comandi qui sotto `isola-firma` è il programma compilato al passo 1. Si lavora dalla cartella del repository.
+- [ ] 1. Compilare lo strumento:
+  ```powershell
+  cargo build --release --locked -p firma-rilascio --target-dir "$env:TEMP\isola-firma-build"
+  Set-Alias isola-firma "$env:TEMP\isola-firma-build\release\isola-firma.exe"
+  ```
+  La seconda riga va ripetuta in ogni finestra nuova.
+- [ ] 2. **Provare la console con una chiave finta**, prima in Windows Terminal e poi nella console classica (`conhost.exe`): `isola-firma genera-chiave --file "$env:TEMP\prova.cifrata"`. Guardare che:
+  - scrivendo la frase non si veda niente, nemmeno asterischi;
+  - con due frasi diverse non nasca nessun file;
+  - una frase con una lettera accentata, o più corta di 16 caratteri, sia rifiutata;
+  - con Ctrl+C alla prima domanda, e poi alla seconda, il programma finisca, il file non nasca, e nella stessa finestra quello che si scrive si veda di nuovo;
+  - lo stesso con Ctrl+Interr (Ctrl+Pausa);
+  - con due frasi uguali il file nasca, e una seconda volta il programma si rifiuti di sovrascriverlo.
+- [ ] 3. Cancellare `prova.cifrata`. La riga che ha stampato **non** va incollata da nessuna parte.
+- [ ] 4. **La chiave vera, una volta sola**: `isola-firma genera-chiave`. Frase di almeno 16 caratteri, senza accenti, mai usata altrove.
+- [ ] 5. Copiare `%APPDATA%\isola-firma\chiave.cifrata` su una chiavetta USB e tenerla in un altro posto. Conservare la frase, separata dal file. Senza uno dei due non si firma più niente.
+- [ ] 6. Incollare la riga stampata in `crates/aggiornamento/src/chiavi.rs`, al posto di quella che comincia con `pub const CHIAVI`, e fare un commit. Nel repository entra **solo** questa riga, mai il file della chiave.
+
+**F. Il primo rilascio, la 3.0.0**
+- [ ] 1. Controllare la versione in `crates/assistente/Cargo.toml`: è già `3.0.0`.
+- [ ] 2. Controllare che le dipendenze non abbiano vulnerabilità note: qui non si è fatto, perché serve la rete.
+- [ ] 3. **Scrivere nel `CHANGELOG.md` la sezione `## [3.0.0] - AAAA-MM-GG`**: oggi non c'è apposta. Subito sotto il titolo un capoverso di testo semplice, al più 500 caratteri: è quello che isola mostra. Poi poche righe per chi installa (in tutto al più 20.000 caratteri). `[Unreleased]` resta dov'è e non si rinomina.
+- [ ] 4. Commit e push, poi aspettare su GitHub che «v3 build» sia verde su quel commit.
+- [ ] 5. Ricompilare `isola-firma` da quel commit (E, passo 1).
+- [ ] 6. Provare prima `isola-firma rilascia 3.0.0` **con la rete staccata**: si deve fermare e spiegarlo, senza lasciare il tag `v3.0.0` (`git tag -l v3.0.0` non scrive niente).
+- [ ] 7. Con la rete: `isola-firma rilascia 3.0.0`. Servono 6 GB liberi e circa un quarto d'ora. Prima della frase mostra versione, commit e note: leggerle. Atteso alla fine: una **bozza** su GitHub.
+- [ ] 8. Guardare la bozza. **Non premere «Publish release» sul sito.** Scaricare lo zip e provarlo su un altro PC (gruppo H, passi 1 e 2).
+- [ ] 9. `isola-firma pubblica 3.0.0` e riscrivere la versione quando la chiede. Atteso: pubblicata, e «Latest» resta la v2.1.2.
+- [ ] 10. Su GitHub «verifica rilascio» deve essere verde. Può non partire da solo, perché quel controllo sta solo sul ramo `v3-assistente`: in quel caso `isola-firma verifica v3.0.0`.
+- [ ] 11. Installare la 3.0.0 dallo zip in `%LOCALAPPDATA%\Programs\isola\`, seguendo il `LEGGIMI.txt`. Atteso in Informazioni: «isola è aggiornata.» dopo circa un minuto. Avviando invece la copia che sta in `target\release` si legge «Copia di sviluppo: si aggiorna solo quella installata.».
+
+**G. L'aggiornamento vero** (serve un secondo rilascio, la 3.0.1, fatto come in F: può contenere anche solo una piccola correzione). Con **Bitdefender acceso**: non aggiungere eccezioni; se blocca o toglie un file, fermarsi e annotare quale.
+- [ ] 1. Con la 3.0.0 installata e aperta, pubblicare la 3.0.1 e premere «Controlla ora». Atteso: «Scarico la 3.0.1…», poi «3.0.1 è pronta», un avviso «isola 3.0.1 è pronta», e le note in Informazioni.
+- [ ] 2. Con una sessione di Claude Code aperta (così `isola-hook.exe` è in uso) e un permesso in attesa. Atteso: al posto di «Installa» si legge «Installa quando Claude non aspetta», e non si può premere.
+- [ ] 3. Con una risposta aperta a Claude (Claude ha finito e la casella aspetta): «Installa» chiede conferma e avverte che le risposte aperte si chiudono.
+- [ ] 4. «Installa». Atteso: isola si chiude e riparte da sola come 3.0.1 in pochi secondi. **Nessun messaggio dice che è riuscito**: si vede dalla versione in Informazioni.
+- [ ] 5. Controllare che dopo funzionino ancora: l'avvio con Windows (riavviare il PC), Claude Code (un permesso arriva in isola), le impostazioni di prima. Annotare avvisi di SmartScreen o Bitdefender.
+- [ ] 6. **Tornare indietro**: Informazioni › «Torna alla 3.0.0». Atteso: la conferma avverte «Perdi le correzioni arrivate dopo, anche di sicurezza.», poi isola riparte come 3.0.0. Isola non ripropone la 3.0.1 da sola: dice «La 3.0.1 è stata saltata: aspetto la prossima.».
+- [ ] 7. Da lì «Torna alla 3.0.1» e poi ancora «Torna alla 3.0.0»: deve funzionare tutte e due le volte.
+- [ ] 8. **Una versione che non parte.** Serve una versione nuova pronta (la 3.0.2). Per prudenza copiare prima `assistente.json` da un'altra parte. A isola aperta, bloccare le impostazioni da PowerShell e poi premere «Installa»:
+  ```powershell
+  $blocco = [IO.File]::Open("$env:APPDATA\itsyhome\assistente\config\assistente.json", 'Open', 'Read', 'None')
+  ```
+  La versione nuova non riesce a leggerle e non può dirsi sana. Atteso, entro circa due minuti: torna la versione di prima, con «L'aggiornamento a 3.0.2 non è partito: sei tornato alla …» (e «Impostazioni non lette», perché il file è ancora bloccato). Poi uscire, `$blocco.Close()`, riaprire isola: le impostazioni ci sono tutte, isola non ritenta da sola e in Informazioni c'è «Riprova».
+- [ ] 9. «Riprova»: riscarica, controlla e questa volta si installa.
+- [ ] 10. Con un'altra versione pronta: uscire con «Esci». Atteso: si installa mentre isola è chiusa e **non** si riapre; al prossimo avvio è quella nuova. Con un'altra ancora: riavviare Windows senza «Esci»; si installa all'avvio dopo.
+
+**H. Un PC pulito** (o una macchina virtuale), senza strumenti di sviluppo
+- [ ] 1. Scaricare lo zip dal browser, scompattarlo e avviare `assistente.exe`. Annotare che cosa dice SmartScreen; la strada è «Ulteriori informazioni» › «Esegui comunque».
+- [ ] 2. Se Windows dice che manca `VCRUNTIME140.dll` o `MSVCP140.dll`, è il caso previsto dal `LEGGIMI.txt`: installare il pacchetto di Microsoft e riprovare. Annotarlo: serve per «Da decidere», 3.
+- [ ] 3. Seguire «TOGLIERE» del `LEGGIMI.txt`: alla fine non resta niente in avvio automatico, e il file di Claude non ha più voci di isola.
+
+### Da sapere
+**Aggiornamenti**
+- **Oggi sono spenti**: senza chiave isola non chiede niente a GitHub. Con la chiave controlla un minuto dopo l'avvio e poi ogni 4 ore; scarica da sola, ma installa solo quando lo si chiede, quando si esce o all'avvio dopo.
+- **Se il PC si spegne nel momento sbagliato** isola può non ripartire da sola: nell'istante in cui si scambia `assistente.exe`, o nei 90 secondi di prova se la versione nuova è rotta. Rimedio: rimettere i file dallo zip. Le impostazioni non si perdono.
+- **Ritirare un rilascio da GitHub non basta**: si fermano solo le isole aperte, al controllo dopo. Il rimedio è pubblicare subito una versione più alta.
+- **Se si rinomina il repository** gli aggiornamenti si fermano: servirebbe reinstallare a mano una versione col nome nuovo.
+- **Non c'è un modo di annullare la chiave a distanza.** Se la rubano, vedi `docs/RILASCIO.md` e «Da decidere», 1.
+- Chi riuscisse a entrare nell'account GitHub non può far installare file suoi a isola, ma può nascondere le versioni nuove o riproporre una vecchia versione firmata a chi ne ha una ancora più vecchia. Lo zip scaricato **a mano** non lo controlla nessuno, salvo `isola-firma verifica`.
+- La cartella di isola non deve essere modificabile da altri utenti del PC.
+- Isola accetta gli aggiornamenti che si possono raggiungere dalla propria versione. Se la più alta non è valida prova le due sotto, tre in tutto.
+- Un aggiornamento normale che fallisce fa sparire «Torna alla …». Se si perdono i file della versione di prima, gli aggiornamenti si fermano finché non si reinstalla.
+- Se non si riesce a sostituire i file (per esempio l'antivirus li tiene) il tentativo si ripete dopo ogni «Esci», con un avviso ogni volta.
+- Dopo «Esci» con una versione pronta il programma può restare acceso, senza finestre, fino a 90 secondi. Dopo un guasto l'avvio può durare qualche secondo in più.
+- In un caso raro (la versione nuova non si lascia chiudere) per poco possono esserci due isole.
+- «Esci» nei primi 20 secondi della versione nuova vale come «funziona».
+- Gli avvisi di aggiornamento non riuscito occupano un posto solo: il più recente sostituisce il precedente.
+
+**Giro di benvenuto**
+- Parte da solo solo su un'installazione nuova. Chi usa già isola lo trova nel «⋯» e in Informazioni.
+- Se l'import dalla v2 non riesce il giro aspetta, così isola può ritentare l'import. Due casi rari lo impediscono: un avviso di cuffie scariche o di spesa insolita, che salvano le impostazioni da soli.
+- Il passo «Moduli» è pieno con quattro moduli: quando arriverà Documenti (H5) va ridisegnato.
+
+**Sviluppo**
+- Le prove che sostituiscono programmi veri girano solo su GitHub; su questo PC si saltano. **Mai provati dal vivo**: `rilascia`, `pubblica`, la verifica automatica su GitHub, lo scambio con l'antivirus acceso.
+- Il compilatore di questo PC è la versione 1.100.0 e il repository non la fissa. Non lanciare `rustup update` senza motivo: qui la 1.101 non si è installata, e l'antivirus ha un'eccezione sulla cartella di rustup.
+- Il codice per collegarsi in modo cifrato è in tre copie uguali: una correzione va ripetuta tre volte, finché non si unisce (dopo H5).
+- A ogni aggiornamento della libreria `ring` va riguardata la cancellazione della chiave dalla memoria (`crates/firma-rilascio/src/chiave.rs`). Alcune copie interne delle librerie non si possono cancellare.
+- Quando cambia Skia, `rilascia` si ferma finché non si aggiorna l'impronta: come fare è in `docs/RILASCIO.md`.
+- Restano aperti, per affidabilità e non per sicurezza: i programmi avviati da `cargo` che possono continuare a tempo scaduto; una `CARGO_HOME` non valida scoperta tardi; la prova su Skia che non vede un cambio di sole funzioni; una copia buona dei file di prima che in un caso raro non si usa; una prova dell'antivirus con tempi stretti.
+
+**Quanto pesa a riposo**, rispetto a prima di H4 (`bdddd11`; soglie: +0,2 MB di memoria, 0,05 % di CPU):
+- **Finché non c'è la chiave, come oggi: +0,07 MB**, dentro la differenza fra un avvio e l'altro.
+- **Con gli aggiornamenti attivi la soglia della memoria è superata**: dopo il primo controllo +0,36 MB in media (da +0,16 a +0,52), e in un solo confronto più lungo, di 9 minuti, circa +0,75 MB, senza crescita continua. Su ore non è misurata. Costa quasi lo stesso anche se il server non risponde: nasce col primo tentativo di collegarsi, come per Google. Il server finto non usa la connessione cifrata: con GitHub vero può costare di più.
+- CPU sotto lo 0,005 % in tutti i casi.
+- `assistente.exe` passa da 33,07 a 33,93 milioni di byte (+2,6 %); gli altri due programmi non cambiano.
+
+### Da decidere
+1. **Il rilascio d'emergenza, da decidere prima di creare la chiave vera.** Se qualcuno ruba la chiave, bisogna pubblicare subito una versione che riconosca **solo** la chiave nuova. Le isole già installate però accettano solo la firma vecchia: quella versione va quindi firmata con la vecchia. Oggi `isola-firma` si rifiuta, in cinque punti, perché vuole sempre una chiave che la versione stessa riconosce.
+   Proposta: un'eccezione scritta solo nello strumento, mai in isola, che ammette la chiave vecchia per **una sola versione esatta**; di norma è vuota, e lo strumento lo dice prima di chiedere la frase. È una modifica piccola, con le sue prove. Le altre strade: non farla, e se succede chiedere a tutti di reinstallare a mano. Consiglio: farla ora, perché quel giorno ci sarà fretta.
+2. **«Latest» su GitHub** resta la v2.1.2 (serve a chi usa ItsyHome v2). Quando passa alla 3.x? Basta aggiungere `--rendi-latest` a `pubblica`.
+3. **I file di Microsoft che possono mancare** (runtime Visual C++). Oggi il `LEGGIMI.txt` dice di installarli. L'alternativa è metterli dentro isola: più comodo per chi installa, ma tocca anche Skia, può ingrandire il programma e va provato su un PC pulito.
+4. **Il nome «Avvia isola con Windows»**: ora è uguale nel giro, nelle Impostazioni e nel `LEGGIMI.txt`. Va bene?
+5. **Il giro che aspetta** se l'import dalla v2 non riesce: va bene, o deve partire lo stesso e rinunciare all'import?
+6. **Nessun messaggio dopo un aggiornamento riuscito.** Serve un «Ora sei alla 3.0.1»?
+7. **La frase segreta senza accenti**: più facile da riscrivere ovunque, un po' meno libera. Va bene?
+8. **Le novità mostrate da isola** sono il primo capoverso della sezione del CHANGELOG, al più 500 caratteri. Bastano?
+9. **Da quale versione si può saltare**: oggi da qualunque, dalla 3.0.0 in su. Si alza solo se un giorno servirà un passaggio intermedio.
+10. **La memoria con gli aggiornamenti attivi**: circa +0,4–0,75 MB invece di +0,2. Si accetta, come già per Google? Controllare più di rado non la toglie, perché nasce al primo controllo. Il codice non è stato cambiato.
+
+### Decisioni prese a nome di Paolo (da confermare)
+- **D1–D17 del piano** (tra parentesi il costo se è sbagliata):
+  - D1: la firma si controlla con `ring`, che c'era già, invece che con una libreria nuova (costo: si cambia una funzione; il formato è lo stesso).
+  - D2: un solo codice per isola, `isola-firma` e GitHub, con dentro le chiavi pubbliche; la chiave privata la conosce solo lo strumento (costo: un pezzo di progetto in più).
+  - D3: finché non c'è la chiave l'elenco è vuoto e l'aggiornamento è spento; nessuna chiave di prova nel programma (costo: l'aggiornamento vero si prova solo dopo).
+  - D4: i nomi dei file sono quelli veri: `isola-hook.exe`, `itsyhome-gestione.exe`, `assistente.exe` (costo nullo).
+  - D5: versioni solo `X.Y.Z`, con tag `v3.X.Y`; gli altri si ignorano. isola è la 3.0.0 (costo: niente versioni «beta»).
+  - D6: gli indirizzi li costruisce isola, e segue solo tre siti di GitHub (costo: se GitHub ne cambia uno, gli aggiornamenti si fermano finché non si corregge).
+  - D7: il controllo usa il giro da 5 secondi che c'era già: dopo 60 secondi, poi ogni 4 ore, 30 minuti dopo un errore (costo: un avviso può arrivare 4 ore dopo).
+  - D8: lo scambio dei file si fa a isola chiusa, con la stessa strada per «Installa», «Esci» e ritorno (costo: isola sparisce per qualche secondo).
+  - D9: `assistente.exe` si cambia per ultimo e prima si annota che cosa si sta facendo (costo: resta scoperto un istante, vedi «Da sapere»).
+  - D10: «Esci» durante la prova vale «funziona» (costo: una versione rotta da cui si esce subito resta).
+  - D11: una copia dentro una cartella di compilazione non si aggiorna mai (costo: quella di `target\release` si ricompila a mano).
+  - D12: un file vecchio ancora in uso si mette da parte e si riprova a toglierlo a ogni avvio (costo: un po' di disco per qualche giorno).
+  - D13: la frase si legge con le funzioni di Windows e lo zip lo fa il `tar.exe` di Windows, senza librerie nuove (costo: `isola-firma` funziona solo su Windows).
+  - D14: prima una bozza, poi il tag, poi la pubblicazione, senza toccare «Latest» (costo: una parte non è documentata da GitHub e si vede al primo rilascio).
+  - D15: «Note» apre Informazioni; con risposte aperte a Claude anche «Installa» porta lì (costo: un clic in più).
+  - D16: due tipi di avviso, «Aggiornamento pronto» e «Aggiornamento non riuscito», solo su Windows (costo nullo).
+  - D17: il giro parte da solo solo se non c'era nessuna impostazione, mai in prova; interrotto, riparte dal saluto (costo: chi usa già isola lo deve aprire da sé).
+- **Decisioni del controllore durante i task** (tutte le righe «Ruling» del registro; tra parentesi il costo se è sbagliata):
+  - *Formato e scaricamento*
+    - D1–D17 accettate come nel piano (costo: quello di ognuna).
+    - Un file oltre misura e gli indirizzi nelle note corretti subito; della data si controlla solo la forma, perché si mostra soltanto (costo nullo).
+    - Lo spazio libero sul disco lo misura il crate comune (costo nullo).
+    - Se cade la rete i file già buoni restano; un file non valido non fa cancellare cartelle intere (costo nullo: più prudente del piano).
+    - Repository rinominato = aggiornamenti fermi (costo: una versione da installare a mano).
+    - Il codice della connessione cifrata resta in tre copie fino a dopo H5 (costo: ogni correzione si ripete tre volte).
+    - I sei rilievi minori di quel giro corretti insieme al principale (costo nullo).
+  - *Scambio dei file*
+    - Tre aggiunte rispetto al piano per distinguere una ripresa non riuscita e conservare i campi sconosciuti (costo nullo).
+    - Le prove con programmi veri solo su GitHub (costo: il verde di questo PC non le comprende).
+    - Il ritorno alla versione di prima si può ripetere: vince la spec sul piano (costo: un campo in più nel file di stato).
+    - Rilievi minori 4–11 corretti insieme (costo: più codice da rivedere in una volta).
+    - Due altri minori nello stesso giro, e il programma dice sempre se la versione nuova è ancora aperta (costo: un campo).
+    - Un rilievo sul file vecchio messo da parte era un difetto della prova, non del programma (costo nullo).
+    - Una prova mancante e una sui file rimessi incompleti aggiunte nello stesso giro (costo nullo).
+    - Un file-lucchetto impedisce due scambi insieme, anche con un doppio clic (costo: un file `.lock` in più).
+    - Una copia di sviluppo non riprende, non installa e non prenota nulla (costo nullo).
+  - *Versione in prova*
+    - Quattro rilievi minori corretti col principale, perché potevano escludere una versione buona (costo: più codice da rivedere).
+    - Se dopo 20 secondi la versione nuova non sta bene si riguarda ogni 5, fin quasi ai 90: un impedimento passeggero non la fa togliere (costo: un controllo in più, solo in prova).
+    - L'ultimo esito si conserva dal task dopo (costo: nel frattempo il motivo si poteva perdere; nessun rilascio c'era).
+    - Durante la prova si riprova anche ad aprire il canale con Claude (costo: un giro di correzioni in più).
+    - L'ultimo esito si salva e si mostra una volta (costo: un campo in più).
+    - In prova il GitHub finto passa da una strada sua, che non può installare (costo nullo).
+  - *Avvisi e pagina*
+    - Nove rilievi corretti in un giro solo prima di andare avanti (costo: un giro in più).
+    - Una versione pronta che sparisce da GitHub si toglie anche da qui (costo: se torna, si riscarica).
+    - La copia che non corrisponde al rilascio si segnala una volta per versione (costo nullo).
+    - I rinviati di quel task nel primo commit del successivo (costo: un commit fuori tema).
+  - *Chiave e rilascio*
+    - Undici rilievi minori sulla chiave chiusi prima del rilascio (costo: una revisione più lunga).
+    - Una frase con accenti è rifiutata, non solo sconsigliata (costo: meno libertà).
+    - Il nome dell'utente di questo PC si toglie dai programmi, e `rilascia` si ferma se lo trova ancora (costo: compilazione da zero e un controllo in più).
+    - Il runtime Visual C++ per ora è scritto nel `LEGGIMI.txt` (costo: chi non ce l'ha deve installarlo; vedi «Da decidere», 3).
+    - L'impronta di Skia è scritta nel repository (costo: va aggiornata a ogni cambio di Skia).
+    - Quattordici rilievi minori e il percorso dell'utente nello stesso giro (costo: più codice da rivedere).
+    - Si controlla anche che Skia usata sia proprio quella dell'archivio (costo: un controllo sul registro della compilazione).
+  - *Giro di benvenuto*
+    - I testi seguono lo schizzo della spec, e il brief dove è più preciso; niente riga su «Riscrivi», che arriva con H5 (costo nullo).
+    - Sette rilievi corretti in un giro, perché uno negava un permesso senza volerlo (costo: un giro in più).
+    - Se l'import non riesce, «giro da fare» resta in memoria (costo: vedi «Da decidere», 5).
+  - *Revisione finale*
+    - Dieci rilievi in un'unica ondata: sono limiti che la prima versione installata si porterebbe dietro (costo: ondata più grande).
+    - Nessun elenco di versioni revocate; la minima si controlla anche al momento di installare (costo: una versione ritirata si ferma solo con una più alta).
+    - Il salvataggio del Focus che impediva di ritentare l'import si corregge, anche se c'era da prima (costo: due prove cambiate).
+    - Resta il caso delle cuffie scariche dopo un import fallito (costo: lì l'import non si ritenta).
+    - Un solo nome per l'avvio con Windows (costo: un'etichetta, reversibile).
+    - Una versione non partita si ritenta solo con «Riprova» (costo: un pulsante in più).
+    - I rinviati che non toccano la sicurezza restano aperti (costo: vedi «Da sapere», Sviluppo).
+    - Gli ultimi tre rilievi corretti in testa al Task 9, con una revisione mirata (costo: un controllo in più).
+    - Il rilascio d'emergenza non si costruisce ora (costo: va deciso prima della chiave vera).
+- **Scelte degli implementatori accettate** (dai rapporti dei task):
+  - Limiti: 128 MB per i tre programmi insieme, 64 MB per lo zip.
+  - Un campo ripetuto nell'elenco firmato lo rende non valido; dalle note si tolgono gli indirizzi web.
+  - Se non si riesce a sapere quanto spazio c'è, si scarica lo stesso.
+  - Se la versione nuova non si chiude, quella di prima riparte lo stesso: per poco due isole, mai nessuna.
+  - Se i file scaricati risultano cambiati al momento di installare, non si tocca niente e lo si dice.
+  - Impostazioni non lette o rovinate: la versione nuova non è considerata sana, e a mano non si installa.
+  - Senza chiave si legge «non sono ancora attivi» anche nella copia di sviluppo.
+  - Un ritorno non riuscito ha un titolo suo, perché quello dell'aggiornamento sarebbe falso.
+  - Il file della chiave non si può creare dentro un repository git; se non si riesce a controllare, si rifiuta.
+  - «La frase segreta è sbagliata, oppure il file della chiave è stato cambiato.»: lo strumento non può distinguere i due casi.
+  - `verifica` su una cartella vuole anche lo zip, e non lo scompatta mai sul disco.
+  - Il rilascio firmato dice anche da quale commit viene.
+  - Una configurazione personale di `cargo` o di `curl` che cambierebbe la compilazione ferma `rilascia`.
+  - Più permessi durante il giro: il giro torna dopo l'ultimo; al ritorno i gesti non valgono per 600 ms, Esc compreso.
+  - Se Windows rifiuta l'avvio automatico il giro lo dice; un secondo «Inizia» lo chiude senza riprovare.
+  - Il giro rifatto e saltato resta «completato»; l'ultimo passo non ha «Salta il giro».
+  - Uno scaricamento non riuscito aspetta ogni volta il doppio, fino a un giorno; un riavvio azzera l'attesa.
+  - Se cento rilasci non stanno in 1 MB, isola ne chiede venti.
+  - Se il file firmato di un rilascio manca, isola passa a quello sotto e dice quale ha scartato.
