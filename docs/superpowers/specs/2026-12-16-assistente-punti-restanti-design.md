@@ -779,7 +779,9 @@ cambiano.
 1. **Controllo** (sveglia: 60 s dopo l'avvio, poi ogni 4 h; anche «Controlla ora» in Informazioni): elenco dei
    rilasci (≤ 1 MB) → scarica manifest e firma → **verifica la firma** con le chiavi pubbliche incorporate
    (`verify_strict`) → controlla `formato`, `prodotto`, `piattaforma`, `versione > attuale`, `attuale ≥ minima`,
-   versione non segnata come «fallita». Qualunque errore: si ferma qui, nulla si scarica.
+   versione non segnata come «fallita». Qualunque errore: si ferma qui, nulla si scarica. Se la più alta è valida ma
+   `attuale < minima` si cerca il passaggio: si riprende dalla sua `minima` in giù, senza chiedere quelle in mezzo,
+   sempre tre manifest al più. Se non si trova niente da installare: «C'è la versione X: scaricala da GitHub».
 2. **Scaricamento** in `<cartella>\.aggiornamento\<versione>\`, a bassa priorità, file per file, in streaming con
    SHA-256 calcolato mentre arriva; tetti: 64 MB per file, 128 MB in tutto, spazio su disco controllato prima.
    Dimensione o impronta diverse → file cancellato, voce informazione «Aggiornamento non valido: scartato», si riprova

@@ -87,6 +87,10 @@ Se il file è perso ma nessuno lo ha preso la chiave non è rubata: vedi sopra, 
 - **`curl`**: con un `.curlrc` o un `_curlrc` (nella cartella dell'utente, in `%APPDATA%`, accanto a `curl.exe`) `rilascia` si ferma. Spostalo e ripeti.
 - **I percorsi** della cartella dell'utente, di cargo, di rustup e della compilazione si sostituiscono con `--remap-path-prefix`. Prima della frase `rilascia` li cerca nei tre eseguibili, e cerca anche quello del repository: se ne trova uno si ferma e dice quale, senza scriverlo.
 
+## La versione minima
+
+Ogni rilascio dice da quale versione ci si può arrivare: è `MINIMA` in `crates/firma-rilascio/src/rilascia.rs`, oggi la 3.0.0. Se un giorno serve un passaggio intermedio la si alza, e chi è più indietro installa prima il passaggio e poi la nuova. **La `MINIMA` deve essere una versione che resta pubblicata**: se il passaggio non si trova, isola dice di scaricare la nuova da GitHub, a mano.
+
 ## Ritirare un rilascio
 
 Riportarlo in bozza o cancellarlo da GitHub **non basta**:

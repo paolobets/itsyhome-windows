@@ -21,6 +21,7 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 ### Fixed (H4, Task 9)
 - **Una versione pronta che da questa copia non si può installare** (chi rimette a mano una versione più vecchia della minima richiesta) non si propone più a ogni avvio: isola la dimentica e dice di scaricarla da GitHub.
 - **Un rilascio il cui manifest non si trova** non ferma più la ricerca: isola prova le versioni sotto e dice quale ha scartato.
+- **Un passaggio intermedio si propone da solo**: se la versione più alta non si può installare da quella che si ha, isola cerca dalla minima richiesta in giù e propone la prima che va bene; installata quella, propone la più alta. Prima diceva subito di scaricarla da GitHub, e lo dice ancora se il passaggio non si trova. I controlli su firma e versione sono gli stessi, e i manifest chiesti restano tre al più.
 
 ### Fixed (H4, revisione finale)
 - **Se l'import dalla v2 non riesce, l'avvio dopo lo ritenta davvero**: avviare isola e aprire le Impostazioni non fanno più nascere `assistente.json`. Lo scrive solo una scelta dell'utente (o un avviso di cuffie scariche, che ricorda di averlo dato).

@@ -49,7 +49,7 @@ const RIPROVA: i64 = 30 * 60;
 /// L'attesa più lunga prima di riscaricare una versione che non si è lasciata scaricare.
 const RIMANDO_MASSIMO: i64 = 24 * 60 * 60;
 
-/// Quanti rilasci più nuovi si provano in un controllo: un manifest falso sotto una versione altissima non
+/// Di quanti rilasci più nuovi si chiede il manifest in un controllo: un manifest falso sotto una versione altissima non
 /// deve nascondere quello buono, e molti non devono allungare il controllo.
 const PROVATI: usize = 3;
 
@@ -360,13 +360,28 @@ fn precedente(uso: &Uso, ritorno: Option<Versione>) -> Option<Versione> {
 }
 
 /// La versione da proporre e, se una più alta non era valida, quale: la si dice, se no sembrerebbe che
-/// non ci fosse.
+/// non ci fosse. Se una versione valida chiede di passare da un'altra (`minima`) si cerca da quella in giù; se
+/// non si trova niente da installare resta lei, la più alta, da scaricare a mano.
 fn trova(uso: &Uso, client: &Client, elenco: &Elenco, escluse: &[Versione]) -> Result<(Trovata, Option<Versione>), ErroreAggiornamento> {
     let mut scartata = None;
-    for v in elenco.dalla_piu_alta().into_iter().take_while(|v| *v > uso.propria).take(PROVATI) {
+    // Quella da scaricare a mano, con la scartata sopra di lei; e da dove si riprende a cercare.
+    let mut a_mano: Option<(Versione, Option<Versione>)> = None;
+    let mut fino_a: Option<Versione> = None;
+    let mut chiesti = 0;
+    for v in elenco.dalla_piu_alta().into_iter().take_while(|v| *v > uso.propria) {
+        if fino_a.is_some_and(|minima| v > minima) {
+            continue;
+        }
+        if chiesti == PROVATI {
+            break;
+        }
         if escluse.contains(&v) {
+            if a_mano.is_some() {
+                break;
+            }
             return Ok((Trovata::Saltata(v), scartata));
         }
+        chiesti += 1;
         let firmato = match client.manifest(v, &uso.chiavi) {
             Ok(firmato) => firmato,
             // Un manifest o una firma oltre il tetto non sono di isola, e un 404 dice che nell'elenco c'è ma il
@@ -382,14 +397,26 @@ fn trova(uso: &Uso, client: &Client, elenco: &Elenco, escluse: &[Versione]) -> R
             Err(e) => return Err(e),
         };
         let trovata = match ammessa(firmato.manifest(), uso.propria, escluse) {
-            Ok(()) if scrivibile(uso.cartelle.app()) => Trovata::Nuova(Box::new(firmato)),
-            Ok(()) | Err(NonAmmessa::TroppoVecchiaLaMia) => Trovata::AMano(v),
+            // Dove non si può installare niente, cercare sotto non serve.
+            Ok(()) | Err(NonAmmessa::TroppoVecchiaLaMia) if !scrivibile(uso.cartelle.app()) => {
+                a_mano.get_or_insert((v, scartata));
+                break;
+            }
+            Ok(()) => Trovata::Nuova(Box::new(firmato)),
+            Err(NonAmmessa::TroppoVecchiaLaMia) => {
+                a_mano.get_or_insert((v, scartata));
+                fino_a = Some(firmato.manifest().minima);
+                continue;
+            }
             Err(NonAmmessa::Esclusa) => Trovata::Saltata(v),
             Err(NonAmmessa::Vecchia) => Trovata::Aggiornata,
         };
         return Ok((trovata, scartata));
     }
-    Ok((scartata.map_or(Trovata::Aggiornata, Trovata::NonValida), None))
+    Ok(match a_mano {
+        Some((v, scartata)) => (Trovata::AMano(v), scartata),
+        None => (scartata.map_or(Trovata::Aggiornata, Trovata::NonValida), None),
+    })
 }
 
 /// Spec §5.5, 8. «Diversa» solo con un manifest autentico della propria versione e file che non sono i
@@ -1661,11 +1688,7 @@ pub(crate) mod test {
     /// propone, «Esci» non la prepara, e il controllo dopo dice di scaricarla da GitHub.
     #[test]
     fn pronta_troppo_nuova_per_questa_copia() {
-        let mut r = Rilascio::nuovo("3.2.0");
-        let mut manifest: serde_json::Value = serde_json::from_slice(&r.manifest).unwrap();
-        manifest["minima"] = "3.1.0".into();
-        r.manifest = manifest.to_string().into_bytes();
-        r.firma = firma(&SEME, &r.manifest).into_bytes();
+        let r = con_minima("3.2.0", "3.1.0");
         let b = Banco::con(true, |u| {
             metti(&u.cartelle.pronta(v("3.2.0")), &r);
             Stato { pronta: Some(v("3.2.0")), ..Stato::default() }.salva(&u.dati).unwrap();
@@ -2649,6 +2672,16 @@ pub(crate) mod test {
         })
     }
 
+    /// Un rilascio che si installa solo da `minima` in su.
+    fn con_minima(versione: &str, minima: &str) -> Rilascio {
+        let mut r = Rilascio::nuovo(versione);
+        let mut manifest: serde_json::Value = serde_json::from_slice(&r.manifest).unwrap();
+        manifest["minima"] = minima.into();
+        r.manifest = manifest.to_string().into_bytes();
+        r.firma = firma(&SEME, &r.manifest).into_bytes();
+        r
+    }
+
     fn uso_verso(s: &ServerFinto, base: &Path) -> Uso {
         std::fs::create_dir_all(base.join("isola")).unwrap();
         Uso {
@@ -2743,6 +2776,66 @@ pub(crate) mod test {
             assert_eq!(scartata, Some(v("3.2.0")), "{nome}: e la si dice");
             assert!(matches!(manca(&["3.1.0", "3.2.0"]).0, Ok(Trovata::NonValida(x)) if x == v("3.2.0")), "{nome}");
         }
+    }
+
+    /// Se la più alta chiede una versione di passaggio si propone quella, senza guardare le versioni in mezzo; e
+    /// installata quella, la più alta. Se il passaggio non si trova, la più alta è da scaricare a mano.
+    #[test]
+    fn versione_di_passaggio() {
+        /// Propria, rilasci con la loro minima, falsificati, esclusi; e poi trovata, scartata, manifest chiesti.
+        type Caso = (&'static str, &'static [(&'static str, &'static str)], &'static [&'static str], &'static [&'static str], &'static str, Option<&'static str>, &'static [&'static str]);
+        const DUE: &[(&str, &str)] = &[("3.1.0", "3.0.0"), ("3.2.0", "3.1.0")];
+        const MOLTE: &[(&str, &str)] =
+            &[("3.0.9", "3.0.0"), ("3.1.0", "3.0.0"), ("3.1.1", "3.1.0"), ("3.1.2", "3.1.0"), ("3.1.3", "3.1.0"), ("3.1.4", "3.1.0"), ("3.2.0", "3.1.0")];
+        const SCALA: &[(&str, &str)] = &[("3.1.0", "3.0.0"), ("3.2.0", "3.1.0"), ("3.3.0", "3.2.0"), ("3.4.0", "3.3.0")];
+        let casi: [Caso; 13] = [
+            ("3.0.2", DUE, &[], &[], "nuova 3.1.0", None, &["3.2.0", "3.1.0"]),
+            ("3.1.0", DUE, &[], &[], "nuova 3.2.0", None, &["3.2.0"]),
+            // Quelle in mezzo non si chiedono, e non contano nel tetto. Nemmeno se sono escluse.
+            ("3.0.2", MOLTE, &[], &[], "nuova 3.1.0", None, &["3.2.0", "3.1.0"]),
+            ("3.0.2", MOLTE, &[], &["3.1.3"], "nuova 3.1.0", None, &["3.2.0", "3.1.0"]),
+            // Due passaggi, dentro il tetto; con tre si arriva a chiederne tre e basta.
+            ("3.0.2", &[("3.1.0", "3.0.0"), ("3.2.0", "3.1.0"), ("3.3.0", "3.2.0")], &[], &[], "nuova 3.1.0", None, &["3.3.0", "3.2.0", "3.1.0"]),
+            ("3.0.2", SCALA, &[], &[], "a mano 3.4.0", None, &["3.4.0", "3.3.0", "3.2.0"]),
+            // La minima non c'è: va bene anche una più vecchia, se da qui ci si arriva.
+            ("3.0.2", &[("3.0.9", "3.0.0"), ("3.2.0", "3.1.0")], &[], &[], "nuova 3.0.9", None, &["3.2.0", "3.0.9"]),
+            // Il passaggio è escluso, manca, non è valido: la più alta, a mano.
+            ("3.0.2", MOLTE, &[], &["3.1.0"], "a mano 3.2.0", None, &["3.2.0"]),
+            ("3.0.2", &[("3.0.1", "3.0.0"), ("3.2.0", "3.1.0")], &[], &[], "a mano 3.2.0", None, &["3.2.0"]),
+            ("3.0.2", DUE, &["3.1.0"], &[], "a mano 3.2.0", None, &["3.2.0", "3.1.0"]),
+            // Una non valida si dice, se è più alta di quella di cui si parla.
+            ("3.0.2", &[("3.1.0", "3.0.0"), ("3.2.0", "3.1.0"), ("3.3.0", "3.0.0")], &["3.3.0"], &[], "nuova 3.1.0", Some("3.3.0"), &["3.3.0", "3.2.0", "3.1.0"]),
+            ("3.0.2", &[("3.2.0", "3.1.0"), ("3.3.0", "3.0.0")], &["3.3.0"], &[], "a mano 3.2.0", Some("3.3.0"), &["3.3.0", "3.2.0"]),
+            ("3.0.2", &[("3.0.9", "3.0.0"), ("3.1.0", "3.0.0"), ("3.2.0", "3.1.0")], &["3.1.0"], &[], "nuova 3.0.9", Some("3.1.0"), &["3.2.0", "3.1.0", "3.0.9"]),
+        ];
+        let base = tempfile::tempdir().unwrap();
+        for (propria, rilasci, falsi, esclusi, attesa, scartata, chiesti) in casi {
+            let s = server(rilasci.iter().map(|(r, minima)| con_minima(r, minima)).collect(), move |b| {
+                (b.ends_with(MANIFEST) && falsi.iter().any(|f| b.contains(&format!("/v{f}/")))).then(|| Risposta::ok("{}"))
+            });
+            let u = Uso { propria: v(propria), ..uso_verso(&s, base.path()) };
+            let lavoro = Lavoro::Controlla { escluse: esclusi.iter().map(|e| v(e)).collect(), pronte: vec![], propria: false };
+            let Esito::Controllato { trovata, scartata: detta, .. } = esegui(&u, lavoro) else { panic!() };
+            let trovata = match trovata.unwrap() {
+                Trovata::Nuova(f) => format!("nuova {}", f.manifest().versione),
+                Trovata::AMano(v) => format!("a mano {v}"),
+                _ => "altro".into(),
+            };
+            let visti: Vec<String> = s.bersagli().into_iter().filter(|b| b.ends_with(MANIFEST)).collect();
+            let caso = format!("{propria} {rilasci:?} {falsi:?} {esclusi:?}");
+            assert_eq!((trovata.as_str(), detta), (attesa, scartata.map(v)), "{caso}");
+            assert_eq!(visti.len(), chiesti.len(), "{caso}: {visti:?}");
+            assert!(visti.iter().zip(chiesti).all(|(b, c)| b.contains(&format!("/v{c}/"))), "{caso}: {visti:?}");
+        }
+        // Un errore di rete ferma la ricerca anche qui: al passaggio si riprova presto.
+        let s = server(DUE.iter().map(|(r, minima)| con_minima(r, minima)).collect(), |b| (b.contains("/v3.1.0/")).then(|| Risposta::nuova(503, "")));
+        assert!(matches!(controlla(&uso_verso(&s, base.path()), &[]).0, Err(ErroreAggiornamento::Rete(_))));
+        // La cartella non si scrive: cercare sotto non serve.
+        let s = server(DUE.iter().map(|(r, minima)| con_minima(r, minima)).collect(), |_| None);
+        let u = uso_verso(&s, base.path());
+        std::fs::remove_dir(u.cartelle.app()).unwrap();
+        assert!(matches!(controlla(&u, &[]).0, Ok(Trovata::AMano(x)) if x == v("3.2.0")));
+        assert!(s.bersagli().iter().all(|b| !b.contains("/v3.1.0/")));
     }
 
     #[test]
