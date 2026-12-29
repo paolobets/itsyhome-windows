@@ -486,11 +486,35 @@ impl Ponte {
     pub fn moduli_aggiorna(&self, id: &'static str) {
         if !self.modelli_vivi.get() {
             self.moduli_vecchi.set(true);
+            self.visti_da_chiuso();
             return;
         }
         if let Some(r) = self.riassunto_di(id) {
             if self.moduli_accetta(id, r) {
                 self.moduli_scrivi();
+            }
+        }
+    }
+
+    /// D12 a pannello chiuso: il registro è fermo e all'apertura vedrebbe solo il tono finale, quindi un modulo
+    /// già guardato che scende e risale non tornerebbe ospite. Qui si segue il tono vero dei soli `visti` (di
+    /// solito nessuno, e non si calcola niente); riassunti, modelli e prestito non si toccano.
+    fn visti_da_chiuso(&self) {
+        let visti = self.registro.borrow().visti();
+        if visti.is_empty() {
+            return;
+        }
+        let livelli = self.livelli_delle_voci();
+        for id in visti {
+            if livelli.iter().any(|&(m, l)| m == id && Tono::da_livello(l).da_guardare()) {
+                continue;
+            }
+            // Il PC da chiuso non ha campioni: vale il «—» con cui riparte all'apertura. Chi non ha altro da
+            // chiedere tiene l'ultimo riassunto.
+            let riassunto = if id == "pc" { Some(pc::riassunto(None)) } else { self.riassunto_di(id) };
+            let riassunto = riassunto.or_else(|| self.registro.borrow().riassunto(id).cloned());
+            if riassunto.is_some_and(|r| !r.tono.da_guardare()) {
+                self.registro.borrow_mut().non_piu_visto(id);
             }
         }
     }
@@ -579,6 +603,7 @@ impl Ponte {
     pub(super) fn moduli_livelli(&self) {
         if !self.modelli_vivi.get() {
             self.moduli_vecchi.set(true);
+            self.visti_da_chiuso();
             return;
         }
         let livelli = self.livelli_delle_voci();
@@ -1397,6 +1422,208 @@ mod test {
         assert_eq!(tessere(&p), [0, 1, 2, 4]);
         let p = riapri(&ponte, p, 1);
         assert_eq!((tessere(&p), compatti(&p)), (vec![0, 1, 2, 3], vec!["mail".to_owned()]));
+    }
+
+    /// Il ponte con questi moduli e l'Orologio salvato, a pannello chiuso davvero: il ponte di prova nasce coi
+    /// modelli vivi, come a pannello aperto, e le voci arriverebbero subito al registro.
+    fn orologio_coi_veri(ponte: &super::Ponte, moduli: &[&'static crate::moduli::Identita]) {
+        ponte.usa_registro(crate::moduli::registro::Registro::con_moduli(&[], moduli));
+        ponte.casa().aggiorna_config(|c| c.panoramica = "orologio".into());
+        ponte.pannello_chiuso();
+        assert!(!ponte.modelli_vivi.get());
+    }
+
+    fn voce_di(fonte: crate::attenzione::Fonte, id: &str, livello: Livello) -> crate::attenzione::Voce {
+        crate::attenzione::Voce { livello, fonte, destinazione: fonte.modulo(), ..voce_bloccante(id) }
+    }
+
+    /// D12: una voce guardata e finita, poi una nuova, tutto a pannello chiuso: il modulo torna ospite. Senza
+    /// la discesa (la nuova arriva prima che l'altra finisca) no.
+    #[test]
+    fn prestito_visto_e_sceso_a_pannello_chiuso() {
+        use crate::attenzione::Fonte::Agenda;
+        use crate::moduli::{AGENDA, AGENTI, CASA, COLLEGAMENTI, PC};
+        for sceso in [true, false] {
+            let (_spegni, ponte, _pillola, _cartella) = ponte_di_prova();
+            orologio_coi_veri(&ponte, &[&AGENTI, &CASA, &PC, &COLLEGAMENTI, &AGENDA]);
+            ponte.metti_voce(voce_di(Agenda, "agenda:1", Livello::Attenzione), false);
+            let p = apri(&ponte, 1);
+            assert_eq!(tessere(&p), [0, 1, 2, 4], "la voce è arrivata da chiuso");
+            p.invoke_vai_alla_vista("agenda".into());
+            passa_il_tempo();
+            assert_eq!(tessere(&p), [0, 1, 2, 3]);
+            let p = riapri(&ponte, p, 1);
+            assert_eq!(tessere(&p), [0, 1, 2, 3], "già guardata");
+            ponte.pannello_chiuso();
+            if sceso {
+                ponte.togli_voce("agenda:1");
+            }
+            ponte.metti_voce(voce_di(Agenda, "agenda:2", Livello::Attenzione), false);
+            ponte.togli_voce("agenda:1");
+            let p = riapri(&ponte, p, 1);
+            assert_eq!(tessere(&p), if sceso { [0, 1, 2, 4] } else { [0, 1, 2, 3] }, "sceso: {sceso}");
+        }
+    }
+
+    /// Lo stesso per Agenti col solo riassunto, senza voci: una sessione in errore riparte e sbaglia di nuovo.
+    #[test]
+    fn prestito_visto_e_sceso_col_solo_riassunto() {
+        use crate::moduli::{AGENTI, CASA, COLLEGAMENTI, FOCUS, PC};
+        for sceso in [true, false] {
+            let (_spegni, ponte, _pillola, _cartella) = ponte_di_prova();
+            orologio_coi_veri(&ponte, &[&CASA, &PC, &COLLEGAMENTI, &FOCUS, &AGENTI]);
+            ponte.casa().aggiorna_config(|c| c.claude.collegato = true);
+            let manda = |tipo, sequenza| ponte.claude_evento(evento("a", tipo), sequenza, Instant::now());
+            let senza_voci = || {
+                for id in crate::claude::id_voci("a") {
+                    ponte.togli_voce(&id);
+                }
+                assert!(ponte.attese.borrow().ordinate().is_empty());
+            };
+            manda(TipoEvento::StopFailure, 1);
+            senza_voci();
+            let p = apri(&ponte, 1);
+            assert_eq!(tessere(&p), [0, 1, 2, 4]);
+            p.invoke_vai_alla_vista("agenti".into());
+            passa_il_tempo();
+            assert_eq!(tessere(&p), [0, 1, 2, 3]);
+            ponte.pannello_chiuso();
+            // Chiudendo, la sessione in errore rimette la sua voce: senza, la discesa la dice solo il riassunto.
+            senza_voci();
+            if sceso {
+                manda(TipoEvento::UserPromptSubmit, 2);
+                manda(TipoEvento::StopFailure, 3);
+            }
+            senza_voci();
+            let p = riapri(&ponte, p, 1);
+            assert_eq!(p.get_moduli().row_data(4).map(|m| m.tono), Some(TonoModuloUi::Errore));
+            assert_eq!(tessere(&p), if sceso { [0, 1, 2, 4] } else { [0, 1, 2, 3] }, "sceso: {sceso}");
+        }
+    }
+
+    /// Ognuno dei due rami «chiuso» vede da solo la discesa: oggi dopo una voce passano sempre entrambi.
+    #[test]
+    fn prestito_visto_scende_da_ogni_ramo_chiuso() {
+        use crate::attenzione::Fonte::Agenda;
+        use crate::moduli::{AGENDA, AGENTI, CASA, COLLEGAMENTI, PC};
+        for ramo in [super::Ponte::moduli_livelli as fn(&super::Ponte), |p| p.moduli_aggiorna("casa")] {
+            let (_spegni, ponte, _pillola, _cartella) = ponte_di_prova();
+            orologio_coi_veri(&ponte, &[&AGENTI, &CASA, &PC, &COLLEGAMENTI, &AGENDA]);
+            ponte.metti_voce(voce_di(Agenda, "agenda:1", Livello::Attenzione), false);
+            let p = apri(&ponte, 1);
+            p.invoke_vai_alla_vista("agenda".into());
+            passa_il_tempo();
+            ponte.pannello_chiuso();
+            assert_eq!(ponte.registro.borrow().visti(), ["agenda"]);
+            ponte.attese.borrow_mut().togli("agenda:1");
+            ramo(&ponte);
+            assert!(ponte.registro.borrow().visti().is_empty());
+        }
+    }
+
+    /// Senza un modulo già guardato, da chiuso non si calcola nessun riassunto; con uno, solo il suo.
+    #[test]
+    fn prestito_da_chiuso_calcola_solo_i_visti() {
+        use crate::attenzione::Fonte;
+        use crate::moduli::modulo::Modulo;
+        use crate::moduli::{Identita, Riassunto, AGENDA, AGENTI, CASA, COLLEGAMENTI, MUSICA, PC};
+        use std::cell::Cell;
+        use std::rc::Rc;
+        struct Contato(&'static Identita, Rc<Cell<u32>>);
+        impl Modulo for Contato {
+            fn identita(&self) -> &'static Identita {
+                self.0
+            }
+            fn avvia(&mut self) {}
+            fn ferma(&mut self) {}
+            fn riassunto(&self, _ora: Instant) -> Riassunto {
+                self.1.set(self.1.get() + 1);
+                Riassunto::primo_avvio("Prova")
+            }
+            fn azione(&mut self, _id: &str) -> bool {
+                false
+            }
+        }
+        let (_spegni, ponte, _pillola, _cartella) = ponte_di_prova();
+        orologio_coi_veri(&ponte, &[&AGENTI, &CASA, &PC, &COLLEGAMENTI, &AGENDA, &MUSICA]);
+        let (agenda, musica) = (Rc::new(Cell::new(0)), Rc::new(Cell::new(0)));
+        ponte.usa_modulo_vivo(Box::new(Contato(&AGENDA, agenda.clone())));
+        ponte.usa_modulo_vivo(Box::new(Contato(&MUSICA, musica.clone())));
+        // Voci, un riassunto e i dati della casa: tutto ciò che a pannello aperto ricalcola.
+        let succede = || {
+            let prima = (agenda.get(), musica.get());
+            ponte.metti_voce(voce_di(Fonte::Agenda, "agenda:1", Livello::Attenzione), false);
+            ponte.moduli_aggiorna("musica");
+            ponte.casa_cambiata();
+            ponte.togli_voce("agenda:1");
+            (agenda.get() - prima.0, musica.get() - prima.1)
+        };
+        assert_eq!(succede(), (0, 0), "mai aperto");
+        ponte.metti_voce(voce_di(Fonte::Agenda, "agenda:0", Livello::Attenzione), false);
+        let p = apri(&ponte, 1);
+        p.invoke_vai_alla_vista("agenda".into());
+        passa_il_tempo();
+        ponte.pannello_chiuso();
+        ponte.togli_voce("agenda:0");
+        assert_eq!(succede(), (0, 0), "sceso: non è più da seguire");
+        ponte.metti_voce(voce_di(Fonte::Agenda, "agenda:0", Livello::Attenzione), false);
+        let p = riapri(&ponte, p, 1);
+        p.invoke_vai_alla_vista("agenda".into());
+        passa_il_tempo();
+        ponte.pannello_chiuso();
+        let prima = agenda.get();
+        assert_eq!(succede(), (0, 0), "la voce lo tiene: il riassunto non serve");
+        ponte.togli_voce("agenda:0");
+        assert_eq!((agenda.get() - prima, musica.get() > 0), (1, true), "uno solo, quando la voce finisce");
+    }
+
+    /// La voce arrivata a pannello chiuso conta nella decisione: anche quella della batteria, che del PC è il
+    /// solo modo di essere ospite (il riassunto, aprendo, riparte da «—»).
+    #[test]
+    fn prestito_per_la_batteria_quasi_scarica() {
+        use crate::attenzione::SorveglianzaBatteria;
+        use crate::moduli::{AGENTI, CASA, COLLEGAMENTI, FOCUS, PC};
+        use crate::pc_stats::{LetturaBatteria, StatoBatteria};
+        let (_spegni, ponte, _pillola, _cartella) = ponte_di_prova();
+        orologio_coi_veri(&ponte, &[&AGENTI, &CASA, &COLLEGAMENTI, &FOCUS, &PC]);
+        let lettura = |percentuale| {
+            let l = LetturaBatteria { percentuale, stato: StatoBatteria::Scarica };
+            SorveglianzaBatteria::default().osserva(&l, None, Instant::now()).expect("una voce")
+        };
+        ponte.metti_voce(lettura(15.0), false);
+        let p = apri(&ponte, 1);
+        assert_eq!(tessere(&p), [0, 1, 2, 3], "al 15 % è solo un'informazione");
+        ponte.pannello_chiuso();
+        ponte.metti_voce(lettura(9.0), false);
+        let p = riapri(&ponte, p, 1);
+        assert_eq!((tessere(&p), compatti(&p)), (vec![0, 1, 2, 4], vec!["focus".to_owned()]));
+        // Guardata, con la carta che la dice anche lei; caricata da chiuso e di nuovo quasi scarica: torna.
+        ponte.tono_di_prova("pc", Tono::Guarda);
+        p.invoke_vai_alla_vista("pc".into());
+        passa_il_tempo();
+        assert_eq!(tessere(&p), [0, 1, 2, 3]);
+        ponte.pannello_chiuso();
+        ponte.togli_voce(crate::attenzione::ID_BATTERIA);
+        ponte.metti_voce(lettura(9.0), false);
+        let p = riapri(&ponte, p, 1);
+        assert_eq!(tessere(&p), [0, 1, 2, 4]);
+    }
+
+    /// La voce bloccante arrivata a pannello chiuso si vede al posto dell'orologio: il suo modulo non è ospite.
+    #[test]
+    fn prestito_mai_per_la_voce_arrivata_da_chiuso() {
+        use crate::attenzione::Fonte::Agenda;
+        use crate::moduli::{AGENDA, AGENTI, CASA, COLLEGAMENTI, PC};
+        let (_spegni, ponte, _pillola, _cartella) = ponte_di_prova();
+        orologio_coi_veri(&ponte, &[&AGENTI, &CASA, &PC, &COLLEGAMENTI, &AGENDA]);
+        ponte.metti_voce(voce_di(Agenda, "agenda:1", Livello::Attenzione), false);
+        let p = apri(&ponte, 1);
+        assert_eq!(tessere(&p), [0, 1, 2, 4]);
+        ponte.pannello_chiuso();
+        ponte.metti_voce(voce_di(Agenda, "agenda:2", Livello::Bloccante), false);
+        let p = riapri(&ponte, p, 1);
+        assert!(p.get_voce_mostrata());
+        assert_eq!((tessere(&p), compatti(&p)), (vec![0, 1, 2, 3], vec![]));
     }
 
     /// Spento l'ospite o chi ha ceduto il prestito finisce; col fuoco sulla sua tessera, va alla quarta nuova.

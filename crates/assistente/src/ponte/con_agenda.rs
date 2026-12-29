@@ -532,6 +532,40 @@ pub(crate) mod test {
         crate::sistema::notifiche::CHIAMATE_PROVA.with(Cell::get)
     }
 
+    /// F6: a pannello chiuso l'avviso guardato finisce col solo passare del tempo (la sveglia dei moduli), e
+    /// quello dell'impegno dopo riporta l'Agenda nella quarta tessera.
+    #[test]
+    fn prestito_visto_e_sceso_col_tempo() {
+        let s = prova(COLLEGATO);
+        s.p.casa().aggiorna_config(|c| c.panoramica = "orologio".into());
+        s.p.pannello_chiuso();
+        let t = s.adesso.get();
+        s.legge(t, vec![ore("uno", "Riunione SAL", t + 3600, 30), ore("due", "Consegna", t + 3 * 3600, 30)]);
+        let apri = || {
+            let p = crate::Pannello::new().unwrap();
+            s.p.riempi(&p);
+            s.p.pannello_aperto(&p);
+            p
+        };
+        let ospite = |p: &crate::Pannello| p.get_tessere().row_data(3) == Some(5);
+        s.sveglia(t + 50 * 60);
+        assert_eq!(s.voci().len(), 1);
+        let p = apri();
+        assert!(ospite(&p));
+        p.set_vista("agenda".into());
+        s.p.vista_cambiata(&p);
+        s.p.pannello_chiuso();
+        let p = apri();
+        assert!(!ospite(&p), "già guardata");
+        s.p.pannello_chiuso();
+        assert!(s.sveglia_fra().is_some(), "armata anche da chiuso");
+        s.sveglia(t + 3600);
+        assert!(s.voci().is_empty());
+        s.sveglia(t + 3 * 3600 - 10 * 60);
+        assert_eq!(s.voci().len(), 1);
+        assert!(ospite(&apri()));
+    }
+
     /// Dalla lettura alla carta, alla pillola e alla voce; la sveglia dei moduli fa il resto.
     #[test]
     fn dalla_lettura_alla_voce() {

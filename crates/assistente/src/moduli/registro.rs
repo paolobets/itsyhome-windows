@@ -27,16 +27,13 @@ struct Posto {
     /// solo i fissati diventano tessere dell'Orologio (G0.3).
     fissato: bool,
     /// È stato ospite della quarta tessera e l'utente l'ha guardato (F6): non torna ospite finché il suo tono
-    /// non scende sotto `DA_GUARDARE`.
+    /// non scende (`Tono::da_guardare`).
     visto: bool,
 }
 
-/// L'urgenza da cui un modulo ha qualcosa da guardare: guarda, errore, aspetta (`Tono::priorita`).
-const DA_GUARDARE: u8 = 4;
-
 impl Posto {
     fn da_guardare(&self) -> bool {
-        self.tono().priorita() >= DA_GUARDARE
+        self.tono().da_guardare()
     }
 
     /// Il tono mostrato: quello del riassunto, alzato dalla voce se la voce è più urgente.
@@ -232,11 +229,23 @@ impl Registro {
         }
     }
 
+    /// I moduli guardati che hanno ancora da guardare lo stesso.
+    pub fn visti(&self) -> Vec<&'static str> {
+        self.posti.iter().filter(|p| p.visto).map(|p| p.identita.id).collect()
+    }
+
+    /// Il tono di `id` è sceso senza passare di qui (a pannello chiuso): può tornare ospite.
+    pub fn non_piu_visto(&mut self, id: &str) {
+        if let Some(posto) = self.posti.iter_mut().find(|p| p.identita.id == id) {
+            posto.visto = false;
+        }
+    }
+
     pub(super) fn gia_visto(&self, id: &str) -> bool {
         self.posto(id).is_some_and(|p| p.visto)
     }
 
-    /// Il modulo ha qualcosa da guardare (`DA_GUARDARE`).
+    /// Il modulo ha qualcosa da guardare (`Tono::da_guardare`).
     pub(super) fn da_guardare(&self, id: &str) -> bool {
         self.posto(id).is_some_and(Posto::da_guardare)
     }

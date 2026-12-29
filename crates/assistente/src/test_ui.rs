@@ -5226,7 +5226,8 @@ mod accessibilita {
         use crate::moduli::registro::Registro;
         use crate::moduli::Tono;
         let (_spegni, ponte, _pillola, _cartella) = crate::ponte::test::ponte_di_prova();
-        // Il PC no: all'apertura riparte sempre da «—».
+        // Il PC no: aprendo, il suo riassunto riparte da «—» e il tono di prova si perde. Ospite lo è solo per la
+        // voce della batteria (`prestito_per_la_batteria_quasi_scarica`).
         let ospiti = crate::moduli::disponibili().iter().copied().filter(|m| m.id != "pc");
         for ospite in ospiti.chain(crate::moduli::prove(12)) {
             let mut moduli = crate::moduli::prove(12);

@@ -72,6 +72,11 @@ impl Tono {
         }
     }
 
+    /// C'è qualcosa da guardare: guarda, errore, aspetta (F6, D10).
+    pub fn da_guardare(self) -> bool {
+        self.priorita() >= Tono::Guarda.priorita()
+    }
+
     /// La parola breve della capsula della carta (spec §13.5); calmo e vuoto non hanno capsula.
     pub fn parola(self) -> &'static str {
         match self {
