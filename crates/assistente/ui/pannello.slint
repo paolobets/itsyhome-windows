@@ -830,6 +830,34 @@ export component Pannello inherits Window {
         zona = Zona.contenuto;
     }
 
+    // La posizione di una cifra di Ctrl+0…6 (-1: un altro tasto).
+    pure function posto-della-cifra(t: string) -> int {
+        return t == "0" ? 0 : t == "1" ? 1 : t == "2" ? 2 : t == "3" ? 3 : t == "4" ? 4 : t == "5" ? 5 : t == "6" ? 6 : -1;
+    }
+
+    // Ctrl+0…6 (F6): la scheda in posizione `i` come con un clic (0 la Panoramica: pagina 1, modalità
+    // salvata), col fuoco sul contenuto. Mai «Tutte le app», che non è un modulo; senza scheda, niente.
+    function apri-posto(i: int) {
+        if (i >= schede.length || schede[i].id == "tutte") {
+            return;
+        }
+        da-tastiera = true;
+        // `vai` toglie il fuoco vero agli elementi della vista, tranne che dalla barra. Se la vista è già
+        // questa restano, e quello col fuoco non lo richiederebbe: si passa dalla barra.
+        if (vista == schede[i].id) {
+            zona = Zona.dock;
+        } else {
+            tasti.focus();
+        }
+        apri(i, schede[i].id);
+        zona = Zona.contenuto;
+        dal-dock = false;
+        // Nella Panoramica senza una voce che aspetta il fuoco non è su niente.
+        if (vista == "panoramica" && fuoco < 0) {
+            tasti.focus();
+        }
+    }
+
     // I tasti del velo aperto (dopo il menu, prima di tutto il resto). `reject` = al campo.
     function tasto-ricerca(evento: KeyEvent) -> EventResult {
         if (evento.text == Key.Escape) {
@@ -2610,6 +2638,16 @@ export component Pannello inherits Window {
             if (evento.modifiers.control && !evento.modifiers.alt && !evento.modifiers.meta && !permesso-aperto
                     && (evento.text == "k" || evento.text == "K") && !root.alt-premuto()) {
                 apri-ricerca("", false);
+                return accept;
+            }
+            // Ctrl+0…6: la Panoramica e le schede, nell'ordine della barra. Gli stessi modificatori di Ctrl+K,
+            // ma vale anche con un permesso aperto, come il clic sulla scheda (non concede niente). Il
+            // tastierino dà le stesse cifre. Tenuto giù vale una volta.
+            if (evento.modifiers.control && !evento.modifiers.alt && !evento.modifiers.meta
+                    && posto-della-cifra(evento.text) >= 0 && !root.alt-premuto()) {
+                if (!evento.repeat) {
+                    apri-posto(posto-della-cifra(evento.text));
+                }
                 return accept;
             }
             if (evento.modifiers.alt || evento.modifiers.control || evento.modifiers.meta) {

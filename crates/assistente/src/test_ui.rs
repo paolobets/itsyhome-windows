@@ -5600,6 +5600,276 @@ mod accessibilita {
         }
     }
 
+    // ─── F6, Task 5: Ctrl+0…6 ───
+
+    /// Ctrl+`cifra`, e il tempo perché la vista arrivi.
+    fn ctrl_cifra(p: &Pannello, cifra: &str) {
+        scrivi_con(p, &[slint::platform::Key::Control], cifra);
+        fine_arrivo();
+    }
+
+    /// Ctrl+0 è la Panoramica, Ctrl+n la scheda in posizione n, da ogni vista e anche con Maiusc (dove le
+    /// cifre lo vogliono). Il fuoco va al contenuto: la barra non lo tiene.
+    #[test]
+    fn ctrl_cifra_apre_la_scheda() {
+        use slint::platform::Key;
+        let (_spegni, ponte, _pillola, _cartella) = crate::ponte::test::ponte_di_prova();
+        let p = dal_ponte(&ponte, "griglia", Some(registro_prove(6, &[])));
+        fine_arrivo();
+        for n in [1, 2, 3, 4, 5, 6, 3, 0, 6, 0] {
+            ctrl_cifra(&p, &n.to_string());
+            let vista = if n == 0 { "panoramica".to_owned() } else { format!("prova{n}") };
+            assert_eq!((p.get_vista().as_str(), p.get_scheda_attiva()), (vista.as_str(), n), "Ctrl+{n}");
+            assert!(fuoco_su_tasti(&p), "Ctrl+{n}: il fuoco è su «{}»", etichetta_col_fuoco(&p));
+        }
+        scrivi_con(&p, &[Key::Control, Key::Shift], "2");
+        fine_arrivo();
+        assert_eq!(p.get_vista(), "prova2", "Maiusc non conta");
+        ctrl_cifra(&p, "0");
+        tasto(&p, Key::Tab);
+        assert_eq!(carta_col_fuoco(&p), Some(0), "Tab parte dalla prima carta");
+
+        // Dalla barra: il fuoco vero la lascia, e Tab parte dalla prima carta.
+        for _ in 0..30 {
+            if etichetta_col_fuoco(&p).starts_with("Prova 1, scheda") {
+                break;
+            }
+            tasto(&p, Key::Tab);
+        }
+        assert_eq!(etichetta_col_fuoco(&p), "Prova 1, scheda 2 di 7");
+        ctrl_cifra(&p, "0");
+        assert!(fuoco_su_tasti(&p), "il fuoco è su «{}»", etichetta_col_fuoco(&p));
+        tasto(&p, Key::Tab);
+        assert_eq!(carta_col_fuoco(&p), Some(0));
+    }
+
+    /// Una pagina con qualcosa da scegliere ha subito il fuoco sul suo primo elemento, anche ripremendo la
+    /// cifra della pagina già aperta.
+    #[test]
+    fn ctrl_cifra_porta_al_contenuto() {
+        use slint::platform::Key;
+        let (p, _) = agenti_con_casella();
+        p.set_schede(schede());
+        super::accendi_la_scheda(&p);
+        ctrl_cifra(&p, "0");
+        assert_eq!(p.get_vista(), "panoramica");
+        for volta in ["dalla Panoramica", "già aperta"] {
+            ctrl_cifra(&p, "1");
+            assert_eq!((p.get_vista().as_str(), etichetta_col_fuoco(&p).as_str()), ("agenti", "my-shop, Claude"), "{volta}");
+        }
+        // Da «Apri il terminale» si torna alla riga, come dalla scheda.
+        tasto(&p, Key::Tab);
+        tasto(&p, Key::Tab);
+        assert_eq!(etichetta_col_fuoco(&p), "Apri il terminale");
+        ctrl_cifra(&p, "1");
+        assert_eq!(etichetta_col_fuoco(&p), "my-shop, Claude");
+    }
+
+    /// La posizione è quella della barra: l'ordine scelto, non quello di fabbrica.
+    #[test]
+    fn ctrl_cifra_segue_l_ordine() {
+        let config = ["prova3", "prova1", "prova2", "prova4", "prova5", "prova6"]
+            .map(|id| casa_core::config::ConfigModulo { id: id.into(), fissato: true, attivo: true, extra: casa_core::config::Extra::new() });
+        let registro = crate::moduli::registro::Registro::con_moduli(&config, &crate::moduli::prove(6));
+        let (_spegni, ponte, _pillola, _cartella) = crate::ponte::test::ponte_di_prova();
+        let p = dal_ponte(&ponte, "griglia", Some(registro));
+        ctrl_cifra(&p, "1");
+        assert_eq!(p.get_vista(), "prova3");
+        ctrl_cifra(&p, "2");
+        assert_eq!(p.get_vista(), "prova1");
+        ctrl_cifra(&p, "4");
+        assert_eq!(p.get_vista(), "prova4");
+    }
+
+    /// Dove Ctrl+cifra non vale la vista resta quella (e la ricerca non si apre): altri modificatori,
+    /// ripetizione, posizioni senza scheda, ricerca, giro, menu, caselle di testo.
+    #[test]
+    fn ctrl_cifra_esclusioni() {
+        use slint::platform::{Key, WindowEvent};
+        let registro = registro_prove(6, &[]);
+        let p = pannello_panoramica(ModelRc::new(VecModel::from(registro.moduli_ui())));
+        let schede_prove = crate::pannello::schede_ui(&registro, "panoramica", crate::moduli::panoramica::ModoPanoramica::Griglia, false);
+        p.set_schede(ModelRc::new(VecModel::from(schede_prove.voci)));
+        for (nome, altro) in [("Alt", Key::Alt), ("Win", Key::Meta)] {
+            scrivi_con(&p, &[Key::Control, altro], "1");
+            assert_eq!(p.get_vista(), "panoramica", "Ctrl+{nome}");
+        }
+        // AltGr: Slint può togliere i modificatori o lasciare Ctrl; lo dice lo stato vero di Alt.
+        p.on_alt_premuto(|| true);
+        for m in [&[Key::Control][..], &[Key::Control, Key::Alt], &[Key::Control, Key::AltGr], &[Key::AltGr]] {
+            scrivi_con(&p, m, "1");
+            assert_eq!((p.get_vista().as_str(), p.get_ricerca_aperta()), ("panoramica", false), "AltGr, {} modificatori", m.len());
+        }
+        p.on_alt_premuto(|| false);
+        // La ripetizione automatica.
+        p.window().dispatch_event(WindowEvent::KeyPressed { text: Key::Control.into() });
+        p.window().dispatch_event(WindowEvent::KeyPressRepeated { text: "1".into() });
+        p.window().dispatch_event(WindowEvent::KeyReleased { text: Key::Control.into() });
+        assert_eq!((p.get_vista().as_str(), p.get_ricerca_aperta()), ("panoramica", false), "ripetizione");
+        for cifra in ["7", "8", "9"] {
+            ctrl_cifra(&p, cifra);
+            assert_eq!((p.get_vista().as_str(), p.get_ricerca_aperta()), ("panoramica", false), "Ctrl+{cifra}");
+        }
+        // La ricerca e il giro aperti.
+        p.invoke_apri_ricerca("".into(), false);
+        ctrl_cifra(&p, "1");
+        assert_eq!((p.get_vista().as_str(), p.get_ricerca_aperta()), ("panoramica", true), "ricerca");
+        tasto(&p, Key::Escape);
+        ctrl_cifra(&p, "1");
+        assert_eq!(p.get_vista(), "prova1", "senza esclusioni vale");
+        p.set_vista("benvenuto".into());
+        fine_arrivo();
+        ctrl_cifra(&p, "1");
+        assert_eq!(p.get_vista(), "benvenuto", "giro");
+
+        // Quattro moduli: Ctrl+6 non ha una scheda, nemmeno il fuoco si muove.
+        let p = pannello_panoramica(ModelRc::from(quattro_moduli()));
+        tasto(&p, Key::Tab);
+        let prima = etichetta_col_fuoco(&p);
+        for cifra in ["5", "6"] {
+            ctrl_cifra(&p, cifra);
+            assert_eq!((p.get_vista().as_str(), etichetta_col_fuoco(&p)), ("panoramica", prima.clone()), "Ctrl+{cifra} con 4 moduli");
+        }
+
+        // Il menu «⋯».
+        let (p, _, _) = pannello_con_menu(false, &[]);
+        p.set_schede(schede());
+        apri_menu(&p);
+        ctrl_cifra(&p, "1");
+        assert_eq!(p.get_vista(), "panoramica", "menu");
+        assert!(riga_menu(&p, "Impostazioni").is_some(), "il menu è ancora aperto");
+
+        // La casella di Agenti e il campo Cerca dello storico.
+        let (p, _) = agenti_con_casella();
+        p.set_schede(schede());
+        tasto(&p, Key::Tab);
+        assert_eq!(etichetta_col_fuoco(&p), CASELLA);
+        ctrl_cifra(&p, "2");
+        assert_eq!((p.get_vista().as_str(), etichetta_col_fuoco(&p).as_str()), ("agenti", CASELLA));
+        let (p, _) = agenti_con_casella();
+        p.set_schede(schede());
+        p.set_agenti_modo("storico".into());
+        lascia_girare(&p);
+        tasto(&p, Key::UpArrow);
+        for _ in 0..12 {
+            if etichetta_col_fuoco(&p) == "Cerca" {
+                break;
+            }
+            con_modificatori_pannello(&p, &[Key::Shift], Key::Tab);
+        }
+        assert_eq!(etichetta_col_fuoco(&p), "Cerca");
+        ctrl_cifra(&p, "2");
+        assert_eq!((p.get_vista().as_str(), etichetta_col_fuoco(&p).as_str()), ("agenti", "Cerca"));
+    }
+
+    /// «Tutte le app» non è un modulo: nessuna cifra la apre, nemmeno se sta in una posizione da 1 a 6.
+    #[test]
+    fn ctrl_cifra_mai_tutte_le_app() {
+        let (_spegni, ponte, _pillola, _cartella) = crate::ponte::test::ponte_di_prova();
+        let p = orologio_dal_ponte(&ponte, Some(registro_prove(7, &[])));
+        ctrl_cifra(&p, "7");
+        assert_eq!((p.get_vista().as_str(), p.get_panoramica_mostrata()), ("panoramica", 1), "Ctrl+7");
+        let mut voci: Vec<SchedaBarraUi> = p.get_schede().iter().collect();
+        voci.drain(2..7);
+        assert_eq!(voci[2].id, crate::moduli::panoramica::TUTTE);
+        p.set_schede(ModelRc::new(VecModel::from(voci)));
+        ctrl_cifra(&p, "2");
+        assert_eq!((p.get_vista().as_str(), p.get_panoramica_mostrata()), ("panoramica", 1), "in posizione 2");
+    }
+
+    /// Ctrl+0 riporta la modalità salvata (l'Orologio), dalla Griglia di passaggio e da una sua pagina.
+    #[test]
+    fn ctrl_zero_riporta_l_orologio() {
+        use slint::platform::Key;
+        let (_spegni, ponte, _pillola, _cartella) = crate::ponte::test::ponte_di_prova();
+        let p = orologio_dal_ponte(&ponte, Some(registro_prove(12, &[])));
+        for da_una_pagina in [false, true] {
+            tutte_nella_barra(&p, 12).invoke_accessible_default_action();
+            fine_arrivo();
+            volta_pagina(&p, Key::PageDown);
+            assert_eq!((p.get_panoramica_mostrata(), pagine_dette(&p)), (0, vec!["Pagina 2 di 2".to_owned()]));
+            if da_una_pagina {
+                ctrl_cifra(&p, "1");
+                assert_eq!(p.get_vista(), "prova1");
+            }
+            ctrl_cifra(&p, "0");
+            assert_eq!((p.get_vista().as_str(), p.get_panoramica_mostrata(), p.get_scheda_attiva()), ("panoramica", 1, 0), "da una pagina: {da_una_pagina}");
+            tutte_nella_barra(&p, 12).invoke_accessible_default_action();
+            fine_arrivo();
+            assert_eq!(pagine_dette(&p), ["Pagina 1 di 2"]);
+            ctrl_cifra(&p, "0");
+        }
+    }
+
+    /// Nella Griglia Ctrl+0 riporta a pagina 1 di colpo, e uno scivolo in corso si ferma.
+    #[test]
+    fn ctrl_zero_riporta_a_pagina_1() {
+        use slint::platform::Key;
+        for quando in [300, 100] {
+            let (p, _) = griglia_di_prova(12);
+            occhi_chiusi(&p);
+            tasto(&p, Key::PageDown);
+            nel_cambio(quando);
+            scrivi_con(&p, &[Key::Control], "0");
+            assert_fermo(&p, &format!("a {quando} ms"));
+            assert_eq!(pagine_dette(&p), ["Pagina 1 di 2"], "a {quando} ms");
+        }
+    }
+
+    /// Senza Ctrl una cifra è un carattere come gli altri: apre la ricerca.
+    #[test]
+    fn cifra_senza_ctrl_apre_la_ricerca() {
+        for cifra in ["0", "1", "6", "7"] {
+            let (p, _, _, _) = pannello_ricerca();
+            p.set_schede(schede());
+            tasto(&p, cifra);
+            assert_eq!((p.get_ricerca_aperta(), p.get_testo_ricerca().as_str(), p.get_vista().as_str()), (true, cifra, "panoramica"));
+        }
+    }
+
+    /// M3: col fuoco su «Consenti» una cifra con Ctrl vale, ma non concede e non lascia il fuoco lì: Ctrl+0
+    /// lo riporta su «Nega», le altre aprono la pagina. Lo stesso dal dettaglio di Agenti.
+    #[test]
+    fn ctrl_cifra_non_consente() {
+        use slint::platform::Key;
+        for cifra in ["0", "1", "2", "6"] {
+            let (p, azioni) = voce_sul_consenso();
+            ctrl_cifra(&p, cifra);
+            assert!(azioni.borrow().is_empty(), "Ctrl+{cifra}: {:?}", azioni.borrow());
+            let (vista, fuoco) = (p.get_vista(), etichetta_col_fuoco(&p));
+            match cifra {
+                "0" => assert_eq!((vista.as_str(), fuoco.as_str()), ("panoramica", "Nega")),
+                "1" => assert_eq!(vista, "agenti"),
+                "2" => assert_eq!(vista, "casa"),
+                // Nessuna scheda: il tasto si consuma, e il fuoco scelto resta.
+                _ => assert_eq!((vista.as_str(), fuoco.as_str()), ("panoramica", "Consenti")),
+            }
+            if cifra != "6" {
+                assert_ne!(fuoco, "Consenti", "Ctrl+{cifra}");
+                // Ctrl+Invio subito dopo: niente.
+                con_modificatori(&p, &[Key::Control], Key::Return);
+                assert!(azioni.borrow().is_empty(), "Ctrl+{cifra}, poi Ctrl+Invio: {:?}", azioni.borrow());
+            }
+        }
+        // Tornando alla Panoramica col permesso che aspetta: su «Nega».
+        let (p, azioni) = voce_sul_consenso();
+        ctrl_cifra(&p, "2");
+        ctrl_cifra(&p, "0");
+        assert_eq!(etichetta_col_fuoco(&p), "Nega");
+        assert!(azioni.borrow().is_empty());
+
+        for (cifra, vista) in [("1", "agenti"), ("2", "casa"), ("0", "panoramica")] {
+            let (p, eventi, _) = agenti_sul_consenso();
+            p.set_schede(schede());
+            let prima = eventi.borrow().len();
+            ctrl_cifra(&p, cifra);
+            assert_eq!(p.get_vista(), vista, "col permesso aperto Ctrl+{cifra} vale");
+            assert_ne!(etichetta_col_fuoco(&p), "Consenti", "Ctrl+{cifra}");
+            con_modificatori(&p, &[Key::Control], Key::Return);
+            assert!(!eventi.borrow()[prima..].iter().any(|e| e.contains("consenti")), "{:?}", eventi.borrow());
+        }
+    }
+
     #[test]
     fn otto_moduli_niente_puntini() {
         use slint::platform::Key;
