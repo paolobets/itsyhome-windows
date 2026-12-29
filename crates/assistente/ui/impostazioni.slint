@@ -37,7 +37,7 @@
 // Esc a livelli: prima la conferma o il campo, poi il modulo (ambienti o collegamenti) o la riga
 // aperta degli Avvisi (il fuoco torna sul suo «›»), poi la finestra.
 import { Tema, Movimento } from "tema.slint";
-import { AmbienteUi, TonoUi, RigaDispositivoUi, TipoRigaUi, CollegamentoUi, PersonaggioUi, InterruttoreModuloUi, SitoUi, RigaAvvisoUi } from "voci.slint";
+import { AmbienteUi, TonoUi, RigaDispositivoUi, TipoRigaUi, CollegamentoUi, PersonaggioUi, RigaOrdineUi, SitoUi, RigaAvvisoUi } from "voci.slint";
 import { AboutSlint, Palette } from "std-widgets.slint";
 // Solo componenti comuni: il campo del modulo è `CampoTesto` (alto 40, etichetta a sinistra,
 // casella a destra), le sezioni sono `Filtro`, gli interruttori `Interruttore` con la tastiera,
@@ -143,6 +143,9 @@ component ComandiClaude inherits HorizontalLayout {
         fuoco-preso => { root.fuoco-preso(); }
     }
 }
+
+// I comandi di una riga di «MODULI» (F6).
+enum ComandoModulo { su, giu, interruttore }
 
 // Una colonna che scorre (elenchi e sezioni lunghe): i figli stanno in una Flickable larga quanto
 // lei e `alto-contenuto` è l'altezza della colonna dei figli (la sua `preferred-height`). La
@@ -1202,9 +1205,11 @@ export component FinestraImpostazioni inherits Window {
     // riscrive solo se cambia e salva la scelta solo se è diversa.
     in property <int> panoramica-scelta;
     callback scegli-panoramica(int);
-    // I moduli che si possono spegnere (G1, Task 1, D4: oggi la Musica, solo su Windows): vuoto,
-    // il gruppo «MODULI» non c'è. Rust riscrive la riga dopo il salvataggio.
-    in property <[InterruttoreModuloUi]> moduli-spegnibili;
+    // I moduli nell'ordine scelto (F6, D7), con l'interruttore per chi si spegne (G1, D4): vuoto, il gruppo
+    // «MODULI» non c'è. Rust riscrive le righe dopo il salvataggio.
+    in property <[RigaOrdineUi]> moduli-ordine;
+    // (id del modulo, un posto più su o più giù).
+    callback sposta-modulo(string, bool);
     // (id del modulo, acceso).
     callback cambia-modulo-attivo(string, bool);
     // (0 sinistra / 1 destra, indice in `scelte-lati`).
@@ -1693,8 +1698,36 @@ export component FinestraImpostazioni inherits Window {
         }
     }
 
+    // L'ordine dei moduli (F6). Il comando a cui dare il fuoco dopo uno spostamento: il modulo e quale
+    // (`ComandoModulo`); chi lo prende lo azzera. `modulo-detto` è dove è arrivato, per Narrator.
+    property <string> fuoco-modulo;
+    property <ComandoModulo> fuoco-comando;
+    property <int> richiesta-modulo;
+    property <string> modulo-detto;
+
+    // La riga `i` un posto più su o più giù, dal comando `da`: il fuoco segue il modulo sullo stesso comando;
+    // arrivato al limite, dalla freccia che si spegne passa all'altra.
+    function sposta-riga(i: int, su: bool, da: ComandoModulo) {
+        let riga = moduli-ordine[i];
+        if (su ? riga.primo : riga.ultimo) {
+            return;
+        }
+        let dove = su ? i - 1 : i + 1;
+        root.sposta-modulo(riga.id, su);
+        if (moduli-ordine[dove].id != riga.id) {
+            return;
+        }
+        fuoco-modulo = riga.id;
+        fuoco-comando = da == ComandoModulo.su && moduli-ordine[dove].primo ? ComandoModulo.giu
+            : da == ComandoModulo.giu && moduli-ordine[dove].ultimo ? ComandoModulo.su : da;
+        richiesta-modulo += 1;
+        modulo-detto = riga.nome + ", " + (dove + 1) + " di " + moduli-ordine.length;
+    }
+
     // Lasciando la sezione la conferma non resta in sospeso.
     changed sezione => {
+        fuoco-modulo = "";
+        modulo-detto = "";
         conferma-c-id = "";
         conferma-id = "";
         fuoco-rimuovi = "";
@@ -1747,6 +1780,17 @@ export component FinestraImpostazioni inherits Window {
         interval: 5s;
         running: campo-chiesto != "";
         triggered => { campo-chiesto = ""; }
+    }
+
+    // Dove è arrivato il modulo spostato: Narrator lo dice da sé, chi vede guarda la riga. Sta fuori dalla
+    // colonna che scorre, perché fuori vista non si leggerebbe.
+    if sezione == 3: posto-detto := Text {
+        x: 0px;
+        y: 0px;
+        text: modulo-detto;
+        font-size: Tema.testo-piccolo;
+        color: transparent;
+        accessible-live-region: polite;
     }
 
     // Tiene il fuoco quando nessun campo o pulsante lo ha: Esc chiude la finestra. I tasti non
@@ -2773,24 +2817,89 @@ export component FinestraImpostazioni inherits Window {
                             fuoco-preso => { isola.porta-in-vista(self.y, self.height); }
                         }
 
-                        // I moduli che si possono spegnere (G1, Task 1, D4): spento, il modulo non
-                        // c'è da nessuna parte (Panoramica, barra, pillola). Agenti, Casa, PC e
-                        // Collegamenti restano sempre accesi e qui non compaiono.
-                        if moduli-spegnibili.length > 0: EtichettaGruppo {
+                        // Tutti i moduli, nell'ordine che vale dappertutto (F6, D7): le frecce, o Alt+↑/↓ da
+                        // ogni comando della riga. Chi si può spegnere (G1, D4) ha anche l'interruttore: spento,
+                        // il modulo non c'è da nessuna parte, ma qui tiene il suo posto.
+                        if moduli-ordine.length > 0: EtichettaGruppo {
                             height: 30px;
                             text: "MODULI";
                         }
 
-                        for m in moduli-spegnibili: card-modulo := CardRiga {
-                            titolo: m.nome;
-                            descrizione: m.descrizione;
+                        if moduli-ordine.length > 0: Text {
+                            text: "I primi sei con una pagina stanno nella barra, i primi quattro sono le tessere dell'Orologio. Lo stesso ordine vale nella pillola.";
+                            wrap: word-wrap;
+                            font-size: Tema.testo-piccolo;
+                            color: Tema.testo-tenue;
+                        }
 
-                            Interruttore {
-                                con-tastiera: true;
-                                nome: m.nome;
-                                acceso: m.acceso;
-                                commutato => { root.cambia-modulo-attivo(m.id, !m.acceso); }
-                                fuoco-preso => { isola.porta-in-vista(card-modulo.y, card-modulo.height); }
+                        for m[i] in moduli-ordine: riga-modulo := FocusScope {
+                            property <bool> interruttore-chiesto: root.fuoco-modulo == m.id && root.fuoco-comando == ComandoModulo.interruttore;
+                            function arrivato() {
+                                if (root.fuoco-modulo == m.id) {
+                                    root.fuoco-modulo = "";
+                                }
+                                isola.porta-in-vista(self.y, self.height);
+                            }
+
+                            height: card-modulo.height;
+                            focus-on-click: false;
+                            focus-on-tab-navigation: false;
+                            key-pressed(evento) => {
+                                if (!evento.modifiers.alt || evento.modifiers.control || evento.modifiers.meta || evento.modifiers.shift
+                                        || (evento.text != Key.UpArrow && evento.text != Key.DownArrow)) {
+                                    return reject;
+                                }
+                                sposta-riga(i, evento.text == Key.UpArrow, freccia-su.has-focus ? ComandoModulo.su
+                                    : freccia-giu.has-focus ? ComandoModulo.giu : ComandoModulo.interruttore);
+                                return accept;
+                            }
+
+                            card-modulo := CardRiga {
+                                width: parent.width;
+                                titolo: m.nome;
+                                descrizione: m.descrizione;
+
+                                HorizontalLayout {
+                                    spacing: 4px;
+
+                                    freccia-su := BottoneIcona {
+                                        icona: Icone.su;
+                                        nome: "Sposta su " + m.nome;
+                                        attivo: !m.primo;
+                                        richiesta: root.richiesta-modulo;
+                                        mio: root.fuoco-modulo == m.id && root.fuoco-comando == ComandoModulo.su;
+                                        premuto => { sposta-riga(i, true, ComandoModulo.su); }
+                                        fuoco-preso => { arrivato(); }
+                                    }
+
+                                    freccia-giu := BottoneIcona {
+                                        icona: Icone.giu;
+                                        nome: "Sposta giù " + m.nome;
+                                        attivo: !m.ultimo;
+                                        richiesta: root.richiesta-modulo;
+                                        mio: root.fuoco-modulo == m.id && root.fuoco-comando == ComandoModulo.giu;
+                                        premuto => { sposta-riga(i, false, ComandoModulo.giu); }
+                                        fuoco-preso => { arrivato(); }
+                                    }
+
+                                    // C'è in ogni riga, nascosto a chi non si spegne: il fuoco non resta su un
+                                    // elemento che sparisce e le frecce stanno in colonna.
+                                    Rectangle {
+                                        width: 56px;
+
+                                        Interruttore {
+                                            x: parent.width - self.width;
+                                            visible: m.spegnibile;
+                                            attivo: m.spegnibile;
+                                            con-tastiera: true;
+                                            nome: m.nome;
+                                            acceso: m.acceso;
+                                            chiede-fuoco: interruttore-chiesto;
+                                            commutato => { root.cambia-modulo-attivo(m.id, !m.acceso); }
+                                            fuoco-preso => { arrivato(); }
+                                        }
+                                    }
+                                }
                             }
                         }
 

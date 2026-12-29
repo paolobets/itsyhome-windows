@@ -883,9 +883,11 @@ pub struct Ponte {
     /// Le schede della barra (ridisegno F1, Task 6): geometria, segni e nomi per Narrator, scritti
     /// da `scrivi_schede` (solo le righe cambiate).
     modello_schede: Rc<VecModel<SchedaBarraUi>>,
-    /// Gli interruttori di Impostazioni › Isola › Moduli (G1, Task 1): i moduli spegnibili, accesi
-    /// o no (sopravvive alla finestra, come gli altri modelli). Vedi `con_moduli`.
+    /// Gli interruttori del giro di benvenuto (G1, Task 1): i moduli spegnibili, accesi o no
+    /// (sopravvive alla finestra, come gli altri modelli). Vedi `con_moduli`.
     interruttori_moduli: Rc<VecModel<crate::InterruttoreModuloUi>>,
+    /// Le righe di Impostazioni › Isola › Moduli (F6): tutti i moduli, nell'ordine scelto. Come sopra.
+    righe_ordine: Rc<VecModel<crate::RigaOrdineUi>>,
     /// I moduli con una vita propria (`moduli::modulo::Modulo`): li avvia e li ferma
     /// l'interruttore. Oggi solo la Musica, su Windows (G1.4, `con_musica`); i quattro di F1 sono
     /// funzioni pure.
@@ -1237,6 +1239,7 @@ pub fn collega(
         modello_moduli: Rc::new(VecModel::default()),
         modello_schede: Rc::new(VecModel::default()),
         interruttori_moduli: Rc::new(VecModel::default()),
+        righe_ordine: Rc::new(VecModel::default()),
         moduli_vivi: RefCell::new(Vec::new()),
         effetti_focus: RefCell::new(Box::new(con_focus::EffettiIsola)),
         sveglia_moduli: slint::Timer::default(),
@@ -1447,7 +1450,7 @@ thread_local! {
 
 /// Riscrive solo le righe cambiate (una riga uguale non ridisegna nulla). Restituisce quante
 /// righe ha riscritto (per il registro diagnostico).
-fn aggiorna_modello<T: Clone + PartialEq + 'static>(modello: &VecModel<T>, voci: Vec<T>) -> u64 {
+pub(crate) fn aggiorna_modello<T: Clone + PartialEq + 'static>(modello: &VecModel<T>, voci: Vec<T>) -> u64 {
     if modello.row_count() != voci.len() {
         // Un modello svuotato conta come una riga riscritta (c'è stato un cambio).
         let n = voci.len().max(1) as u64;
@@ -2312,9 +2315,14 @@ impl Ponte {
                 p.scegli_meteo(indice);
             }
         });
-        // Impostazioni › Isola › Moduli (G1, D4): gli interruttori dei moduli che si spengono.
+        // Impostazioni › Isola › Moduli: l'ordine di tutti (F6) e gli interruttori di chi si spegne (G1, D4).
         self.scrivi_interruttori();
-        f.set_moduli_spegnibili(ModelRc::from(self.interruttori_moduli.clone()));
+        f.set_moduli_ordine(ModelRc::from(self.righe_ordine.clone()));
+        f.on_sposta_modulo(|id, su| {
+            if let Some(p) = ponte() {
+                p.sposta_modulo(&id, su);
+            }
+        });
         f.on_cambia_modulo_attivo(|id, acceso| {
             if let Some(p) = ponte() {
                 p.cambia_modulo_attivo(&id, acceso);

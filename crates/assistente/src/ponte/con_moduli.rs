@@ -12,14 +12,14 @@ use crate::attenzione::Livello;
 use crate::claude;
 use crate::delicata::Esito;
 use crate::finestra_impostazioni::{apri_al_punto, PUNTO_CASA, PUNTO_CHIAVE, PUNTO_CLAUDE, PUNTO_COLLEGAMENTI};
-use crate::moduli::panoramica::{carte_della_pagina, ModoPanoramica};
-use crate::moduli::modulo::{attivo, interruttori, spegnibile};
-use crate::moduli::registro::{con_attivo, tono_ui};
+use crate::moduli::panoramica::{carte_della_pagina, ModoPanoramica, ID_COMPATTO, ID_NEGA, TUTTE};
+use crate::moduli::modulo::{attivo, interruttori, righe_ordine, spegnibile};
+use crate::moduli::registro::{con_attivo, sposta, tono_ui};
 use crate::moduli::{agenti, casa, collegamenti, pagina_agenti, pagina_casa, pagina_collegamenti, pc, Riassunto, Tono, FOCUS};
 use crate::orologio::adesso_unix;
 use crate::pannello::schede_ui;
 use crate::{Pannello, TonoModuloUi};
-use slint::{Model, ModelRc};
+use slint::{Model, ModelRc, SharedString};
 use std::time::{Duration, Instant};
 
 /// D5: la `misura` di una carta si ricalcola al più ogni 5 s (e solo se si vede: `misura_serve`).
@@ -38,6 +38,56 @@ fn azione_di_casa<'a>(modulo: &str, azione: &'a str) -> Option<(&'a str, &'a str
         return None;
     }
     azione.rsplit_once('/').filter(|(entity, verbo)| !entity.is_empty() && !verbo.is_empty())
+}
+
+/// Dove stanno i moduli nel pannello aperto: per ritrovarli dopo un ordine nuovo (`segui_ordine`).
+struct Posti {
+    carte: Vec<SharedString>,
+    /// Le tessere dell'Orologio, come indici delle carte.
+    tessere: Vec<i32>,
+    compatti: Vec<SharedString>,
+    schede: Vec<SharedString>,
+}
+
+impl Posti {
+    fn di(p: &Pannello) -> Posti {
+        Posti {
+            carte: p.get_moduli().iter().map(|m| m.id).collect(),
+            tessere: p.get_tessere().iter().collect(),
+            compatti: p.get_compatti().iter().map(|c| c.id).collect(),
+            schede: p.get_schede().iter().map(|s| s.id).collect(),
+        }
+    }
+
+    /// Il bersaglio della Panoramica `fuoco` (`panoramica::ordine_tab`) nei posti `dopo`: la carta (`2k`) o il suo
+    /// bottone (`2k + 1`) seguono il modulo; nell'Orologio un modulo passa fra tessera e compatto; −1 se non si
+    /// vede più. Ciò che non è di un modulo (la voce, «Tutte le app») resta com'è.
+    fn segui(&self, dopo: &Posti, fuoco: i32, orologio: bool) -> i32 {
+        let (id, bottone) = match fuoco {
+            0..ID_NEGA => (self.carte.get(fuoco as usize / 2), fuoco % 2),
+            _ => (usize::try_from(fuoco - ID_COMPATTO).ok().and_then(|i| self.compatti.get(i)), 0),
+        };
+        let Some(id) = id else { return fuoco };
+        let posto = |v: &[SharedString]| v.iter().position(|x| x == id).map(|i| i as i32);
+        let carta = posto(&dopo.carte).filter(|k| !orologio || dopo.tessere.contains(k));
+        carta.map(|k| 2 * k + bottone).or_else(|| posto(&dopo.compatti).map(|i| ID_COMPATTO + i)).unwrap_or(-1)
+    }
+
+    /// La scheda `i` nei posti `dopo`; una uscita dalla barra lascia il fuoco a «Tutte le app», se c'è, o a
+    /// quella che ne ha preso il posto.
+    fn segui_scheda(&self, dopo: &Posti, i: i32) -> i32 {
+        let posto = |id: &str| dopo.schede.iter().position(|x| x == id).map(|i| i as i32);
+        self.schede.get(i as usize).and_then(|id| posto(id).or_else(|| posto(TUTTE))).unwrap_or(i)
+    }
+}
+
+/// L'ordine è cambiato a pannello aperto (i modelli sono già riscritti; `prima`, com'erano): il fuoco segue il
+/// modulo, non il posto.
+fn segui_ordine(p: &Pannello, prima: &Posti) {
+    let dopo = Posti::di(p);
+    let orologio = p.get_panoramica_mostrata() == 1;
+    let segui = |fuoco| prima.segui(&dopo, fuoco, orologio);
+    p.invoke_segui_ordine(segui(p.get_fuoco()), segui(p.get_fuoco_lasciato()), prima.segui_scheda(&dopo, p.get_fuoco_dock()));
 }
 
 /// Scrive il tono dell'isola solo se cambia.
@@ -148,6 +198,30 @@ impl Ponte {
         self.scrivi_interruttori();
     }
 
+    /// Impostazioni › Isola › Moduli (F6, D9): il modulo un posto più su o più giù (`registro::sposta`). Un
+    /// ordine solo: si salva e vale subito per carte, tessere, barra, ricerca e pillola, anche a pannello
+    /// aperto, dove il fuoco resta sul modulo che l'aveva (`segui_ordine`). Nessun modulo si avvia o si ferma.
+    /// Al limite, o per un modulo che qui non c'è, non si salva niente.
+    pub fn sposta_modulo(&self, id: &str, su: bool) {
+        let moduli = self.registro.borrow().moduli().to_vec();
+        let prima = self.casa.con_config(|c| c.moduli.clone());
+        self.casa.aggiorna_config(|c| c.moduli = sposta(&c.moduli, &moduli, id, su));
+        let config = self.casa.con_config(|c| c.moduli.clone());
+        if config == prima {
+            return;
+        }
+        let p = self.pannello.borrow().upgrade();
+        let posti = p.as_ref().map(Posti::di);
+        self.registro.borrow_mut().ricostruisci(&config);
+        self.moduli_scrivi();
+        if let Some((p, posti)) = p.zip(posti) {
+            segui_ordine(&p, &posti);
+        }
+        self.aggiorna_umore_a(Instant::now());
+        self.ricerca_aggiorna();
+        self.scrivi_interruttori();
+    }
+
     /// Avvia o ferma il modulo con una vita propria che ha questo id (G1.4: la Musica). Per un
     /// modulo senza (i quattro di F1) non c'è niente da fare.
     fn avvia_o_ferma(&self, id: &str, acceso: bool) {
@@ -237,16 +311,19 @@ impl Ponte {
         }
     }
 
-    /// Gli interruttori di Impostazioni › Isola › Moduli dalla configurazione (solo le righe
-    /// cambiate) e, nello stesso punto, `focus-acceso` di Impostazioni › Focus (G3.5): il Focus
+    /// Le righe di Impostazioni › Isola › Moduli e gli interruttori del giro di benvenuto dalla
+    /// configurazione (solo le righe cambiate) e, nello stesso punto, `focus-acceso` di Impostazioni › Focus (G3.5): il Focus
     /// spento con la finestra aperta rende subito inattiva la sezione. Anche le righe di
     /// Impostazioni › Avvisi (H2, Task 5): un modulo spento toglie le sue.
     pub(super) fn scrivi_interruttori(&self) {
-        let (voci, focus) = {
+        let (voci, righe, focus) = {
             let r = self.registro.borrow();
-            self.casa.con_config(|c| (interruttori(&c.moduli, r.moduli()), attivo(&c.moduli, FOCUS.id)))
+            self.casa.con_config(|c| {
+                (interruttori(&c.moduli, r.moduli()), righe_ordine(&c.moduli, r.moduli()), attivo(&c.moduli, FOCUS.id))
+            })
         };
         aggiorna_modello(&self.interruttori_moduli, voci);
+        aggiorna_modello(&self.righe_ordine, righe);
         if let Some(f) = self.finestra.borrow().upgrade().filter(|f| f.get_focus_acceso() != focus) {
             f.set_focus_acceso(focus);
         }
@@ -915,6 +992,260 @@ mod test {
         assert_eq!(ids(&p), ["agenti", "musica", "casa", "pc", "collegamenti"], "riaccesa al suo posto");
         assert_eq!(*fatti.borrow(), ["ferma", "avvia"]);
         assert_eq!(ponte.interruttori_moduli.row_data(0).map(|i| i.acceso), Some(true));
+    }
+
+    /// I moduli come stanno in ogni posto che ne segue l'ordine: carte, schede, tessere, ricerca, pillola.
+    fn ordini(ponte: &super::Ponte, p: &Pannello) -> [Vec<String>; 5] {
+        ponte.cerca("");
+        let ricerca = ponte.indice_ricerca().cerca("").into_iter().map(|v| v.id).collect();
+        let carte: Vec<String> = p.get_moduli().iter().map(|m| m.id.to_string()).collect();
+        let schede = p.get_schede().iter().map(|s| s.id.to_string()).collect();
+        let tessere = p.get_tessere().iter().map(|i| carte[i as usize].clone()).collect();
+        [carte, schede, tessere, ricerca, ponte.registro().ordine_id().into_iter().map(str::to_owned).collect()]
+    }
+
+    /// Il pannello aperto del ponte su questi moduli, con la tastiera pronta.
+    fn aperto_su(ponte: &super::Ponte, moduli: &[&'static crate::moduli::Identita], panoramica: i32) -> Pannello {
+        ponte.usa_registro(crate::moduli::registro::Registro::con_moduli(&[], moduli));
+        let p = Pannello::new().expect("pannello");
+        crate::pannello::collega_fuoco(&p);
+        let debole = p.as_weak();
+        p.on_vista_cambiata(move || {
+            if let Some((ponte, p)) = super::ponte().zip(debole.upgrade()) {
+                ponte.vista_cambiata(&p);
+            }
+        });
+        ponte.riempi(&p);
+        p.set_panoramica(panoramica);
+        ponte.pannello_aperto(&p);
+        p.set_aperto(true);
+        p.show().expect("pannello mostrato");
+        p.window().dispatch_event(slint::platform::WindowEvent::WindowActiveChanged(true));
+        p.global::<crate::Fuochi>().set_pronti(true);
+        i_slint_backend_testing::mock_elapsed_time(std::time::Duration::from_secs(1));
+        p
+    }
+
+    fn passa_il_tempo() {
+        for _ in 0..20 {
+            i_slint_backend_testing::mock_elapsed_time(std::time::Duration::from_millis(50));
+        }
+    }
+
+    /// F6, D9: un ordine solo, salvato e subito vero dappertutto, a pannello aperto. Il fuoco resta sul
+    /// modulo, che sia quello spostato o quello scavalcato.
+    #[test]
+    fn ordine_salvato_e_subito_vero() {
+        use crate::moduli::{AGENTI, CASA, COLLEGAMENTI, MUSICA, PC};
+        use slint::platform::Key;
+        let (_spegni, ponte, _pillola, _cartella) = ponte_di_prova();
+        let p = aperto_su(&ponte, &[&AGENTI, &MUSICA, &CASA, &PC, &COLLEGAMENTI], 1);
+        let prima = ["agenti", "musica", "casa", "pc", "collegamenti"].map(str::to_owned);
+        assert_eq!(ordini(&ponte, &p)[0], prima);
+        ponte.scrivi_interruttori();
+
+        ponte.sposta_modulo("collegamenti", true);
+        ponte.sposta_modulo("collegamenti", true);
+        let dopo = ["agenti", "musica", "collegamenti", "casa", "pc"].map(str::to_owned);
+        let [carte, schede, tessere, ricerca, registro] = ordini(&ponte, &p);
+        assert_eq!((&carte[..], &ricerca[..], &registro[..]), (&dopo[..], &dopo[..], &dopo[..]));
+        assert_eq!(schede, ["panoramica", "agenti", "collegamenti", "casa", "pc"], "la Musica non ha una pagina");
+        assert_eq!(tessere, dopo[..4]);
+        assert_eq!(ponte.casa().con_config(|c| c.moduli.iter().map(|m| m.id.clone()).collect::<Vec<_>>()), dopo, "salvato");
+        let righe: Vec<_> = ponte.righe_ordine.iter().map(|r| (r.id.to_string(), r.primo, r.ultimo)).collect();
+        assert_eq!(righe[2], ("collegamenti".to_owned(), false, false));
+        assert_eq!((&righe[0], &righe[4]), (&("agenti".to_owned(), true, false), &("pc".to_owned(), false, true)));
+
+        // Il fuoco su una carta: seguono sia lo spostato sia lo scavalcato.
+        tasto(&p, Key::Tab);
+        while !etichetta_col_fuoco(&p).starts_with("Collegamenti") {
+            assert_ne!(etichetta_col_fuoco(&p), "", "Collegamenti non si raggiunge");
+            tasto(&p, Key::Tab);
+        }
+        ponte.sposta_modulo("collegamenti", true);
+        passa_il_tempo();
+        assert!(etichetta_col_fuoco(&p).starts_with("Collegamenti"), "{}", etichetta_col_fuoco(&p));
+        ponte.sposta_modulo("musica", true);
+        passa_il_tempo();
+        assert!(etichetta_col_fuoco(&p).starts_with("Collegamenti"), "{}", etichetta_col_fuoco(&p));
+        assert_eq!(ordini(&ponte, &p)[0], dopo, "scavalcato");
+        // Sotto la ricerca aperta: i risultati seguono subito, il campo tiene il fuoco, e chiuso il velo torna lì.
+        p.invoke_apri_ricerca("".into(), false);
+        passa_il_tempo();
+        ponte.sposta_modulo("collegamenti", true);
+        passa_il_tempo();
+        assert_eq!(p.get_risultati().row_data(1).map(|r| r.id.to_string()).as_deref(), Some("collegamenti"));
+        assert_eq!(etichetta_col_fuoco(&p), "Cerca");
+        ponte.sposta_modulo("collegamenti", false);
+        p.invoke_chiudi_ricerca();
+        passa_il_tempo();
+        assert!(etichetta_col_fuoco(&p).starts_with("Collegamenti"), "{}", etichetta_col_fuoco(&p));
+        // Dalla sua pagina e ritorno, spostato nel frattempo: il fuoco è di nuovo sulla sua carta.
+        tasto(&p, Key::Return);
+        assert_eq!(p.get_vista(), "collegamenti");
+        ponte.sposta_modulo("collegamenti", true);
+        ponte.sposta_modulo("collegamenti", true);
+        assert_eq!((p.get_vista().as_str(), p.get_scheda_attiva()), ("collegamenti", 1));
+        passa_il_tempo();
+        tasto(&p, Key::Backspace);
+        passa_il_tempo();
+        assert!(etichetta_col_fuoco(&p).starts_with("Collegamenti"), "{}", etichetta_col_fuoco(&p));
+        // Il fuoco sulla scheda.
+        while !(etichetta_col_fuoco(&p).starts_with("Panoramica") && etichetta_col_fuoco(&p).contains("scheda")) {
+            tasto(&p, Key::Tab);
+        }
+        tasto(&p, Key::RightArrow);
+        assert!(etichetta_col_fuoco(&p).starts_with("Collegamenti, scheda 2"), "{}", etichetta_col_fuoco(&p));
+        ponte.sposta_modulo("collegamenti", false);
+        passa_il_tempo();
+        assert!(etichetta_col_fuoco(&p).starts_with("Collegamenti, scheda 3"), "{}", etichetta_col_fuoco(&p));
+
+        // Ai limiti, o un modulo che non c'è: niente da salvare.
+        let salvati = ponte.casa().con_config(|c| c.moduli.clone());
+        ponte.sposta_modulo("agenti", true);
+        ponte.sposta_modulo("pc", false);
+        ponte.sposta_modulo("futuro", true);
+        assert_eq!(ponte.casa().con_config(|c| c.moduli.clone()), salvati);
+    }
+
+    /// F6: a pagine. La carta col fuoco che cambia pagina la porta con sé; se il fuoco è altrove la pagina
+    /// resta; il modulo aperto che perde o prende la scheda lo dice alla barra.
+    #[test]
+    fn ordine_a_pagine() {
+        use slint::platform::Key;
+        let (_spegni, ponte, _pillola, _cartella) = ponte_di_prova();
+        let p = aperto_su(&ponte, &crate::moduli::prove(9), 0);
+        tasto(&p, Key::Tab);
+        while !etichetta_col_fuoco(&p).starts_with("Prova 8") {
+            tasto(&p, Key::RightArrow);
+        }
+        assert_eq!(p.get_pagina_mostrata(), 0);
+        ponte.sposta_modulo("prova8", false);
+        passa_il_tempo();
+        assert_eq!(p.get_pagina_mostrata(), 1);
+        assert!(etichetta_col_fuoco(&p).starts_with("Prova 8"), "{}", etichetta_col_fuoco(&p));
+        // Un altro spostamento non muove né pagina né fuoco.
+        ponte.sposta_modulo("prova2", true);
+        passa_il_tempo();
+        assert_eq!(p.get_pagina_mostrata(), 1);
+        assert!(etichetta_col_fuoco(&p).starts_with("Prova 8"), "{}", etichetta_col_fuoco(&p));
+        ponte.sposta_modulo("prova8", true);
+        passa_il_tempo();
+        assert_eq!(p.get_pagina_mostrata(), 0);
+
+        // Aperto da una scheda, poi settimo: la barra non ha più la sua.
+        p.invoke_vai_alla_vista("prova6".into());
+        passa_il_tempo();
+        assert_eq!((p.get_scheda_attiva(), p.get_vista_senza_scheda()), (6, false));
+        ponte.sposta_modulo("prova6", false);
+        assert_eq!((p.get_vista().as_str(), p.get_scheda_attiva(), p.get_vista_senza_scheda()), ("prova6", -1, true));
+        assert_eq!(p.get_schede().row_data(6).map(|s| s.id.to_string()).as_deref(), Some("prova7"));
+        passa_il_tempo();
+        assert_eq!((p.get_scarto_contenuto(), p.get_fuoco_dock()), (0.0, 6), "il contenuto non scorre");
+        ponte.sposta_modulo("prova6", true);
+        assert_eq!((p.get_scheda_attiva(), p.get_vista_senza_scheda()), (6, false));
+    }
+
+    /// M3: con un permesso mostrato, riordinare non porta il fuoco su «Consenti» (nemmeno se la carta che
+    /// l'aveva finisce sotto la voce) e non tocca i 600 ms.
+    #[test]
+    fn ordine_non_tocca_i_permessi() {
+        use crate::moduli::{AGENTI, CASA, COLLEGAMENTI, MUSICA, PC};
+        use slint::platform::Key;
+        // La carta che smette di vedersi: nella Griglia sale sotto la voce, nell'Orologio non è più una tessera.
+        for (panoramica, nome, id, su) in [(0, "Collegamenti", "collegamenti", true), (1, "PC", "pc", false)] {
+            let (_spegni, ponte, _pillola, _cartella) = ponte_di_prova();
+            ponte.casa().aggiorna_config(|c| c.claude.collegato = true);
+            let p = aperto_su(&ponte, &[&AGENTI, &MUSICA, &CASA, &PC, &COLLEGAMENTI], panoramica);
+            let _rx = ponte.permesso_di_prova(1, "s1", 10);
+            passa_il_tempo();
+            assert!(p.get_voce_mostrata(), "la voce si vede");
+            let armamenti = p.get_armamenti();
+            let prima = p.get_fuoco();
+            ponte.sposta_modulo("casa", true);
+            passa_il_tempo();
+            assert_eq!(p.get_fuoco(), prima, "resta sulla voce");
+            for _ in 0..20 {
+                if etichetta_col_fuoco(&p).starts_with(nome) {
+                    break;
+                }
+                tasto(&p, Key::Tab);
+            }
+            assert!(etichetta_col_fuoco(&p).starts_with(nome), "{}", etichetta_col_fuoco(&p));
+            for _ in 0..3 {
+                ponte.sposta_modulo(id, su);
+                passa_il_tempo();
+                assert_eq!(etichetta_col_fuoco(&p), "Nega");
+            }
+            assert_eq!(p.get_armamenti(), armamenti, "nessun riarmo");
+        }
+    }
+
+    /// Un file che non si legge resta identico, byte per byte; l'ordine vale finché isola è aperta. Lo stesso
+    /// spostamento, col file sano, lo scrive.
+    #[test]
+    fn ordine_con_config_non_letta() {
+        for (testo, rovinato) in [("{ rotto", true), ("{}", false)] {
+            let cartella = tempfile::tempdir().unwrap();
+            let file = cartella.path().join("assistente.json");
+            std::fs::write(&file, testo).unwrap();
+            // Una cartella al posto della copia: il file rovinato non si può mettere da parte.
+            std::fs::create_dir(cartella.path().join("assistente.json.rotto")).unwrap();
+            let (spegni, ponte, pillola, arrivati) = crate::ponte::test::ponte_su(cartella.path());
+            ponte.usa_registro(crate::moduli::registro::Registro::con_moduli(&[], &crate::moduli::di_f1()));
+            ponte.sposta_modulo("casa", true);
+            assert_eq!(ponte.registro().ordine_id(), ["casa", "agenti", "pc", "collegamenti"]);
+            // Spento il ponte il servizio finisce i salvataggi e lascia il canale: da lì il file non cambia più.
+            drop((spegni, ponte, pillola));
+            while arrivati.recv_timeout(std::time::Duration::from_secs(5)).map_err(|e| assert_eq!(e, std::sync::mpsc::RecvTimeoutError::Disconnected)).is_ok() {}
+            let dopo = std::fs::read_to_string(&file).unwrap();
+            if rovinato {
+                assert_eq!(dopo, testo);
+            } else {
+                let c: casa_core::config::Config = serde_json::from_str(&dopo).unwrap();
+                assert_eq!(c.moduli.iter().map(|m| m.id.as_str()).collect::<Vec<_>>(), ["casa", "agenti", "pc", "collegamenti"]);
+            }
+        }
+    }
+
+    /// Uno spostamento non avvia né ferma niente, e uno spento resta spento.
+    #[test]
+    fn ordine_non_avvia_moduli() {
+        use crate::moduli::modulo::Modulo;
+        use crate::moduli::{Identita, Riassunto, AGENTI, CASA, COLLEGAMENTI, MUSICA, PC};
+        use std::cell::RefCell;
+        use std::rc::Rc;
+        struct Vivo(Rc<RefCell<Vec<&'static str>>>);
+        impl Modulo for Vivo {
+            fn identita(&self) -> &'static Identita {
+                &MUSICA
+            }
+            fn avvia(&mut self) {
+                self.0.borrow_mut().push("avvia");
+            }
+            fn ferma(&mut self) {
+                self.0.borrow_mut().push("ferma");
+            }
+            fn riassunto(&self, _ora: Instant) -> Riassunto {
+                Riassunto::primo_avvio("Prova")
+            }
+            fn azione(&mut self, _id: &str) -> bool {
+                false
+            }
+        }
+        let (_spegni, ponte, _pillola, _cartella) = ponte_di_prova();
+        ponte.usa_registro(crate::moduli::registro::Registro::con_moduli(&[], &[&AGENTI, &MUSICA, &CASA, &PC, &COLLEGAMENTI]));
+        let fatti = Rc::new(RefCell::new(Vec::new()));
+        ponte.usa_modulo_vivo(Box::new(Vivo(fatti.clone())));
+        ponte.sposta_modulo("musica", true);
+        ponte.sposta_modulo("casa", true);
+        assert_eq!(ponte.registro().ordine_id(), ["musica", "casa", "agenti", "pc", "collegamenti"]);
+        assert!(fatti.borrow().is_empty(), "{:?}", fatti.borrow());
+        ponte.cambia_modulo_attivo("musica", false);
+        ponte.sposta_modulo("musica", false);
+        assert_eq!(*fatti.borrow(), ["ferma"]);
+        assert_eq!(ponte.registro().ordine_id(), ["casa", "agenti", "pc", "collegamenti"]);
+        assert_eq!(ponte.righe_ordine.row_data(1).map(|r| (r.id.to_string(), r.acceso)), Some(("musica".to_owned(), false)));
     }
 
     /// F6: il ricalcolo della misura vale solo se la carta è nella pagina mostrata, e il cambio di

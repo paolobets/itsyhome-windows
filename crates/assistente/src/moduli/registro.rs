@@ -61,7 +61,7 @@ fn urgenza(l: Livello) -> u8 {
 /// prossimo salvataggio dell'ordine scriverà `agenti`); un modulo che manca entra subito dopo il
 /// suo precedente nell'ordine predefinito (se anche quello manca, dopo il precedente ancora; in
 /// testa se nessuno c'è).
-fn ordine_completo(config: &[ConfigModulo], moduli: &[&'static Identita]) -> Vec<&'static Identita> {
+pub(super) fn ordine_completo(config: &[ConfigModulo], moduli: &[&'static Identita]) -> Vec<&'static Identita> {
     let mut ordine: Vec<&'static Identita> = Vec::with_capacity(moduli.len());
     let scelti = config.iter().map(id_salvato);
     for id in scelti {
@@ -105,25 +105,48 @@ fn fissato_in(config: &[ConfigModulo], id: &str) -> bool {
     voce_in(config, id).is_none_or(|c| c.fissato)
 }
 
-/// L'ordine salvato con il modulo `id` acceso o spento (G1, Impostazioni › Isola › Moduli): tutti i
-/// moduli dati, nell'ordine dell'utente (quello di `ordine_completo`, così un modulo spento ritrova
-/// il suo posto quando si riaccende), ognuno col suo `fissato`, il suo `attivo` e le chiavi che
-/// questa versione non conosce (`extra`); `claude` diventa `agenti`, come promette
-/// `ordine_completo`. Le voci di moduli sconosciuti (di una versione più nuova, o di un altro
-/// sistema) restano tali e quali al loro posto (spec §1.7); quelle senza id si perdono.
-pub fn con_attivo(config: &[ConfigModulo], moduli: &[&'static Identita], id: &str, acceso: bool) -> Vec<ConfigModulo> {
-    let mut nuove: Vec<ConfigModulo> = ordine_completo(config, moduli)
-        .into_iter()
-        .map(|m| ConfigModulo {
-            id: m.id.into(),
-            fissato: fissato_in(config, m.id),
-            attivo: if m.id == id { acceso } else { attivo(config, m.id) },
-            extra: voce_in(config, m.id).map(|c| c.extra.clone()).unwrap_or_default(),
-        })
-        .collect();
-    let sconosciuta = |c: &ConfigModulo| !c.id.is_empty() && !moduli.iter().any(|m| m.id == id_salvato(c));
-    conserva_sconosciute(&mut nuove, config, id_salvato, sconosciuta);
+/// L'elenco salvato riscritto con tutti i moduli dati nell'ordine `ordine` (gli stessi di `moduli`, anche gli
+/// spenti), ognuno col suo `fissato`, il suo `attivo` e le chiavi che questa versione non conosce (`extra`);
+/// `claude` diventa `agenti`, come promette `ordine_completo`. Le voci di moduli sconosciuti (di una versione
+/// più nuova, o di un altro sistema) restano tali e quali al loro posto (spec §1.7), quelle senza id vanno in
+/// coda (D15).
+fn riscrivi(config: &[ConfigModulo], moduli: &[&'static Identita], ordine: &[&'static Identita]) -> Vec<ConfigModulo> {
+    let voce = |m: &&'static Identita| ConfigModulo {
+        id: m.id.into(),
+        fissato: fissato_in(config, m.id),
+        attivo: attivo(config, m.id),
+        extra: voce_in(config, m.id).map(|c| c.extra.clone()).unwrap_or_default(),
+    };
+    let noto = |c: &ConfigModulo| moduli.iter().any(|m| m.id == id_salvato(c));
+    // Prima l'ordine di adesso, che dà il posto agli sconosciuti; poi i moduli noti, nei loro posti, in quello nuovo.
+    let mut nuove: Vec<ConfigModulo> = ordine_completo(config, moduli).iter().map(voce).collect();
+    conserva_sconosciute(&mut nuove, config, id_salvato, |c| !c.id.is_empty() && !noto(c));
+    for (posto, m) in nuove.iter_mut().filter(|c| noto(c)).zip(ordine) {
+        *posto = voce(m);
+    }
+    nuove.extend(config.iter().filter(|c| c.id.is_empty()).cloned());
     nuove
+}
+
+/// L'elenco salvato con il modulo `id` acceso o spento (G1, Impostazioni › Isola › Moduli), nell'ordine
+/// dell'utente: un modulo spento ritrova il suo posto quando si riaccende.
+pub fn con_attivo(config: &[ConfigModulo], moduli: &[&'static Identita], id: &str, acceso: bool) -> Vec<ConfigModulo> {
+    let mut nuove = riscrivi(config, moduli, &ordine_completo(config, moduli));
+    if moduli.iter().any(|m| m.id == id) {
+        nuove.iter_mut().filter(|c| c.id == id).for_each(|c| c.attivo = acceso);
+    }
+    nuove
+}
+
+/// L'elenco salvato con il modulo `id` un posto più su o più giù (F6): si scambia col vicino fra i moduli dati,
+/// accesi o spenti. Al limite, o se il modulo non c'è, le voci restano tali e quali.
+pub fn sposta(config: &[ConfigModulo], moduli: &[&'static Identita], id: &str, su: bool) -> Vec<ConfigModulo> {
+    let mut ordine = ordine_completo(config, moduli);
+    let da = ordine.iter().position(|m| m.id == id);
+    let a = da.and_then(|i| if su { i.checked_sub(1) } else { Some(i + 1) }).filter(|&a| a < ordine.len());
+    let (Some(da), Some(a)) = (da, a) else { return config.to_vec() };
+    ordine.swap(da, a);
+    riscrivi(config, moduli, &ordine)
 }
 
 impl Registro {
@@ -474,13 +497,112 @@ mod test {
                 { "id": "collegamenti", "fissato": true }
             ])
         );
-        // Una voce nuova in testa resta in testa; una senza id (illeggibile) non si riscrive.
+        // Una voce nuova in testa resta in testa; una senza id va in coda (F6, D15).
         let c = [
             ConfigModulo { id: "mail".into(), fissato: true, attivo: true, extra: Extra::new() },
             ConfigModulo { id: String::new(), fissato: true, attivo: true, extra: Extra::new() },
         ];
         let ids: Vec<String> = con_attivo(&c, &con_musica(), "musica", true).into_iter().map(|m| m.id).collect();
-        assert_eq!(ids, ["mail", "agenti", "musica", "casa", "pc", "collegamenti"]);
+        assert_eq!(ids, ["mail", "agenti", "musica", "casa", "pc", "collegamenti", ""]);
+    }
+
+    /// Voci salvate come le scrive il file, con le chiavi di una versione più nuova.
+    fn salvate(json: serde_json::Value) -> Vec<ConfigModulo> {
+        let c: casa_core::config::Config = serde_json::from_value(serde_json::json!({ "moduli": json })).unwrap();
+        c.moduli
+    }
+
+    fn id_salvati(c: &[ConfigModulo]) -> Vec<&str> {
+        c.iter().map(|c| c.id.as_str()).collect()
+    }
+
+    /// F6, D9: un posto alla volta, su e giù; tornando indietro l'ordine è quello di prima.
+    #[test]
+    fn sposta_su_e_giu() {
+        let utente = config(&["agenti", "musica", "casa", "pc", "collegamenti"]);
+        let su = sposta(&utente, &con_musica(), "casa", true);
+        assert_eq!(id_salvati(&su), ["agenti", "casa", "musica", "pc", "collegamenti"]);
+        assert_eq!(id_salvati(&sposta(&su, &con_musica(), "casa", true)), ["casa", "agenti", "musica", "pc", "collegamenti"]);
+        assert_eq!(sposta(&su, &con_musica(), "casa", false), utente);
+        assert_eq!(id_salvati(&sposta(&utente, &con_musica(), "pc", false)), ["agenti", "musica", "casa", "collegamenti", "pc"]);
+    }
+
+    /// Ai limiti, o con un id che qui non c'è, le voci restano tali e quali (non si salva niente): nemmeno
+    /// `claude` diventa `agenti`.
+    #[test]
+    fn sposta_ai_limiti_non_cambia() {
+        let utente = config(&["claude", "futuro", "", "casa"]);
+        for (id, su) in [("agenti", true), ("collegamenti", false), ("futuro", true), ("", false), ("musica", true)] {
+            assert_eq!(sposta(&utente, &crate::moduli::di_f1(), id, su), utente, "{id}");
+        }
+    }
+
+    /// Un modulo di una versione più nuova tiene il suo posto e i suoi campi: lo scambio è fra i moduli
+    /// che esistono qui.
+    #[test]
+    fn sposta_conserva_gli_sconosciuti() {
+        let utente = salvate(serde_json::json!([
+            { "id": "agenti", "nuovo": 1 },
+            { "id": "futuro", "fissato": false, "attivo": false, "colore": "blu", "posti": [1, 2] },
+            { "id": "casa", "fissato": false, "stanze": ["cucina"] },
+            { "id": "pc" }
+        ]));
+        let nuove = sposta(&utente, &crate::moduli::di_f1(), "casa", true);
+        assert_eq!(
+            serde_json::to_value(&nuove).unwrap(),
+            serde_json::json!([
+                { "id": "casa", "fissato": false, "stanze": ["cucina"] },
+                { "id": "futuro", "fissato": false, "attivo": false, "colore": "blu", "posti": [1, 2] },
+                { "id": "agenti", "fissato": true, "nuovo": 1 },
+                { "id": "pc", "fissato": true },
+                { "id": "collegamenti", "fissato": true }
+            ])
+        );
+        assert_eq!(nuove[1], utente[1], "tale e quale");
+        assert_eq!(sposta(&nuove, &crate::moduli::di_f1(), "casa", false)[..4], utente[..], "e ritorno");
+    }
+
+    #[test]
+    fn sposta_claude_diventa_agenti() {
+        let utente = salvate(serde_json::json!([{ "id": "casa" }, { "id": "claude", "fissato": false, "nuovo": 1 }, { "id": "pc" }]));
+        let nuove = sposta(&utente, &crate::moduli::di_f1(), "agenti", true);
+        assert_eq!(id_salvati(&nuove), ["agenti", "casa", "pc", "collegamenti"]);
+        assert!(!nuove[0].fissato);
+        assert_eq!(nuove[0].extra, utente[1].extra);
+        // Anche se si sposta un altro.
+        let nuove = sposta(&utente, &crate::moduli::di_f1(), "pc", false);
+        assert_eq!(nuove.iter().map(|c| (c.id.as_str(), c.fissato)).collect::<Vec<_>>()[1], ("agenti", false));
+    }
+
+    /// Spento si sposta come gli altri e resta spento; chi lo scavalca passa davanti anche a lui.
+    #[test]
+    fn sposta_un_modulo_spento() {
+        let mut utente = config(&["agenti", "musica", "casa", "pc", "collegamenti"]);
+        utente[1].attivo = false;
+        let giu = sposta(&utente, &con_musica(), "musica", false);
+        assert_eq!(id_salvati(&giu), ["agenti", "casa", "musica", "pc", "collegamenti"]);
+        assert_eq!(giu.iter().map(|c| c.attivo).collect::<Vec<_>>(), [true, true, false, true, true]);
+        assert_eq!(sposta(&utente, &con_musica(), "casa", true), giu, "uno alla volta, anche oltre uno spento");
+    }
+
+    /// D15: le voci senza id non si perdono, né spostando né con un interruttore: vanno in coda, nel loro ordine.
+    #[test]
+    fn voci_senza_id_conservate() {
+        let utente = salvate(serde_json::json!([{ "id": "", "a": 1 }, { "id": "casa" }, { "b": 2 }, { "id": "agenti" }]));
+        assert_eq!(id_salvati(&utente), ["", "casa", "", "agenti"]);
+        for nuove in [sposta(&utente, &con_musica(), "pc", false), con_attivo(&utente, &con_musica(), "musica", false)] {
+            assert_eq!(nuove.len(), 7);
+            assert_eq!(nuove[5..], [utente[0].clone(), utente[2].clone()]);
+            assert!(nuove[..5].iter().all(|c| !c.id.is_empty()));
+        }
+    }
+
+    /// Mai spostato niente: si parte dall'ordine predefinito, e si salva intero.
+    #[test]
+    fn sposta_con_config_vuota() {
+        let nuove = sposta(&[], &con_musica(), "casa", true);
+        assert_eq!(nuove, config(&["agenti", "casa", "musica", "pc", "collegamenti"]));
+        assert_eq!(sposta(&[], &con_musica(), "agenti", true), []);
     }
 
     /// G1, Task 1: la `misura` del riassunto arriva alla carta; senza, −1 (nessuna linea).

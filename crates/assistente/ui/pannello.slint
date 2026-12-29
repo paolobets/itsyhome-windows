@@ -732,7 +732,7 @@ export component Pannello inherits Window {
     property <Zona> zona: Zona.contenuto;
     // L'anello si vede solo dopo un tasto; un clic lo spegne.
     property <bool> da-tastiera: false;
-    property <int> fuoco-dock: 0;
+    out property <int> fuoco-dock: 0;
     // Le schede calano col fuoco sull'ultima («Tutte le app» tolta, un modulo spento): passa alla vicina.
     property <int> quante-schede: schede.length;
     changed quante-schede => {
@@ -765,7 +765,8 @@ export component Pannello inherits Window {
     pure callback carattere-stampabile(string) -> bool;
     // Il velo è stato aperto dal pulsante con la tastiera: chiuso, il fuoco torna lì.
     property <bool> ricerca-da-pulsante: false;
-    // Il velo si è aperto mentre la pagina della Griglia cambiava (F6): finché c'è le carte non chiedono il
+    // Il velo si è aperto mentre la pagina della Griglia cambiava, o sotto di lui cambia l'ordine dei moduli
+    // (`segui-ordine`; F6): finché c'è le carte non chiedono il
     // fuoco, o alla fine del cambio lo toglierebbero al campo.
     property <bool> ricerca-nel-cambio: false;
     // Sullo schermo c'è un «Consenti» possibile: il permesso aperto nella Coda, quello nel
@@ -828,6 +829,30 @@ export component Pannello inherits Window {
         fuoco-dock = max(0, scheda-di(v));
         vai(v);
         zona = Zona.contenuto;
+    }
+
+    // Da Rust: i moduli hanno cambiato ordine (F6), e il fuoco segue il suo. `carta` è il bersaglio di
+    // adesso nel posto nuovo (−1: non si vede più), `lasciata` quello a cui tornare con Backspace, `scheda`
+    // quello della barra. La pagina va con la carta col fuoco. Mai da sé su «Consenti», che non si riarma.
+    public function segui-ordine(carta: int, lasciata: int, scheda: int) {
+        fuoco-lasciato = lasciata;
+        fuoco-dock = scheda;
+        posizione-prec = posizione();
+        let seguita = vista != "panoramica" ? lasciata : zona == Zona.contenuto ? carta : -1;
+        if (!orologio && seguita >= 0 && seguita < 2 * moduli.length) {
+            panoramica-el.ferma-cambio();
+            mostra-pagina(floor(seguita / (2 * Bersagli.posti)));
+        }
+        if (vista == "panoramica" && fuoco >= 0) {
+            let persa = carta < 0 || (carta < 2 * moduli.length && !carta-c-e(floor(carta / 2)));
+            if (ricerca-aperta) {
+                // Il fuoco vero resta nel campo: le carte aspettano che il velo si chiuda, i compatti non lo sanno fare.
+                ricerca-nel-cambio = true;
+                fuoco = persa || (carta >= Bersagli.compatto && carta != fuoco) ? bersaglio-iniziale() : carta;
+            } else {
+                sposta-fuoco-voce(persa ? bersaglio-iniziale() : carta);
+            }
+        }
     }
 
     // La posizione di una cifra di Ctrl+0…6 (-1: un altro tasto).
@@ -2114,7 +2139,7 @@ export component Pannello inherits Window {
     // Backspace o Alt+←, un livello alla volta: nei Comandi prima il filtro iniziale, poi la
     // Panoramica: alla pagina lasciata e, se la voce non ti aspetta, col fuoco sulla carta dov'era (sul
     // corpo, mai sull'azione).
-    property <int> fuoco-lasciato: -1;
+    out property <int> fuoco-lasciato: -1;
     function indietro() {
         if (vista == "coda" && coda-aperta-valida) {
             chiudi-permesso();

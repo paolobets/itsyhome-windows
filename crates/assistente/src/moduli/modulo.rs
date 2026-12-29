@@ -9,9 +9,10 @@
 //! `ponte::con_musica::ModuloMusica`), il secondo il Focus (G2.3, `ponte::con_focus::ModuloFocus`):
 //! il ponte ne chiede riassunto, attività, fatti e prossimo cambio attraverso questo contratto.
 
+use super::registro::ordine_completo;
 use super::{Identita, Riassunto};
 use crate::arbitro::{Attivita, Fatto};
-use crate::InterruttoreModuloUi;
+use crate::{InterruttoreModuloUi, RigaOrdineUi};
 use casa_core::config::ConfigModulo;
 use std::any::Any;
 use std::time::{Duration, Instant};
@@ -44,8 +45,8 @@ pub trait Modulo: Any {
 }
 
 /// I moduli che si possono spegnere (D4): solo i nuovi, Focus, Musica, Agenda e Mail. Agenti, Casa, PC e
-/// Collegamenti restano sempre accesi (spegnere Agenti spegnerebbe i permessi di Claude; la loro
-/// gestione è di F6).
+/// Collegamenti restano sempre accesi (spegnere Agenti spegnerebbe i permessi di Claude): in F6 si
+/// ordinano come gli altri, e basta.
 pub fn spegnibile(id: &str) -> bool {
     matches!(id, "focus" | "musica" | "agenda" | "mail")
 }
@@ -56,9 +57,8 @@ pub fn attivo(config: &[ConfigModulo], id: &str) -> bool {
     !spegnibile(id) || config.iter().find(|c| c.id == id).is_none_or(|c| c.attivo)
 }
 
-/// Gli interruttori di Impostazioni › Isola › Moduli: un modulo spegnibile fra quelli dati (per il
-/// ponte quelli del registro, cioè `disponibili()`), nell'ordine predefinito, acceso o no. Vuoto
-/// dove non ce n'è nessuno (allora il gruppo «MODULI» non c'è); dal Focus (G2.3) c'è ovunque.
+/// Gli interruttori del giro di benvenuto: un modulo spegnibile fra quelli dati (per il
+/// ponte quelli del registro, cioè `disponibili()`), nell'ordine predefinito, acceso o no.
 pub fn interruttori(config: &[ConfigModulo], moduli: &[&'static Identita]) -> Vec<InterruttoreModuloUi> {
     moduli
         .iter()
@@ -72,13 +72,36 @@ pub fn interruttori(config: &[ConfigModulo], moduli: &[&'static Identita]) -> Ve
         .collect()
 }
 
-/// La riga sotto il nome dell'interruttore: che cosa fa il modulo e dove si vede.
+/// Le righe di Impostazioni › Isola › Moduli (F6, D7): tutti i moduli dati, anche gli spenti, nell'ordine
+/// dell'utente.
+pub fn righe_ordine(config: &[ConfigModulo], moduli: &[&'static Identita]) -> Vec<RigaOrdineUi> {
+    let ordine = ordine_completo(config, moduli);
+    ordine
+        .iter()
+        .enumerate()
+        .map(|(i, m)| RigaOrdineUi {
+            id: m.id.into(),
+            nome: m.nome.into(),
+            descrizione: descrizione(m.id).into(),
+            spegnibile: spegnibile(m.id),
+            acceso: attivo(config, m.id),
+            primo: i == 0,
+            ultimo: i + 1 == ordine.len(),
+        })
+        .collect()
+}
+
+/// La riga sotto il nome di un modulo: che cosa fa il modulo e dove si vede.
 fn descrizione(id: &str) -> &'static str {
     match id {
         "focus" => "Timer e modalità per concentrarti.",
         "musica" => "Cosa suona sul PC, nella Panoramica e nella pillola.",
         "agenda" => "Il prossimo impegno di Google Calendar, nella Panoramica e nella pillola.",
         "mail" => "Quante mail hai da leggere in Gmail, nella Panoramica.",
+        "agenti" => "Le sessioni di Claude Code e i permessi da dare.",
+        "casa" => "Luci, clima e scene di Home Assistant.",
+        "pc" => "Processore, memoria, rete e volume di questo PC.",
+        "collegamenti" => "Le pagine che apri più spesso.",
         _ => "",
     }
 }
@@ -107,6 +130,33 @@ mod test {
         assert!(!attivo(&[voce("musica", false)], "musica"));
         assert!(attivo(&[voce("musica", true), voce("musica", false)], "musica"), "vale la prima voce");
         assert!(attivo(&[voce("agenti", false), voce("casa", false)], "agenti"), "Agenti non si spegne");
+    }
+
+    /// F6, D7: tutti i moduli, anche gli spenti, nell'ordine scelto; l'interruttore solo a chi si spegne; ognuno
+    /// dice che cosa fa.
+    #[test]
+    fn righe_di_tutti_i_moduli_nell_ordine() {
+        use crate::moduli::{AGENTI, CASA, COLLEGAMENTI, MUSICA, PC};
+        let moduli = [&AGENTI, &MUSICA, &CASA, &PC, &COLLEGAMENTI];
+        let voce = |id: &str, attivo| ConfigModulo { id: id.into(), fissato: true, attivo, extra: Extra::new() };
+        let righe = righe_ordine(&[voce("casa", true), voce("musica", false), voce("futuro", true), voce("claude", true)], &moduli);
+        let dette: Vec<_> = righe.iter().map(|r| (r.id.as_str(), r.nome.as_str(), r.spegnibile, r.acceso, r.primo, r.ultimo)).collect();
+        assert_eq!(
+            dette,
+            [
+                ("casa", "Casa", false, true, true, false),
+                ("pc", "PC", false, true, false, false),
+                ("collegamenti", "Collegamenti", false, true, false, false),
+                ("musica", "Musica", true, false, false, false),
+                ("agenti", "Agenti", false, true, false, true),
+            ]
+        );
+        let descrizione = |id: &str| righe.iter().find(|r| r.id == id).map(|r| r.descrizione.to_string()).unwrap();
+        assert_eq!(descrizione("agenti"), "Le sessioni di Claude Code e i permessi da dare.");
+        assert_eq!(descrizione("casa"), "Luci, clima e scene di Home Assistant.");
+        assert_eq!(descrizione("pc"), "Processore, memoria, rete e volume di questo PC.");
+        assert_eq!(descrizione("collegamenti"), "Le pagine che apri più spesso.");
+        assert!(righe_ordine(&[], disponibili()).iter().all(|r| !r.descrizione.is_empty()), "tutti quelli veri");
     }
 
     /// Gli interruttori esistono solo per i moduli spegnibili disponibili, nell'ordine predefinito:

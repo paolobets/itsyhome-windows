@@ -78,14 +78,28 @@ export struct ModuloUi {
 // bersaglio (−1: lo sceglie il pannello). `valido` falso: il gesto non fa niente.
 export struct SaltoUi { valido: bool, pagina: int, fuoco: int }
 
-// Un interruttore di Impostazioni › Isola › Moduli (G1, Task 1, D4): un modulo che si può spegnere
-// (oggi la Musica, solo su Windows), dato da `moduli::modulo::interruttori`.
+// Un interruttore del giro di benvenuto: un modulo che si può spegnere (G1, D4), dato da
+// `moduli::modulo::interruttori`. Le Impostazioni hanno `RigaOrdineUi`.
 export struct InterruttoreModuloUi {
     id: string,
     nome: string,
     // La riga sotto il nome (`moduli::modulo::descrizione`).
     descrizione: string,
     acceso: bool,
+}
+
+// Una riga di Impostazioni › Isola › Moduli (F6, D7): ogni modulo, anche spento, nell'ordine scelto
+// (`moduli::modulo::righe_ordine`).
+export struct RigaOrdineUi {
+    id: string,
+    nome: string,
+    descrizione: string,
+    // Ha un interruttore; `acceso` è sempre vero per chi non ce l'ha.
+    spegnibile: bool,
+    acceso: bool,
+    // Il primo non va più su, l'ultimo non va più giù.
+    primo: bool,
+    ultimo: bool,
 }
 
 // Il giro di benvenuto (H4, §5.11), il passo di adesso come lo scrive Rust (`ponte::con_benvenuto`). Un testo

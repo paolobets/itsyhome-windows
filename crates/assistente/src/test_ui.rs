@@ -13732,8 +13732,8 @@ mod accessibilita {
         f.window().set_size(slint::LogicalSize::new(720.0, 1400.0));
         // «MODULI» c'è già una volta: l'etichetta del gruppo di sezioni nella colonna a sinistra.
         let gruppi = |f: &FinestraImpostazioni| ElementHandle::find_by_accessible_label(f, "MODULI").count();
-        assert_eq!(gruppi(&f), 1, "senza moduli spegnibili nessun gruppo nella sezione");
-        f.set_moduli_spegnibili(ModelRc::new(VecModel::from(crate::moduli::modulo::interruttori(&[], crate::moduli::disponibili()))));
+        assert_eq!(gruppi(&f), 1, "senza moduli nessun gruppo nella sezione");
+        f.set_moduli_ordine(ModelRc::new(VecModel::from(crate::moduli::modulo::righe_ordine(&[], crate::moduli::disponibili()))));
         let interruttore = |f: &FinestraImpostazioni, nome: &str| {
             ElementHandle::find_by_accessible_label(f, nome).find(|e| e.accessible_role() == Some(AccessibleRole::Switch))
         };
@@ -13763,6 +13763,224 @@ mod accessibilita {
         assert!(ElementHandle::find_by_accessible_label(&f, descrizione).next().is_some(), "la riga sotto il nome");
         musica.invoke_accessible_default_action();
         assert_eq!(*cambi.borrow(), [("focus".to_owned(), false), ("musica".to_owned(), false)]);
+    }
+
+    /// Gli spostamenti chiesti a Rust: (id, su).
+    type Spostamenti = std::rc::Rc<std::cell::RefCell<Vec<(String, bool)>>>;
+
+    /// Impostazioni › Isola con questi moduli, che si spostano come fa il ponte; gli spostamenti chiesti.
+    fn scheda_ordine(moduli: Vec<&'static crate::moduli::Identita>) -> (FinestraImpostazioni, Spostamenti) {
+        use crate::moduli::{modulo::righe_ordine, registro};
+        let (f, _) = scheda_isola();
+        let modello = std::rc::Rc::new(VecModel::from(righe_ordine(&[], &moduli)));
+        f.set_moduli_ordine(ModelRc::from(modello.clone()));
+        f.window().set_size(slint::LogicalSize::new(720.0, 1400.0));
+        f.global::<crate::Fuochi>().set_pronti(true);
+        let chiesti = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+        let c = chiesti.clone();
+        let config = std::cell::RefCell::new(Vec::new());
+        f.on_sposta_modulo(move |id, su| {
+            c.borrow_mut().push((id.to_string(), su));
+            let nuova = registro::sposta(&config.borrow(), &moduli, &id, su);
+            crate::ponte::aggiorna_modello(&modello, righe_ordine(&nuova, &moduli));
+            *config.borrow_mut() = nuova;
+        });
+        (f, chiesti)
+    }
+
+    /// Gli otto moduli di Windows, uguali su ogni sistema.
+    fn otto_veri() -> Vec<&'static crate::moduli::Identita> {
+        use crate::moduli::{AGENDA, AGENTI, CASA, COLLEGAMENTI, FOCUS, MAIL, MUSICA, PC};
+        vec![&AGENTI, &FOCUS, &MUSICA, &CASA, &PC, &COLLEGAMENTI, &AGENDA, &MAIL]
+    }
+
+    fn nomi_in_ordine(f: &FinestraImpostazioni) -> Vec<String> {
+        f.get_moduli_ordine().iter().map(|r| r.nome.to_string()).collect()
+    }
+
+    fn premi_freccia(f: &FinestraImpostazioni, nome: &str) {
+        di_ruolo(f, nome, AccessibleRole::Button).unwrap_or_else(|| panic!("«{nome}»")).invoke_accessible_default_action();
+        slint::platform::update_timers_and_animations();
+    }
+
+    /// Porta il fuoco con Tab sul comando con questo nome.
+    fn tab_fino_a(f: &FinestraImpostazioni, nome: &str) {
+        for _ in 0..80 {
+            if etichetta_col_fuoco(f) == nome {
+                return;
+            }
+            tasto_finestra(f, slint::platform::Key::Tab);
+        }
+        panic!("«{nome}» non si raggiunge con Tab");
+    }
+
+    /// F6, D7: tutte le righe col nome, che cosa fa il modulo e le due frecce (spente ai limiti);
+    /// l'interruttore solo a chi si spegne, e solo lì si raggiunge con Tab. Sotto «MODULI» a che cosa serve
+    /// l'ordine.
+    #[test]
+    fn ordine_in_isola() {
+        let (f, _) = scheda_ordine(otto_veri());
+        let righe: Vec<_> = f.get_moduli_ordine().iter().collect();
+        assert_eq!(righe.len(), 8);
+        for (i, r) in righe.iter().enumerate() {
+            assert!(di_ruolo(&f, &r.descrizione, AccessibleRole::Text).is_some(), "{}", r.nome);
+            let su = di_ruolo(&f, &format!("Sposta su {}", r.nome), AccessibleRole::Button).expect("la freccia su");
+            let giu = di_ruolo(&f, &format!("Sposta giù {}", r.nome), AccessibleRole::Button).expect("la freccia giù");
+            assert_eq!((su.accessible_enabled(), giu.accessible_enabled()), (Some(i != 0), Some(i != 7)), "{}", r.nome);
+            assert_eq!((su.size().width, su.size().height), (32.0, 32.0));
+            let interruttore = di_ruolo(&f, &r.nome, AccessibleRole::Switch);
+            assert_eq!(interruttore.is_some(), crate::moduli::modulo::spegnibile(&r.id), "{}", r.nome);
+        }
+        let spiega = "I primi sei con una pagina stanno nella barra, i primi quattro sono le tessere dell'Orologio. Lo stesso ordine vale nella pillola.";
+        assert!(di_ruolo(&f, spiega, AccessibleRole::Text).is_some());
+        // Le frecce stanno in colonna, con o senza interruttore.
+        let x = |nome: &str| di_ruolo(&f, nome, AccessibleRole::Button).unwrap().absolute_position().x;
+        assert_eq!(x("Sposta giù Agenti"), x("Sposta giù Focus"));
+        // L'ordine di Tab: riga per riga, senza fermarsi su ciò che è spento o non c'è.
+        tab_fino_a(&f, "Sposta giù Agenti");
+        let mut visti = vec![];
+        for _ in 0..5 {
+            tasto_finestra(&f, slint::platform::Key::Tab);
+            visti.push(etichetta_col_fuoco(&f));
+        }
+        assert_eq!(visti, ["Sposta su Focus", "Sposta giù Focus", "Focus", "Sposta su Musica", "Sposta giù Musica"]);
+    }
+
+    /// La regione che Narrator legge da sola dopo uno spostamento.
+    fn detto(f: &FinestraImpostazioni) -> String {
+        ElementHandle::find_by_element_id(f, "FinestraImpostazioni::posto-detto").next().and_then(|e| e.accessible_label()).unwrap_or_default().to_string()
+    }
+
+    /// Il fuoco segue il modulo sullo stesso comando: due Invio di fila spostano lo stesso. In cima passa
+    /// all'altra freccia, e così in fondo. Ogni volta si dice dove è arrivato.
+    #[test]
+    fn due_su_di_fila_spostano_lo_stesso_modulo() {
+        use slint::platform::Key;
+        let (f, chiesti) = scheda_ordine(otto_veri());
+        tab_fino_a(&f, "Sposta su Musica");
+        assert_eq!(detto(&f), "");
+        tasto_finestra(&f, Key::Return);
+        assert_eq!((etichetta_col_fuoco(&f).as_str(), detto(&f).as_str()), ("Sposta su Musica", "Musica, 2 di 8"));
+        tasto_finestra(&f, Key::Return);
+        assert_eq!(nomi_in_ordine(&f)[..3], ["Musica", "Agenti", "Focus"]);
+        assert_eq!(*chiesti.borrow(), [("musica".to_owned(), true), ("musica".to_owned(), true)]);
+        assert_eq!((etichetta_col_fuoco(&f).as_str(), detto(&f).as_str()), ("Sposta giù Musica", "Musica, 1 di 8"));
+
+        tab_fino_a(&f, "Sposta giù Agenda");
+        tasto_finestra(&f, Key::Space);
+        assert_eq!(nomi_in_ordine(&f)[6..], ["Mail", "Agenda"]);
+        assert_eq!((etichetta_col_fuoco(&f).as_str(), detto(&f).as_str()), ("Sposta su Agenda", "Agenda, 8 di 8"));
+        // Col mouse e da Narrator lo stesso.
+        premi_freccia(&f, "Sposta su Mail");
+        assert_eq!((etichetta_col_fuoco(&f).as_str(), detto(&f).as_str()), ("Sposta su Mail", "Mail, 6 di 8"));
+        // Cambiando sezione non resta niente in sospeso: tornando il fuoco non salta lì.
+        f.set_sezione(0);
+        slint::platform::update_timers_and_animations();
+        assert!(di_ruolo(&f, "Sposta su Mail", AccessibleRole::Button).is_none());
+        f.set_sezione(3);
+        slint::platform::update_timers_and_animations();
+        assert!(di_ruolo(&f, "Sposta su Mail", AccessibleRole::Button).is_some());
+        assert_eq!(detto(&f), "");
+        assert!(!etichetta_col_fuoco(&f).starts_with("Sposta"), "{}", etichetta_col_fuoco(&f));
+    }
+
+    /// Alt+↑ e Alt+↓ da ogni comando della riga, e il fuoco resta su quel comando. Senza Alt, con altri
+    /// modificatori o ai limiti niente.
+    #[test]
+    fn alt_frecce_spostano() {
+        use slint::platform::Key;
+        let (f, chiesti) = scheda_ordine(otto_veri());
+        for comando in ["Sposta su Musica", "Sposta giù Musica", "Musica"] {
+            tab_fino_a(&f, comando);
+            con_modificatori_finestra(&f, &[Key::Alt], Key::UpArrow);
+            assert_eq!(nomi_in_ordine(&f)[..3], ["Agenti", "Musica", "Focus"], "{comando}");
+            assert_eq!(etichetta_col_fuoco(&f), comando);
+            con_modificatori_finestra(&f, &[Key::Alt], Key::DownArrow);
+            assert_eq!(nomi_in_ordine(&f)[..3], ["Agenti", "Focus", "Musica"], "{comando}");
+            assert_eq!(etichetta_col_fuoco(&f), comando);
+        }
+        // Sull'interruttore anche oltre un modulo che non ce l'ha, e fino in cima.
+        tab_fino_a(&f, "Focus");
+        con_modificatori_finestra(&f, &[Key::Alt], Key::UpArrow);
+        assert_eq!((nomi_in_ordine(&f)[0].as_str(), etichetta_col_fuoco(&f).as_str()), ("Focus", "Focus"));
+        let n = chiesti.borrow().len();
+        con_modificatori_finestra(&f, &[Key::Alt], Key::UpArrow);
+        assert_eq!((chiesti.borrow().len(), etichetta_col_fuoco(&f).as_str()), (n, "Focus"), "già primo");
+        con_modificatori_finestra(&f, &[Key::Alt], Key::DownArrow);
+        assert_eq!((nomi_in_ordine(&f)[1].as_str(), etichetta_col_fuoco(&f).as_str()), ("Focus", "Focus"));
+        let n = chiesti.borrow().len();
+        for modificatori in [&[][..], &[Key::Control], &[Key::Control, Key::Alt], &[Key::Alt, Key::Shift], &[Key::Alt, Key::Meta]] {
+            con_modificatori_finestra(&f, modificatori, Key::UpArrow);
+        }
+        assert_eq!(chiesti.borrow().len(), n);
+    }
+
+    /// Dieci moduli nella finestra più bassa: la riga spostata resta in vista, e la sezione scorre.
+    #[test]
+    fn ordine_di_dieci_scorre() {
+        use slint::platform::Key;
+        let (f, _) = scheda_ordine(crate::moduli::prove(10));
+        f.window().set_size(slint::LogicalSize::new(600.0, 470.0));
+        tab_fino_a(&f, "Sposta giù Prova 1");
+        for i in 2..=10 {
+            tasto_finestra(&f, Key::Return);
+            assert_eq!(detto(&f), if i == 10 { "Prova 1, 10 di 10".to_owned() } else { format!("Prova 1, {i} di 10") });
+            let nome = if i == 10 { "Sposta su Prova 1" } else { "Sposta giù Prova 1" };
+            assert_eq!(etichetta_col_fuoco(&f), nome);
+            let e = di_ruolo(&f, nome, AccessibleRole::Button).expect("in vista");
+            let y = e.absolute_position().y;
+            assert!(y >= 0.0 && y + 32.0 <= 470.0, "{i}: {y}");
+        }
+    }
+
+    /// A 620 × 560 e alla larghezza minima (600): nome, descrizione e spiegazione interi in ogni riga, i
+    /// comandi dentro la finestra e senza coprire il testo.
+    #[test]
+    fn ordine_nessun_testo_tagliato() {
+        for (larghezza, altezza) in [(620.0, 560.0), (600.0, 470.0)] {
+            let (f, _) = scheda_ordine(otto_veri());
+            // Larga come si vuole provare, alta da vedere tutte le righe: ciò che è fuori vista non si trova.
+            for alta in [altezza, 1600.0] {
+                f.window().set_size(slint::LogicalSize::new(larghezza, alta));
+                assert_eq!(super::accessibilita::pulsanti_tagliati(&f, larghezza), Vec::<String>::new());
+            }
+            for r in f.get_moduli_ordine().iter() {
+                let su = di_ruolo(&f, &format!("Sposta su {}", r.nome), AccessibleRole::Button).expect("la freccia");
+                for testo in [&r.nome, &r.descrizione] {
+                    let t = ElementHandle::find_by_accessible_label(&f, testo).find(|e| e.accessible_role() == Some(AccessibleRole::Text)).expect("il testo");
+                    let (a, l) = (t.absolute_position(), t.size());
+                    assert!(a.x + l.width <= su.absolute_position().x, "«{testo}» sotto le frecce");
+                    let riga = ElementHandle::find_by_element_type_name(&f, "CardRiga")
+                        .find(|c| c.absolute_position().y <= a.y && a.y < c.absolute_position().y + c.size().height)
+                        .expect("la sua card");
+                    assert!(a.y + l.height <= riga.absolute_position().y + riga.size().height - 8.0, "«{testo}» esce dalla card");
+                }
+            }
+        }
+    }
+
+    /// Le immagini del rapporto. Non gira nella suite:
+    /// `FOTO_ORDINE=<cartella> cargo test foto_dell_ordine -- --ignored`.
+    #[cfg(windows)]
+    #[test]
+    #[ignore = "scrive le foto del rapporto: si lancia a mano con FOTO_ORDINE"]
+    fn foto_dell_ordine() {
+        use slint::platform::Key;
+        let Some(cartella) = std::env::var_os("FOTO_ORDINE") else { return };
+        super::piattaforma_che_disegna();
+        for (nome, larghezza, altezza) in [("620x560", 620.0, 560.0), ("600x470", 600.0, 470.0), ("intera", 720.0, 1100.0)] {
+            let (f, _) = scheda_ordine(otto_veri());
+            f.window().set_size(slint::LogicalSize::new(larghezza, altezza));
+            tab_fino_a(&f, "Sposta su Agenda");
+            tasto_finestra(&f, Key::Return);
+            for _ in 0..10 {
+                i_slint_backend_testing::mock_elapsed_time(std::time::Duration::from_millis(100));
+            }
+            let foto = f.window().take_snapshot().expect("il disegno della finestra");
+            let byte: Vec<u8> = foto.as_slice().iter().flat_map(|px| [px.r, px.g, px.b, px.a]).collect();
+            let dove = std::path::Path::new(&cartella).join(format!("ordine-{nome}.png"));
+            image::save_buffer(dove, &byte, foto.width(), foto.height(), image::ExtendedColorType::Rgba8).expect("foto scritta");
+        }
     }
 
     /// Impostazioni › Isola: «Avvisa quando le cuffie Bluetooth sono scariche» solo su Windows,
