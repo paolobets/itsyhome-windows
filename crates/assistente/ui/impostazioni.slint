@@ -291,6 +291,7 @@ component BottoneIcona inherits PulsanteIcona {
     in property <int> richiesta;
     in property <bool> mio;
     callback fuoco-preso();
+    callback fuoco-lasciato();
 
     tastiera: root.attivo;
     anello: root.has-focus;
@@ -309,6 +310,8 @@ component BottoneIcona inherits PulsanteIcona {
     changed has-focus => {
         if (self.has-focus) {
             root.fuoco-preso();
+        } else {
+            root.fuoco-lasciato();
         }
     }
 }
@@ -1704,6 +1707,15 @@ export component FinestraImpostazioni inherits Window {
     property <ComandoModulo> fuoco-comando;
     property <int> richiesta-modulo;
     property <string> modulo-detto;
+    // Quanti comandi delle righe hanno il fuoco: uno o nessuno, ma chi lo lascia e chi lo prende lo dicono
+    // uno per volta. A conti fatti, senza più nessuno, `modulo-detto` non si deve più poter leggere.
+    property <int> comandi-col-fuoco;
+    property <bool> fuoco-nell-ordine: comandi-col-fuoco > 0;
+    changed fuoco-nell-ordine => {
+        if (!fuoco-nell-ordine) {
+            modulo-detto = "";
+        }
+    }
 
     // La riga `i` un posto più su o più giù, dal comando `da`: il fuoco segue il modulo sullo stesso comando;
     // arrivato al limite, dalla freccia che si spegne passa all'altra.
@@ -1728,6 +1740,7 @@ export component FinestraImpostazioni inherits Window {
     changed sezione => {
         fuoco-modulo = "";
         modulo-detto = "";
+        comandi-col-fuoco = 0;
         conferma-c-id = "";
         conferma-id = "";
         fuoco-rimuovi = "";
@@ -2840,6 +2853,15 @@ export component FinestraImpostazioni inherits Window {
                                 }
                                 isola.porta-in-vista(self.y, self.height);
                             }
+                            // Il comando d'arrivo può avere già il fuoco (fuoco su «Su» della seconda riga, clic su
+                            // «Su» della terza): non lo prende, quindi non lo direbbe.
+                            property <int> richiesta: root.richiesta-modulo;
+                            changed richiesta => {
+                                if (root.fuoco-modulo == m.id && ((root.fuoco-comando == ComandoModulo.su && freccia-su.has-focus)
+                                        || (root.fuoco-comando == ComandoModulo.giu && freccia-giu.has-focus))) {
+                                    arrivato();
+                                }
+                            }
 
                             height: card-modulo.height;
                             focus-on-click: false;
@@ -2869,7 +2891,8 @@ export component FinestraImpostazioni inherits Window {
                                         richiesta: root.richiesta-modulo;
                                         mio: root.fuoco-modulo == m.id && root.fuoco-comando == ComandoModulo.su;
                                         premuto => { sposta-riga(i, true, ComandoModulo.su); }
-                                        fuoco-preso => { arrivato(); }
+                                        fuoco-preso => { comandi-col-fuoco += 1; arrivato(); }
+                                        fuoco-lasciato => { comandi-col-fuoco -= 1; }
                                     }
 
                                     freccia-giu := BottoneIcona {
@@ -2879,7 +2902,8 @@ export component FinestraImpostazioni inherits Window {
                                         richiesta: root.richiesta-modulo;
                                         mio: root.fuoco-modulo == m.id && root.fuoco-comando == ComandoModulo.giu;
                                         premuto => { sposta-riga(i, false, ComandoModulo.giu); }
-                                        fuoco-preso => { arrivato(); }
+                                        fuoco-preso => { comandi-col-fuoco += 1; arrivato(); }
+                                        fuoco-lasciato => { comandi-col-fuoco -= 1; }
                                     }
 
                                     // C'è in ogni riga, nascosto a chi non si spegne: il fuoco non resta su un
@@ -2896,7 +2920,8 @@ export component FinestraImpostazioni inherits Window {
                                             acceso: m.acceso;
                                             chiede-fuoco: interruttore-chiesto;
                                             commutato => { root.cambia-modulo-attivo(m.id, !m.acceso); }
-                                            fuoco-preso => { arrivato(); }
+                                            fuoco-preso => { comandi-col-fuoco += 1; arrivato(); }
+                                            fuoco-lasciato => { comandi-col-fuoco -= 1; }
                                         }
                                     }
                                 }

@@ -165,6 +165,8 @@ export component Fascia inherits Rectangle {
     in property <string> tutte-nome;
     in property <int> fuoco: -1;
     in property <bool> anello;
+    // Come nei `Posto`: la ricerca è aperta e il fuoco è suo, qui nessuno lo chiede.
+    in property <bool> trattieni;
     callback scelta(int);
 
     property <bool> con-avvisi: !root.zitta && root.avvisi != "";
@@ -209,7 +211,7 @@ export component Fascia inherits Rectangle {
         x: x-compatti;
         y: 0;
         compatto: root.compatti[0];
-        chiede-fuoco: self.presente && root.fuoco == Bersagli.compatto;
+        chiede-fuoco: self.presente && !root.trattieni && root.fuoco == Bersagli.compatto;
         anello: self.presente && root.anello && root.fuoco == Bersagli.compatto;
         premuto => { root.scelta(Bersagli.compatto); }
     }
@@ -218,7 +220,7 @@ export component Fascia inherits Rectangle {
         x: x-compatti + c0.width + 2px;
         y: 0;
         compatto: root.compatti[1];
-        chiede-fuoco: self.presente && root.fuoco == Bersagli.compatto + 1;
+        chiede-fuoco: self.presente && !root.trattieni && root.fuoco == Bersagli.compatto + 1;
         anello: self.presente && root.anello && root.fuoco == Bersagli.compatto + 1;
         premuto => { root.scelta(Bersagli.compatto + 1); }
     }
@@ -227,7 +229,7 @@ export component Fascia inherits Rectangle {
         x: c1.x + c1.width + 2px;
         y: 0;
         compatto: root.compatti[2];
-        chiede-fuoco: self.presente && root.fuoco == Bersagli.compatto + 2;
+        chiede-fuoco: self.presente && !root.trattieni && root.fuoco == Bersagli.compatto + 2;
         anello: self.presente && root.anello && root.fuoco == Bersagli.compatto + 2;
         premuto => { root.scelta(Bersagli.compatto + 2); }
     }
@@ -277,7 +279,7 @@ export component Fascia inherits Rectangle {
         y: (root.height - self.height) / 2;
         testo: "Tutte le app";
         nome: root.tutte-nome;
-        chiede-fuoco: root.tutte-le-app && root.fuoco == Bersagli.tutte;
+        chiede-fuoco: root.tutte-le-app && !root.trattieni && root.fuoco == Bersagli.tutte;
         anello: root.tutte-le-app && root.anello && root.fuoco == Bersagli.tutte;
         premuto => { root.scelta(Bersagli.tutte); }
     }
@@ -357,7 +359,7 @@ export component Panoramica inherits Rectangle {
     property <bool> scivola: scarto-pagina != 0px;
     // I posti stanno fermi (`Posto.ferma`).
     out property <bool> in-cambio: partenza || scivola;
-    // Restano fermi anche dopo: la ricerca si è aperta durante il cambio e il fuoco è suo.
+    // Restano fermi anche dopo, con la voce e la fascia: la ricerca è aperta e il fuoco è suo.
     in property <bool> trattieni;
     // La pagina che esce e dove sta rispetto a quella nuova (a sinistra andando avanti).
     property <int> uscente;
@@ -454,7 +456,9 @@ export component Panoramica inherits Rectangle {
         voce: root.voce;
         altre: root.altre;
         inerte: root.inerte;
-        fuoco: root.voce-mostrata ? root.fuoco : -1;
+        // Sotto la ricerca non chiede il fuoco nemmeno lei. Quale pulsante lo riprende dopo l'ha già deciso il
+        // pannello (mai «Consenti» da sé), e l'armamento non guarda il fuoco.
+        fuoco: root.voce-mostrata && !root.trattieni ? root.fuoco : -1;
         anello: root.anello;
         scelta(id) => { root.scelta(id); }
     }
@@ -480,6 +484,7 @@ export component Panoramica inherits Rectangle {
         tutte-nome: root.tutte-nome;
         fuoco: root.orologio ? root.fuoco : -1;
         anello: root.anello;
+        trattieni: root.trattieni;
         scelta(id) => { root.scelta(id); }
     }
 

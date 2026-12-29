@@ -836,6 +836,7 @@ mod test {
     use casa_core::eventi::{CasaEvento, StatoConnessione};
     use claude_hook::evento::{EventoHook, TipoEvento};
     use i_slint_backend_testing::ElementHandle;
+    use slint::platform::Key;
     use slint::{ComponentHandle, Model};
     use std::sync::Arc;
     use std::time::Instant;
@@ -1144,6 +1145,65 @@ mod test {
         assert_eq!((p.get_scarto_contenuto(), p.get_fuoco_dock()), (0.0, 6), "il contenuto non scorre");
         ponte.sposta_modulo("prova6", true);
         assert_eq!((p.get_scheda_attiva(), p.get_vista_senza_scheda()), (6, false));
+    }
+
+    /// Con Tab fino al bersaglio che comincia per `nome`.
+    fn tab_fino_a(p: &Pannello, nome: &str) {
+        for _ in 0..40 {
+            if etichetta_col_fuoco(p).starts_with(nome) {
+                return;
+            }
+            tasto(p, Key::Tab);
+        }
+        panic!("«{nome}» non si raggiunge: il fuoco è su «{}»", etichetta_col_fuoco(p));
+    }
+
+    /// Sotto la ricerca aperta il fuoco lasciato su un compatto segue il suo modulo: se cambia posto nella
+    /// fascia e se una tessera diventa un compatto. Il campo intanto tiene il fuoco.
+    #[test]
+    fn ordine_sotto_la_ricerca_segue_i_compatti() {
+        use crate::moduli::Tono;
+        for (id, nome, su) in [("prova6", "Prova 6,", true), ("prova4", "Prova 4,", false)] {
+            let (_spegni, ponte, _pillola, _cartella) = ponte_di_prova();
+            let p = aperto_su(&ponte, &crate::moduli::prove(6), 1);
+            for id in ["prova4", "prova5", "prova6"] {
+                ponte.tono_di_prova(id, Tono::Attivo);
+            }
+            tab_fino_a(&p, nome);
+            p.invoke_apri_ricerca("".into(), false);
+            passa_il_tempo();
+            ponte.sposta_modulo(id, su);
+            passa_il_tempo();
+            assert_eq!(etichetta_col_fuoco(&p), "Cerca", "{id}: il campo tiene il fuoco");
+            p.invoke_chiudi_ricerca();
+            passa_il_tempo();
+            assert!(etichetta_col_fuoco(&p).starts_with(nome), "{id}: il fuoco è su «{}»", etichetta_col_fuoco(&p));
+            assert_eq!(p.get_fuoco(), crate::moduli::panoramica::ID_COMPATTO, "{id}: il primo compatto");
+        }
+    }
+
+    /// Con una voce che non è un permesso la ricerca si apre: se la carta col fuoco finisce sotto la voce il
+    /// campo lo tiene, e a velo chiuso il fuoco va sulla voce.
+    #[test]
+    fn ordine_sotto_la_ricerca_con_una_voce() {
+        let (_spegni, ponte, _pillola, _cartella) = ponte_di_prova();
+        let p = aperto_su(&ponte, &crate::moduli::prove(5), 0);
+        let pulsante = crate::attenzione::Pulsante { id: "ok".into(), testo: "Ho capito".into(), delicato: false };
+        ponte.metti_voce(crate::attenzione::Voce { pulsanti: vec![pulsante], ..voce_bloccante("prova.voce") }, false);
+        passa_il_tempo();
+        assert!(p.get_voce_mostrata());
+        tab_fino_a(&p, "Prova 5");
+        p.invoke_apri_ricerca("".into(), false);
+        passa_il_tempo();
+        assert!(p.get_ricerca_aperta());
+        let armamenti = p.get_armamenti();
+        ponte.sposta_modulo("prova5", true);
+        passa_il_tempo();
+        assert_eq!(etichetta_col_fuoco(&p), "Cerca", "il campo tiene il fuoco");
+        p.invoke_chiudi_ricerca();
+        passa_il_tempo();
+        assert_eq!(etichetta_col_fuoco(&p), "Ho capito");
+        assert_eq!(p.get_armamenti(), armamenti, "nessun riarmo");
     }
 
     /// M3: con un permesso mostrato, riordinare non porta il fuoco su «Consenti» (nemmeno se la carta che

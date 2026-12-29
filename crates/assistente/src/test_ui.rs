@@ -13884,6 +13884,68 @@ mod accessibilita {
         assert!(!etichetta_col_fuoco(&f).starts_with("Sposta"), "{}", etichetta_col_fuoco(&f));
     }
 
+    /// L'annuncio resta mentre il fuoco segue il modulo o gira fra le righe dell'ordine; uscito di lì, non si
+    /// legge più.
+    #[test]
+    fn ordine_detto_finche_il_fuoco_e_nelle_righe() {
+        use slint::platform::Key;
+        let (f, _) = scheda_ordine(otto_veri());
+        // Lo stesso comando, poi al limite l'altra freccia, poi Alt dall'interruttore.
+        tab_fino_a(&f, "Sposta su Musica");
+        tasto_finestra(&f, Key::Return);
+        assert_eq!(detto(&f), "Musica, 2 di 8");
+        tasto_finestra(&f, Key::Return);
+        assert_eq!(detto(&f), "Musica, 1 di 8");
+        tab_fino_a(&f, "Musica");
+        assert_eq!(detto(&f), "Musica, 1 di 8", "nella stessa riga");
+        con_modificatori_finestra(&f, &[Key::Alt], Key::DownArrow);
+        assert_eq!((etichetta_col_fuoco(&f).as_str(), detto(&f).as_str()), ("Musica", "Musica, 2 di 8"));
+        tasto_finestra(&f, Key::Tab);
+        assert_eq!((etichetta_col_fuoco(&f).as_str(), detto(&f).as_str()), ("Sposta su Focus", "Musica, 2 di 8"), "un'altra riga");
+        // Fuori: dall'ultima riga avanti, dalla prima indietro.
+        tab_fino_a(&f, "Mail");
+        assert_eq!(detto(&f), "Musica, 2 di 8");
+        tasto_finestra(&f, Key::Tab);
+        assert!(!etichetta_col_fuoco(&f).is_empty());
+        assert_eq!(detto(&f), "", "il fuoco è su «{}»", etichetta_col_fuoco(&f));
+        premi_freccia(&f, "Sposta su Focus");
+        assert_eq!((etichetta_col_fuoco(&f).as_str(), detto(&f).as_str()), ("Sposta su Focus", "Focus, 2 di 8"));
+        tab_fino_a(&f, "Sposta giù Focus");
+        con_modificatori_finestra(&f, &[Key::Shift], Key::Tab);
+        con_modificatori_finestra(&f, &[Key::Shift], Key::Tab);
+        assert_eq!((etichetta_col_fuoco(&f).as_str(), detto(&f).as_str()), ("Sposta giù Agenti", "Focus, 2 di 8"));
+        con_modificatori_finestra(&f, &[Key::Shift], Key::Tab);
+        assert_eq!(detto(&f), "", "il fuoco è su «{}»", etichetta_col_fuoco(&f));
+    }
+
+    /// Il comando d'arrivo ha già il fuoco (il fuoco è su «Su» della seconda riga e si preme «Su» della terza):
+    /// la riga torna in vista lo stesso.
+    #[test]
+    fn ordine_arrivo_gia_col_fuoco() {
+        use slint::platform::WindowEvent;
+        let (f, _) = scheda_ordine(crate::moduli::prove(10));
+        f.window().set_size(slint::LogicalSize::new(600.0, 470.0));
+        for (fuoco, premuto, arrivo) in [("Sposta su Prova 2", "Sposta su Prova 3", "Sposta su Prova 3"), ("Sposta giù Prova 1", "Sposta su Prova 3", "Sposta giù Prova 3")] {
+            tab_fino_a(&f, fuoco);
+            let riga = |nome: &str| di_ruolo(&f, nome, AccessibleRole::Button).map(|e| e.absolute_position().y);
+            assert!(riga(fuoco).is_some());
+            // Con la rotellina la riga col fuoco esce di sopra, quella da premere resta.
+            for _ in 0..60 {
+                if riga(fuoco).is_none_or(|y| y < 0.0) {
+                    break;
+                }
+                let position = slint::LogicalPosition::new(400.0, 300.0);
+                f.window().dispatch_event(WindowEvent::PointerScrolled { position, delta_x: 0.0, delta_y: -15.0 });
+                slint::platform::update_timers_and_animations();
+            }
+            assert!(riga(fuoco).is_none_or(|y| y < 0.0), "«{fuoco}» è ancora in vista");
+            premi_freccia(&f, premuto);
+            assert_eq!(etichetta_col_fuoco(&f), arrivo);
+            let y = riga(arrivo).expect("in vista");
+            assert!((0.0..=438.0).contains(&y), "«{arrivo}» in vista: {y}");
+        }
+    }
+
     /// Alt+↑ e Alt+↓ da ogni comando della riga, e il fuoco resta su quel comando. Senza Alt, con altri
     /// modificatori o ai limiti niente.
     #[test]

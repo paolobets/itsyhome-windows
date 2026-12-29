@@ -766,8 +766,8 @@ export component Pannello inherits Window {
     // Il velo è stato aperto dal pulsante con la tastiera: chiuso, il fuoco torna lì.
     property <bool> ricerca-da-pulsante: false;
     // Il velo si è aperto mentre la pagina della Griglia cambiava, o sotto di lui cambia l'ordine dei moduli
-    // (`segui-ordine`; F6): finché c'è le carte non chiedono il
-    // fuoco, o alla fine del cambio lo toglierebbero al campo.
+    // (`segui-ordine`; F6): finché c'è carte, voce e fascia non chiedono il
+    // fuoco, o lo toglierebbero al campo.
     property <bool> ricerca-nel-cambio: false;
     // Sullo schermo c'è un «Consenti» possibile: il permesso aperto nella Coda, quello nel
     // dettaglio di Agenti, la voce che ti aspetta nella Panoramica se è un permesso. La ricerca
@@ -846,9 +846,9 @@ export component Pannello inherits Window {
         if (vista == "panoramica" && fuoco >= 0) {
             let persa = carta < 0 || (carta < 2 * moduli.length && !carta-c-e(floor(carta / 2)));
             if (ricerca-aperta) {
-                // Il fuoco vero resta nel campo: le carte aspettano che il velo si chiuda, i compatti non lo sanno fare.
+                // Il fuoco vero resta nel campo: chi lo deve avere aspetta che il velo si chiuda.
                 ricerca-nel-cambio = true;
-                fuoco = persa || (carta >= Bersagli.compatto && carta != fuoco) ? bersaglio-iniziale() : carta;
+                fuoco = persa ? bersaglio-iniziale() : carta;
             } else {
                 sposta-fuoco-voce(persa ? bersaglio-iniziale() : carta);
             }

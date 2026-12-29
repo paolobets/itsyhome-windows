@@ -641,6 +641,7 @@ export component Interruttore inherits Rectangle {
     callback commutato();
     // Ha preso il fuoco (Tab): chi lo contiene lo porta in vista.
     callback fuoco-preso();
+    callback fuoco-lasciato();
 
     width: 40px;
     height: 20px;
@@ -688,6 +689,8 @@ export component Interruttore inherits Rectangle {
         changed has-focus => {
             if (self.has-focus) {
                 root.fuoco-preso();
+            } else {
+                root.fuoco-lasciato();
             }
         }
         key-pressed(evento) => {
