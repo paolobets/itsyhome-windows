@@ -725,12 +725,20 @@ pub(crate) mod test {
         let mut cartelle = vec![s.cartella.path().to_owned()];
         let mut visti = 0;
         while let Some(c) = cartelle.pop() {
-            for f in std::fs::read_dir(c).unwrap().map(|f| f.unwrap().path()) {
+            for f in std::fs::read_dir(&c).unwrap().map(|f| f.unwrap().path()) {
                 if f.is_dir() {
                     cartelle.push(f);
                     continue;
                 }
-                let testo = String::from_utf8_lossy(&std::fs::read(&f).unwrap()).into_owned();
+                let byte = match std::fs::read(&f) {
+                    // Il provvisorio di un salvataggio in corso ha appena preso il nome vero: da capo.
+                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                        cartelle.push(c.clone());
+                        break;
+                    }
+                    byte => byte.unwrap(),
+                };
+                let testo = String::from_utf8_lossy(&byte).into_owned();
                 visti += 1;
                 for vietato in ["Titolo segreto", "Calendario segreto", "id-segreto", "lavoro@example.com"] {
                     assert!(!testo.contains(vietato), "{vietato} in {f:?}");
