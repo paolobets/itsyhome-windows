@@ -498,7 +498,7 @@ $file = "$env:ITSYHOME_ASSISTENTE_DIR\assistente.json"
   - Da ricollegare, la carta della Mail non mostra i numeri vecchi.
   - Nelle Impostazioni i titoli lunghi delle righe con una scelta vanno a capo: vale in tutte le sezioni.
 
-## H4 — Aggiornamento firmato e giro di benvenuto (codice fino a 19dfed1)
+## H4 — Aggiornamento firmato e giro di benvenuto (codice fino a 29fd173)
 
 In breve: isola ora sa aggiornarsi da sola, ma solo con file firmati da una chiave che **non esiste ancora**. Finché non la si crea, l'aggiornamento è spento. In più c'è un giro di benvenuto al primo avvio.
 
@@ -506,11 +506,20 @@ L'ordine conta: A, B, C e D si provano **senza chiave**. Poi si leggono le decis
 
 ### Da provare
 
-**A. Il giro di benvenuto** (con una cartella di prova: le impostazioni vere non si toccano). Chiudere prima l'isola in uso. In PowerShell, con il percorso dell'exe di prova al posto di `<exe>`:
+**Prima di tutto: compilare i programmi nuovi.** Quelli che oggi stanno in `target\release` sono di prima di H4 e il giro non ce l'hanno. Uscire da ogni isola e chiudere tutte le sessioni di Claude Code, anche negli editor. Poi, in PowerShell, dalla cartella del repository:
+```powershell
+New-Item -ItemType Directory -Force "$env:USERPROFILE\isola-di-prima" | Out-Null
+Copy-Item .\target\release\assistente.exe, .\target\release\isola-hook.exe, .\target\release\itsyhome-gestione.exe "$env:USERPROFILE\isola-di-prima"
+cargo build --release --workspace --locked
+```
+- La copia in `isola-di-prima` serve solo per tornare indietro: se la versione nuova non va, uscire da isola e rimettere i tre file in `target\release`. A test finito si cancella.
+- Se `cargo` dice che un file è in uso o che l'accesso è negato, chiudere da Gestione attività `assistente.exe`, `isola-hook.exe` e `itsyhome-gestione.exe` e ripetere solo l'ultima riga. **Non avviare isola finché non finisce senza errori**: i tre programmi devono essere della stessa compilazione.
+
+**A. Il giro di benvenuto** (con una cartella di prova: le impostazioni vere non si toccano). Chiudere prima l'isola in uso. In PowerShell, dalla cartella del repository:
 ```powershell
 $env:ITSYHOME_ASSISTENTE_DIR = "$env:TEMP\isola-prova"
 New-Item -ItemType Directory -Force "$env:ITSYHOME_ASSISTENTE_DIR\claude-finto" | Out-Null
-& '<exe>'
+.\target\release\assistente.exe
 ```
 In prova il giro non parte da solo, e l'avvio con Windows si scrive in una chiave di prova del registro.
 - [ ] 1. Aprire il pannello, menu «⋯» › «Giro di benvenuto». Atteso: «Ciao, sono isola.», l'anello su «Comincia».
@@ -526,9 +535,8 @@ In prova il giro non parte da solo, e l'avvio con Windows si scrive in una chiav
 - [ ] 11. Aspetto con la scala di Windows a 125, 150 e 200 %, spostando isola su un altro monitor, e bloccando e sbloccando lo schermo a metà giro: nessun testo tagliato, il giro resta al suo passo. Le foto fatte finora sono solo a scala 100 %.
 - [ ] 12. Chi si ferma qui: uscire da isola e, nella stessa finestra di PowerShell, `Remove-Item -Recurse $env:ITSYHOME_ASSISTENTE_DIR`. Se c'è, togliere anche la chiave di prova del registro: `Remove-Item -Recurse HKCU:\Software\ItsyHomeProva`.
 
-**B. Un permesso di Claude durante il giro** (è una prova di sicurezza: farla con calma). Qui servono le impostazioni vere e Claude già collegato. Claude Code parla solo con l'isola che sta nella **stessa cartella** dell'`isola-hook.exe` scritto nel suo file di impostazioni, oggi `target\release`: per questo i programmi nuovi vanno compilati lì, e non in un'altra cartella. Uscire da ogni isola, chiudere le finestre di PowerShell usate in A e le sessioni di Claude Code. Poi, dalla cartella del repository:
+**B. Un permesso di Claude durante il giro** (è una prova di sicurezza: farla con calma). Qui servono le impostazioni vere e Claude già collegato. Claude Code parla solo con l'isola che sta nella **stessa cartella** dell'`isola-hook.exe` scritto nel suo file di impostazioni, oggi `target\release`: per questo i programmi nuovi si sono compilati lì, e non in un'altra cartella. Uscire dall'isola di prova e chiudere le finestre di PowerShell usate in A. Poi, in una finestra nuova, dalla cartella del repository:
 ```powershell
-cargo build --release --workspace --locked
 .\target\release\assistente.exe
 ```
 Se compare «Collegamento Claude da aggiornare»: Impostazioni › Agenti › «Aggiorna il collegamento». Poi aprire una sessione **nuova** di Claude Code.
@@ -568,12 +576,12 @@ Se compare «Collegamento Claude da aggiornare»: Impostazioni › Agenti › «
     $f.Write($b, 0, $b.Length); $c.Close()
   } } finally { $server.Stop() }
   ```
-  In una **seconda** finestra:
+  In una **seconda** finestra, dalla cartella del repository:
   ```powershell
   $env:ITSYHOME_ASSISTENTE_DIR = "$env:TEMP\isola-prova"
   $env:ITSYHOME_AGGIORNAMENTO_FINTO = 'http://127.0.0.1:18777'
   New-Item -ItemType Directory -Force $env:ITSYHOME_ASSISTENTE_DIR | Out-Null
-  & '<exe>'
+  .\target\release\assistente.exe
   ```
   Atteso: dopo circa un minuto **una sola** richiesta, che comincia con `GET /repos/paolobets/itsyhome-windows/releases`. In Informazioni «isola è aggiornata.» e «Ultimo controllo alle …».
 - [ ] 4. Dopo almeno un minuto «Controlla ora»: arriva una seconda richiesta e l'ora cambia (si vedono solo ore e minuti).

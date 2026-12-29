@@ -89,7 +89,7 @@ Se il file è perso ma nessuno lo ha preso la chiave non è rubata: vedi sopra, 
 
 ## La versione minima
 
-Ogni rilascio dice da quale versione ci si può arrivare: è `MINIMA` in `crates/firma-rilascio/src/rilascia.rs`, oggi la 3.0.0. Se un giorno serve un passaggio intermedio la si alza, e chi è più indietro installa prima il passaggio e poi la nuova. **La `MINIMA` deve essere una versione che resta pubblicata**: se il passaggio non si trova, isola dice di scaricare la nuova da GitHub, a mano.
+Ogni rilascio dice da quale versione ci si può arrivare: è `MINIMA` in `crates/firma-rilascio/src/rilascia.rs`, oggi la 3.0.0. Se un giorno serve un passaggio intermedio la si alza, e chi è più indietro installa prima il passaggio e poi la nuova. **La `MINIMA` deve essere una versione che resta pubblicata**: se il passaggio non si trova, isola dice di scaricare la nuova da GitHub, a mano. Isola salta le versioni fra la `MINIMA` e la più alta: ci va quindi l'**ultima** versione buona da cui si può passare (la 3.1.1 corretta, non la 3.1.0). Se poi quella si corregge o si ritira, pubblica anche una versione più alta con la `MINIMA` nuova.
 
 ## Ritirare un rilascio
 
