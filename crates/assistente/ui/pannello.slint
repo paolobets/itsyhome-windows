@@ -577,8 +577,11 @@ export component Pannello inherits Window {
     // Porta il fuoco della Panoramica su `id`. Se cambia, col fuoco sul contenuto, il fuoco vero
     // passa prima a `tasti`: l'elemento di prima può essere sparito (il «Nega» di una voce che non
     // l'ha più) e quello nuovo lo riprende da sé (`chiede-fuoco`); se non c'è, la tastiera resta.
+    // Con la ricerca aperta il fuoco vero resta nel campo: chi lo deve avere aspetta che il velo si chiuda.
     function sposta-fuoco-voce(id: int) {
-        if (id != fuoco && zona == Zona.contenuto) {
+        if (ricerca-aperta) {
+            ricerca-nel-cambio = true;
+        } else if (id != fuoco && zona == Zona.contenuto) {
             tasti.focus();
         }
         fuoco = id;
@@ -778,9 +781,9 @@ export component Pannello inherits Window {
     pure callback carattere-stampabile(string) -> bool;
     // Il velo è stato aperto dal pulsante con la tastiera: chiuso, il fuoco torna lì.
     property <bool> ricerca-da-pulsante: false;
-    // Il velo si è aperto mentre la pagina della Griglia cambiava, o sotto di lui cambia l'ordine dei moduli
-    // (`segui-ordine`; F6): finché c'è carte, voce e fascia non chiedono il
-    // fuoco, o lo toglierebbero al campo.
+    // Il velo si è aperto mentre la pagina della Griglia cambiava, o sotto di lui il fuoco della Panoramica
+    // cambia posto (`sposta-fuoco-voce`; F6): finché c'è carte, voce e fascia non chiedono il fuoco, o lo
+    // toglierebbero al campo.
     property <bool> ricerca-nel-cambio: false;
     // Sullo schermo c'è un «Consenti» possibile: il permesso aperto nella Coda, quello nel
     // dettaglio di Agenti, la voce che ti aspetta nella Panoramica se è un permesso. La ricerca
@@ -860,13 +863,7 @@ export component Pannello inherits Window {
         }
         if (vista == "panoramica" && fuoco >= 0) {
             let persa = carta < 0 || (carta < 2 * moduli.length && !carta-c-e(floor(carta / 2)));
-            if (ricerca-aperta) {
-                // Il fuoco vero resta nel campo: chi lo deve avere aspetta che il velo si chiuda.
-                ricerca-nel-cambio = true;
-                fuoco = persa ? bersaglio-iniziale() : carta;
-            } else {
-                sposta-fuoco-voce(persa ? bersaglio-iniziale() : carta);
-            }
+            sposta-fuoco-voce(persa ? bersaglio-iniziale() : carta);
         }
     }
 
@@ -2217,6 +2214,10 @@ export component Pannello inherits Window {
 
     // Apre `id`, che nella barra è la scheda `i` (-1: non ne ha una, e il fuoco della barra va alla prima).
     function apri(i: int, id: string) {
+        // La ricerca si chiude anche se la vista resta questa (`changed vista` non girerebbe). Il fuoco va a ciò
+        // che si apre, non al pulsante da cui è nata.
+        ricerca-da-pulsante = false;
+        chiudi-ricerca();
         fuoco-dock = max(0, i);
         // «Tutte le app» (`moduli::panoramica::TUTTE`) non è una vista: è la Panoramica in Griglia di
         // passaggio, da qualunque vista. Se si vede già, niente.
@@ -3657,6 +3658,7 @@ export component Pannello inherits Window {
                     da-tastiera = false;
                     root.benvenuto-cliccato(id);
                 }
+                riga-nascosta => { tasti.focus(); }
             }
 
             // Il menu «⋯» sopra tutto il resto (ultimo figlio): sotto il pulsante, a filo del suo

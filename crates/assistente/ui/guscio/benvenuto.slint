@@ -36,6 +36,8 @@ export component Benvenuto inherits Rectangle {
     in property <bool> anello;
     // Un clic (o l'azione di Narrator): i tasti passano dal pannello.
     callback premuto(int);
+    // L'interruttore col fuoco non si vede più: il fuoco vero va al pannello, e lui lo riprende tornando in vista.
+    callback riga-nascosta();
 
     accessible-role: groupbox;
     accessible-label: "Giro di benvenuto";
@@ -102,8 +104,22 @@ export component Benvenuto inherits Rectangle {
                     interactive: moduli.length > 5;
                     content-width: self.width;
                     content-height: moduli.length * self.alto-riga;
-                    // La riga che prende il fuoco torna in vista. A mano: la rotella toglierebbe un legame.
-                    changed riga-fuoco => {
+                    // La rotella ha portato via la riga col fuoco. A ciò che non si vede Slint toglie il fuoco, e i
+                    // tasti andrebbero persi: intanto lo tiene il pannello (`riga-nascosta`).
+                    property <length> meta-riga: (self.riga-fuoco + 0.5) * self.alto-riga + self.content-y;
+                    property <bool> riga-persa: self.riga-fuoco >= 0 && self.riga-fuoco < moduli.length
+                        && (self.meta-riga < 0px || self.meta-riga > self.height);
+                    changed riga-persa => {
+                        if (self.riga-persa) {
+                            root.riga-nascosta();
+                        }
+                    }
+                    // La riga torna in vista quando prende il fuoco e quando commuta. A mano: la rotella toglierebbe
+                    // un legame.
+                    changed riga-fuoco => { self.porta-in-vista(); }
+                    property <bool> acceso-fuoco: moduli[self.riga-fuoco].acceso;
+                    changed acceso-fuoco => { self.porta-in-vista(); }
+                    function porta-in-vista() {
                         let cima = self.riga-fuoco * self.alto-riga;
                         if (self.riga-fuoco >= 0 && self.riga-fuoco < moduli.length) {
                             if (cima + self.content-y < 0px) {
@@ -144,14 +160,15 @@ export component Benvenuto inherits Rectangle {
                             acceso: modulo.acceso;
                             con-tastiera: true;
                             nome: modulo.nome;
-                            chiede-fuoco: root.fuoco == BersagliBenvenuto.modulo + i;
+                            chiede-fuoco: root.fuoco == BersagliBenvenuto.modulo + i && !lista.riga-persa;
                             commutato => { root.premuto(BersagliBenvenuto.modulo + i); }
                         }
                     }
                 }
 
                 Cursore {
-                    x: parent.width - self.width;
+                    // Fuori dalle righe, nel margine dell'isola: non sfiora l'anello degli interruttori.
+                    x: parent.width + 5px;
                     alto-pista: lista.height;
                     content-y: lista.content-y;
                     alto-contenuto: lista.content-height;

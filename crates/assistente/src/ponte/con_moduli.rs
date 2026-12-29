@@ -203,6 +203,8 @@ impl Ponte {
             // Il modello delle carte sempre; schede, fascia e Orologio solo a pannello aperto
             // (all'apertura `moduli_nel_pannello` li riscrive dal registro).
             self.moduli_scrivi();
+            // Nella ricerca aperta uno spento non resta fra i risultati, uno riacceso ci torna.
+            self.ricerca_aggiorna();
             if let Some((p, posti)) = p.zip(posti) {
                 segui_ordine(&p, &posti);
             }
@@ -1306,6 +1308,110 @@ mod test {
         passa_il_tempo();
         assert_eq!(etichetta_col_fuoco(&p), "Ho capito");
         assert_eq!(p.get_armamenti(), armamenti, "nessun riarmo");
+    }
+
+    /// Sotto la ricerca aperta il campo ha la tastiera: ciò che si scrive arriva lì.
+    fn il_campo_tiene_la_tastiera(p: &Pannello, dove: &str) {
+        passa_il_tempo();
+        assert_eq!((p.get_ricerca_aperta(), etichetta_col_fuoco(p).as_str()), (true, "Cerca"), "{dove}");
+        let prima = p.get_testo_ricerca();
+        tasto(p, "p");
+        assert_eq!(p.get_testo_ricerca(), format!("{prima}p"), "{dove}: la lettera va nel campo");
+    }
+
+    /// Un compatto si calma, o la carta in fondo se ne va, con la ricerca aperta: il campo tiene la tastiera, e a
+    /// velo chiuso il fuoco è sul vicino.
+    #[test]
+    fn sotto_la_ricerca_sparisce_chi_aveva_il_fuoco() {
+        use crate::moduli::{AGENTI, CASA, FOCUS, PC};
+        let (_spegni, ponte, _pillola, _cartella) = ponte_di_prova();
+        let p = aperto_su(&ponte, &crate::moduli::prove(6), 1);
+        for id in ["prova5", "prova6"] {
+            ponte.tono_di_prova(id, Tono::Attivo);
+        }
+        tab_fino_a(&p, "Prova 6,");
+        p.invoke_apri_ricerca("".into(), false);
+        for (id, vicino) in [("prova6", "Prova 5,"), ("prova5", "Prova 1,")] {
+            ponte.tono_di_prova(id, Tono::Calmo);
+            il_campo_tiene_la_tastiera(&p, id);
+            p.invoke_chiudi_ricerca();
+            passa_il_tempo();
+            assert!(etichetta_col_fuoco(&p).starts_with(vicino), "{id}: il fuoco è su «{}»", etichetta_col_fuoco(&p));
+            p.invoke_apri_ricerca("".into(), false);
+        }
+
+        let (_spegni, ponte, _pillola, _cartella) = ponte_di_prova();
+        let p = aperto_su(&ponte, &[&AGENTI, &CASA, &PC, &FOCUS], 0);
+        tab_fino_a(&p, "Focus");
+        p.invoke_apri_ricerca("".into(), false);
+        ponte.cambia_modulo_attivo("focus", false);
+        il_campo_tiene_la_tastiera(&p, "la carta in fondo");
+        p.invoke_chiudi_ricerca();
+        passa_il_tempo();
+        assert!(etichetta_col_fuoco(&p).starts_with("PC"), "il fuoco è su «{}»", etichetta_col_fuoco(&p));
+    }
+
+    /// Una voce che non è un permesso (la prova di un avviso, solo «Archivia») arriva e se ne va con la ricerca
+    /// aperta: il campo tiene la tastiera, e a velo chiuso il fuoco è dove sarebbe andato.
+    #[test]
+    fn sotto_la_ricerca_arriva_una_voce_che_non_e_un_permesso() {
+        for panoramica in [0, 1] {
+            let (_spegni, ponte, _pillola, _cartella) = ponte_di_prova();
+            let p = aperto_su(&ponte, &crate::moduli::prove(4), panoramica);
+            tab_fino_a(&p, "Prova 2,");
+            p.invoke_apri_ricerca("".into(), false);
+            let voce = crate::attenzione::voce_di_prova_tipo(crate::avvisi::TipoAvviso::Permesso, Instant::now());
+            let id = voce.id.clone();
+            ponte.metti_voce(voce, false);
+            il_campo_tiene_la_tastiera(&p, "arriva");
+            assert!(p.get_voce_mostrata());
+            p.invoke_chiudi_ricerca();
+            passa_il_tempo();
+            assert_eq!(etichetta_col_fuoco(&p), "Archivia", "{panoramica}");
+            p.invoke_apri_ricerca("".into(), false);
+            ponte.togli_voce(&id);
+            il_campo_tiene_la_tastiera(&p, "se ne va");
+            p.invoke_chiudi_ricerca();
+            passa_il_tempo();
+            assert!(etichetta_col_fuoco(&p).starts_with("Prova 1,"), "{panoramica}: il fuoco è su «{}»", etichetta_col_fuoco(&p));
+        }
+    }
+
+    /// M3: un permesso vero chiude la ricerca. Il fuoco va su «Nega», mai da sé sul pulsante che porta al consenso,
+    /// e Ctrl+Invio (armato: la guardia conta il tempo vero) non concede.
+    #[test]
+    fn un_permesso_vero_chiude_la_ricerca() {
+        use slint::platform::WindowEvent;
+        for panoramica in [0, 1] {
+            let (_spegni, ponte, _pillola, _cartella) = ponte_di_prova();
+            let p = aperto_su(&ponte, &crate::moduli::prove(4), panoramica);
+            tab_fino_a(&p, "Prova 2,");
+            p.invoke_apri_ricerca("".into(), false);
+            let rx = ponte.permesso_di_prova(1, "s1", 1);
+            passa_il_tempo();
+            assert_eq!((p.get_ricerca_aperta(), etichetta_col_fuoco(&p).as_str()), (false, "Nega"), "{panoramica}");
+            ponte.arma_di_prova();
+            p.window().dispatch_event(WindowEvent::KeyPressed { text: Key::Control.into() });
+            tasto(&p, Key::Return);
+            p.window().dispatch_event(WindowEvent::KeyReleased { text: Key::Control.into() });
+            assert!(rx.try_recv().is_err(), "niente concesso");
+        }
+    }
+
+    /// Un modulo spento con la ricerca aperta esce subito dai risultati, e riacceso ci torna.
+    #[test]
+    fn sotto_la_ricerca_un_modulo_spento_non_resta() {
+        use crate::moduli::{AGENTI, CASA, FOCUS};
+        let (_spegni, ponte, _pillola, _cartella) = ponte_di_prova();
+        let p = aperto_su(&ponte, &[&AGENTI, &FOCUS, &CASA], 0);
+        let trovati = || p.get_risultati().iter().map(|r| r.id.to_string()).collect::<Vec<_>>();
+        p.invoke_apri_ricerca("".into(), false);
+        assert_eq!(trovati(), ["agenti", "focus", "casa"]);
+        ponte.cambia_modulo_attivo("focus", false);
+        assert_eq!(trovati(), ["agenti", "casa"], "spento");
+        ponte.cambia_modulo_attivo("focus", true);
+        assert_eq!(trovati(), ["agenti", "focus", "casa"], "riacceso");
+        assert!(p.get_ricerca_aperta());
     }
 
     // ─── F6, Task 7: il prestito della quarta tessera ───

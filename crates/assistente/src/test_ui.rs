@@ -6010,6 +6010,36 @@ mod accessibilita {
         assert_eq!(eventi_di(&chieste), ["musica", "mail"]);
     }
 
+    /// Un clic in barra chiude la ricerca anche quando la vista resta la Panoramica: con «Tutte le app» la griglia
+    /// si vede subito, e la tastiera è del pannello (anche se la ricerca era nata dal suo pulsante).
+    #[test]
+    fn un_clic_in_barra_chiude_la_ricerca() {
+        const PANORAMICA: &str = "Panoramica, scheda 1 di 7";
+        for da_pulsante in [false, true] {
+            // (prima, la scheda cliccata, la modalità che resta)
+            for (dalla_griglia, scheda, modo) in [(false, PANORAMICA, 1), (true, PANORAMICA, 1), (false, "", 0), (true, "", 0)] {
+                let dove = format!("da pulsante {da_pulsante}, dalla griglia {dalla_griglia}, scheda «{scheda}»");
+                let (_spegni, ponte, _pillola, _cartella) = crate::ponte::test::ponte_di_prova();
+                let p = orologio_dal_ponte(&ponte, Some(registro_prove(7, &[])));
+                if dalla_griglia {
+                    tutte_nella_barra(&p, 7).invoke_accessible_default_action();
+                    fine_arrivo();
+                }
+                p.invoke_apri_ricerca("x".into(), da_pulsante);
+                assert!(p.get_ricerca_aperta());
+                let (x, y) = centro(&if scheda.is_empty() { tutte_nella_barra(&p, 7) } else { elemento(&p, scheda) });
+                clic_deciso(&p, x, y);
+                fine_arrivo();
+                assert!(!p.get_ricerca_aperta(), "{dove}: il velo resta");
+                assert_eq!((p.get_vista().as_str(), p.get_panoramica_mostrata()), ("panoramica", modo), "{dove}");
+                assert!(fuoco_su_tasti(&p), "{dove}: il fuoco è su «{}»", etichetta_col_fuoco(&p));
+                tasto(&p, slint::platform::Key::Tab);
+                let dopo = if scheda.is_empty() { "Cerca, Ctrl K" } else { "Prova 1, scheda 2 di 7" };
+                assert_eq!(etichetta_col_fuoco(&p), dopo, "{dove}: Tab riparte dalla scheda cliccata");
+            }
+        }
+    }
+
     /// D5: la scheda «Tutte le app» porta alla Griglia di passaggio da ogni vista; ripremuta non fa
     /// niente; la scheda Panoramica riporta l'Orologio. La scelta salvata non cambia.
     #[test]
@@ -14326,6 +14356,9 @@ mod accessibilita {
         panic!("«{nome}» non si raggiunge con Tab");
     }
 
+    /// Il testo sotto «MODULI».
+    const SPIEGA_ORDINE: &str = "Fra quelli accesi, i primi sei con una pagina stanno nella barra e i primi quattro sono le tessere dell'Orologio. Lo stesso ordine vale nella pillola.";
+
     /// F6, D7: tutte le righe col nome, che cosa fa il modulo e le due frecce (spente ai limiti);
     /// l'interruttore solo a chi si spegne, e solo lì si raggiunge con Tab. Sotto «MODULI» a che cosa serve
     /// l'ordine.
@@ -14343,8 +14376,7 @@ mod accessibilita {
             let interruttore = di_ruolo(&f, &r.nome, AccessibleRole::Switch);
             assert_eq!(interruttore.is_some(), crate::moduli::modulo::spegnibile(&r.id), "{}", r.nome);
         }
-        let spiega = "I primi sei con una pagina stanno nella barra, i primi quattro sono le tessere dell'Orologio. Lo stesso ordine vale nella pillola.";
-        assert!(di_ruolo(&f, spiega, AccessibleRole::Text).is_some());
+        assert!(di_ruolo(&f, SPIEGA_ORDINE, AccessibleRole::Text).is_some());
         // Le frecce stanno in colonna, con o senza interruttore.
         let x = |nome: &str| di_ruolo(&f, nome, AccessibleRole::Button).unwrap().absolute_position().x;
         assert_eq!(x("Sposta giù Agenti"), x("Sposta giù Focus"));
@@ -14518,6 +14550,13 @@ mod accessibilita {
                 f.window().set_size(slint::LogicalSize::new(larghezza, alta));
                 assert_eq!(super::accessibilita::pulsanti_tagliati(&f, larghezza), Vec::<String>::new());
             }
+            // Il testo sotto «MODULI» sta tutto sopra la prima riga, sulle righe che gli servono.
+            let spiega = di_ruolo(&f, SPIEGA_ORDINE, AccessibleRole::Text).expect("il testo sotto MODULI");
+            let (a, l) = (spiega.absolute_position(), spiega.size());
+            let righe = (crate::moduli::misura::larghezza(SPIEGA_ORDINE, crate::moduli::misura::Stile::Riga) / l.width).ceil();
+            assert!(righe >= 2.0 && l.height >= righe * 14.0, "{righe} righe in {l:?}");
+            let prima = ElementHandle::find_by_element_type_name(&f, "CardRiga").map(|c| c.absolute_position().y).filter(|y| *y > a.y).fold(f32::MAX, f32::min);
+            assert!(a.x + l.width <= larghezza - 24.0 && a.y + l.height <= prima, "{a:?} {l:?}, prima riga a {prima}");
             for r in f.get_moduli_ordine().iter() {
                 let su = di_ruolo(&f, &format!("Sposta su {}", r.nome), AccessibleRole::Button).expect("la freccia");
                 for testo in [&r.nome, &r.descrizione] {
@@ -14545,15 +14584,20 @@ mod accessibilita {
         for (nome, larghezza, altezza) in [("620x560", 620.0, 560.0), ("600x470", 600.0, 470.0), ("intera", 720.0, 1100.0)] {
             let (f, _) = scheda_ordine(otto_veri());
             f.window().set_size(slint::LogicalSize::new(larghezza, altezza));
+            let scatta = |nome: &str| {
+                for _ in 0..10 {
+                    i_slint_backend_testing::mock_elapsed_time(std::time::Duration::from_millis(100));
+                }
+                let foto = f.window().take_snapshot().expect("il disegno della finestra");
+                let byte: Vec<u8> = foto.as_slice().iter().flat_map(|px| [px.r, px.g, px.b, px.a]).collect();
+                let dove = std::path::Path::new(&cartella).join(format!("ordine-{nome}.png"));
+                image::save_buffer(dove, &byte, foto.width(), foto.height(), image::ExtendedColorType::Rgba8).expect("foto scritta");
+            };
+            // In cima, col testo sotto «MODULI»; poi su una riga spostata.
+            scatta(&format!("{nome}-testo"));
             tab_fino_a(&f, "Sposta su Agenda");
             tasto_finestra(&f, Key::Return);
-            for _ in 0..10 {
-                i_slint_backend_testing::mock_elapsed_time(std::time::Duration::from_millis(100));
-            }
-            let foto = f.window().take_snapshot().expect("il disegno della finestra");
-            let byte: Vec<u8> = foto.as_slice().iter().flat_map(|px| [px.r, px.g, px.b, px.a]).collect();
-            let dove = std::path::Path::new(&cartella).join(format!("ordine-{nome}.png"));
-            image::save_buffer(dove, &byte, foto.width(), foto.height(), image::ExtendedColorType::Rgba8).expect("foto scritta");
+            scatta(nome);
         }
     }
 
@@ -20890,6 +20934,133 @@ mod benvenuto {
         passa(1000);
     }
 
+    /// Sei righe, coi gesti che cambiano solo la riga: il ponte rimetterebbe le quattro vere. Dà gli id premuti.
+    fn sei_righe_a_mano() -> (Banco, Pannello, std::rc::Rc<std::cell::RefCell<Vec<i32>>>) {
+        let (b, p) = con_righe(6);
+        let premuti: std::rc::Rc<std::cell::RefCell<Vec<i32>>> = Default::default();
+        let commuta = |p: &Pannello| {
+            let (righe, premuti) = (p.get_benvenuto_moduli(), premuti.clone());
+            move |id: i32| {
+                premuti.borrow_mut().push(id);
+                if let Some(mut riga) = righe.row_data((id - 10) as usize) {
+                    riga.acceso = !riga.acceso;
+                    righe.set_row_data((id - 10) as usize, riga);
+                }
+            }
+        };
+        p.on_benvenuto_premuto(commuta(&p));
+        p.on_benvenuto_cliccato(commuta(&p));
+        (b, p, premuti)
+    }
+
+    /// La rotella porta via la riga col fuoco: Spazio o Invio la commuta e la riga torna in vista. Un'altra riga che
+    /// cambia non fa scorrere.
+    #[test]
+    fn rotella_poi_spazio_riporta_la_riga() {
+        for (posto_, nome, delta, resta, tasto_) in
+            [(0, "Focus", -120.0, "Musica", Key::Space), (0, "Focus", -120.0, "Musica", Key::Return), (5, "Disco", 120.0, "Focus", Key::Space)]
+        {
+            let (_b, p, premuti) = sei_righe_a_mano();
+            (0..=posto_).for_each(|_| tasto(&p, Key::Tab));
+            passa(50);
+            assert_eq!(etichetta_col_fuoco(&p), nome);
+            rotella(&p, delta);
+            assert_eq!(righe_ordinate(&p, 5, 36.0).0, resta, "«{nome}» è fuori vista");
+            let righe = p.get_benvenuto_moduli();
+            let altra = 5 - posto_;
+            righe.set_row_data(altra, crate::InterruttoreModuloUi { acceso: false, ..righe.row_data(altra).unwrap() });
+            passa(50);
+            assert_eq!(righe_ordinate(&p, 5, 36.0).0, resta, "un'altra riga non conta");
+            for acceso in [false, true] {
+                rotella(&p, delta);
+                assert_eq!(righe_ordinate(&p, 5, 36.0).0, resta);
+                tasto(&p, tasto_);
+                passa(50);
+                assert_eq!((righe.row_count(), righe.row_data(posto_).unwrap().acceso), (6, acceso), "«{nome}» commutata");
+                assert_eq!(etichetta_col_fuoco(&p), nome);
+                riga_in_vista(&p, nome);
+            }
+            assert_eq!(*premuti.borrow(), [10 + posto_ as i32; 2]);
+        }
+    }
+
+    /// Con la riga col fuoco fuori vista la tastiera resta del giro: Tab va alla riga dopo, e riportata in vista con
+    /// la rotella la riga riprende il fuoco. (Slint toglie il fuoco a ciò che non si vede.)
+    #[test]
+    fn rotella_e_la_tastiera_resta_al_giro() {
+        let (_b, p, premuti) = sei_righe_a_mano();
+        let fuori_vista = || {
+            rotella(&p, -120.0);
+            assert_eq!(righe_ordinate(&p, 5, 36.0).0, "Musica");
+            assert_eq!(etichetta_col_fuoco(&p), "Pannello di ItsyHome");
+        };
+        tasto(&p, Key::Tab);
+        passa(50);
+        fuori_vista();
+        rotella(&p, 120.0);
+        assert_eq!(etichetta_col_fuoco(&p), "Focus", "di nuovo in vista");
+        fuori_vista();
+        tasto(&p, Key::Tab);
+        passa(50);
+        assert_eq!(etichetta_col_fuoco(&p), "Musica");
+        // Il fuoco sui pulsanti non c'entra con le righe.
+        while etichetta_col_fuoco(&p) != "Avanti" {
+            tasto(&p, Key::Tab);
+            passa(50);
+        }
+        rotella(&p, 120.0);
+        rotella(&p, -120.0);
+        assert_eq!(etichetta_col_fuoco(&p), "Avanti");
+        assert!(premuti.borrow().is_empty());
+    }
+
+    /// Un trascinamento verticale cominciato su un interruttore scorre l'elenco e non commuta niente, nemmeno se è
+    /// corto e si rilascia ancora sull'interruttore.
+    #[test]
+    fn trascinando_da_un_interruttore_si_scorre() {
+        use slint::platform::PointerEventButton;
+        let (_b, p, premuti) = sei_righe_a_mano();
+        let trascina = |riga: usize, dy: f32| {
+            let [x, y, destra, fondo] = posto(&del_giro(&p, &["Interruttore"])[riga]);
+            let punto = |dy: f32| slint::LogicalPosition::new((x + destra) / 2.0, (y + fondo) / 2.0 + dy);
+            p.window().dispatch_event(WindowEvent::PointerMoved { position: punto(0.0) });
+            p.window().dispatch_event(WindowEvent::PointerPressed { position: punto(0.0), button: PointerEventButton::Left });
+            for passo in 1..=12 {
+                passa(16);
+                p.window().dispatch_event(WindowEvent::PointerMoved { position: punto(dy * passo as f32 / 12.0) });
+            }
+            // Fermo un attimo: rilasciando non parte nessuna spinta.
+            passa(300);
+            p.window().dispatch_event(WindowEvent::PointerReleased { position: punto(dy), button: PointerEventButton::Left });
+            passa(1000);
+            assert_eq!(*premuti.borrow(), [0; 0], "niente commuta");
+        };
+        let ferma = righe_ordinate(&p, 5, 36.0);
+        assert_eq!(ferma.0, "Focus");
+        trascina(3, -60.0);
+        assert_eq!(righe_ordinate(&p, 5, 36.0).0, "Musica", "scorre");
+        trascina(1, 60.0);
+        assert_eq!(righe_ordinate(&p, 5, 36.0), ferma, "e torna");
+        trascina(2, -14.0);
+        assert!(posto(&del_giro(&p, &["Interruttore"])[0])[1] < ferma.1 - 4.0, "scorre anche di poco");
+        assert!(p.get_benvenuto_moduli().iter().all(|m| m.acceso));
+    }
+
+    /// La barretta dell'elenco sta 5 px a destra delle righe, dentro l'isola, e solo se l'elenco scorre.
+    #[test]
+    fn barretta_accanto_all_elenco() {
+        for n in [4, 5, 6] {
+            let (_b, p) = con_righe(n);
+            let barrette: Vec<_> = del_giro(&p, &["Cursore"]).iter().map(posto).collect();
+            assert_eq!(barrette.len(), usize::from(n == 6), "{n} moduli");
+            if let [b] = barrette[..] {
+                let lista = posto(&elenco(&p).unwrap());
+                assert_eq!((b[0], b[2] - b[0]), (lista[2] + 5.0, 3.0));
+                assert!(b[2] <= 786.5 && b[1] >= lista[1] && b[3] <= lista[3], "{b:?} accanto a {lista:?}");
+            }
+        }
+    }
+
     /// La rotella sull'elenco, anche ai suoi limiti, non cambia passo né pagina della Panoramica, né il volume.
     #[test]
     fn rotella_sui_moduli_solo_per_loro() {
@@ -20930,7 +21101,8 @@ mod benvenuto {
     }
 
     /// Un permesso durante il passo con cinque o sei moduli: il contenuto non scorre, né andando né tornando, e il
-    /// fuoco va su «Nega», mai su «Consenti».
+    /// fuoco va su «Nega», mai su «Consenti». Al ritorno le righe sono quelle vere, non più cinque o sei: il ponte
+    /// le riscrive.
     #[test]
     fn permesso_con_cinque_e_sei_moduli() {
         for (n, collegato) in [(5, true), (5, false), (6, true), (6, false)] {
