@@ -231,11 +231,14 @@ pub fn naviga(c: &Composizione, attuale: i32, gesto: Gesto) -> Option<Salto> {
     }
 }
 
+/// ←/→ com'è sempre stato: la tappa di Tab accanto, solo se è della voce o una carta.
+fn accanto(c: &Composizione, attuale: i32, avanti: bool) -> Option<i32> {
+    Some(prossimo(&ordine_tab(c), attuale, avanti)).filter(|&id| voce_o_carta(id))
+}
+
 fn naviga_orologio(c: &Composizione, tessere: &[usize], attuale: i32, gesto: Gesto) -> Option<Salto> {
     let fuoco = match gesto {
-        Gesto::Destra | Gesto::Sinistra => {
-            Some(prossimo(&ordine_tab(c), attuale, gesto == Gesto::Destra)).filter(|&id| voce_o_carta(id))?
-        }
+        Gesto::Destra | Gesto::Sinistra => accanto(c, attuale, gesto == Gesto::Destra)?,
         // ↑ dalle tessere alla voce: il suo bersaglio lo sceglie il pannello.
         Gesto::Su if c.voce && attuale < ID_NEGA => -1,
         Gesto::Giu if !(0..ID_NEGA).contains(&attuale) => corpo(Some(tessere_presenti(c, tessere).next()?)),
@@ -261,21 +264,19 @@ fn naviga_griglia(c: &Composizione, attuale: i32, gesto: Gesto) -> Option<Salto>
     match gesto {
         Gesto::Destra | Gesto::Sinistra => {
             let avanti = gesto == Gesto::Destra;
-            // Voce e carte della pagina, senza ciò che Tab mette in mezzo («N in attesa ›»).
-            let bersagli: Vec<i32> = ordine_tab(c).into_iter().filter(|&id| voce_o_carta(id)).collect();
-            match bersagli.iter().position(|&id| id == attuale) {
-                Some(i) => match if avanti { bersagli.get(i + 1) } else { i.checked_sub(1).map(|i| &bersagli[i]) } {
-                    Some(&id) => resta(id),
-                    None => {
-                        let pagina = volta(avanti)?;
-                        let carte = raggiungibili(c, pagina);
-                        let k = if avanti { carte.first() } else { carte.last() };
-                        Some(Salto { pagina, fuoco: corpo(k.copied()) })
-                    }
-                },
-                // Nessun fuoco fra voce e carte: → comincia dal primo, ← non fa niente.
-                None => resta(*bersagli.first().filter(|_| avanti)?),
+            if let Some(id) = accanto(c, attuale, avanti) {
+                return resta(id);
             }
+            // La pagina si volta solo dall'ultimo (→) o dal primo (←) fra voce e carte.
+            let mut bersagli = ordine_tab(c).into_iter().filter(|&id| voce_o_carta(id));
+            let capo = if avanti { bersagli.next_back() } else { bersagli.next() };
+            if capo != Some(attuale) {
+                return None;
+            }
+            let pagina = volta(avanti)?;
+            let carte = raggiungibili(c, pagina);
+            let k = if avanti { carte.first() } else { carte.last() };
+            Some(Salto { pagina, fuoco: corpo(k.copied()) })
         }
         Gesto::Su => match posto {
             Some(i) if i >= PER_RIGA => {
@@ -782,7 +783,12 @@ mod test {
         assert_eq!(naviga(&p0, ID_NEGA, Giu), salto(0, 8));
         assert_eq!(naviga(&p0, 14, Destra), salto(1, -1), "la pagina dopo è tutta coperta");
         assert_eq!(naviga(&p0, ID_NEGA, Destra), salto(0, ID_CONSENTI));
-        assert_eq!(naviga(&p0, ID_CONSENTI, Destra), salto(0, 8), "dalla voce alle carte");
+        // Come oggi: ciò che Tab mette fra voce e carte («N in attesa ›») ferma ←/→.
+        assert_eq!(naviga(&p0, ID_CONSENTI, Destra), None, "in mezzo c'è «N in attesa ›»");
+        assert_eq!(naviga(&p0, 8, Sinistra), None);
+        let senza = Composizione { in_attesa: false, ..p0.clone() };
+        assert_eq!(naviga(&senza, ID_CONSENTI, Destra), salto(0, 8), "dalla voce alle carte");
+        assert_eq!(naviga(&senza, 8, Sinistra), salto(0, ID_CONSENTI));
         assert_eq!(naviga(&p0, ID_NEGA, Sinistra), None);
         assert_eq!(naviga(&p0, -1, Su), salto(0, -1));
         assert_eq!(naviga(&p0, ID_NEGA, Su), None);
@@ -808,6 +814,9 @@ mod test {
         assert_eq!(naviga(&p0, 0, PaginaSu), None);
         assert_eq!(naviga(&p1, 20, PaginaSu), salto(0, 4));
         assert_eq!(naviga(&griglia(9, 0, true), 8, PaginaGiu), salto(1, -1), "coperta, seconda riga vuota");
+        // Posto coperto: la stessa colonna della seconda riga, o l'ultima carta.
+        assert_eq!(naviga(&griglia(16, 0, true), 2, PaginaGiu), salto(1, 26));
+        assert_eq!(naviga(&griglia(14, 0, true), 6, PaginaGiu), salto(1, 26));
         // Tornando dalla pagina 2 coperta: il fuoco sulla voce resta.
         assert_eq!(naviga(&griglia(12, 1, true), ID_NEGA, PaginaSu), salto(0, ID_NEGA));
     }
