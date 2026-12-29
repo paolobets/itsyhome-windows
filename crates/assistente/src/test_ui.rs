@@ -5558,6 +5558,168 @@ mod accessibilita {
         tutte(&p);
     }
 
+    // ─── F6, ritocchi alla Griglia a pagine (rilievi M1–M5 del Task 2) ───
+
+    /// M1: su Windows Ctrl+Alt e AltGr arrivano senza modificatori (Slint li azzera quando deduce
+    /// AltGr): PagSu e PagGiù non voltano, lo dice lo stato vero di Alt.
+    #[test]
+    fn altgr_non_volta_pagina() {
+        use slint::platform::Key;
+        let (p, _) = griglia_di_prova(12);
+        p.on_alt_premuto(|| true);
+        for m in [&[Key::Control, Key::Alt][..], &[Key::AltGr], &[]] {
+            con_modificatori_pannello(&p, m, Key::PageDown);
+            fine_arrivo();
+            assert_eq!(pagine_dette(&p), ["Pagina 1 di 2"], "{} modificatori", m.len());
+        }
+        p.on_alt_premuto(|| false);
+        tasto(&p, Key::PageDown);
+        fine_arrivo();
+        assert_eq!(pagine_dette(&p), ["Pagina 2 di 2"], "la lettura di Alt è l'unica differenza");
+    }
+
+    /// Il sinistro premuto (non rilasciato) in un punto, col puntatore già lì.
+    fn premi_in(p: &Pannello, (x, y): (f32, f32)) {
+        use slint::platform::{PointerEventButton, WindowEvent};
+        let position = slint::LogicalPosition::new(x, y);
+        p.window().dispatch_event(WindowEvent::PointerMoved { position });
+        slint::platform::update_timers_and_animations();
+        p.window().dispatch_event(WindowEvent::PointerPressed { position, button: PointerEventButton::Left });
+        slint::platform::update_timers_and_animations();
+    }
+
+    fn rilascia_in(p: &Pannello, (x, y): (f32, f32)) {
+        use slint::platform::{PointerEventButton, WindowEvent};
+        p.window().dispatch_event(WindowEvent::PointerReleased { position: slint::LogicalPosition::new(x, y), button: PointerEventButton::Left });
+        slint::platform::update_timers_and_animations();
+    }
+
+    /// `n` moduli «m1»… tutti con la loro azione («fai1»…), e ciò che il pannello chiede a Rust.
+    fn griglia_con_azioni(n: usize) -> (Pannello, ModelloModuli, Eventi) {
+        let carta = |k: usize| modulo(&format!("m{k}"), &format!("Modulo {k}"), "Bene", Some(&format!("fai{k}")));
+        let modello = std::rc::Rc::new(VecModel::from((1..=n).map(carta).collect::<Vec<_>>()));
+        let p = pannello_panoramica(ModelRc::from(modello.clone()));
+        p.set_aperto(true);
+        let eventi: Eventi = Default::default();
+        let (a, b) = (eventi.clone(), eventi.clone());
+        p.on_corpo_carta(move |m| a.borrow_mut().push(format!("apre {m}")));
+        p.on_azione_modulo(move |m, az| b.borrow_mut().push(format!("azione {m} {az}")));
+        slint::platform::update_timers_and_animations();
+        (p, modello, eventi)
+    }
+
+    /// M2: il clic vale per la carta su cui è cominciato. Se sotto il puntatore la carta cambia fra la
+    /// pressione e il rilascio (pagina voltata, moduli calati), né la pagina né l'azione dell'altra.
+    #[test]
+    fn clic_su_una_carta_cambiata_non_vale() {
+        use slint::platform::Key;
+        let sul_corpo = |p: &Pannello| centro(&posti(p)[0]);
+        let sul_tondo = |p: &Pannello| {
+            let (x, y) = centro(&posti(p)[0]);
+            p.window().dispatch_event(slint::platform::WindowEvent::PointerMoved { position: slint::LogicalPosition::new(x, y) });
+            centro(&nella_carta(p, 0, "Posto::tondo"))
+        };
+        type Punto<'a> = &'a dyn Fn(&Pannello) -> (f32, f32);
+        for (punto, atteso) in [(&sul_corpo as Punto, "apre m1"), (&sul_tondo as Punto, "azione m1 fai1")] {
+            // Senza cambi il clic vale, una volta sola.
+            let (p, _, eventi) = griglia_con_azioni(12);
+            let dove = punto(&p);
+            premi_in(&p, dove);
+            rilascia_in(&p, dove);
+            assert_eq!(eventi_di(&eventi), [atteso]);
+            // La pagina si volta a pulsante giù (la prova aspetta la fine: conta la carta, non il cambio).
+            let (p, _, eventi) = griglia_con_azioni(12);
+            let dove = punto(&p);
+            premi_in(&p, dove);
+            tasto(&p, Key::PageDown);
+            fine_arrivo();
+            rilascia_in(&p, dove);
+            assert!(eventi_di(&eventi).is_empty(), "pagina voltata: {:?}", eventi_di(&eventi));
+            // Un modulo prima di questo se ne va: il numero del posto è lo stesso, la carta no.
+            let (p, modello, eventi) = griglia_con_azioni(8);
+            let dove = punto(&p);
+            premi_in(&p, dove);
+            modello.remove(0);
+            slint::platform::update_timers_and_animations();
+            rilascia_in(&p, dove);
+            assert!(eventi_di(&eventi).is_empty(), "moduli calati: {:?}", eventi_di(&eventi));
+        }
+        // I moduli calano e la pagina 2 non c'è più.
+        let (p, modello, eventi) = griglia_con_azioni(9);
+        tasto(&p, Key::PageDown);
+        fine_arrivo();
+        let dove = sul_corpo(&p);
+        premi_in(&p, dove);
+        modello.remove(8);
+        fine_arrivo();
+        rilascia_in(&p, dove);
+        assert!(eventi_di(&eventi).is_empty(), "{:?}", eventi_di(&eventi));
+    }
+
+    /// Il fuoco vero è proprio su `tasti` (non su un elemento dentro il pannello che non ha un nome suo).
+    fn fuoco_su_tasti(p: &Pannello) -> bool {
+        use i_slint_core::accessibility::AccessibleStringProperty;
+        i_slint_core::window::WindowInner::from_pub(p.window())
+            .focus_item
+            .borrow()
+            .upgrade()
+            .and_then(|i| i.accessible_string_property(AccessibleStringProperty::Label))
+            .is_some_and(|l| l == "Pannello di ItsyHome")
+    }
+
+    /// M4: i moduli calano col fuoco su una carta che sparisce e non c'è un altro posto dove metterlo
+    /// (tutto coperto, e della voce resta solo «Consenti»): il fuoco vero torna a `tasti`, non resta
+    /// sulla carta che non si vede più.
+    #[test]
+    fn moduli_calati_senza_un_posto_per_il_fuoco() {
+        use slint::platform::Key;
+        let (p, modello) = griglia_di_prova(12);
+        modello.push(modulo("prova13", "Prova 13", "—", None));
+        tasto(&p, Key::PageDown);
+        fine_arrivo();
+        arriva_voce_con(&p, solo_delicato("b", permesso_corto()));
+        tasto(&p, Key::DownArrow);
+        assert_eq!(etichetta_col_fuoco(&p), "Prova 13, —");
+        assert!(!fuoco_su_tasti(&p));
+        modello.set_vec(carte_di_prova(9, true));
+        fine_arrivo();
+        assert!(fuoco_su_tasti(&p), "il fuoco vero è su «{}»", etichetta_col_fuoco(&p));
+    }
+
+    /// M5: voltare pagina annulla un «tieni premuto» in corso, anche se nello stesso posto dell'altra
+    /// pagina c'è la stessa azione.
+    #[test]
+    fn pagina_voltata_annulla_il_tieni_premuto() {
+        use slint::platform::{Key, WindowEvent};
+        for da_tastiera in [false, true] {
+            let (p, eventi) = delicate_a_pagine();
+            if da_tastiera {
+                fuoco_sul_tieni(&p);
+                p.window().dispatch_event(WindowEvent::KeyPressed { text: Key::Space.into() });
+                slint::platform::update_timers_and_animations();
+            } else {
+                premi_col_mouse(&p);
+                passa(150);
+            }
+            assert_eq!(eventi_di(&eventi), ["premuto casa garage.chiudi"]);
+            passa(1000);
+            tasto(&p, Key::PageDown);
+            passa(9000);
+            assert_eq!(eventi_di(&eventi), ["premuto casa garage.chiudi", "rilasciato"], "da tastiera: {da_tastiera}");
+        }
+    }
+
+    /// Dodici moduli, con la stessa azione delicata nel secondo posto delle due pagine.
+    fn delicate_a_pagine() -> (Pannello, Eventi) {
+        let (p, eventi) = pannello_delicato();
+        let moduli: Vec<_> = (0..12)
+            .map(|k| if k % 8 == 1 { modulo_delicato() } else { modulo(&format!("m{k}"), &format!("Modulo {k}"), "Bene", None) })
+            .collect();
+        p.set_moduli(ModelRc::new(VecModel::from(moduli)));
+        slint::platform::update_timers_and_animations();
+        (p, eventi)
+    }
+
     /// Impostazioni › Isola: la riga «Panoramica» («Griglia» / «Orologio») c'è, nessuna riga dei
     /// quadranti; scegliere «Orologio» chiama `scegli-panoramica(1)`.
     #[test]

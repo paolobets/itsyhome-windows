@@ -232,6 +232,21 @@ export component Posto inherits Rectangle {
         }
     }
 
+    // Il modulo che c'era qui quando il puntatore ha premuto. Il clic si decide al rilascio: se intanto la
+    // carta è cambiata (la pagina voltata, i moduli calati) non vale per quella nuova. L'id, non `k`: se
+    // sparisce un modulo prima di questo, `k` resta lo stesso e la carta no.
+    property <string> premuta;
+    function annota(evento: PointerEvent) {
+        if (evento.kind == PointerEventKind.down && evento.button == PointerEventButton.left) {
+            premuta = modulo.id;
+        }
+    }
+    function clic(id: int) {
+        if (premuta == modulo.id) {
+            root.scelta(id);
+        }
+    }
+
     property <bool> azione-viva: presente && modulo.con-azione;
     changed azione-viva => {
         if (!azione-viva && fuoco == k * 2 + 1) {
@@ -254,7 +269,8 @@ export component Posto inherits Rectangle {
     area := TouchArea {
         enabled: !root.coperta;
         mouse-cursor: pointer;
-        clicked => { root.scelta(root.k * 2); }
+        pointer-event(evento) => { root.annota(evento); }
+        clicked => { root.clic(root.k * 2); }
     }
 
     corpo := Fuoco {
@@ -297,7 +313,8 @@ export component Posto inherits Rectangle {
             area-azione := TouchArea {
                 enabled: root.mostra-azione && !root.modulo.azione-delicata;
                 mouse-cursor: pointer;
-                clicked => { root.scelta(root.k * 2 + 1); }
+                pointer-event(evento) => { root.annota(evento); }
+                clicked => { root.clic(root.k * 2 + 1); }
             }
 
             Fuoco {

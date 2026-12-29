@@ -145,8 +145,9 @@ export component Pannello inherits Window {
     out property <int> panoramica-mostrata: orologio ? 1 : 0;
     callback panoramica-mostrata-cambiata();
     // Le pagine della Griglia (F6): quella chiesta e, sempre nei limiti, quella mostrata (da 0; 0
-    // nell'Orologio). La cambia solo `mostra-pagina`; se i moduli calano segue i limiti, così un modulo
-    // che torna non la volta da solo.
+    // nell'Orologio). La scrivono in tre: `mostra-pagina` (i gesti e la scheda Panoramica),
+    // `tutte-le-app-scelta` (di nuovo la prima) e `changed pagine` qui sotto (se i moduli calano segue i
+    // limiti, così un modulo che torna non la volta da solo).
     property <int> pagina: 0;
     out property <int> pagine: panoramica-el.pagine;
     out property <int> pagina-mostrata: orologio ? 0 : min(pagina, pagine - 1);
@@ -613,7 +614,7 @@ export component Pannello inherits Window {
     // all'ultima.) Qui il limite non è `moduli.length`, che è già calato.
     changed carte => {
         if (fuoco >= 0 && fuoco < Bersagli.nega && (orologio ? !tessera(floor(fuoco / 2)) : floor(fuoco / 2) >= carte)) {
-            fuoco = ultima-carta() >= 0 ? ultima-carta() : bersaglio-iniziale();
+            sposta-fuoco-voce(ultima-carta() >= 0 ? ultima-carta() : bersaglio-iniziale());
         }
     }
     // Un compatto sparisce col fuoco addosso (il suo modulo si è calmato) o «Tutte le app» con lui
@@ -2575,9 +2576,10 @@ export component Pannello inherits Window {
                 freccia(evento.text);
                 return accept;
             }
-            // PagSu e PagGiù (senza modificatori) voltano la pagina della Griglia, anche dalla barra.
+            // PagSu e PagGiù (senza modificatori) voltano la pagina della Griglia, anche dalla barra. Come
+            // per Ctrl+K, Ctrl+Alt e AltGr li dice lo stato vero di Alt.
             if ((evento.text == Key.PageUp || evento.text == Key.PageDown) && !evento.modifiers.shift
-                    && vista == "panoramica" && pagine > 1) {
+                    && vista == "panoramica" && pagine > 1 && !root.alt-premuto()) {
                 da-tastiera = true;
                 volta(evento.text == Key.PageUp ? 4 : 5);
                 return accept;
