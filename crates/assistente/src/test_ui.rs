@@ -5337,8 +5337,12 @@ mod accessibilita {
         let (p, _) = griglia_di_prova(12);
         tasto(&p, Key::PageDown);
         assert_eq!(carta_col_fuoco(&p), Some(8));
+        for k in 9..12 {
+            tasto(&p, Key::Tab);
+            assert_eq!(carta_col_fuoco(&p), Some(k), "Tab dentro pagina 2");
+        }
         tasto(&p, Key::PageUp);
-        assert_eq!(carta_col_fuoco(&p), Some(0));
+        assert_eq!(carta_col_fuoco(&p), Some(3));
     }
 
     #[test]
@@ -5535,6 +5539,12 @@ mod accessibilita {
         elemento(&p, "Panoramica, scheda 1 di 13").invoke_accessible_default_action();
         slint::platform::update_timers_and_animations();
         assert_eq!(p.get_panoramica_mostrata(), 1, "l'Orologio");
+        // La Griglia scelta adesso nelle Impostazioni non ritrova la pagina 2 di «Tutte le app».
+        p.set_panoramica(0);
+        slint::platform::update_timers_and_animations();
+        assert_eq!(pagine_dette(&p), ["Pagina 1 di 2"]);
+        p.set_panoramica(1);
+        slint::platform::update_timers_and_animations();
         tutte(&p);
 
         // Anche se a pagina 2 c'era la Griglia salvata, poi cambiata in Orologio dalle Impostazioni.

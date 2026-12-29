@@ -2071,14 +2071,15 @@ export component Pannello inherits Window {
 
     function apri(i: int, id: string) {
         fuoco-dock = i;
-        // D2: la scheda Panoramica riporta la modalità salvata (l'Orologio dopo «Tutte le app»).
+        // La scheda Panoramica riparte dalla prima pagina (prima di lasciare la Griglia di passaggio:
+        // nell'Orologio la pagina mostrata è già 0 e quella chiesta resterebbe).
+        if (id == "panoramica") {
+            mostra-pagina(0);
+        }
+        // D2: e riporta la modalità salvata (l'Orologio dopo «Tutte le app»).
         if (id == "panoramica" && griglia-di-passaggio) {
             griglia-di-passaggio = false;
             root.panoramica-mostrata-cambiata();
-        }
-        // La scheda riparte dalla prima pagina.
-        if (id == "panoramica") {
-            mostra-pagina(0);
         }
         vai(id);
         dal-dock = zona == Zona.dock;
