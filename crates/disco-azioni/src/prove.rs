@@ -1,0 +1,1070 @@
+//! Le prove degli ordini interi, con la shell e il Cestino finti, in cartelle temporanee.
+
+use std::cell::{Cell, RefCell};
+use std::fs::{self, File, FileTimes};
+use std::io::{self, Write};
+use std::path::{Path, PathBuf};
+use std::rc::Rc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
+use std::time::{Duration, SystemTime};
+
+use disco::doppioni::secondi;
+use disco::impronte::{completa, esadecimale, Lettura};
+use disco::perimetro::risolto;
+use disco::scorri::{Attributi, AttributiVeri, OneDrive, Trovato};
+use disco::sistema::{self, Reparse};
+use disco_protocollo::azioni::{evento_azione_da_riga, DaRimettere, EventoAzione, GenereLotto, Lotto, Motivo, Ordine, Prova};
+use disco_protocollo::{Nuvola, Richiesta};
+
+use crate::ciclo::Canale;
+use crate::controlli::{dove_sta, volume_del, Ambiente, Sempre};
+use crate::shell::{Shell, ShellVera};
+
+type Uso = Box<dyn Fn(&Path, &Path) -> Result<PathBuf, Motivo>>;
+
+/// La shell finta: `cestina` riceve il file e la cartella del Cestino finto, `rimetti` da dove e verso dove.
+struct Finta {
+    cestino: PathBuf,
+    cestina: Uso,
+    rimetti: Uso,
+    chiamate: Rc<Cell<u32>>,
+}
+
+impl Shell for Finta {
+    fn cestina(&self, p: &Path) -> Result<PathBuf, Motivo> {
+        self.chiamate.set(self.chiamate.get() + 1);
+        (self.cestina)(p, &self.cestino)
+    }
+    fn rimetti(&self, da: &Path, a: &Path) -> Result<PathBuf, Motivo> {
+        self.chiamate.set(self.chiamate.get() + 1);
+        (self.rimetti)(da, a)
+    }
+}
+
+fn nel_cestino_finto(p: &Path, cestino: &Path) -> Result<PathBuf, Motivo> {
+    let dove = cestino.join(format!("$R{}", p.file_name().unwrap().to_str().unwrap()));
+    fs::rename(p, &dove).map_err(|_| Motivo::InUso)?;
+    Ok(dove)
+}
+
+/// Attributi finti per nome: una cartella `cloud-finto` è sincronizzata, di `chissa` non si sa.
+struct PerNome;
+
+impl Attributi for PerNome {
+    fn attributi(&self, m: &fs::Metadata) -> u32 {
+        AttributiVeri.attributi(m)
+    }
+    fn reparse(&self, p: &Path) -> io::Result<Reparse> {
+        AttributiVeri.reparse(p)
+    }
+    fn sincronizzata(&self, cartella: &Path) -> io::Result<bool> {
+        if ha(cartella, "chissa") { Err(io::ErrorKind::Other.into()) } else { Ok(ha(cartella, "cloud-finto")) }
+    }
+}
+
+fn ha(p: &Path, nome: &str) -> bool {
+    p.iter().any(|c| c == nome)
+}
+
+#[derive(Clone, Default)]
+struct Uscita(Rc<RefCell<Vec<u8>>>);
+
+impl Write for Uscita {
+    fn write(&mut self, b: &[u8]) -> io::Result<usize> {
+        self.0.borrow_mut().write(b)
+    }
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+impl Uscita {
+    fn eventi(&self) -> Vec<EventoAzione> {
+        String::from_utf8(self.0.borrow().clone()).unwrap().lines().map(|r| evento_azione_da_riga(r).unwrap()).collect()
+    }
+}
+
+/// Una cartella temporanea con dentro `documenti` (la radice) e `cestino-finto`, e un sistema che non vede altro.
+struct Banco {
+    _t: tempfile::TempDir,
+    base: PathBuf,
+    a: Ambiente,
+    uscita: Uscita,
+    chiuso: Arc<AtomicBool>,
+    chiamate: Rc<Cell<u32>>,
+}
+
+const TRE_GIORNI: Duration = Duration::from_secs(3 * 24 * 60 * 60);
+
+impl Banco {
+    fn nuovo() -> Self {
+        let t = tempfile::tempdir().unwrap();
+        let base = risolto(sistema::percorso_risolto(t.path()).unwrap()).unwrap().0;
+        for c in ["documenti", "cestino-finto"] {
+            fs::create_dir(base.join(c)).unwrap();
+        }
+        let dentro = base.clone();
+        let a = Ambiente {
+            // La cartella temporanea sta in `AppData`.
+            sistema: vec![],
+            fissa: sistema::unita_fissa,
+            risolvi: sistema::percorso_risolto,
+            // Fuori dalla cartella temporanea non si guarda.
+            esiste: Box::new(move |p| if p.starts_with(&dentro) { sistema::esiste(p) } else { Ok(dentro.starts_with(p)) }),
+            file_system: sistema::file_system,
+            attributi: Box::new(PerNome),
+            nell_elenco: Box::new(|p| fs::symlink_metadata(p).map(|m| AttributiVeri.attributi(&m))),
+            onedrive: OneDrive::default,
+            adesso: SystemTime::now,
+            volume_di_lettera: |p| !ha(p, "montato"),
+            volume: Box::new(|f| if ha(&dove_sta(f)?, "altro-disco") { Some(7) } else { volume_del(f) }),
+            nel_cestino: |c| c.iter().any(|n| n == "cestino-finto"),
+            posto: Box::new(|_, _| Ok(())),
+            shell: Box::new(ShellVera),
+        };
+        let mut b = Self { _t: t, base, a, uscita: Uscita::default(), chiuso: Arc::default(), chiamate: Rc::default() };
+        b.shell(Box::new(nel_cestino_finto), Box::new(|da, a| if a.exists() { Err(Motivo::EsisteGia) } else { fs::rename(da, a).map(|()| a.into()).map_err(|_| Motivo::InUso) }));
+        b
+    }
+
+    /// La shell vera non resta mai in un banco.
+    fn shell(&mut self, cestina: Uso, rimetti: Uso) {
+        self.a.shell = Box::new(Finta { cestino: self.base.join("cestino-finto"), cestina, rimetti, chiamate: self.chiamate.clone() });
+    }
+
+    fn cestina_cosi(&mut self, cestina: impl Fn(&Path, &Path) -> Result<PathBuf, Motivo> + 'static) {
+        self.shell(Box::new(cestina), Box::new(|_, _| panic!("non si rimette niente")));
+    }
+
+    /// Un file di tre giorni fa, con una data che non sta in secondi interi.
+    fn file(&self, dove: &str, contenuto: &str) -> PathBuf {
+        let p = self.base.join(dove);
+        fs::create_dir_all(p.parent().unwrap()).unwrap();
+        fs::write(&p, contenuto).unwrap();
+        invecchia(&p, SystemTime::now() - TRE_GIORNI + Duration::from_nanos(123_456_700));
+        p
+    }
+
+    fn doc(&self, nome: &str, contenuto: &str) -> PathBuf {
+        self.file(&format!("documenti/{nome}").replace('/', "\\"), contenuto)
+    }
+
+    fn richiesta(&self) -> Richiesta {
+        Richiesta {
+            radici: vec![testo(&self.base.join("documenti"))],
+            escluse: vec![],
+            dati: String::new(),
+            minimo_byte: 0,
+            cloud: vec![],
+            parole_versione: vec![],
+            ore_recente: 1,
+            scaricati: vec![],
+        }
+    }
+
+    fn lotto(&self, file: &[&PathBuf], resta: Option<&PathBuf>) -> Lotto {
+        Lotto { file: file.iter().map(|p| prova(p)).collect(), resta: resta.map(|p| prova(p)), perimetro: self.richiesta() }
+    }
+
+    fn installer(&self, file: &[&PathBuf]) -> Ordine {
+        Ordine::Cestina { genere: GenereLotto::Installer, lotto: self.lotto(file, None) }
+    }
+
+    fn doppioni(&self, file: &[&PathBuf], resta: &PathBuf) -> Ordine {
+        Ordine::Cestina { genere: GenereLotto::Doppioni, lotto: self.lotto(file, Some(resta)) }
+    }
+
+    fn sposta(&self, file: &[&PathBuf], dove: &str) -> Ordine {
+        Ordine::Sposta { lotto: self.lotto(file, None), dove: testo(&self.base.join(dove)) }
+    }
+
+    /// Esegue e dà gli eventi di questo ordine, e se è finito.
+    fn esegui(&self, o: &Ordine) -> (Vec<EventoAzione>, bool) {
+        self.uscita.0.borrow_mut().clear();
+        let mut uscita = self.uscita.clone();
+        let finito = crate::azioni::esegui(o, &self.a, &mut Canale::nuovo(&mut uscita, self.chiuso.clone()));
+        (self.uscita.eventi(), finito)
+    }
+
+    /// Gli eventi di un ordine finito.
+    fn fai(&self, o: &Ordine) -> Vec<EventoAzione> {
+        let (eventi, finito) = self.esegui(o);
+        assert!(finito);
+        eventi
+    }
+
+    /// Un ordine da una voce che si rifiuta prima di toccare il file, senza chiamare la shell.
+    #[track_caller]
+    fn rifiuta(&self, o: &Ordine, motivo: Motivo) {
+        assert_eq!((self.fai(o), self.chiamate.get()), (vec![no(0, motivo)], 0));
+    }
+}
+
+fn testo(p: &Path) -> String {
+    p.to_str().unwrap().to_owned()
+}
+
+fn invecchia(p: &Path, quando: SystemTime) {
+    File::options().write(true).open(p).unwrap().set_times(FileTimes::new().set_modified(quando)).unwrap();
+}
+
+fn prova(p: &Path) -> Prova {
+    let m = fs::metadata(p).unwrap();
+    let modificato = m.modified().unwrap();
+    let t = Trovato { percorso: p.into(), byte: m.len(), modificato, nuvola: Nuvola::No, nascosto: false };
+    let Lettura::Fatta(i) = completa(&t, &Sempre) else { panic!("file di prova illeggibile") };
+    Prova { percorso: testo(p), byte: m.len(), modificato: secondi(modificato), impronta: Some(esadecimale(&i)) }
+}
+
+fn no(indice: u32, motivo: Motivo) -> EventoAzione {
+    EventoAzione::Rifiutato { indice, motivo }
+}
+
+fn comincio(indice: u32) -> EventoAzione {
+    EventoAzione::Comincio { indice }
+}
+
+fn fatto(indice: u32, ora_in: &Path, contenuto: &Prova) -> EventoAzione {
+    EventoAzione::Fatto { indice, ora_in: testo(ora_in), impronta: contenuto.impronta.clone().unwrap() }
+}
+
+fn sola_lettura(p: &Path, si: bool) {
+    let mut permessi = fs::metadata(p).unwrap().permissions();
+    permessi.set_readonly(si);
+    fs::set_permissions(p, permessi).unwrap();
+}
+
+fn letto(p: &Path) -> String {
+    fs::read_to_string(p).unwrap()
+}
+
+fn giunzione(da: &Path, a: &Path) {
+    let esito = std::process::Command::new("cmd").args(["/d", "/c", "mklink", "/J"]).args([da, a]).output().unwrap();
+    assert!(esito.status.success());
+}
+
+// ---- Cestinare
+
+#[test]
+fn doppioni_nel_cestino() {
+    let b = Banco::nuovo();
+    let (uno, due, resta) = (b.doc("uno.pdf", "uguale"), b.doc("sotto/due.pdf", "uguale"), b.doc("resta.pdf", "uguale"));
+    let o = b.doppioni(&[&uno, &due], &resta);
+    let p = prova(&resta);
+    let dove = |n: &str| b.base.join("cestino-finto").join(n);
+    let attesi = vec![comincio(0), fatto(0, &dove("$Runo.pdf"), &p), comincio(1), fatto(1, &dove("$Rdue.pdf"), &p)];
+    assert_eq!(b.fai(&o), attesi);
+    assert_eq!((letto(&resta), letto(&dove("$Runo.pdf")), uno.exists(), due.exists()), ("uguale".into(), "uguale".into(), false, false));
+    // Ripetuto non trova più niente, e non tocca chi resta.
+    assert_eq!(b.fai(&o), [no(0, Motivo::Sparito), no(1, Motivo::Sparito)]);
+}
+
+#[test]
+fn comincio_prima_di_toccare() {
+    let mut b = Banco::nuovo();
+    let f = b.doc("a.exe", "x");
+    let uscita = b.uscita.clone();
+    b.cestina_cosi(move |p, c| {
+        assert_eq!(uscita.eventi(), [comincio(0)]);
+        nel_cestino_finto(p, c)
+    });
+    assert_eq!(b.fai(&b.installer(&[&f])).len(), 2);
+}
+
+#[test]
+fn un_rifiuto_non_ferma_gli_altri() {
+    let b = Banco::nuovo();
+    let (a, c, d) = (b.doc("a", "1"), b.doc("c", "2"), b.doc("d", "3"));
+    let o = b.installer(&[&a, &c, &d]);
+    fs::write(&c, "cambiato").unwrap();
+    invecchia(&c, SystemTime::now() - TRE_GIORNI);
+    let eventi = b.fai(&o);
+    assert_eq!((eventi.len(), &eventi[2]), (5, &no(1, Motivo::Cambiato)));
+    assert_eq!((a.exists(), c.exists(), d.exists()), (false, true, false));
+}
+
+#[test]
+fn doppione_senza_resta_rifiutato() {
+    let b = Banco::nuovo();
+    let (uno, due, resta) = (b.doc("uno", "uguale"), b.doc("due", "uguale"), b.doc("resta", "uguale"));
+    let con = |cambia: &dyn Fn(&mut Lotto)| {
+        let mut lotto = b.lotto(&[&uno, &due], Some(&resta));
+        cambia(&mut lotto);
+        b.fai(&Ordine::Cestina { genere: GenereLotto::Doppioni, lotto })
+    };
+    let tutti = [no(0, Motivo::Cambiato), no(1, Motivo::Cambiato)];
+    assert_eq!(con(&|l| l.resta = None), tutti);
+    assert_eq!(con(&|l| l.resta.as_mut().unwrap().impronta = None), tutti);
+    assert_eq!(con(&|l| l.file[1].impronta = None), tutti);
+    assert_eq!(con(&|l| l.file[1].impronta = Some("0".repeat(64))), tutti);
+    assert_eq!(con(&|l| l.file[1].byte += 1), tutti);
+    // Tutti d'accordo su un'impronta falsa: la smentisce la rilettura di chi resta.
+    let falsa = |p: &mut Prova| p.impronta = Some("0".repeat(64));
+    assert_eq!(con(&|l| l.file.iter_mut().chain(&mut l.resta).for_each(falsa)), tutti);
+    assert_eq!((b.chiamate.get(), uno.exists(), due.exists()), (0, true, true));
+}
+
+/// Chi resta non si può cambiare né togliere finché il lotto non è finito.
+#[test]
+fn chi_resta_cambia() {
+    let mut b = Banco::nuovo();
+    let (uno, due, resta) = (b.doc("uno", "uguale"), b.doc("due", "uguale"), b.doc("resta", "uguale"));
+    let r = resta.clone();
+    b.cestina_cosi(move |p, c| {
+        assert!(fs::write(&r, "altro").is_err() && fs::remove_file(&r).is_err() && fs::rename(&r, r.with_extension("x")).is_err());
+        assert_eq!(letto(&r), "uguale");
+        nel_cestino_finto(p, c)
+    });
+    let o = b.doppioni(&[&uno, &due], &resta);
+    assert_eq!(b.fai(&o).len(), 4);
+    assert_eq!((letto(&resta), b.chiamate.get()), ("uguale".into(), 2));
+    // Dopo è libero; e se è cambiato prima, non si tocca niente.
+    let tre = b.doc("tre", "uguale");
+    let o = b.doppioni(&[&tre], &resta);
+    fs::write(&resta, "divers").unwrap();
+    invecchia(&resta, SystemTime::now() - 2 * TRE_GIORNI);
+    assert_eq!(b.fai(&o), [no(0, Motivo::Cambiato)]);
+    assert!(tre.exists());
+}
+
+/// Ciò che si può cambiare anche se è aperto basta a fermare gli altri.
+#[test]
+fn chi_resta_toccato_a_meta_lotto() {
+    let mut b = Banco::nuovo();
+    let (uno, due, resta) = (b.doc("uno", "uguale"), b.doc("due", "uguale"), b.doc("resta", "uguale"));
+    let r = resta.clone();
+    b.cestina_cosi(move |p, c| {
+        sola_lettura(&r, true);
+        nel_cestino_finto(p, c)
+    });
+    assert_eq!(b.fai(&b.doppioni(&[&uno, &due], &resta))[2..], [no(1, Motivo::Cambiato)]);
+    assert!(due.exists() && resta.exists());
+    sola_lettura(&resta, false);
+}
+
+#[test]
+fn chi_resta_sparito() {
+    let b = Banco::nuovo();
+    let (uno, due, resta) = (b.doc("uno", "uguale"), b.doc("due", "uguale"), b.doc("resta", "uguale"));
+    let o = b.doppioni(&[&uno, &due], &resta);
+    fs::remove_file(&resta).unwrap();
+    assert_eq!(b.fai(&o), [no(0, Motivo::Sparito), no(1, Motivo::Sparito)]);
+    assert_eq!((b.chiamate.get(), uno.exists(), due.exists()), (0, true, true));
+}
+
+/// Chi resta può stare nel cloud, ma solo se il contenuto è già sul disco; e se non si sa, no.
+#[test]
+fn chi_resta_nel_cloud() {
+    let mut b = Banco::nuovo();
+    let (uno, due, tre) = (b.doc("uno", "uguale"), b.doc("due", "uguale"), b.doc("tre", "uguale"));
+    let (nel_cloud, non_si_sa) = (b.doc("cloud-finto/resta", "uguale"), b.doc("chissa/resta", "uguale"));
+    assert_eq!(b.fai(&b.doppioni(&[&uno], &nel_cloud)).len(), 2);
+    assert_eq!(b.fai(&b.doppioni(&[&due], &non_si_sa)), [no(0, Motivo::NelCloud)]);
+    b.a.nell_elenco = Box::new(|p| Ok(if ha(p, "cloud-finto") { 0x40_0000 } else { 0x20 }));
+    assert_eq!(b.fai(&b.doppioni(&[&tre], &nel_cloud)), [no(0, Motivo::NelCloud)]);
+    assert!(due.exists() && tre.exists());
+}
+
+#[test]
+fn stdin_chiuso_finisce_il_file_in_corso_e_si_ferma() {
+    let mut b = Banco::nuovo();
+    let (uno, manca, due) = (b.doc("uno", "1"), b.doc("manca", ""), b.doc("due", "2"));
+    let o = b.installer(&[&uno, &manca, &due]);
+    fs::remove_file(manca).unwrap();
+    let chiuso = b.chiuso.clone();
+    b.cestina_cosi(move |p, c| {
+        chiuso.store(true, Ordering::SeqCst);
+        nel_cestino_finto(p, c)
+    });
+    let p = prova(&uno);
+    // Degli altri non si dice niente, nemmeno di quello che si rifiuterebbe.
+    assert_eq!(b.esegui(&o), (vec![comincio(0), fatto(0, &b.base.join(r"cestino-finto\$Runo"), &p)], false));
+    assert!(due.exists());
+}
+
+/// Si chiude mentre si controlla un file: non si comincia.
+#[test]
+fn stdin_chiuso_durante_i_controlli() {
+    let mut b = Banco::nuovo();
+    let f = b.doc("a", "x");
+    let chiuso = b.chiuso.clone();
+    b.a.posto = Box::new(move |_, _| {
+        chiuso.store(true, Ordering::SeqCst);
+        Ok(())
+    });
+    assert_eq!(b.esegui(&b.installer(&[&f])), (vec![], false));
+    assert!(f.exists() && b.chiamate.get() == 0);
+}
+
+// ---- Un motivo per volta
+
+#[test]
+fn cambiato() {
+    let b = Banco::nuovo();
+    let f = b.doc("a", "contenuto");
+    let con = |cambia: &dyn Fn(&mut Prova)| {
+        let mut lotto = b.lotto(&[&f], None);
+        cambia(&mut lotto.file[0]);
+        b.rifiuta(&Ordine::Cestina { genere: GenereLotto::Installer, lotto }, Motivo::Cambiato);
+    };
+    con(&|p| p.byte += 1);
+    con(&|p| p.modificato += 1);
+    con(&|p| p.impronta = Some("0".repeat(64)));
+    // Stessa dimensione e stessa data, altro contenuto.
+    let o = b.installer(&[&f]);
+    let data = fs::metadata(&f).unwrap().modified().unwrap();
+    fs::write(&f, "CONTENUTO").unwrap();
+    invecchia(&f, data);
+    b.rifiuta(&o, Motivo::Cambiato);
+    // Al suo posto c'è una cartella.
+    fs::remove_file(&f).unwrap();
+    fs::create_dir(&f).unwrap();
+    b.rifiuta(&o, Motivo::Cambiato);
+}
+
+#[test]
+fn sparito() {
+    let b = Banco::nuovo();
+    let f = b.doc("a", "x");
+    let o = b.installer(&[&f]);
+    fs::remove_file(&f).unwrap();
+    b.rifiuta(&o, Motivo::Sparito);
+}
+
+#[test]
+fn fuori_perimetro() {
+    let b = Banco::nuovo();
+    let f = b.doc("sotto/a", "x");
+    let con = |cambia: &dyn Fn(&mut Lotto)| {
+        let mut lotto = b.lotto(&[&f], None);
+        cambia(&mut lotto);
+        b.rifiuta(&Ordine::Cestina { genere: GenereLotto::Installer, lotto }, Motivo::FuoriPerimetro);
+    };
+    con(&|l| l.perimetro.escluse = vec![testo(f.parent().unwrap())]);
+    con(&|l| l.perimetro.radici = vec![testo(&b.base.join("cestino-finto"))]);
+    con(&|l| l.perimetro.escluse = vec![testo(&b.base.join("manca"))]);
+    con(&|l| l.file[0].percorso = r"documenti\sotto\a".into());
+    con(&|l| l.file[0].percorso.push('.'));
+    con(&|l| l.file[0].percorso = l.file[0].percorso.replace(r"\sotto\", r"\sotto\..\sotto\"));
+    con(&|l| l.file[0].percorso = format!(r"\\?\{}", l.file[0].percorso));
+    // Un nome scritto con altre maiuscole potrebbe essere un altro file.
+    con(&|l| l.file[0].percorso = l.file[0].percorso.replace(r"\sotto\a", r"\sotto\A"));
+    b.rifiuta(&b.installer(&[&b.file("altrove\\a", "x")]), Motivo::FuoriPerimetro);
+    b.rifiuta(&b.installer(&[&b.doc("montato/a", "x")]), Motivo::FuoriPerimetro);
+}
+
+/// Git, repository bare e `AppData` sotto un altro nome, in qualunque cartella sopra.
+#[test]
+fn cartelle_dove_non_si_agisce() {
+    let b = Banco::nuovo();
+    for dentro in [&[".git"][..], &["HEAD", "objects", "refs"], &["Local", "LocalLow", "Roaming"]] {
+        let f = b.doc("progetto/x/y/a", "x");
+        for nome in dentro {
+            fs::create_dir(b.base.join(r"documenti\progetto").join(nome)).unwrap();
+        }
+        b.rifiuta(&b.installer(&[&f]), Motivo::FuoriPerimetro);
+        fs::remove_dir_all(b.base.join(r"documenti\progetto")).unwrap();
+    }
+    // Uno solo dei nomi non basta.
+    let f = b.doc("progetto/a", "x");
+    fs::create_dir(b.base.join(r"documenti\progetto\objects")).unwrap();
+    assert_eq!(b.fai(&b.installer(&[&f])).len(), 2);
+}
+
+/// La cartella del file è diventata una giunzione, dentro il perimetro.
+#[test]
+fn giunzione_sopra_il_file() {
+    let b = Banco::nuovo();
+    let f = b.doc("vera/a", "x");
+    let mut o = b.installer(&[&f]);
+    giunzione(&b.base.join(r"documenti\finta"), &b.base.join(r"documenti\vera"));
+    let Ordine::Cestina { lotto, .. } = &mut o else { unreachable!() };
+    lotto.file[0].percorso = testo(&b.base.join(r"documenti\finta\a"));
+    b.rifiuta(&o, Motivo::FuoriPerimetro);
+    assert!(f.exists());
+}
+
+#[test]
+fn nel_cloud() {
+    let mut b = Banco::nuovo();
+    b.rifiuta(&b.installer(&[&b.doc("cloud-finto/a", "x")]), Motivo::NelCloud);
+    b.rifiuta(&b.installer(&[&b.doc("chissa/a", "x")]), Motivo::NelCloud);
+    let f = b.doc("a", "x");
+    let mut lotto = b.lotto(&[&f], None);
+    lotto.perimetro.cloud = lotto.perimetro.radici.clone();
+    b.rifiuta(&Ordine::Sposta { lotto, dove: testo(&b.base.join(r"documenti\b")) }, Motivo::NelCloud);
+    // Solo nel cloud: non si apre nemmeno.
+    let o = b.installer(&[&f]);
+    b.a.nell_elenco = Box::new(|_| Ok(0x4_0000));
+    b.rifiuta(&o, Motivo::NelCloud);
+}
+
+/// Mai meno di 24 ore, anche se la richiesta ne dice una; di più, se lo dice.
+#[test]
+fn recente() {
+    let b = Banco::nuovo();
+    let f = b.doc("a", "x");
+    let ore = |n: u64| Duration::from_secs(n * 60 * 60);
+    for quando in [SystemTime::now() - ore(23), SystemTime::now() + ore(1)] {
+        invecchia(&f, quando);
+        b.rifiuta(&b.installer(&[&f]), Motivo::Recente);
+    }
+    invecchia(&f, SystemTime::now() - ore(25));
+    let mut lotto = b.lotto(&[&f], None);
+    lotto.perimetro.ore_recente = 48;
+    b.rifiuta(&Ordine::Cestina { genere: GenereLotto::Installer, lotto }, Motivo::Recente);
+    assert_eq!(b.fai(&b.installer(&[&f])).len(), 2);
+}
+
+/// Anche chi lo tiene solo in lettura basta a fermare.
+#[test]
+fn in_uso() {
+    let b = Banco::nuovo();
+    let f = b.doc("a", "x");
+    let cestina = b.installer(&[&f]);
+    let sposta = b.sposta(&[&f], r"documenti\b");
+    let _aperto = File::open(&f).unwrap();
+    b.rifiuta(&cestina, Motivo::InUso);
+    b.rifiuta(&sposta, Motivo::InUso);
+    assert!(!b.base.join(r"documenti\b").exists());
+}
+
+/// Il conto del Cestino si rifà prima di ogni file, col suo disco e la sua misura.
+#[test]
+fn senza_cestino_e_cestino_pieno() {
+    let mut b = Banco::nuovo();
+    let (uno, due, tre) = (b.doc("uno", "1"), b.doc("due", "22"), b.doc("tre", "333"));
+    let o = b.installer(&[&uno, &due, &tre]);
+    b.a.posto = Box::new(|p, byte| match byte {
+        1 => Ok(()),
+        2 => Err(Motivo::SenzaCestino),
+        _ => {
+            assert!(p.ends_with("tre"));
+            Err(Motivo::CestinoPieno)
+        }
+    });
+    let eventi = b.fai(&o);
+    assert_eq!(eventi[2..], [no(1, Motivo::SenzaCestino), no(2, Motivo::CestinoPieno)]);
+    assert!(!uno.exists() && due.exists() && tre.exists());
+}
+
+/// Se succede si dice, qualunque cosa racconti la shell, e il Cestino non si usa più.
+#[test]
+fn eliminato_per_sempre() {
+    for racconto in [Ok(PathBuf::from(r"C:\inventato")), Err(Motivo::EliminatoPerSempre), Err(Motivo::NonRiuscito)] {
+        let mut b = Banco::nuovo();
+        let (uno, due) = (b.doc("uno", "1"), b.doc("due", "2"));
+        let o = b.installer(&[&uno, &due]);
+        b.cestina_cosi(move |p, _| {
+            fs::remove_file(p).unwrap();
+            racconto.clone()
+        });
+        assert_eq!(b.fai(&o), [comincio(0), no(0, Motivo::EliminatoPerSempre), no(1, Motivo::SenzaCestino)]);
+        assert_eq!((due.exists(), b.chiamate.get()), (true, 1));
+    }
+}
+
+#[test]
+fn stesso_file() {
+    let b = Banco::nuovo();
+    let (f, resta) = (b.doc("a", "x"), b.doc("resta", "x"));
+    b.rifiuta(&b.doppioni(&[&resta], &resta), Motivo::StessoFile);
+    fs::hard_link(&f, b.base.join("altro-nome")).unwrap();
+    b.rifiuta(&b.doppioni(&[&f], &resta), Motivo::StessoFile);
+    // Un altro nome di chi resta.
+    let nome = b.base.join(r"documenti\nome");
+    fs::hard_link(&resta, &nome).unwrap();
+    b.rifiuta(&b.doppioni(&[&nome], &resta), Motivo::StessoFile);
+    // Se ha più nomi, chi resta va bene lo stesso.
+    let g = b.doc("g", "x");
+    assert_eq!(b.fai(&b.doppioni(&[&g], &resta)).len(), 2);
+}
+
+#[test]
+fn flussi_nascosti() {
+    let b = Banco::nuovo();
+    let f = b.doc("a", "x");
+    let flusso = |nome: &str| {
+        let data = fs::metadata(&f).unwrap().modified().unwrap();
+        fs::write(format!("{}:{nome}", testo(&f)), "note").unwrap();
+        invecchia(&f, data);
+    };
+    flusso("Zone.Identifier");
+    assert_eq!(b.fai(&b.sposta(&[&f], r"documenti\b")).len(), 2);
+    let f = b.doc("a", "x");
+    flusso("segreto");
+    b.rifiuta(&b.installer(&[&f]), Motivo::FlussiNascosti);
+    b.rifiuta(&b.sposta(&[&f], r"documenti\c"), Motivo::FlussiNascosti);
+}
+
+/// La shell non fa niente, o lo mette altrove, o lo dice nel Cestino quando non c'è.
+#[test]
+fn non_riuscito() {
+    let mut b = Banco::nuovo();
+    let f = b.doc("a", "x");
+    let o = b.installer(&[&f]);
+    for (racconto, motivo) in [
+        (Ok(b.base.join(r"cestino-finto\$Ra")), Motivo::NonRiuscito),
+        (Err(Motivo::NonRiuscito), Motivo::NonRiuscito),
+        (Err(Motivo::EliminatoPerSempre), Motivo::NonRiuscito),
+        (Err(Motivo::SenzaCestino), Motivo::SenzaCestino),
+        (Err(Motivo::InUso), Motivo::InUso),
+    ] {
+        b.cestina_cosi(move |_, _| racconto.clone());
+        assert_eq!(b.fai(&o), [comincio(0), no(0, motivo)]);
+        assert!(f.exists());
+    }
+    let altrove = b.base.join("altrove");
+    let li = altrove.clone();
+    b.cestina_cosi(move |p, _| {
+        fs::rename(p, &li).unwrap();
+        Ok(li.clone())
+    });
+    assert_eq!(b.fai(&o), [comincio(0), no(0, Motivo::NonRiuscito)]);
+    assert_eq!(letto(&altrove), "x");
+}
+
+/// Mentre lo si dà alla shell nessuno lo può scrivere; se lei non lo sopporta aperto si riprova col file chiuso, una
+/// volta sola.
+#[test]
+fn shell_che_vuole_il_file_chiuso() {
+    let mut b = Banco::nuovo();
+    let f = b.doc("a", "x");
+    let p = prova(&f);
+    let o = b.installer(&[&f]);
+    b.cestina_cosi(|p, c| match File::options().append(true).open(p) {
+        Err(_) => Err(Motivo::InUso),
+        Ok(chiuso) => {
+            drop(chiuso);
+            nel_cestino_finto(p, c)
+        }
+    });
+    assert_eq!(b.fai(&o), [comincio(0), fatto(0, &b.base.join(r"cestino-finto\$Ra"), &p)]);
+    assert_eq!(b.chiamate.get(), 2);
+}
+
+/// Fra un tentativo e l'altro qualcuno lo ha cambiato: non si riprova.
+#[test]
+fn cambiato_fra_un_tentativo_e_l_altro() {
+    let mut b = Banco::nuovo();
+    let f = b.doc("a", "x");
+    let o = b.installer(&[&f]);
+    b.cestina_cosi(|p, _| {
+        // Gli attributi si possono cambiare anche se è aperto.
+        sola_lettura(p, true);
+        Err(Motivo::InUso)
+    });
+    assert_eq!(b.fai(&o), [comincio(0), no(0, Motivo::Cambiato)]);
+    assert_eq!((b.chiamate.get(), f.exists()), (1, true));
+    sola_lettura(&f, false);
+}
+
+// ---- Spostare
+
+#[test]
+fn cartella_di_arrivo_creata() {
+    let b = Banco::nuovo();
+    let f = b.doc("a.pdf", "x");
+    let p = prova(&f);
+    // Anche fuori da ciò che si legge.
+    let dove = b.base.join(r"archivio\2026\vari\a.pdf");
+    assert_eq!(b.fai(&b.sposta(&[&f], r"archivio\2026\vari")), [comincio(0), fatto(0, &dove, &p)]);
+    assert_eq!((letto(&dove), f.exists(), b.chiamate.get()), ("x".into(), false, 0));
+    assert_eq!(prova(&dove).modificato, p.modificato);
+}
+
+#[test]
+fn mai_sopra_un_altro() {
+    let b = Banco::nuovo();
+    let (f, altro) = (b.doc("a", "mio"), b.file(r"archivio\a", "altro"));
+    b.rifiuta(&b.sposta(&[&f], "archivio"), Motivo::EsisteGia);
+    // Sopra sé stesso.
+    b.rifiuta(&b.sposta(&[&f], "documenti"), Motivo::EsisteGia);
+    // Due file con lo stesso nome nello stesso ordine.
+    let (c, d) = (b.doc("c/n", "1"), b.doc("d/n", "2"));
+    let eventi = b.fai(&b.sposta(&[&c, &d], "archivio"));
+    assert_eq!((eventi.len(), &eventi[2]), (3, &no(1, Motivo::EsisteGia)));
+    assert_eq!((letto(&f), letto(&altro), letto(&d)), ("mio".into(), "altro".into(), "2".into()));
+}
+
+/// Nato fra il controllo e la rinomina: `esiste` non lo vede, Windows sì.
+#[test]
+fn mai_sopra_un_altro_nato_adesso() {
+    let mut b = Banco::nuovo();
+    let (f, altro) = (b.doc("a", "mio"), b.file(r"archivio\a", "altro"));
+    let nascosto = altro.clone();
+    let vero = std::mem::replace(&mut b.a.esiste, Box::new(|_| Ok(false)));
+    b.a.esiste = Box::new(move |p| if p == nascosto { Ok(false) } else { vero(p) });
+    assert_eq!(b.fai(&b.sposta(&[&f], "archivio")), [comincio(0), no(0, Motivo::EsisteGia)]);
+    assert_eq!((letto(&f), letto(&altro)), ("mio".into(), "altro".into()));
+}
+
+#[test]
+fn altro_volume() {
+    let b = Banco::nuovo();
+    let f = b.doc("a", "x");
+    fs::create_dir(b.base.join("altro-disco")).unwrap();
+    b.rifiuta(&b.sposta(&[&f], r"altro-disco\nuova"), Motivo::AltroDisco);
+    assert!(f.exists() && !b.base.join(r"altro-disco\nuova").exists());
+}
+
+#[test]
+fn arrivo_nel_cloud_rifiutato() {
+    let b = Banco::nuovo();
+    let f = b.doc("a", "x");
+    for c in ["cloud-finto", "chissa", "segnata"] {
+        fs::create_dir(b.base.join(c)).unwrap();
+    }
+    b.rifiuta(&b.sposta(&[&f], r"cloud-finto\nuova"), Motivo::NelCloud);
+    b.rifiuta(&b.sposta(&[&f], "chissa"), Motivo::NelCloud);
+    let mut lotto = b.lotto(&[&f], None);
+    lotto.perimetro.cloud = vec![testo(&b.base.join("segnata"))];
+    b.rifiuta(&Ordine::Sposta { lotto, dove: testo(&b.base.join(r"segnata\nuova")) }, Motivo::NelCloud);
+    assert!(f.exists() && !b.base.join(r"cloud-finto\nuova").exists());
+}
+
+#[test]
+fn arrivo_fuori_perimetro() {
+    let mut b = Banco::nuovo();
+    let f = b.doc("a", "x");
+    for c in ["vera", r"progetto\.git", "montato", "esclusa"] {
+        fs::create_dir_all(b.base.join(c)).unwrap();
+    }
+    giunzione(&b.base.join("finta"), &b.base.join("vera"));
+    for dove in ["finta", r"finta\nuova", r"progetto\nuova", r"nuova\.git", r"montato\nuova", r"cestino-finto\nuova", "punto.", r"a\..\b", r"vera\nul"] {
+        b.rifiuta(&b.sposta(&[&f], dove), Motivo::FuoriPerimetro);
+    }
+    let mut lotto = b.lotto(&[&f], None);
+    lotto.perimetro.escluse = vec![testo(&b.base.join("esclusa"))];
+    b.rifiuta(&Ordine::Sposta { lotto, dove: testo(&b.base.join(r"esclusa\nuova")) }, Motivo::FuoriPerimetro);
+    // Vietata per nome anche se non c'è ancora.
+    let o = b.sposta(&[&f], r"nuova\AppData\x");
+    b.a.sistema = vec![r"*:\nome-inventato".into(), b.base.join("nuova")];
+    b.rifiuta(&o, Motivo::FuoriPerimetro);
+    assert!(f.exists() && !b.base.join("nuova").exists() && !b.base.join(r"vera\nuova").exists());
+}
+
+/// Una cartella appena creata porta altrove prima che ci si metta il file.
+#[test]
+fn arrivo_diventato_giunzione() {
+    let mut b = Banco::nuovo();
+    let f = b.doc("a", "x");
+    fs::create_dir(b.base.join("vera")).unwrap();
+    let (nuova, vera) = (b.base.join("nuova"), b.base.join("vera"));
+    let prima = std::mem::replace(&mut b.a.esiste, Box::new(|_| Ok(false)));
+    let (qui, uscita) = (nuova.clone(), b.uscita.clone());
+    b.a.esiste = Box::new(move |p| {
+        // Dopo `Comincio`, alla prima domanda, qualcun altro mette lì una giunzione, ma la risposta è ancora «non c'è».
+        if p == qui && !uscita.eventi().is_empty() && !qui.exists() {
+            giunzione(&qui, &vera);
+            return Ok(false);
+        }
+        prima(p)
+    });
+    assert_eq!(b.fai(&b.sposta(&[&f], "nuova")), [comincio(0), no(0, Motivo::FuoriPerimetro)]);
+    assert!(f.exists() && !b.base.join(r"vera\a").exists());
+}
+
+// ---- Rimettere
+
+impl Banco {
+    fn rimetti(&self, ora: &Path, era: &Path, nel_cestino: bool) -> Ordine {
+        let p = prova(ora);
+        let voce = DaRimettere { ora_in: p.percorso, era_in: testo(era), byte: p.byte, impronta: p.impronta.unwrap(), nel_cestino };
+        Ordine::Rimetti { voci: vec![voce], perimetro: self.richiesta() }
+    }
+
+    /// Un file di adesso: da rimettere va bene lo stesso.
+    fn di_adesso(&self, dove: &str) -> PathBuf {
+        let f = self.file(dove, "x");
+        invecchia(&f, SystemTime::now());
+        f
+    }
+}
+
+#[test]
+fn rimetti_dal_cestino_e_da_un_altra_cartella() {
+    let b = Banco::nuovo();
+    let era = b.base.join(r"documenti\sotto\a.pdf");
+    let ora = b.di_adesso(r"cestino-finto\$Ra.pdf");
+    let p = prova(&ora);
+    // La cartella d'origine non c'è più: si ricrea.
+    assert_eq!(b.fai(&b.rimetti(&ora, &era, true)), [comincio(0), fatto(0, &era, &p)]);
+    assert_eq!((letto(&era), b.chiamate.get()), ("x".into(), 1));
+    let altra = b.base.join("a.pdf");
+    assert_eq!(b.fai(&b.rimetti(&era, &altra, false)), [comincio(0), fatto(0, &altra, &p)]);
+    assert_eq!((letto(&altra), era.exists(), b.chiamate.get()), ("x".into(), false, 1));
+}
+
+#[test]
+fn rimetti_non_copre_un_file_nato_dopo() {
+    let mut b = Banco::nuovo();
+    let era = b.doc("a", "nato dopo");
+    for nel_cestino in [true, false] {
+        let ora = b.di_adesso(if nel_cestino { r"cestino-finto\$Ra" } else { r"archivio\a" });
+        b.rifiuta(&b.rimetti(&ora, &era, nel_cestino), Motivo::EsisteGia);
+        assert!(ora.exists());
+    }
+    // Nato proprio adesso: la shell gli dà un altro nome accanto, e si dice quello vero.
+    let ora = b.di_adesso(r"cestino-finto\$Ra");
+    let o = b.rimetti(&ora, &b.base.join(r"documenti\b"), true);
+    b.shell(Box::new(|_, _| panic!("non si cestina")), Box::new(|da, a| {
+        fs::write(a, "nato adesso").unwrap();
+        let accanto = a.with_file_name("b (2)");
+        fs::rename(da, &accanto).unwrap();
+        Ok(accanto)
+    }));
+    let p = prova(&ora);
+    assert_eq!(b.fai(&o), [comincio(0), fatto(0, &b.base.join(r"documenti\b (2)"), &p)]);
+    assert_eq!((letto(&era), letto(&b.base.join(r"documenti\b"))), ("nato dopo".into(), "nato adesso".into()));
+}
+
+#[test]
+fn rimetti_solo_cio_che_era() {
+    let b = Banco::nuovo();
+    let era = b.base.join(r"documenti\a");
+    let ora = b.di_adesso(r"cestino-finto\$Ra");
+    let con = |motivo, cambia: &dyn Fn(&mut DaRimettere, &mut Richiesta)| {
+        let mut o = b.rimetti(&ora, &era, true);
+        let Ordine::Rimetti { voci, perimetro } = &mut o else { unreachable!() };
+        cambia(&mut voci[0], perimetro);
+        b.rifiuta(&o, motivo);
+    };
+    con(Motivo::Cambiato, &|v, _| v.impronta = "0".repeat(64));
+    con(Motivo::Cambiato, &|v, _| v.byte += 1);
+    con(Motivo::Sparito, &|v, _| v.ora_in.push('x'));
+    con(Motivo::FuoriPerimetro, &|v, _| v.nel_cestino = false);
+    con(Motivo::FuoriPerimetro, &|v, _| v.era_in = "a".into());
+    con(Motivo::FuoriPerimetro, &|v, _| v.era_in = r"C:\".into());
+    con(Motivo::FuoriPerimetro, &|_, r| r.escluse = r.radici.clone());
+    con(Motivo::NelCloud, &|_, r| r.cloud = r.radici.clone());
+    con(Motivo::FuoriPerimetro, &|v, _| v.era_in = v.era_in.replace(r"\a", r"\.git\a"));
+    assert!(ora.exists());
+    // Un file fuori dal Cestino non si fa passare per uno del Cestino.
+    let fuori = b.di_adesso(r"archivio\a");
+    b.rifiuta(&b.rimetti(&fuori, &era, true), Motivo::FuoriPerimetro);
+    let nel_cloud = b.di_adesso(r"cloud-finto\a");
+    b.rifiuta(&b.rimetti(&nel_cloud, &era, false), Motivo::NelCloud);
+}
+
+// ---- La shell vera: solo su GitHub Actions
+
+mod gira {
+    use super::*;
+    use crate::cestino::{Letture, LettureVere, Ramo, BITBUCKET};
+    use std::sync::{Mutex, MutexGuard};
+    use windows::Win32::Foundation::{ERROR_FILE_NOT_FOUND, ERROR_SUCCESS};
+    use windows::Win32::System::Registry::{
+        RegCloseKey, RegCreateKeyExW, RegDeleteKeyW, RegDeleteValueW, RegSetValueExW, HKEY, HKEY_CURRENT_USER, KEY_SET_VALUE, REG_CREATED_NEW_KEY,
+        REG_DWORD, REG_OPTION_NON_VOLATILE,
+    };
+    use windows_core::HSTRING;
+
+    const FIGLIO: &str = "AZIONI_PROVA_SHELL";
+
+    fn di(cosa: &str) {
+        let _ = io::stderr().write_all(format!("\n{cosa}\n").as_bytes());
+    }
+
+    /// `None` = saltata. Una per volta: le impostazioni del Cestino sono di tutti.
+    fn solo_su_github() -> Option<MutexGuard<'static, ()>> {
+        static UNA: Mutex<()> = Mutex::new(());
+        let gira = std::env::var_os("CI").is_some();
+        let che_cosa = if gira { "GIRA" } else { "SALTATO: gira solo su GitHub Actions (usa il Cestino vero)" };
+        di(&format!("{che_cosa}: {}", std::thread::current().name().unwrap_or_default()));
+        gira.then(|| UNA.lock().unwrap_or_else(|e| e.into_inner()))
+    }
+
+    /// Conta le chiamate alla shell vera: una = ha lavorato col file aperto, due = l'ha voluto chiuso.
+    struct Contata(Rc<Cell<u32>>);
+
+    impl Shell for Contata {
+        fn cestina(&self, p: &Path) -> Result<PathBuf, Motivo> {
+            self.0.set(self.0.get() + 1);
+            ShellVera.cestina(p)
+        }
+        fn rimetti(&self, da: &Path, a: &Path) -> Result<PathBuf, Motivo> {
+            self.0.set(self.0.get() + 1);
+            ShellVera.rimetti(da, a)
+        }
+    }
+
+    /// Un banco col Cestino e la shell veri.
+    fn vero() -> Banco {
+        let mut b = Banco::nuovo();
+        let a = Ambiente::vero();
+        b.a.nel_cestino = a.nel_cestino;
+        b.a.posto = a.posto;
+        b.a.nell_elenco = a.nell_elenco;
+        b.a.shell = Box::new(Contata(b.chiamate.clone()));
+        b
+    }
+
+    fn strada(b: &Banco, cosa: &str) {
+        di(&format!("STRADA ({cosa}): {}", if b.chiamate.take() == 1 { "file aperto" } else { "file chiuso all'ultimo" }));
+    }
+
+    #[track_caller]
+    fn arrivo(eventi: &[EventoAzione]) -> PathBuf {
+        let [EventoAzione::Comincio { .. }, EventoAzione::Fatto { ora_in, .. }] = eventi else { panic!("{eventi:?}") };
+        ora_in.into()
+    }
+
+    #[test]
+    fn nel_cestino_e_ritorno_identico() {
+        let Some(_uno) = solo_su_github() else { return };
+        let b = vero();
+        let f = b.doc("pagina.html", "contenuto inventato");
+        let collegata = b.doc("pagina_files/a.txt", "non toccare");
+        let data = fs::metadata(&f).unwrap().modified().unwrap();
+        fs::write(format!("{}:Zone.Identifier", testo(&f)), "[ZoneTransfer]\r\nZoneId=3\r\n").unwrap();
+        invecchia(&f, data);
+        let prima = prova(&f);
+        let nel_cestino = arrivo(&b.fai(&b.installer(&[&f])));
+        strada(&b, "cestinare");
+        assert!(!f.exists() && ha(&nel_cestino, "$Recycle.Bin") && nel_cestino.exists());
+        assert_eq!(letto(&collegata), "non toccare");
+        assert_eq!(arrivo(&b.fai(&b.rimetti(&nel_cestino, &f, true))), f);
+        strada(&b, "rimettere");
+        assert_eq!((prova(&f), fs::metadata(&f).unwrap().modified().unwrap()), (prima, data));
+        assert!(letto(Path::new(&format!("{}:Zone.Identifier", testo(&f)))).contains("ZoneId=3"));
+        assert!(!nel_cestino.exists());
+        let nota = nel_cestino.with_file_name(nel_cestino.file_name().unwrap().to_str().unwrap().replacen("$R", "$I", 1));
+        di(&format!("NOTA DEL CESTINO dopo il ritorno: {}", if nota.exists() { "resta" } else { "tolta" }));
+    }
+
+    /// La shell da sola, senza i controlli prima: non copre comunque chi c'è già.
+    #[test]
+    fn ripristino_su_un_nome_esistente() {
+        let Some(_uno) = solo_su_github() else { return };
+        let b = vero();
+        let f = b.doc("a.txt", "mio");
+        let nel_cestino = arrivo(&b.fai(&b.installer(&[&f])));
+        let altro = b.doc("a.txt", "nato dopo");
+        b.rifiuta_senza_contare(&b.rimetti(&nel_cestino, &f, true), Motivo::EsisteGia);
+        let esito = ShellVera.rimetti(&nel_cestino, &f);
+        di(&format!("RIPRISTINO SU UN NOME ESISTENTE: {}", if esito.is_ok() { "altro nome" } else { "rifiutato" }));
+        assert_eq!(letto(&altro), "nato dopo");
+        let mio = esito.unwrap_or(nel_cestino);
+        assert_eq!(letto(&mio), "mio");
+        assert_ne!(mio, altro);
+    }
+
+    impl Banco {
+        #[track_caller]
+        fn rifiuta_senza_contare(&self, o: &Ordine, motivo: Motivo) {
+            assert_eq!(self.fai(o), [no(0, motivo)]);
+        }
+    }
+
+    /// Un'unità di rete non ha Cestino: il file resta. È il caso che ferma solo la shell.
+    #[test]
+    fn volume_senza_cestino() {
+        let Some(_uno) = solo_su_github() else { return };
+        let b = vero();
+        let f = b.doc("a.txt", "x");
+        let (unita, resto) = f.to_str().unwrap().split_once(":\\").unwrap();
+        let in_rete = PathBuf::from(format!(r"\\localhost\{unita}$\{resto}"));
+        if !in_rete.exists() {
+            di("NON GIRA: volume_senza_cestino, la condivisione di prova non c'è");
+            return;
+        }
+        let esito = ShellVera.cestina(&in_rete);
+        di(&format!("SENZA CESTINO: {:?}", esito.as_ref().err()));
+        assert!(esito.is_err());
+        assert_eq!(letto(&f), "x");
+    }
+
+    /// Un numero del registro cambiato per una prova: quando esce rimette ciò che c'era, anche se la prova fallisce.
+    struct Impostazione {
+        chiave: String,
+        nome: &'static str,
+        prima: Option<u32>,
+        nuova: bool,
+    }
+
+    fn scrivi(chiave: &str, nome: &str, n: Option<u32>) -> Result<bool, u32> {
+        let (mut aperta, mut com_era) = (HKEY::default(), Default::default());
+        // SAFETY: i testi finiscono con uno zero, i dati sono scrivibili, e la chiave si chiude una volta sola.
+        unsafe {
+            let esito = RegCreateKeyExW(HKEY_CURRENT_USER, &HSTRING::from(chiave), None, None, REG_OPTION_NON_VOLATILE, KEY_SET_VALUE, None, &mut aperta, Some(&mut com_era));
+            if esito != ERROR_SUCCESS {
+                return Err(esito.0);
+            }
+            let esito = match n {
+                Some(n) => RegSetValueExW(aperta, &HSTRING::from(nome), None, REG_DWORD, Some(&n.to_ne_bytes())),
+                None => RegDeleteValueW(aperta, &HSTRING::from(nome)),
+            };
+            let _ = RegCloseKey(aperta);
+            if esito == ERROR_SUCCESS || n.is_none() && esito == ERROR_FILE_NOT_FOUND { Ok(com_era == REG_CREATED_NEW_KEY) } else { Err(esito.0) }
+        }
+    }
+
+    impl Impostazione {
+        fn cambia(unita: &Path, nome: &'static str, n: u32) -> Self {
+            let chiave = format!(r"{BITBUCKET}\Volume\{}", LettureVere.guid(unita).unwrap());
+            let prima = LettureVere.numero(Ramo::Utente, &chiave, nome).unwrap();
+            // Prima della scrittura: se fallisce a metà si rimette lo stesso.
+            let mut questa = Self { chiave, nome, prima, nuova: false };
+            questa.nuova = scrivi(&questa.chiave, nome, Some(n)).unwrap();
+            questa
+        }
+    }
+
+    impl Drop for Impostazione {
+        fn drop(&mut self) {
+            if let Err(e) = scrivi(&self.chiave, self.nome, self.prima) {
+                di(&format!("IMPOSTAZIONE NON RIMESSA: {e}"));
+            }
+            if self.nuova {
+                // SAFETY: il testo finisce con uno zero. Toglie solo la chiave creata qui, che non ne ha altre dentro.
+                let _ = unsafe { RegDeleteKeyW(HKEY_CURRENT_USER, &HSTRING::from(self.chiave.as_str())) };
+            }
+        }
+    }
+
+    /// Non è una prova: è il processo che dà un file alla shell vera, senza i controlli prima. In un processo nuovo
+    /// perché la shell può ricordarsi le impostazioni.
+    #[test]
+    fn figlio() {
+        let Some(p) = std::env::var_os(FIGLIO).filter(|_| std::env::var_os("CI").is_some()) else { return };
+        di(&format!("ESITO DELLA SHELL: {:?}", ShellVera.cestina(Path::new(&p)).map(|_| "nel Cestino")));
+    }
+
+    fn in_un_altro_processo(p: &Path) -> String {
+        let esito = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "prove::gira::figlio", "--nocapture"])
+            .env(FIGLIO, p)
+            .output()
+            .unwrap();
+        assert!(esito.status.success());
+        String::from_utf8_lossy(&esito.stderr).lines().find(|r| r.starts_with("ESITO")).unwrap_or("ESITO DELLA SHELL: nessuno").to_owned()
+    }
+
+    /// Con un'impostazione del Cestino che farebbe eliminare: i controlli prima rifiutano, e la shell da sola anche.
+    fn resta_al_suo_posto(nome: &'static str, n: u32, motivo: Motivo) {
+        let b = vero();
+        let f = b.doc("a.bin", &"x".repeat(3 << 20));
+        let unita = f.ancestors().last().unwrap().to_path_buf();
+        let messa = Impostazione::cambia(&unita, nome, n);
+        b.rifiuta_senza_contare(&b.installer(&[&f]), motivo);
+        assert_eq!(b.chiamate.get(), 0);
+        let esito = in_un_altro_processo(&f);
+        drop(messa);
+        di(&format!("{nome}={n}: {esito}; il file {}", if f.exists() { "resta" } else { "NON C'È PIÙ" }));
+        assert!(f.exists(), "la seconda difesa non basta: {esito}");
+    }
+
+    #[test]
+    fn cestino_spento() {
+        let Some(_uno) = solo_su_github() else { return };
+        resta_al_suo_posto("NukeOnDelete", 1, Motivo::SenzaCestino);
+    }
+
+    #[test]
+    fn capienza_ridotta() {
+        let Some(_uno) = solo_su_github() else { return };
+        resta_al_suo_posto("MaxCapacity", 1, Motivo::CestinoPieno);
+    }
+}

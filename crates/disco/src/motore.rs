@@ -297,7 +297,7 @@ fn ascolta(mut ingresso: impl BufRead, manda: &Sender<Arrivo>) {
 /// La prossima riga non vuota, senza la sua fine; `None` = lo stdin è finito o non si legge più. In `riga` non
 /// si accumula mai più di [`RIGA_MASSIMA`] e la fine: di una riga più lunga il resto si scarta. Una riga senza
 /// fine è stata troncata, e non vale.
-fn prossima<'a>(ingresso: &mut impl BufRead, riga: &'a mut Vec<u8>) -> Option<Result<&'a str, Codice>> {
+pub fn prossima<'a>(ingresso: &mut impl BufRead, riga: &'a mut Vec<u8>) -> Option<Result<&'a str, Codice>> {
     loop {
         riga.clear();
         // Un posto in più, oltre a `\r\n`, non serve: `read_until` si ferma lì e la riga risulta senza fine.

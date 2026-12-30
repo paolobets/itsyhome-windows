@@ -135,6 +135,12 @@ fn tipo_di_unita(unita: &Path) -> u32 {
     unsafe { windows_sys::Win32::Storage::FileSystem::GetDriveTypeW(largo.as_ptr()) }
 }
 
+/// Se il volume del percorso è quello della sua lettera, e non un altro montato in una cartella. Nel dubbio no.
+#[cfg(windows)]
+pub fn volume_di_lettera(p: &Path) -> bool {
+    volume_di(p).is_some_and(|v| p.ancestors().last() == Some(&v))
+}
+
 /// Dove è montato il volume su cui sta il percorso, con la barra finale.
 #[cfg(windows)]
 fn volume_di(p: &Path) -> Option<PathBuf> {
@@ -631,6 +637,8 @@ mod tests {
         assert!(!unita_fissa(Path::new(r"\senza-unita")));
         assert!(!unita_fissa(Path::new("")));
         assert!(!unita_fissa(Path::new("C:\\a\0b")));
+        assert!(volume_di_lettera(t.path()));
+        assert!(!volume_di_lettera(Path::new("relativo")) && !volume_di_lettera(Path::new("C:\\a\0b")));
     }
 
     /// Un'unità di rete si riconosce dalla lettera: il volume, che potrebbe svegliare chi sta in rete, non si cerca.

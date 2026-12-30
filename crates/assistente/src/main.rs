@@ -75,12 +75,21 @@ fn e_il_motore(mut argomenti: impl Iterator<Item = std::ffi::OsString>) -> bool 
     argomenti.nth(1).is_some_and(|a| a == disco::motore::ARGOMENTO)
 }
 
+/// Lo stesso per il processo che esegue un'azione sui file.
+fn sono_le_azioni(mut argomenti: impl Iterator<Item = std::ffi::OsString>) -> bool {
+    argomenti.nth(1).is_some_and(|a| a == disco_azioni::ARGOMENTO)
+}
+
 fn main() -> Result<(), slint::PlatformError> {
     use sistema::aggiorna::{self, Inizio};
     // L'agente disco (I1) è un altro processo dello stesso eseguibile: prima di tutto il resto, perché non deve
     // prendere l'istanza di isola né aprire niente. Parla con le pipe di chi l'ha avviato; se non ci sono, esce.
     if e_il_motore(std::env::args_os()) {
         std::process::exit(disco::motore::esegui(std::io::BufReader::new(std::io::stdin()), std::io::stdout().lock()));
+    }
+    // Anche le azioni (I2) sono un processo a parte: un ordine, e poi esce.
+    if sono_le_azioni(std::env::args_os()) {
+        std::process::exit(disco_azioni::esegui(std::io::BufReader::new(std::io::stdin()), std::io::stdout().lock()));
     }
     let avviata = Instant::now();
     let argomenti: Vec<String> = std::env::args().skip(1).collect();
@@ -437,5 +446,26 @@ mod tests {
         assert_eq!(prima, "if e_il_motore(std::env::args_os()) {");
         let dentro = corpo.split_once(prima).unwrap().1.split_once("\n    }\n").unwrap().0;
         assert!(dentro.trim_start().starts_with("std::process::exit(disco::motore::esegui("), "{dentro}");
+    }
+
+    #[test]
+    fn azioni_solo_col_primo_argomento() {
+        let sono = |argomenti: &[&str]| sono_le_azioni(argomenti.iter().map(OsString::from));
+        assert!(sono(&["isola", disco_azioni::ARGOMENTO]) && sono(&["isola", "--azioni-disco", "--umore"]));
+        for no in [&[][..], &["isola"], &["--azioni-disco"], &["isola", "--umore", "--azioni-disco"], &["isola", "--azioni-disco=1"], &["isola", "--motore-disco"]] {
+            assert!(!sono(no), "{no:?}");
+        }
+        assert!(!e_il_motore(["isola", disco_azioni::ARGOMENTO].map(OsString::from).into_iter()));
+    }
+
+    /// Subito dopo il ramo del motore, e prima di tutto il resto.
+    #[test]
+    fn azioni_prima_dell_istanza() {
+        let sorgente = include_str!("main.rs").replace('\r', "");
+        let (_, corpo) = sorgente.split_once("\nfn main() -> Result<(), slint::PlatformError> {\n").unwrap();
+        let (_, dopo) = corpo.split_once("\n    }\n").unwrap();
+        let mut righe = dopo.lines().map(str::trim).filter(|r| !r.is_empty() && !r.starts_with("//"));
+        assert_eq!(righe.next(), Some("if sono_le_azioni(std::env::args_os()) {"));
+        assert!(righe.next().unwrap().starts_with("std::process::exit(disco_azioni::esegui("));
     }
 }

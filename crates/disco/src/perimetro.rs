@@ -16,7 +16,7 @@ use std::path::{Path, PathBuf};
 use disco_protocollo::{Codice, Quale, Richiesta};
 
 /// Un percorso diviso in componenti, in minuscolo, unità compresa.
-pub(crate) type Componenti = Vec<String>;
+pub type Componenti = Vec<String>;
 
 /// I soli file system da cui si legge: un'unità cloud in streaming si dichiara un disco fisso, ma FAT32 o con un nome
 /// suo, e leggerla scaricherebbe tutto.
@@ -246,7 +246,7 @@ fn da_vietare(voce: &Path, risolvi: &impl Fn(&Path) -> io::Result<PathBuf>) -> O
 
 /// Toglie `\\?\` alla forma risolta e la ricontrolla: ciò che senza prefisso cambierebbe significato
 /// (UNC, volumi senza lettera, nomi con punto o spazio finale) dà `None`.
-pub(crate) fn risolto(p: PathBuf) -> Option<(PathBuf, Componenti)> {
+pub fn risolto(p: PathBuf) -> Option<(PathBuf, Componenti)> {
     let testo = p.to_str()?;
     let percorso = PathBuf::from(testo.strip_prefix(r"\\?\").unwrap_or(testo));
     let componenti = componenti(&percorso)?;
@@ -261,7 +261,7 @@ fn minuscolo(s: &str) -> String {
 /// `None` se il percorso non è nella forma `X:\a\b`, o se Windows lo leggerebbe diversamente da com'è
 /// scritto. Si guarda il testo: `Path::components` accetta `/` e toglie `.` e barre doppie.
 #[cfg(windows)]
-pub(crate) fn componenti(p: &Path) -> Option<Componenti> {
+pub fn componenti(p: &Path) -> Option<Componenti> {
     let testo = p.to_str()?;
     let (unita, resto) = testo.split_once('\\')?;
     if !matches!(unita.as_bytes(), [lettera, b':'] if lettera.is_ascii_alphabetic()) {
@@ -307,7 +307,7 @@ fn dispositivo(nome: &str) -> bool {
 }
 
 #[cfg(not(windows))]
-pub(crate) fn componenti(p: &Path) -> Option<Componenti> {
+pub fn componenti(p: &Path) -> Option<Componenti> {
     use std::path::Component;
     let mut pezzi = p.components();
     if pezzi.next() != Some(Component::RootDir) {

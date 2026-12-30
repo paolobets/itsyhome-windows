@@ -343,6 +343,7 @@ dependencies = [
  "chrono",
  "claude-hook",
  "disco",
+ "disco-azioni",
  "gestione-protocollo",
  "global-hotkey",
  "i-slint-backend-testing",
@@ -1403,6 +1404,17 @@ dependencies = [
  "serde_json",
  "tempfile",
  "windows-sys 0.52.0",
+]
+
+[[package]]
+name = "disco-azioni"
+version = "0.1.0"
+dependencies = [
+ "disco",
+ "disco-protocollo",
+ "tempfile",
+ "windows",
+ "windows-core",
 ]
 
 [[package]]

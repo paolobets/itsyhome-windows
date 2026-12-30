@@ -6,6 +6,8 @@
 //! I messaggi portano nomi e percorsi: `Debug` è scritto a mano e mostra solo contatori, tipi ed
 //! esiti, e l'errore di lettura è un [`Codice`] senza testo.
 
+pub mod azioni;
+
 use std::fmt;
 
 use serde::{Deserialize, Serialize};

@@ -265,7 +265,7 @@ pub(crate) fn voce(t: &Trovato, impronta: Option<&Impronta>) -> VoceFile {
 }
 
 /// Secondi Unix interi, arrotondati verso il passato.
-fn secondi(t: SystemTime) -> i64 {
+pub fn secondi(t: SystemTime) -> i64 {
     i64::try_from(nanosecondi(t).div_euclid(1_000_000_000)).unwrap_or(i64::MAX)
 }
 

@@ -1,0 +1,290 @@
+//! Protocollo tra l'assistente e il processo che sposta i file o li mette nel Cestino (`assistente.exe --azioni-disco`).
+//!
+//! Una riga JSON per messaggio: su stdin un solo [`Ordine`], su stdout gli [`EventoAzione`]. Il primo è `Pronto`, con la
+//! stessa [`VERSIONE`](crate::VERSIONE) del motore. Per ogni voce, nell'ordine in cui è scritta, esce `Comincio` subito
+//! prima di toccare il file e poi `Fatto` o `Rifiutato`; un file che non passa i controlli dà `Rifiutato` senza
+//! `Comincio`. In fondo `Finito`.
+//!
+//! **Lo stdin deve restare aperto**: se si chiude, si finisce il file cominciato e si esce senza `Finito`. Lo stesso se
+//! nessuno legge più lo stdout. Una voce di cui non è uscito niente non è stata toccata.
+//!
+//! `Debug` non mostra mai percorsi né impronte.
+
+use std::fmt;
+
+use serde::{Deserialize, Serialize};
+
+use crate::{da_riga, Codice, Richiesta, RIGA_MASSIMA};
+
+/// Che cosa fare. Uno per processo.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "tipo", rename_all = "snake_case")]
+pub enum Ordine {
+    /// Mette i file nel Cestino.
+    Cestina { genere: GenereLotto, lotto: Lotto },
+    /// Sposta i file nella cartella `dove`, sullo stesso volume e col loro nome. Le cartelle che mancano si creano.
+    Sposta { lotto: Lotto, dove: String },
+    /// Riporta i file dov'erano. Di `perimetro` valgono le escluse e le cartelle nel cloud: la cartella d'origine può
+    /// non esserci più.
+    Rimetti { voci: Vec<DaRimettere>, perimetro: Richiesta },
+}
+
+/// Perché i file di un lotto vanno nel Cestino.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum GenereLotto {
+    /// Copie di [`Lotto::resta`], che è obbligatorio come tutte le impronte.
+    Doppioni,
+    Installer,
+}
+
+/// I file di un ordine.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Lotto {
+    pub file: Vec<Prova>,
+    /// La copia che non si tocca: resta aperta, e nessuno la può cambiare né togliere finché il lotto non è finito.
+    #[serde(default)]
+    pub resta: Option<Prova>,
+    /// La richiesta del giro, con le cartelle di adesso: prima di ogni file si ricontrolla tutto.
+    pub perimetro: Richiesta,
+}
+
+/// Un file com'era quando si è deciso: se è cambiato non si tocca.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Prova {
+    /// Il percorso dato dal motore, così com'è scritto.
+    pub percorso: String,
+    pub byte: u64,
+    /// Secondi Unix.
+    pub modificato: i64,
+    /// SHA-256, 64 cifre esadecimali minuscole.
+    pub impronta: Option<String>,
+}
+
+/// Un file da riportare dov'era.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DaRimettere {
+    /// Il posto detto da `Fatto`.
+    pub ora_in: String,
+    pub era_in: String,
+    pub byte: u64,
+    /// Quella detta da `Fatto`.
+    pub impronta: String,
+    /// Se `ora_in` è nel Cestino.
+    pub nel_cestino: bool,
+}
+
+/// Verso l'assistente. `indice` è il posto della voce nell'ordine, da 0.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "tipo", rename_all = "snake_case")]
+pub enum EventoAzione {
+    Pronto { versione: u32 },
+    /// I controlli sono passati: da qui in poi il file può non essere più al suo posto.
+    Comincio { indice: u32 },
+    /// `ora_in` è dove sta davvero. Rimettendo un file dal Cestino il nome può non essere quello chiesto, se proprio in
+    /// quel momento ne è nato un altro uguale.
+    Fatto { indice: u32, ora_in: String, impronta: String },
+    /// Il file è rimasto dov'era, salvo con [`Motivo::EliminatoPerSempre`]; con [`Motivo::NonRiuscito`] dopo un `Comincio`
+    /// conviene guardare.
+    Rifiutato { indice: u32, motivo: Motivo },
+    /// L'ordine è finito.
+    Finito,
+}
+
+/// Perché un file non si è toccato.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Motivo {
+    /// Dimensione, data o contenuto non sono più quelli; o un lotto di doppioni senza le prove che lo sono.
+    Cambiato,
+    Sparito,
+    /// Il file o la destinazione stanno dove non si può agire: cartella vietata o esclusa, repository git, collegamento.
+    FuoriPerimetro,
+    /// Sta in una cartella sincronizzata, o non si sa.
+    NelCloud,
+    /// Modificato nelle ultime 24 ore.
+    Recente,
+    /// Un altro programma lo tiene aperto.
+    InUso,
+    /// Il Cestino di quel disco non c'è, è spento, o non si sa.
+    SenzaCestino,
+    /// Nel Cestino non c'è posto: per farne, Windows eliminerebbe per sempre i file più vecchi.
+    CestinoPieno,
+    /// Windows lo ha eliminato invece di metterlo nel Cestino: non c'è più.
+    EliminatoPerSempre,
+    /// A destinazione c'è già qualcosa con quel nome.
+    EsisteGia,
+    AltroDisco,
+    /// Ha più nomi, o è lo stesso file di quello che resta: toglierlo non libera spazio.
+    StessoFile,
+    /// Porta altri dati oltre al contenuto e al segno di Windows sui file scaricati: andrebbero persi senza dirlo.
+    FlussiNascosti,
+    NonRiuscito,
+}
+
+impl fmt::Debug for Ordine {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Ordine::Cestina { genere, lotto } => f.debug_struct("Cestina").field("genere", genere).field("lotto", lotto).finish(),
+            Ordine::Sposta { lotto, .. } => f.debug_struct("Sposta").field("lotto", lotto).finish_non_exhaustive(),
+            Ordine::Rimetti { voci, .. } => f.debug_struct("Rimetti").field("voci", &voci.len()).finish_non_exhaustive(),
+        }
+    }
+}
+
+impl fmt::Debug for Lotto {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Lotto").field("file", &self.file.len()).field("resta", &self.resta.is_some()).finish_non_exhaustive()
+    }
+}
+
+impl fmt::Debug for Prova {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Prova").field("byte", &self.byte).finish_non_exhaustive()
+    }
+}
+
+impl fmt::Debug for DaRimettere {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("DaRimettere").field("byte", &self.byte).field("nel_cestino", &self.nel_cestino).finish_non_exhaustive()
+    }
+}
+
+impl fmt::Debug for EventoAzione {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            EventoAzione::Pronto { versione } => f.debug_struct("Pronto").field("versione", versione).finish(),
+            EventoAzione::Comincio { indice } => f.debug_struct("Comincio").field("indice", indice).finish(),
+            EventoAzione::Fatto { indice, .. } => f.debug_struct("Fatto").field("indice", indice).finish_non_exhaustive(),
+            EventoAzione::Rifiutato { indice, motivo } => f.debug_struct("Rifiutato").field("indice", indice).field("motivo", motivo).finish(),
+            EventoAzione::Finito => f.write_str("Finito"),
+        }
+    }
+}
+
+/// Legge un ordine, con le tolleranze di [`comando_da_riga`](crate::comando_da_riga) e lo stesso tetto.
+pub fn ordine_da_riga(s: &str) -> Result<Ordine, Codice> {
+    let riga = s.trim_end_matches(['\r', '\n']);
+    if riga.len() > RIGA_MASSIMA {
+        return Err(Codice::RigaNonValida);
+    }
+    da_riga(riga)
+}
+
+pub fn evento_azione_da_riga(s: &str) -> Result<EventoAzione, Codice> {
+    da_riga(s.trim_end_matches(['\r', '\n']))
+}
+
+/// Scrive un ordine come una sola riga, senza `\n` finale. Chi la manda controlla che stia in [`RIGA_MASSIMA`].
+pub fn riga_da_ordine(o: &Ordine) -> String {
+    serde_json::to_string(o).expect("ordine serializzabile")
+}
+
+/// Scrive un evento come una sola riga, senza `\n` finale.
+pub fn riga_da_evento_azione(e: &EventoAzione) -> String {
+    serde_json::to_string(e).expect("evento serializzabile")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn richiesta() -> Richiesta {
+        let testi = || vec![r"C:\segreto".to_owned()];
+        Richiesta { radici: testi(), escluse: testi(), dati: "segreto".into(), minimo_byte: 0, cloud: testi(), parole_versione: testi(), ore_recente: 24, scaricati: testi() }
+    }
+
+    fn prova() -> Prova {
+        Prova { percorso: "C:\\segreto\na capo.pdf".into(), byte: 7351, modificato: -1, impronta: Some("segreto".into()) }
+    }
+
+    fn ordini() -> Vec<Ordine> {
+        let lotto = || Lotto { file: vec![prova(); 3], resta: Some(prova()), perimetro: richiesta() };
+        let voce = DaRimettere { ora_in: r"C:\segreto\a".into(), era_in: r"C:\segreto\b".into(), byte: 7351, impronta: "segreto".into(), nel_cestino: true };
+        vec![
+            Ordine::Cestina { genere: GenereLotto::Doppioni, lotto: lotto() },
+            Ordine::Cestina { genere: GenereLotto::Installer, lotto: Lotto { resta: None, ..lotto() } },
+            Ordine::Sposta { lotto: lotto(), dove: r"C:\segreto\dove".into() },
+            Ordine::Rimetti { voci: vec![voce], perimetro: richiesta() },
+        ]
+    }
+
+    const MOTIVI: [(Motivo, &str); 14] = [
+        (Motivo::Cambiato, "cambiato"),
+        (Motivo::Sparito, "sparito"),
+        (Motivo::FuoriPerimetro, "fuori_perimetro"),
+        (Motivo::NelCloud, "nel_cloud"),
+        (Motivo::Recente, "recente"),
+        (Motivo::InUso, "in_uso"),
+        (Motivo::SenzaCestino, "senza_cestino"),
+        (Motivo::CestinoPieno, "cestino_pieno"),
+        (Motivo::EliminatoPerSempre, "eliminato_per_sempre"),
+        (Motivo::EsisteGia, "esiste_gia"),
+        (Motivo::AltroDisco, "altro_disco"),
+        (Motivo::StessoFile, "stesso_file"),
+        (Motivo::FlussiNascosti, "flussi_nascosti"),
+        (Motivo::NonRiuscito, "non_riuscito"),
+    ];
+
+    fn eventi() -> Vec<EventoAzione> {
+        let mut tutti = vec![
+            EventoAzione::Pronto { versione: crate::VERSIONE },
+            EventoAzione::Comincio { indice: 0 },
+            EventoAzione::Fatto { indice: 1, ora_in: "C:\\segreto\n".into(), impronta: "segreto".into() },
+            EventoAzione::Finito,
+        ];
+        tutti.extend(MOTIVI.map(|(motivo, _)| EventoAzione::Rifiutato { indice: 2, motivo }));
+        tutti
+    }
+
+    #[test]
+    fn andata_e_ritorno() {
+        for o in ordini() {
+            let riga = riga_da_ordine(&o);
+            assert!(!riga.contains('\n'));
+            assert_eq!(ordine_da_riga(&format!("\u{feff}{riga}\r\n")), Ok(o));
+        }
+        for e in eventi() {
+            let riga = riga_da_evento_azione(&e);
+            assert!(!riga.contains('\n'));
+            assert_eq!(evento_azione_da_riga(&riga), Ok(e));
+        }
+    }
+
+    #[test]
+    fn forma_delle_righe() {
+        for (motivo, nome) in MOTIVI {
+            let riga = riga_da_evento_azione(&EventoAzione::Rifiutato { indice: 7, motivo });
+            assert_eq!(riga, format!(r#"{{"tipo":"rifiutato","indice":7,"motivo":"{nome}"}}"#));
+        }
+        assert_eq!(riga_da_evento_azione(&EventoAzione::Finito), r#"{"tipo":"finito"}"#);
+        assert!(riga_da_ordine(&ordini()[0]).starts_with(r#"{"tipo":"cestina","genere":"doppioni","lotto":{"file":[{"percorso":"#));
+    }
+
+    /// Un ordine a metà, o senza ciò che serve a controllare, non si legge.
+    #[test]
+    fn ordini_non_validi() {
+        let senza = |campo: &str| {
+            let mut v: serde_json::Value = serde_json::from_str(&riga_da_ordine(&ordini()[0])).unwrap();
+            let tolto = v.as_object_mut().unwrap().remove(campo).or_else(|| v["lotto"].as_object_mut()?.remove(campo));
+            assert!(tolto.is_some(), "{campo}");
+            ordine_da_riga(&v.to_string())
+        };
+        for campo in ["genere", "lotto", "perimetro", "file"] {
+            assert_eq!(senza(campo), Err(Codice::RigaNonValida), "{campo}");
+        }
+        assert!(senza("resta").is_ok());
+        for riga in ["", "{}", r#"{"tipo":"elimina"}"#, &" ".repeat(RIGA_MASSIMA + 1)] {
+            assert_eq!(ordine_da_riga(riga), Err(Codice::RigaNonValida));
+        }
+    }
+
+    #[test]
+    fn debug_senza_percorsi() {
+        for testo in ordini().iter().map(|o| format!("{o:?}")).chain(eventi().iter().map(|e| format!("{e:?}"))) {
+            assert!(!testo.contains("segreto"), "{testo}");
+        }
+        let voce = DaRimettere { ora_in: "segreto".into(), era_in: "segreto".into(), byte: 5, impronta: "segreto".into(), nel_cestino: false };
+        assert!(!format!("{:?} {voce:?}", prova()).contains("segreto"));
+    }
+}

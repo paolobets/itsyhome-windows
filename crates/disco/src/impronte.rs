@@ -57,7 +57,7 @@ pub(crate) fn parziale_basta(byte: u64) -> bool {
 /// Chi è il file aperto, e quando è cambiato l'ultima volta: se dopo è uguale, è ancora lui e il contenuto è
 /// quello, salvo programmi che falsano apposta anche il `ChangeTime`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct Stato {
+pub struct Stato {
     pub identita: (u64, u64),
     pub cambio: Option<i64>,
 }
@@ -92,8 +92,7 @@ pub fn completa(t: &Trovato, c: &dyn Controllo) -> Lettura {
 pub(crate) fn intero(mut aperto: (File, Stato), t: &Trovato, c: &dyn Controllo) -> Result<(Impronta, Stato), Lettura> {
     loop {
         let (file, stato) = aperto;
-        let blocchi = (0..t.byte.div_ceil(BLOCCO)).map(|n| (n * BLOCCO, BLOCCO.min(t.byte - n * BLOCCO)));
-        match leggi(&file, t, stato, blocchi, &|| c.subito(), &|byte| c.letti(byte)) {
+        match intero_della(&file, t, stato, c) {
             Some(Lettura::Fatta(impronta)) => return Ok((impronta, stato)),
             Some(l) => return Err(l),
             None => {}
@@ -105,6 +104,12 @@ pub(crate) fn intero(mut aperto: (File, Stato), t: &Trovato, c: &dyn Controllo) 
         }
         aperto = apri(t)?;
     }
+}
+
+/// Lo SHA-256 di tutto il file aperto, che resta aperto: `stato` è quello di [`controlla`]. `None` = `c` è in pausa.
+pub fn intero_della(file: &File, t: &Trovato, stato: Stato, c: &dyn Controllo) -> Option<Lettura> {
+    let blocchi = (0..t.byte.div_ceil(BLOCCO)).map(|n| (n * BLOCCO, BLOCCO.min(t.byte - n * BLOCCO)));
+    leggi(file, t, stato, blocchi, &|| c.subito(), &|byte| c.letti(byte))
 }
 
 /// Apre il file in sola lettura e lo controlla, senza leggerne niente. Finché resta aperto nessun altro lo
@@ -157,13 +162,13 @@ pub(crate) fn flusso(_t: &Trovato, _stato: Stato, _nome: &str, _massimo: usize) 
 }
 
 /// Se il file aperto con [`apri`] è rimasto quello, e nessuno lo ha cambiato.
-pub(crate) fn ancora_lui(file: &File, t: &Trovato, stato: Stato) -> Result<(), Lettura> {
+pub fn ancora_lui(file: &File, t: &Trovato, stato: Stato) -> Result<(), Lettura> {
     if controlla(file, t)? == stato { Ok(()) } else { Err(Lettura::Cambiato) }
 }
 
 /// Se il file aperto è quello dell'elenco: normale, col contenuto sul disco, con la stessa dimensione e la
 /// stessa data, e ancora dove dice il percorso, l'unico controllato dal perimetro.
-fn controlla(file: &File, t: &Trovato) -> Result<Stato, Lettura> {
+pub fn controlla(file: &File, t: &Trovato) -> Result<Stato, Lettura> {
     let m = file.metadata().map_err(|e| da_errore(&e))?;
     let uguale = m.is_file()
         && si_legge(AttributiVeri.attributi(&m), || sistema::reparse_della(file))

@@ -1,0 +1,32 @@
+//! Le azioni dell'agente disco: mettere nel Cestino, spostare, rimettere a posto. È il solo codice di isola che tocca i
+//! file dell'utente, e gira in un processo a parte. Ogni dubbio si risolve non toccando il file.
+//!
+//! - [`ciclo`]: legge un ordine, riferisce ed esce;
+//! - `azioni`: un file alla volta, dai controlli all'esito;
+//! - `controlli`: tutto ciò che si ricontrolla prima di toccare un file, con le regole di `disco`;
+//! - `sposta`: la rinomina sul file aperto, mai sopra un altro;
+//! - `cestino`: se nel Cestino c'è posto, e dov'è finito davvero un file dato alla shell;
+//! - `shell`: la shell di Windows (`IFileOperation`).
+//!
+//! Fuori da Windows ogni ordine dà `NonRiuscito`.
+
+pub mod ciclo;
+
+#[cfg(windows)]
+mod azioni;
+#[cfg(windows)]
+mod cestino;
+#[cfg(windows)]
+mod controlli;
+#[cfg(windows)]
+mod shell;
+#[cfg(windows)]
+mod sposta;
+
+#[cfg(all(test, windows))]
+mod prove;
+
+pub use ciclo::esegui;
+
+/// Il primo argomento di `assistente.exe` che esegue un'azione al posto di aprire isola.
+pub const ARGOMENTO: &str = "--azioni-disco";

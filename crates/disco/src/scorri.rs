@@ -46,12 +46,12 @@ impl Recenti {
     }
 
     /// Le stesse, ma di almeno tante `ore`.
-    pub(crate) fn almeno(self, ore: u32) -> Self {
+    pub fn almeno(self, ore: u32) -> Self {
         Self { da_meno_di: self.da_meno_di.max(Self::nuovi(self.adesso, ore).da_meno_di), ..self }
     }
 
     /// Anche una data nel futuro è recente: non dice quando il file è cambiato davvero.
-    pub(crate) fn comprende(&self, modificato: SystemTime) -> bool {
+    pub fn comprende(&self, modificato: SystemTime) -> bool {
         self.adesso.duration_since(modificato).map_or(true, |passato| passato < self.da_meno_di)
     }
 }
@@ -164,10 +164,11 @@ pub(crate) fn scorri_con(
 }
 
 /// Le cartelle di OneDrive, com'è scritta la variabile e per dove porta.
-pub(crate) struct OneDrive(Vec<Componenti>);
+#[derive(Default)]
+pub struct OneDrive(Vec<Componenti>);
 
 impl OneDrive {
-    pub(crate) fn del_sistema() -> Self {
+    pub fn del_sistema() -> Self {
         Self::da_variabili(|nome| std::env::var_os(nome), sistema::unita_fissa, sistema::percorso_risolto)
     }
 
@@ -366,24 +367,25 @@ impl Visita<'_> {
                     }
                 }
             }
-            file.push(Trovato { percorso, byte: dati.len(), modificato, nuvola: *nuvola.get_or_init(|| self.nuvola(cartella)), nascosto: attributi & NASCOSTO != 0 });
+            file.push(Trovato { percorso, byte: dati.len(), modificato, nuvola: *nuvola.get_or_init(|| nuvola_di(self.perimetro, self.onedrive, self.attributi, cartella)), nascosto: attributi & NASCOSTO != 0 });
         }
         if pezzi == [true; 3] {
             return Esame::Saltata;
         }
         Esame::Letta { file, sotto, contatori: n }
     }
+}
 
-    /// Le cartelle note valgono senza chiedere: le variabili `OneDrive*` e quelle segnate a mano.
-    fn nuvola(&self, cartella: &Path) -> Nuvola {
-        if self.onedrive.contiene(cartella) || self.perimetro.nel_cloud(cartella) {
-            return Nuvola::Si;
-        }
-        match self.attributi.sincronizzata(cartella) {
-            Ok(true) => Nuvola::Si,
-            Ok(false) => Nuvola::No,
-            Err(_) => Nuvola::NonSiSa,
-        }
+/// Se i file della cartella, già risolta, stanno nel cloud. Le cartelle note valgono senza chiedere: le variabili
+/// `OneDrive*` e quelle segnate a mano.
+pub fn nuvola_di(p: &Perimetro, onedrive: &OneDrive, a: &dyn Attributi, cartella: &Path) -> Nuvola {
+    if onedrive.contiene(cartella) || p.nel_cloud(cartella) {
+        return Nuvola::Si;
+    }
+    match a.sincronizzata(cartella) {
+        Ok(true) => Nuvola::Si,
+        Ok(false) => Nuvola::No,
+        Err(_) => Nuvola::NonSiSa,
     }
 }
 

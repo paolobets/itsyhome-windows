@@ -1,0 +1,27 @@
+[package]
+name = "disco-azioni"
+version = "0.1.0"
+edition = "2021"
+
+# Agente disco: il solo codice di isola che sposta file dell'utente o li mette nel Cestino. Gira in un processo a parte
+# (`assistente.exe --azioni-disco`) e ricontrolla tutto da sé, con le regole di `disco`. `disco` non dipende mai da qui.
+[dependencies]
+disco = { path = "../disco" }
+disco-protocollo = { path = "../disco-protocollo" }
+
+[target.'cfg(windows)'.dependencies]
+# Stesse versioni di `assistente`: la shell (Cestino), la rinomina sul file aperto, i flussi, il registro in sola lettura.
+windows = { version = "0.62.2", features = [
+    "Win32_Foundation",
+    "Win32_Security",
+    "Win32_Storage_FileSystem",
+    "Win32_System_Com",
+    "Win32_System_Registry",
+    "Win32_UI_Shell",
+    "Win32_UI_Shell_Common",
+] }
+# `#[implement]` scrive `::windows_core`.
+windows-core = "0.62.2"
+
+[target.'cfg(windows)'.dev-dependencies]
+tempfile = "3"
