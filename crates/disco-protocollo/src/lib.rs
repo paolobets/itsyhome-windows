@@ -121,7 +121,7 @@ pub enum Codice {
 /// Il risultato di un giro.
 #[derive(Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Esito {
-    /// Il giro è arrivato in fondo. Non vuol dire che ha visto tutto: «nessun doppione» vale solo se nei contatori
+    /// Il giro è arrivato in fondo, e nessuna radice ha smesso di rispondere. Non vuol dire che ha visto tutto: «nessun doppione» vale solo se nei contatori
     /// `negati` e `cambiati` sono a zero, e mai per i file saltati apposta (recenti, solo nel cloud, sotto il minimo…).
     pub completo: bool,
     /// File dal contenuto identico, secondo lo SHA-256 calcolato in questo giro o in uno passato: prima di
@@ -163,6 +163,8 @@ pub struct VoceFile {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Nuvola {
+    /// Windows non la conosce come sincronizzata. Non vuol dire che non lo sia: un servizio che non usa Cloud Files (alcune
+    /// copie locali di Google Drive o Dropbox) dà `No`, se la cartella non è segnata a mano in [`Richiesta::cloud`].
     No,
     Si,
     /// Windows non ha saputo rispondere: va trattato come `Si`.

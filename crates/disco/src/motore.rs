@@ -31,7 +31,7 @@ use crate::doppioni::{entro_i_tetti, gruppi};
 use crate::impronte::{self, Lettura};
 use crate::indice::{Blocco, Indice};
 use crate::perimetro::{cartelle_di_sistema, Perimetro, Rifiuto};
-use crate::scorri::{scorri_con, Attributi, AttributiVeri, Controllo, OneDrive, Recenti, Trovato};
+use crate::scorri::{scorri_con, Attributi, AttributiVeri, Controllo, Fine, OneDrive, Recenti, Trovato};
 use crate::sistema;
 use crate::versioni::{versioni, Parole};
 
@@ -408,11 +408,11 @@ fn lavora(r: &Richiesta, a: &Ambiente, giro: &Giro, manda: &Sender<Arrivo>) {
     let completo = cerca(&perimetro, r, a, &mut indice, giro);
     let _ = manda.send(Arrivo::Esito);
     // Se non riesce resta l'indice di prima, buono.
-    let _ = if completo { indice.chiudi_senza_spariti(&perimetro) } else { indice.chiudi() };
+    let _ = if completo { indice.chiudi_senza_spariti() } else { indice.chiudi() };
 }
 
-/// Cerca doppioni e versioni, e li lascia in `giro`. Se è fermato prima della fine, l'esito non è `completo`: lo
-/// dice anche a chi chiama. Delle cartelle guarda solo `p`, della richiesta il resto.
+/// Cerca doppioni e versioni, e li lascia in `giro`. Se è fermato prima della fine, o se una radice non risponde
+/// più, l'esito non è `completo`: lo dice anche a chi chiama. Delle cartelle guarda solo `p`, della richiesta il resto.
 fn cerca(p: &Perimetro, r: &Richiesta, a: &Ambiente, indice: &mut Indice, giro: &Giro) -> bool {
     let visita = Visita {
         perimetro: p,
@@ -422,6 +422,7 @@ fn cerca(p: &Perimetro, r: &Richiesta, a: &Ambiente, indice: &mut Indice, giro: 
         parole: Parole::da(&r.parole_versione),
         controllo: giro,
         giro,
+        persa: Cell::new(false),
     };
     // I file vuoti sono tutti uguali, ma non c'è spazio da liberare.
     let minimo = r.minimo_byte.max(1);
@@ -435,8 +436,8 @@ fn cerca(p: &Perimetro, r: &Richiesta, a: &Ambiente, indice: &mut Indice, giro: 
     trovato.doppioni = doppioni;
     trovato.doppioni_fuori = tagliati + fuori;
     con_le_letture(&mut trovato.contatori, letture);
-    trovato.completo = finiti;
-    finiti
+    trovato.completo = finiti && !visita.persa.get();
+    trovato.completo
 }
 
 /// Leggendo un file si può scoprire solo che non si legge o che è cambiato.
@@ -487,14 +488,21 @@ struct Visita<'a> {
     /// Lo stesso `giro`, salvo nelle prove.
     controllo: &'a dyn Controllo,
     giro: &'a Giro,
+    /// In una delle due visite una radice non si è potuta leggere: le altre si guardano lo stesso.
+    persa: Cell<bool>,
 }
 
 impl Visita<'_> {
+    /// `false` = fermata.
     fn percorri(&self, n: &mut Contatori, cartella: &mut dyn FnMut(Vec<Trovato>)) -> bool {
-        scorri_con(self.perimetro, self.attributi, &self.onedrive, self.recenti, self.controllo, n, &mut |_, file| {
+        let fine = scorri_con(self.perimetro, self.attributi, &self.onedrive, self.recenti, self.controllo, n, &mut |_, file| {
             self.giro.visti(&file);
             cartella(file);
-        })
+        });
+        if fine == Fine::RadicePersa {
+            self.persa.set(true);
+        }
+        fine != Fine::Fermata
     }
 
     /// Cerca le versioni e dà i file, da `minimo` in su, la cui dimensione si ripete. `None` = fermata; versioni e
@@ -1331,7 +1339,7 @@ mod tests {
     #[test]
     fn indice_dimentica_gli_spariti() {
         let p = Prova::con_doppioni();
-        // Un file di un'altra radice, che questo giro non guarda.
+        // Un file di un'altra radice, che la richiesta non ha più.
         let fuori = p.base.join("fuori");
         fs::create_dir(&fuori).unwrap();
         let mut indice = Indice::apri(&p.base.join("dati")).unwrap();
@@ -1343,10 +1351,6 @@ mod tests {
             assert!(m.esito().completo);
             m.esce(0);
         };
-        giro();
-        assert_eq!(nell_indice(&p), ["a", "altro", "b", "lontano"]);
-
-        fs::remove_file(p.base.join("file").join("altro")).unwrap();
         // Fermato alla seconda visita: potrebbe non aver visto tutto, e non si toglie niente.
         let (a, chiave) = p.ambiente_col_cancello();
         let m = Motore::nuovo(a);
@@ -1359,14 +1363,63 @@ mod tests {
         drop(chiave);
         assert!(!m.esito().completo);
         m.esce(0);
-        assert_eq!(nell_indice(&p), ["a", "altro", "b", "lontano"]);
+        // La prima visita non legge niente: di suo il giro fermato non ha aggiunto nulla.
+        assert_eq!(nell_indice(&p), ["lontano"]);
 
         giro();
-        assert_eq!(nell_indice(&p), ["a", "b", "lontano"]);
+        assert_eq!(nell_indice(&p), ["a", "altro", "b"], "solo ciò che si è visto");
+        fs::remove_file(p.base.join("file").join("altro")).unwrap();
+        giro();
+        assert_eq!(nell_indice(&p), ["a", "b"]);
         // Chi c'è resta anche se in quel giro nessuno ne ha chiesto l'impronta: `b` non ha più un doppione.
         fs::remove_file(p.base.join("file").join("a")).unwrap();
         giro();
-        assert_eq!(nell_indice(&p), ["b", "lontano"]);
+        assert_eq!(nell_indice(&p), ["b"]);
+    }
+
+    /// Un disco staccato a metà di una visita: le sue impronte servono ancora, e rileggere tutto costerebbe ore.
+    #[test]
+    fn radice_persa_l_indice_resta() {
+        // Alla prima visita, e alla seconda: le cartelle sono tre per volta.
+        for visita in [0, 1] {
+            let p = Prova::con_doppioni();
+            p.crea("sotto/c", &[9; 1000]);
+            let altra = p.base.join("altra");
+            fs::create_dir(&altra).unwrap();
+            for nome in ["x", "y"] {
+                crea(&altra.join(nome), &[5; 2000]);
+            }
+            let r = || {
+                let mut r = p.richiesta(0);
+                // L'ultima si visita per prima.
+                r.radici.push(altra.to_str().unwrap().into());
+                Comando::Avvia(r)
+            };
+            let m = Motore::nuovo(p.ambiente());
+            m.comando(&r());
+            assert!(m.esito().completo);
+            m.esce(0);
+            let tutti = ["a", "altro", "b", "c", "x", "y"];
+            assert_eq!(nell_indice(&p), tutti);
+
+            let (a, chiave) = p.ambiente_col_cancello();
+            let m = Motore::nuovo(a);
+            m.comando(&r());
+            for _ in 0..3 * visita + 2 {
+                chiave.aspetta();
+                chiave.avanti.send(()).unwrap();
+            }
+            // Ferma davanti a `sotto`: la radice si è già letta.
+            chiave.aspetta();
+            fs::rename(p.base.join("file"), p.base.join("staccata")).unwrap();
+            drop(chiave);
+            let e = m.esito();
+            assert!(!e.completo, "{visita}");
+            assert_eq!(e.contatori.negati, 1);
+            assert_eq!(nomi(&e.doppioni), [["x", "y"]], "le altre radici si guardano lo stesso");
+            m.esce(0);
+            assert_eq!(nell_indice(&p), tutti, "{visita}");
+        }
     }
 
     /// Parole, ore e cartelle segnate a mano arrivano dalla richiesta fino all'esito.
@@ -1379,7 +1432,8 @@ mod tests {
         let tre_ore_fa = SystemTime::now() - Duration::from_secs(3 * 3600);
         crate::prove::cambia_data(&p.crea("nuovo", b"333"), tre_ore_fa);
         let giro = |r: Richiesta| {
-            let m = Motore::nuovo(p.ambiente());
+            // Senza chiave il cancello è aperto, e risponde che nessuna cartella è sincronizzata: quello vero può non saperlo.
+            let m = Motore::nuovo(p.ambiente_col_cancello().0);
             m.comando(&Comando::Avvia(r));
             let e = m.esito();
             m.esce(0);
@@ -1564,7 +1618,8 @@ mod tests {
         let radice = p.base.join("file");
         let attributi = FraLeVisite { mancano: Cell::new(mancano), intanto: move || intanto(&radice), illeggibile, sempre };
         let e = p.cerca_in(Ambiente { attributi: Box::new(attributi), ..p.ambiente() }, 0, &Giro::default());
-        assert!(e.completo);
+        // Solo una radice persa toglie il «completo»: una cartella illeggibile si conta e basta.
+        assert_eq!(e.completo, p.base.join("file").exists());
         (nomi(&e.doppioni).into_iter().map(|g| g.into_iter().map(str::to_owned).collect()).collect(), e.contatori)
     }
 
@@ -1707,7 +1762,7 @@ mod tests {
         }
         let (a, giro) = (p.ambiente(), Giro::default());
         let perimetro = Perimetro::nuovo(&p.richiesta(0), &a.sistema, a.fissa, a.risolvi, &*a.esiste, a.file_system).unwrap();
-        let visita = Visita { perimetro: &perimetro, attributi: &AttributiVeri, onedrive: OneDrive::nessuno(), recenti: Recenti::nuovi(SystemTime::now(), ORE_RECENTE), parole: Parole::da(&[]), controllo: &giro, giro: &giro };
+        let visita = Visita { perimetro: &perimetro, attributi: &AttributiVeri, onedrive: OneDrive::nessuno(), recenti: Recenti::nuovi(SystemTime::now(), ORE_RECENTE), parole: Parole::da(&[]), controllo: &giro, giro: &giro, persa: Cell::new(false) };
         let mut indice = Indice::apri(&p.base.join("dati")).unwrap();
         for (minimo, attese) in [(1, vec![5, 10]), (6, vec![10]), (11, vec![])] {
             let attesi = visita.prima(minimo, &mut indice).unwrap();
@@ -1783,7 +1838,7 @@ mod tests {
             let _ = fs::remove_file(p.indice());
             let mut indice = Indice::apri(&p.base.join("dati")).unwrap();
             let c = domande(|n| n <= quante);
-            let visita = Visita { perimetro: &perimetro, attributi: &AttributiVeri, onedrive: OneDrive::nessuno(), recenti: Recenti::nuovi(SystemTime::now(), ORE_RECENTE), parole: Parole::da(&[]), controllo: &c, giro: &giro };
+            let visita = Visita { perimetro: &perimetro, attributi: &AttributiVeri, onedrive: OneDrive::nessuno(), recenti: Recenti::nuovi(SystemTime::now(), ORE_RECENTE), parole: Parole::da(&[]), controllo: &c, giro: &giro, persa: Cell::new(false) };
             let finita = visita.prima(5000, &mut indice).is_some();
             assert!(giro.finora().versioni.is_empty(), "{quante}");
             assert_eq!(finita, c.0.get() <= quante, "{quante}");
@@ -1811,7 +1866,7 @@ mod tests {
         let perimetro = Perimetro::nuovo(&p.richiesta(0), &a.sistema, a.fissa, a.risolvi, &*a.esiste, a.file_system).unwrap();
         // Dopo la cartella e i suoi file, la prima domanda è per leggere `b`: le `a` sono già tagliate.
         let c = domande(|n| n as usize <= 1 + FILE_PER_GRUPPO + 3 + 2);
-        let visita = Visita { perimetro: &perimetro, attributi: &AttributiVeri, onedrive: OneDrive::nessuno(), recenti: Recenti::nuovi(SystemTime::now(), ORE_RECENTE), parole: Parole::da(&[]), controllo: &c, giro: &giro };
+        let visita = Visita { perimetro: &perimetro, attributi: &AttributiVeri, onedrive: OneDrive::nessuno(), recenti: Recenti::nuovi(SystemTime::now(), ORE_RECENTE), parole: Parole::da(&[]), controllo: &c, giro: &giro, persa: Cell::new(false) };
         assert!(visita.prima(5000, &mut indice).is_none());
         let e = giro.finora();
         assert_eq!((e.versioni.len(), e.versioni_fuori, e.contatori.file), (0, 0, FILE_PER_GRUPPO as u64 + 5));

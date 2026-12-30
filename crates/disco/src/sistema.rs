@@ -210,9 +210,10 @@ fn sincronizzata_da(esito: i32) -> io::Result<bool> {
     }
 }
 
+/// Fuori da Windows non si sa.
 #[cfg(not(windows))]
 pub fn sincronizzata(_cartella: &Path) -> io::Result<bool> {
-    Ok(false)
+    Err(io::ErrorKind::Unsupported.into())
 }
 
 /// Dove porta davvero una cartella esistente: segue giunzioni e collegamenti, scioglie `subst` e nomi
@@ -445,10 +446,32 @@ mod tests {
         assert!(sincronizzata(Path::new(r"C:\cartella inventata che non esiste")).is_err());
     }
 
-    /// Una radice vera, registrata su una cartella temporanea e poi tolta.
+    /// Fuori da Windows non si può sapere: mai un no.
+    #[cfg(not(windows))]
+    #[test]
+    fn altrove_non_si_sa() {
+        assert!(sincronizzata(Path::new("/")).is_err());
+    }
+
+    /// `None` = saltata. Come `solo_su_github` di `aggiornamento`, che da qui non si può usare: le dipendenze sono chiuse.
+    /// Scrive su stderr senza `eprintln!`, che `cargo test` nasconde quando la prova riesce.
+    #[cfg(windows)]
+    fn solo_su_github() -> Option<()> {
+        use std::io::Write;
+        let gira = std::env::var_os("CI").is_some();
+        let che_cosa = if gira { "GIRA" } else { "SALTATO: gira solo su GitHub Actions (registra una radice nel sistema)" };
+        let riga = format!("\n{che_cosa}: {}\n", std::thread::current().name().unwrap_or_default());
+        let _ = io::stderr().write_all(riga.as_bytes());
+        gira.then_some(())
+    }
+
+    /// Una radice vera, registrata su una cartella temporanea e poi tolta. Cambia il sistema: mai sul PC di chi sviluppa.
     #[cfg(windows)]
     #[test]
     fn radice_sincronizzata_vera() {
+        if solo_su_github().is_none() {
+            return;
+        }
         use windows_sys::Win32::Storage::CloudFilters::*;
         let t = tempfile::tempdir().unwrap();
         let (radice, fuori) = (t.path().join("radice"), t.path().join("fuori"));

@@ -23,7 +23,7 @@ La v2.1.2 è quella che GitHub indica come «Latest», e lo resta anche quando u
 
 ### Installare isola, quando ci sarà un rilascio
 
-1. Dal rilascio `v3.X.Y` scarica `isola-3.X.Y-windows-x64.zip` (Windows 10/11 a 64 bit).
+1. Dal rilascio `v3.X.Y` scarica `isola-3.X.Y-windows-x64.zip` (Windows 10 versione 1709 o successiva, o Windows 11, a 64 bit).
 2. Scompatta tutto in `%LOCALAPPDATA%\Programs\isola\` e avvia `assistente.exe`. Non servono diritti di amministratore.
 3. SmartScreen può avvisare, perché i programmi non hanno un certificato a pagamento: «Ulteriori informazioni» › «Esegui comunque». Il `LEGGIMI.txt` nello zip lo spiega, e dice come togliere isola.
 

@@ -128,7 +128,16 @@ pub fn scorri(
     n: &mut Contatori,
     cartella: &mut dyn FnMut(&Path, Vec<Trovato>),
 ) -> bool {
-    scorri_con(p, a, &OneDrive::del_sistema(), recenti, c, n, cartella)
+    scorri_con(p, a, &OneDrive::del_sistema(), recenti, c, n, cartella) != Fine::Fermata
+}
+
+/// Com'è finita una visita.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Fine {
+    Intera,
+    /// Arrivata in fondo, ma una radice non si legge, o non risponde più: di ciò che contiene non si sa niente.
+    RadicePersa,
+    Fermata,
 }
 
 /// Come [`scorri`], con le cartelle di OneDrive già note: chi visita due volte le cerca una sola.
@@ -140,7 +149,7 @@ pub(crate) fn scorri_con(
     c: &dyn Controllo,
     n: &mut Contatori,
     cartella: &mut dyn FnMut(&Path, Vec<Trovato>),
-) -> bool {
+) -> Fine {
     Visita { perimetro: p, attributi: a, onedrive, elenco: &elenco_vero, recenti, controllo: c }.percorri(n, cartella)
 }
 
@@ -205,13 +214,16 @@ struct Visita<'a> {
 }
 
 impl Visita<'_> {
-    fn percorri(&self, n: &mut Contatori, consegna: &mut dyn FnMut(&Path, Vec<Trovato>)) -> bool {
+    fn percorri(&self, n: &mut Contatori, consegna: &mut dyn FnMut(&Path, Vec<Trovato>)) -> Fine {
+        let prima = n.negati;
         // Solo cartelle: i file restano in memoria quanto basta a consegnarli.
         let mut pila = self.partenze(n);
+        let mut persa = n.negati > prima;
         while let Some(cartella) = pila.pop() {
             if !self.controllo.prosegui() {
-                return false;
+                return Fine::Fermata;
             }
+            let prima = n.negati;
             match self.leggi(&cartella, *n) {
                 Esame::Letta { file, sotto, contatori } => {
                     *n = contatori;
@@ -224,11 +236,21 @@ impl Visita<'_> {
                 }
                 // Una radice non sparisce in silenzio: né questa, né una che ci sta dentro.
                 Esame::Saltata => n.negati += u64::from(self.perimetro.radici().iter().any(|r| r.starts_with(&cartella))),
-                Esame::Negata => n.negati += 1,
-                Esame::Interrotta => return false,
+                Esame::Negata => {
+                    n.negati += 1;
+                    persa |= self.perimetro.radici_esterne().any(|r| r == cartella);
+                }
+                Esame::Interrotta => return Fine::Fermata,
             }
+            // Qualcosa non si è letto: può essersi staccato il disco. Si guarda subito, perché potrebbe tornare.
+            persa = persa || n.negati > prima && !self.radice_risponde(&cartella);
         }
-        true
+        if persa { Fine::RadicePersa } else { Fine::Intera }
+    }
+
+    /// Se la radice che contiene la cartella c'è ancora.
+    fn radice_risponde(&self, cartella: &Path) -> bool {
+        self.perimetro.radici_esterne().filter(|r| cartella.starts_with(r)).all(|r| fs::symlink_metadata(r).is_ok())
     }
 
     /// Le radici da cui cominciare. Delle altre cartelle gli attributi li dà l'elenco di chi le contiene.
@@ -436,6 +458,7 @@ mod tests {
 
     struct Fatta {
         finita: bool,
+        persa: bool,
         n: Contatori,
         /// Relativi alla cartella temporanea, con `/`, in ordine.
         file: Vec<String>,
@@ -476,7 +499,7 @@ mod tests {
             let base = risolto(base).unwrap().0;
             let (mut n, mut file) = (Contatori::default(), Vec::new());
             let visita = Visita { perimetro: p, attributi: a, onedrive: &OneDrive(vec![]), elenco, recenti: fra_due_giorni(), controllo: c };
-            let finita = visita.percorri(&mut n, &mut |cartella, trovati| {
+            let fine = visita.percorri(&mut n, &mut |cartella, trovati| {
                 assert!(!trovati.is_empty());
                 for t in trovati {
                     assert_eq!(t.percorso.parent(), Some(cartella));
@@ -485,7 +508,7 @@ mod tests {
             });
             file.sort();
             assert_eq!(n.file, file.len() as u64);
-            Fatta { finita, n, file }
+            Fatta { finita: fine != Fine::Fermata, persa: fine == Fine::RadicePersa, n, file }
         }
 
         fn visita(&self, a: &dyn Attributi) -> Fatta {
@@ -513,7 +536,7 @@ mod tests {
         let onedrive = OneDrive(vec![]);
         let visita = Visita { perimetro: &p, attributi: &AttributiVeri, onedrive: &onedrive, elenco: &elenco_vero, recenti: fra_due_giorni(), controllo: &sempre() };
         let mut trovati = Vec::new();
-        assert!(visita.percorri(&mut Contatori::default(), &mut |_, f| trovati.extend(f)));
+        assert_eq!(visita.percorri(&mut Contatori::default(), &mut |_, f| trovati.extend(f)), Fine::Intera);
         let [t] = &trovati[..] else { panic!("{}", trovati.len()) };
         assert_eq!(t.percorso, p.radici()[0].join("a.txt"));
         assert_eq!(t.byte, 7);
@@ -649,7 +672,7 @@ mod tests {
         let mut n = Contatori::default();
         let onedrive = OneDrive(vec![]);
         let visita = Visita { perimetro: &p, attributi: &AttributiVeri, onedrive: &onedrive, elenco: &elenco_vero, recenti: Recenti::nuovi(adesso, ore), controllo: &sempre() };
-        assert!(visita.percorri(&mut n, &mut |_, _| {}));
+        assert_eq!(visita.percorri(&mut n, &mut |_, _| {}), Fine::Intera);
         (n.file, n.recenti)
     }
 
@@ -690,6 +713,7 @@ mod tests {
         let a = Finti(|_: &Metadata| 0x400, |p: &Path| if si_chiama(p, "chiusa") { Err(negato()) } else { Ok(Reparse::Nessuno) });
         let f = prova.visita(&a);
         assert_eq!((f.finita, f.n, &f.file[..]), (true, attesi, &["r/a/x".to_owned(), "r/zeta/w".to_owned()][..]));
+        assert!(!f.persa, "la radice c'è");
         // Non si legge l'elenco.
         let elenco = |p: &Path| if si_chiama(p, "chiusa") { Err(negato()) } else { elenco_vero(p) };
         let f = prova.con(&prova.perimetro(&["r"], &[], &[]), &AttributiVeri, &sempre(), &elenco);
@@ -712,7 +736,10 @@ mod tests {
         fs::remove_dir_all(prova.dove("r")).unwrap();
         let f = prova.con(&p, &AttributiVeri, &sempre(), &elenco_vero);
         assert_eq!(f.file, ["s/b"]);
-        assert_eq!((f.finita, f.n), (true, Contatori { file: 1, cartelle: 1, negati: 1, ..Default::default() }));
+        assert_eq!((f.finita, f.persa, f.n), (true, true, Contatori { file: 1, cartelle: 1, negati: 1, ..Default::default() }));
+        // C'è, ma non si legge.
+        let chiusa = Finti(|_: &Metadata| 0, |p: &Path| if si_chiama(p, "s") { Err(io::ErrorKind::PermissionDenied.into()) } else { Ok(Reparse::Nessuno) });
+        assert!(prova.con(&prova.perimetro(&["s"], &[], &[]), &chiusa, &sempre(), &elenco_vero).persa);
     }
 
     /// L'elenco si rompe dopo la prima voce, che non è `.git`.
@@ -808,9 +835,10 @@ mod tests {
         let onedrive = OneDrive(vec![componenti(&p.radici()[0].join("variabile")).unwrap()]);
         let visita = Visita { perimetro: &p, attributi: &a, onedrive: &onedrive, elenco: &elenco_vero, recenti: fra_due_giorni(), controllo: &sempre() };
         let mut viste = Vec::new();
-        assert!(visita.percorri(&mut Contatori::default(), &mut |_, file| {
+        let fine = visita.percorri(&mut Contatori::default(), &mut |_, file| {
             viste.extend(file.iter().map(|t| (t.percorso.file_name().unwrap().to_str().unwrap().to_owned(), t.nuvola)));
-        }));
+        });
+        assert_eq!(fine, Fine::Intera);
         viste.sort_by(|a, b| a.0.cmp(&b.0));
         let attese = [Nuvola::No, Nuvola::No, Nuvola::Si, Nuvola::NonSiSa, Nuvola::Si, Nuvola::Si, Nuvola::Si];
         assert_eq!(viste, ["a", "b", "c", "d", "e", "f", "g"].map(str::to_owned).into_iter().zip(attese).collect::<Vec<_>>());

@@ -11,11 +11,14 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ### Added (I2: agente disco, pagina)
 - **Il motore dice di più** (`disco-protocollo`, `disco`; protocollo 2). Non si vede ancora niente, e il motore continua a leggere soltanto.
-  - **Cloud a tre stati**: di ogni file dice se sta in una cartella sincronizzata, se no, o se non si sa. Oltre alle cartelle di OneDrive riconosce quelle che Windows sa sincronizzate, SharePoint compreso, e quelle segnate a mano. Solo la risposta certa di Windows vale «no»: ogni errore vale «non si sa».
+  - **Cloud a tre stati**: di ogni file dice se sta in una cartella sincronizzata, se no, o se non si sa. Oltre alle cartelle di OneDrive riconosce quelle che Windows sa sincronizzate, SharePoint compreso, e quelle segnate a mano. Solo la risposta certa di Windows vale «no»: ogni errore vale «non si sa». Un servizio che Windows non riconosce, come alcune copie locali di Google Drive o Dropbox, risulta «no» finché non si segna la cartella a mano.
+  - **Serve Windows 10 versione 1709 o successiva**, per la domanda sul cloud: è scritto nel README.
   - **Solo dischi NTFS e ReFS**: le unità cloud che si presentano come dischi fissi si rifiutano, perché leggerle scaricherebbe tutto.
   - **Se una cartella fa rifiutare la richiesta si sa quale**: l'esito porta il suo posto nell'elenco, mai il percorso.
   - **La cartella dei dati è protetta**: dev'essere su un disco fisso, scritta per dove porta davvero e fuori da ciò che si legge. Se l'indice è un collegamento, anche fisico, il motore non ci scrive. Con la stessa cartella lavora un motore per volta.
-  - **L'indice dimentica i file spariti** dopo un giro completo, e oltre 256 MB si ricomincia da vuoto.
+  - **L'indice tiene solo i file visti** nell'ultimo giro completo: quelli spariti, e quelli di cartelle che non si guardano più, si dimenticano. Oltre 256 MB si ricomincia da vuoto.
+  - **Se un disco si stacca a metà giro** le altre cartelle si guardano lo stesso, ma il giro non risulta completo e l'indice non perde le impronte di quel disco.
+  - **Un antivirus che tocca per un attimo i file del motore non lo ferma**: riprova per un secondo prima di dire che ce n'è già un altro aperto.
   - **I doppioni portano l'impronta** del contenuto, e i file rimasti fuori dai tetti si contano a parte per doppioni e versioni.
   - **Dalla richiesta** arrivano anche le parole che indicano una versione (al posto di quelle di serie, italiane e inglesi) e le ore sotto cui un file è recente (24 di serie, almeno una).
 

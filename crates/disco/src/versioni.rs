@@ -8,6 +8,8 @@
 //! - una data da sola non è un segno: «elenco 2026-11-01» ed «elenco 2026-12-01» sono documenti diversi, come le
 //!   scansioni (`Scan_20261201`). Si toglie solo se prima di lei nel nome ce n'è un altro («documento v2 2026-12-29»).
 //!   Così non si vedono le versioni distinte solo dalla data;
+//! - documenti periodici che hanno anche un altro segno risultano invece versioni: «verbale def 2026-11-01» e «verbale
+//!   def 2026-12-01» danno tutti e due «verbale»;
 //! - una serie numerata («Figura (1)», «Figura (2)») non è fatta di versioni, ma se nella cartella c'è anche
 //!   «Figura», o «Figura v2», non si distingue dalle copie di un file ed esce tutta;
 //! - i file delle ultime 24 ore la [visita](crate::scorri) non li dà: il più recente di un gruppo può non essere

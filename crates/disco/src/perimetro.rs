@@ -130,11 +130,6 @@ impl Perimetro {
         componenti(cartella).is_some_and(|c| self.cloud.iter().any(|n| c.starts_with(n)))
     }
 
-    /// Se il percorso, già risolto, sta in una radice, anche in una cartella che non si legge.
-    pub(crate) fn sotto_le_radici(&self, p: &Path) -> bool {
-        componenti(p).is_some_and(|c| self.ammesse.iter().any(|a| c.starts_with(a)))
-    }
-
     /// Le radici da percorrere, già risolte: da usare al posto di quelle della richiesta.
     pub fn radici(&self) -> &[PathBuf] {
         &self.radici

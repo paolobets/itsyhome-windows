@@ -25,13 +25,14 @@ use std::fmt;
 use std::fs::{self, File};
 use std::io::{self, BufRead, BufReader, BufWriter, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
-use std::time::SystemTime;
+use std::thread;
+use std::time::{Duration, Instant, SystemTime};
 
 use disco_protocollo::Codice;
 use serde::{Deserialize, Serialize};
 
 use crate::impronte::{esadecimale, Impronta};
-use crate::perimetro::{risolto, Perimetro};
+use crate::perimetro::risolto;
 use crate::scorri::Trovato;
 use crate::sistema;
 
@@ -41,6 +42,8 @@ const TEMPORANEO: &str = "disco-indice.tmp";
 const BLOCCO: &str = "disco-motore.blocco";
 /// Un indice più grande si butta e si ricomincia: le righe che servono ci stanno, il resto si è accumulato.
 const BYTE_MASSIMI: u64 = 256 * 1024 * 1024;
+/// Quanto si insiste se il blocco è preso: un antivirus o una copia di riserva lo tengono per un attimo, un motore a lungo.
+const INSISTI: Duration = Duration::from_secs(1);
 /// Un percorso di Windows ha al più 32.767 caratteri: una riga più lunga non è nostra.
 const RIGA_MASSIMA: usize = 256 * 1024;
 /// Oltre non se ne aggiungono: quei file si rileggono a ogni giro. Da 458.753 voci la tabella raddoppierebbe
@@ -147,7 +150,7 @@ pub struct Blocco {
 }
 
 impl Blocco {
-    /// `MotoreGiaAperto` se ce l'ha un altro, `DatiNonScrivibili` se non si può creare.
+    /// `MotoreGiaAperto` se ce l'ha un altro, ancora dopo un secondo; `DatiNonScrivibili` se non si può creare.
     pub fn prendi(dati: &Path) -> Result<Self, Codice> {
         let percorso = dati.join(BLOCCO);
         // Aprire un collegamento creerebbe un file altrove.
@@ -156,7 +159,13 @@ impl Blocco {
         }
         let mut come = File::options();
         come.write(true).create(true).truncate(false);
-        Ok(Self { _aperto: da_solo(come, &percorso)? })
+        let da = Instant::now();
+        loop {
+            match da_solo(come.clone(), &percorso) {
+                Err(Codice::MotoreGiaAperto) if da.elapsed() < INSISTI => thread::sleep(Duration::from_millis(50)),
+                esito => return esito.map(|aperto| Self { _aperto: aperto }),
+            }
+        }
     }
 }
 
@@ -309,17 +318,17 @@ impl Indice {
     /// Riscrive l'indice senza le righe superate o illeggibili. Se non riesce resta quello di prima, buono.
     /// Le voci dei file spariti restano: un giro fermato può non aver visto tutto.
     pub fn chiudi(self) -> io::Result<()> {
-        self.chiudi_con(&|_, _| true)
+        self.chiudi_con(&|_| true)
     }
 
-    /// Come [`chiudi`](Self::chiudi), dopo un giro completo: toglie anche le voci dei file che stanno sotto le radici ma
-    /// non si sono visti. Così i loro nomi non restano scritti, e non rubano il posto a quelli nuovi. Se un file non si
-    /// è visto per un guasto passeggero, costa solo una rilettura.
-    pub fn chiudi_senza_spariti(self, p: &Perimetro) -> io::Result<()> {
-        self.chiudi_con(&|percorso, voce| voce.vista || !p.sotto_le_radici(Path::new(percorso)))
+    /// Come [`chiudi`](Self::chiudi), dopo un giro completo: tiene solo le voci dei file visti. Quelle dei file spariti, e
+    /// delle cartelle che la richiesta non ha più, non restano scritte coi loro nomi e non rubano il posto a quelle nuove.
+    /// Se un file non si è visto per un guasto passeggero, costa solo una rilettura.
+    pub fn chiudi_senza_spariti(self) -> io::Result<()> {
+        self.chiudi_con(&|voce| voce.vista)
     }
 
-    fn chiudi_con(self, resta: &dyn Fn(&str, &Voce) -> bool) -> io::Result<()> {
+    fn chiudi_con(self, resta: &dyn Fn(&Voce) -> bool) -> io::Result<()> {
         let (nuovo, percorso) = (self.dati.join(TEMPORANEO), self.dati.join(NOME));
         // Quello di un arresto. Si toglie, non si riapre: se fosse un collegamento si scriverebbe altrove.
         match fs::remove_file(&nuovo) {
@@ -334,13 +343,13 @@ impl Indice {
     }
 
     /// Copia in `nuovo` le righe che valgono e per cui `resta` dice sì, una volta ciascuna, e chiude l'indice vecchio.
-    fn riscrivi(mut self, nuovo: &Path, resta: &dyn Fn(&str, &Voce) -> bool) -> io::Result<()> {
+    fn riscrivi(mut self, nuovo: &Path, resta: &dyn Fn(&Voce) -> bool) -> io::Result<()> {
         let mut scritto = BufWriter::new(File::options().write(true).create_new(true).open(nuovo)?);
         self.file.rewind()?;
         righe_di(BufReader::new(&self.file), |riga| {
             let Some((percorso, voce)) = voce_da(riga) else { return Ok(()) };
             let chiave = chiave(&percorso);
-            if self.voci.get(&chiave).is_some_and(|v| v.dice_lo_stesso(&voce) && resta(&percorso, v)) {
+            if self.voci.get(&chiave).is_some_and(|v| v.dice_lo_stesso(&voce) && resta(v)) {
                 self.voci.remove(&chiave);
                 scritto.write_all(riga)?;
                 scritto.write_all(b"\n")?;
@@ -361,7 +370,6 @@ impl Indice {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::time::Duration;
 
     use crate::prove::{collega, data};
 
@@ -662,6 +670,14 @@ mod tests {
         assert_eq!(Blocco::prendi(t.path()).err(), Some(Codice::MotoreGiaAperto));
         drop(primo);
         drop(Blocco::prendi(t.path()).unwrap());
+        // Chi lo tiene per un attimo, come un antivirus, non è un altro motore.
+        let per_poco = Blocco::prendi(t.path()).unwrap();
+        let lascia = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(200));
+            drop(per_poco);
+        });
+        drop(Blocco::prendi(t.path()).unwrap());
+        lascia.join().unwrap();
         assert_eq!(fs::read(t.path().join(BLOCCO)).unwrap(), b"");
         assert_eq!(Blocco::prendi(&t.path().join("manca")).err(), Some(Codice::DatiNonScrivibili));
         // Un collegamento porterebbe a creare un file altrove.
