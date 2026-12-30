@@ -1565,12 +1565,11 @@ mod tests {
         for nome in a_meta {
             p.crea(nome, &[7; 6000]);
         }
-        let mut fuori = a_meta.len();
         #[cfg(windows)]
         for (nome, attributo) in [("nascosto", 0x2), ("di sistema", 0x4), ("tutti e due.exe", 0x6)] {
             crate::prove::con_attributi(&p.crea(nome, &[7; 6000]), attributo);
-            fuori += 1;
         }
+        let fuori = a_meta.len() + if cfg!(windows) { 3 } else { 0 };
         let e = scaricati(&p, p.richiesta(5000));
         assert_eq!((e.scaricati.len(), e.scaricati_fuori), (disco_protocollo::SCARICATI_MASSIMI, 0));
         assert_eq!((nomi_scaricati(&e)[0], nomi_scaricati(&e)[499]), ("499", "000"));
