@@ -787,3 +787,89 @@ Se compare «Collegamento Claude da aggiornare»: Impostazioni › Agenti › «
   - Uno scaricamento non riuscito aspetta ogni volta il doppio, fino a un giorno; un riavvio azzera l'attesa.
   - Se cento rilasci non stanno in 1 MB, isola ne chiede venti.
   - Se il file firmato di un rilascio manca, isola passa a quello sotto e dice quale ha scartato.
+
+---
+
+## F6 — Scala (codice fino a `0ebf993`)
+
+In breve: la Panoramica, la barra, le Impostazioni e il giro di benvenuto ora reggono più di otto moduli, così Documenti e Disco potranno entrare senza rifarli. Oggi si vedono: l'ordine dei moduli a scelta, Ctrl+0…6 e la quarta tessera dell'Orologio che si presta a chi ha qualcosa da dire.
+
+### Da provare
+
+**A. L'ordine dei moduli** (Impostazioni › Isola › «MODULI»)
+- [ ] Spostare un modulo con le frecce «Su» e «Giù», poi con Alt+↑ e Alt+↓: la selezione segue il modulo e la riga resta in vista. In cima e in fondo una delle due frecce si spegne.
+- [ ] L'ordine nuovo vale subito per carte, tessere, barra, ricerca e pillola, e resta dopo aver chiuso e riaperto isola.
+- [ ] Spostare un modulo spento: resta spento.
+- [ ] Con Narrator acceso: dopo ogni spostamento dice per esempio «Agenda, 3 di 8». L'annuncio viene da un testo invisibile, provato finora solo con le prove automatiche.
+- [ ] Confrontare `assistente.json` prima e dopo (farne una copia): cambia solo `moduli`, e non si perde nessuna voce.
+
+**B. Ctrl+0…6** (a pannello aperto)
+- [ ] Ctrl+0 porta alla Panoramica; da Ctrl+1 a Ctrl+6 ai moduli nell'ordine della barra. Provare anche col tastierino e con Bloc Maiusc.
+- [ ] Con AltGr, e con Ctrl+Maiusc+1 (che sulla tastiera italiana è «!»), non succede niente.
+- [ ] Mentre si scrive in una casella, nella ricerca o nel menu «⋯» non cambiano pagina.
+- [ ] **Con una richiesta di permesso aperta**: cambiano pagina, ma non consentono niente, e la selezione non finisce mai da sola su «Consenti».
+
+**C. La tessera in prestito** (Panoramica su «Orologio»)
+- [ ] Serve la quarta tessera calma (di serie è Casa) e un modulo senza tessera con qualcosa da guardare: per esempio un impegno dell'Agenda fra meno di 10 minuti. Aprendo il pannello, l'Agenda sta al quarto posto col segno «in prestito» e nella fascia si legge «Casa tornerà qui».
+- [ ] A pannello aperto le tessere non cambiano mai da sole.
+- [ ] Aprire la pagina dell'Agenda e tornare: la tessera è di nuovo di Casa. Chiudere e riaprire: l'Agenda non la riprende per lo stesso impegno, ma la riprende per uno nuovo arrivato a pannello chiuso.
+- [ ] «in prestito» › «Rimetti Casa»: la tessera torna subito. Un doppio clic non apre anche la pagina di Casa.
+- [ ] «in prestito» › «Tieni qui»: il segno sparisce, l'Agenda resta lì anche riaprendo, e in Impostazioni sta subito prima di Casa.
+- [ ] Una richiesta di permesso arrivata col menu «in prestito» aperto: Ctrl+Invio non consente finché il menu è aperto.
+- [ ] Se c'è uno schermo a tocco: dopo una scelta dal menu il primo tocco vale, tranne dove stava il menu.
+
+**D. Frecce e giro di benvenuto**
+- [ ] Nella Griglia ↑ e ↓ passano fra le due righe di carte.
+- [ ] Una richiesta di permesso vera durante il giro (menu «⋯» › «Giro di benvenuto»): il contenuto non scorre e chiusa la richiesta si torna al giro.
+- [ ] Il passo «Moduli» è uguale a prima.
+
+**E. La ricerca**
+- [ ] Premere Tab, poi clic su «Cerca» e scrivere: le lettere finiscono nel campo. Lo stesso dopo un clic sul muto a ricerca aperta.
+- [ ] A ricerca aperta, un clic in barra su «Panoramica» o «Tutte le app» la chiude.
+- [ ] Una richiesta di permesso vera a ricerca aperta la chiude, e la selezione non va da sola su «Consenti».
+- [ ] Con Narrator, nell'Orologio e a ricerca aperta: «Tutte le app» chiude il velo.
+
+**F. Le impostazioni di prima**
+- [ ] Al primo avvio dopo F6 non si è perso niente: moduli spenti, collegamenti, Casa, Google e Claude come prima.
+
+### Da sapere
+- **Pagine di carte e «Tutte le app» nella barra oggi non si vedono**: i moduli sono 8 e quelli con una pagina 6. Le provano i test con moduli finti; dal vivo si vedranno con i prossimi due moduli. Allora andranno guardati anche lo scivolo col touchpad, che continua per inerzia, e due difetti d'aspetto durante lo scivolo: l'anello della selezione tagliato in alto e gli angoli delle carte sotto una richiesta.
+- **Il PC può prendere in prestito la tessera** solo con la batteria sotto il 10 %. **Mail e Musica oggi mai**: i loro avvisi non sono abbastanza urgenti.
+- Il pulsante d'azione della tessera ospite (per l'Agenda «Apri») non conta come «l'ho guardato»: conta aprire la pagina o toccare la tessera.
+- Se si accende o si spegne un modulo, la selezione nel pannello resta sul posto e non segue il modulo. Se invece lo si sposta, lo segue.
+- A ricerca aperta e con la selezione su una scheda della barra, spegnere o spostare un modulo dalle Impostazioni può togliere la tastiera al campo: basta un clic nel campo. È raro e non tocca i permessi.
+- Se nel file lo stesso modulo è scritto due volte, vale la prima voce e l'altra si perde al primo salvataggio, come prima di F6.
+- Le modifiche fatte a mano al file mentre isola è aperta si perdono al salvataggio dopo, come prima di F6.
+- **Memoria e processore**: a riposo F6 non costa niente (9,11 MB prima e dopo, processore sotto lo 0,03 %). A pannello aperto la memoria è uguale entro il rumore (circa 16 MB) e il processore 0,07 % prima e dopo, ma una delle due corse di F6 è salita allo 0,55 % col PC occupato al 90 %: la causa non è accertata, servono altre corse.
+
+### Da decidere
+1. **La Griglia col settimo modulo con pagina**: non ha una scheda nella barra né «Tutte le app» (che c'è solo con l'Orologio); ci si arriva dalla sua carta, dalla ricerca e dalla pillola. Va bene, o la mettiamo anche lì?
+2. **Un ordine solo anche per la pillola**: chi sta più in alto passa davanti a parità di urgenza. Va bene, o serve un ordine a parte?
+3. **Non costruiti** perché non richiesti qui: trascinare le righe, scegliere quali moduli stanno in Panoramica o nella pillola, un «Gestisci i moduli» dentro la griglia. Ne serve qualcuno?
+4. **Con 7 o 8 moduli** la frase nella fascia dell'Orologio («Niente ti aspetta») può sparire per fare posto ai moduli. Va bene?
+5. **Il PC ospite con la batteria quasi scarica**: si tiene?
+
+### Decisioni prese a nome di Paolo (da confermare)
+- **D1–D16 del piano** (tra parentesi il costo se è sbagliata):
+  - D1: Tab resta nella pagina di carte mostrata, le frecce passano a quella dopo (costo: una regola).
+  - D2: la Panoramica si apre a pagina 1; con Backspace si ritrova la pagina lasciata (costo: una riga).
+  - D3: il trascinamento volta pagina al rilascio, da 60 px in su; uno scatto di rotellina è una pagina (costo: si aggiunge lo spostamento dal vivo).
+  - D4: nei 280 ms del cambio pagina clic, Invio e «tieni premuto» non valgono (costo: un clic velocissimo va ripetuto).
+  - D5: «Tutte le app» nella barra solo con l'Orologio e oltre 6 moduli con pagina (costo: vedi «Da decidere», 1).
+  - D6: Ctrl+1…6 segue la barra, quindi l'ordine scelto (costo: una condizione).
+  - D7: l'ordine sta nel gruppo «MODULI»; Agenti, Casa, PC e Collegamenti restano sempre accesi, perché spegnere Agenti spegnerebbe i permessi (costo: si sposta un gruppo).
+  - D8: le parti non costruite (costo: qualche ora ciascuna; vedi «Da decidere», 3).
+  - D9: un ordine solo per tutto, applicato subito (costo: un secondo ordine per la pillola).
+  - D10: cede il posto solo chi è calmo o vuoto; prende il posto il più urgente (costo: una condizione).
+  - D11: «in prestito» sta al posto della parola dello stato, nel suo colore, ed è anche il pulsante del menu; niente clic destro (costo: si aggiunge un gesto).
+  - D12: aperta la pagina dell'ospite il prestito finisce, e non torna finché non c'è qualcosa di nuovo (costo: un avviso già visto resta nella fascia).
+  - D13: «Tieni qui» mette l'ospite subito prima di chi ha ceduto, nell'ordine salvato (costo: cambia anche la barra).
+  - D14: chi ha ceduto sta sempre per primo nella fascia (costo: un posto in meno per gli altri).
+  - D15: le voci di `moduli` senza id si conservano, in fondo (costo: nullo).
+  - D16: nel giro, oltre 4 interruttori le righe si abbassano; dal sesto l'elenco scorre (costo: nullo oggi).
+- **Decise durante il lavoro**:
+  - Tornando a pagina 1 dalla scheda, da «Tutte le app» o all'apertura la pagina cambia di colpo, senza scivolare (costo: una chiamata).
+  - Un modulo già guardato torna «nuovo» anche se si calma a pannello chiuso (costo: nessuno trovato).
+  - Il testo sotto «MODULI» dice che contano solo i moduli accesi; nel piano non c'era (costo: nessuno).
+  - Con più di 8 moduli, spegnerne uno nell'istante in cui si preme una carta può aprire quella accanto (costo: un clic).
+  - Il secondo clic di un doppio clic è ignorato dove stava il menu del prestito, finché il puntatore non si sposta di 4 px (costo: una soglia).

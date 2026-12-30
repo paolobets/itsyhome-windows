@@ -5,7 +5,7 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ---
 
-## [Unreleased] — v3 «assistente isola» (ramo `v3-assistente`: milestone M1, M2 e M3 e le fette dopo, fino a H4; nessun rilascio ancora)
+## [Unreleased] — v3 «assistente isola» (ramo `v3-assistente`: milestone M1, M2 e M3 e le fette dopo, fino a F6; nessun rilascio ancora)
 
 > **Nota sul trasporto di M3.** Le sezioni «Task 1», «Task 2», «Task 4», «Task 6» e «Task 7» qui sotto raccontano il primo giro, con hook HTTP su `127.0.0.1`, porta, codice segreto, variabile `ISOLA_HOOK_TOKEN`, `assistente --barra-stato` e «Rigenera il codice». **Nulla di tutto ciò è mai stato rilasciato**: i Task 7A/7B (18/11) lo hanno sostituito con l'aiutante `isola-hook.exe` e un tubo con nome riservato all'utente (spec M3 §10). Le sezioni restano come storia.
 
@@ -28,6 +28,11 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 - **Ritocchi dopo la revisione finale**: un clic in barra su «Panoramica» o «Tutte le app» chiude sempre la ricerca, anche se si era già lì. Con la ricerca aperta, un avviso che arriva o un modulo che si calma non le tolgono più la tastiera; un permesso la chiude, come prima. Le lettere restano nel campo anche dopo Tab e un clic su «Cerca», dopo un clic sul muto o se sparisce il pulsante che aveva il fuoco. «Tutte le app» premuta da Narrator chiude la ricerca. Un modulo spento esce subito dai risultati. In Impostazioni › Isola il testo sotto «MODULI» dice che contano solo i moduli accesi. Nel giro di benvenuto con sei moduli, se la rotella porta fuori vista la riga scelta, la tastiera continua a funzionare e con Spazio o Invio la riga torna in vista; la barretta sta un po' più a destra.
 - **Le voci di `moduli` senza id non si perdono più** quando si sposta o si spegne un modulo: vanno in fondo all'elenco.
 - **Un modulo fuori dalla barra si apre lo stesso** dalla sua carta, dalla fascia, dalla ricerca, dalla Coda e dalla pillola. Le righe della Coda non portano più alla pagina di un modulo spento.
+
+### Changed (F6, chiusura: misure)
+Pannello chiuso o aperto fermo sulla Panoramica, Claude collegato nella configurazione finta, nessuna sessione. Corse di circa 75 secondi, medie dal secondo 10. BASE è `88bd9cc`, prima di F6; F6 è `0ebf993`.
+- **A riposo F6 non costa niente**: 2 corse per versione, RAM privata BASE **9,11 MB**, F6 **9,11 MB**; CPU media 0,026 % e 0,008 %. Dentro le soglie di +0,2 MB e 0,05 %.
+- **A pannello aperto la misura è parziale.** BASE, 218 corse: 16,12 MB e 0,066 % (la soglia di 0,05 % era già superata prima di F6). F6, 2 sole corse: 15,96 MB con 0,067 %, e 16,39 MB con 0,551 %. La seconda ha scatti fino al 5 % ed è uscita col PC occupato al 90 %; la causa non è accertata. Altre corse sono da fare.
 
 ### Added (H4: rilascio d'emergenza)
 - **Se la chiave di firma viene rubata**, `isola-firma` può firmare con la vecchia una sola versione esatta, scritta in `passaggio.rs` (di norma vuoto), mentre `chiavi.rs` ha già solo la nuova. Isola non ne sa niente. I passi sono in `docs/RILASCIO.md`.
