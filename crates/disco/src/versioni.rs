@@ -272,7 +272,7 @@ mod tests {
 
     /// Un file inventato, modificato `ore` dopo [`data`]. Le barre dritte valgono su tutti i sistemi.
     fn file(percorso: &str, byte: u64, ore: u64) -> Trovato {
-        Trovato { percorso: percorso.into(), byte, modificato: data() + Duration::from_secs(ore * 3600), nuvola: Nuvola::No }
+        Trovato { percorso: percorso.into(), byte, modificato: data() + Duration::from_secs(ore * 3600), nuvola: Nuvola::No, nascosto: false }
     }
 
     /// File tutti di dimensioni diverse, il primo è il più recente.

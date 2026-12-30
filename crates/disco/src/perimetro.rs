@@ -68,6 +68,8 @@ impl Perimetro {
     /// Lo stesso per una radice dentro un repository git: `.git` le sta sopra, e visitandola non si
     /// vedrebbe. `esiste` (`sistema::esiste`) si chiede solo per i `.git` delle cartelle sopra le radici, per
     /// dove portano; se non si può sapere, si rifiuta. La radice di un repository invece passa: la salta la visita.
+    /// Una cartella degli scaricati no, nemmeno se il repository è lei: di lei si chiede anche il suo `.git`, e quelli
+    /// fino alla radice.
     pub fn nuovo(
         r: &Richiesta,
         sistema: &[PathBuf],
@@ -103,14 +105,16 @@ impl Perimetro {
             return Err(no(None));
         }
         // Vale anche per una radice che è `.git` o ci sta dentro: `.git` è allora una delle cartelle sopra, o lei stessa.
-        let in_un_repository = |e: &Esaminata| e.percorso.ancestors().skip(1).any(|sopra| !matches!(esiste(&sopra.join(".git")), Ok(false)));
-        if let Some((quale, _)) = radici.iter().find(|(_, e)| in_un_repository(e)) {
+        let repository = |c: &Path| !matches!(esiste(&c.join(".git")), Ok(false));
+        if let Some((quale, _)) = radici.iter().find(|(_, e)| e.percorso.ancestors().skip(1).any(repository)) {
             return Err(no(Some(*quale)));
         }
         let (radici, ammesse) = radici.into_iter().map(|(_, e)| (e.percorso, e.vera)).unzip();
         let mut p = Self { radici, ammesse, vietate, cloud, scaricati: Vec::new() };
         for (quale, e) in esamina_tutte(&r.scaricati, Quale::Scaricati)? {
-            if e.vietata_da(&p.vietate) || !p.cartella_ammessa(&e.percorso) {
+            // Sopra la radice si è già guardato.
+            let mut fino_alla_radice = e.percorso.ancestors().take_while(|c| p.cartella_ammessa(c));
+            if e.vietata_da(&p.vietate) || !p.cartella_ammessa(&e.percorso) || fino_alla_radice.any(repository) {
                 return Err(no(Some(quale)));
             }
             p.scaricati.push(e.vera);
@@ -430,7 +434,7 @@ mod tests {
     fn errore_dice_quale_cartella() {
         let t = tempfile::tempdir().unwrap();
         let base = crate::prove::vera(t.path());
-        for c in ["a", "a/no", "b", "repo/.git", "repo/sotto", "riservata"] {
+        for c in ["a", "a/no", "b", "repo/.git", "repo/sotto", "riservata", "a/dentro/.git", "a/dentro/x/y"] {
             std::fs::create_dir_all(base.join(c)).unwrap();
         }
         let testo = |c: &str| c.split('/').fold(base.clone(), |p, s| p.join(s)).to_str().unwrap().to_owned();
@@ -455,9 +459,24 @@ mod tests {
         assert_eq!(rifiuto(&["a", "b"], &["a/no"], &["b"]), None);
         // Gli scaricati stanno in ciò che si legge: una radice, o una sua sottocartella.
         assert_eq!(rifiuto_con(&["a", "b"], &[], &[], &["a/no", "b"]), None);
-        for (no, escluse) in [("repo", &[][..]), ("manca", &[]), ("a/no", &["a/no"]), ("riservata", &[])] {
+        for (no, escluse) in [("b", &[][..]), ("manca", &[]), ("a/no", &["a/no"]), ("riservata", &[])] {
             assert_eq!(rifiuto_con(&["a"], escluse, &[], &["a", no]), Some(Some(Quale::Scaricati(1))), "{no}");
         }
+        // In un repository la visita non entra: resterebbero vuoti senza dire perché. Anche se il repository è una radice.
+        for no in ["a/dentro", "a/dentro/x", "a/dentro/x/y", "repo", "repo/sotto"] {
+            assert_eq!(rifiuto_con(&["a", "repo"], &[], &[], &["a", no]), Some(Some(Quale::Scaricati(1))), "{no}");
+        }
+        // Se non si sa, non va bene; e si chiede solo dentro ciò che si legge.
+        let chiesti = std::cell::RefCell::new(Vec::new());
+        let nota = |p: &Path| {
+            chiesti.borrow_mut().push(p.to_path_buf());
+            if p.starts_with(base.join("a")) { Err(io::ErrorKind::PermissionDenied.into()) } else { Ok(false) }
+        };
+        let r = Richiesta { scaricati: testi(&["a/dentro/x"]), ..richiesta(&[&testo("a")], &[]) };
+        let e = Perimetro::nuovo(&r, &[], |_| true, crate::sistema::percorso_risolto, nota, ntfs).err();
+        assert_eq!(e, Some(Rifiuto { codice: Codice::RadiceRifiutata, quale: Some(Quale::Scaricati(0)) }));
+        let sopra = base.join("a").ancestors().skip(1).count();
+        assert_eq!(chiesti.take()[sopra..], [base.join("a").join("dentro").join("x").join(".git")]);
 
         let guasto = |p: &Path| if p.ends_with("riservata") { Err(io::ErrorKind::PermissionDenied.into()) } else { crate::sistema::percorso_risolto(p) };
         let e = Perimetro::nuovo(&richiesta(&[&testo("a")], &[]), &[base.join("riservata")], |_| true, guasto, |_| Ok(false), ntfs).err();

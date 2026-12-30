@@ -63,7 +63,8 @@ pub struct Richiesta {
     #[serde(default = "ore")]
     pub ore_recente: u32,
     /// Le cartelle dei file scaricati («Download»): ognuna dev'essere una delle radici o starci dentro, e non essere
-    /// esclusa. Contano solo i file direttamente lì, non quelli nelle sottocartelle. Dentro un repository git non si guarda.
+    /// esclusa. Contano solo i file direttamente lì, non quelli nelle sottocartelle. Una che è un repository
+    /// git (con `.git`), o ci sta dentro, si rifiuta: lì non si legge, e sembrerebbe vuota.
     #[serde(default)]
     pub scaricati: Vec<String>,
 }
@@ -144,8 +145,12 @@ pub struct Esito {
     /// I file delle cartelle degli scaricati, i più pesanti per primi: al più [`SCARICATI_MASSIMI`], di ogni dimensione.
     /// Mai quelli modificati nelle ultime 24 ore, anche se [`Richiesta::ore_recente`] è meno. Se il giro si è fermato può
     /// mancarne qualcuno.
+    ///
+    /// Non ci sono nemmeno i file nascosti o di sistema, né gli scaricamenti a metà (`.crdownload`, `.part`, `.partial`,
+    /// `.download`, `.opdownload`). Si tolgono prima del tetto e non hanno un contatore loro: stanno in
+    /// [`Contatori::file`] come ogni file letto, e possono essere fra i doppioni.
     pub scaricati: Vec<Scaricato>,
-    /// Quanti restano fuori per [`SCARICATI_MASSIMI`].
+    /// Quanti restano fuori per [`SCARICATI_MASSIMI`], e solo per quello.
     pub scaricati_fuori: u64,
     pub contatori: Contatori,
 }
@@ -157,12 +162,12 @@ pub struct Scaricato {
     pub file: VoceFile,
     /// Da dove viene, se Windows lo sa: solo il nome del sito («www.example.com»), mai l'indirizzo.
     pub sito: Option<String>,
-    /// Se è un programma o un pacchetto che dice nome e versione. `None` anche se un altro programma lo tiene aperto.
+    /// Se è un `.exe` che dice nome e versione. `None` anche se un altro programma lo tiene aperto, e per ogni `.msi`: non si leggono.
     pub installer: Option<Installer>,
 }
 
-/// Come si dichiara un `.exe` (`ProductName` e `ProductVersion` delle sue risorse) o un `.msi` (le proprietà con gli
-/// stessi nomi). Lo scrive chi ha fatto il file: non è una prova di chi sia.
+/// Come si dichiara un `.exe`: `ProductName` e `ProductVersion` delle sue risorse. Lo scrive chi ha fatto il file: non è
+/// una prova di chi sia. Ognuno ha da 1 a 128 caratteri, senza quelli di controllo, di fine riga e di direzione del testo.
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Installer {
     pub nome: String,
@@ -219,7 +224,8 @@ pub struct Contatori {
     /// aprirebbe come un altro, un tag sconosciuto, una cartella che ora sta altrove. Anche ogni radice saltata.
     pub negati: u64,
     /// File saltati perché modificati nelle ultime [`Richiesta::ore_recente`] ore. Se sono meno di 24, anche quelli che
-    /// mancano dagli scaricati perché delle ultime 24: questi stanno pure in `file`.
+    /// mancano dagli scaricati perché delle ultime 24: questi stanno pure in `file`. Mai i nascosti, quelli di sistema e gli
+    /// scaricamenti a metà che la visita non ha saltato.
     pub recenti: u64,
     /// File cambiati o spariti mentre si leggevano.
     pub cambiati: u64,
@@ -550,7 +556,7 @@ mod tests {
         solo_contatori(&esito(), "6421");
         solo_contatori(&esito(), "5309");
         solo_contatori(&esito(), "3187");
-        solo_contatori(&richiesta(), "3");
+        solo_contatori(&richiesta(), "scaricati: 3");
         solo_contatori(&scaricato(), "7351");
         solo_contatori(&scaricato(), "true");
         solo_contatori(&voce(), "NonSiSa");

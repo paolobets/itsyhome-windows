@@ -1553,6 +1553,31 @@ mod tests {
         assert_eq!((nomi_scaricati(&e)[0], nomi_scaricati(&e)[499]), ("500", "001"));
     }
 
+    /// Nascosti, di sistema e scaricamenti a metà non sono fra gli scaricati e non rubano posti, nemmeno i più pesanti. Sono
+    /// file come gli altri per i doppioni e per i contatori.
+    #[test]
+    fn nascosti_e_a_meta_fuori() {
+        let p = Prova::nuova();
+        for n in 0..disco_protocollo::SCARICATI_MASSIMI {
+            p.crea(&format!("{n:03}"), &vec![7; n + 1]);
+        }
+        let a_meta = ["a.crdownload", "B.CRDOWNLOAD", "c.part", "d.partial", "e.Download", "f.opdownload"];
+        for nome in a_meta {
+            p.crea(nome, &[7; 6000]);
+        }
+        let mut fuori = a_meta.len();
+        #[cfg(windows)]
+        for (nome, attributo) in [("nascosto", 0x2), ("di sistema", 0x4), ("tutti e due.exe", 0x6)] {
+            crate::prove::con_attributi(&p.crea(nome, &[7; 6000]), attributo);
+            fuori += 1;
+        }
+        let e = scaricati(&p, p.richiesta(5000));
+        assert_eq!((e.scaricati.len(), e.scaricati_fuori), (disco_protocollo::SCARICATI_MASSIMI, 0));
+        assert_eq!((nomi_scaricati(&e)[0], nomi_scaricati(&e)[499]), ("499", "000"));
+        assert_eq!(e.doppioni.iter().map(|g| g.file.len()).collect::<Vec<_>>(), [fuori]);
+        assert_eq!((e.contatori.file, e.contatori.recenti), ((disco_protocollo::SCARICATI_MASSIMI + fuori) as u64, 0));
+    }
+
     /// Non sta fra le radici: non si legge in silenzio, e si dice quale.
     #[test]
     fn scaricati_fuori_dalle_radici() {

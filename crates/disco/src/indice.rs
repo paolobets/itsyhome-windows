@@ -42,7 +42,7 @@ const TEMPORANEO: &str = "disco-indice.tmp";
 const BLOCCO: &str = "disco-motore.blocco";
 /// Un indice più grande si butta e si ricomincia: le righe che servono ci stanno, il resto si è accumulato.
 const BYTE_MASSIMI: u64 = 256 * 1024 * 1024;
-/// Quanto si insiste se il blocco è preso: un antivirus o una copia di riserva lo tengono per un attimo, un motore a lungo.
+/// Quanto si insiste se il blocco o l'indice è preso: un antivirus o una copia di riserva lo tengono per un attimo, un motore a lungo.
 const INSISTI: Duration = Duration::from_secs(1);
 /// Un percorso di Windows ha al più 32.767 caratteri: una riga più lunga non è nostra.
 const RIGA_MASSIMA: usize = 256 * 1024;
@@ -159,24 +159,30 @@ impl Blocco {
         }
         let mut come = File::options();
         come.write(true).create(true).truncate(false);
-        let da = Instant::now();
-        loop {
-            match da_solo(come.clone(), &percorso) {
-                Err(Codice::MotoreGiaAperto) if da.elapsed() < INSISTI => thread::sleep(Duration::from_millis(50)),
-                esito => return esito.map(|aperto| Self { _aperto: aperto }),
-            }
+        insisti(|| da_solo(come.clone(), &percorso), |e| *e == Codice::MotoreGiaAperto).map(|aperto| Self { _aperto: aperto })
+    }
+}
+
+/// Riprova per al più [`INSISTI`] finché l'errore è `passeggero`.
+fn insisti<T, E>(mut prova: impl FnMut() -> Result<T, E>, passeggero: impl Fn(&E) -> bool) -> Result<T, E> {
+    let da = Instant::now();
+    loop {
+        match prova() {
+            Err(e) if passeggero(&e) && da.elapsed() < INSISTI => thread::sleep(Duration::from_millis(50)),
+            esito => return esito,
         }
     }
+}
+
+/// `ERROR_SHARING_VIOLATION`: un altro programma lo tiene aperto. Altrove aprire un file non lo toglie a nessuno.
+fn in_uso(e: &io::Error) -> bool {
+    cfg!(windows) && e.raw_os_error() == Some(32)
 }
 
 #[cfg(windows)]
 fn da_solo(mut come: fs::OpenOptions, percorso: &Path) -> Result<File, Codice> {
     use std::os::windows::fs::OpenOptionsExt;
-    const ERROR_SHARING_VIOLATION: i32 = 32;
-    come.share_mode(0).open(percorso).map_err(|e| match e.raw_os_error() {
-        Some(ERROR_SHARING_VIOLATION) => Codice::MotoreGiaAperto,
-        _ => Codice::DatiNonScrivibili,
-    })
+    come.share_mode(0).open(percorso).map_err(|e| if in_uso(&e) { Codice::MotoreGiaAperto } else { Codice::DatiNonScrivibili })
 }
 
 /// Altrove la condivisione non si toglie aprendo: si prende un blocco sul file.
@@ -228,9 +234,9 @@ impl fmt::Debug for Indice {
 impl Indice {
     /// Apre l'indice della cartella `dati`, che deve esistere, o ne comincia uno. Le righe illeggibili si
     /// ignorano: costano solo una rilettura. Uno oltre [`BYTE_MASSIMI`] si butta. `DatiNonScrivibili` se lì non si può
-    /// scrivere, o se il file dell'indice è un collegamento, anche fisico.
+    /// scrivere, se il file dell'indice è un collegamento, anche fisico, o se un altro programma lo tiene per più di un secondo.
     pub fn apri(dati: &Path) -> Result<Self, Codice> {
-        Self::da(dati, VOCI_MASSIME).map_err(|_| Codice::DatiNonScrivibili)
+        insisti(|| Self::da(dati, VOCI_MASSIME), in_uso).map_err(|_| Codice::DatiNonScrivibili)
     }
 
     fn da(dati: &Path, massime: usize) -> io::Result<Self> {
@@ -376,7 +382,7 @@ mod tests {
     const CAMBIO: Option<i64> = Some(5);
 
     fn file(nome: &str, byte: u64, modificato: SystemTime) -> Trovato {
-        Trovato { percorso: Path::new(r"C:\dati").join(nome), byte, modificato, nuvola: disco_protocollo::Nuvola::No }
+        Trovato { percorso: Path::new(r"C:\dati").join(nome), byte, modificato, nuvola: disco_protocollo::Nuvola::No, nascosto: false }
     }
 
     fn righe(t: &Path) -> Vec<String> {
@@ -685,6 +691,30 @@ mod tests {
         fs::create_dir(t.path().join("altrove")).unwrap();
         collega(&t.path().join(BLOCCO), &t.path().join("altrove"));
         assert_eq!(Blocco::prendi(t.path()).err(), Some(Codice::DatiNonScrivibili));
+    }
+
+    /// Un antivirus che tiene l'indice per un attimo non ferma il giro; se lo tiene a lungo non si può scrivere.
+    #[cfg(windows)]
+    #[test]
+    fn indice_in_uso_per_poco() {
+        let t = tempfile::tempdir().unwrap();
+        drop(Indice::apri(t.path()).unwrap());
+        let tieni = || std::os::windows::fs::OpenOptionsExt::share_mode(File::options().read(true), 0).open(t.path().join(NOME)).unwrap();
+        let per_poco = tieni();
+        let lascia = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(200));
+            drop(per_poco);
+        });
+        drop(Indice::apri(t.path()).unwrap());
+        lascia.join().unwrap();
+        let _a_lungo = tieni();
+        let da = Instant::now();
+        assert_eq!(Indice::apri(t.path()).err(), Some(Codice::DatiNonScrivibili));
+        assert!(da.elapsed() >= INSISTI);
+        // Un altro errore si dice subito.
+        let da = Instant::now();
+        assert_eq!(Indice::apri(&t.path().join("manca")).err(), Some(Codice::DatiNonScrivibili));
+        assert!(da.elapsed() < INSISTI);
     }
 
     #[cfg(unix)]

@@ -29,6 +29,9 @@ use crate::sistema::{self, Reparse};
 /// `FILE_ATTRIBUTE_REPARSE_POINT`: c'è un tag da guardare.
 pub(crate) const PUNTO_DI_ANALISI: u32 = 0x400;
 
+/// `FILE_ATTRIBUTE_HIDDEN` o `FILE_ATTRIBUTE_SYSTEM`.
+const NASCOSTO: u32 = 0x2 | 0x4;
+
 /// Quali file sono recenti: modificati da poco, possono essere ancora in lavorazione.
 #[derive(Debug, Clone, Copy)]
 pub struct Recenti {
@@ -60,6 +63,8 @@ pub struct Trovato {
     pub modificato: SystemTime,
     /// Se sta in una cartella sincronizzata nel cloud.
     pub nuvola: Nuvola,
+    /// Nascosto o di sistema, per Windows: si confronta come gli altri, ma non è uno scaricato.
+    pub nascosto: bool,
 }
 
 impl fmt::Debug for Trovato {
@@ -361,7 +366,7 @@ impl Visita<'_> {
                     }
                 }
             }
-            file.push(Trovato { percorso, byte: dati.len(), modificato, nuvola: *nuvola.get_or_init(|| self.nuvola(cartella)) });
+            file.push(Trovato { percorso, byte: dati.len(), modificato, nuvola: *nuvola.get_or_init(|| self.nuvola(cartella)), nascosto: attributi & NASCOSTO != 0 });
         }
         if pezzi == [true; 3] {
             return Esame::Saltata;
@@ -904,7 +909,7 @@ mod tests {
 
     #[test]
     fn debug_senza_percorsi() {
-        let t = Trovato { percorso: "segreto.pdf".into(), byte: 7351, modificato: SystemTime::UNIX_EPOCH, nuvola: Nuvola::Si };
+        let t = Trovato { percorso: "segreto.pdf".into(), byte: 7351, modificato: SystemTime::UNIX_EPOCH, nuvola: Nuvola::Si, nascosto: false };
         for testo in [format!("{t:?}"), format!("{t:#?}")] {
             assert!(!testo.contains("segreto") && testo.contains("7351"), "{testo}");
         }

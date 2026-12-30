@@ -25,7 +25,7 @@ use std::process::{Child, Command, Stdio};
 use std::sync::mpsc::{self, RecvTimeoutError};
 use std::time::{Duration, Instant, SystemTime};
 
-use disco_protocollo::{evento_da_riga, riga_da_comando, Comando, Esito, Evento, Richiesta, FILE_PER_GRUPPO, ORE_RECENTE};
+use disco_protocollo::{evento_da_riga, riga_da_comando, Comando, Esito, Evento, Richiesta, FILE_PER_GRUPPO, ORE_RECENTE, SCARICATI_MASSIMI};
 use windows_sys::Win32::System::ProcessStatus::{K32GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS};
 
 const MEMORIA_MASSIMA: usize = 150 * 1024 * 1024;
@@ -33,6 +33,9 @@ const MEMORIA_MASSIMA: usize = 150 * 1024 * 1024;
 const ATTESA: Duration = Duration::from_secs(15 * 60);
 /// Quante impronte tiene l'indice: `VOCI_MASSIME` in `indice.rs`.
 const INDICE_PIENO: usize = 450_000;
+
+/// Quanti file nella cartella degli scaricati, oltre a quelli del caso: finti programmi, ognuno col suo sito.
+const SCARICATI: usize = 2_000;
 
 struct Caso {
     file: usize,
@@ -80,7 +83,11 @@ fn nome(n: usize) -> String {
 /// Quanti file creare o togliere insieme: con l'antivirus uno per volta sarebbe lentissimo.
 const INSIEME: usize = 8;
 
+/// Da `c.file` in poi sono gli scaricati.
 fn percorso(radice: &Path, c: &Caso, n: usize) -> PathBuf {
+    if n >= c.file {
+        return radice.join("scaricati").join(nome(n)).with_extension("exe");
+    }
     radice.join(format!("cartella {:03}", n / c.per_cartella)).join(nome(n))
 }
 
@@ -88,7 +95,7 @@ fn insieme(c: &Caso, fai: impl Fn(usize) + Sync) {
     let fai = &fai;
     std::thread::scope(|s| {
         for parte in 0..INSIEME {
-            s.spawn(move || (parte..c.file).step_by(INSIEME).for_each(fai));
+            s.spawn(move || (parte..c.file + SCARICATI).step_by(INSIEME).for_each(fai));
         }
     });
 }
@@ -99,9 +106,16 @@ fn crea_file(radice: &Path, c: &Caso) {
     for inizio in (0..c.file).step_by(c.per_cartella) {
         fs::create_dir(percorso(radice, c, inizio).parent().unwrap()).unwrap();
     }
+    fs::create_dir(radice.join("scaricati")).unwrap();
     insieme(c, |n| {
-        let mut f = File::create_new(percorso(radice, c, n)).unwrap();
+        let p = percorso(radice, c, n);
+        let mut f = File::create_new(&p).unwrap();
         f.write_all(b"x").unwrap();
+        if n >= c.file {
+            let mut zona = p.into_os_string();
+            zona.push(":Zone.Identifier");
+            fs::write(zona, "[ZoneTransfer]\r\nZoneId=3\r\nHostUrl=https://scaricamenti.inventati.example/x\r\n").unwrap();
+        }
         f.set_modified(vecchia).unwrap();
     });
 }
@@ -136,7 +150,7 @@ fn misura(c: Caso) {
     crea_file(&file, &c);
     crea_indice(&dati, c.voci);
     let lunghezza = percorso(&file, &c, 0).as_os_str().len();
-    println!("{} file, {} per cartella, {} voci: creati in {:.0?}, percorsi di circa {lunghezza} caratteri", c.file, c.per_cartella, c.voci, da.elapsed());
+    println!("{} file e {SCARICATI} scaricati, {} per cartella, {} voci: creati in {:.0?}, percorsi di circa {lunghezza} caratteri", c.file, c.per_cartella, c.voci, da.elapsed());
 
     let exe = esempio();
     let costruito = fs::metadata(&exe).unwrap().modified().unwrap().elapsed().unwrap_or_default();
@@ -164,7 +178,7 @@ fn misura(c: Caso) {
         cloud: vec![],
         parole_versione: vec![],
         ore_recente: ORE_RECENTE,
-        scaricati: vec![],
+        scaricati: vec![testo(&file.join("scaricati"))],
     });
     // Lo stdin resta aperto fino alla fine: chiuderlo interromperebbe il giro.
     let mut stdin = figlio.0.stdin.take().unwrap();
@@ -204,10 +218,13 @@ fn misura(c: Caso) {
     assert_eq!(codice, Some(0));
     assert!(e.completo && e.versioni.is_empty(), "{e:?}");
     let n = e.contatori;
-    assert_eq!((n.file, n.solo_cloud, n.negati, n.recenti, n.cambiati, n.nomi_illeggibili), (c.file as u64, 0, 0, 0, 0, 0));
+    assert_eq!((n.file, n.solo_cloud, n.negati, n.recenti, n.cambiati, n.nomi_illeggibili), ((c.file + SCARICATI) as u64, 0, 0, 0, 0, 0));
+    assert_eq!((e.scaricati.len(), e.scaricati_fuori), (SCARICATI_MASSIMI, (SCARICATI - SCARICATI_MASSIMI) as u64));
+    assert!(e.scaricati.iter().all(|s| s.sito.as_deref() == Some("scaricamenti.inventati.example")));
     assert_eq!(e.doppioni.iter().map(|g| g.file.len()).collect::<Vec<_>>(), [FILE_PER_GRUPPO]);
-    assert_eq!(e.doppioni_fuori, (c.file - FILE_PER_GRUPPO) as u64);
-    assert_eq!(righe, (c.file + c.voci).min(INDICE_PIENO));
+    assert_eq!(e.doppioni_fuori, (c.file + SCARICATI - FILE_PER_GRUPPO) as u64);
+    // Durante il giro le voci dei file spariti tengono il posto; alla fine si dimenticano.
+    assert_eq!(righe, (c.file + SCARICATI).min(INDICE_PIENO - c.voci));
     assert!(m.PeakPagefileUsage > 0 && m.PeakPagefileUsage <= MEMORIA_MASSIMA, "{:.1} MB", mb(m.PeakPagefileUsage));
 }
 

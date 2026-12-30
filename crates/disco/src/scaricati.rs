@@ -1,8 +1,11 @@
-//! I file scaricati: da che sito vengono e, per programmi e pacchetti, che cosa installano.
+//! I file scaricati: da che sito vengono e, per i programmi, che cosa installano.
 //!
 //! Nessun file si esegue, nemmeno per leggerne le risorse. Un file può essere rovinato apposta: di ogni cosa si legge
 //! al più un tanto, e ciò che non torna vale «non si sa». L'ordine e il tetto li decide [`Raccolta`], senza aprire
 //! niente; poi ogni file rimasto si apre come fa [`impronte`], uno per volta.
+//!
+//! Un `.msi` è uno scaricato come gli altri: la libreria di Windows che ne legge nome e versione carica in memoria tutti i
+//! suoi testi, anche centinaia di MB, e può non rispondere.
 //!
 //! Pagine ufficiali, lette il 30/12/2026 (https://learn.microsoft.com/en-us/…):
 //! - «PE Format» (windows/win32/debug/pe-format): dove stanno le risorse di un `.exe`. L'albero ha tre livelli, «Type Name
@@ -12,22 +15,13 @@
 //!   lunghezza è una `WORD`, quindi non passa mai i 64 KB, e i valori sono allineati a 32 bit.
 //!   Si legge da qui e non con `GetFileVersionInfoExW` (windows/win32/api/winver/nf-winver-getfileversioninfoexw), che vuole un
 //!   nome di file e lo riapre da sé: non sarebbe più il file controllato, e non si potrebbe dire quanto leggerne.
-//! - `MsiOpenDatabaseW` (windows/win32/api/msiquery/nf-msiquery-msiopendatabasew): `MSIDBOPEN_READONLY`, «open a database
-//!   read-only, no persistent changes». Apre la base di dati del pacchetto, non lo installa. Riapre il file per nome: intanto
-//!   lo teniamo aperto anche noi, così nessuno lo può scrivere, e alla fine si ricontrolla che sia ancora lui.
-//! - `MsiRecordGetStringW` (…/nf-msiquery-msirecordgetstringw): se lo spazio non basta dà `ERROR_MORE_DATA`.
-//! - «Property Table» (windows/win32/msi/property-table): le colonne `Property` e `Value`.
 //! - «File Streams» (windows/win32/fileio/file-streams): un flusso si apre come `file:nome`.
 //! - MS-FSCC, «Zone.Identifier Stream Name» (openspecs/windows_protocols/ms-fscc/6e3f7352-d11c-4d76-8c39-2516a9df36e8): «a simple
 //!   text stream» con la sezione `[ZoneTransfer]`. La pagina mostra solo `ZoneId`; `HostUrl` lo scrivono i browser e non è
 //!   documentato lì: se manca, il sito non si sa.
 
-use std::cell::Cell;
 use std::io::{Read, Seek, SeekFrom};
 use std::path::Path;
-use std::sync::mpsc;
-use std::thread;
-use std::time::Duration;
 
 use disco_protocollo::{Installer, Scaricato, SCARICATI_MASSIMI};
 
@@ -38,10 +32,10 @@ use crate::scorri::{Controllo, Recenti, Trovato};
 /// Il flusso dove Windows e i browser scrivono da dove viene un file, e quanto se ne legge al più.
 const ZONA: &str = "Zone.Identifier";
 const ZONA_MASSIMA: usize = 4 * 1024;
-/// Un nome o una versione più lunghi, in caratteri, non sono di un programma: nemmeno `Uninstall` li tiene.
-const TESTO_MASSIMO: usize = 256;
-/// Quanto si aspetta la libreria dei pacchetti su un `.msi`: di norma risponde in pochi millesimi di secondo.
-const ATTESA_MSI: Duration = Duration::from_secs(10);
+/// Un nome o una versione più lunghi, in caratteri, non si mostrano: non si sa.
+const TESTO_MASSIMO: usize = 128;
+/// Le estensioni di uno scaricamento non finito, coi vari browser.
+const A_META: [&str; 5] = ["crdownload", "part", "partial", "download", "opdownload"];
 
 /// I più pesanti fra i file trovati nelle cartelle degli scaricati, una cartella alla volta: al più [`SCARICATI_MASSIMI`].
 #[derive(Default)]
@@ -54,9 +48,10 @@ pub(crate) struct Raccolta {
 }
 
 impl Raccolta {
+    /// Nascosti, di sistema e scaricamenti a metà si tolgono prima di tutto, senza contarli: non rubano posti ai veri.
     /// L'ordine è totale: chi resta fuori adesso resterebbe fuori anche alla fine.
     pub(crate) fn aggiungi(&mut self, file: Vec<Trovato>, recenti: &Recenti) {
-        for t in file {
+        for t in file.into_iter().filter(|t| !t.nascosto && !a_meta(&t.percorso)) {
             if recenti.comprende(t.modificato) {
                 self.recenti += 1;
             } else {
@@ -72,12 +67,11 @@ impl Raccolta {
     /// Apre i file uno per uno e mette in `fatti` ciò che ne sa; quelli spariti o cambiati vanno a `cambiato`. `c` si
     /// chiede prima di ogni file, quando non ce n'è nessuno aperto: `false` = fermata.
     pub(crate) fn guarda(&self, c: &dyn Controllo, fatti: &mut Vec<Scaricato>, cambiato: &mut dyn FnMut(&Trovato)) -> bool {
-        let msi_bloccata = Cell::new(false);
         for t in &self.file {
             if !c.prosegui() {
                 return false;
             }
-            match esamina(t, &msi_bloccata) {
+            match esamina(t) {
                 Some(s) => fatti.push(s),
                 None => cambiato(t),
             }
@@ -87,9 +81,8 @@ impl Raccolta {
 }
 
 /// Ciò che si sa di un file, o `None` se non è più quello dell'elenco. Se non si può aprire, per esempio perché un
-/// altro programma lo sta scrivendo, resta nell'elenco senza sito né installer. `msi_bloccata` diventa vero se la libreria
-/// dei pacchetti non risponde: da lì in poi non le si chiede più niente.
-fn esamina(t: &Trovato, msi_bloccata: &Cell<bool>) -> Option<Scaricato> {
+/// altro programma lo sta scrivendo, resta nell'elenco senza sito né installer.
+fn esamina(t: &Trovato) -> Option<Scaricato> {
     let solo_il_file = || Scaricato { file: voce(t, None), sito: None, installer: None };
     let (file, stato) = match impronte::apri(t) {
         Ok(aperto) => aperto,
@@ -97,23 +90,19 @@ fn esamina(t: &Trovato, msi_bloccata: &Cell<bool>) -> Option<Scaricato> {
         Err(_) => return Some(solo_il_file()),
     };
     let sito = impronte::flusso(t, stato, ZONA, ZONA_MASSIMA).and_then(|byte| sito(&byte));
-    let tipo = t.percorso.extension().and_then(|e| e.to_str()).unwrap_or_default();
-    let installer = if tipo.eq_ignore_ascii_case("exe") {
-        da_exe(&mut &file)
-    } else if tipo.eq_ignore_ascii_case("msi") && !msi_bloccata.get() {
-        let percorso = t.percorso.clone();
-        a_tempo(ATTESA_MSI, move || da_msi(&percorso)).unwrap_or_else(|| {
-            msi_bloccata.set(true);
-            None
-        })
-    } else {
-        None
-    };
+    let programma = t.percorso.extension().is_some_and(|e| e.eq_ignore_ascii_case("exe"));
+    let installer = if programma { da_exe(&mut &file) } else { None };
     match impronte::ancora_lui(&file, t, stato) {
         Ok(()) => Some(Scaricato { sito, installer, ..solo_il_file() }),
         Err(Lettura::Cambiato) => None,
         Err(_) => Some(solo_il_file()),
     }
+}
+
+/// Se il nome è di uno scaricamento non finito. Vale anche un nome che è solo l'estensione.
+fn a_meta(p: &Path) -> bool {
+    let tipo = p.file_name().and_then(|n| n.to_str()).and_then(|n| n.rsplit_once('.'));
+    tipo.is_some_and(|(_, tipo)| A_META.iter().any(|a| tipo.eq_ignore_ascii_case(a)))
 }
 
 /// Il nome del sito in `HostUrl`, senza il resto dell'indirizzo: lì ci possono essere nomi, chiavi e parole segrete.
@@ -148,20 +137,16 @@ fn host(indirizzo: &str) -> Option<String> {
     (nome.len() <= 253 && nome.split('.').all(pezzo)).then(|| nome.to_ascii_lowercase())
 }
 
-/// Nome e versione, se ci sono tutti e due e sono di una lunghezza sensata.
+/// Nome e versione, se ci sono tutti e due e sono di una lunghezza sensata. Senza i caratteri che falserebbero ciò che si
+/// legge: di controllo, di fine riga, e quelli che cambiano la direzione del testo.
 fn installer(nome: &[u16], versione: &[u16]) -> Option<Installer> {
     let testo = |t: &[u16]| {
-        let t = String::from_utf16(t).ok()?.trim().to_owned();
+        let mut t = String::from_utf16(t).ok()?;
+        t.retain(|c| !c.is_control() && !matches!(c, '\u{61C}' | '\u{200E}' | '\u{200F}' | '\u{2028}'..='\u{202E}' | '\u{2066}'..='\u{2069}'));
+        let t = t.trim().to_owned();
         (!t.is_empty() && t.chars().count() <= TESTO_MASSIMO).then_some(t)
     };
     Some(Installer { nome: testo(nome)?, versione: testo(versione)? })
-}
-
-/// Il risultato di `f`, se arriva entro `quanto`. Se no `f` continua da sola, e finisce al più tardi col processo.
-fn a_tempo<T: Send + 'static>(quanto: Duration, f: impl FnOnce() -> T + Send + 'static) -> Option<T> {
-    let (manda, arriva) = mpsc::channel();
-    thread::Builder::new().spawn(move || drop(manda.send(f()))).ok()?;
-    arriva.recv_timeout(quanto).ok()
 }
 
 fn u16_in(b: &[u8], dove: usize) -> Option<u16> {
@@ -305,65 +290,12 @@ impl Blocco {
     }
 }
 
-/// Nome e versione dalle proprietà di un `.msi`.
-#[cfg(windows)]
-fn da_msi(p: &Path) -> Option<Installer> {
-    use windows_sys::Win32::System::ApplicationInstallationAndServicing::{MsiOpenDatabaseW, MSIDBOPEN_READONLY};
-    let percorso = crate::sistema::largo(p)?;
-    let mut base = Maniglia(0);
-    // SAFETY: `percorso` finisce con uno zero e vive per tutta la chiamata; la maniglia si chiude quando si butta `base`.
-    if unsafe { MsiOpenDatabaseW(percorso.as_ptr(), MSIDBOPEN_READONLY, &mut base.0) } != 0 {
-        return None;
-    }
-    installer(&proprieta(&base, "ProductName")?, &proprieta(&base, "ProductVersion")?)
-}
-
-#[cfg(not(windows))]
-fn da_msi(_p: &Path) -> Option<Installer> {
-    None
-}
-
-/// Una maniglia della libreria dei pacchetti; zero = nessuna.
-#[cfg(windows)]
-struct Maniglia(u32);
-
-#[cfg(windows)]
-impl Drop for Maniglia {
-    fn drop(&mut self) {
-        if self.0 != 0 {
-            // SAFETY: la maniglia è nostra e si chiude una volta sola, nello stesso thread che l'ha aperta.
-            unsafe { windows_sys::Win32::System::ApplicationInstallationAndServicing::MsiCloseHandle(self.0) };
-        }
-    }
-}
-
-/// Il valore di una proprietà; `None` se non c'è o è troppo lungo.
-#[cfg(windows)]
-fn proprieta(base: &Maniglia, nome: &str) -> Option<Vec<u16>> {
-    use windows_sys::Win32::System::ApplicationInstallationAndServicing::{MsiDatabaseOpenViewW, MsiRecordGetStringW, MsiViewExecute, MsiViewFetch};
-    let domanda = format!("SELECT `Value` FROM `Property` WHERE `Property` = '{nome}'");
-    let domanda: Vec<u16> = domanda.encode_utf16().chain([0]).collect();
-    // Il doppio di ciò che vale, per gli spazi intorno e i caratteri che ne occupano due.
-    let mut valore = [0u16; 2 * TESTO_MASSIMO + 1];
-    let mut lungo = valore.len() as u32;
-    let (mut vista, mut riga) = (Maniglia(0), Maniglia(0));
-    // SAFETY: `domanda` finisce con uno zero; `valore` è scrivibile per i `lungo` posti dichiarati; le maniglie sono
-    // aperte, e si chiudono quando si buttano. Nessun puntatore resta alla libreria.
-    let riuscito = unsafe {
-        MsiDatabaseOpenViewW(base.0, domanda.as_ptr(), &mut vista.0) == 0
-            && MsiViewExecute(vista.0, 0) == 0
-            && MsiViewFetch(vista.0, &mut riga.0) == 0
-            && MsiRecordGetStringW(riga.0, 1, valore.as_mut_ptr(), &mut lungo) == 0
-    };
-    riuscito.then(|| valore.get(..lungo as usize).map(<[u16]>::to_vec)).flatten()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use std::io::{self, Cursor};
     use std::path::PathBuf;
-    use std::time::SystemTime;
+    use std::time::{Duration, SystemTime};
 
     use crate::prove::{crea, domande, vera};
 
@@ -440,7 +372,7 @@ mod tests {
             crea(&f, b"x");
             std::fs::write(p.join("a.zip:Zone.Identifier"), zona).unwrap();
             crate::prove::cambia_data(&f, crate::prove::data());
-            esamina(&crate::prove::trovato(&f), &Cell::new(false)).unwrap().sito
+            esamina(&crate::prove::trovato(&f)).unwrap().sito
         };
         let giusta = "[ZoneTransfer]\r\nZoneId=3\r\nHostUrl=https://a.example/x?token=1\r\n";
         assert_eq!(con(giusta).as_deref(), Some("a.example"));
@@ -448,7 +380,7 @@ mod tests {
         assert_eq!(con(&riempita(4096)).as_deref(), Some("a.example"));
         assert_eq!(con(&riempita(4097)), None);
         // Senza flusso.
-        assert_eq!(esamina(&crea(&p.join("b.zip"), b"x"), &Cell::new(false)).unwrap().sito, None);
+        assert_eq!(esamina(&crea(&p.join("b.zip"), b"x")).unwrap().sito, None);
     }
 
     /// Una voce di VERSIONINFO: `valore` è già in byte, `lungo` è la sua misura come la scrive chi compila.
@@ -564,12 +496,15 @@ mod tests {
                 let t = crea(&p.join(nome), &e);
                 #[cfg(windows)]
                 assert_eq!(secondo_windows(&t.percorso, "ProductName").as_deref(), Some("Programma finto è"));
-                assert_eq!(esamina(&t, &Cell::new(false)).unwrap().installer, di("Programma finto è", "3.10.2"));
+                assert_eq!(esamina(&t).unwrap().installer, di("Programma finto è", "3.10.2"));
             }
         }
-        // Vale l'estensione.
-        let t = crea(&p.join("prova.dat"), &exe(true, &versione(&[tabella("040904b0", &TESTI)])));
-        assert_eq!(esamina(&t, &Cell::new(false)).unwrap().installer, None);
+        // Vale l'estensione. Un `.msi` è uno scaricato come gli altri, e non se ne legge niente.
+        for nome in ["prova.dat", "Prova.msi"] {
+            let t = crea(&p.join(nome), &exe(true, &versione(&[tabella("040904b0", &TESTI)])));
+            let s = esamina(&t).unwrap();
+            assert_eq!((s.file.byte, s.installer), (t.byte, None), "{nome}");
+        }
         // Gli spazi intorno li lascia chi compila; la lingua è la prima che li ha tutti e due.
         let spazi = [("ProductName", "  Finto  "), ("ProductVersion", "1.0          ")];
         assert_eq!(letto(&exe(true, &versione(&[tabella("040904b0", &TESTI[..3]), tabella("041004b0", &spazi)]))), di("Finto", "1.0"));
@@ -580,7 +515,7 @@ mod tests {
         let (_t, p) = cartella();
         for contenuto in [&b""[..], b"MZ", b"ciao, sono un testo", &[0; 5000], &[0xFF; 5000]] {
             assert_eq!(letto(contenuto), None);
-            let s = esamina(&crea(&p.join("finto.exe"), contenuto), &Cell::new(false)).unwrap();
+            let s = esamina(&crea(&p.join("finto.exe"), contenuto)).unwrap();
             assert_eq!((s.installer, s.file.byte), (None, contenuto.len() as u64));
         }
         let con = |testi: &[(&str, &str)]| letto(&exe(true, &versione(&[tabella("040904b0", testi)])));
@@ -588,9 +523,28 @@ mod tests {
         assert_eq!(con(&TESTI[..3]), None);
         assert_eq!(con(&[("ProductName", " "), ("ProductVersion", "1")]), None);
         assert_eq!(con(&[("ProductName", ""), ("ProductVersion", "1")]), None);
-        assert_eq!(con(&[("ProductName", &"x".repeat(256)), ("ProductVersion", "1")]), di(&"x".repeat(256), "1"));
-        assert_eq!(con(&[("ProductName", &"x".repeat(257)), ("ProductVersion", "1")]), None);
+        assert_eq!(con(&[("ProductName", &"è".repeat(128)), ("ProductVersion", "1")]), di(&"è".repeat(128), "1"));
+        assert_eq!(con(&[("ProductName", &"è".repeat(129)), ("ProductVersion", "1")]), None);
+        assert_eq!(con(&[("ProductName", "Finto"), ("ProductVersion", &"1".repeat(129))]), None);
         assert_eq!(letto(&exe(true, &versione(&[]))), None);
+    }
+
+    /// Accanto al «sì» si deve leggere ciò che c'è scritto: niente a capo, niente testo che si gira.
+    #[test]
+    fn installer_senza_controlli_ne_direzione() {
+        let largo = |s: &str| s.encode_utf16().collect::<Vec<_>>();
+        let con = |nome: &str, versione: &str| installer(&largo(nome), &largo(versione));
+        for no in [
+            '\u{1}', '\t', '\n', '\r', '\u{1B}', '\u{7F}', '\u{85}', '\u{61C}', '\u{200E}', '\u{200F}', '\u{2028}', '\u{2029}', '\u{202A}', '\u{202B}', '\u{202C}',
+            '\u{202D}', '\u{202E}', '\u{2066}', '\u{2067}', '\u{2068}', '\u{2069}',
+        ] {
+            assert_eq!(con(&format!("{no} Fin{no}to è{no}"), &format!("1.{no}0{no}")), di("Finto è", "1.0"), "{no:?}");
+            // Tolti quelli non resta niente.
+            assert_eq!(con(&format!("{no} {no}"), "1"), None, "{no:?}");
+            // Si conta ciò che resta.
+            assert_eq!(con(&format!("{}{no}", "x".repeat(128)), "1"), di(&"x".repeat(128), "1"), "{no:?}");
+        }
+        assert_eq!(con("名前 😀 שם", "1"), di("名前 😀 שם", "1"));
     }
 
     /// Un file rovinato apposta: qualunque risposta va bene, purché arrivi subito e si sia letto poco.
@@ -636,85 +590,6 @@ mod tests {
         }
     }
 
-    #[cfg(windows)]
-    mod pacchetti {
-        use super::*;
-        use windows_sys::Win32::System::ApplicationInstallationAndServicing::*;
-
-        /// Un `.msi` vero, fatto dalla libreria di Windows, con le sole proprietà indicate.
-        fn msi(p: &Path, proprieta: &[(&str, &str)]) -> Trovato {
-            let largo = |s: &str| s.encode_utf16().chain([0]).collect::<Vec<u16>>();
-            let percorso = largo(p.to_str().unwrap());
-            let mut base = 0;
-            // SAFETY: i testi finiscono con uno zero e vivono per tutta la chiamata; ogni maniglia si chiude una volta.
-            unsafe {
-                assert_eq!(MsiOpenDatabaseW(percorso.as_ptr(), MSIDBOPEN_CREATE, &mut base), 0);
-                let mut righe = vec!["CREATE TABLE `Property` (`Property` CHAR(72) NOT NULL, `Value` LONGCHAR NOT NULL LOCALIZABLE PRIMARY KEY `Property`)".to_owned()];
-                righe.extend(proprieta.iter().map(|(c, v)| format!("INSERT INTO `Property` (`Property`, `Value`) VALUES ('{c}', '{v}')")));
-                for riga in righe {
-                    let mut vista = 0;
-                    assert_eq!(MsiDatabaseOpenViewW(base, largo(&riga).as_ptr(), &mut vista), 0, "{riga}");
-                    assert_eq!(MsiViewExecute(vista, 0), 0, "{riga}");
-                    MsiCloseHandle(vista);
-                }
-                assert_eq!(MsiDatabaseCommit(base), 0);
-                MsiCloseHandle(base);
-            }
-            crate::prove::cambia_data(p, crate::prove::data());
-            crate::prove::trovato(p)
-        }
-
-        fn installer(t: &Trovato) -> Option<Installer> {
-            let bloccati = Cell::new(false);
-            let i = esamina(t, &bloccati).unwrap().installer;
-            assert!(!bloccati.get());
-            i
-        }
-
-        #[test]
-        fn msi_con_versione() {
-            let (_t, p) = cartella();
-            let t = msi(&p.join("Prova.MSI"), &[("Manufacturer", "Nessuno"), ("ProductName", "Pacchetto finto"), ("ProductVersion", " 3.10.2 ")]);
-            let prima = std::fs::read(&t.percorso).unwrap();
-            assert_eq!(installer(&t), di("Pacchetto finto", "3.10.2"));
-            assert_eq!(std::fs::read(&t.percorso).unwrap(), prima);
-            assert_eq!(crate::prove::trovato(&t.percorso).modificato, t.modificato);
-            assert_eq!(std::fs::read_dir(&p).unwrap().count(), 1, "nessun file in più");
-            // Chiuso davvero: si può scrivere e togliere.
-            std::fs::File::options().write(true).open(&t.percorso).unwrap();
-            std::fs::remove_file(&t.percorso).unwrap();
-        }
-
-        #[test]
-        fn msi_finto() {
-            let (_t, p) = cartella();
-            for contenuto in [&b""[..], b"ciao", &[0xD0, 0xCF, 0x11, 0xE0, 0xA1, 0xB1, 0x1A, 0xE1], &[0xFF; 5000]] {
-                assert_eq!(installer(&crea(&p.join("finto.msi"), contenuto)), None);
-            }
-            assert_eq!(installer(&msi(&p.join("senza.msi"), &[("ProductName", "Finto")])), None);
-            let lungo = |n: usize| msi(&p.join(format!("{n}.msi")), &[("ProductName", &"x".repeat(n)), ("ProductVersion", "1")]);
-            assert_eq!(installer(&lungo(256)), di(&"x".repeat(256), "1"));
-            assert_eq!(installer(&lungo(257)), None);
-            assert_eq!(installer(&lungo(5000)), None);
-            // Tagliato e rovinato in punti diversi: qualunque risposta va bene, purché arrivi.
-            let buono = std::fs::read(msi(&p.join("buono.msi"), &[("ProductName", "Finto"), ("ProductVersion", "1")]).percorso).unwrap();
-            for n in (0..buono.len()).step_by(buono.len() / 40) {
-                installer(&crea(&p.join("tagliato.msi"), &buono[..n]));
-                let mut rovinato = buono.clone();
-                rovinato[n..].iter_mut().take(64).for_each(|b| *b = !*b);
-                installer(&crea(&p.join("rovinato.msi"), &rovinato));
-            }
-        }
-    }
-
-    /// Una libreria che non risponde non ferma il giro, e nemmeno un suo guasto.
-    #[test]
-    fn a_tempo_non_aspetta_per_sempre() {
-        assert_eq!(a_tempo(Duration::from_secs(60), || 7), Some(7));
-        let (_lascia, aspetta) = mpsc::channel::<()>();
-        assert_eq!(a_tempo(Duration::from_millis(50), move || aspetta.recv().is_ok()), None);
-    }
-
     #[test]
     fn fermata_fra_due_file() {
         let (_t, p) = cartella();
@@ -749,13 +624,17 @@ mod tests {
     #[test]
     fn tetto_500() {
         let vecchio = SystemTime::UNIX_EPOCH;
-        let file = |nome: String, byte| Trovato { percorso: nome.into(), byte, modificato: vecchio, nuvola: disco_protocollo::Nuvola::No };
+        let file = |nome: String, byte| Trovato { percorso: nome.into(), byte, modificato: vecchio, nuvola: disco_protocollo::Nuvola::No, nascosto: false };
         let recenti = Recenti::nuovi(vecchio + Duration::from_secs(24 * 3600), 24);
         let mut r = Raccolta::default();
         r.aggiungi((0..400).map(|n| file(format!("a{n:03}"), 10)).collect(), &recenti);
         r.aggiungi((0..400).map(|n| file(format!("b{n:03}"), n)).collect(), &recenti);
         r.aggiungi(vec![file("ultimo".into(), 5000), Trovato { modificato: vecchio + Duration::from_secs(1), ..file("recente".into(), 9000) }], &recenti);
-        assert_eq!((r.file.len(), r.fuori, r.recenti), (SCARICATI_MASSIMI, 301, 1));
+        // Non sono scaricati: né elencati, né contati fra quelli fuori o recenti.
+        let a_meta = ["x.CrDownload", "x.part", "x.PARTIAL", "x.zip.download", "x.opdownload", ".part"].map(|n| Trovato { modificato: vecchio + Duration::from_secs(1), ..file(n.into(), 9000) });
+        r.aggiungi(a_meta.into(), &recenti);
+        r.aggiungi(vec![Trovato { nascosto: true, ..file("nascosto".into(), 9000) }, file("y.party".into(), 1), file("part".into(), 0)], &recenti);
+        assert_eq!((r.file.len(), r.fuori, r.recenti), (SCARICATI_MASSIMI, 303, 1));
         assert_eq!((r.file[0].byte, r.file[1].byte), (5000, 399));
         assert!(r.file.windows(2).all(|f| (f[1].byte, &f[0].percorso) < (f[0].byte, &f[1].percorso)));
         // 1 + 389 da 11 in su, e i primi 110 da 10 byte.

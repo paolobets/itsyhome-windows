@@ -118,7 +118,7 @@ const DRIVE_FIXED: u32 = 3;
 
 /// Il testo per Windows, finito da zero. `None` se ha uno zero in mezzo, che lo troncherebbe.
 #[cfg(windows)]
-pub(crate) fn largo(p: &Path) -> Option<Vec<u16>> {
+fn largo(p: &Path) -> Option<Vec<u16>> {
     use std::os::windows::ffi::OsStrExt;
     let mut largo: Vec<u16> = p.as_os_str().encode_wide().collect();
     (!largo.contains(&0)).then(|| {
@@ -496,8 +496,10 @@ mod tests {
         let viste = [&radice, &sotto, &fuori].map(|c| sincronizzata(c).ok());
         // SAFETY: come sopra.
         assert_eq!(unsafe { CfUnregisterSyncRoot(percorso.as_ptr()) }, 0);
-        assert_eq!(viste, [Some(true), Some(true), Some(false)]);
-        assert_eq!(sincronizzata(&sotto).ok(), Some(false));
+        assert_eq!(viste[..2], [Some(true); 2]);
+        // Fuori non è mai un sì. Che sia un no non si pretende: un Windows può anche non saperlo.
+        assert_ne!(viste[2], Some(true));
+        assert_ne!(sincronizzata(&sotto).ok(), Some(true));
     }
 
     #[test]
