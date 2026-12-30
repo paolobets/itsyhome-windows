@@ -43,6 +43,8 @@ pub struct Perimetro {
     vietate: Vec<Vietata>,
     /// Le cartelle del cloud segnate a mano, com'è scritta ognuna e per dove porta.
     cloud: Vec<Componenti>,
+    /// Le cartelle degli scaricati, per dove porta ognuna.
+    scaricati: Vec<Componenti>,
 }
 
 impl fmt::Debug for Perimetro {
@@ -61,7 +63,7 @@ impl Perimetro {
     /// non si può garantire un divieto: un'esclusa segue le stesse regole di una radice e deve
     /// esistere, perché saltarla vorrebbe dire leggere in silenzio ciò che si voleva tenere fuori. Lo stesso per una
     /// cartella del cloud segnata a mano: saltata, i suoi file sembrerebbero solo di questo PC. Il file system conta
-    /// solo per le radici: dalle altre non si legge.
+    /// solo per le radici: dalle altre non si legge. Una cartella degli scaricati deve stare in ciò che si legge.
     ///
     /// Lo stesso per una radice dentro un repository git: `.git` le sta sopra, e visitandola non si
     /// vedrebbe. `esiste` (`sistema::esiste`) si chiede solo per i `.git` delle cartelle sopra le radici, per
@@ -106,7 +108,14 @@ impl Perimetro {
             return Err(no(Some(*quale)));
         }
         let (radici, ammesse) = radici.into_iter().map(|(_, e)| (e.percorso, e.vera)).unzip();
-        Ok(Self { radici, ammesse, vietate, cloud })
+        let mut p = Self { radici, ammesse, vietate, cloud, scaricati: Vec::new() };
+        for (quale, e) in esamina_tutte(&r.scaricati, Quale::Scaricati)? {
+            if e.vietata_da(&p.vietate) || !p.cartella_ammessa(&e.percorso) {
+                return Err(no(Some(quale)));
+            }
+            p.scaricati.push(e.vera);
+        }
+        Ok(p)
     }
 
     /// Controlla la cartella `dati`, dove il motore scrive, con le regole delle radici, e la dà risolta. In più dev'essere
@@ -123,6 +132,11 @@ impl Perimetro {
             .filter(|e| e.scritta == e.vera && adatto(&e.percorso, &file_system) && !self.cartella_ammessa(&e.percorso))
             .map(|e| e.percorso)
             .ok_or(Codice::DatiNonScrivibili.into())
+    }
+
+    /// Se la cartella, già risolta, è una di quelle degli scaricati: proprio lei, non una che ci sta dentro.
+    pub(crate) fn di_scaricati(&self, cartella: &Path) -> bool {
+        componenti(cartella).is_some_and(|c| self.scaricati.contains(&c))
     }
 
     /// Se la cartella, già risolta, è una di quelle del cloud segnate a mano, o ci sta dentro.
@@ -337,7 +351,7 @@ mod tests {
 
     fn richiesta(radici: &[&str], escluse: &[&str]) -> Richiesta {
         let testi = |t: &[&str]| t.iter().map(|s| s.to_string()).collect();
-        Richiesta { radici: testi(radici), escluse: testi(escluse), dati: String::new(), minimo_byte: 0, cloud: vec![], parole_versione: vec![], ore_recente: 24 }
+        Richiesta { radici: testi(radici), escluse: testi(escluse), dati: String::new(), minimo_byte: 0, cloud: vec![], parole_versione: vec![], ore_recente: 24, scaricati: vec![] }
     }
 
     /// Prove su cartelle temporanee vere, uguali sui tre sistemi.
@@ -421,13 +435,14 @@ mod tests {
         }
         let testo = |c: &str| c.split('/').fold(base.clone(), |p, s| p.join(s)).to_str().unwrap().to_owned();
         let testi = |c: &[&str]| c.iter().map(|c| testo(c)).collect::<Vec<_>>();
-        let rifiuto = |radici: &[&str], escluse: &[&str], cloud: &[&str]| {
-            let r = Richiesta { cloud: testi(cloud), escluse: testi(escluse), radici: testi(radici), ..richiesta(&[], &[]) };
+        let rifiuto_con = |radici: &[&str], escluse: &[&str], cloud: &[&str], scaricati: &[&str]| {
+            let r = Richiesta { cloud: testi(cloud), escluse: testi(escluse), radici: testi(radici), scaricati: testi(scaricati), ..richiesta(&[], &[]) };
             let sistema = [base.join("riservata")];
             let e = Perimetro::nuovo(&r, &sistema, crate::sistema::unita_fissa, crate::sistema::percorso_risolto, crate::prove::esiste_sotto(&base), ntfs).err()?;
             assert_eq!(e.codice, Codice::RadiceRifiutata);
             Some(e.quale)
         };
+        let rifiuto = |radici: &[&str], escluse: &[&str], cloud: &[&str]| rifiuto_con(radici, escluse, cloud, &[]);
         assert_eq!(rifiuto(&["a", "b"], &["a/no", "manca"], &[]), Some(Some(Quale::Esclusa(1))));
         assert_eq!(rifiuto(&["a", "manca"], &["manca"], &["manca"]), Some(Some(Quale::Radice(1))));
         assert_eq!(rifiuto(&["a", "b", "riservata"], &[], &[]), Some(Some(Quale::Radice(2))));
@@ -438,6 +453,11 @@ mod tests {
         assert_eq!(rifiuto(&[], &[], &[]), Some(None));
         assert_eq!(rifiuto(&["a", "a/no"], &["a"], &[]), Some(None));
         assert_eq!(rifiuto(&["a", "b"], &["a/no"], &["b"]), None);
+        // Gli scaricati stanno in ciò che si legge: una radice, o una sua sottocartella.
+        assert_eq!(rifiuto_con(&["a", "b"], &[], &[], &["a/no", "b"]), None);
+        for (no, escluse) in [("repo", &[][..]), ("manca", &[]), ("a/no", &["a/no"]), ("riservata", &[])] {
+            assert_eq!(rifiuto_con(&["a"], escluse, &[], &["a", no]), Some(Some(Quale::Scaricati(1))), "{no}");
+        }
 
         let guasto = |p: &Path| if p.ends_with("riservata") { Err(io::ErrorKind::PermissionDenied.into()) } else { crate::sistema::percorso_risolto(p) };
         let e = Perimetro::nuovo(&richiesta(&[&testo("a")], &[]), &[base.join("riservata")], |_| true, guasto, |_| Ok(false), ntfs).err();

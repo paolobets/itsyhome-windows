@@ -254,7 +254,7 @@ pub fn entro_i_tetti(mut gruppi: Vec<Gruppo>) -> (Vec<Gruppo>, u64) {
 }
 
 /// Il file com'è nell'esito.
-fn voce(t: &Trovato, impronta: Option<&Impronta>) -> VoceFile {
+pub(crate) fn voce(t: &Trovato, impronta: Option<&Impronta>) -> VoceFile {
     VoceFile {
         percorso: t.percorso.to_string_lossy().into_owned(),
         byte: t.byte,

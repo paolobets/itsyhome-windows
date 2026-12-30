@@ -6,6 +6,7 @@
 //! - [`indice`]: le impronte già calcolate, l'unica scrittura;
 //! - [`doppioni`]: i gruppi di file identici, e i tetti dell'esito;
 //! - [`versioni`]: le versioni dello stesso file, riconosciute dal nome;
+//! - [`scaricati`]: i file scaricati, da dove vengono e che cosa installano;
 //! - [`motore`]: il ciclo che riceve i comandi e riferisce;
 //! - [`sistema`]: ciò che si chiede a Windows (attributi, tag, unità, cartelle sincronizzate, identità, priorità).
 
@@ -14,6 +15,7 @@ pub mod impronte;
 pub mod indice;
 pub mod motore;
 pub mod perimetro;
+pub mod scaricati;
 pub mod scorri;
 pub mod sistema;
 pub mod versioni;
@@ -155,6 +157,12 @@ mod sorgente {
         // Le funzioni dei file nel cloud che scaricano, svuotano o cambiano qualcosa: si può solo chiedere.
         "CfClose*", "CfConnect*", "CfConvert*", "CfCreate*", "CfDehydrate*", "CfDisconnect*", "CfExecute", "CfHydrate*", "CfOpen*", "CfRegister*", "CfReport*",
         "CfRevert*", "CfSet*", "CfUnregister*", "CfUpdate*",
+        // Di un pacchetto si leggono solo le proprietà: mai installarlo, avviarne un pezzo o cambiarlo.
+        "MsiAdvertise*", "MsiApply*", "MsiBeginTransaction*", "MsiCollectUserInfo*", "MsiConfigure*", "MsiCreate*", "MsiDatabaseApplyTransform*", "MsiDatabaseCommit",
+        "MsiDatabaseExport*", "MsiDatabaseGenerateTransform*", "MsiDatabaseImport*", "MsiDatabaseMerge*", "MsiDetermine*", "MsiDoAction*", "MsiEnableLog*",
+        "MsiEndTransaction", "MsiExtractPatch*", "MsiGetSummaryInformation*", "MsiInstall*", "MsiJoinTransaction", "MsiNotifySid*", "MsiOpenPackage*", "MsiOpenProduct*",
+        "MsiProcess*", "MsiProvide*", "MsiReinstall*", "MsiRemove*", "MsiSequence*", "MsiSet*", "MsiSourceList*", "MsiSummaryInfoPersist", "MsiSummaryInfoSet*",
+        "MsiUseFeature*", "MsiViewModify", "MSIDBOPEN_CREATE*", "MSIDBOPEN_DIRECT*", "MSIDBOPEN_TRANSACT*", "MSIDBOPEN_PATCHFILE*",
     ];
 
     /// Vietato fuori da `indice.rs`: tutto ciò che crea, cambia, sposta o toglie un file. Con `*` vale ogni nome
@@ -366,7 +374,7 @@ mod sorgente {
     #[test]
     fn sorgente_in_sola_lettura() {
         let tutti: Vec<_> = ["disco/src", "disco/examples", "disco-protocollo/src"].into_iter().flat_map(sorgenti).collect();
-        for atteso in ["disco/src/motore.rs", "disco/src/indice.rs", "disco/src/impronte.rs", "disco/examples/motore.rs", "disco-protocollo/src/lib.rs"] {
+        for atteso in ["disco/src/motore.rs", "disco/src/indice.rs", "disco/src/impronte.rs", "disco/src/scaricati.rs", "disco/examples/motore.rs", "disco-protocollo/src/lib.rs"] {
             assert!(tutti.iter().any(|(nome, _)| nome == atteso), "{atteso} non c'è: si controllerebbe altro");
         }
         for (nome, testo) in &tutti {
@@ -479,6 +487,14 @@ mod sorgente {
             ("CfHydratePlaceholder(a)", "CfHydrate*"),
             ("CfDehydratePlaceholder(a)", "CfDehydrate*"),
             ("CfSetPinState(a)", "CfSet*"),
+            ("MsiInstallProductW(a, b)", "MsiInstall*"),
+            ("MsiConfigureProductExW(a)", "MsiConfigure*"),
+            ("MsiOpenPackageExW(a)", "MsiOpenPackage*"),
+            ("MsiDoActionW(a, b)", "MsiDoAction*"),
+            ("MsiDatabaseCommit(a)", "MsiDatabaseCommit"),
+            ("MsiOpenDatabaseW(a, MSIDBOPEN_DIRECT, b)", "MSIDBOPEN_DIRECT*"),
+            ("MsiOpenDatabaseW(a, MSIDBOPEN_TRANSACT, b)", "MSIDBOPEN_TRANSACT*"),
+            ("MsiOpenDatabaseW(a, MSIDBOPEN_CREATEDIRECT, b)", "MSIDBOPEN_CREATE*"),
         ] {
             for indice in [false, true] {
                 assert_eq!(vietati(&format!("fn f() {{ {riga} }}"), indice), [regola]);
@@ -491,7 +507,7 @@ mod sorgente {
     fn il_controllo_non_vieta_le_letture() {
         let sorgente = "fs::symlink_metadata(p); m.is_symlink(); m.is_symlink_file(); v.truncate(3); come.access_mode(0).read(true); \
             come.custom_flags(FILE_FLAG_OPEN_NO_RECALL); come.custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT).open(p); \
-            u.write_all(b); writeln!(u); #[derive(Clone, Copy)] struct A; process::exit(0); Comando::Avvia; io::Write; CfGetSyncRootInfoByHandle(a); use std::fs::{self, File}; f(a, *b);";
+            u.write_all(b); writeln!(u); #[derive(Clone, Copy)] struct A; process::exit(0); Comando::Avvia; io::Write; CfGetSyncRootInfoByHandle(a); MsiOpenDatabaseW(a, MSIDBOPEN_READONLY, b); use std::fs::{self, File}; f(a, *b);";
         assert_eq!(vietati(sorgente, false), Vec::<&str>::new());
     }
 
@@ -513,6 +529,7 @@ mod sorgente {
                 "Win32_Foundation",
                 "Win32_Storage_CloudFilters",
                 "Win32_Storage_FileSystem",
+                "Win32_System_ApplicationInstallationAndServicing",
                 "Win32_System_Threading",
                 ] }
                 [dev-dependencies]

@@ -42,8 +42,13 @@ impl Recenti {
         Self { adesso, da_meno_di: Duration::from_secs(u64::from(ore.max(1)) * 60 * 60) }
     }
 
+    /// Le stesse, ma di almeno tante `ore`.
+    pub(crate) fn almeno(self, ore: u32) -> Self {
+        Self { da_meno_di: self.da_meno_di.max(Self::nuovi(self.adesso, ore).da_meno_di), ..self }
+    }
+
     /// Anche una data nel futuro è recente: non dice quando il file è cambiato davvero.
-    fn comprende(&self, modificato: SystemTime) -> bool {
+    pub(crate) fn comprende(&self, modificato: SystemTime) -> bool {
         self.adesso.duration_since(modificato).map_or(true, |passato| passato < self.da_meno_di)
     }
 }
@@ -488,7 +493,7 @@ mod tests {
 
         fn perimetro(&self, radici: &[&str], escluse: &[&str], sistema: &[&str]) -> Perimetro {
             let testi = |c: &[&str]| c.iter().map(|c| self.dove(c).to_str().unwrap().to_owned()).collect();
-            let r = Richiesta { radici: testi(radici), escluse: testi(escluse), dati: String::new(), minimo_byte: 0, cloud: vec![], parole_versione: vec![], ore_recente: 24 };
+            let r = Richiesta { radici: testi(radici), escluse: testi(escluse), dati: String::new(), minimo_byte: 0, cloud: vec![], parole_versione: vec![], ore_recente: 24, scaricati: vec![] };
             let sistema: Vec<PathBuf> = sistema.iter().map(|c| self.dove(c)).collect();
             Perimetro::nuovo(&r, &sistema, sistema::unita_fissa, sistema::percorso_risolto, crate::prove::esiste_sotto(self.t.path()), crate::prove::ntfs).unwrap()
         }
@@ -823,6 +828,7 @@ mod tests {
             cloud: vec![prova.dove("r/segnata").to_str().unwrap().into()],
             parole_versione: vec![],
             ore_recente: 24,
+            scaricati: vec![],
         };
         let p = Perimetro::nuovo(&r, &[], sistema::unita_fissa, sistema::percorso_risolto, |_| Ok(false), crate::prove::ntfs).unwrap();
         let a = Nuvole(
@@ -872,7 +878,7 @@ mod tests {
     fn scorri_segna_onedrive() {
         const FIGLIO: &str = "DISCO_PROVA_ONEDRIVE";
         if let Some(radice) = std::env::var_os(FIGLIO) {
-            let r = Richiesta { radici: vec![radice.into_string().unwrap()], escluse: vec![], dati: String::new(), minimo_byte: 0, cloud: vec![], parole_versione: vec![], ore_recente: 24 };
+            let r = Richiesta { radici: vec![radice.into_string().unwrap()], escluse: vec![], dati: String::new(), minimo_byte: 0, cloud: vec![], parole_versione: vec![], ore_recente: 24, scaricati: vec![] };
             let p = Perimetro::nuovo(&r, &[], sistema::unita_fissa, sistema::percorso_risolto, |_| Ok(false), crate::prove::ntfs).unwrap();
             let (mut n, mut visti) = (Contatori::default(), Vec::new());
             assert!(scorri(&p, &AttributiVeri, fra_due_giorni(), &sempre(), &mut n, &mut |_, file| {

@@ -117,6 +117,12 @@ pub(crate) fn apri(t: &Trovato) -> Result<(File, Stato), Lettura> {
     if !prima.is_file() || sistema::solo_cloud(AttributiVeri.attributi(&prima)) {
         return Err(Lettura::Cambiato);
     }
+    let file = in_lettura().open(&t.percorso).map_err(|e| da_errore(&e))?;
+    let stato = controlla(&file, t)?;
+    Ok((file, stato))
+}
+
+fn in_lettura() -> fs::OpenOptions {
     let mut come = File::options();
     come.read(true);
     #[cfg(windows)]
@@ -125,9 +131,34 @@ pub(crate) fn apri(t: &Trovato) -> Result<(File, Stato), Lettura> {
         use windows_sys::Win32::Storage::FileSystem::{FILE_FLAG_OPEN_NO_RECALL, FILE_SHARE_DELETE, FILE_SHARE_READ};
         come.share_mode(FILE_SHARE_READ | FILE_SHARE_DELETE).custom_flags(FILE_FLAG_OPEN_NO_RECALL);
     }
-    let file = come.open(&t.percorso).map_err(|e| da_errore(&e))?;
-    let stato = controlla(&file, t)?;
-    Ok((file, stato))
+    come
+}
+
+/// Un flusso del file, oltre al contenuto: tutto, se non passa `massimo` byte. `None` anche se non c'è, o se nel
+/// frattempo con quel nome c'è un altro file: `stato` è quello del file aperto con [`apri`].
+#[cfg(windows)]
+pub(crate) fn flusso(t: &Trovato, stato: Stato, nome: &str, massimo: usize) -> Option<Vec<u8>> {
+    let mut percorso = t.percorso.clone().into_os_string();
+    percorso.push(":");
+    percorso.push(nome);
+    let file = in_lettura().open(percorso).ok()?;
+    if sistema::identita(&file) != Some(stato.identita) {
+        return None;
+    }
+    let mut byte = Vec::new();
+    file.take(massimo as u64 + 1).read_to_end(&mut byte).ok()?;
+    (byte.len() <= massimo).then_some(byte)
+}
+
+/// Altrove i flussi non ci sono, e `file:nome` sarebbe un altro file.
+#[cfg(not(windows))]
+pub(crate) fn flusso(_t: &Trovato, _stato: Stato, _nome: &str, _massimo: usize) -> Option<Vec<u8>> {
+    None
+}
+
+/// Se il file aperto con [`apri`] è rimasto quello, e nessuno lo ha cambiato.
+pub(crate) fn ancora_lui(file: &File, t: &Trovato, stato: Stato) -> Result<(), Lettura> {
+    if controlla(file, t)? == stato { Ok(()) } else { Err(Lettura::Cambiato) }
 }
 
 /// Se il file aperto è quello dell'elenco: normale, col contenuto sul disco, con la stessa dimensione e la
@@ -179,10 +210,8 @@ fn leggi(
         somma.update(&pezzo);
         letti(quanti);
     }
-    match controlla(file, t) {
-        Ok(dopo) if dopo == stato => {}
-        Ok(_) => return Some(Lettura::Cambiato),
-        Err(l) => return Some(l),
+    if let Err(l) = ancora_lui(file, t, stato) {
+        return Some(l);
     }
     let mut impronta = [0; 32];
     impronta.copy_from_slice(somma.finish().as_ref());

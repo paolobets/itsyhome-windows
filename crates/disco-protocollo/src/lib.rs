@@ -16,6 +16,8 @@ pub const VERSIONE: u32 = 2;
 pub const RIGA_MASSIMA: usize = 1 << 20;
 /// Al più tanti gruppi in un elenco di un esito.
 pub const GRUPPI_MASSIMI: usize = 500;
+/// Al più tanti file in [`Esito::scaricati`].
+pub const SCARICATI_MASSIMI: usize = 500;
 /// Al più tanti file in un gruppo.
 pub const FILE_PER_GRUPPO: usize = 100;
 /// Sotto questa dimensione un file non si confronta.
@@ -60,6 +62,10 @@ pub struct Richiesta {
     /// Un file modificato da meno ore di così si salta. Meno di 1 vale 1.
     #[serde(default = "ore")]
     pub ore_recente: u32,
+    /// Le cartelle dei file scaricati («Download»): ognuna dev'essere una delle radici o starci dentro, e non essere
+    /// esclusa. Contano solo i file direttamente lì, non quelli nelle sottocartelle. Dentro un repository git non si guarda.
+    #[serde(default)]
+    pub scaricati: Vec<String>,
 }
 
 fn ore() -> u32 {
@@ -98,6 +104,8 @@ pub enum Quale {
     Esclusa(u32),
     /// In [`Richiesta::cloud`].
     Cloud(u32),
+    /// In [`Richiesta::scaricati`].
+    Scaricati(u32),
     /// Una cartella di sistema da non leggere: non si può sapere dove porta.
     Sistema,
 }
@@ -108,7 +116,7 @@ pub enum Quale {
 pub enum Codice {
     /// Riga troppo lunga, non JSON o di tipo sconosciuto.
     RigaNonValida,
-    /// Una radice, un'esclusa o una cartella del cloud non è ammessa o non si può verificare, oppure non resta niente da leggere.
+    /// Una radice, un'esclusa, una cartella del cloud o degli scaricati non è ammessa o non si può verificare, oppure non resta niente da leggere.
     RadiceRifiutata,
     /// La cartella `dati` non è ammessa, o non ci si può scrivere l'indice.
     DatiNonScrivibili,
@@ -133,7 +141,32 @@ pub struct Esito {
     pub doppioni_fuori: u64,
     /// Lo stesso per `versioni`.
     pub versioni_fuori: u64,
+    /// I file delle cartelle degli scaricati, i più pesanti per primi: al più [`SCARICATI_MASSIMI`], di ogni dimensione.
+    /// Mai quelli modificati nelle ultime 24 ore, anche se [`Richiesta::ore_recente`] è meno. Se il giro si è fermato può
+    /// mancarne qualcuno.
+    pub scaricati: Vec<Scaricato>,
+    /// Quanti restano fuori per [`SCARICATI_MASSIMI`].
+    pub scaricati_fuori: u64,
     pub contatori: Contatori,
+}
+
+/// Un file scaricato.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Scaricato {
+    /// Senza impronta: il contenuto non si legge.
+    pub file: VoceFile,
+    /// Da dove viene, se Windows lo sa: solo il nome del sito («www.example.com»), mai l'indirizzo.
+    pub sito: Option<String>,
+    /// Se è un programma o un pacchetto che dice nome e versione. `None` anche se un altro programma lo tiene aperto.
+    pub installer: Option<Installer>,
+}
+
+/// Come si dichiara un `.exe` (`ProductName` e `ProductVersion` delle sue risorse) o un `.msi` (le proprietà con gli
+/// stessi nomi). Lo scrive chi ha fatto il file: non è una prova di chi sia.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Installer {
+    pub nome: String,
+    pub versione: String,
 }
 
 /// File da guardare insieme: doppioni fra loro, o versioni dello stesso.
@@ -185,7 +218,8 @@ pub struct Contatori {
     /// File e cartelle che non si sono potuti leggere, o di cui non si sa abbastanza: un nome che Windows
     /// aprirebbe come un altro, un tag sconosciuto, una cartella che ora sta altrove. Anche ogni radice saltata.
     pub negati: u64,
-    /// File saltati perché modificati nelle ultime [`Richiesta::ore_recente`] ore.
+    /// File saltati perché modificati nelle ultime [`Richiesta::ore_recente`] ore. Se sono meno di 24, anche quelli che
+    /// mancano dagli scaricati perché delle ultime 24: questi stanno pure in `file`.
     pub recenti: u64,
     /// File cambiati o spariti mentre si leggevano.
     pub cambiati: u64,
@@ -213,6 +247,7 @@ impl fmt::Debug for Richiesta {
             .field("cloud", &self.cloud.len())
             .field("parole_versione", &self.parole_versione.len())
             .field("ore_recente", &self.ore_recente)
+            .field("scaricati", &self.scaricati.len())
             .finish_non_exhaustive()
     }
 }
@@ -236,6 +271,8 @@ impl fmt::Debug for Esito {
             .field("versioni", &self.versioni.len())
             .field("doppioni_fuori", &self.doppioni_fuori)
             .field("versioni_fuori", &self.versioni_fuori)
+            .field("scaricati", &self.scaricati.len())
+            .field("scaricati_fuori", &self.scaricati_fuori)
             .field("contatori", &self.contatori)
             .finish()
     }
@@ -244,6 +281,18 @@ impl fmt::Debug for Esito {
 impl fmt::Debug for Gruppo {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("Gruppo").field("file", &self.file.len()).field("byte_recuperabili", &self.byte_recuperabili).finish()
+    }
+}
+
+impl fmt::Debug for Scaricato {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Scaricato").field("file", &self.file).field("sito", &self.sito.is_some()).field("installer", &self.installer).finish()
+    }
+}
+
+impl fmt::Debug for Installer {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Installer").finish_non_exhaustive()
     }
 }
 
@@ -303,7 +352,13 @@ mod tests {
             cloud: vec![r"C:\segreto-cloud".into()],
             parole_versione: vec!["segreto-parola".into()],
             ore_recente: 48,
+            scaricati: vec![r"C:\segreto-scaricati".into(); 3],
         }
+    }
+
+    fn scaricato() -> Scaricato {
+        let installer = Installer { nome: "segreto-programma".into(), versione: "segreto-1.0".into() };
+        Scaricato { file: VoceFile { impronta: None, ..voce() }, sito: Some("segreto.example".into()), installer: Some(installer) }
     }
 
     fn gruppo() -> Gruppo {
@@ -315,7 +370,16 @@ mod tests {
     }
 
     fn esito() -> Esito {
-        Esito { completo: true, doppioni: vec![gruppo()], versioni: vec![gruppo()], doppioni_fuori: 6421, versioni_fuori: 5309, contatori: contatori() }
+        Esito {
+            completo: true,
+            doppioni: vec![gruppo()],
+            versioni: vec![gruppo()],
+            doppioni_fuori: 6421,
+            versioni_fuori: 5309,
+            scaricati: vec![scaricato()],
+            scaricati_fuori: 3187,
+            contatori: contatori(),
+        }
     }
 
     fn comandi() -> Vec<Comando> {
@@ -327,7 +391,7 @@ mod tests {
         for codice in [Codice::RigaNonValida, Codice::RadiceRifiutata, Codice::DatiNonScrivibili, Codice::GiaInCorso, Codice::MotoreGiaAperto] {
             tutti.push(Evento::Errore { codice, quale: None });
         }
-        for quale in [Quale::Radice(0), Quale::Esclusa(1), Quale::Cloud(u32::MAX), Quale::Sistema] {
+        for quale in [Quale::Radice(0), Quale::Esclusa(1), Quale::Cloud(u32::MAX), Quale::Scaricati(3), Quale::Sistema] {
             tutti.push(Evento::Errore { codice: Codice::RadiceRifiutata, quale: Some(quale) });
         }
         tutti
@@ -349,7 +413,7 @@ mod tests {
 
     #[test]
     fn forma_sul_filo() {
-        let riga = r#"{"tipo":"avvia","radici":["C:\\a"],"escluse":[],"dati":"C:\\d","minimo_byte":102400,"cloud":["C:\\n"],"parole_versione":["entwurf"],"ore_recente":48}"#;
+        let riga = r#"{"tipo":"avvia","radici":["C:\\a"],"escluse":[],"dati":"C:\\d","minimo_byte":102400,"cloud":["C:\\n"],"parole_versione":["entwurf"],"ore_recente":48,"scaricati":["C:\\s"]}"#;
         let attesa = Comando::Avvia(Richiesta {
             radici: vec![r"C:\a".into()],
             escluse: vec![],
@@ -358,6 +422,7 @@ mod tests {
             cloud: vec![r"C:\n".into()],
             parole_versione: vec!["entwurf".into()],
             ore_recente: 48,
+            scaricati: vec![r"C:\s".into()],
         });
         assert_eq!(riga_da_comando(&attesa), riga);
         assert_eq!(comando_da_riga(riga), Ok(attesa));
@@ -381,6 +446,7 @@ mod tests {
             (Quale::Radice(0), r#"{"radice":0}"#),
             (Quale::Esclusa(1), r#"{"esclusa":1}"#),
             (Quale::Cloud(2), r#"{"cloud":2}"#),
+            (Quale::Scaricati(3), r#"{"scaricati":3}"#),
             (Quale::Sistema, r#""sistema""#),
         ] {
             let riga = riga_da_evento(&Evento::Errore { codice: Codice::RadiceRifiutata, quale: Some(quale) });
@@ -391,6 +457,8 @@ mod tests {
         }
         let esito = riga_da_evento(&Evento::Esito(esito()));
         assert!(esito.starts_with(r#"{"tipo":"esito","completo":true,"doppioni":[{"file":[{"percorso":"#), "{esito}");
+        let coda = r#""sito":"segreto.example","installer":{"nome":"segreto-programma","versione":"segreto-1.0"}}],"scaricati_fuori":3187,"contatori":{"file":1,"#;
+        assert!(esito.contains(coda), "{esito}");
     }
 
     /// I campi nati con la versione 2 mancano: valgono quelli di serie.
@@ -398,7 +466,7 @@ mod tests {
     fn richiesta_della_versione_1_si_legge() {
         let riga = r#"{"tipo":"avvia","radici":["C:\\a"],"escluse":["C:\\a\\b"],"dati":"C:\\d","minimo_byte":5}"#;
         let Ok(Comando::Avvia(r)) = comando_da_riga(riga) else { panic!("non si legge") };
-        assert_eq!((r.cloud.len(), r.parole_versione.len(), r.ore_recente), (0, 0, 24));
+        assert_eq!((r.cloud.len(), r.parole_versione.len(), r.ore_recente, r.scaricati.len()), (0, 0, 24, 0));
         assert_eq!((r.radici.len(), r.escluse.len(), r.minimo_byte), (1, 1, 5));
     }
 
@@ -462,7 +530,7 @@ mod tests {
     fn campo_in_piu_tollerato() {
         assert_eq!(comando_da_riga(r#"{"tipo":"pausa","domani":1}"#), Ok(Comando::Pausa));
         let riga = r#"{"tipo":"avvia","radici":[],"escluse":[],"dati":"d","minimo_byte":1,"domani":{"a":[]}}"#;
-        let attesa = Richiesta { radici: vec![], escluse: vec![], dati: "d".into(), minimo_byte: 1, cloud: vec![], parole_versione: vec![], ore_recente: ORE_RECENTE };
+        let attesa = Richiesta { radici: vec![], escluse: vec![], dati: "d".into(), minimo_byte: 1, cloud: vec![], parole_versione: vec![], ore_recente: ORE_RECENTE, scaricati: vec![] };
         assert_eq!(comando_da_riga(riga), Ok(Comando::Avvia(attesa)));
     }
 
@@ -481,6 +549,10 @@ mod tests {
         solo_contatori(&gruppo(), "8269");
         solo_contatori(&esito(), "6421");
         solo_contatori(&esito(), "5309");
+        solo_contatori(&esito(), "3187");
+        solo_contatori(&richiesta(), "3");
+        solo_contatori(&scaricato(), "7351");
+        solo_contatori(&scaricato(), "true");
         solo_contatori(&voce(), "NonSiSa");
         for (nuvola, come) in [(Nuvola::No, "No"), (Nuvola::Si, "Si"), (Nuvola::NonSiSa, "NonSiSa")] {
             assert_eq!(format!("{nuvola:?}"), come);
@@ -493,7 +565,7 @@ mod tests {
         solo_contatori(&Evento::Avanzamento { file: 4547, byte: 1 }, "4547");
         solo_contatori(&Evento::Pronto { versione: VERSIONE }, "2");
         solo_contatori(&Evento::Errore { codice: Codice::GiaInCorso, quale: None }, "GiaInCorso");
-        for (quale, come) in [(Quale::Radice(4), "4"), (Quale::Esclusa(5), "5"), (Quale::Cloud(6), "6"), (Quale::Sistema, "Sistema")] {
+        for (quale, come) in [(Quale::Radice(4), "4"), (Quale::Esclusa(5), "5"), (Quale::Cloud(6), "6"), (Quale::Scaricati(7), "7"), (Quale::Sistema, "Sistema")] {
             solo_contatori(&quale, come);
             solo_contatori(&Evento::Errore { codice: Codice::RadiceRifiutata, quale: Some(quale) }, come);
         }

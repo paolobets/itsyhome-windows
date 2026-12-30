@@ -20,6 +20,7 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
   - **Se un disco si stacca a metà giro** le altre cartelle si guardano lo stesso, ma il giro non risulta completo e l'indice non perde le impronte di quel disco.
   - **Un antivirus che tocca per un attimo i file del motore non lo ferma**: riprova per un secondo prima di dire che ce n'è già un altro aperto.
   - **I doppioni portano l'impronta** del contenuto, e i file rimasti fuori dai tetti si contano a parte per doppioni e versioni.
+  - **I file scaricati e gli installer**: delle cartelle degli scaricati indicate elenca i file, di ogni dimensione, dai più pesanti e al più 500 (gli altri si contano); non quelli nelle sottocartelle, e mai quelli delle ultime 24 ore, che si contano soltanto. Di ognuno dice da che sito viene, se il browser lo ha scritto: solo il nome del sito, mai l'indirizzo. Di programmi (`.exe`) e pacchetti (`.msi`) dice nome e versione dichiarati, letti senza eseguirli mai; un file rovinato apposta non ferma il giro. Una cartella degli scaricati fuori da quelle che si leggono si rifiuta, dicendo quale.
   - **Dalla richiesta** arrivano anche le parole che indicano una versione (al posto di quelle di serie, italiane e inglesi) e le ore sotto cui un file è recente (24 di serie, almeno una).
 
 ### Changed (I2: agente disco, pagina)

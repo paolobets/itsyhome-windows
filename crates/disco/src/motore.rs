@@ -13,6 +13,7 @@
 //! ripete, che poi si confrontano. Un file comparso fra le due può non esserci: lo trova il giro dopo. Uno sparito o
 //! cambiato invece si conta. «Nessun doppione» vale solo con `negati` e `cambiati` a zero, e solo per ciò che si guarda:
 //! restano fuori i file recenti, solo nel cloud, coi nomi illeggibili o sotto il minimo, i repository e le cartelle vietate.
+//! Fra le due visite si guardano gli scaricati, che la prima ha già raccolto.
 
 use std::cell::{Cell, RefCell};
 use std::collections::hash_map::DefaultHasher;
@@ -31,12 +32,16 @@ use crate::doppioni::{entro_i_tetti, gruppi};
 use crate::impronte::{self, Lettura};
 use crate::indice::{Blocco, Indice};
 use crate::perimetro::{cartelle_di_sistema, Perimetro, Rifiuto};
+use crate::scaricati::Raccolta;
 use crate::scorri::{scorri_con, Attributi, AttributiVeri, Controllo, Fine, OneDrive, Recenti, Trovato};
 use crate::sistema;
 use crate::versioni::{versioni, Parole};
 
 /// Il primo argomento di `assistente.exe` che avvia il motore al posto di isola.
 pub const ARGOMENTO: &str = "--motore-disco";
+
+/// Uno scaricato delle ultime 24 ore non si propone mai, anche se per la richiesta «recente» è meno.
+const ORE_SCARICATI: u32 = 24;
 
 const FINITO: i32 = 0;
 const GUASTO: i32 = 1;
@@ -426,7 +431,10 @@ fn cerca(p: &Perimetro, r: &Richiesta, a: &Ambiente, indice: &mut Indice, giro: 
     };
     // I file vuoti sono tutti uguali, ma non c'è spazio da liberare.
     let minimo = r.minimo_byte.max(1);
-    let Some(attesi) = visita.prima(minimo, indice) else { return false };
+    let Some(mut attesi) = visita.prima(minimo, indice) else { return false };
+    if !visita.scaricati(&mut attesi) {
+        return false;
+    }
     let Some(candidati) = visita.seconda(attesi) else { return false };
     let mut letture = Contatori::default();
     let mut tagliati = 0;
@@ -453,6 +461,14 @@ struct Attesi {
     file: Vec<(u64, u64)>,
     /// Quanti ne ha già contati la prima visita, letture escluse.
     negati: u64,
+    /// Da guardare prima della seconda visita.
+    scaricati: Raccolta,
+}
+
+impl Attesi {
+    fn aspetta(&self, t: &Trovato) -> bool {
+        self.file.binary_search(&(t.byte, firma(&t.percorso))).is_ok()
+    }
 }
 
 /// Al posto del percorso, che in memoria peserebbe troppo. Se due file della stessa dimensione avessero la stessa
@@ -494,10 +510,10 @@ struct Visita<'a> {
 
 impl Visita<'_> {
     /// `false` = fermata.
-    fn percorri(&self, n: &mut Contatori, cartella: &mut dyn FnMut(Vec<Trovato>)) -> bool {
-        let fine = scorri_con(self.perimetro, self.attributi, &self.onedrive, self.recenti, self.controllo, n, &mut |_, file| {
+    fn percorri(&self, n: &mut Contatori, cartella: &mut dyn FnMut(&Path, Vec<Trovato>)) -> bool {
+        let fine = scorri_con(self.perimetro, self.attributi, &self.onedrive, self.recenti, self.controllo, n, &mut |quale, file| {
             self.giro.visti(&file);
-            cartella(file);
+            cartella(quale, file);
         });
         if fine == Fine::RadicePersa {
             self.persa.set(true);
@@ -505,11 +521,12 @@ impl Visita<'_> {
         fine != Fine::Fermata
     }
 
-    /// Cerca le versioni e dà i file, da `minimo` in su, la cui dimensione si ripete. `None` = fermata; versioni e
+    /// Cerca le versioni e gli scaricati, e dà i file, da `minimo` in su, la cui dimensione si ripete. `None` = fermata; versioni e
     /// contatori restano comunque in `giro`.
     fn prima(&self, minimo: u64, indice: &mut Indice) -> Option<Attesi> {
         let mut file_visti: Vec<(u64, u64)> = Vec::new();
-        let mut raccolta = Raccolta::default();
+        let mut raccolta = Trovate::default();
+        let (mut scaricati, quasi_recenti) = (Raccolta::default(), self.recenti.almeno(ORE_SCARICATI));
         let (indice, letture, interrotta) = (RefCell::new(indice), RefCell::new(Contatori::default()), Cell::new(false));
         let impronta = |t: &Trovato| {
             if interrotta.get() {
@@ -529,7 +546,7 @@ impl Visita<'_> {
             None
         };
         let mut n = Contatori::default();
-        let finita = self.percorri(&mut n, &mut |file| {
+        let finita = self.percorri(&mut n, &mut |cartella, file| {
             file_visti.extend(file.iter().filter(|t| t.byte >= minimo).map(|t| (t.byte, firma(&t.percorso))));
             indice.borrow_mut().visti(&file);
             let mut tagliati = 0;
@@ -539,17 +556,34 @@ impl Visita<'_> {
                 raccolta.fuori += tagliati;
                 raccolta.aggiungi(trovate);
             }
+            if self.perimetro.di_scaricati(cartella) {
+                scaricati.aggiungi(file, &quasi_recenti);
+            }
         });
+        n.recenti += scaricati.recenti;
         let negati = n.negati;
         con_le_letture(&mut n, letture.take());
-        *blocca(&self.giro.trovato) = Esito { versioni: raccolta.gruppi, versioni_fuori: raccolta.fuori, contatori: n, ..Default::default() };
+        *blocca(&self.giro.trovato) =
+            Esito { versioni: raccolta.gruppi, versioni_fuori: raccolta.fuori, scaricati_fuori: scaricati.fuori, contatori: n, ..Default::default() };
         // Se ci si è fermati leggendo nell'ultima cartella, la visita non lo sa.
         if !finita || interrotta.get() {
             return None;
         }
         file_visti.sort_unstable();
         solo_ripetute(&mut file_visti);
-        Some(Attesi { file: file_visti, negati })
+        Some(Attesi { file: file_visti, negati, scaricati })
+    }
+
+    /// Guarda gli scaricati raccolti alla prima visita. `false` = fermata: in `giro` resta ciò che si è fatto. Uno sparito o
+    /// cambiato si conta qui solo se non lo conterà la seconda visita, che lo aspetta.
+    fn scaricati(&self, attesi: &mut Attesi) -> bool {
+        let raccolti = std::mem::take(&mut attesi.scaricati);
+        let (mut fatti, mut cambiati) = (Vec::new(), 0);
+        let finiti = raccolti.guarda(self.controllo, &mut fatti, &mut |t| cambiati += u64::from(!attesi.aspetta(t)));
+        let mut trovato = blocca(&self.giro.trovato);
+        trovato.scaricati = fatti;
+        trovato.contatori.cambiati += cambiati;
+        finiti
     }
 
     /// I file da confrontare. `None` = fermata.
@@ -562,12 +596,12 @@ impl Visita<'_> {
             return Some(Vec::new());
         }
         let (mut candidati, mut mancano, mut n) = (Vec::new(), attesi.file.len() as u64, Contatori::default());
-        let finita = self.percorri(&mut n, &mut |file| {
+        let finita = self.percorri(&mut n, &mut |_, file| {
             for t in file {
                 let stessi = attesi.file.partition_point(|a| a.0 < t.byte);
                 if attesi.file.get(stessi).is_some_and(|a| a.0 == t.byte) {
                     // Un file si incontra una volta sola.
-                    mancano = mancano.saturating_sub(u64::from(attesi.file.binary_search(&(t.byte, firma(&t.percorso))).is_ok()));
+                    mancano = mancano.saturating_sub(u64::from(attesi.aspetta(&t)));
                     candidati.push(t);
                 }
             }
@@ -607,13 +641,13 @@ fn impronta(t: &Trovato, indice: &mut Indice, c: &dyn Controllo) -> Lettura {
 
 /// I gruppi trovati una cartella alla volta, sempre entro i tetti dell'esito: la memoria non cresce col disco.
 #[derive(Default)]
-struct Raccolta {
+struct Trovate {
     gruppi: Vec<Gruppo>,
     /// Quanti file sono rimasti fuori finora.
     fuori: u64,
 }
 
-impl Raccolta {
+impl Trovate {
     /// L'ordine dei tetti è totale: chi resta fuori adesso resterebbe fuori anche alla fine.
     fn aggiungi(&mut self, nuovi: Vec<Gruppo>) {
         if nuovi.is_empty() {
@@ -828,7 +862,7 @@ mod tests {
 
         fn richiesta(&self, minimo_byte: u64) -> Richiesta {
             let testo = |c: &str| self.base.join(c).to_str().unwrap().to_owned();
-            Richiesta { radici: vec![testo("file")], escluse: vec![], dati: testo("dati"), minimo_byte, cloud: vec![], parole_versione: vec![], ore_recente: ORE_RECENTE }
+            Richiesta { radici: vec![testo("file")], escluse: vec![], dati: testo("dati"), minimo_byte, cloud: vec![], parole_versione: vec![], ore_recente: ORE_RECENTE, scaricati: vec![] }
         }
 
         fn avvia(&self) -> Comando {
@@ -1447,6 +1481,124 @@ mod tests {
         assert!(e.doppioni.iter().chain(&e.versioni).flat_map(|g| &g.file).all(|f| f.nuvola == Nuvola::Si));
     }
 
+    /// Un giro con `file` anche come cartella degli scaricati.
+    fn scaricati(p: &Prova, r: Richiesta) -> Esito {
+        let m = Motore::nuovo(p.ambiente_col_cancello().0);
+        m.comando(&Comando::Avvia(Richiesta { scaricati: r.radici.clone(), ..r }));
+        let e = m.esito();
+        assert!(e.completo);
+        m.esce(0);
+        e
+    }
+
+    fn nomi_scaricati(e: &Esito) -> Vec<&str> {
+        e.scaricati.iter().map(|s| s.file.percorso.rsplit(['\\', '/']).next().unwrap()).collect()
+    }
+
+    /// Una cartella scompattata non è uno scaricato, e senza cartelle degli scaricati non ce n'è nessuno.
+    #[test]
+    fn sottocartelle_no() {
+        let p = Prova::nuova();
+        for (nome, byte) in [("a.zip", 10), ("b.zip", 30), ("scompattata/c.txt", 20), ("scompattata/sotto/d.txt", 20)] {
+            p.crea(nome, &vec![7; byte]);
+        }
+        let e = scaricati(&p, p.richiesta(0));
+        assert_eq!(nomi_scaricati(&e), ["b.zip", "a.zip"]);
+        assert_eq!((e.scaricati_fuori, e.contatori.file), (0, 4));
+        assert_eq!(p.cerca(0).scaricati.len(), 0);
+        // Anche una sottocartella può essere quella giusta.
+        let sotto = p.base.join("file").join("scompattata").to_str().unwrap().to_owned();
+        let m = Motore::nuovo(p.ambiente());
+        m.comando(&Comando::Avvia(Richiesta { scaricati: vec![sotto], ..p.richiesta(0) }));
+        assert_eq!(nomi_scaricati(&m.esito()), ["c.txt"]);
+        m.esce(0);
+    }
+
+    /// La soglia dei doppioni qui non vale, nemmeno per un file vuoto.
+    #[test]
+    fn file_da_100_byte_c_e() {
+        let p = Prova::nuova();
+        p.crea("piccolo", &[7; 100]);
+        p.crea("vuoto", b"");
+        let e = scaricati(&p, p.richiesta(disco_protocollo::MINIMO_BYTE));
+        assert_eq!(nomi_scaricati(&e), ["piccolo", "vuoto"]);
+        let f = &e.scaricati[0];
+        assert_eq!((f.file.byte, f.file.modificato, f.file.nuvola, &f.file.impronta), (100, 1_700_000_000, Nuvola::No, &None));
+    }
+
+    /// I recenti si contano e non si elencano: mai quelli delle ultime 24 ore, qualunque cosa dica la richiesta.
+    #[test]
+    fn recenti_e_nuvola_segnati() {
+        let p = Prova::nuova();
+        for (nome, ore) in [("vecchio", 25), ("di oggi", 23), ("di adesso", 0)] {
+            crate::prove::cambia_data(&p.crea(nome, nome.as_bytes()), SystemTime::now() - Duration::from_secs(ore * 3600));
+        }
+        for (ore_recente, attesi, file) in [(24, vec!["vecchio"], 1), (2, vec!["vecchio"], 2), (48, vec![], 0)] {
+            let e = scaricati(&p, Richiesta { ore_recente, cloud: p.richiesta(0).radici, ..p.richiesta(0) });
+            assert_eq!(nomi_scaricati(&e), attesi, "{ore_recente}");
+            assert_eq!((e.contatori.file, e.contatori.recenti, e.scaricati_fuori), (file, 3 - attesi.len() as u64, 0), "{ore_recente}");
+            assert!(e.scaricati.iter().all(|s| s.file.nuvola == Nuvola::Si));
+        }
+    }
+
+    /// Il tetto e i più pesanti, fino all'esito.
+    #[test]
+    fn scaricati_oltre_il_tetto() {
+        let p = Prova::nuova();
+        for n in 0..=disco_protocollo::SCARICATI_MASSIMI {
+            p.crea(&format!("{n:03}"), &vec![7; n + 1]);
+        }
+        let e = scaricati(&p, p.richiesta(disco_protocollo::MINIMO_BYTE));
+        assert_eq!((e.scaricati.len(), e.scaricati_fuori), (disco_protocollo::SCARICATI_MASSIMI, 1));
+        assert_eq!((nomi_scaricati(&e)[0], nomi_scaricati(&e)[499]), ("500", "001"));
+    }
+
+    /// Non sta fra le radici: non si legge in silenzio, e si dice quale.
+    #[test]
+    fn scaricati_fuori_dalle_radici() {
+        let p = Prova::con_doppioni();
+        let fuori = p.base.to_str().unwrap().to_owned();
+        let m = Motore::nuovo(p.ambiente());
+        m.comando(&Comando::Avvia(Richiesta { scaricati: vec![p.richiesta(0).radici[0].clone(), fuori], ..p.richiesta(0) }));
+        m.rifiuta(Quale::Scaricati(1));
+        m.esce(2);
+        assert!(!p.indice().exists());
+    }
+
+    /// Uno scaricato sparito dopo la prima visita si conta una volta, anche se era da confrontare coi doppioni.
+    #[test]
+    fn scaricato_sparito_contato_una_volta() {
+        for (minimo, resta) in [(0, 1), (5000, 1)] {
+            let p = Prova::con_doppioni();
+            let r = Richiesta { scaricati: p.richiesta(0).radici, ..p.richiesta(minimo) };
+            let via = p.base.join("file").join("a");
+            // La radice e tre file: `intanto` succede all'ultimo, quando i dati si sono già presi.
+            let attributi = FraLeVisite { mancano: Cell::new(4), intanto: move || fs::remove_file(&via).unwrap(), illeggibile: None, sempre: false };
+            let a = Ambiente { attributi: Box::new(attributi), ..p.ambiente() };
+            let perimetro = Perimetro::nuovo(&r, &a.sistema, a.fissa, a.risolvi, &*a.esiste, a.file_system).unwrap();
+            let giro = Giro::default();
+            assert!(cerca(&perimetro, &r, &a, &mut Indice::apri(&p.base.join("dati")).unwrap(), &giro));
+            let e = giro.finora();
+            assert_eq!(nomi_scaricati(&e), ["altro", "b"], "{minimo}");
+            assert_eq!((e.contatori.cambiati, e.contatori.negati), (resta, 0), "{minimo}");
+        }
+    }
+
+    /// Fermati mentre si guardano gli scaricati: resta ciò che si è fatto, e il giro non è completo.
+    #[test]
+    fn fermato_fra_gli_scaricati() {
+        let p = Prova::con_doppioni();
+        let r = Richiesta { scaricati: p.richiesta(0).radici, ..p.richiesta(5000) };
+        let a = p.ambiente();
+        let perimetro = Perimetro::nuovo(&r, &a.sistema, a.fissa, a.risolvi, &*a.esiste, a.file_system).unwrap();
+        // La visita chiede per la cartella e per i tre file, poi si chiede per ogni scaricato.
+        let (giro, c) = (Giro::default(), domande(|n| n < 7));
+        let visita = Visita { perimetro: &perimetro, attributi: &AttributiVeri, onedrive: OneDrive::nessuno(), recenti: Recenti::nuovi(SystemTime::now(), ORE_RECENTE), parole: Parole::da(&[]), controllo: &c, giro: &giro, persa: Cell::new(false) };
+        let mut attesi = visita.prima(5000, &mut Indice::apri(&p.base.join("dati")).unwrap()).unwrap();
+        assert!(!visita.scaricati(&mut attesi));
+        assert_eq!(nomi_scaricati(&giro.finora()), ["a", "altro"]);
+    }
+
     /// Chi usa il motore vero passa l'elenco vero, e i tempi del protocollo.
     #[test]
     fn ambiente_vero() {
@@ -1916,7 +2068,7 @@ mod tests {
         // I più leggeri per primi: ogni cartella ne manda fuori di già accettati, anche oltre il tetto dei file.
         let tutti: Vec<Gruppo> = (0..3 * GRUPPI_MASSIMI as u64).map(|n| gruppo(n, if n % 100 == 0 { FILE_PER_GRUPPO + 50 } else { 2 })).collect();
         for quanti in [1, 7, 499, 1500] {
-            let mut r = Raccolta::default();
+            let mut r = Trovate::default();
             for cartella in tutti.chunks(quanti) {
                 r.aggiungi(cartella.to_vec());
                 r.aggiungi(Vec::new());

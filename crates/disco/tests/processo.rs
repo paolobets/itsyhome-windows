@@ -134,6 +134,7 @@ fn da_leggere() -> (tempfile::TempDir, Comando) {
         cloud: vec![],
         parole_versione: vec![],
         ore_recente: ORE_RECENTE,
+        scaricati: vec![],
     };
     (t, Comando::Avvia(r))
 }

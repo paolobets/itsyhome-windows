@@ -14,11 +14,13 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 
 [target.'cfg(windows)'.dependencies]
-# Stessa versione del resto del workspace: tipo di unità, cartelle sincronizzate, tag e identità dei file, priorità bassa.
+# Stessa versione del resto del workspace: tipo di unità, cartelle sincronizzate, tag e identità dei file, proprietà dei
+# pacchetti `.msi`, priorità bassa.
 windows-sys = { version = "0.52", features = [
     "Win32_Foundation",
     "Win32_Storage_CloudFilters",
     "Win32_Storage_FileSystem",
+    "Win32_System_ApplicationInstallationAndServicing",
     "Win32_System_Threading",
 ] }
 

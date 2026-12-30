@@ -118,7 +118,7 @@ const DRIVE_FIXED: u32 = 3;
 
 /// Il testo per Windows, finito da zero. `None` se ha uno zero in mezzo, che lo troncherebbe.
 #[cfg(windows)]
-fn largo(p: &Path) -> Option<Vec<u16>> {
+pub(crate) fn largo(p: &Path) -> Option<Vec<u16>> {
     use std::os::windows::ffi::OsStrExt;
     let mut largo: Vec<u16> = p.as_os_str().encode_wide().collect();
     (!largo.contains(&0)).then(|| {

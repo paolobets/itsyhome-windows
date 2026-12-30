@@ -164,6 +164,7 @@ fn misura(c: Caso) {
         cloud: vec![],
         parole_versione: vec![],
         ore_recente: ORE_RECENTE,
+        scaricati: vec![],
     });
     // Lo stdin resta aperto fino alla fine: chiuderlo interromperebbe il giro.
     let mut stdin = figlio.0.stdin.take().unwrap();
