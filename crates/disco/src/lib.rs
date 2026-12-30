@@ -7,7 +7,7 @@
 //! - [`doppioni`]: i gruppi di file identici, e i tetti dell'esito;
 //! - [`versioni`]: le versioni dello stesso file, riconosciute dal nome;
 //! - [`motore`]: il ciclo che riceve i comandi e riferisce;
-//! - [`sistema`]: ciò che si chiede a Windows (attributi, tag, unità, identità, priorità).
+//! - [`sistema`]: ciò che si chiede a Windows (attributi, tag, unità, cartelle sincronizzate, identità, priorità).
 
 pub mod doppioni;
 pub mod impronte;
@@ -104,7 +104,7 @@ mod prove {
 
     pub fn trovato(p: &Path) -> Trovato {
         let m = std::fs::metadata(p).unwrap();
-        Trovato { percorso: p.to_path_buf(), byte: m.len(), modificato: m.modified().unwrap(), onedrive: false }
+        Trovato { percorso: p.to_path_buf(), byte: m.len(), modificato: m.modified().unwrap(), nuvola: disco_protocollo::Nuvola::No }
     }
 
     /// Una giunzione vera, solo fra cartelle temporanee: `mklink /J` non chiede permessi speciali.
@@ -130,6 +130,11 @@ mod prove {
         std::fs::remove_file(da).unwrap();
     }
 
+    /// Il file system di ogni cartella di prova.
+    pub fn ntfs(_: &Path) -> Option<String> {
+        Some("NTFS".into())
+    }
+
     /// `sistema::esiste`, ma solo dentro la cartella temporanea: sopra non si guarda.
     pub fn esiste_sotto(t: &Path) -> impl Fn(&Path) -> io::Result<bool> {
         let base = crate::perimetro::risolto(crate::sistema::percorso_risolto(t).unwrap()).unwrap().0;
@@ -147,6 +152,9 @@ mod sorgente {
     const MAI: &[&str] = &[
         "TcpStream", "TcpListener", "UdpSocket", "UnixStream", "UnixListener", "UnixDatagram", "std::net", "ureq", "reqwest", "Command", "CreateProcess*",
         "ShellExecute*", "WinExec", "include!", "path = \"", "GetProcAddress", "NtCreateFile", "NtSetInformationFile",
+        // Le funzioni dei file nel cloud che scaricano, svuotano o cambiano qualcosa: si può solo chiedere.
+        "CfClose*", "CfConnect*", "CfConvert*", "CfCreate*", "CfDehydrate*", "CfDisconnect*", "CfExecute", "CfHydrate*", "CfOpen*", "CfRegister*", "CfReport*",
+        "CfRevert*", "CfSet*", "CfUnregister*", "CfUpdate*",
     ];
 
     /// Vietato fuori da `indice.rs`: tutto ciò che crea, cambia, sposta o toglie un file. Con `*` vale ogni nome
@@ -468,6 +476,9 @@ mod sorgente {
             ("GetProcAddress(a, b)", "GetProcAddress"),
             ("NtSetInformationFile(a)", "NtSetInformationFile"),
             ("NtCreateFile(a)", "NtCreateFile"),
+            ("CfHydratePlaceholder(a)", "CfHydrate*"),
+            ("CfDehydratePlaceholder(a)", "CfDehydrate*"),
+            ("CfSetPinState(a)", "CfSet*"),
         ] {
             for indice in [false, true] {
                 assert_eq!(vietati(&format!("fn f() {{ {riga} }}"), indice), [regola]);
@@ -480,7 +491,7 @@ mod sorgente {
     fn il_controllo_non_vieta_le_letture() {
         let sorgente = "fs::symlink_metadata(p); m.is_symlink(); m.is_symlink_file(); v.truncate(3); come.access_mode(0).read(true); \
             come.custom_flags(FILE_FLAG_OPEN_NO_RECALL); come.custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT).open(p); \
-            u.write_all(b); writeln!(u); #[derive(Clone, Copy)] struct A; process::exit(0); Comando::Avvia; io::Write; use std::fs::{self, File}; f(a, *b);";
+            u.write_all(b); writeln!(u); #[derive(Clone, Copy)] struct A; process::exit(0); Comando::Avvia; io::Write; CfGetSyncRootInfoByHandle(a); use std::fs::{self, File}; f(a, *b);";
         assert_eq!(vietati(sorgente, false), Vec::<&str>::new());
     }
 
@@ -500,6 +511,7 @@ mod sorgente {
                 [target.'cfg(windows)'.dependencies]
                 windows-sys = { version = "0.52", features = [
                 "Win32_Foundation",
+                "Win32_Storage_CloudFilters",
                 "Win32_Storage_FileSystem",
                 "Win32_System_Threading",
                 ] }

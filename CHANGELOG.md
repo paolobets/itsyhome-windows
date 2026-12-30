@@ -9,6 +9,19 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 > **Nota sul trasporto di M3.** Le sezioni «Task 1», «Task 2», «Task 4», «Task 6» e «Task 7» qui sotto raccontano il primo giro, con hook HTTP su `127.0.0.1`, porta, codice segreto, variabile `ISOLA_HOOK_TOKEN`, `assistente --barra-stato` e «Rigenera il codice». **Nulla di tutto ciò è mai stato rilasciato**: i Task 7A/7B (18/11) lo hanno sostituito con l'aiutante `isola-hook.exe` e un tubo con nome riservato all'utente (spec M3 §10). Le sezioni restano come storia.
 
+### Added (I2: agente disco, pagina)
+- **Il motore dice di più** (`disco-protocollo`, `disco`; protocollo 2). Non si vede ancora niente, e il motore continua a leggere soltanto.
+  - **Cloud a tre stati**: di ogni file dice se sta in una cartella sincronizzata, se no, o se non si sa. Oltre alle cartelle di OneDrive riconosce quelle che Windows sa sincronizzate, SharePoint compreso, e quelle segnate a mano. Solo la risposta certa di Windows vale «no»: ogni errore vale «non si sa».
+  - **Solo dischi NTFS e ReFS**: le unità cloud che si presentano come dischi fissi si rifiutano, perché leggerle scaricherebbe tutto.
+  - **Se una cartella fa rifiutare la richiesta si sa quale**: l'esito porta il suo posto nell'elenco, mai il percorso.
+  - **La cartella dei dati è protetta**: dev'essere su un disco fisso, scritta per dove porta davvero e fuori da ciò che si legge. Se l'indice è un collegamento, anche fisico, il motore non ci scrive. Con la stessa cartella lavora un motore per volta.
+  - **L'indice dimentica i file spariti** dopo un giro completo, e oltre 256 MB si ricomincia da vuoto.
+  - **I doppioni portano l'impronta** del contenuto, e i file rimasti fuori dai tetti si contano a parte per doppioni e versioni.
+  - **Dalla richiesta** arrivano anche le parole che indicano una versione (al posto di quelle di serie, italiane e inglesi) e le ore sotto cui un file è recente (24 di serie, almeno una).
+
+### Changed (I2: agente disco, pagina)
+- **Una data nel nome da sola non fa una versione**: «elenco 2026-11-01» ed «elenco 2026-12-01» sono documenti diversi, come le scansioni e le foto con la data nel nome. Lo restano anche con un segno in più dopo la data; «elenco 2026-11-01» ed «elenco 2026-11-01 (1)» invece sono versioni, e così «documento v1 2026-11-01» e «documento v2 2026-12-01».
+
 ### Added (I1: agente disco, motore)
 - **Protocollo del motore** (`disco-protocollo`): una riga JSON per messaggio fra isola e il processo che leggerà il disco in sola lettura. I comandi oltre 1 MiB o non riconosciuti si rifiutano; nei registri di diagnosi restano solo i conteggi, mai nomi o percorsi. Non si vede ancora niente.
 - **Quali cartelle si possono leggere** (`disco`): solo quelle sui dischi che Windows presenta come fissi, quindi anche molti dischi USB; mai le unità di rete e le chiavette rimovibili. Mai le cartelle escluse nella richiesta, né le cartelle `AppData` ovunque siano, né, su ogni unità, Windows, i programmi, `ProgramData`, il Cestino, `Windows.old` e le cartelle di ripristino. Conta dove una cartella porta davvero, non solo com'è scritta: unità finte, nomi corti e giunzioni non aggirano il divieto. Se una cartella da escludere non esiste più, è un file o non si può controllare, il motore rifiuta la richiesta invece di leggerla in silenzio. Le cartelle di OneDrive sono ammesse. Non si vede ancora niente.

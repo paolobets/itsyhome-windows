@@ -11,7 +11,7 @@ use std::fmt;
 use serde::{Deserialize, Serialize};
 
 /// Versione del protocollo, detta dal motore in `pronto`.
-pub const VERSIONE: u32 = 1;
+pub const VERSIONE: u32 = 2;
 /// Lunghezza massima, in byte, di una riga di comando (fine riga escluso).
 pub const RIGA_MASSIMA: usize = 1 << 20;
 /// Al più tanti gruppi in un elenco di un esito.
@@ -20,6 +20,8 @@ pub const GRUPPI_MASSIMI: usize = 500;
 pub const FILE_PER_GRUPPO: usize = 100;
 /// Sotto questa dimensione un file non si confronta.
 pub const MINIMO_BYTE: u64 = 100 * 1024;
+/// Le ore di serie sotto cui un file è «recente» e si salta.
+pub const ORE_RECENTE: u32 = 24;
 
 /// Verso il motore, su stdin.
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -43,9 +45,25 @@ pub struct Richiesta {
     /// Cartelle da saltare con tutto ciò che contengono. Devono esistere: se una non si può
     /// verificare, il motore rifiuta la richiesta.
     pub escluse: Vec<String>,
+    /// Cartella assoluta su un disco fisso, scritta per dove porta davvero (niente giunzioni né nomi corti 8.3) e
+    /// fuori da ciò che si legge.
     pub dati: String,
     /// Sotto questa dimensione un file non si confronta (di norma [`MINIMO_BYTE`]).
     pub minimo_byte: u64,
+    /// Cartelle sincronizzate nel cloud segnate a mano, oltre a quelle che Windows riconosce. Devono esistere, come
+    /// le escluse.
+    #[serde(default)]
+    pub cloud: Vec<String>,
+    /// Le parole che in fondo a un nome indicano una versione («bozza», «finale»). Vuoto = quelle di serie.
+    #[serde(default)]
+    pub parole_versione: Vec<String>,
+    /// Un file modificato da meno ore di così si salta. Meno di 1 vale 1.
+    #[serde(default = "ore")]
+    pub ore_recente: u32,
+}
+
+fn ore() -> u32 {
+    ORE_RECENTE
 }
 
 /// Verso l'assistente, su stdout.
@@ -62,7 +80,26 @@ pub enum Evento {
     /// La fine di un giro.
     Esito(Esito),
     /// Un comando non eseguito, e perché.
-    Errore { codice: Codice },
+    Errore {
+        codice: Codice,
+        /// Con `radice_rifiutata`, quale cartella: `None` se non è colpa di una sola.
+        #[serde(default)]
+        quale: Option<Quale>,
+    },
+}
+
+/// La cartella che ha fatto rifiutare la richiesta: la posizione nel suo elenco, da 0, mai il percorso.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Quale {
+    /// In [`Richiesta::radici`].
+    Radice(u32),
+    /// In [`Richiesta::escluse`].
+    Esclusa(u32),
+    /// In [`Richiesta::cloud`].
+    Cloud(u32),
+    /// Una cartella di sistema da non leggere: non si può sapere dove porta.
+    Sistema,
 }
 
 /// Perché un comando non è stato eseguito. Non dice mai quale percorso.
@@ -71,12 +108,14 @@ pub enum Evento {
 pub enum Codice {
     /// Riga troppo lunga, non JSON o di tipo sconosciuto.
     RigaNonValida,
-    /// Una radice o un'esclusa non è ammessa o non si può verificare, oppure non resta niente da leggere.
+    /// Una radice, un'esclusa o una cartella del cloud non è ammessa o non si può verificare, oppure non resta niente da leggere.
     RadiceRifiutata,
-    /// Nella cartella `dati` non si può scrivere l'indice.
+    /// La cartella `dati` non è ammessa, o non ci si può scrivere l'indice.
     DatiNonScrivibili,
     /// Un giro è già cominciato.
     GiaInCorso,
+    /// Un altro motore lavora già con la stessa cartella `dati`.
+    MotoreGiaAperto,
 }
 
 /// Il risultato di un giro.
@@ -90,8 +129,10 @@ pub struct Esito {
     pub doppioni: Vec<Gruppo>,
     /// File che sembrano versioni diverse dello stesso.
     pub versioni: Vec<Gruppo>,
-    /// Quanti file restano fuori per [`GRUPPI_MASSIMI`] (gruppi interi) e [`FILE_PER_GRUPPO`].
-    pub esclusi_dai_tetti: u64,
+    /// Quanti file di `doppioni` restano fuori per [`GRUPPI_MASSIMI`] (gruppi interi) e [`FILE_PER_GRUPPO`].
+    pub doppioni_fuori: u64,
+    /// Lo stesso per `versioni`.
+    pub versioni_fuori: u64,
     pub contatori: Contatori,
 }
 
@@ -112,9 +153,20 @@ pub struct VoceFile {
     pub byte: u64,
     /// Secondi Unix.
     pub modificato: i64,
-    /// Sta in una cartella di OneDrive: si propone soltanto, non si tocca. `false` vuol dire anche «non si sa»: si
-    /// guardano solo le cartelle che Windows indica nelle variabili `OneDrive*`, e le librerie di SharePoint non ci sono.
-    pub onedrive: bool,
+    pub nuvola: Nuvola,
+    /// SHA-256 di tutto il contenuto, 64 cifre esadecimali minuscole. Solo nei doppioni: per le versioni di norma
+    /// non si legge niente.
+    pub impronta: Option<String>,
+}
+
+/// Se un file sta in una cartella sincronizzata nel cloud: lì eliminarlo lo toglie anche dal cloud, a tutti.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Nuvola {
+    No,
+    Si,
+    /// Windows non ha saputo rispondere: va trattato come `Si`.
+    NonSiSa,
 }
 
 /// Quanto si è visto in un giro e quanto si è saltato, per motivo.
@@ -131,7 +183,7 @@ pub struct Contatori {
     /// File e cartelle che non si sono potuti leggere, o di cui non si sa abbastanza: un nome che Windows
     /// aprirebbe come un altro, un tag sconosciuto, una cartella che ora sta altrove. Anche ogni radice saltata.
     pub negati: u64,
-    /// File saltati perché modificati nelle ultime 24 ore.
+    /// File saltati perché modificati nelle ultime [`Richiesta::ore_recente`] ore.
     pub recenti: u64,
     /// File cambiati o spariti mentre si leggevano.
     pub cambiati: u64,
@@ -156,6 +208,9 @@ impl fmt::Debug for Richiesta {
             .field("radici", &self.radici.len())
             .field("escluse", &self.escluse.len())
             .field("minimo_byte", &self.minimo_byte)
+            .field("cloud", &self.cloud.len())
+            .field("parole_versione", &self.parole_versione.len())
+            .field("ore_recente", &self.ore_recente)
             .finish_non_exhaustive()
     }
 }
@@ -166,7 +221,7 @@ impl fmt::Debug for Evento {
             Evento::Pronto { versione } => f.debug_struct("Pronto").field("versione", versione).finish(),
             Evento::Avanzamento { file, byte } => f.debug_struct("Avanzamento").field("file", file).field("byte", byte).finish(),
             Evento::Esito(e) => e.fmt(f),
-            Evento::Errore { codice } => f.debug_struct("Errore").field("codice", codice).finish(),
+            Evento::Errore { codice, quale } => f.debug_struct("Errore").field("codice", codice).field("quale", quale).finish(),
         }
     }
 }
@@ -177,7 +232,8 @@ impl fmt::Debug for Esito {
             .field("completo", &self.completo)
             .field("doppioni", &self.doppioni.len())
             .field("versioni", &self.versioni.len())
-            .field("esclusi_dai_tetti", &self.esclusi_dai_tetti)
+            .field("doppioni_fuori", &self.doppioni_fuori)
+            .field("versioni_fuori", &self.versioni_fuori)
             .field("contatori", &self.contatori)
             .finish()
     }
@@ -191,7 +247,7 @@ impl fmt::Debug for Gruppo {
 
 impl fmt::Debug for VoceFile {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("VoceFile").field("byte", &self.byte).finish_non_exhaustive()
+        f.debug_struct("VoceFile").field("byte", &self.byte).field("nuvola", &self.nuvola).finish_non_exhaustive()
     }
 }
 
@@ -203,8 +259,22 @@ pub fn comando_da_riga(s: &str) -> Result<Comando, Codice> {
     if riga.len() > RIGA_MASSIMA {
         return Err(Codice::RigaNonValida);
     }
+    da_riga(riga)
+}
+
+/// Legge una riga di evento, con le stesse tolleranze. Senza tetto: un esito può superare [`RIGA_MASSIMA`].
+pub fn evento_da_riga(s: &str) -> Result<Evento, Codice> {
+    da_riga(s.trim_end_matches(['\r', '\n']))
+}
+
+fn da_riga<T: serde::de::DeserializeOwned>(riga: &str) -> Result<T, Codice> {
     // L'errore di serde si butta: può citare il testo della riga.
     serde_json::from_str(riga.trim_start_matches('\u{feff}')).map_err(|_| Codice::RigaNonValida)
+}
+
+/// Scrive un comando come una sola riga, senza `\n` finale. Chi la manda controlla che stia in [`RIGA_MASSIMA`].
+pub fn riga_da_comando(c: &Comando) -> String {
+    serde_json::to_string(c).expect("comando serializzabile")
 }
 
 /// Scrive un evento come una sola riga (senza `\n` finale): i ritorni a capo dentro le stringhe
@@ -219,7 +289,7 @@ mod tests {
     use super::*;
 
     fn voce() -> VoceFile {
-        VoceFile { percorso: "C:\\x\\segreto-voce\na capo.pdf".into(), byte: 7351, modificato: -1, onedrive: true }
+        VoceFile { percorso: "C:\\x\\segreto-voce\na capo.pdf".into(), byte: 7351, modificato: -1, nuvola: Nuvola::NonSiSa, impronta: Some("segreto-impronta".into()) }
     }
 
     fn richiesta() -> Richiesta {
@@ -228,6 +298,9 @@ mod tests {
             escluse: vec![r"C:\segreto-radice\segreto-esclusa".into()],
             dati: r"C:\segreto-dati".into(),
             minimo_byte: 9173,
+            cloud: vec![r"C:\segreto-cloud".into()],
+            parole_versione: vec!["segreto-parola".into()],
+            ore_recente: 48,
         }
     }
 
@@ -240,7 +313,7 @@ mod tests {
     }
 
     fn esito() -> Esito {
-        Esito { completo: true, doppioni: vec![gruppo()], versioni: vec![gruppo()], esclusi_dai_tetti: 6421, contatori: contatori() }
+        Esito { completo: true, doppioni: vec![gruppo()], versioni: vec![gruppo()], doppioni_fuori: 6421, versioni_fuori: 5309, contatori: contatori() }
     }
 
     fn comandi() -> Vec<Comando> {
@@ -249,8 +322,11 @@ mod tests {
 
     fn eventi() -> Vec<Evento> {
         let mut tutti = vec![Evento::Pronto { versione: VERSIONE }, Evento::Avanzamento { file: 4547, byte: u64::MAX }, Evento::Esito(esito())];
-        for codice in [Codice::RigaNonValida, Codice::RadiceRifiutata, Codice::DatiNonScrivibili, Codice::GiaInCorso] {
-            tutti.push(Evento::Errore { codice });
+        for codice in [Codice::RigaNonValida, Codice::RadiceRifiutata, Codice::DatiNonScrivibili, Codice::GiaInCorso, Codice::MotoreGiaAperto] {
+            tutti.push(Evento::Errore { codice, quale: None });
+        }
+        for quale in [Quale::Radice(0), Quale::Esclusa(1), Quale::Cloud(u32::MAX), Quale::Sistema] {
+            tutti.push(Evento::Errore { codice: Codice::RadiceRifiutata, quale: Some(quale) });
         }
         tutti
     }
@@ -258,38 +334,97 @@ mod tests {
     #[test]
     fn andata_e_ritorno() {
         for c in comandi() {
-            let riga = serde_json::to_string(&c).unwrap();
+            let riga = riga_da_comando(&c);
             assert!(!riga.contains('\n'));
             assert_eq!(comando_da_riga(&riga), Ok(c));
         }
         for e in eventi() {
             let riga = riga_da_evento(&e);
             assert!(!riga.contains('\n'));
-            assert_eq!(serde_json::from_str::<Evento>(&riga).unwrap(), e);
+            assert_eq!(evento_da_riga(&riga), Ok(e));
         }
     }
 
     #[test]
     fn forma_sul_filo() {
-        let riga = r#"{"tipo":"avvia","radici":["C:\\a"],"escluse":[],"dati":"C:\\d","minimo_byte":102400}"#;
-        let attesa = Richiesta { radici: vec![r"C:\a".into()], escluse: vec![], dati: r"C:\d".into(), minimo_byte: MINIMO_BYTE };
-        assert_eq!(comando_da_riga(riga), Ok(Comando::Avvia(attesa)));
+        let riga = r#"{"tipo":"avvia","radici":["C:\\a"],"escluse":[],"dati":"C:\\d","minimo_byte":102400,"cloud":["C:\\n"],"parole_versione":["entwurf"],"ore_recente":48}"#;
+        let attesa = Comando::Avvia(Richiesta {
+            radici: vec![r"C:\a".into()],
+            escluse: vec![],
+            dati: r"C:\d".into(),
+            minimo_byte: MINIMO_BYTE,
+            cloud: vec![r"C:\n".into()],
+            parole_versione: vec!["entwurf".into()],
+            ore_recente: 48,
+        });
+        assert_eq!(riga_da_comando(&attesa), riga);
+        assert_eq!(comando_da_riga(riga), Ok(attesa));
         assert_eq!(comando_da_riga(r#"{"tipo":"pausa"}"#), Ok(Comando::Pausa));
         assert_eq!(comando_da_riga(r#"{"tipo":"riprendi"}"#), Ok(Comando::Riprendi));
         assert_eq!(comando_da_riga(r#"{"tipo":"ferma"}"#), Ok(Comando::Ferma));
 
-        assert_eq!(riga_da_evento(&Evento::Pronto { versione: VERSIONE }), r#"{"tipo":"pronto","versione":1}"#);
+        assert_eq!(riga_da_evento(&Evento::Pronto { versione: VERSIONE }), r#"{"tipo":"pronto","versione":2}"#);
         assert_eq!(riga_da_evento(&Evento::Avanzamento { file: 2, byte: 3 }), r#"{"tipo":"avanzamento","file":2,"byte":3}"#);
         for (codice, nome) in [
             (Codice::RigaNonValida, "riga_non_valida"),
             (Codice::RadiceRifiutata, "radice_rifiutata"),
             (Codice::DatiNonScrivibili, "dati_non_scrivibili"),
             (Codice::GiaInCorso, "gia_in_corso"),
+            (Codice::MotoreGiaAperto, "motore_gia_aperto"),
         ] {
-            assert_eq!(riga_da_evento(&Evento::Errore { codice }), format!(r#"{{"tipo":"errore","codice":"{nome}"}}"#));
+            assert_eq!(riga_da_evento(&Evento::Errore { codice, quale: None }), format!(r#"{{"tipo":"errore","codice":"{nome}","quale":null}}"#));
+            assert_eq!(evento_da_riga(&format!(r#"{{"tipo":"errore","codice":"{nome}"}}"#)), Ok(Evento::Errore { codice, quale: None }));
+        }
+        for (quale, come) in [
+            (Quale::Radice(0), r#"{"radice":0}"#),
+            (Quale::Esclusa(1), r#"{"esclusa":1}"#),
+            (Quale::Cloud(2), r#"{"cloud":2}"#),
+            (Quale::Sistema, r#""sistema""#),
+        ] {
+            let riga = riga_da_evento(&Evento::Errore { codice: Codice::RadiceRifiutata, quale: Some(quale) });
+            assert_eq!(riga, format!(r#"{{"tipo":"errore","codice":"radice_rifiutata","quale":{come}}}"#));
+        }
+        for (nuvola, come) in [(Nuvola::No, "no"), (Nuvola::Si, "si"), (Nuvola::NonSiSa, "non_si_sa")] {
+            assert_eq!(serde_json::to_string(&nuvola).unwrap(), format!("\"{come}\""));
         }
         let esito = riga_da_evento(&Evento::Esito(esito()));
         assert!(esito.starts_with(r#"{"tipo":"esito","completo":true,"doppioni":[{"file":[{"percorso":"#), "{esito}");
+    }
+
+    /// I campi nati con la versione 2 mancano: valgono quelli di serie.
+    #[test]
+    fn richiesta_della_versione_1_si_legge() {
+        let riga = r#"{"tipo":"avvia","radici":["C:\\a"],"escluse":["C:\\a\\b"],"dati":"C:\\d","minimo_byte":5}"#;
+        let Ok(Comando::Avvia(r)) = comando_da_riga(riga) else { panic!("non si legge") };
+        assert_eq!((r.cloud.len(), r.parole_versione.len(), r.ore_recente), (0, 0, 24));
+        assert_eq!((r.radici.len(), r.escluse.len(), r.minimo_byte), (1, 1, 5));
+    }
+
+    /// L'errore di serde citerebbe il testo: resta solo il codice.
+    #[test]
+    fn evento_non_valido_non_cita_il_testo() {
+        for riga in [
+            r#"{"tipo":"C:\\segreto\\a.pdf"}"#,
+            r#"{"tipo":"errore","codice":"C:\\segreto\\a.pdf"}"#,
+            r#"{"tipo":"errore","codice":"radice_rifiutata","quale":"C:\\segreto"}"#,
+            r#"{"tipo":"pronto","versione":"segreto"}"#,
+            r#"{"tipo":"esito","completo":true,"doppioni":"segreto"}"#,
+            r"C:\segreto\a.pdf",
+            "",
+        ] {
+            let errore = evento_da_riga(riga).unwrap_err();
+            assert_eq!(errore, Codice::RigaNonValida);
+            assert!(!format!("{errore:?}").contains("segreto"));
+        }
+    }
+
+    /// Gli eventi non hanno il tetto dei comandi.
+    #[test]
+    fn evento_oltre_un_mega() {
+        let grande = Evento::Esito(Esito { doppioni: vec![Gruppo { file: vec![voce(); 20_000], byte_recuperabili: 1 }], ..Default::default() });
+        let riga = riga_da_evento(&grande);
+        assert!(riga.len() > RIGA_MASSIMA);
+        assert_eq!(evento_da_riga(&format!("\u{feff}{riga}\r\n")), Ok(grande));
     }
 
     #[test]
@@ -325,7 +460,7 @@ mod tests {
     fn campo_in_piu_tollerato() {
         assert_eq!(comando_da_riga(r#"{"tipo":"pausa","domani":1}"#), Ok(Comando::Pausa));
         let riga = r#"{"tipo":"avvia","radici":[],"escluse":[],"dati":"d","minimo_byte":1,"domani":{"a":[]}}"#;
-        let attesa = Richiesta { radici: vec![], escluse: vec![], dati: "d".into(), minimo_byte: 1 };
+        let attesa = Richiesta { radici: vec![], escluse: vec![], dati: "d".into(), minimo_byte: 1, cloud: vec![], parole_versione: vec![], ore_recente: ORE_RECENTE };
         assert_eq!(comando_da_riga(riga), Ok(Comando::Avvia(attesa)));
     }
 
@@ -343,13 +478,22 @@ mod tests {
         solo_contatori(&richiesta(), "9173");
         solo_contatori(&gruppo(), "8269");
         solo_contatori(&esito(), "6421");
+        solo_contatori(&esito(), "5309");
+        solo_contatori(&voce(), "NonSiSa");
+        for (nuvola, come) in [(Nuvola::No, "No"), (Nuvola::Si, "Si"), (Nuvola::NonSiSa, "NonSiSa")] {
+            assert_eq!(format!("{nuvola:?}"), come);
+        }
         solo_contatori(&Comando::Avvia(richiesta()), "9173");
         solo_contatori(&Comando::Pausa, "Pausa");
         solo_contatori(&Comando::Riprendi, "Riprendi");
         solo_contatori(&Comando::Ferma, "Ferma");
         solo_contatori(&Evento::Esito(esito()), "6421");
         solo_contatori(&Evento::Avanzamento { file: 4547, byte: 1 }, "4547");
-        solo_contatori(&Evento::Pronto { versione: VERSIONE }, "1");
-        solo_contatori(&Evento::Errore { codice: Codice::GiaInCorso }, "GiaInCorso");
+        solo_contatori(&Evento::Pronto { versione: VERSIONE }, "2");
+        solo_contatori(&Evento::Errore { codice: Codice::GiaInCorso, quale: None }, "GiaInCorso");
+        for (quale, come) in [(Quale::Radice(4), "4"), (Quale::Esclusa(5), "5"), (Quale::Cloud(6), "6"), (Quale::Sistema, "Sistema")] {
+            solo_contatori(&quale, come);
+            solo_contatori(&Evento::Errore { codice: Codice::RadiceRifiutata, quale: Some(quale) }, come);
+        }
     }
 }

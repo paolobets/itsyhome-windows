@@ -1,5 +1,5 @@
-//! Ciò che il motore chiede al sistema: tag dei punti di analisi, attributi, tipo di unità, percorso
-//! risolto, identità dei file, priorità bassa. Fuori da Windows ci sono sostituti minimi.
+//! Ciò che il motore chiede al sistema: tag dei punti di analisi, attributi, tipo di unità, file system,
+//! cartelle sincronizzate, percorso risolto, identità dei file, priorità bassa. Fuori da Windows ci sono sostituti minimi.
 //!
 //! Pagine ufficiali, lette il 30/12/2026 (https://learn.microsoft.com/en-us/…):
 //! - «Reparse Point Tags» (windows/win32/fileio/reparse-point-tags): il tag vale solo se c'è
@@ -33,6 +33,14 @@
 //! - `FILE_BASIC_INFO` (windows/win32/api/winbase/ns-winbase-file_basic_info): `LastWriteTime` «relates to
 //!   the underlying data-stream, while ChangeTime refers to changes to file metadata, such as renames and
 //!   attribute changes». Anche rimettere la data di modifica è un cambio di metadati.
+//! - `CfGetSyncRootInfoByHandle` (windows/win32/api/cfapi/nf-cfapi-cfgetsyncrootinfobyhandle): dice della radice
+//!   sincronizzata che contiene un file; la maniglia «only requires READ_ATTRIBUTES access», e «if the file is not
+//!   underneath a cloud files sync root, the API will fail». La pagina non dice con quale errore: è
+//!   `ERROR_CLOUD_FILE_NOT_UNDER_SYNC_ROOT`, 390 in `WinError.h`, visto il 30/12/2026 su una cartella temporanea
+//!   prima e dopo averla registrata come radice. C'è da Windows 10 1709.
+//! - `GetVolumeInformationW` (windows/win32/api/fileapi/nf-fileapi-getvolumeinformationw): il nome del file system,
+//!   «for example, the FAT file system or the NTFS file system»; del volume vuole la cartella d'inizio, e «a trailing
+//!   backslash is required». Quella di `GetVolumePathNameW` ce l'ha.
 //! - `SetPriorityClass` (windows/win32/api/processthreadsapi/nf-processthreadsapi-setpriorityclass):
 //!   `PROCESS_MODE_BACKGROUND_BEGIN` abbassa «the resource scheduling priorities of the process (and
 //!   its threads)», non solo la CPU: «even an idle CPU priority process can easily interfere with
@@ -147,6 +155,66 @@ pub fn unita_fissa(_radice: &Path) -> bool {
     true
 }
 
+/// Il nome del file system su cui sta la cartella, «NTFS». `None` = non si sa.
+#[cfg(windows)]
+pub fn file_system(p: &Path) -> Option<String> {
+    use windows_sys::Win32::Storage::FileSystem::GetVolumeInformationW;
+    let volume = largo(&volume_di(p)?)?;
+    let mut nome = [0u16; 261];
+    let nullo = std::ptr::null_mut();
+    // SAFETY: `volume` finisce con uno zero; `nome` è scrivibile per i posti dichiarati; gli altri dati, facoltativi,
+    // non si chiedono. Nessun puntatore resta a Windows.
+    let esito = unsafe { GetVolumeInformationW(volume.as_ptr(), nullo, 0, nullo.cast(), nullo.cast(), nullo.cast(), nome.as_mut_ptr(), nome.len() as u32) };
+    let fine = nome.iter().position(|c| *c == 0)?;
+    (esito != 0).then(|| String::from_utf16(&nome[..fine]).ok()).flatten()
+}
+
+/// Fuori da Windows non si distinguono: passa sempre.
+#[cfg(not(windows))]
+pub fn file_system(_p: &Path) -> Option<String> {
+    Some("NTFS".into())
+}
+
+/// Se la cartella sta sotto una radice sincronizzata nel cloud (OneDrive, SharePoint e gli altri servizi che usano
+/// Cloud Files). Un errore = non si sa. Legge solo i metadati.
+#[cfg(windows)]
+pub fn sincronizzata(cartella: &Path) -> io::Result<bool> {
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::Storage::CloudFilters::{CfGetSyncRootInfoByHandle, CF_SYNC_ROOT_BASIC_INFO, CF_SYNC_ROOT_INFO_BASIC};
+
+    let aperta = solo_metadati(cartella)?;
+    let mut info = CF_SYNC_ROOT_BASIC_INFO { SyncRootFileId: 0 };
+    // SAFETY: `aperta` resta aperta per tutta la chiamata; `info` è la struttura che `CF_SYNC_ROOT_INFO_BASIC` riempie,
+    // con la sua misura esatta; la lunghezza scritta è facoltativa.
+    let esito = unsafe {
+        CfGetSyncRootInfoByHandle(
+            aperta.as_raw_handle() as _,
+            CF_SYNC_ROOT_INFO_BASIC,
+            (&mut info as *mut CF_SYNC_ROOT_BASIC_INFO).cast(),
+            size_of::<CF_SYNC_ROOT_BASIC_INFO>() as u32,
+            std::ptr::null_mut(),
+        )
+    };
+    sincronizzata_da(esito)
+}
+
+/// Fallisce anche quando la cartella non è sotto nessuna radice: solo quell'errore vuol dire no.
+#[cfg(windows)]
+fn sincronizzata_da(esito: i32) -> io::Result<bool> {
+    /// `HRESULT_FROM_WIN32(ERROR_CLOUD_FILE_NOT_UNDER_SYNC_ROOT)`, 390.
+    const NON_SOTTO_UNA_RADICE: i32 = 0x8007_0186_u32 as i32;
+    match esito {
+        0 => Ok(true),
+        NON_SOTTO_UNA_RADICE => Ok(false),
+        altro => Err(io::Error::from_raw_os_error(altro)),
+    }
+}
+
+#[cfg(not(windows))]
+pub fn sincronizzata(_cartella: &Path) -> io::Result<bool> {
+    Ok(false)
+}
+
 /// Dove porta davvero una cartella esistente: segue giunzioni e collegamenti, scioglie `subst` e nomi
 /// corti 8.3. Su Windows la risposta ha il prefisso `\\?\`. Un file dà `NotADirectory`: il perimetro
 /// è fatto di cartelle, e un file escluso non fermerebbe nessuno.
@@ -162,10 +230,16 @@ pub fn percorso_risolto(p: &Path) -> io::Result<PathBuf> {
 /// non scarica niente dal cloud.
 #[cfg(windows)]
 pub fn reparse_di(p: &Path) -> io::Result<Reparse> {
+    reparse_della(&solo_metadati(p)?)
+}
+
+/// Apre il file o la cartella stessa, non ciò a cui porta, per chiederne solo i metadati.
+#[cfg(windows)]
+fn solo_metadati(p: &Path) -> io::Result<File> {
     use std::os::windows::fs::OpenOptionsExt;
     use windows_sys::Win32::Storage::FileSystem::{FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT};
 
-    reparse_della(&File::options().access_mode(0).custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT).open(p)?)
+    File::options().access_mode(0).custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT).open(p)
 }
 
 /// Il punto di analisi del file aperto. Non legge niente.
@@ -244,6 +318,17 @@ pub fn percorso_della(file: &File, aperto: &Path) -> io::Result<PathBuf> {
 /// sistema non lo dice.
 #[cfg(windows)]
 pub fn identita(f: &File) -> Option<(u64, u64)> {
+    informazioni(f).map(|info| (info.dwVolumeSerialNumber.into(), u64::from(info.nFileIndexHigh) << 32 | u64::from(info.nFileIndexLow)))
+}
+
+/// Quanti nomi ha il file aperto: più di uno se ha collegamenti fisici. `None` se il sistema non lo dice.
+#[cfg(windows)]
+pub fn nomi_della(f: &File) -> Option<u64> {
+    informazioni(f).map(|info| info.nNumberOfLinks.into())
+}
+
+#[cfg(windows)]
+fn informazioni(f: &File) -> Option<windows_sys::Win32::Storage::FileSystem::BY_HANDLE_FILE_INFORMATION> {
     use std::os::windows::io::AsRawHandle;
     use windows_sys::Win32::Storage::FileSystem::{GetFileInformationByHandle, BY_HANDLE_FILE_INFORMATION};
 
@@ -251,7 +336,7 @@ pub fn identita(f: &File) -> Option<(u64, u64)> {
     let mut info: BY_HANDLE_FILE_INFORMATION = unsafe { std::mem::zeroed() };
     // SAFETY: `f` è aperto per tutta la chiamata e `info` è scrivibile.
     let esito = unsafe { GetFileInformationByHandle(f.as_raw_handle() as _, &mut info) };
-    (esito != 0).then(|| (info.dwVolumeSerialNumber.into(), u64::from(info.nFileIndexHigh) << 32 | u64::from(info.nFileIndexLow)))
+    (esito != 0).then_some(info)
 }
 
 /// Quando il file è cambiato l'ultima volta, nome e attributi compresi (`ChangeTime`): di norma si sposta
@@ -283,6 +368,12 @@ pub fn cambio_della(file: &File) -> Option<i64> {
 pub fn identita(f: &File) -> Option<(u64, u64)> {
     use std::os::unix::fs::MetadataExt;
     f.metadata().ok().map(|m| (m.dev(), m.ino()))
+}
+
+#[cfg(unix)]
+pub fn nomi_della(f: &File) -> Option<u64> {
+    use std::os::unix::fs::MetadataExt;
+    f.metadata().ok().map(|m| m.nlink())
 }
 
 /// Mette tutto il processo in secondo piano: meno CPU, disco e memoria a favore di chi usa il PC. Se
@@ -339,6 +430,72 @@ mod tests {
         assert_eq!(reparse_di(t.path()).unwrap(), Reparse::Nessuno);
         assert_eq!(reparse_di(&f).unwrap(), Reparse::Nessuno);
         assert!(reparse_di(&t.path().join("manca")).is_err());
+    }
+
+    /// Solo «non sotto una radice» vuol dire no.
+    #[cfg(windows)]
+    #[test]
+    fn solo_un_errore_vuol_dire_non_sincronizzata() {
+        assert!(sincronizzata_da(0).unwrap());
+        assert!(!sincronizzata_da(0x8007_0186_u32 as i32).unwrap());
+        // Accesso negato, file del cloud non supportati, servizio fermo, funzione sconosciuta, guasto generico, `S_FALSE`.
+        for altro in [0x8007_0005_u32, 0x8007_017B, 0x8007_016A, 0x8007_0001, 0x8000_4005, 0x0000_0186, 1] {
+            assert!(sincronizzata_da(altro as i32).is_err(), "{altro:#x}");
+        }
+        assert!(sincronizzata(Path::new(r"C:\cartella inventata che non esiste")).is_err());
+    }
+
+    /// Una radice vera, registrata su una cartella temporanea e poi tolta.
+    #[cfg(windows)]
+    #[test]
+    fn radice_sincronizzata_vera() {
+        use windows_sys::Win32::Storage::CloudFilters::*;
+        let t = tempfile::tempdir().unwrap();
+        let (radice, fuori) = (t.path().join("radice"), t.path().join("fuori"));
+        let sotto = radice.join("a").join("b");
+        fs::create_dir_all(&sotto).unwrap();
+        fs::create_dir(&fuori).unwrap();
+        let (nome, percorso) = (largo(Path::new("Prova inventata")).unwrap(), largo(&radice).unwrap());
+        // SAFETY: strutture di soli numeri e puntatori, per cui tutti zeri è un valore valido.
+        let (mut chi, mut come): (CF_SYNC_REGISTRATION, CF_SYNC_POLICIES) = unsafe { std::mem::zeroed() };
+        chi.StructSize = size_of::<CF_SYNC_REGISTRATION>() as u32;
+        (chi.ProviderName, chi.ProviderVersion) = (nome.as_ptr(), nome.as_ptr());
+        come.StructSize = size_of::<CF_SYNC_POLICIES>() as u32;
+        (come.Hydration.Primary, come.Population.Primary) = (CF_HYDRATION_POLICY_FULL, CF_POPULATION_POLICY_FULL);
+        // SAFETY: i testi finiscono con uno zero e, come le strutture, vivono per tutta la chiamata.
+        let registrata = unsafe { CfRegisterSyncRoot(percorso.as_ptr(), &chi, &come, CF_REGISTER_FLAG_NONE) };
+        if registrata != 0 {
+            // Un Windows senza il filtro dei file nel cloud: lì non si sa, e non è mai un sì.
+            eprintln!("NON GIRA: CfRegisterSyncRoot {registrata:#x}");
+            assert!(!matches!(sincronizzata(&radice), Ok(true)));
+            return;
+        }
+        let viste = [&radice, &sotto, &fuori].map(|c| sincronizzata(c).ok());
+        // SAFETY: come sopra.
+        assert_eq!(unsafe { CfUnregisterSyncRoot(percorso.as_ptr()) }, 0);
+        assert_eq!(viste, [Some(true), Some(true), Some(false)]);
+        assert_eq!(sincronizzata(&sotto).ok(), Some(false));
+    }
+
+    #[test]
+    fn file_system_della_cartella_temporanea() {
+        let t = tempfile::tempdir().unwrap();
+        let nome = file_system(t.path()).unwrap();
+        assert!(["NTFS", "ReFS"].contains(&nome.as_str()), "{nome}");
+        if cfg!(windows) {
+            assert_eq!(file_system(t.path().ancestors().last().unwrap()), Some(nome));
+            assert_eq!(file_system(Path::new("C:\\a\0b")), None);
+        }
+    }
+
+    #[test]
+    fn nomi_di_un_file() {
+        let t = tempfile::tempdir().unwrap();
+        fs::write(t.path().join("a"), "x").unwrap();
+        let f = File::open(t.path().join("a")).unwrap();
+        assert_eq!(nomi_della(&f), Some(1));
+        fs::hard_link(t.path().join("a"), t.path().join("b")).unwrap();
+        assert_eq!(nomi_della(&f), Some(2));
     }
 
     #[test]

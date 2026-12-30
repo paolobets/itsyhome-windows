@@ -6,9 +6,13 @@ use std::time::SystemTime;
 
 use disco_protocollo::{Contatori, Gruppo, VoceFile, FILE_PER_GRUPPO, GRUPPI_MASSIMI};
 
-use crate::impronte::{self, Impronta, Lettura, Stato};
+use crate::impronte::{self, esadecimale, Impronta, Lettura, Stato};
 use crate::indice::{nanosecondi, Indice};
 use crate::scorri::{Controllo, Trovato};
+
+/// Quanti gruppi si tengono al più mentre si confronta. Non meno di [`GRUPPI_MASSIMI`]; qualcuno in più, per non
+/// rifare i conti a ogni gruppo.
+const GRUPPI_IN_MEMORIA: usize = GRUPPI_MASSIMI + 100;
 
 /// I gruppi di file identici fra i candidati: prima per dimensione, poi per impronta parziale, e solo chi
 /// resta si legge intero. «Identici» vuol dire stesso SHA-256 di tutto il contenuto, letto in questo giro o,
@@ -21,12 +25,12 @@ use crate::scorri::{Controllo, Trovato};
 /// nomi dello stesso file (collegamenti fisici) valgono per uno: resta il primo che si riesce a leggere, in
 /// ordine di percorso.
 ///
-/// `false` = interrotta: escono i gruppi già pronti, dal più pesante per dimensione dei file, e le
-/// impronte calcolate restano nell'indice.
+/// `false` = interrotta: escono i gruppi già pronti, e le impronte calcolate restano nell'indice.
 ///
 /// Ogni gruppo esce già coi soli primi [`FILE_PER_GRUPPO`] file, in ordine di percorso; quanti sono gli altri si
 /// aggiunge a `fuori`, e `byte_recuperabili` è del gruppo intero. Il tetto dei gruppi tocca applicarlo a chi chiama,
-/// con [`entro_i_tetti`], che conta i file dei gruppi che toglie: quelli già in `fuori` non li vede più.
+/// con [`entro_i_tetti`], che conta i file dei gruppi che toglie: quelli già in `fuori` non li vede più. I gruppi escono
+/// in un ordine qualunque, e se sono tantissimi i più leggeri sono già in `fuori`.
 pub fn gruppi(mut candidati: Vec<Trovato>, i: &mut Indice, c: &dyn Controllo, n: &mut Contatori, fuori: &mut u64) -> (Vec<Gruppo>, bool) {
     // I vuoti sono tutti uguali, ma non c'è spazio da liberare. Un nome non Unicode la visita non lo dà.
     candidati.retain(|t| t.byte > 0 && t.percorso.to_str().is_some());
@@ -125,6 +129,7 @@ fn confronta(stessi: &[Trovato], i: &mut Indice, c: &dyn Controllo, n: &mut Cont
                     Some(nota) => nota,
                     None => {
                         let Some(letta) = leggi_intero(&mut f, i, c, n)? else { continue };
+                        f.completa = Some(letta);
                         letta
                     }
                 };
@@ -138,7 +143,7 @@ fn confronta(stessi: &[Trovato], i: &mut Indice, c: &dyn Controllo, n: &mut Cont
             }
             if g.len() > 1 {
                 let recuperabili = g[0].t.byte.saturating_mul(g.len() as u64 - 1);
-                fatti.push(gruppo(g.iter().map(|f| f.t), recuperabili, fuori));
+                raccogli(fatti, gruppo(g.iter().map(|f| f.t), recuperabili, g[0].completa.as_ref(), fuori), fuori);
             }
         }
     }
@@ -204,11 +209,28 @@ fn esito(l: Lettura, n: &mut Contatori) -> ControlFlow<(), Option<Impronta>> {
     ControlFlow::Continue(None)
 }
 
-/// Un gruppo coi primi [`FILE_PER_GRUPPO`] di questi file; quanti sono gli altri si aggiunge a `fuori`. Si taglia prima
-/// di copiare i percorsi: con centinaia di migliaia di copie peserebbero decine di MB, per poi buttarli.
-pub(crate) fn gruppo<'a>(file: impl ExactSizeIterator<Item = &'a Trovato>, byte_recuperabili: u64, fuori: &mut u64) -> Gruppo {
+/// Aggiunge un gruppo, e ogni tanto butta quelli che non entrerebbero nell'esito: percorsi e impronte in esadecimale si
+/// tengono solo per chi può uscire. L'ordine dei tetti è totale: chi resta fuori adesso resterebbe fuori anche alla fine.
+fn raccogli(fatti: &mut Vec<Gruppo>, nuovo: Gruppo, fuori: &mut u64) {
+    fatti.push(nuovo);
+    if fatti.len() > GRUPPI_IN_MEMORIA {
+        let (restano, tolti) = entro_i_tetti(std::mem::take(fatti));
+        *fatti = restano;
+        *fuori += tolti;
+    }
+}
+
+/// Un gruppo coi primi [`FILE_PER_GRUPPO`] di questi file, che hanno tutti la stessa `impronta`, se si sa; quanti sono gli
+/// altri si aggiunge a `fuori`. Si taglia prima di copiare i percorsi: con centinaia di migliaia di copie peserebbero
+/// decine di MB, per poi buttarli.
+pub(crate) fn gruppo<'a>(
+    file: impl ExactSizeIterator<Item = &'a Trovato>,
+    byte_recuperabili: u64,
+    impronta: Option<&Impronta>,
+    fuori: &mut u64,
+) -> Gruppo {
     *fuori += file.len().saturating_sub(FILE_PER_GRUPPO) as u64;
-    Gruppo { file: file.take(FILE_PER_GRUPPO).map(voce).collect(), byte_recuperabili }
+    Gruppo { file: file.take(FILE_PER_GRUPPO).map(|t| voce(t, impronta)).collect(), byte_recuperabili }
 }
 
 /// Mette i gruppi in ordine, dal più pesante, e applica i tetti dell'esito: [`GRUPPI_MASSIMI`] gruppi e
@@ -232,12 +254,13 @@ pub fn entro_i_tetti(mut gruppi: Vec<Gruppo>) -> (Vec<Gruppo>, u64) {
 }
 
 /// Il file com'è nell'esito.
-pub(crate) fn voce(t: &Trovato) -> VoceFile {
+fn voce(t: &Trovato, impronta: Option<&Impronta>) -> VoceFile {
     VoceFile {
         percorso: t.percorso.to_string_lossy().into_owned(),
         byte: t.byte,
         modificato: secondi(t.modificato),
-        onedrive: t.onedrive,
+        nuvola: t.nuvola,
+        impronta: impronta.map(esadecimale),
     }
 }
 
@@ -253,6 +276,8 @@ mod tests {
     use std::fs;
     use std::path::PathBuf;
     use std::time::Duration;
+
+    use disco_protocollo::Nuvola;
 
     use crate::prove::{cambia_data, cambio, crea, data, domande, in_pausa, scatta, trovato, vera};
 
@@ -321,7 +346,7 @@ mod tests {
         }
         p.crea("altro", &[7; DUECENTO_KB + 1]);
         let mut candidati = p.tutti();
-        candidati.iter_mut().find(|t| t.percorso.ends_with("b")).unwrap().onedrive = true;
+        candidati.iter_mut().find(|t| t.percorso.ends_with("b")).unwrap().nuvola = Nuvola::Si;
         let d = domande(|_| true);
         let (g, finito, n) = p.gruppi_con(candidati, &d);
         assert!(finito);
@@ -329,13 +354,15 @@ mod tests {
         assert_eq!(d.0.get(), 9, "tre parziali, tre blocchi e tre sguardi: `altro`, solo della sua dimensione, non si apre");
         assert_eq!(g[0].byte_recuperabili, 2 * DUECENTO_KB as u64);
         assert_eq!(n, Contatori::default());
-        let attesa = |nome: &str, onedrive| VoceFile {
+        let Lettura::Fatta(impronta) = impronte::completa(&trovato(&p.file.join("a")), &domande(|_| true)) else { panic!() };
+        let attesa = |nome: &str, nuvola| VoceFile {
             percorso: p.file.join(nome).to_str().unwrap().into(),
             byte: DUECENTO_KB as u64,
             modificato: 1_700_000_000,
-            onedrive,
+            nuvola,
+            impronta: Some(esadecimale(&impronta)),
         };
-        assert!(g[0].file == [attesa("a", false), attesa("b", true), attesa("c", false)]);
+        assert!(g[0].file == [attesa("a", Nuvola::No), attesa("b", Nuvola::Si), attesa("c", Nuvola::No)]);
     }
 
     #[test]
@@ -780,7 +807,7 @@ mod tests {
     }
 
     fn finto(nome: &str, quanti: usize, byte_recuperabili: u64) -> Gruppo {
-        let file = |i| VoceFile { percorso: format!("{nome}{i:03}"), byte: 1, modificato: 0, onedrive: false };
+        let file = |i| VoceFile { percorso: format!("{nome}{i:03}"), byte: 1, modificato: 0, nuvola: Nuvola::No, impronta: None };
         Gruppo { file: (0..quanti).map(file).collect(), byte_recuperabili }
     }
 
@@ -799,6 +826,44 @@ mod tests {
         assert_eq!(entro_i_tetti(vec![finto("a", 100, 1)]).1, 0);
     }
 
+    /// In esadecimale, e quella giusta comunque ci si arrivi: file piccoli, grandi, già nell'indice, o uno solo nuovo.
+    #[test]
+    fn gruppi_con_l_impronta() {
+        // SHA-256 di «abc», da FIPS 180-2.
+        const ABC: &str = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
+        let p = Prova::nuova();
+        for nome in ["a", "b"] {
+            p.crea(nome, b"abc");
+            p.crea(&format!("grande {nome}"), &[7; DUECENTO_KB]);
+        }
+        let Lettura::Fatta(grande) = impronte::completa(&trovato(&p.file.join("grande a")), &domande(|_| true)) else { panic!() };
+        let attese = |g: &[Gruppo]| {
+            assert_eq!(g.len(), 2);
+            for (g, attesa) in g.iter().zip([&esadecimale(&grande), ABC]) {
+                assert!(g.file.iter().all(|f| f.impronta.as_deref() == Some(attesa)), "{:?}", g.file[0].impronta);
+            }
+        };
+        attese(&p.gruppi().0);
+        attese(&p.gruppi().0);
+        p.crea("grande c", &[7; DUECENTO_KB]);
+        p.crea("c", b"abc");
+        attese(&p.gruppi().0);
+    }
+
+    /// Buttare man mano i gruppi più leggeri dà lo stesso esito, e in mezzo non se ne tengono più di quelli.
+    #[test]
+    fn raccogli_come_tutti_insieme() {
+        // I più leggeri per primi: ognuno ne manda fuori uno già accettato.
+        let tutti: Vec<Gruppo> = (0..3 * GRUPPI_IN_MEMORIA as u64).map(|n| finto(&format!("{n:04} "), 2 + n as usize % 3, n / 2)).collect();
+        let (mut fatti, mut fuori) = (Vec::new(), 0);
+        for g in tutti.clone() {
+            raccogli(&mut fatti, g, &mut fuori);
+            assert!(fatti.len() <= GRUPPI_IN_MEMORIA);
+        }
+        let (fatti, altri) = entro_i_tetti(fatti);
+        assert!((fatti, fuori + altri) == entro_i_tetti(tutti));
+    }
+
     /// Tagliare prima di copiare dà lo stesso esito che costruire tutto e poi applicare i tetti.
     #[test]
     fn tagliati_prima_come_dopo() {
@@ -811,7 +876,8 @@ mod tests {
         let mut interi = Vec::new();
         for (dove, (byte, quanti, contenuto)) in specie.into_iter().enumerate() {
             let file: Vec<Trovato> = (0..quanti).map(|n| p.crea(&format!("{:03} {n:03}", dove * 7 % 520), &vec![contenuto; byte])).collect();
-            interi.push(Gruppo { file: file.iter().map(voce).collect(), byte_recuperabili: (byte * (quanti - 1)) as u64 });
+            let Lettura::Fatta(impronta) = impronte::completa(&file[0], &domande(|_| true)) else { panic!() };
+            interi.push(Gruppo { file: file.iter().map(|t| voce(t, Some(&impronta))).collect(), byte_recuperabili: (byte * (quanti - 1)) as u64 });
         }
         assert_eq!(interi.len(), 520);
         let atteso = entro_i_tetti(interi.clone());

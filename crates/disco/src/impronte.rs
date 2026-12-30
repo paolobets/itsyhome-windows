@@ -29,6 +29,11 @@ use crate::sistema::{self, Reparse};
 /// SHA-256.
 pub type Impronta = [u8; 32];
 
+/// 64 cifre esadecimali minuscole.
+pub fn esadecimale(i: &Impronta) -> String {
+    i.iter().map(|b| format!("{b:02x}")).collect()
+}
+
 /// Quanto si legge in cima e in fondo per l'impronta parziale.
 const CAPO: u64 = 64 * 1024;
 const BLOCCO: u64 = 1024 * 1024;

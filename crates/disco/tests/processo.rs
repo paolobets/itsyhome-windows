@@ -2,12 +2,12 @@
 
 use std::fs::File;
 use std::io::{BufRead, BufReader, Read, Write};
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::mpsc::{self, Receiver};
 use std::time::{Duration, Instant, SystemTime};
 
-use disco_protocollo::{Comando, Esito, Evento, Richiesta, VERSIONE};
+use disco_protocollo::{evento_da_riga, riga_da_comando, Comando, Esito, Evento, Quale, Richiesta, ORE_RECENTE, VERSIONE};
 
 /// Largo: il motore gira a priorità bassa, e la CI è lenta.
 const ATTESA: Duration = Duration::from_secs(60);
@@ -55,14 +55,14 @@ impl Motore {
         let (manda, eventi) = mpsc::channel();
         std::thread::spawn(move || {
             for riga in BufReader::new(stdout).lines() {
-                let _ = manda.send(serde_json::from_str(&riga.unwrap()).unwrap());
+                let _ = manda.send(evento_da_riga(&riga.unwrap()).unwrap());
             }
         });
         Eventi(eventi)
     }
 
     fn manda(&mut self, c: &Comando) {
-        self.riga(&serde_json::to_string(c).unwrap());
+        self.riga(&riga_da_comando(c));
     }
 
     fn riga(&mut self, riga: &str) {
@@ -123,8 +123,18 @@ fn da_leggere() -> (tempfile::TempDir, Comando) {
         f.write_all(&[7; 1000]).unwrap();
         f.set_modified(SystemTime::now() - Duration::from_secs(72 * 3600)).unwrap();
     }
-    let testo = |p: &Path| p.to_str().unwrap().to_owned();
-    let r = Richiesta { radici: vec![testo(&t.path().join("file"))], escluse: vec![], dati: testo(&t.path().join("dati")), minimo_byte: 0 };
+    // Dove sta davvero: la cartella temporanea può essere scritta con un nome corto, e `dati` non può.
+    let vera = std::fs::canonicalize(t.path()).unwrap();
+    let testo = |c: &str| vera.join(c).to_str().unwrap().trim_start_matches(r"\\?\").to_owned();
+    let r = Richiesta {
+        radici: vec![testo("file")],
+        escluse: vec![],
+        dati: testo("dati"),
+        minimo_byte: 0,
+        cloud: vec![],
+        parole_versione: vec![],
+        ore_recente: ORE_RECENTE,
+    };
     (t, Comando::Avvia(r))
 }
 
@@ -163,7 +173,7 @@ fn quello_vero_rifiuta_appdata() {
     let eventi = m.eventi();
     eventi.pronto();
     m.manda(&avvia);
-    assert!(eventi.prossimo() == Some(Evento::Errore { codice: disco_protocollo::Codice::RadiceRifiutata }), "{}", sotto.is_some());
+    assert!(eventi.prossimo() == Some(Evento::Errore { codice: disco_protocollo::Codice::RadiceRifiutata, quale: Some(Quale::Radice(0)) }), "{}", sotto.is_some());
     assert_eq!(m.esce(), (Some(2), String::new()));
     assert!(!t.path().join("dati").join("disco-indice.jsonl").exists());
 }
@@ -179,7 +189,7 @@ fn stdin_chiuso_il_processo_esce() {
         if in_pausa {
             // In una scrittura sola: la pausa arriva quasi sempre prima della fine del giro. Se no il giro
             // finisce, ed esce lo stesso.
-            let righe = [&avvia, &Comando::Pausa].map(|c| serde_json::to_string(c).unwrap()).join("\n");
+            let righe = [&avvia, &Comando::Pausa].map(riga_da_comando).join("\n");
             m.riga(&righe);
         }
         m.stdin = None;
@@ -193,7 +203,7 @@ fn stdin_chiuso_con_lo_stdout_pieno() {
     let (_t, avvia) = da_leggere();
     let mut m = Motore::avvia(comando(Some("--prova")));
     // In pausa il giro non finisce. A ogni riga sbagliata una risposta: in tutto più di quanto tenga una pipe.
-    let righe = [&avvia, &Comando::Pausa].map(|c| serde_json::to_string(c).unwrap() + "\n").concat() + &"?\n".repeat(20_000);
+    let righe = [&avvia, &Comando::Pausa].map(|c| riga_da_comando(c) + "\n").concat() + &"?\n".repeat(20_000);
     // Se la pausa arrivasse tardi il processo uscirebbe prima di leggere tutto: va bene lo stesso.
     let _ = m.stdin.take().unwrap().write_all(righe.as_bytes());
     let (codice, errori) = m.esce();

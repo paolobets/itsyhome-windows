@@ -13,16 +13,36 @@ use std::fmt;
 use std::io;
 use std::path::{Path, PathBuf};
 
-use disco_protocollo::{Codice, Richiesta};
+use disco_protocollo::{Codice, Quale, Richiesta};
 
 /// Un percorso diviso in componenti, in minuscolo, unità compresa.
 pub(crate) type Componenti = Vec<String>;
+
+/// I soli file system da cui si legge: un'unità cloud in streaming si dichiara un disco fisso, ma FAT32 o con un nome
+/// suo, e leggerla scaricherebbe tutto.
+const FILE_SYSTEM: [&str; 2] = ["NTFS", "ReFS"];
+
+/// Perché la richiesta non va bene.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Rifiuto {
+    pub codice: Codice,
+    /// La cartella che non va, se è una sola.
+    pub quale: Option<Quale>,
+}
+
+impl From<Codice> for Rifiuto {
+    fn from(codice: Codice) -> Self {
+        Self { codice, quale: None }
+    }
+}
 
 /// Le cartelle che si possono leggere. `Debug` mostra solo quante sono.
 pub struct Perimetro {
     radici: Vec<PathBuf>,
     ammesse: Vec<Componenti>,
     vietate: Vec<Vietata>,
+    /// Le cartelle del cloud segnate a mano, com'è scritta ognuna e per dove porta.
+    cloud: Vec<Componenti>,
 }
 
 impl fmt::Debug for Perimetro {
@@ -34,11 +54,14 @@ impl fmt::Debug for Perimetro {
 impl Perimetro {
     /// Controlla la richiesta. `sistema` sono le cartelle da non leggere mai
     /// ([`cartelle_di_sistema`]), `fissa` dice se un'unità è un disco del PC (`sistema::unita_fissa`),
-    /// `risolvi` dove porta davvero una cartella, con un errore se è un file (`sistema::percorso_risolto`).
+    /// `risolvi` dove porta davvero una cartella, con un errore se è un file (`sistema::percorso_risolto`),
+    /// `file_system` come si chiama il suo file system (`sistema::file_system`).
     ///
     /// `RadiceRifiutata` per l'intera richiesta se una radice non va bene, se non ne resta nessuna, o se
     /// non si può garantire un divieto: un'esclusa segue le stesse regole di una radice e deve
-    /// esistere, perché saltarla vorrebbe dire leggere in silenzio ciò che si voleva tenere fuori.
+    /// esistere, perché saltarla vorrebbe dire leggere in silenzio ciò che si voleva tenere fuori. Lo stesso per una
+    /// cartella del cloud segnata a mano: saltata, i suoi file sembrerebbero solo di questo PC. Il file system conta
+    /// solo per le radici: dalle altre non si legge.
     ///
     /// Lo stesso per una radice dentro un repository git: `.git` le sta sopra, e visitandola non si
     /// vedrebbe. `esiste` (`sistema::esiste`) si chiede solo per i `.git` delle cartelle sopra le radici, per
@@ -49,32 +72,67 @@ impl Perimetro {
         fissa: impl Fn(&Path) -> bool,
         risolvi: impl Fn(&Path) -> io::Result<PathBuf>,
         esiste: impl Fn(&Path) -> io::Result<bool>,
-    ) -> Result<Self, Codice> {
-        let esamina = |testo: &String| esamina(Path::new(testo), &fissa, &risolvi).ok_or(Codice::RadiceRifiutata);
+        file_system: impl Fn(&Path) -> Option<String>,
+    ) -> Result<Self, Rifiuto> {
+        let no = |quale: Option<Quale>| Rifiuto { codice: Codice::RadiceRifiutata, quale };
+        // Le cartelle di un elenco, ognuna col suo posto.
+        let esamina_tutte = |elenco: &[String], quale: fn(u32) -> Quale| -> Result<Vec<(Quale, Esaminata)>, Rifiuto> {
+            let una = |(posto, testo): (u32, &String)| {
+                let quale = quale(posto);
+                esamina(Path::new(testo), &fissa, &risolvi).map(|e| (quale, e)).ok_or(no(Some(quale)))
+            };
+            (0..).zip(elenco).map(una).collect()
+        };
 
         let mut vietate = Vec::new();
         for voce in sistema {
-            vietate.extend(da_vietare(voce, &risolvi).ok_or(Codice::RadiceRifiutata)?);
+            vietate.extend(da_vietare(voce, &risolvi).ok_or(no(Some(Quale::Sistema)))?);
         }
-        let mut radici = r.radici.iter().map(esamina).collect::<Result<Vec<_>, _>>()?;
-        if radici.iter().any(|e| e.vietata_da(&vietate)) {
-            return Err(Codice::RadiceRifiutata);
+        let mut radici = esamina_tutte(&r.radici, Quale::Radice)?;
+        if let Some((quale, _)) = radici.iter().find(|(_, e)| e.vietata_da(&vietate) || !adatto(&e.percorso, &file_system)) {
+            return Err(no(Some(*quale)));
         }
-        for esclusa in &r.escluse {
-            let e = esamina(esclusa)?;
+        for (_, e) in esamina_tutte(&r.escluse, Quale::Esclusa)? {
             vietate.extend([Vietata::Cartella(e.scritta), Vietata::Cartella(e.vera)]);
         }
-        radici.retain(|e| !e.vietata_da(&vietate));
+        let cloud = esamina_tutte(&r.cloud, Quale::Cloud)?.into_iter().flat_map(|(_, e)| [e.scritta, e.vera]).collect();
+        radici.retain(|(_, e)| !e.vietata_da(&vietate));
         if radici.is_empty() {
-            return Err(Codice::RadiceRifiutata);
+            return Err(no(None));
         }
         // Vale anche per una radice che è `.git` o ci sta dentro: `.git` è allora una delle cartelle sopra, o lei stessa.
         let in_un_repository = |e: &Esaminata| e.percorso.ancestors().skip(1).any(|sopra| !matches!(esiste(&sopra.join(".git")), Ok(false)));
-        if radici.iter().any(in_un_repository) {
-            return Err(Codice::RadiceRifiutata);
+        if let Some((quale, _)) = radici.iter().find(|(_, e)| in_un_repository(e)) {
+            return Err(no(Some(*quale)));
         }
-        let (radici, ammesse) = radici.into_iter().map(|e| (e.percorso, e.vera)).unzip();
-        Ok(Self { radici, ammesse, vietate })
+        let (radici, ammesse) = radici.into_iter().map(|(_, e)| (e.percorso, e.vera)).unzip();
+        Ok(Self { radici, ammesse, vietate, cloud })
+    }
+
+    /// Controlla la cartella `dati`, dove il motore scrive, con le regole delle radici, e la dà risolta. In più dev'essere
+    /// scritta per dove porta davvero, e fuori da ciò che si legge. Le cartelle di sistema invece vanno bene: il suo
+    /// posto è `%LOCALAPPDATA%`, anche se la radice è tutta la cartella utente, perché `AppData` non si legge.
+    pub fn dati(
+        &self,
+        dati: &str,
+        fissa: impl Fn(&Path) -> bool,
+        risolvi: impl Fn(&Path) -> io::Result<PathBuf>,
+        file_system: impl Fn(&Path) -> Option<String>,
+    ) -> Result<PathBuf, Rifiuto> {
+        esamina(Path::new(dati), &fissa, &risolvi)
+            .filter(|e| e.scritta == e.vera && adatto(&e.percorso, &file_system) && !self.cartella_ammessa(&e.percorso))
+            .map(|e| e.percorso)
+            .ok_or(Codice::DatiNonScrivibili.into())
+    }
+
+    /// Se la cartella, già risolta, è una di quelle del cloud segnate a mano, o ci sta dentro.
+    pub(crate) fn nel_cloud(&self, cartella: &Path) -> bool {
+        componenti(cartella).is_some_and(|c| self.cloud.iter().any(|n| c.starts_with(n)))
+    }
+
+    /// Se il percorso, già risolto, sta in una radice, anche in una cartella che non si legge.
+    pub(crate) fn sotto_le_radici(&self, p: &Path) -> bool {
+        componenti(p).is_some_and(|c| self.ammesse.iter().any(|a| c.starts_with(a)))
     }
 
     /// Le radici da percorrere, già risolte: da usare al posto di quelle della richiesta.
@@ -124,6 +182,11 @@ fn esamina(p: &Path, fissa: &impl Fn(&Path) -> bool, risolvi: &impl Fn(&Path) ->
     }
     let (percorso, vera) = risolto(risolvi(p).ok()?)?;
     fissa(&percorso).then_some(Esaminata { scritta, vera, percorso })
+}
+
+/// Se il file system della cartella è uno di quelli da cui si legge. Se non si sa, no.
+fn adatto(p: &Path, file_system: &impl Fn(&Path) -> Option<String>) -> bool {
+    file_system(p).is_some_and(|nome| FILE_SYSTEM.iter().any(|f| nome.eq_ignore_ascii_case(f)))
 }
 
 /// Una cartella da non leggere, con tutto ciò che contiene.
@@ -275,10 +338,11 @@ fn da_variabili(variabile: impl Fn(&str) -> Option<std::ffi::OsString>) -> Vec<P
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::prove::ntfs;
 
     fn richiesta(radici: &[&str], escluse: &[&str]) -> Richiesta {
         let testi = |t: &[&str]| t.iter().map(|s| s.to_string()).collect();
-        Richiesta { radici: testi(radici), escluse: testi(escluse), dati: String::new(), minimo_byte: 0 }
+        Richiesta { radici: testi(radici), escluse: testi(escluse), dati: String::new(), minimo_byte: 0, cloud: vec![], parole_versione: vec![], ore_recente: 24 }
     }
 
     /// Prove su cartelle temporanee vere, uguali sui tre sistemi.
@@ -292,7 +356,7 @@ mod tests {
         let testo = |c: &str| t.path().join(c).to_str().unwrap().to_owned();
         let sistema = [t.path().join("vietata")];
         let nuovo = |radici: &[&str], escluse: &[&str]| {
-            Perimetro::nuovo(&richiesta(radici, escluse), &sistema, crate::sistema::unita_fissa, crate::sistema::percorso_risolto, crate::prove::esiste_sotto(t.path()))
+            Perimetro::nuovo(&richiesta(radici, escluse), &sistema, crate::sistema::unita_fissa, crate::sistema::percorso_risolto, crate::prove::esiste_sotto(t.path()), ntfs)
         };
 
         let p = nuovo(&[&testo("buona")], &[&testo("buona").replace("buona", "buona/no").replace('/', std::path::MAIN_SEPARATOR_STR)]).unwrap();
@@ -303,14 +367,14 @@ mod tests {
         assert!(!p.cartella_ammessa(&radice.join("no")));
         assert!(!p.cartella_ammessa(&radice.join("no").join("sotto")));
 
-        assert_eq!(nuovo(&[&testo("vietata")], &[]).err(), Some(Codice::RadiceRifiutata));
-        assert_eq!(nuovo(&[&testo("manca")], &[]).err(), Some(Codice::RadiceRifiutata));
+        assert_eq!(nuovo(&[&testo("vietata")], &[]).err().map(|r| r.codice), Some(Codice::RadiceRifiutata));
+        assert_eq!(nuovo(&[&testo("manca")], &[]).err().map(|r| r.codice), Some(Codice::RadiceRifiutata));
 
         // Un file non è né una radice né un'esclusa: `cartella_ammessa` non lo fermerebbe mai.
         std::fs::write(base.join("buona").join("segreto.pdf"), "x").unwrap();
         let file = t.path().join("buona").join("segreto.pdf").to_str().unwrap().to_owned();
-        assert_eq!(nuovo(&[&testo("buona")], &[&file]).err(), Some(Codice::RadiceRifiutata));
-        assert_eq!(nuovo(&[&file], &[]).err(), Some(Codice::RadiceRifiutata));
+        assert_eq!(nuovo(&[&testo("buona")], &[&file]).err().map(|r| r.codice), Some(Codice::RadiceRifiutata));
+        assert_eq!(nuovo(&[&file], &[]).err().map(|r| r.codice), Some(Codice::RadiceRifiutata));
         let tutta = nuovo(&[t.path().to_str().unwrap()], &[]).unwrap();
         assert!(tutta.cartella_ammessa(&tutta.radici()[0].join("buona")));
         assert!(!tutta.cartella_ammessa(&tutta.radici()[0].join("vietata").join("sotto")));
@@ -326,11 +390,11 @@ mod tests {
         std::fs::write(t.path().join("albero").join(".git"), "gitdir: x").unwrap();
         let testo = |c: &str| c.split('/').fold(t.path().to_path_buf(), |p, s| p.join(s)).to_str().unwrap().to_owned();
         let nuovo = |radici: &[&str], escluse: &[&str]| {
-            Perimetro::nuovo(&richiesta(radici, escluse), &[], crate::sistema::unita_fissa, crate::sistema::percorso_risolto, crate::prove::esiste_sotto(t.path()))
+            Perimetro::nuovo(&richiesta(radici, escluse), &[], crate::sistema::unita_fissa, crate::sistema::percorso_risolto, crate::prove::esiste_sotto(t.path()), ntfs)
         };
         for no in ["repo/docs", "repo/docs/a", "albero/sotto", "repo/.git", "repo/.git/hooks"] {
-            assert_eq!(nuovo(&[&testo(no)], &[]).err(), Some(Codice::RadiceRifiutata), "{no}");
-            assert_eq!(nuovo(&[&testo("buona"), &testo(no)], &[]).err(), Some(Codice::RadiceRifiutata), "{no}");
+            assert_eq!(nuovo(&[&testo(no)], &[]).err().map(|r| r.codice), Some(Codice::RadiceRifiutata), "{no}");
+            assert_eq!(nuovo(&[&testo("buona"), &testo(no)], &[]).err().map(|r| r.codice), Some(Codice::RadiceRifiutata), "{no}");
         }
         // Chi lo contiene, o è il repository, passa: lo salta la visita.
         for si in ["buona", "buona/.gitignore", "repo", "albero"] {
@@ -346,10 +410,102 @@ mod tests {
             chiesti.borrow_mut().push(p.to_path_buf());
             Ok(false)
         };
-        let con = |esiste: &dyn Fn(&Path) -> io::Result<bool>| Perimetro::nuovo(&richiesta(&[&testo("buona")], &[]), &[], |_| true, crate::sistema::percorso_risolto, esiste);
+        let con = |esiste: &dyn Fn(&Path) -> io::Result<bool>| Perimetro::nuovo(&richiesta(&[&testo("buona")], &[]), &[], |_| true, crate::sistema::percorso_risolto, esiste, ntfs);
         assert!(con(&nota).is_ok());
         assert_eq!(chiesti.take(), radice.ancestors().skip(1).map(|a| a.join(".git")).collect::<Vec<_>>());
-        assert_eq!(con(&|_| Err(io::ErrorKind::PermissionDenied.into())).err(), Some(Codice::RadiceRifiutata));
+        assert_eq!(con(&|_| Err(io::ErrorKind::PermissionDenied.into())).err().map(|r| r.codice), Some(Codice::RadiceRifiutata));
+    }
+
+    /// Il rifiuto dice quale cartella non va, col suo posto nella richiesta, e non il percorso.
+    #[test]
+    fn errore_dice_quale_cartella() {
+        let t = tempfile::tempdir().unwrap();
+        let base = crate::prove::vera(t.path());
+        for c in ["a", "a/no", "b", "repo/.git", "repo/sotto", "riservata"] {
+            std::fs::create_dir_all(base.join(c)).unwrap();
+        }
+        let testo = |c: &str| c.split('/').fold(base.clone(), |p, s| p.join(s)).to_str().unwrap().to_owned();
+        let testi = |c: &[&str]| c.iter().map(|c| testo(c)).collect::<Vec<_>>();
+        let rifiuto = |radici: &[&str], escluse: &[&str], cloud: &[&str]| {
+            let r = Richiesta { cloud: testi(cloud), escluse: testi(escluse), radici: testi(radici), ..richiesta(&[], &[]) };
+            let sistema = [base.join("riservata")];
+            let e = Perimetro::nuovo(&r, &sistema, crate::sistema::unita_fissa, crate::sistema::percorso_risolto, crate::prove::esiste_sotto(&base), ntfs).err()?;
+            assert_eq!(e.codice, Codice::RadiceRifiutata);
+            Some(e.quale)
+        };
+        assert_eq!(rifiuto(&["a", "b"], &["a/no", "manca"], &[]), Some(Some(Quale::Esclusa(1))));
+        assert_eq!(rifiuto(&["a", "manca"], &["manca"], &["manca"]), Some(Some(Quale::Radice(1))));
+        assert_eq!(rifiuto(&["a", "b", "riservata"], &[], &[]), Some(Some(Quale::Radice(2))));
+        assert_eq!(rifiuto(&["a"], &["a/no"], &["b", "a", "manca"]), Some(Some(Quale::Cloud(2))));
+        // Il posto è quello della richiesta, anche se prima se ne è tolta una.
+        assert_eq!(rifiuto(&["a/no", "b", "repo/sotto"], &["a/no"], &[]), Some(Some(Quale::Radice(2))));
+        // Non è colpa di una sola.
+        assert_eq!(rifiuto(&[], &[], &[]), Some(None));
+        assert_eq!(rifiuto(&["a", "a/no"], &["a"], &[]), Some(None));
+        assert_eq!(rifiuto(&["a", "b"], &["a/no"], &["b"]), None);
+
+        let guasto = |p: &Path| if p.ends_with("riservata") { Err(io::ErrorKind::PermissionDenied.into()) } else { crate::sistema::percorso_risolto(p) };
+        let e = Perimetro::nuovo(&richiesta(&[&testo("a")], &[]), &[base.join("riservata")], |_| true, guasto, |_| Ok(false), ntfs).err();
+        assert_eq!(e, Some(Rifiuto { codice: Codice::RadiceRifiutata, quale: Some(Quale::Sistema) }));
+    }
+
+    /// Un'unità cloud in streaming si dichiara un disco fisso: la tradisce il file system.
+    #[test]
+    fn solo_ntfs_e_refs() {
+        let t = tempfile::tempdir().unwrap();
+        let base = crate::prove::vera(t.path());
+        for c in ["a", "b", "dati"] {
+            std::fs::create_dir(base.join(c)).unwrap();
+        }
+        let testo = |c: &str| base.join(c).to_str().unwrap().to_owned();
+        let con = |radici: &[&str], escluse: &[&str], nome: Option<&str>| {
+            // Solo `b` sta altrove.
+            let fs = |p: &Path| if p.ends_with("b") { nome.map(str::to_owned) } else { ntfs(p) };
+            Perimetro::nuovo(&richiesta(radici, escluse), &[], |_| true, crate::sistema::percorso_risolto, |_| Ok(false), fs)
+        };
+        let (a, b) = (testo("a"), testo("b"));
+        for no in [Some("FAT32"), Some("Google Drive"), Some("exFAT"), Some("NTFS2"), Some(""), None] {
+            assert_eq!(con(&[&a, &b], &[], no).err(), Some(Rifiuto { codice: Codice::RadiceRifiutata, quale: Some(Quale::Radice(1)) }), "{no:?}");
+            // Da un'esclusa non si legge.
+            assert!(con(&[&a], &[&b], no).is_ok(), "{no:?}");
+        }
+        for si in ["NTFS", "ReFS", "refs"] {
+            assert!(con(&[&a, &b], &[], Some(si)).is_ok(), "{si}");
+        }
+        let p = con(&[&a], &[], None).unwrap();
+        let dati = |nome: &str| p.dati(&testo("dati"), |_| true, crate::sistema::percorso_risolto, |_| Some(nome.to_owned()));
+        assert_eq!(dati("FAT32"), Err(Codice::DatiNonScrivibili.into()));
+        assert_eq!(dati("NTFS"), Ok(base.join("dati")));
+    }
+
+    #[test]
+    fn dati_come_le_radici() {
+        let t = tempfile::tempdir().unwrap();
+        let base = crate::prove::vera(t.path());
+        for c in ["r/sotto", "r/no/dati", "r/AppData/Local/isola", "dati/sotto"] {
+            std::fs::create_dir_all(base.join(c)).unwrap();
+        }
+        std::fs::write(base.join("file"), "x").unwrap();
+        crate::prove::collega(&base.join("porta"), &base.join("dati"));
+        let testo = |c: &str| c.split('/').fold(base.clone(), |p, s| p.join(s)).to_str().unwrap().to_owned();
+        let p = Perimetro::nuovo(
+            &richiesta(&[&testo("r")], &[&testo("r/no")]), &[base.join("r").join("AppData")], |_| true, crate::sistema::percorso_risolto, |_| Ok(false), ntfs,
+        )
+        .unwrap();
+        let dati = |testo: &str| p.dati(testo, crate::sistema::unita_fissa, crate::sistema::percorso_risolto, ntfs);
+        let no = Err(Codice::DatiNonScrivibili.into());
+        for c in ["r", "r/sotto", "manca", "file", "porta", "porta/sotto"] {
+            assert_eq!(dati(&testo(c)), no, "{c}");
+        }
+        for c in ["", ".", "dati", r"\\server\dati", r"\\?\UNC\server\dati"] {
+            assert_eq!(dati(c), no, "{c}");
+        }
+        assert_eq!(p.dati(&testo("dati"), |_| false, crate::sistema::percorso_risolto, ntfs), no, "non su un disco fisso");
+        // Dentro la radice ma dove non si legge: è il posto normale, se si sceglie tutta la cartella utente.
+        for c in ["dati", "dati/sotto", "r/AppData/Local/isola", "r/no/dati"] {
+            assert_eq!(dati(&testo(c)), Ok(PathBuf::from(testo(c))), "{c}");
+        }
+        crate::prove::scollega(&base.join("porta"));
     }
 
     #[test]
@@ -357,7 +513,7 @@ mod tests {
         let t = tempfile::tempdir().unwrap();
         let radice = t.path().join("segreto");
         std::fs::create_dir(&radice).unwrap();
-        let p = Perimetro::nuovo(&richiesta(&[radice.to_str().unwrap()], &[]), &[], |_| true, crate::sistema::percorso_risolto, crate::prove::esiste_sotto(t.path())).unwrap();
+        let p = Perimetro::nuovo(&richiesta(&[radice.to_str().unwrap()], &[]), &[], |_| true, crate::sistema::percorso_risolto, crate::prove::esiste_sotto(t.path()), ntfs).unwrap();
         for testo in [format!("{p:?}"), format!("{p:#?}")] {
             assert!(!testo.contains("segreto") && testo.contains("radici: 1"), "{testo}");
         }
@@ -386,13 +542,13 @@ mod tests {
             }
         }
 
-        fn con(radici: &[&str], escluse: &[&str], risolvi: impl Fn(&Path) -> io::Result<PathBuf>) -> Result<Perimetro, Codice> {
-            Perimetro::nuovo(&richiesta(radici, escluse), &sistema(), |_| true, risolvi, |_| Ok(false))
+        fn con(radici: &[&str], escluse: &[&str], risolvi: impl Fn(&Path) -> io::Result<PathBuf>) -> Result<Perimetro, Rifiuto> {
+            Perimetro::nuovo(&richiesta(radici, escluse), &sistema(), |_| true, risolvi, |_| Ok(false), ntfs)
         }
 
         #[track_caller]
-        fn rifiutata(esito: Result<Perimetro, Codice>, cosa: &str) {
-            assert_eq!(esito.err(), Some(Codice::RadiceRifiutata), "{cosa}");
+        fn rifiutata(esito: Result<Perimetro, Rifiuto>, cosa: &str) {
+            assert_eq!(esito.err().map(|r| r.codice), Some(Codice::RadiceRifiutata), "{cosa}");
         }
 
         #[test]
@@ -439,7 +595,7 @@ mod tests {
         fn unita_non_fissa_rifiutata() {
             let fissa = |p: &Path| !p.starts_with(r"N:\");
             let prova = |radici: &[&str], escluse: &[&str], risolvi: &dyn Fn(&Path) -> io::Result<PathBuf>| {
-                Perimetro::nuovo(&richiesta(radici, escluse), &sistema(), fissa, risolvi, |_| Ok(false))
+                Perimetro::nuovo(&richiesta(radici, escluse), &sistema(), fissa, risolvi, |_| Ok(false), ntfs)
             };
             // Di rete già a vederla: non si prova nemmeno a risolverla, sveglierebbe chi sta in rete.
             let mai = |p: &Path| if p.starts_with("N:") { panic!("risolta") } else { uguale(p) };
@@ -456,7 +612,7 @@ mod tests {
         #[test]
         fn volume_montato_in_una_cartella() {
             let fissa = |p: &Path| !p.starts_with(r"C:\mnt\chiavetta");
-            rifiutata(Perimetro::nuovo(&richiesta(&[r"C:\mnt\chiavetta\x"], &[]), &[], fissa, uguale, |_| Ok(false)), "chiavetta");
+            rifiutata(Perimetro::nuovo(&richiesta(&[r"C:\mnt\chiavetta\x"], &[]), &[], fissa, uguale, |_| Ok(false), ntfs), "chiavetta");
         }
 
         #[test]
@@ -509,7 +665,7 @@ mod tests {
             rifiutata(con(&[r"C:\Riservata\x"], &[], guasto(io::ErrorKind::NotFound)), "resta il testo");
             rifiutata(con(&[r"C:\Dati"], &[], guasto(io::ErrorKind::PermissionDenied)), "sistema illeggibile");
             // Un valore di sistema che non si capisce non si salta in silenzio.
-            rifiutata(Perimetro::nuovo(&richiesta(&[r"C:\Dati"], &[]), &[PathBuf::from("C:/ProgramData")], |_| true, uguale, |_| Ok(false)), "sistema malscritto");
+            rifiutata(Perimetro::nuovo(&richiesta(&[r"C:\Dati"], &[]), &[PathBuf::from("C:/ProgramData")], |_| true, uguale, |_| Ok(false), ntfs), "sistema malscritto");
         }
 
         #[test]
@@ -568,9 +724,9 @@ mod tests {
         fn cartelle_di_sistema_senza_variabili() {
             let fisse = da_variabili(|_| None);
             for c in [r"C:\Windows", r"C:\Program Files", r"C:\Program Files (x86)", r"C:\ProgramData", r"C:\Users\Altro\AppData"] {
-                rifiutata(Perimetro::nuovo(&richiesta(&[c], &[]), &fisse, |_| true, uguale, |_| Ok(false)), c);
+                rifiutata(Perimetro::nuovo(&richiesta(&[c], &[]), &fisse, |_| true, uguale, |_| Ok(false), ntfs), c);
             }
-            assert!(Perimetro::nuovo(&richiesta(&[r"C:\Users\Altro\Downloads"], &[]), &fisse, |_| true, uguale, |_| Ok(false)).is_ok());
+            assert!(Perimetro::nuovo(&richiesta(&[r"C:\Users\Altro\Downloads"], &[]), &fisse, |_| true, uguale, |_| Ok(false), ntfs).is_ok());
         }
 
         /// Una cartella che ha solo qualcuno si mette in `escluse`: qui stanno quelle di ogni PC con Windows.
@@ -601,7 +757,7 @@ mod tests {
                 (r"D:\Altrove\sotto", RISERVATA, r"\\?\D:\Altrove"),                         // è lei una giunzione
             ] {
                 let prova = |radici: &[&str], sistema: &[PathBuf], escluse: &[&str]| {
-                    Perimetro::nuovo(&richiesta(radici, escluse), sistema, |_| true, porta(da, a), |_| Ok(false))
+                    Perimetro::nuovo(&richiesta(radici, escluse), sistema, |_| true, porta(da, a), |_| Ok(false), ntfs)
                 };
                 rifiutata(prova(&[radice], &[RISERVATA.into()], &[]), radice);
                 rifiutata(prova(&[radice], &[], &[RISERVATA]), radice);
@@ -622,7 +778,7 @@ mod tests {
         #[test]
         fn cartelle_di_sistema_su_ogni_unita() {
             let fisse = da_variabili(|_| None);
-            let nuovo = |radice: &str| Perimetro::nuovo(&richiesta(&[radice], &[]), &fisse, |_| true, uguale, |_| Ok(false));
+            let nuovo = |radice: &str| Perimetro::nuovo(&richiesta(&[radice], &[]), &fisse, |_| true, uguale, |_| Ok(false), ntfs);
             let tutto = nuovo(r"D:\").unwrap();
             for nome in [
                 "Windows", "Windows.old", "Program Files", "Program Files (x86)", "ProgramData", "$Recycle.Bin", "System Volume Information", "Recovery",
@@ -649,7 +805,7 @@ mod tests {
                 // Nomi che nessun percorso valido può avere: il divieto non scatterebbe mai.
                 r"*:\Windows ", r"*:\Recovery.", r"**\App/Data", r"**\App:Data", r"**\AppData?", "**\\App\nData", r"*:\NUL", r"**\com1.x",
             ] {
-                rifiutata(Perimetro::nuovo(&richiesta(&[r"C:\Dati"], &[]), &[PathBuf::from(m)], |_| true, uguale, |_| Ok(false)), m);
+                rifiutata(Perimetro::nuovo(&richiesta(&[r"C:\Dati"], &[]), &[PathBuf::from(m)], |_| true, uguale, |_| Ok(false), ntfs), m);
             }
         }
 
@@ -660,11 +816,11 @@ mod tests {
                 r"E:\v_SystemRoot", r"E:\v_ProgramFiles", r"E:\v_ProgramFiles(x86)", r"E:\v_ProgramData", r"E:\v_APPDATA", r"E:\v_LOCALAPPDATA", r"E:\v_USERPROFILE\AppData",
                 r"C:\Windows",
             ] {
-                rifiutata(Perimetro::nuovo(&richiesta(&[c], &[]), &tutte, |_| true, uguale, |_| Ok(false)), c);
+                rifiutata(Perimetro::nuovo(&richiesta(&[c], &[]), &tutte, |_| true, uguale, |_| Ok(false), ntfs), c);
             }
             // La propria AppData vale anche per dove porta.
             let spostata = porta(r"E:\v_USERPROFILE\AppData", r"\\?\D:\Roba");
-            rifiutata(Perimetro::nuovo(&richiesta(&[r"D:\Roba\x"], &[]), &tutte, |_| true, spostata, |_| Ok(false)), "AppData spostata");
+            rifiutata(Perimetro::nuovo(&richiesta(&[r"D:\Roba\x"], &[]), &tutte, |_| true, spostata, |_| Ok(false), ntfs), "AppData spostata");
             assert_eq!(da_variabili(|_| Some("".into())), da_variabili(|_| None), "vuota come mancante");
             assert!(cartelle_di_sistema().contains(&PathBuf::from(r"C:\Windows")));
         }
@@ -681,7 +837,7 @@ mod tests {
             }
             let testo = |c: &str| t.path().join(c).to_str().unwrap().to_owned();
             let nuovo = |radice: &str, escluse: &[&str]| {
-                Perimetro::nuovo(&richiesta(&[&testo(radice)], escluse), std::slice::from_ref(&vietata), crate::sistema::unita_fissa, crate::sistema::percorso_risolto, crate::prove::esiste_sotto(t.path()))
+                Perimetro::nuovo(&richiesta(&[&testo(radice)], escluse), std::slice::from_ref(&vietata), crate::sistema::unita_fissa, crate::sistema::percorso_risolto, crate::prove::esiste_sotto(t.path()), ntfs)
             };
             rifiutata(nuovo("a_vietata", &[]), "giunzione");
             rifiutata(nuovo(r"a_vietata\sotto", &[]), "attraverso una giunzione");

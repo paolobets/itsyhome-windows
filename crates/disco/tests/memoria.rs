@@ -25,7 +25,7 @@ use std::process::{Child, Command, Stdio};
 use std::sync::mpsc::{self, RecvTimeoutError};
 use std::time::{Duration, Instant, SystemTime};
 
-use disco_protocollo::{Comando, Esito, Evento, Richiesta, FILE_PER_GRUPPO};
+use disco_protocollo::{evento_da_riga, riga_da_comando, Comando, Esito, Evento, Richiesta, FILE_PER_GRUPPO, ORE_RECENTE};
 use windows_sys::Win32::System::ProcessStatus::{K32GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS};
 
 const MEMORIA_MASSIMA: usize = 150 * 1024 * 1024;
@@ -151,14 +151,23 @@ fn misura(c: Caso) {
     let stdout = figlio.0.stdout.take().unwrap();
     std::thread::spawn(move || {
         for riga in BufReader::new(stdout).lines() {
-            let _ = manda.send(serde_json::from_str::<Evento>(&riga.unwrap()).unwrap());
+            let _ = manda.send(evento_da_riga(&riga.unwrap()).unwrap());
         }
     });
-    let testo = |p: &Path| p.to_str().unwrap().to_owned();
-    let avvia = Comando::Avvia(Richiesta { radici: vec![testo(&file)], escluse: vec![], dati: testo(&dati), minimo_byte: 1 });
+    // Dove stanno davvero: `dati` non può essere scritta con un nome corto.
+    let testo = |p: &Path| fs::canonicalize(p).unwrap().to_str().unwrap().trim_start_matches(r"\\?\").to_owned();
+    let avvia = Comando::Avvia(Richiesta {
+        radici: vec![testo(&file)],
+        escluse: vec![],
+        dati: testo(&dati),
+        minimo_byte: 1,
+        cloud: vec![],
+        parole_versione: vec![],
+        ore_recente: ORE_RECENTE,
+    });
     // Lo stdin resta aperto fino alla fine: chiuderlo interromperebbe il giro.
     let mut stdin = figlio.0.stdin.take().unwrap();
-    writeln!(stdin, "{}", serde_json::to_string(&avvia).unwrap()).unwrap();
+    writeln!(stdin, "{}", riga_da_comando(&avvia)).unwrap();
 
     let (da, mut esito) = (Instant::now(), None::<(Esito, Duration)>);
     loop {
@@ -196,7 +205,7 @@ fn misura(c: Caso) {
     let n = e.contatori;
     assert_eq!((n.file, n.solo_cloud, n.negati, n.recenti, n.cambiati, n.nomi_illeggibili), (c.file as u64, 0, 0, 0, 0, 0));
     assert_eq!(e.doppioni.iter().map(|g| g.file.len()).collect::<Vec<_>>(), [FILE_PER_GRUPPO]);
-    assert_eq!(e.esclusi_dai_tetti, (c.file - FILE_PER_GRUPPO) as u64);
+    assert_eq!(e.doppioni_fuori, (c.file - FILE_PER_GRUPPO) as u64);
     assert_eq!(righe, (c.file + c.voci).min(INDICE_PIENO));
     assert!(m.PeakPagefileUsage > 0 && m.PeakPagefileUsage <= MEMORIA_MASSIMA, "{:.1} MB", mb(m.PeakPagefileUsage));
 }

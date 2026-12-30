@@ -13,6 +13,7 @@
 //!   enumerating the directory […] will cause at least some of the file/directory content to be
 //!   fetched from a remote store».
 
+use std::cell::OnceCell;
 use std::ffi::OsString;
 use std::fmt;
 use std::fs::{self, DirEntry, Metadata};
@@ -20,23 +21,40 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
-use disco_protocollo::Contatori;
+use disco_protocollo::{Contatori, Nuvola};
 
 use crate::perimetro::{componenti, nome_semplice, risolto, Componenti, Perimetro};
 use crate::sistema::{self, Reparse};
 
 /// `FILE_ATTRIBUTE_REPARSE_POINT`: c'è un tag da guardare.
 pub(crate) const PUNTO_DI_ANALISI: u32 = 0x400;
-/// Un file modificato da meno di così può essere ancora in lavorazione.
-const RECENTE: Duration = Duration::from_secs(24 * 60 * 60);
+
+/// Quali file sono recenti: modificati da poco, possono essere ancora in lavorazione.
+#[derive(Debug, Clone, Copy)]
+pub struct Recenti {
+    adesso: SystemTime,
+    da_meno_di: Duration,
+}
+
+impl Recenti {
+    /// `ore` di [`Richiesta::ore_recente`](disco_protocollo::Richiesta::ore_recente): almeno una.
+    pub fn nuovi(adesso: SystemTime, ore: u32) -> Self {
+        Self { adesso, da_meno_di: Duration::from_secs(u64::from(ore.max(1)) * 60 * 60) }
+    }
+
+    /// Anche una data nel futuro è recente: non dice quando il file è cambiato davvero.
+    fn comprende(&self, modificato: SystemTime) -> bool {
+        self.adesso.duration_since(modificato).map_or(true, |passato| passato < self.da_meno_di)
+    }
+}
 
 /// Un file da confrontare. `Debug` non mostra il percorso.
 pub struct Trovato {
     pub percorso: PathBuf,
     pub byte: u64,
     pub modificato: SystemTime,
-    /// Sta in una cartella di OneDrive.
-    pub onedrive: bool,
+    /// Se sta in una cartella sincronizzata nel cloud.
+    pub nuvola: Nuvola,
 }
 
 impl fmt::Debug for Trovato {
@@ -66,6 +84,8 @@ pub trait Attributi {
     fn attributi(&self, m: &Metadata) -> u32;
     /// Il punto di analisi del file o della cartella stessa, senza seguirlo né leggerne il contenuto.
     fn reparse(&self, p: &Path) -> io::Result<Reparse>;
+    /// Se la cartella sta sotto una radice sincronizzata nel cloud. Un errore = non si sa.
+    fn sincronizzata(&self, cartella: &Path) -> io::Result<bool>;
 }
 
 /// Gli attributi del sistema vero. Fuori da Windows non ce ne sono: resta il solo collegamento simbolico.
@@ -85,6 +105,10 @@ impl Attributi for AttributiVeri {
     fn reparse(&self, p: &Path) -> io::Result<Reparse> {
         sistema::reparse_di(p)
     }
+
+    fn sincronizzata(&self, cartella: &Path) -> io::Result<bool> {
+        sistema::sincronizzata(cartella)
+    }
 }
 
 /// Percorre le radici e passa a `cartella` i file da confrontare, una cartella per volta (quelle senza
@@ -99,12 +123,12 @@ impl Attributi for AttributiVeri {
 pub fn scorri(
     p: &Perimetro,
     a: &dyn Attributi,
-    adesso: SystemTime,
+    recenti: Recenti,
     c: &dyn Controllo,
     n: &mut Contatori,
     cartella: &mut dyn FnMut(&Path, Vec<Trovato>),
 ) -> bool {
-    scorri_con(p, a, &OneDrive::del_sistema(), adesso, c, n, cartella)
+    scorri_con(p, a, &OneDrive::del_sistema(), recenti, c, n, cartella)
 }
 
 /// Come [`scorri`], con le cartelle di OneDrive già note: chi visita due volte le cerca una sola.
@@ -112,12 +136,12 @@ pub(crate) fn scorri_con(
     p: &Perimetro,
     a: &dyn Attributi,
     onedrive: &OneDrive,
-    adesso: SystemTime,
+    recenti: Recenti,
     c: &dyn Controllo,
     n: &mut Contatori,
     cartella: &mut dyn FnMut(&Path, Vec<Trovato>),
 ) -> bool {
-    Visita { perimetro: p, attributi: a, onedrive, elenco: &elenco_vero, adesso, controllo: c }.percorri(n, cartella)
+    Visita { perimetro: p, attributi: a, onedrive, elenco: &elenco_vero, recenti, controllo: c }.percorri(n, cartella)
 }
 
 /// Le cartelle di OneDrive, com'è scritta la variabile e per dove porta.
@@ -176,7 +200,7 @@ struct Visita<'a> {
     attributi: &'a dyn Attributi,
     onedrive: &'a OneDrive,
     elenco: &'a dyn Fn(&Path) -> io::Result<Voci>,
-    adesso: SystemTime,
+    recenti: Recenti,
     controllo: &'a dyn Controllo,
 }
 
@@ -232,7 +256,8 @@ impl Visita<'_> {
             return Esame::Negata;
         }
         let Ok(voci) = (self.elenco)(cartella) else { return Esame::Negata };
-        let onedrive = self.onedrive.contiene(cartella);
+        // Si chiede una volta per cartella, e solo se c'è un file da consegnare: costa qualche decimo di millesimo di secondo.
+        let nuvola = OnceCell::new();
         let (mut file, mut sotto) = (Vec::new(), Vec::new());
         // I pezzi di un repository bare visti finora, nell'ordine di `BARE`.
         let mut pezzi = [false; 3];
@@ -295,7 +320,7 @@ impl Visita<'_> {
                 n.negati += 1;
                 continue;
             };
-            if self.recente(modificato) {
+            if self.recenti.comprende(modificato) {
                 n.recenti += 1;
                 continue;
             }
@@ -309,7 +334,7 @@ impl Visita<'_> {
                     }
                 }
             }
-            file.push(Trovato { percorso, byte: dati.len(), modificato, onedrive });
+            file.push(Trovato { percorso, byte: dati.len(), modificato, nuvola: *nuvola.get_or_init(|| self.nuvola(cartella)) });
         }
         if pezzi == [true; 3] {
             return Esame::Saltata;
@@ -317,9 +342,16 @@ impl Visita<'_> {
         Esame::Letta { file, sotto, contatori: n }
     }
 
-    /// Anche una data nel futuro è recente: non dice quando il file è cambiato davvero.
-    fn recente(&self, modificato: SystemTime) -> bool {
-        self.adesso.duration_since(modificato).map_or(true, |passato| passato < RECENTE)
+    /// Le cartelle note valgono senza chiedere: le variabili `OneDrive*` e quelle segnate a mano.
+    fn nuvola(&self, cartella: &Path) -> Nuvola {
+        if self.onedrive.contiene(cartella) || self.perimetro.nel_cloud(cartella) {
+            return Nuvola::Si;
+        }
+        match self.attributi.sincronizzata(cartella) {
+            Ok(true) => Nuvola::Si,
+            Ok(false) => Nuvola::No,
+            Err(_) => Nuvola::NonSiSa,
+        }
     }
 }
 
@@ -347,6 +379,11 @@ mod tests {
 
     const DUE_GIORNI: Duration = Duration::from_secs(48 * 60 * 60);
 
+    /// Così i file appena creati non sono recenti.
+    fn fra_due_giorni() -> Recenti {
+        Recenti::nuovi(SystemTime::now() + DUE_GIORNI, 24)
+    }
+
     struct Finti<A, R>(A, R);
 
     impl<A: Fn(&Metadata) -> u32, R: Fn(&Path) -> io::Result<Reparse>> Attributi for Finti<A, R> {
@@ -355,6 +392,9 @@ mod tests {
         }
         fn reparse(&self, p: &Path) -> io::Result<Reparse> {
             self.1(p)
+        }
+        fn sincronizzata(&self, _: &Path) -> io::Result<bool> {
+            Ok(false)
         }
     }
 
@@ -425,9 +465,9 @@ mod tests {
 
         fn perimetro(&self, radici: &[&str], escluse: &[&str], sistema: &[&str]) -> Perimetro {
             let testi = |c: &[&str]| c.iter().map(|c| self.dove(c).to_str().unwrap().to_owned()).collect();
-            let r = Richiesta { radici: testi(radici), escluse: testi(escluse), dati: String::new(), minimo_byte: 0 };
+            let r = Richiesta { radici: testi(radici), escluse: testi(escluse), dati: String::new(), minimo_byte: 0, cloud: vec![], parole_versione: vec![], ore_recente: 24 };
             let sistema: Vec<PathBuf> = sistema.iter().map(|c| self.dove(c)).collect();
-            Perimetro::nuovo(&r, &sistema, sistema::unita_fissa, sistema::percorso_risolto, crate::prove::esiste_sotto(self.t.path())).unwrap()
+            Perimetro::nuovo(&r, &sistema, sistema::unita_fissa, sistema::percorso_risolto, crate::prove::esiste_sotto(self.t.path()), crate::prove::ntfs).unwrap()
         }
 
         /// Mai da `scorri`: guarderebbe le cartelle di OneDrive vere.
@@ -435,7 +475,7 @@ mod tests {
             let base = sistema::percorso_risolto(self.t.path()).unwrap();
             let base = risolto(base).unwrap().0;
             let (mut n, mut file) = (Contatori::default(), Vec::new());
-            let visita = Visita { perimetro: p, attributi: a, onedrive: &OneDrive(vec![]), elenco, adesso: SystemTime::now() + DUE_GIORNI, controllo: c };
+            let visita = Visita { perimetro: p, attributi: a, onedrive: &OneDrive(vec![]), elenco, recenti: fra_due_giorni(), controllo: c };
             let finita = visita.percorri(&mut n, &mut |cartella, trovati| {
                 assert!(!trovati.is_empty());
                 for t in trovati {
@@ -471,14 +511,14 @@ mod tests {
         let prova = Prova::nuova(&["r/a.txt"]);
         let p = prova.perimetro(&["r"], &[], &[]);
         let onedrive = OneDrive(vec![]);
-        let visita = Visita { perimetro: &p, attributi: &AttributiVeri, onedrive: &onedrive, elenco: &elenco_vero, adesso: SystemTime::now() + DUE_GIORNI, controllo: &sempre() };
+        let visita = Visita { perimetro: &p, attributi: &AttributiVeri, onedrive: &onedrive, elenco: &elenco_vero, recenti: fra_due_giorni(), controllo: &sempre() };
         let mut trovati = Vec::new();
         assert!(visita.percorri(&mut Contatori::default(), &mut |_, f| trovati.extend(f)));
         let [t] = &trovati[..] else { panic!("{}", trovati.len()) };
         assert_eq!(t.percorso, p.radici()[0].join("a.txt"));
         assert_eq!(t.byte, 7);
         assert_eq!(t.modificato, fs::metadata(&t.percorso).unwrap().modified().unwrap());
-        assert!(!t.onedrive);
+        assert_ne!(t.nuvola, Nuvola::Si);
     }
 
     #[test]
@@ -602,13 +642,13 @@ mod tests {
     }
 
     /// Quanti file e quanti recenti, se fosse `adesso` tanto dopo (o prima) della data del file.
-    fn a_distanza(sposta: impl Fn(SystemTime) -> SystemTime) -> (u64, u64) {
+    fn a_distanza(ore: u32, sposta: impl Fn(SystemTime) -> SystemTime) -> (u64, u64) {
         let prova = Prova::nuova(&["r/a"]);
         let p = prova.perimetro(&["r"], &[], &[]);
         let adesso = sposta(fs::metadata(prova.dove("r/a")).unwrap().modified().unwrap());
         let mut n = Contatori::default();
         let onedrive = OneDrive(vec![]);
-        let visita = Visita { perimetro: &p, attributi: &AttributiVeri, onedrive: &onedrive, elenco: &elenco_vero, adesso, controllo: &sempre() };
+        let visita = Visita { perimetro: &p, attributi: &AttributiVeri, onedrive: &onedrive, elenco: &elenco_vero, recenti: Recenti::nuovi(adesso, ore), controllo: &sempre() };
         assert!(visita.percorri(&mut n, &mut |_, _| {}));
         (n.file, n.recenti)
     }
@@ -616,16 +656,29 @@ mod tests {
     #[test]
     fn recente_escluso() {
         let ore = |n: u64| Duration::from_secs(n * 60 * 60);
-        assert_eq!(a_distanza(|m| m + ore(23)), (0, 1));
-        assert_eq!(a_distanza(|m| m + ore(25)), (1, 0));
-        assert_eq!(a_distanza(|m| m + ore(24)), (1, 0));
-        assert_eq!(a_distanza(|m| m + ore(24) - Duration::from_secs(1)), (0, 1));
+        assert_eq!(a_distanza(24, |m| m + ore(23)), (0, 1));
+        assert_eq!(a_distanza(24, |m| m + ore(25)), (1, 0));
+        assert_eq!(a_distanza(24, |m| m + ore(24)), (1, 0));
+        assert_eq!(a_distanza(24, |m| m + ore(24) - Duration::from_secs(1)), (0, 1));
+    }
+
+    #[test]
+    fn ore_recente_minimo_uno() {
+        let minuti = |n: u64| Duration::from_secs(n * 60);
+        for ore in [0, 1] {
+            assert_eq!(a_distanza(ore, |m| m + minuti(59)), (0, 1), "{ore}");
+            assert_eq!(a_distanza(ore, |m| m + minuti(60)), (1, 0), "{ore}");
+        }
+        assert_eq!(a_distanza(48, |m| m + minuti(47 * 60)), (0, 1));
+        assert_eq!(a_distanza(48, |m| m + minuti(48 * 60)), (1, 0));
+        // Tutto è recente, e nessun conto trabocca.
+        assert_eq!(a_distanza(u32::MAX, |m| m + 100 * DUE_GIORNI), (0, 1));
     }
 
     #[test]
     fn data_nel_futuro_e_recente() {
-        assert_eq!(a_distanza(|m| m - Duration::from_secs(1)), (0, 1));
-        assert_eq!(a_distanza(|m| m - 100 * DUE_GIORNI), (0, 1));
+        assert_eq!(a_distanza(24, |m| m - Duration::from_secs(1)), (0, 1));
+        assert_eq!(a_distanza(24, |m| m - 100 * DUE_GIORNI), (0, 1));
     }
 
     #[test]
@@ -716,6 +769,54 @@ mod tests {
         }
     }
 
+    /// Che cosa risponde Windows per ogni cartella, e quante volte glielo si è chiesto.
+    struct Nuvole<F>(F, Cell<u32>);
+
+    impl<F: Fn(&Path) -> io::Result<bool>> Attributi for Nuvole<F> {
+        fn attributi(&self, _: &Metadata) -> u32 {
+            0
+        }
+        fn reparse(&self, _: &Path) -> io::Result<Reparse> {
+            Ok(Reparse::Nessuno)
+        }
+        fn sincronizzata(&self, cartella: &Path) -> io::Result<bool> {
+            self.1.set(self.1.get() + 1);
+            (self.0)(cartella)
+        }
+    }
+
+    #[test]
+    fn nuvola_tre_stati() {
+        let prova = Prova::nuova(&["r/no/a", "r/no/b", "r/si/c", "r/boh/d", "r/segnata/e", "r/segnata/sotto/f", "r/variabile/g", "r/vuota/"]);
+        let r = Richiesta {
+            radici: vec![prova.dove("r").to_str().unwrap().into()],
+            escluse: vec![],
+            dati: String::new(),
+            minimo_byte: 0,
+            cloud: vec![prova.dove("r/segnata").to_str().unwrap().into()],
+            parole_versione: vec![],
+            ore_recente: 24,
+        };
+        let p = Perimetro::nuovo(&r, &[], sistema::unita_fissa, sistema::percorso_risolto, |_| Ok(false), crate::prove::ntfs).unwrap();
+        let a = Nuvole(
+            |c: &Path| {
+                assert!(!c.ancestors().any(|c| si_chiama(c, "segnata") || si_chiama(c, "variabile")), "già nota: non si chiede");
+                if si_chiama(c, "boh") { Err(io::ErrorKind::PermissionDenied.into()) } else { Ok(si_chiama(c, "si")) }
+            },
+            Cell::new(0),
+        );
+        let onedrive = OneDrive(vec![componenti(&p.radici()[0].join("variabile")).unwrap()]);
+        let visita = Visita { perimetro: &p, attributi: &a, onedrive: &onedrive, elenco: &elenco_vero, recenti: fra_due_giorni(), controllo: &sempre() };
+        let mut viste = Vec::new();
+        assert!(visita.percorri(&mut Contatori::default(), &mut |_, file| {
+            viste.extend(file.iter().map(|t| (t.percorso.file_name().unwrap().to_str().unwrap().to_owned(), t.nuvola)));
+        }));
+        viste.sort_by(|a, b| a.0.cmp(&b.0));
+        let attese = [Nuvola::No, Nuvola::No, Nuvola::Si, Nuvola::NonSiSa, Nuvola::Si, Nuvola::Si, Nuvola::Si];
+        assert_eq!(viste, ["a", "b", "c", "d", "e", "f", "g"].map(str::to_owned).into_iter().zip(attese).collect::<Vec<_>>());
+        assert_eq!(a.1.get(), 3, "una volta per cartella, e non per quelle senza file");
+    }
+
     #[test]
     fn onedrive_da_ogni_variabile() {
         let prova = Prova::nuova(&["Nuvola/Foto/", "Nuvola2/"]);
@@ -743,11 +844,11 @@ mod tests {
     fn scorri_segna_onedrive() {
         const FIGLIO: &str = "DISCO_PROVA_ONEDRIVE";
         if let Some(radice) = std::env::var_os(FIGLIO) {
-            let r = Richiesta { radici: vec![radice.into_string().unwrap()], escluse: vec![], dati: String::new(), minimo_byte: 0 };
-            let p = Perimetro::nuovo(&r, &[], sistema::unita_fissa, sistema::percorso_risolto, |_| Ok(false)).unwrap();
+            let r = Richiesta { radici: vec![radice.into_string().unwrap()], escluse: vec![], dati: String::new(), minimo_byte: 0, cloud: vec![], parole_versione: vec![], ore_recente: 24 };
+            let p = Perimetro::nuovo(&r, &[], sistema::unita_fissa, sistema::percorso_risolto, |_| Ok(false), crate::prove::ntfs).unwrap();
             let (mut n, mut visti) = (Contatori::default(), Vec::new());
-            assert!(scorri(&p, &AttributiVeri, SystemTime::now() + DUE_GIORNI, &sempre(), &mut n, &mut |_, file| {
-                visti.extend(file.iter().map(|t| (t.percorso.file_name().unwrap().to_str().unwrap().to_owned(), t.onedrive)));
+            assert!(scorri(&p, &AttributiVeri, fra_due_giorni(), &sempre(), &mut n, &mut |_, file| {
+                visti.extend(file.iter().map(|t| (t.percorso.file_name().unwrap().to_str().unwrap().to_owned(), t.nuvola == Nuvola::Si)));
             }));
             visti.sort();
             assert_eq!(visti, [("casa".to_owned(), true), ("fuori".to_owned(), false), ("lavoro".to_owned(), true)]);
@@ -769,7 +870,7 @@ mod tests {
 
     #[test]
     fn debug_senza_percorsi() {
-        let t = Trovato { percorso: "segreto.pdf".into(), byte: 7351, modificato: SystemTime::UNIX_EPOCH, onedrive: true };
+        let t = Trovato { percorso: "segreto.pdf".into(), byte: 7351, modificato: SystemTime::UNIX_EPOCH, nuvola: Nuvola::Si };
         for testo in [format!("{t:?}"), format!("{t:#?}")] {
             assert!(!testo.contains("segreto") && testo.contains("7351"), "{testo}");
         }

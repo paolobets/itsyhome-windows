@@ -1,14 +1,21 @@
 //! Le impronte complete già calcolate, per non rileggere al giro dopo i file che non sono cambiati.
 //!
-//! È l'unica scrittura del motore: `disco-indice.jsonl` nella cartella `dati`, e il suo temporaneo mentre
-//! si riscrive. Una riga JSON per file. Si aggiunge in coda appena un'impronta è pronta, così un giro
-//! interrotto non la perde; [`Indice::chiudi`] toglie poi le righe superate.
+//! È l'unica scrittura del motore: `disco-indice.jsonl` nella cartella `dati`, il suo temporaneo mentre
+//! si riscrive, e `disco-motore.blocco`, vuoto, che fa lavorare un motore per volta.
+//!
+//! Una riga JSON per file. Si aggiunge in coda appena un'impronta è pronta, così un giro interrotto non la perde;
+//! [`Indice::chiudi`] toglie poi le righe superate, e [`Indice::chiudi_senza_spariti`] anche quelle dei file che un
+//! giro completo non ha più visto.
 //!
 //! Un'impronta vale solo se dimensione, data di modifica e `ChangeTime` del file sono ancora quelli. Non è una
 //! prova del contenuto di adesso: un programma può falsare apposta anche il `ChangeTime`.
 //!
 //! In memoria non ci sono percorsi, solo la loro impronta: 80 byte a voce, più uno di servizio. La tabella
 //! cresce a potenze di due: circa 21 MB con 200.000 voci, 42 a [`VOCI_MASSIME`] e 64 nel momento in cui raddoppia.
+//!
+//! `CreateFileW` (https://learn.microsoft.com/en-us/windows/win32/api/fileapi/nf-fileapi-createfilew, letta il
+//! 30/12/2026): con `dwShareMode` a zero «prevents other processes from opening a file or device if they request
+//! delete, read, or write access»; la maniglia si chiude col processo, comunque finisca.
 //!
 //! `std::fs::rename` (https://doc.rust-lang.org/std/fs/fn.rename.html, letta il 30/12/2026): «replacing the
 //! original file if `to` already exists».
@@ -23,12 +30,17 @@ use std::time::SystemTime;
 use disco_protocollo::Codice;
 use serde::{Deserialize, Serialize};
 
-use crate::impronte::Impronta;
+use crate::impronte::{esadecimale, Impronta};
+use crate::perimetro::{risolto, Perimetro};
 use crate::scorri::Trovato;
+use crate::sistema;
 
 const NOME: &str = "disco-indice.jsonl";
 /// Nome fisso: uno lasciato da un arresto si butta, non si accumula.
 const TEMPORANEO: &str = "disco-indice.tmp";
+const BLOCCO: &str = "disco-motore.blocco";
+/// Un indice più grande si butta e si ricomincia: le righe che servono ci stanno, il resto si è accumulato.
+const BYTE_MASSIMI: u64 = 256 * 1024 * 1024;
 /// Un percorso di Windows ha al più 32.767 caratteri: una riga più lunga non è nostra.
 const RIGA_MASSIMA: usize = 256 * 1024;
 /// Oltre non se ne aggiungono: quei file si rileggono a ogni giro. Da 458.753 voci la tabella raddoppierebbe
@@ -56,12 +68,28 @@ struct Riga {
     impronta: String,
 }
 
+/// La data è in due pezzi perché con un `i128` il segno `vista` costerebbe 16 byte a voce.
 #[derive(Clone, Copy, PartialEq, Eq)]
 struct Voce {
     byte: u64,
     cambio: i64,
-    modificato: i128,
     impronta: Impronta,
+    secondi: i64,
+    nano: u32,
+    /// In questo giro il file c'è.
+    vista: bool,
+}
+
+impl Voce {
+    fn dice_lo_stesso(&self, altra: &Self) -> bool {
+        Self { vista: false, ..*self } == Self { vista: false, ..*altra }
+    }
+}
+
+/// `None` se è fuori da ciò che un file system sa scrivere.
+fn in_due(nanosecondi: i128) -> Option<(i64, u32)> {
+    const UNO: i128 = 1_000_000_000;
+    Some((i64::try_from(nanosecondi.div_euclid(UNO)).ok()?, nanosecondi.rem_euclid(UNO) as u32))
 }
 
 /// Al posto del percorso: i primi 128 bit del suo SHA-256.
@@ -70,8 +98,8 @@ fn chiave(percorso: &str) -> u128 {
     somma.as_ref().iter().take(16).fold(0, |c, b| c << 8 | u128::from(*b))
 }
 
-/// `None` se la riga non è di quelle che scrive [`Indice::aggiungi`].
-fn voce_da(riga: &[u8]) -> Option<(u128, Voce)> {
+/// Il percorso e la sua voce. `None` se la riga non è di quelle che scrive [`Indice::aggiungi`].
+fn voce_da(riga: &[u8]) -> Option<(String, Voce)> {
     let r: Riga = serde_json::from_slice(riga).ok()?;
     let cifre = r.impronta.as_bytes();
     if cifre.len() != 64 || !cifre.iter().all(u8::is_ascii_hexdigit) {
@@ -81,7 +109,8 @@ fn voce_da(riga: &[u8]) -> Option<(u128, Voce)> {
     for (n, byte) in impronta.iter_mut().enumerate() {
         *byte = u8::from_str_radix(&r.impronta[2 * n..2 * n + 2], 16).ok()?;
     }
-    Some((chiave(&r.percorso), Voce { byte: r.byte, cambio: r.cambio, modificato: r.modificato, impronta }))
+    let (secondi, nano) = in_due(r.modificato)?;
+    Some((r.percorso, Voce { byte: r.byte, cambio: r.cambio, impronta, secondi, nano, vista: false }))
 }
 
 /// Legge la prossima riga, senza la sua fine; vuota se è più lunga di [`RIGA_MASSIMA`], che si salta senza
@@ -111,6 +140,65 @@ fn righe_di(mut r: impl BufRead, mut f: impl FnMut(&[u8]) -> io::Result<()>) -> 
     Ok(())
 }
 
+/// Finché esiste nessun altro motore lavora con la stessa cartella `dati`: due si toglierebbero a vicenda il
+/// temporaneo. Il file resta, vuoto: conta solo chi lo tiene aperto.
+pub struct Blocco {
+    _aperto: File,
+}
+
+impl Blocco {
+    /// `MotoreGiaAperto` se ce l'ha un altro, `DatiNonScrivibili` se non si può creare.
+    pub fn prendi(dati: &Path) -> Result<Self, Codice> {
+        let percorso = dati.join(BLOCCO);
+        // Aprire un collegamento creerebbe un file altrove.
+        if fs::symlink_metadata(&percorso).is_ok_and(|m| !m.is_file()) {
+            return Err(Codice::DatiNonScrivibili);
+        }
+        let mut come = File::options();
+        come.write(true).create(true).truncate(false);
+        Ok(Self { _aperto: da_solo(come, &percorso)? })
+    }
+}
+
+#[cfg(windows)]
+fn da_solo(mut come: fs::OpenOptions, percorso: &Path) -> Result<File, Codice> {
+    use std::os::windows::fs::OpenOptionsExt;
+    const ERROR_SHARING_VIOLATION: i32 = 32;
+    come.share_mode(0).open(percorso).map_err(|e| match e.raw_os_error() {
+        Some(ERROR_SHARING_VIOLATION) => Codice::MotoreGiaAperto,
+        _ => Codice::DatiNonScrivibili,
+    })
+}
+
+/// Altrove la condivisione non si toglie aprendo: si prende un blocco sul file.
+#[cfg(not(windows))]
+fn da_solo(come: fs::OpenOptions, percorso: &Path) -> Result<File, Codice> {
+    let file = come.open(percorso).map_err(|_| Codice::DatiNonScrivibili)?;
+    match file.try_lock() {
+        Ok(()) => Ok(file),
+        Err(fs::TryLockError::WouldBlock) => Err(Codice::MotoreGiaAperto),
+        Err(fs::TryLockError::Error(_)) => Err(Codice::DatiNonScrivibili),
+    }
+}
+
+/// Apre in coda l'indice, o lo crea, e controlla sul file aperto che sia proprio lì e senza altri nomi: attraverso
+/// un collegamento, anche fisico, si scriverebbe nel file di qualcun altro.
+fn apri_in_coda(dati: &Path) -> io::Result<File> {
+    let percorso = dati.join(NOME);
+    let no = || io::Error::from(io::ErrorKind::InvalidInput);
+    // Un percorso relativo dipenderebbe da dove è partito il processo.
+    if !dati.is_absolute() || fs::symlink_metadata(&percorso).is_ok_and(|m| !m.is_file()) {
+        return Err(no());
+    }
+    let file = File::options().read(true).append(true).create(true).open(&percorso)?;
+    let forma = |p: PathBuf| risolto(p).map(|(_, c)| c).ok_or_else(no);
+    let al_suo_posto = forma(sistema::percorso_della(&file, &percorso)?)? == forma(fs::canonicalize(dati)?.join(NOME))?;
+    if !al_suo_posto || sistema::nomi_della(&file) != Some(1) {
+        return Err(no());
+    }
+    Ok(file)
+}
+
 /// Le impronte note. `Debug` mostra solo quante sono.
 pub struct Indice {
     voci: HashMap<u128, Voce>,
@@ -130,22 +218,25 @@ impl fmt::Debug for Indice {
 
 impl Indice {
     /// Apre l'indice della cartella `dati`, che deve esistere, o ne comincia uno. Le righe illeggibili si
-    /// ignorano: costano solo una rilettura. `DatiNonScrivibili` se lì non si può scrivere.
+    /// ignorano: costano solo una rilettura. Uno oltre [`BYTE_MASSIMI`] si butta. `DatiNonScrivibili` se lì non si può
+    /// scrivere, o se il file dell'indice è un collegamento, anche fisico.
     pub fn apri(dati: &Path) -> Result<Self, Codice> {
         Self::da(dati, VOCI_MASSIME).map_err(|_| Codice::DatiNonScrivibili)
     }
 
     fn da(dati: &Path, massime: usize) -> io::Result<Self> {
-        let percorso = dati.join(NOME);
-        // Un percorso relativo dipenderebbe da dove è partito il processo; un collegamento farebbe scrivere altrove.
-        if !dati.is_absolute() || fs::symlink_metadata(&percorso).is_ok_and(|m| !m.is_file()) {
-            return Err(io::ErrorKind::InvalidInput.into());
+        let mut file = apri_in_coda(dati)?;
+        if file.metadata()?.len() > BYTE_MASSIMI {
+            // Aperto in coda non si può svuotare.
+            drop(file);
+            fs::remove_file(dati.join(NOME))?;
+            file = apri_in_coda(dati)?;
         }
-        let mut file = File::options().read(true).append(true).create(true).open(percorso)?;
         let mut voci: HashMap<u128, Voce> = HashMap::new();
         // Se la lettura si rompe a metà vale ciò che si è letto.
         let _ = righe_di(BufReader::new(&file), |riga| {
-            if let Some((chiave, voce)) = voce_da(riga) {
+            if let Some((percorso, voce)) = voce_da(riga) {
+                let chiave = chiave(&percorso);
                 // Una voce che c'è si aggiorna sempre: quella superata non deve restare.
                 if voci.len() < massime || voci.contains_key(&chiave) {
                     voci.insert(chiave, voce);
@@ -163,7 +254,20 @@ impl Indice {
 
     fn voce(&self, t: &Trovato) -> Option<&Voce> {
         let voce = self.voci.get(&chiave(t.percorso.to_str()?))?;
-        (voce.byte == t.byte && voce.modificato == nanosecondi(t.modificato)).then_some(voce)
+        (voce.byte == t.byte && Some((voce.secondi, voce.nano)) == in_due(nanosecondi(t.modificato))).then_some(voce)
+    }
+
+    /// In questo giro questi file ci sono: le loro voci restano anche dopo [`chiudi_senza_spariti`](Self::chiudi_senza_spariti).
+    pub(crate) fn visti(&mut self, file: &[Trovato]) {
+        // Al primo giro non c'è niente da segnare.
+        if self.voci.is_empty() {
+            return;
+        }
+        for percorso in file.iter().filter_map(|t| t.percorso.to_str()) {
+            if let Some(voce) = self.voci.get_mut(&chiave(percorso)) {
+                voce.vista = true;
+            }
+        }
     }
 
     /// Se c'è una voce con la stessa dimensione e la stessa data. Non basta a fidarsene: serve [`cerca`](Self::cerca).
@@ -183,17 +287,18 @@ impl Indice {
     pub fn aggiungi(&mut self, t: &Trovato, cambio: Option<i64>, i: Impronta) -> io::Result<()> {
         // La visita dà solo nomi Unicode.
         let (Some(percorso), Some(cambio)) = (t.percorso.to_str(), cambio) else { return Ok(()) };
-        let voce = Voce { byte: t.byte, cambio, modificato: nanosecondi(t.modificato), impronta: i };
+        let modificato = nanosecondi(t.modificato);
+        let Some((secondi, nano)) = in_due(modificato) else { return Ok(()) };
+        let voce = Voce { byte: t.byte, cambio, impronta: i, secondi, nano, vista: true };
         let chiave = chiave(percorso);
         if self.voci.len() >= self.massime && !self.voci.contains_key(&chiave) {
             return Ok(());
         }
-        if self.voci.insert(chiave, voce) == Some(voce) {
+        if self.voci.insert(chiave, voce).is_some_and(|c_era| c_era.dice_lo_stesso(&voce)) {
             return Ok(());
         }
-        let impronta = i.iter().map(|b| format!("{b:02x}")).collect();
         let mut riga = if self.a_capo { vec![b'\n'] } else { Vec::new() };
-        serde_json::to_writer(&mut riga, &Riga { percorso: percorso.to_owned(), byte: voce.byte, modificato: voce.modificato, cambio, impronta })?;
+        serde_json::to_writer(&mut riga, &Riga { percorso: percorso.to_owned(), byte: voce.byte, modificato, cambio, impronta: esadecimale(&i) })?;
         riga.push(b'\n');
         // In una volta sola: un arresto può troncare al più l'ultima riga.
         let esito = self.file.write_all(&riga);
@@ -202,28 +307,40 @@ impl Indice {
     }
 
     /// Riscrive l'indice senza le righe superate o illeggibili. Se non riesce resta quello di prima, buono.
-    /// Le voci dei file spariti restano: un giro può non aver visto tutto.
+    /// Le voci dei file spariti restano: un giro fermato può non aver visto tutto.
     pub fn chiudi(self) -> io::Result<()> {
+        self.chiudi_con(&|_, _| true)
+    }
+
+    /// Come [`chiudi`](Self::chiudi), dopo un giro completo: toglie anche le voci dei file che stanno sotto le radici ma
+    /// non si sono visti. Così i loro nomi non restano scritti, e non rubano il posto a quelli nuovi. Se un file non si
+    /// è visto per un guasto passeggero, costa solo una rilettura.
+    pub fn chiudi_senza_spariti(self, p: &Perimetro) -> io::Result<()> {
+        self.chiudi_con(&|percorso, voce| voce.vista || !p.sotto_le_radici(Path::new(percorso)))
+    }
+
+    fn chiudi_con(self, resta: &dyn Fn(&str, &Voce) -> bool) -> io::Result<()> {
         let (nuovo, percorso) = (self.dati.join(TEMPORANEO), self.dati.join(NOME));
         // Quello di un arresto. Si toglie, non si riapre: se fosse un collegamento si scriverebbe altrove.
         match fs::remove_file(&nuovo) {
             Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e),
             _ => {}
         }
-        let esito = self.riscrivi(&nuovo).and_then(|()| fs::rename(&nuovo, percorso));
+        let esito = self.riscrivi(&nuovo, resta).and_then(|()| fs::rename(&nuovo, percorso));
         if esito.is_err() {
             let _ = fs::remove_file(&nuovo);
         }
         esito
     }
 
-    /// Copia in `nuovo` le righe che valgono, una volta ciascuna, e chiude l'indice vecchio.
-    fn riscrivi(mut self, nuovo: &Path) -> io::Result<()> {
+    /// Copia in `nuovo` le righe che valgono e per cui `resta` dice sì, una volta ciascuna, e chiude l'indice vecchio.
+    fn riscrivi(mut self, nuovo: &Path, resta: &dyn Fn(&str, &Voce) -> bool) -> io::Result<()> {
         let mut scritto = BufWriter::new(File::options().write(true).create_new(true).open(nuovo)?);
         self.file.rewind()?;
         righe_di(BufReader::new(&self.file), |riga| {
-            let Some((chiave, voce)) = voce_da(riga) else { return Ok(()) };
-            if self.voci.get(&chiave) == Some(&voce) {
+            let Some((percorso, voce)) = voce_da(riga) else { return Ok(()) };
+            let chiave = chiave(&percorso);
+            if self.voci.get(&chiave).is_some_and(|v| v.dice_lo_stesso(&voce) && resta(&percorso, v)) {
                 self.voci.remove(&chiave);
                 scritto.write_all(riga)?;
                 scritto.write_all(b"\n")?;
@@ -251,7 +368,7 @@ mod tests {
     const CAMBIO: Option<i64> = Some(5);
 
     fn file(nome: &str, byte: u64, modificato: SystemTime) -> Trovato {
-        Trovato { percorso: Path::new(r"C:\dati").join(nome), byte, modificato, onedrive: false }
+        Trovato { percorso: Path::new(r"C:\dati").join(nome), byte, modificato, nuvola: disco_protocollo::Nuvola::No }
     }
 
     fn righe(t: &Path) -> Vec<String> {
@@ -503,6 +620,55 @@ mod tests {
         fs::create_dir(t.path().join("altrove")).unwrap();
         collega(&t.path().join(NOME), &t.path().join("altrove"));
         no(t.path());
+    }
+
+    /// Un altro nome dello stesso file: scrivendo nell'indice si cambierebbe un file di chissà chi.
+    #[test]
+    fn indice_con_due_nomi() {
+        let t = tempfile::tempdir().unwrap();
+        fs::create_dir(t.path().join("dati")).unwrap();
+        let (altrui, dati) = (t.path().join("altrui.txt"), t.path().join("dati"));
+        // Anche vuoto, come se fosse appena nato.
+        for contenuto in ["intatto, senza a capo", ""] {
+            fs::write(&altrui, contenuto).unwrap();
+            fs::hard_link(&altrui, dati.join(NOME)).unwrap();
+            assert_eq!(Indice::apri(&dati).unwrap_err(), Codice::DatiNonScrivibili);
+            assert_eq!(fs::read_to_string(&altrui).unwrap(), contenuto);
+            assert_eq!(fs::read_dir(&dati).unwrap().count(), 1);
+            fs::remove_file(dati.join(NOME)).unwrap();
+        }
+        con_voci(&dati, 1).chiudi().unwrap();
+        assert!(Indice::apri(&dati).is_ok());
+    }
+
+    #[test]
+    fn indice_smisurato_si_ricomincia() {
+        let t = tempfile::tempdir().unwrap();
+        con_voci(t.path(), 2).chiudi().unwrap();
+        // Cresce senza scrivere davvero: in coda ci sono solo zeri.
+        File::options().write(true).open(t.path().join(NOME)).unwrap().set_len(BYTE_MASSIMI + 1).unwrap();
+        let mut i = Indice::apri(t.path()).unwrap();
+        assert!(!i.conosce(&voce(0)));
+        assert_eq!(fs::metadata(t.path().join(NOME)).unwrap().len(), 0);
+        i.aggiungi(&voce(3), CAMBIO, [3; 32]).unwrap();
+        i.chiudi().unwrap();
+        assert_eq!(righe(t.path()).len(), 1);
+    }
+
+    #[test]
+    fn blocco_uno_per_volta() {
+        let t = tempfile::tempdir().unwrap();
+        let primo = Blocco::prendi(t.path()).unwrap();
+        assert_eq!(Blocco::prendi(t.path()).err(), Some(Codice::MotoreGiaAperto));
+        drop(primo);
+        drop(Blocco::prendi(t.path()).unwrap());
+        assert_eq!(fs::read(t.path().join(BLOCCO)).unwrap(), b"");
+        assert_eq!(Blocco::prendi(&t.path().join("manca")).err(), Some(Codice::DatiNonScrivibili));
+        // Un collegamento porterebbe a creare un file altrove.
+        fs::remove_file(t.path().join(BLOCCO)).unwrap();
+        fs::create_dir(t.path().join("altrove")).unwrap();
+        collega(&t.path().join(BLOCCO), &t.path().join("altrove"));
+        assert_eq!(Blocco::prendi(t.path()).err(), Some(Codice::DatiNonScrivibili));
     }
 
     #[cfg(unix)]

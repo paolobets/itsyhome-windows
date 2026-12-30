@@ -29,11 +29,11 @@ use disco_protocollo::{comando_da_riga, riga_da_evento, Codice, Comando, Contato
 
 use crate::doppioni::{entro_i_tetti, gruppi};
 use crate::impronte::{self, Lettura};
-use crate::indice::Indice;
-use crate::perimetro::{cartelle_di_sistema, Perimetro};
-use crate::scorri::{scorri_con, Attributi, AttributiVeri, Controllo, OneDrive, Trovato};
+use crate::indice::{Blocco, Indice};
+use crate::perimetro::{cartelle_di_sistema, Perimetro, Rifiuto};
+use crate::scorri::{scorri_con, Attributi, AttributiVeri, Controllo, OneDrive, Recenti, Trovato};
 use crate::sistema;
-use crate::versioni::versioni;
+use crate::versioni::{versioni, Parole};
 
 /// Il primo argomento di `assistente.exe` che avvia il motore al posto di isola.
 pub const ARGOMENTO: &str = "--motore-disco";
@@ -82,6 +82,7 @@ struct Ambiente {
     fissa: fn(&Path) -> bool,
     risolvi: fn(&Path) -> io::Result<PathBuf>,
     esiste: Box<Esiste>,
+    file_system: fn(&Path) -> Option<String>,
     attributi: Box<dyn Attributi + Send>,
     onedrive: fn() -> OneDrive,
     adesso: fn() -> SystemTime,
@@ -100,6 +101,7 @@ impl Ambiente {
             fissa: sistema::unita_fissa,
             risolvi: sistema::percorso_risolto,
             esiste: Box::new(sistema::esiste),
+            file_system: sistema::file_system,
             attributi: Box::new(AttributiVeri),
             onedrive: OneDrive::del_sistema,
             adesso: SystemTime::now,
@@ -123,7 +125,7 @@ enum Arrivo {
     Errore(Codice),
     Chiuso,
     // Da chi lavora.
-    Rifiutata(Codice),
+    Rifiutata(Rifiuto),
     /// L'esito è pronto, in [`Giro::trovato`]. Qui non c'è: se il limite scade con questo in coda, esce lo stesso.
     Esito,
     /// Ha finito, indice compreso.
@@ -135,8 +137,10 @@ struct AllaFine(Sender<Arrivo>, Option<Arrivo>);
 
 impl Drop for AllaFine {
     fn drop(&mut self) {
-        // Se non ascolta più nessuno non serve.
-        let _ = self.1.take().map(|a| self.0.send(a));
+        if let Some(ultimo) = self.1.take() {
+            // Se non ascolta più nessuno non serve.
+            let _ = self.0.send(ultimo);
+        }
     }
 }
 
@@ -185,7 +189,7 @@ fn esegui_con(ingresso: impl BufRead + Send + 'static, uscita: impl Write, ambie
         match arrivi.recv() {
             Ok(Arrivo::Avvia(r)) => break r,
             Ok(Arrivo::Errore(codice)) => {
-                uscita.scrivi(&Evento::Errore { codice });
+                uscita.scrivi(&Evento::Errore { codice, quale: None });
                 return RIFIUTATO;
             }
             // Non c'è ancora niente da sospendere.
@@ -246,10 +250,10 @@ fn esegui_con(ingresso: impl BufRead + Send + 'static, uscita: impl Write, ambie
                 uscita.muta = limite.is_none();
                 ferma(&mut limite);
             }
-            Ok(Arrivo::Avvia(_)) => uscita.scrivi(&Evento::Errore { codice: Codice::GiaInCorso }),
-            Ok(Arrivo::Errore(codice)) => uscita.scrivi(&Evento::Errore { codice }),
-            Ok(Arrivo::Rifiutata(codice)) => {
-                uscita.scrivi(&Evento::Errore { codice });
+            Ok(Arrivo::Avvia(_)) => uscita.scrivi(&Evento::Errore { codice: Codice::GiaInCorso, quale: None }),
+            Ok(Arrivo::Errore(codice)) => uscita.scrivi(&Evento::Errore { codice, quale: None }),
+            Ok(Arrivo::Rifiutata(Rifiuto { codice, quale })) => {
+                uscita.scrivi(&Evento::Errore { codice, quale });
                 return if uscita.muta { FINITO } else { RIFIUTATO };
             }
             Ok(Arrivo::Esito) => {
@@ -388,36 +392,51 @@ impl Controllo for Giro {
 fn lavora(r: &Richiesta, a: &Ambiente, giro: &Giro, manda: &Sender<Arrivo>) {
     (a.priorita)();
     // Prima le cartelle: per una richiesta rifiutata non si scrive niente.
-    let aperti = Perimetro::nuovo(r, &a.sistema, a.fissa, a.risolvi, &*a.esiste).and_then(|p| Ok((p, Indice::apri(Path::new(&r.dati))?)));
-    let (perimetro, mut indice) = match aperti {
+    let aperti = Perimetro::nuovo(r, &a.sistema, a.fissa, a.risolvi, &*a.esiste, a.file_system).and_then(|p| {
+        let dati = p.dati(&r.dati, a.fissa, a.risolvi, a.file_system)?;
+        let blocco = Blocco::prendi(&dati)?;
+        Ok((p, blocco, Indice::apri(&dati)?))
+    });
+    // Il blocco dura finché l'indice non è chiuso.
+    let (perimetro, _blocco, mut indice) = match aperti {
         Ok(aperti) => aperti,
-        Err(codice) => {
-            let _ = manda.send(Arrivo::Rifiutata(codice));
+        Err(rifiuto) => {
+            let _ = manda.send(Arrivo::Rifiutata(rifiuto));
             return;
         }
     };
-    cerca(&perimetro, r.minimo_byte, a, &mut indice, giro);
+    let completo = cerca(&perimetro, r, a, &mut indice, giro);
     let _ = manda.send(Arrivo::Esito);
     // Se non riesce resta l'indice di prima, buono.
-    let _ = indice.chiudi();
+    let _ = if completo { indice.chiudi_senza_spariti(&perimetro) } else { indice.chiudi() };
 }
 
-/// Cerca doppioni e versioni, e li lascia in `giro`. Se è fermato prima della fine, l'esito non è `completo`.
-fn cerca(p: &Perimetro, minimo_byte: u64, a: &Ambiente, indice: &mut Indice, giro: &Giro) {
-    let visita = Visita { perimetro: p, attributi: &*a.attributi, onedrive: (a.onedrive)(), adesso: (a.adesso)(), controllo: giro, giro };
+/// Cerca doppioni e versioni, e li lascia in `giro`. Se è fermato prima della fine, l'esito non è `completo`: lo
+/// dice anche a chi chiama. Delle cartelle guarda solo `p`, della richiesta il resto.
+fn cerca(p: &Perimetro, r: &Richiesta, a: &Ambiente, indice: &mut Indice, giro: &Giro) -> bool {
+    let visita = Visita {
+        perimetro: p,
+        attributi: &*a.attributi,
+        onedrive: (a.onedrive)(),
+        recenti: Recenti::nuovi((a.adesso)(), r.ore_recente),
+        parole: Parole::da(&r.parole_versione),
+        controllo: giro,
+        giro,
+    };
     // I file vuoti sono tutti uguali, ma non c'è spazio da liberare.
-    let minimo = minimo_byte.max(1);
-    let Some(attesi) = visita.prima(minimo, indice) else { return };
-    let Some(candidati) = visita.seconda(attesi) else { return };
+    let minimo = r.minimo_byte.max(1);
+    let Some(attesi) = visita.prima(minimo, indice) else { return false };
+    let Some(candidati) = visita.seconda(attesi) else { return false };
     let mut letture = Contatori::default();
     let mut tagliati = 0;
     let (doppioni, finiti) = gruppi(candidati, indice, giro, &mut letture, &mut tagliati);
     let (doppioni, fuori) = entro_i_tetti(doppioni);
     let mut trovato = blocca(&giro.trovato);
     trovato.doppioni = doppioni;
-    trovato.esclusi_dai_tetti += tagliati + fuori;
+    trovato.doppioni_fuori = tagliati + fuori;
     con_le_letture(&mut trovato.contatori, letture);
     trovato.completo = finiti;
+    finiti
 }
 
 /// Leggendo un file si può scoprire solo che non si legge o che è cambiato.
@@ -463,7 +482,8 @@ struct Visita<'a> {
     attributi: &'a dyn Attributi,
     onedrive: OneDrive,
     /// Lo stesso istante per le due visite: devono saltare gli stessi file recenti.
-    adesso: SystemTime,
+    recenti: Recenti,
+    parole: Parole,
     /// Lo stesso `giro`, salvo nelle prove.
     controllo: &'a dyn Controllo,
     giro: &'a Giro,
@@ -471,7 +491,7 @@ struct Visita<'a> {
 
 impl Visita<'_> {
     fn percorri(&self, n: &mut Contatori, cartella: &mut dyn FnMut(Vec<Trovato>)) -> bool {
-        scorri_con(self.perimetro, self.attributi, &self.onedrive, self.adesso, self.controllo, n, &mut |_, file| {
+        scorri_con(self.perimetro, self.attributi, &self.onedrive, self.recenti, self.controllo, n, &mut |_, file| {
             self.giro.visti(&file);
             cartella(file);
         })
@@ -503,8 +523,9 @@ impl Visita<'_> {
         let mut n = Contatori::default();
         let finita = self.percorri(&mut n, &mut |file| {
             file_visti.extend(file.iter().filter(|t| t.byte >= minimo).map(|t| (t.byte, firma(&t.percorso))));
+            indice.borrow_mut().visti(&file);
             let mut tagliati = 0;
-            let trovate = versioni(&file, &impronta, &mut tagliati);
+            let trovate = versioni(&file, &self.parole, &impronta, &mut tagliati);
             // Fermati a metà, copie identiche sembrerebbero versioni.
             if !interrotta.get() {
                 raccolta.fuori += tagliati;
@@ -513,7 +534,7 @@ impl Visita<'_> {
         });
         let negati = n.negati;
         con_le_letture(&mut n, letture.take());
-        *blocca(&self.giro.trovato) = Esito { versioni: raccolta.gruppi, esclusi_dai_tetti: raccolta.fuori, contatori: n, ..Default::default() };
+        *blocca(&self.giro.trovato) = Esito { versioni: raccolta.gruppi, versioni_fuori: raccolta.fuori, contatori: n, ..Default::default() };
         // Se ci si è fermati leggendo nell'ultima cartella, la visita non lo sa.
         if !finita || interrotta.get() {
             return None;
@@ -604,9 +625,9 @@ mod tests {
     use std::io::{BufReader, Read};
     use std::sync::mpsc::Receiver;
 
-    use disco_protocollo::{FILE_PER_GRUPPO, GRUPPI_MASSIMI};
+    use disco_protocollo::{evento_da_riga, riga_da_comando, Nuvola, Quale, FILE_PER_GRUPPO, GRUPPI_MASSIMI, ORE_RECENTE};
 
-    use crate::prove::{crea, domande, esiste_sotto, vera};
+    use crate::prove::{crea, domande, esiste_sotto, ntfs, vera};
     use crate::sistema::Reparse;
 
     /// Quanto si aspetta prima di dire che non succederà: largo, per i PC carichi.
@@ -646,7 +667,7 @@ mod tests {
         fn flush(&mut self) -> io::Result<()> {
             let riga = String::from_utf8(std::mem::take(&mut self.riga)).unwrap();
             assert_eq!(riga.find('\n'), Some(riga.len() - 1), "una riga intera");
-            let evento: Evento = serde_json::from_str(&riga).unwrap();
+            let evento = evento_da_riga(&riga).unwrap();
             let freno = self.freno.as_ref().filter(|_| matches!(evento, Evento::Errore { .. }));
             let _ = self.manda.send((Instant::now(), evento));
             let _ = freno.map(Receiver::recv);
@@ -682,7 +703,7 @@ mod tests {
         }
 
         fn comando(&self, c: &Comando) {
-            self.riga(&serde_json::to_string(c).unwrap());
+            self.riga(&riga_da_comando(c));
         }
 
         fn chiudi(&mut self) {
@@ -704,13 +725,18 @@ mod tests {
         }
 
         fn errore(&self, atteso: Codice) {
-            assert!(self.risposta() == Evento::Errore { codice: atteso }, "{atteso:?}");
+            assert!(self.risposta() == Evento::Errore { codice: atteso, quale: None }, "{atteso:?}");
         }
 
         /// Aspetta che i comandi già mandati siano stati eseguiti: le risposte arrivano in ordine.
         fn eseguiti(&self) {
             self.riga("?");
             self.errore(Codice::RigaNonValida);
+        }
+
+        /// La richiesta non va bene per colpa di questa cartella.
+        fn rifiuta(&self, quale: Quale) {
+            assert!(self.risposta() == Evento::Errore { codice: Codice::RadiceRifiutata, quale: Some(quale) }, "{quale:?}");
         }
 
         fn esito(&self) -> Esito {
@@ -742,6 +768,10 @@ mod tests {
             let _ = self.arrivato.send(());
             let _ = self.avanti.recv();
             AttributiVeri.reparse(p)
+        }
+
+        fn sincronizzata(&self, _: &Path) -> io::Result<bool> {
+            Ok(false)
         }
     }
 
@@ -790,7 +820,7 @@ mod tests {
 
         fn richiesta(&self, minimo_byte: u64) -> Richiesta {
             let testo = |c: &str| self.base.join(c).to_str().unwrap().to_owned();
-            Richiesta { radici: vec![testo("file")], escluse: vec![], dati: testo("dati"), minimo_byte }
+            Richiesta { radici: vec![testo("file")], escluse: vec![], dati: testo("dati"), minimo_byte, cloud: vec![], parole_versione: vec![], ore_recente: ORE_RECENTE }
         }
 
         fn avvia(&self) -> Comando {
@@ -803,6 +833,7 @@ mod tests {
                 fissa: sistema::unita_fissa,
                 risolvi: sistema::percorso_risolto,
                 esiste: Box::new(esiste_sotto(&self.base)),
+                file_system: ntfs,
                 attributi: Box::new(AttributiVeri),
                 onedrive: OneDrive::nessuno,
                 adesso: SystemTime::now,
@@ -826,10 +857,13 @@ mod tests {
         }
 
         fn cerca_in(&self, a: Ambiente, minimo: u64, giro: &Giro) -> Esito {
-            let p = Perimetro::nuovo(&self.richiesta(minimo), &a.sistema, a.fissa, a.risolvi, &*a.esiste).unwrap();
+            let r = self.richiesta(minimo);
+            let p = Perimetro::nuovo(&r, &a.sistema, a.fissa, a.risolvi, &*a.esiste, a.file_system).unwrap();
             let mut indice = Indice::apri(&self.base.join("dati")).unwrap();
-            cerca(&p, minimo, &a, &mut indice, giro);
-            giro.finora()
+            let completo = cerca(&p, &r, &a, &mut indice, giro);
+            let e = giro.finora();
+            assert_eq!(e.completo, completo);
+            e
         }
 
         fn cerca(&self, minimo: u64) -> Esito {
@@ -866,7 +900,8 @@ mod tests {
         let e = m.esito();
         assert!(e.completo);
         assert_eq!(nomi(&e.doppioni), [["a", "b"]]);
-        assert_eq!((e.versioni.len(), e.esclusi_dai_tetti), (0, 0));
+        assert_eq!((e.versioni.len(), e.doppioni_fuori + e.versioni_fuori), (0, 0));
+        assert!(e.doppioni[0].file.iter().all(|f| f.impronta.as_ref().is_some_and(|i| i.len() == 64)));
         assert_eq!(e.contatori, Contatori { file: 3, cartelle: 1, ..Default::default() });
         // Esce da solo, con lo stdin ancora aperto.
         m.esce(0);
@@ -900,7 +935,7 @@ mod tests {
         assert!(m.eventi.recv_timeout(NIENTE).is_err(), "in pausa né avanzamenti né esito");
         // In pausa si risponde lo stesso.
         m.comando(&p.avvia());
-        assert!(m.evento() == Evento::Errore { codice: Codice::GiaInCorso });
+        assert!(m.evento() == Evento::Errore { codice: Codice::GiaInCorso, quale: None });
         assert!(m.eventi.recv_timeout(NIENTE).is_err(), "rispondere non fa ripartire il giro");
         m.comando(&Comando::Riprendi);
         assert!(m.esito().completo);
@@ -989,10 +1024,10 @@ mod tests {
         chiave.aspetta();
         // In una volta sola: l'errore si scrive ben prima che scada il limite. Se no la prova non prova niente,
         // ma non fallisce.
-        m.riga(&format!("{}\n?", serde_json::to_string(&Comando::Ferma).unwrap()));
+        m.riga(&format!("{}\n?", riga_da_comando(&Comando::Ferma)));
         let primo = m.risposta();
         drop(chiave);
-        if primo != (Evento::Errore { codice: Codice::RigaNonValida }) {
+        if primo != (Evento::Errore { codice: Codice::RigaNonValida, quale: None }) {
             return;
         }
         let da = Instant::now();
@@ -1109,7 +1144,7 @@ mod tests {
         let p = Prova::con_doppioni();
         let (sblocca, bloccato) = mpsc::channel();
         let ambiente = Ambiente { esci: || USCITO.store(1, Ordering::SeqCst), ..p.ambiente() };
-        let ingresso = io::Cursor::new(serde_json::to_vec(&p.avvia()).unwrap().into_iter().chain(*b"\n").collect::<Vec<u8>>());
+        let ingresso = io::Cursor::new(riga_da_comando(&p.avvia()).into_bytes().into_iter().chain(*b"\n").collect::<Vec<u8>>());
         let motore = thread::spawn(move || esegui_con(ingresso, Bloccato(false, bloccato), ambiente));
         let da = Instant::now();
         while USCITO.load(Ordering::SeqCst) == 0 {
@@ -1192,14 +1227,14 @@ mod tests {
         let p = Prova::con_doppioni();
         let m = Motore::nuovo(p.ambiente());
         m.comando(&Comando::Avvia(Richiesta { radici: vec![p.base.join("manca").to_str().unwrap().into()], ..p.richiesta(0) }));
-        m.errore(Codice::RadiceRifiutata);
+        m.rifiuta(Quale::Radice(0));
         m.esce(2);
         assert!(!p.indice().exists(), "per una richiesta rifiutata non si scrive niente");
 
         // L'elenco di sistema dell'ambiente arriva fino al perimetro.
         let m = Motore::nuovo(Ambiente { sistema: vec![p.base.clone()], ..p.ambiente() });
         m.comando(&p.avvia());
-        m.errore(Codice::RadiceRifiutata);
+        m.rifiuta(Quale::Radice(0));
         m.esce(2);
     }
 
@@ -1210,6 +1245,152 @@ mod tests {
         m.comando(&Comando::Avvia(Richiesta { dati: p.base.join("manca").to_str().unwrap().into(), ..p.richiesta(0) }));
         m.errore(Codice::DatiNonScrivibili);
         m.esce(2);
+    }
+
+    /// Si vuole sapere quale esclusa non c'è più, non solo che ce n'è una.
+    #[test]
+    fn errore_dice_quale_cartella() {
+        let p = Prova::con_doppioni();
+        p.crea("sotto/c", b"1");
+        let testo = |c: &str| p.base.join("file").join(c).to_str().unwrap().to_owned();
+        for (r, quale) in [
+            (Richiesta { escluse: vec![testo("sotto"), testo("manca")], ..p.richiesta(0) }, Quale::Esclusa(1)),
+            (Richiesta { cloud: vec![testo("manca")], ..p.richiesta(0) }, Quale::Cloud(0)),
+        ] {
+            let m = Motore::nuovo(p.ambiente());
+            m.comando(&Comando::Avvia(r));
+            m.rifiuta(quale);
+            m.esce(2);
+        }
+        let m = Motore::nuovo(Ambiente { file_system: |_| Some("FAT32".into()), ..p.ambiente() });
+        m.comando(&p.avvia());
+        m.rifiuta(Quale::Radice(0));
+        m.esce(2);
+        assert_eq!(fs::read_dir(p.base.join("dati")).unwrap().count(), 0, "non si è scritto niente");
+    }
+
+    /// `dati` dentro ciò che si legge, dietro una giunzione, o con un indice che è anche un file di qualcun altro.
+    #[test]
+    fn dati_come_le_radici() {
+        let p = Prova::con_doppioni();
+        let porta = p.base.join("porta");
+        crate::prove::collega(&porta, &p.base.join("dati"));
+        let rifiutata = |dati: &Path| {
+            let m = Motore::nuovo(p.ambiente());
+            m.comando(&Comando::Avvia(Richiesta { dati: dati.to_str().unwrap().into(), ..p.richiesta(0) }));
+            m.errore(Codice::DatiNonScrivibili);
+            m.esce(2);
+        };
+        for dati in [Path::new("dati"), Path::new(r"\\server\dati"), &p.base.join("file"), &porta] {
+            rifiutata(dati);
+        }
+        crate::prove::scollega(&porta);
+        assert_eq!(fs::read_dir(p.base.join("file")).unwrap().count(), 3);
+        assert_eq!(fs::read_dir(p.base.join("dati")).unwrap().count(), 0);
+
+        let altrui = p.base.join("altrui.txt");
+        fs::write(&altrui, "riga di un altro\nsenza fine").unwrap();
+        fs::hard_link(&altrui, p.indice()).unwrap();
+        rifiutata(&p.base.join("dati"));
+        assert_eq!(fs::read(&altrui).unwrap(), b"riga di un altro\nsenza fine");
+        assert_eq!(fs::read(p.indice()).unwrap(), b"riga di un altro\nsenza fine");
+    }
+
+    #[test]
+    fn un_motore_per_volta() {
+        let p = Prova::con_doppioni();
+        let (a, chiave) = p.ambiente_col_cancello();
+        let primo = Motore::nuovo(a);
+        primo.comando(&p.avvia());
+        chiave.aspetta();
+        let secondo = Motore::nuovo(p.ambiente());
+        secondo.comando(&p.avvia());
+        secondo.errore(Codice::MotoreGiaAperto);
+        secondo.esce(2);
+        // Il primo non se ne accorge, e quando ha finito la cartella è libera.
+        drop(chiave);
+        assert!(primo.esito().completo);
+        primo.esce(0);
+        let terzo = Motore::nuovo(p.ambiente());
+        terzo.comando(&p.avvia());
+        assert!(terzo.esito().completo);
+        terzo.esce(0);
+    }
+
+    /// I percorsi scritti nell'indice, col solo nome, in ordine.
+    fn nell_indice(p: &Prova) -> Vec<String> {
+        let testo = fs::read_to_string(p.indice()).unwrap();
+        let mut nomi: Vec<String> = testo
+            .lines()
+            .map(|r| serde_json::from_str::<serde_json::Value>(r).unwrap()["percorso"].as_str().unwrap().rsplit(['\\', '/']).next().unwrap().to_owned())
+            .collect();
+        nomi.sort();
+        nomi
+    }
+
+    #[test]
+    fn indice_dimentica_gli_spariti() {
+        let p = Prova::con_doppioni();
+        // Un file di un'altra radice, che questo giro non guarda.
+        let fuori = p.base.join("fuori");
+        fs::create_dir(&fuori).unwrap();
+        let mut indice = Indice::apri(&p.base.join("dati")).unwrap();
+        indice.aggiungi(&crea(&fuori.join("lontano"), b"x"), Some(5), [1; 32]).unwrap();
+        drop(indice);
+        let giro = || {
+            let m = Motore::nuovo(p.ambiente());
+            m.comando(&p.avvia());
+            assert!(m.esito().completo);
+            m.esce(0);
+        };
+        giro();
+        assert_eq!(nell_indice(&p), ["a", "altro", "b", "lontano"]);
+
+        fs::remove_file(p.base.join("file").join("altro")).unwrap();
+        // Fermato alla seconda visita: potrebbe non aver visto tutto, e non si toglie niente.
+        let (a, chiave) = p.ambiente_col_cancello();
+        let m = Motore::nuovo(a);
+        m.comando(&p.avvia());
+        chiave.aspetta();
+        chiave.avanti.send(()).unwrap();
+        chiave.aspetta();
+        m.comando(&Comando::Ferma);
+        m.eseguiti();
+        drop(chiave);
+        assert!(!m.esito().completo);
+        m.esce(0);
+        assert_eq!(nell_indice(&p), ["a", "altro", "b", "lontano"]);
+
+        giro();
+        assert_eq!(nell_indice(&p), ["a", "b", "lontano"]);
+        // Chi c'è resta anche se in quel giro nessuno ne ha chiesto l'impronta: `b` non ha più un doppione.
+        fs::remove_file(p.base.join("file").join("a")).unwrap();
+        giro();
+        assert_eq!(nell_indice(&p), ["b", "lontano"]);
+    }
+
+    /// Parole, ore e cartelle segnate a mano arrivano dalla richiesta fino all'esito.
+    #[test]
+    fn campi_nuovi_della_richiesta() {
+        let p = Prova::con_doppioni();
+        for (nome, contenuto) in [("Plan.txt", "1"), ("Plan entwurf.txt", "22"), ("Piano.txt", "1"), ("Piano bozza.txt", "22")] {
+            p.crea(nome, contenuto.as_bytes());
+        }
+        let tre_ore_fa = SystemTime::now() - Duration::from_secs(3 * 3600);
+        crate::prove::cambia_data(&p.crea("nuovo", b"333"), tre_ore_fa);
+        let giro = |r: Richiesta| {
+            let m = Motore::nuovo(p.ambiente());
+            m.comando(&Comando::Avvia(r));
+            let e = m.esito();
+            m.esce(0);
+            e
+        };
+        let e = giro(p.richiesta(0));
+        assert_eq!((nomi(&e.versioni), e.contatori.recenti), (vec![vec!["Piano bozza.txt", "Piano.txt"]], 1));
+        assert!(e.doppioni[0].file.iter().all(|f| f.nuvola == Nuvola::No));
+        let e = giro(Richiesta { parole_versione: vec!["entwurf".into()], ore_recente: 2, cloud: p.richiesta(0).radici, ..p.richiesta(0) });
+        assert_eq!((nomi(&e.versioni), e.contatori.recenti), (vec![vec!["Plan entwurf.txt", "Plan.txt"]], 0));
+        assert!(e.doppioni.iter().chain(&e.versioni).flat_map(|g| &g.file).all(|f| f.nuvola == Nuvola::Si));
     }
 
     /// Chi usa il motore vero passa l'elenco vero, e i tempi del protocollo.
@@ -1243,7 +1424,7 @@ mod tests {
             // La chiave resta qui: chi lavora non finirebbe mai da solo.
             let (a, chiave) = p.ambiente_col_cancello();
             let (comandi, da_leggere) = mpsc::channel();
-            comandi.send(format!("{}\n", serde_json::to_string(&p.avvia()).unwrap()).into_bytes()).unwrap();
+            comandi.send(format!("{}\n", riga_da_comando(&p.avvia())).into_bytes()).unwrap();
             let a = Ambiente { chiusura: Duration::from_millis(50), ..a };
             assert_eq!(esegui_con(BufReader::new(Ingresso(da_leggere, Vec::new())), Rotto(eventi_buoni), a), 1);
             drop((chiave, comandi));
@@ -1260,6 +1441,10 @@ mod tests {
             }
             fn reparse(&self, _p: &Path) -> io::Result<Reparse> {
                 panic!("voluto dalla prova")
+            }
+
+            fn sincronizzata(&self, _: &Path) -> io::Result<bool> {
+                Ok(false)
             }
         }
         let p = Prova::con_doppioni();
@@ -1358,6 +1543,10 @@ mod tests {
                 return Err(io::ErrorKind::PermissionDenied.into());
             }
             AttributiVeri.reparse(p)
+        }
+
+        fn sincronizzata(&self, _: &Path) -> io::Result<bool> {
+            Ok(false)
         }
     }
 
@@ -1517,8 +1706,8 @@ mod tests {
             p.crea(nome, &vec![7; byte]);
         }
         let (a, giro) = (p.ambiente(), Giro::default());
-        let perimetro = Perimetro::nuovo(&p.richiesta(0), &a.sistema, a.fissa, a.risolvi, &*a.esiste).unwrap();
-        let visita = Visita { perimetro: &perimetro, attributi: &AttributiVeri, onedrive: OneDrive::nessuno(), adesso: SystemTime::now(), controllo: &giro, giro: &giro };
+        let perimetro = Perimetro::nuovo(&p.richiesta(0), &a.sistema, a.fissa, a.risolvi, &*a.esiste, a.file_system).unwrap();
+        let visita = Visita { perimetro: &perimetro, attributi: &AttributiVeri, onedrive: OneDrive::nessuno(), recenti: Recenti::nuovi(SystemTime::now(), ORE_RECENTE), parole: Parole::da(&[]), controllo: &giro, giro: &giro };
         let mut indice = Indice::apri(&p.base.join("dati")).unwrap();
         for (minimo, attese) in [(1, vec![5, 10]), (6, vec![10]), (11, vec![])] {
             let attesi = visita.prima(minimo, &mut indice).unwrap();
@@ -1553,7 +1742,7 @@ mod tests {
         // Anche scelta come radice, o esclusa.
         let testo = scritta.to_str().unwrap().to_owned();
         let a = p.ambiente();
-        let perimetro = |r: Richiesta| Perimetro::nuovo(&r, &a.sistema, a.fissa, a.risolvi, &*a.esiste);
+        let perimetro = |r: Richiesta| Perimetro::nuovo(&r, &a.sistema, a.fissa, a.risolvi, &*a.esiste, a.file_system);
         assert!(perimetro(Richiesta { radici: vec![testo.clone()], ..p.richiesta(0) }).is_ok());
         assert!(perimetro(Richiesta { escluse: vec![testo], ..p.richiesta(0) }).is_ok());
     }
@@ -1588,13 +1777,13 @@ mod tests {
             p.crea(nome, &[7; 1000]);
         }
         let (a, giro) = (p.ambiente(), Giro::default());
-        let perimetro = Perimetro::nuovo(&p.richiesta(0), &a.sistema, a.fissa, a.risolvi, &*a.esiste).unwrap();
+        let perimetro = Perimetro::nuovo(&p.richiesta(0), &a.sistema, a.fissa, a.risolvi, &*a.esiste, a.file_system).unwrap();
         let mut fermate = 0;
         for quante in 0.. {
             let _ = fs::remove_file(p.indice());
             let mut indice = Indice::apri(&p.base.join("dati")).unwrap();
             let c = domande(|n| n <= quante);
-            let visita = Visita { perimetro: &perimetro, attributi: &AttributiVeri, onedrive: OneDrive::nessuno(), adesso: SystemTime::now(), controllo: &c, giro: &giro };
+            let visita = Visita { perimetro: &perimetro, attributi: &AttributiVeri, onedrive: OneDrive::nessuno(), recenti: Recenti::nuovi(SystemTime::now(), ORE_RECENTE), parole: Parole::da(&[]), controllo: &c, giro: &giro };
             let finita = visita.prima(5000, &mut indice).is_some();
             assert!(giro.finora().versioni.is_empty(), "{quante}");
             assert_eq!(finita, c.0.get() <= quante, "{quante}");
@@ -1619,16 +1808,16 @@ mod tests {
         }
         let mut indice = Indice::apri(&p.base.join("dati")).unwrap();
         let (a, giro) = (p.ambiente(), Giro::default());
-        let perimetro = Perimetro::nuovo(&p.richiesta(0), &a.sistema, a.fissa, a.risolvi, &*a.esiste).unwrap();
+        let perimetro = Perimetro::nuovo(&p.richiesta(0), &a.sistema, a.fissa, a.risolvi, &*a.esiste, a.file_system).unwrap();
         // Dopo la cartella e i suoi file, la prima domanda è per leggere `b`: le `a` sono già tagliate.
         let c = domande(|n| n as usize <= 1 + FILE_PER_GRUPPO + 3 + 2);
-        let visita = Visita { perimetro: &perimetro, attributi: &AttributiVeri, onedrive: OneDrive::nessuno(), adesso: SystemTime::now(), controllo: &c, giro: &giro };
+        let visita = Visita { perimetro: &perimetro, attributi: &AttributiVeri, onedrive: OneDrive::nessuno(), recenti: Recenti::nuovi(SystemTime::now(), ORE_RECENTE), parole: Parole::da(&[]), controllo: &c, giro: &giro };
         assert!(visita.prima(5000, &mut indice).is_none());
         let e = giro.finora();
-        assert_eq!((e.versioni.len(), e.esclusi_dai_tetti, e.contatori.file), (0, 0, FILE_PER_GRUPPO as u64 + 5));
+        assert_eq!((e.versioni.len(), e.versioni_fuori, e.contatori.file), (0, 0, FILE_PER_GRUPPO as u64 + 5));
     }
 
-    /// I tetti dell'esito, e quanti file restano fuori sommando doppioni e versioni.
+    /// I tetti dell'esito, e quanti file restano fuori fra i doppioni e fra le versioni.
     #[test]
     fn esito_entro_i_tetti() {
         let p = Prova::nuova();
@@ -1643,7 +1832,7 @@ mod tests {
         }
         let e = p.cerca(1000);
         assert_eq!(e.doppioni.iter().chain(&e.versioni).map(|g| g.file.len()).collect::<Vec<_>>(), [FILE_PER_GRUPPO; 3]);
-        assert_eq!(e.esclusi_dai_tetti, 2 + 3 + 1);
+        assert_eq!((e.doppioni_fuori, e.versioni_fuori), (2, 3 + 1));
     }
 
     /// Un gruppo tagliato e uno rimasto fuori intero: si sommano, ognuno una volta.
@@ -1659,14 +1848,14 @@ mod tests {
             p.crea(&format!("uguali {n}"), &[7; 1000]);
         }
         let e = p.cerca(0);
-        assert_eq!((e.doppioni.len(), e.versioni.len(), e.esclusi_dai_tetti), (GRUPPI_MASSIMI, 0, 3 + 2));
+        assert_eq!((e.doppioni.len(), e.versioni.len(), e.doppioni_fuori, e.versioni_fuori), (GRUPPI_MASSIMI, 0, 3 + 2, 0));
     }
 
     /// Man mano o tutti insieme è lo stesso, e in mezzo la memoria non cresce.
     #[test]
     fn raccolta_come_tutti_insieme() {
         let gruppo = |n: u64, quanti: usize| Gruppo {
-            file: (0..quanti).map(|f| disco_protocollo::VoceFile { percorso: format!("{n:04} {f:03}"), byte: 1, modificato: 0, onedrive: false }).collect(),
+            file: (0..quanti).map(|f| disco_protocollo::VoceFile { percorso: format!("{n:04} {f:03}"), byte: 1, modificato: 0, nuvola: Nuvola::No, impronta: None }).collect(),
             byte_recuperabili: n / 2,
         };
         // I più leggeri per primi: ogni cartella ne manda fuori di già accettati, anche oltre il tetto dei file.

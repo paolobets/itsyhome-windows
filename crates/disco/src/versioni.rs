@@ -5,10 +5,9 @@
 //!
 //! Limiti noti:
 //! - i segni attaccati al nome (`EsempioV2`) non si vedono, né quelli in testa (`Copia di documento`);
-//! - i documenti periodici con la data in fondo al nome («elenco 2026-11-01», «elenco 2026-12-01»)
-//!   risultano versioni, come vuole la spec, e così scansioni e foto (`Scan_20261201`, `IMG_20261201`).
-//!   Vale anche per una serie numerata con una data nel nome: «Figura 2026-06-01 (1)», «Figura 2026-06-01 (2)».
-//!   Se resta così si decide nel test finale;
+//! - una data da sola non è un segno: «elenco 2026-11-01» ed «elenco 2026-12-01» sono documenti diversi, come le
+//!   scansioni (`Scan_20261201`). Si toglie solo se prima di lei nel nome ce n'è un altro («documento v2 2026-12-29»).
+//!   Così non si vedono le versioni distinte solo dalla data;
 //! - una serie numerata («Figura (1)», «Figura (2)») non è fatta di versioni, ma se nella cartella c'è anche
 //!   «Figura», o «Figura v2», non si distingue dalle copie di un file ed esce tutta;
 //! - i file delle ultime 24 ore la [visita](crate::scorri) non li dà: il più recente di un gruppo può non essere
@@ -27,12 +26,34 @@ use crate::scorri::Trovato;
 
 /// Ciò che può stare prima di un segno. In fondo al nome non conta: «nota_» sta con «nota_ v2».
 const SEPARATORI: [char; 5] = [' ', '-', '_', '.', '('];
-/// I segni che sono parole, solo intere.
+/// I segni che sono parole, solo intere, se la richiesta non ne porta di sue.
 const PAROLE: [&str; 7] = ["copia", "copy", "def", "definitivo", "finale", "ok", "bozza"];
 /// Le cifre di un `(n)`: con quattro è più facile un anno, «tabella (2025)».
 const CIFRE_FRA_PARENTESI: usize = 3;
 /// Fuori da questi anni un numero di 8 cifre è quasi sempre un codice, non una data.
 const ANNI: std::ops::RangeInclusive<u32> = 1900..=2099;
+
+/// Le parole che indicano una versione: dipendono dalla lingua di chi usa isola.
+pub struct Parole(Vec<String>);
+
+impl Parole {
+    /// Quelle della richiesta al posto di quelle di serie, che valgono se lì non ce n'è nessuna. Maiuscole e spazi
+    /// intorno non contano.
+    pub fn da(richieste: &[String]) -> Self {
+        let sue: Vec<String> = richieste.iter().map(|p| p.trim().to_lowercase()).filter(|p| !p.is_empty()).collect();
+        Self(if sue.is_empty() { PAROLE.map(str::to_owned).to_vec() } else { sue })
+    }
+}
+
+/// Un segno in fondo a un nome.
+#[derive(Clone, Copy, PartialEq)]
+enum Segno {
+    /// `(n)`.
+    Numero,
+    /// Una data, anche fra parentesi: da sola non basta.
+    Data,
+    Altro,
+}
 
 /// Quali segni di versione aveva un nome.
 #[derive(Clone, Copy, PartialEq)]
@@ -45,41 +66,55 @@ enum Segni {
 
 /// Il nome in minuscolo senza i segni di versione e i separatori in fondo, e se è stato tolto almeno un segno.
 ///
-/// Un segno è `(n)` fino a 3 cifre, `v2`, `v2.1`, `rev3`, una delle [`PAROLE`] o una data (`aaaa-mm-gg`, `gg-mm-aaaa`,
-/// `aaaammgg`), oppure segni chiusi fra parentesi: «(v2 def)». Un numero nudo non lo è: «IMG_0001»,
-/// «elenco 3». Prima ci vuole un separatore, e l'inizio del nome non lo è: «bozza» resta «bozza», così sta
+/// Un segno è `(n)` fino a 3 cifre, `v2`, `v2.1`, `rev3` o una delle `parole`, oppure segni chiusi fra parentesi:
+/// «(v2 def)». Una data (`aaaa-mm-gg`, `gg-mm-aaaa`, `aaaammgg`) lo è solo se prima di lei ce n'è un altro: «nota v2
+/// 2026-12-29» dà «nota», ma «nota 2026-12-29 v2» dà «nota 2026-12-29», così non sta con quella di un altro giorno.
+/// Un numero nudo non lo è: «IMG_0001», «elenco 3». Prima ci vuole un separatore, e l'inizio del nome non lo è: «bozza» resta «bozza», così sta
 /// con «bozza v2». `(n)` porta il suo, la parentesi: vale anche attaccato, «lista(1)», e da solo.
-pub fn radice_del_nome(nome_senza_estensione: &str) -> (String, bool) {
+pub fn radice_del_nome(nome_senza_estensione: &str, parole: &Parole) -> (String, bool) {
     let minuscolo = nome_senza_estensione.to_lowercase();
-    let (radice, segni) = togli_segni(&minuscolo);
+    let (radice, segni) = togli_segni(&minuscolo, parole);
     (radice.to_owned(), segni != Segni::Nessuno)
 }
 
-/// Ciò che resta tolti i segni e i separatori in fondo, e quali segni erano.
+/// Ciò che resta tolti i segni e i separatori in fondo, e quali segni erano, date escluse.
 ///
 /// Ogni passo guarda solo ciò che toglie, più una volta sola ciò che lo ferma: il tempo cresce con la
 /// lunghezza del nome, non col suo quadrato.
-fn togli_segni(nome: &str) -> (&str, Segni) {
-    let mut resto = nome.trim_end_matches(SEPARATORI);
+fn togli_segni<'a>(nome: &'a str, parole: &Parole) -> (&'a str, Segni) {
+    let mut radice = nome.trim_end_matches(SEPARATORI);
     let mut segni = Segni::Nessuno;
-    while let Some((prima, numero)) = togli_un_segno(resto) {
+    // Può stare più indietro di `radice`: le date in mezzo si tolgono solo se prima c'è un altro segno.
+    let mut resto = radice;
+    while let Some((prima, segno)) = togli_un_segno(resto, parole) {
         resto = prima.trim_end_matches(SEPARATORI);
-        segni = if numero && segni != Segni::Altri { Segni::SoloNumeri } else { Segni::Altri };
+        if segno != Segno::Data {
+            radice = resto;
+            segni = if segno == Segno::Numero && segni != Segni::Altri { Segni::SoloNumeri } else { Segni::Altri };
+        }
     }
-    (resto, segni)
+    (radice, segni)
 }
 
-/// Ciò che precede il segno con cui finisce `s`, e se il segno è un `(n)`.
-fn togli_un_segno(s: &str) -> Option<(&str, bool)> {
+/// Ciò che precede il segno con cui finisce `s`, e quale segno è.
+fn togli_un_segno<'a>(s: &'a str, parole: &Parole) -> Option<(&'a str, Segno)> {
     if let Some(aperta) = s.strip_suffix(')') {
         let (prima, dentro) = aperta.rsplit_once('(')?;
+        if cifre(dentro) && dentro.len() <= CIFRE_FRA_PARENTESI {
+            return Some((prima, Segno::Numero));
+        }
+        if e_una_data(dentro) {
+            return Some((prima, Segno::Data));
+        }
         // Le parentesi una dentro l'altra non sono un segno: così la ricorsione è di un passo solo.
-        let numero = cifre(dentro) && dentro.len() <= CIFRE_FRA_PARENTESI;
-        let segno = numero || !dentro.contains(')') && matches!(togli_segni(&aperta[prima.len()..]), ("", Segni::Altri));
-        return segno.then_some((prima, numero));
+        let segno = !dentro.contains(')') && matches!(togli_segni(&aperta[prima.len()..], parole), ("", Segni::Altri));
+        return segno.then_some((prima, Segno::Altro));
     }
-    let prima = senza_data(s).or_else(|| senza_numero_di_versione(s)).or_else(|| PAROLE.iter().find_map(|p| staccato(s.strip_suffix(p)?)));
-    prima.map(|p| (p, false))
+    if let Some(prima) = senza_data(s) {
+        return Some((prima, Segno::Data));
+    }
+    let prima = senza_numero_di_versione(s).or_else(|| parole.0.iter().find_map(|p| staccato(s.strip_suffix(p.as_str())?)));
+    prima.map(|p| (p, Segno::Altro))
 }
 
 /// `prima`, se finisce con un separatore o una parentesi chiusa, «(pippo)v2»: ciò che la segue sta da sé.
@@ -158,14 +193,14 @@ type Chiave<'a> = (Option<&'a Path>, Option<String>, String);
 /// non vuole aprire file: è solo una segnalazione. Cambia che le copie tutte identiche («lista», «lista (1)»)
 /// escono anche come versioni, oltre che come doppioni; sotto la soglia dei doppioni, solo come versioni. Non
 /// va bene per una proposta che dica «contenuto diverso».
-pub fn versioni(file: &[Trovato], impronte: &dyn Fn(&Trovato) -> Option<Impronta>, fuori: &mut u64) -> Vec<Gruppo> {
+pub fn versioni(file: &[Trovato], parole: &Parole, impronte: &dyn Fn(&Trovato) -> Option<Impronta>, fuori: &mut u64) -> Vec<Gruppo> {
     // Una mappa ordinata: l'esito non dipende dall'ordine d'arrivo.
     let mut simili: BTreeMap<Chiave, (Vec<Segni>, Vec<&Trovato>)> = BTreeMap::new();
     for t in file {
         // Un nome non Unicode la visita non lo dà.
         let Some(nome) = t.percorso.file_stem().and_then(|n| n.to_str()) else { continue };
         let minuscolo = nome.to_lowercase();
-        let (radice, suoi) = togli_segni(&minuscolo);
+        let (radice, suoi) = togli_segni(&minuscolo, parole);
         if radice.is_empty() {
             continue;
         }
@@ -184,7 +219,8 @@ pub fn versioni(file: &[Trovato], impronte: &dyn Fn(&Trovato) -> Option<Impronta
         g.sort_by(|a, b| b.modificato.cmp(&a.modificato).then_with(|| a.percorso.cmp(&b.percorso)));
         if !tutti_identici(&g, impronte) {
             let recuperabili = g[1..].iter().fold(0_u64, |somma, t| somma.saturating_add(t.byte));
-            fatti.push(gruppo(g.into_iter(), recuperabili, fuori));
+            // Senza impronte: di solito non se n'è chiesta nessuna, o non di tutti.
+            fatti.push(gruppo(g.into_iter(), recuperabili, None, fuori));
         }
     }
     fatti
@@ -204,11 +240,17 @@ mod tests {
     use std::time::Duration;
 
     use crate::prove::data;
+    use disco_protocollo::Nuvola;
+
+    /// Con le parole di serie.
+    fn radice_del_nome(nome: &str) -> (String, bool) {
+        super::radice_del_nome(nome, &Parole::da(&[]))
+    }
 
     /// Per i gruppi che stanno nel tetto dei file.
     fn versioni(file: &[Trovato], impronte: &dyn Fn(&Trovato) -> Option<Impronta>) -> Vec<Gruppo> {
         let mut fuori = 0;
-        let g = super::versioni(file, impronte, &mut fuori);
+        let g = super::versioni(file, &Parole::da(&[]), impronte, &mut fuori);
         assert_eq!(fuori, 0);
         g
     }
@@ -219,7 +261,7 @@ mod tests {
         let nomi: Vec<String> = (0..103).map(|n| format!("c/nota v{n}.txt")).chain(["c/altro.txt".into(), "c/altro v2.txt".into()]).collect();
         let f = diversi(&nomi.iter().map(String::as_str).collect::<Vec<_>>());
         let mut fuori = 7;
-        let g = super::versioni(&f, &|_| None, &mut fuori);
+        let g = super::versioni(&f, &Parole::da(&[]), &|_| None, &mut fuori);
         assert_eq!(g.iter().map(|g| g.file.len()).collect::<Vec<_>>(), [2, 100]);
         assert!(g[1].file.iter().zip(&nomi).all(|(f, n)| f.percorso == *n));
         assert_eq!(g[1].byte_recuperabili, (2..=103).sum::<u64>());
@@ -228,7 +270,7 @@ mod tests {
 
     /// Un file inventato, modificato `ore` dopo [`data`]. Le barre dritte valgono su tutti i sistemi.
     fn file(percorso: &str, byte: u64, ore: u64) -> Trovato {
-        Trovato { percorso: percorso.into(), byte, modificato: data() + Duration::from_secs(ore * 3600), onedrive: false }
+        Trovato { percorso: percorso.into(), byte, modificato: data() + Duration::from_secs(ore * 3600), nuvola: Nuvola::No }
     }
 
     /// File tutti di dimensioni diverse, il primo è il più recente.
@@ -261,7 +303,7 @@ mod tests {
             ("Documento_v2", "documento", true),
             ("Documento v2 def", "documento", true),
             ("Foglio PIPPO - Copia", "foglio pippo", true),
-            ("modulo 2026-12-29", "modulo", true),
+            ("modulo 2026-12-29", "modulo 2026-12-29", false),
             ("IMG_0001", "img_0001", false),
             ("elenco 3", "elenco 3", false),
             ("(1)", "", true),
@@ -273,15 +315,33 @@ mod tests {
             ("a-finale", "a", true),
             ("a_OK", "a", true),
             ("a bozza", "a", true),
-            ("a 29-12-2026", "a", true),
-            ("a_20261229", "a", true),
+            ("a 29-12-2026", "a 29-12-2026", false),
+            ("a_20261229", "a_20261229", false),
+            // Una data conta solo se prima c'è un altro segno; se non è una data, ferma anche quello.
+            ("a v2 2026-12-29", "a", true),
+            ("a def 29-12-2026", "a", true),
+            ("a_bozza_20261229", "a", true),
+            ("a v2 (2026-12-29)", "a", true),
+            ("a (v2 2026-12-29)", "a", true),
+            ("a v2 2028-02-29", "a", true),
+            ("a v2 2000-02-29", "a", true),
+            ("a v2 19000101", "a", true),
+            ("a v2 20991231", "a", true),
+            ("a v2 21000101", "a v2 21000101", false),
+            ("a (1) 2026-12-29", "a", true),
+            ("a v2 2026-12-29 2026-12-30", "a", true),
+            ("a 2026-12-29 v2", "a 2026-12-29", true),
+            ("a 2026-12-29 (1)", "a 2026-12-29", true),
+            ("a (2026-12-29) (1)", "a (2026-12-29)", true),
+            ("a v2 2026-12-29 v3", "a", true),
+            ("a 2026-12-29 _", "a 2026-12-29", false),
             // Parentesi: `(n)` si separa da sé, e fra parentesi vale ogni segno.
             ("a(1)", "a", true),
             ("a (1) (2)", "a", true),
             ("(1) (2)", "", true),
             ("a (v2)", "a", true),
             ("a (v2 def)", "a", true),
-            ("a (2026-12-29)", "a", true),
+            ("a (2026-12-29)", "a (2026-12-29)", false),
             ("a (pippo) v2", "a (pippo)", true),
             ("a (pippo)v2", "a (pippo)", true),
             ("a (pippo)", "a (pippo)", false),
@@ -322,8 +382,8 @@ mod tests {
             // Date che non sono date.
             ("a 2026-13-45", "a 2026-13-45", false),
             ("a 2026-02-29", "a 2026-02-29", false),
-            ("a 2028-02-29", "a", true),
-            ("a 2000-02-29", "a", true),
+            ("a 2028-02-29", "a 2028-02-29", false),
+            ("a 2000-02-29", "a 2000-02-29", false),
             ("a 1900-02-29", "a 1900-02-29", false),
             ("a 2026-04-31", "a 2026-04-31", false),
             ("a 2026-00-10", "a 2026-00-10", false),
@@ -334,8 +394,8 @@ mod tests {
             ("a 10450312", "a 10450312", false),
             ("a 0000-01-01", "a 0000-01-01", false),
             ("a 18991231", "a 18991231", false),
-            ("a 19000101", "a", true),
-            ("a 20991231", "a", true),
+            ("a 19000101", "a 19000101", false),
+            ("a 20991231", "a 20991231", false),
             ("a 21000101", "a 21000101", false),
             ("a 120261229", "a 120261229", false),
             ("a 2026-1229", "a 2026-1229", false),
@@ -367,9 +427,15 @@ mod tests {
     #[test]
     fn nomi_lunghissimi() {
         const TANTI: usize = 200_000;
-        for segno in [" (1)", " v2", " def", " 2026-12-29", " (v2)", "(1)"] {
+        for segno in [" (1)", " v2", " def", " v2 2026-12-29", " (v2)", "(1)"] {
             // Niente `assert_eq!`: stamperebbe i nomi.
             assert!(radice_del_nome(&format!("a{}", segno.repeat(TANTI))) == ("a".to_owned(), true), "{segno}");
+        }
+        // Tante date e nessun altro segno: si guardano tutte, ma non se ne toglie nessuna.
+        for data in [" 2026-12-29", " (2026-12-29)"] {
+            let nome = format!("a{}", data.repeat(TANTI));
+            assert!(radice_del_nome(&nome) == (nome.clone(), false), "{data}");
+            assert!(radice_del_nome(&format!("{nome} v2")) == (nome, true), "{data}");
         }
         for pezzo in ["(", ")", "()", "(v2", "v2)", "1", "1.", " ", "è", "a "] {
             let nome = format!("a{}è", pezzo.repeat(TANTI));
@@ -391,13 +457,34 @@ mod tests {
         );
     }
 
-    /// Voluto oggi, come da spec: si decide nel test finale. Se la regola cambia, cambia questa prova.
     #[test]
-    fn documenti_periodici_con_la_data_risultano_versioni() {
-        un_gruppo(&["c/elenco 2026-12-01.pdf", "c/elenco 2026-11-01.pdf"]);
-        un_gruppo(&["c/Scan_20261202.pdf", "c/Scan_20261201.pdf"]);
-        // La data basta a far sembrare versioni anche una serie numerata.
-        un_gruppo(&["c/Figura 2026-06-01 (2).jpg", "c/Figura 2026-06-01 (1).jpg"]);
+    fn data_da_sola_non_e_versione() {
+        nessun_gruppo(&["c/elenco 2026-12-01.pdf", "c/elenco 2026-11-01.pdf"]);
+        nessun_gruppo(&["c/elenco 2026-12-01.pdf", "c/elenco.pdf"]);
+        nessun_gruppo(&["c/Scan_20261202.pdf", "c/Scan_20261201.pdf"]);
+        nessun_gruppo(&["c/elenco 2026-12-01 v2.pdf", "c/elenco 2026-11-01 v3.pdf"]);
+        // La data non fa sembrare versioni una serie numerata.
+        nessun_gruppo(&["c/Figura 2026-06-01 (2).jpg", "c/Figura 2026-06-01 (1).jpg"]);
+        nessun_gruppo(&["c/Figura (2) 2026-06-01.jpg", "c/Figura (1) 2026-06-01.jpg"]);
+        // Con un altro segno sì.
+        un_gruppo(&["c/elenco 2026-11-01 (1).pdf", "c/elenco 2026-11-01.pdf"]);
+        un_gruppo(&["c/elenco v2 2026-12-01.pdf", "c/elenco v1 2026-11-01.pdf"]);
+    }
+
+    #[test]
+    fn parole_di_versione_dalla_richiesta() {
+        let con = |parole: &[&str], nomi: &[&str]| {
+            let parole: Vec<String> = parole.iter().map(|p| p.to_string()).collect();
+            super::versioni(&diversi(nomi), &Parole::da(&parole), &mai, &mut 0).len()
+        };
+        let (tedesco, italiano) = (["c/Plan entwurf.pdf", "c/Plan.pdf"], ["c/Piano bozza.pdf", "c/Piano.pdf"]);
+        assert_eq!((con(&["entwurf"], &tedesco), con(&["entwurf"], &italiano)), (1, 0));
+        assert_eq!((con(&[], &tedesco), con(&[], &italiano)), (0, 1));
+        // Come le scriverebbe una persona. Una vuota non è una parola: quelle di serie restano.
+        assert_eq!(con(&["", " Entwurf "], &tedesco), 1);
+        assert_eq!(con(&["", " "], &italiano), 1);
+        // Gli altri segni non sono parole.
+        assert_eq!(con(&["entwurf"], &["c/Plan v2.pdf", "c/Plan (1).pdf"]), 1);
     }
 
     #[test]
@@ -462,12 +549,12 @@ mod tests {
     #[test]
     fn piu_recente_per_primo() {
         let mut f = vec![file("c/a.pdf", 10, 1), file("c/a def.pdf", 200, 3), file("c/a v2.pdf", 3000, 2)];
-        f[1].onedrive = true;
+        f[1].nuvola = Nuvola::Si;
         let g = versioni(&f, &mai);
         assert_eq!(percorsi(&g), [["c/a def.pdf", "c/a v2.pdf", "c/a.pdf"]]);
         assert_eq!(g[0].byte_recuperabili, 3010);
         let primo = &g[0].file[0];
-        assert_eq!((primo.byte, primo.modificato, primo.onedrive), (200, 1_700_000_000 + 3 * 3600, true));
+        assert_eq!((primo.byte, primo.modificato, primo.nuvola, primo.impronta.as_ref()), (200, 1_700_000_000 + 3 * 3600, Nuvola::Si, None));
     }
 
     #[test]
