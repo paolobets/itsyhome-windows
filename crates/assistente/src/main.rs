@@ -69,8 +69,19 @@ fn umore_forzato(mut argomenti: impl Iterator<Item = String>) -> Option<Umore> {
     None
 }
 
+/// Se questo processo è il motore dell'agente disco e non isola. Vale solo il primo argomento, dopo il nome
+/// dell'eseguibile; uno non Unicode non è lui.
+fn e_il_motore(mut argomenti: impl Iterator<Item = std::ffi::OsString>) -> bool {
+    argomenti.nth(1).is_some_and(|a| a == disco::motore::ARGOMENTO)
+}
+
 fn main() -> Result<(), slint::PlatformError> {
     use sistema::aggiorna::{self, Inizio};
+    // L'agente disco (I1) è un altro processo dello stesso eseguibile: prima di tutto il resto, perché non deve
+    // prendere l'istanza di isola né aprire niente. Parla con le pipe di chi l'ha avviato; se non ci sono, esce.
+    if e_il_motore(std::env::args_os()) {
+        std::process::exit(disco::motore::esegui(std::io::BufReader::new(std::io::stdin()), std::io::stdout().lock()));
+    }
     let avviata = Instant::now();
     let argomenti: Vec<String> = std::env::args().skip(1).collect();
     let cartella_prova = std::env::var_os(avvio::VAR_CARTELLA);
@@ -389,5 +400,42 @@ fn sincronizza_avvio(casa: &CasaService) {
     match sistema::autoavvio::all_avvio() {
         Ok(attivo) => casa.ricorda_config(|c| c.launch_at_login = attivo),
         Err(e) => eprintln!("{e}"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::ffi::OsString;
+
+    #[test]
+    fn motore_solo_col_primo_argomento() {
+        let e = |argomenti: &[&str]| e_il_motore(argomenti.iter().map(OsString::from));
+        assert!(e(&["isola", disco::motore::ARGOMENTO]));
+        assert!(e(&["isola", "--motore-disco", "--umore"]));
+        for no in [&[][..], &["isola"], &["--motore-disco"], &["isola", "--umore", "--motore-disco"], &["isola", "--motore-disco=1"], &["isola", "--Motore-Disco"]] {
+            assert!(!e(no), "{no:?}");
+        }
+        #[cfg(windows)]
+        let strano: OsString = std::os::windows::ffi::OsStringExt::from_wide(&[0xD800, 0x2D]);
+        #[cfg(not(windows))]
+        let strano: OsString = std::os::unix::ffi::OsStringExt::from_vec(vec![0xFF, 0x2D]);
+        assert!(!e_il_motore(["isola".into(), strano.clone(), "--motore-disco".into()].into_iter()));
+        assert!(e_il_motore(["isola".into(), "--motore-disco".into(), strano].into_iter()));
+    }
+
+    /// Il motore parte prima di qualunque cosa di isola: niente istanza unica, aggiornamento, finestre,
+    /// configurazione o registro.
+    #[test]
+    fn motore_prima_dell_istanza() {
+        let sorgente = include_str!("main.rs").replace('\r', "");
+        let ramo = sorgente.find("motore::ARGOMENTO").expect("il ramo del motore");
+        assert!(ramo < sorgente.find("aggiorna::prendi_istanza(").unwrap());
+        let (_, corpo) = sorgente.split_once("\nfn main() -> Result<(), slint::PlatformError> {\n").unwrap();
+        // Un `use` non esegue niente.
+        let prima = corpo.lines().map(str::trim).find(|r| !r.is_empty() && !r.starts_with("//") && !r.starts_with("use ")).unwrap();
+        assert_eq!(prima, "if e_il_motore(std::env::args_os()) {");
+        let dentro = corpo.split_once(prima).unwrap().1.split_once("\n    }\n").unwrap().0;
+        assert!(dentro.trim_start().starts_with("std::process::exit(disco::motore::esegui("), "{dentro}");
     }
 }

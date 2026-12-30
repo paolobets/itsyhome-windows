@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["crates/casa-core", "crates/assistente", "crates/gestione-protocollo", "crates/gestione", "crates/claude-hook", "crates/api-claude", "crates/api-google", "crates/aggiornamento", "crates/firma-rilascio"]
+members = ["crates/casa-core", "crates/assistente", "crates/gestione-protocollo", "crates/gestione", "crates/claude-hook", "crates/api-claude", "crates/api-google", "crates/aggiornamento", "crates/firma-rilascio", "crates/disco-protocollo", "crates/disco"]
 exclude = ["src-tauri"]
 
 [profile.release]

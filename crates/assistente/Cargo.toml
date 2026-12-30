@@ -15,6 +15,8 @@ api-claude = { path = "../api-claude" }
 api-google = { path = "../api-google" }
 # Aggiornamento firmato (H4): verifica, scambio dei file, sorvegliante.
 aggiornamento = { path = "../aggiornamento" }
+# Agente disco (I1): il motore in sola lettura, avviato in un processo a parte con `--motore-disco`.
+disco = { path = "../disco" }
 # Le funzioni di serie di Slint meno `renderer-femtovg`: qui disegna solo Skia software, e femtovg
 # porterebbe wgpu e naga (compilazioni ed eseguibile più grandi) senza essere mai usato.
 slint = { version = "=1.18.1", default-features = false, features = ["std", "backend-default", "renderer-software", "accessibility", "compat-1-2", "system-tray", "renderer-skia", "unstable-winit-030", "raw-window-handle-06"] }

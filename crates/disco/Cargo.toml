@@ -1,0 +1,29 @@
+[package]
+name = "disco"
+version = "0.1.0"
+edition = "2021"
+
+# Motore dell'agente disco: legge le cartelle indicate e riferisce, senza toccare nessun file
+# dell'utente. Gira in un processo a parte (`assistente.exe --motore-disco`). Niente rete.
+[dependencies]
+disco-protocollo = { path = "../disco-protocollo" }
+# SHA-256 dei contenuti; già nel Cargo.lock per rustls.
+ring = "0.17"
+# Le righe dell'indice.
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+[target.'cfg(windows)'.dependencies]
+# Stessa versione del resto del workspace: tipo di unità, tag e identità dei file, priorità bassa.
+windows-sys = { version = "0.52", features = [
+    "Win32_Foundation",
+    "Win32_Storage_FileSystem",
+    "Win32_System_Threading",
+] }
+
+[dev-dependencies]
+tempfile = "3"
+
+[target.'cfg(windows)'.dev-dependencies]
+# `tests/memoria.rs`: la memoria del processo misurato.
+windows-sys = { version = "0.52", features = ["Win32_System_ProcessStatus"] }

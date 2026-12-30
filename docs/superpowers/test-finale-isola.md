@@ -840,7 +840,7 @@ In breve: la Panoramica, la barra, le Impostazioni e il giro di benvenuto ora re
 - A ricerca aperta e con la selezione su una scheda della barra, spegnere o spostare un modulo dalle Impostazioni può togliere la tastiera al campo: basta un clic nel campo. È raro e non tocca i permessi.
 - Se nel file lo stesso modulo è scritto due volte, vale la prima voce e l'altra si perde al primo salvataggio, come prima di F6.
 - Le modifiche fatte a mano al file mentre isola è aperta si perdono al salvataggio dopo, come prima di F6.
-- **Memoria e processore**: a riposo F6 non costa niente (9,11 MB prima e dopo, processore sotto lo 0,03 %). A pannello aperto la memoria è uguale entro il rumore (circa 16 MB) e il processore 0,07 % prima e dopo, ma una delle due corse di F6 è salita allo 0,55 % col PC occupato al 90 %: la causa non è accertata, servono altre corse.
+- **Memoria e processore**: F6 non costa niente, né a riposo (circa 9 MB prima e dopo, processore sotto lo 0,03 %) né a pannello aperto (circa 16 MB e 0,07 % prima, 0,04–0,07 % dopo). Col PC molto carico e il pannello aperto isola ha scatti fino al 5 %, ma li aveva già prima di F6: se nell'uso danno fastidio si cerca da dove vengono.
 
 ### Da decidere
 1. **La Griglia col settimo modulo con pagina**: non ha una scheda nella barra né «Tutte le app» (che c'è solo con l'Orologio); ci si arriva dalla sua carta, dalla ricerca e dalla pillola. Va bene, o la mettiamo anche lì?
@@ -873,3 +873,42 @@ In breve: la Panoramica, la barra, le Impostazioni e il giro di benvenuto ora re
   - Il testo sotto «MODULI» dice che contano solo i moduli accesi; nel piano non c'era (costo: nessuno).
   - Con più di 8 moduli, spegnerne uno nell'istante in cui si preme una carta può aprire quella accanto (costo: un clic).
   - Il secondo clic di un doppio clic è ignorato dove stava il menu del prestito, finché il puntatore non si sposta di 4 px (costo: una soglia).
+
+---
+
+## I1 — Agente disco (motore) (codice fino a `f371f8e`)
+
+In breve: un processo a parte che legge le cartelle indicate e riferisce due cose, i file identici e i file che sembrano versioni dello stesso. Non cambia, non sposta e non elimina niente. In isola non si vede ancora: pagina, avvisi e scelta delle cartelle arrivano con I2.
+
+### Da provare
+
+**Come si lancia.** Non c'è ancora un pulsante: il giro parte da un comando, meglio insieme a Claude. In PowerShell, dalla cartella del progetto:
+`powershell -ExecutionPolicy Bypass -File .superpowers\sdd\2026-12-29-assistente-i1-agente-disco-motore\misure-i1\giro.ps1 -Cartella "$env:USERPROFILE\Downloads"`
+Mostra a schermo i primi 5 gruppi di doppioni e i primi 5 di versioni (di più con `-Gruppi 10`) e i conteggi. Non serve chiudere isola. L'elenco delle impronte sta in una cartella temporanea, che lo script cancella alla fine, anche fermandolo con Ctrl+C.
+
+**Quale codice gira.** Lo script lancia una copia di `assistente.exe` costruita da `2ebfb12`, più vecchia del codice descritto qui. Alla lettura i gruppi trovati sono gli stessi; cambiano la memoria (nel caso peggiore 149 MB invece di 142), la pausa e l'arresto, che lì durante l'ultimo controllo dei doppioni non ascoltano, e le cartelle vietate: quella copia ne ha ancora una in più, scritta nel codice, che ora si esclude solo se richiesto. Per provare il codice di adesso va prima ricostruita la copia. Lo script e la copia stanno solo sul PC di sviluppo, non nel repository.
+
+- [ ] **Un giro su Download, in sola lettura.** Controllare a mano 5 gruppi di doppioni: sono davvero lo stesso file, e dimensione e percorsi sono giusti. Guardare anche i gruppi di versioni: quanti sono versioni vere e quanti no?
+- [ ] Dopo il giro i file di Download sono quelli di prima: stesso numero, stesse date.
+- [ ] Mentre il giro lavora il PC si usa come sempre.
+- [ ] **OneDrive, i file solo online.** Prendere una cartella di OneDrive con file che hanno la nuvoletta, lanciare il giro su quella e guardarla di nuovo: le nuvolette ci sono ancora e niente si è scaricato. Nei conteggi quei file stanno in `solo_cloud`, e lo script spiega ogni conteggio.
+- [ ] **OneDrive, i file già sul PC** (spunta verde): si leggono, e quindi non finiscono tutti in `negati` o `solo_cloud`. Con cartelle OneDrive vere non è mai stato provato.
+
+### Da sapere
+- **«Identici» vuol dire stessa impronta di tutto il contenuto**, calcolata in questo giro o in uno passato se da allora il file non risulta cambiato. Un programma può nascondere apposta una modifica: VeraCrypt lo fa coi suoi contenitori. Per questo I2, prima di proporre un'eliminazione come sicura, rileggerà sempre tutte le copie.
+- **Cosa non si legge mai**: le cartelle escluse da chi lancia il giro (nello script, `-Escluse "C:\una;C:\altra"`), quelle di Windows, dei programmi e `AppData`, i progetti Git, collegamenti e giunzioni, unità di rete e chiavette, i file solo online, quelli modificati nelle ultime 24 ore e quelli che un altro programma ha aperti in scrittura. Per le 24 ore, il più recente di un gruppo di versioni può non essere l'ultima.
+- **Una cartella rifiutata ferma tutto il giro**, e per ora il motore non dice quale. Succede con una cartella dentro un progetto Git, e con una cartella esclusa che non esiste più.
+- Se fra due cartelle scelte, una dentro l'altra, c'è un progetto Git o una cartella illeggibile, quella interna non si legge.
+- **«Arrivato in fondo» non vuol dire «visto tutto»**: «nessun doppione» vale solo se `negati` e `cambiati` sono a zero, e solo per i file che si guardano. Restano fuori apposta quelli recenti, solo online, coi nomi illeggibili o sotto la soglia, i progetti Git e le cartelle vietate.
+- Fermando il giro mentre confronta i file, se il lavoro non si ferma entro un secondo e mezzo non compare nessuno dei doppioni del giro, nemmeno quelli già trovati. Succede con un disco lento o bloccato; nella copia che lo script lancia, anche durante l'ultimo controllo di un gruppo enorme. Il giro dopo li ritrova in fretta.
+- Leggere un file può aggiornarne la data di ultimo accesso, dove Windows la tiene. La data di modifica non cambia.
+- In pausa nessun file resta aperto, ma può restarlo una cartella: finché non si riprende, Windows può rifiutare di rinominarla o toglierla.
+- L'elenco delle impronte tiene al più 450.000 file e conserva anche i nomi di quelli spariti. Quando è pieno i file nuovi si rileggono a ogni giro. La pulizia si decide in I2.
+- Casi rari accettati, sempre in sola lettura: un collegamento fisico che sta in una cartella scelta si legge, anche se il file sta pure in una cartella esclusa; così un disco fisso montato dentro una cartella scelta, l'`AppData` di un altro utente spostata con una giunzione e scelta apposta, e una cartella dentro un archivio Git «bare».
+- **Le versioni si riconoscono solo dal nome.** Non si vedono i segni attaccati («EsempioV2») né quelli davanti («Copia di documento»). «Figura (1)», «Figura (2)» e così via non sono versioni, ma se c'è anche «Figura» escono tutte.
+- **Memoria e tempi**: al più 141,9 MB nel caso peggiore provato (200.000 file tutti da confrontare e l'elenco delle impronte già pieno; il tetto è 150), e in poco più di 5 minuti. Isola a riposo non cambia: circa 9 MB prima e dopo. Gli altri numeri sono nel CHANGELOG, «I1, chiusura: misure».
+
+### Da decidere
+1. **La soglia dei doppioni a 100 KB**: sotto, i file identici non si segnalano. Va bene, o la alziamo (meno gruppi, solo quelli che contano) o la abbassiamo?
+2. **I segni di versione**: oggi `(1)` fino a tre cifre, `v2`, `v2.1`, `rev3`, una data in fondo e le parole «copia», «copy», «def», «definitivo», «finale», «ok», «bozza». Ne manca qualcuno, o qualcuno è di troppo?
+3. **Le date nel nome.** Oggi due documenti periodici, «elenco 2026-11-01» e «elenco 2026-12-01», risultano versioni dello stesso file. Così anche le scansioni e le foto con la sola data (`Scan_20261201`, `IMG_20261201`), e le serie numerate con una data nel nome («Figura 2026-06-01 (1)», «Figura 2026-06-01 (2)»). Sono documenti diversi: conviene non contare più la data come segno, contarla solo insieme a un altro segno, o lasciare così? Va deciso prima di I2, che su questi gruppi farà proposte.

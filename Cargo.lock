@@ -342,6 +342,7 @@ dependencies = [
  "casa-core",
  "chrono",
  "claude-hook",
+ "disco",
  "gestione-protocollo",
  "global-hotkey",
  "i-slint-backend-testing",
@@ -1390,6 +1391,26 @@ dependencies = [
  "option-ext",
  "redox_users 0.5.3",
  "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "disco"
+version = "0.1.0"
+dependencies = [
+ "disco-protocollo",
+ "ring",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "windows-sys 0.52.0",
+]
+
+[[package]]
+name = "disco-protocollo"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
 ]
 
 [[package]]
