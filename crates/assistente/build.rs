@@ -19,10 +19,11 @@ fn main() {
         .map_or_else(|| chrono::Local::now().format("%d/%m/%Y").to_string(), |d| d.with_timezone(&chrono::Local).format("%d/%m/%Y").to_string());
     println!("cargo:rustc-env=ISOLA_DATA_COSTRUZIONE={data}");
 
-    // `cldapi.dll` serve solo al motore dell'agente disco: così si carica alla sua prima domanda sul cloud, e isola non
-    // la porta con sé. `/DELAYLOAD` (https://learn.microsoft.com/en-us/cpp/build/reference/delayload-delay-load-import,
-    // letta il 30/12/2026): la libreria si carica «only on the first call by the program to a function in that DLL», e «you
-    // must use Delayimp.lib». Se manca, la prima domanda fa cadere il motore: serve Windows 10 1709.
+    // `cldapi.dll` serve solo all'agente disco: così si carica alla prima domanda sul cloud, del motore o di isola quando
+    // controlla la cartella dei dati, e chi non usa Disco non la porta con sé. `/DELAYLOAD`
+    // (https://learn.microsoft.com/en-us/cpp/build/reference/delayload-delay-load-import, letta il 30/12/2026): la libreria
+    // si carica «only on the first call by the program to a function in that DLL», e «you must use Delayimp.lib». Se manca,
+    // la prima domanda fa cadere chi la fa: serve Windows 10 1709.
     if std::env::var("CARGO_CFG_TARGET_ENV").is_ok_and(|e| e == "msvc") {
         for opzione in ["/DELAYLOAD:cldapi.dll", "delayimp.lib"] {
             println!("cargo:rustc-link-arg-bin=assistente={opzione}");
