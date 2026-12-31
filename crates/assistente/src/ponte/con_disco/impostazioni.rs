@@ -13,15 +13,26 @@
 //! che la persona ha cambiato lì, nemmeno chiudendo la finestra; se la bozza va rifatta lo si dice. A modulo spento qui non si
 //! legge niente, nemmeno `disco.json`.
 
+use std::collections::HashMap;
+use std::fmt;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{mpsc, Arc};
+
 use slint::{ComponentHandle, ModelRc, VecModel};
 
-use super::*;
+use super::{Lavoro, Mezzi, Notizia, Stato};
 use crate::agente_disco::config::{
-    a_caso, escluse_consigliate, non_si_leggono, presente, salva_con, si_trova, sotto_valida, valida_cartella, valida_destinazione, Categoria, Destinazione,
-    Elenco, NonSiLegge, DOPPIONI_KB, MINUTI, SPAZIO_PERCENTO,
+    a_caso, allinea_confermata, escluse_consigliate, leggi_con, non_si_leggono, presente, salva_con, si_trova, sotto_valida, valida_cartella,
+    valida_destinazione, Categoria, ConfigDisco, Destinazione, Elenco, Letta, Lettura, NonSiLegge, Visto, DOPPIONI_KB, MINUTI, SPAZIO_PERCENTO,
 };
-use crate::agente_disco::proposte::pulisci;
-use crate::moduli::disco::percorso_pulito;
+use crate::agente_disco::proposte::{nome_a_schermo, pulisci, quanto};
+use crate::agente_disco::{ErroreDati, Sistema};
+use crate::moduli::disco::{self as carta, percorso_pulito};
+use crate::moduli::modulo::attivo;
+use crate::moduli::{pagina_disco as vista, DISCO};
+use crate::ponte::Ponte;
+use crate::sistema::risorse::Spazio;
 use crate::{DiscoImp, DiscoImpCampo, DiscoImpRiga, FinestraImpostazioni};
 
 const CAMBIATE: &str = "Intanto le impostazioni sono cambiate: guarda come sono adesso, e riprova.";
@@ -251,7 +262,7 @@ fn rileggi(m: &Mezzi, dati: &Path, s: &dyn Sistema, configurato: bool) -> (Letto
 }
 
 /// Fa ciò che si chiede. Sul thread dei lavori, o su uno suo se quello non c'è: mai su tutti e due insieme.
-pub(super) fn esegui(m: &Mezzi, dati: &Path, d: &Domanda) -> Risultato {
+pub(super) fn svolgi(m: &Mezzi, dati: &Path, d: &Domanda) -> Risultato {
     let s = (m.sistema)();
     let s = &*s;
     let mut r = Risultato::default();
@@ -1128,7 +1139,7 @@ impl Ponte {
         let accensione = self.disco.accensione.get();
         let partito = std::thread::Builder::new().name("disco-impostazioni".into()).spawn(move || {
             let r = match (m.dati)(&*(m.sistema)()) {
-                Ok(dati) => esegui(&m, &dati, &domanda),
+                Ok(dati) => svolgi(&m, &dati, &domanda),
                 Err(e) => Risultato { letto: Letto::SenzaDati(e), ..Default::default() },
             };
             (m.torna)(accensione, Notizia::Impostazioni(domanda.numero, Box::new(r)));

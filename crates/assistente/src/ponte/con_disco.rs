@@ -28,7 +28,7 @@ use std::time::{Duration, Instant};
 use disco_protocollo::azioni::{GenereLotto, Lotto, Prova};
 use disco_protocollo::{Codice, Contatori, Esito, Quale};
 
-use self::impostazioni::{esegui, Cambio, CartellaScelta, Domanda, Impostazioni, Risultato};
+use self::impostazioni::{svolgi, Cambio, CartellaScelta, Domanda, Impostazioni, Risultato};
 use super::Ponte;
 use crate::agente_disco::azioni::{self, Azioni, NovitaAzioni, PercheNo};
 use crate::agente_disco::config::{allinea_confermata, conferma, leggi_con, sostituisci, torna_indietro, ConfigDisco, Conferma, Elenco, Letta, Lettura, MotivoFermo, Quando, Visto};
@@ -808,7 +808,7 @@ impl Lavorante {
             Lavoro::Riscrivi => self.riscrivi(),
             Lavoro::Imposta(scelta, visto) => self.imposta(scelta, &visto),
             Lavoro::Impostazioni(d) => {
-                let r = esegui(&self.m, &self.dati, &d);
+                let r = svolgi(&self.m, &self.dati, &d);
                 match r.scritto {
                     Some(true) => self.fai(Lavoro::Leggi),
                     // Le cartelle sono le stesse: il giro in corso continua, e il resto vale dal prossimo.

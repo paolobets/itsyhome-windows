@@ -915,6 +915,8 @@ pub(crate) mod test {
             "ponte/google_revoche.rs",
             "ponte/con_agenda.rs",
             "ponte/con_mail.rs",
+            // Nomina Google Drive, che si segna a mano fra le cartelle nel cloud.
+            "ponte/con_disco/impostazioni.rs",
             "moduli/agenda.rs",
             "moduli/pagina_agenda.rs",
             "moduli/mail.rs",
