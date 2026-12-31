@@ -25,7 +25,9 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 - **Mettere nel Cestino, spostare, rimettere a posto** (`disco-azioni`, `disco-protocollo`, `assistente`): `assistente.exe --azioni-disco` è un altro processo a parte, che esegue un ordine ed esce. È il solo codice di isola che tocca i file, e nessuno lo chiama ancora: non si vede niente. Solo su Windows.
   - **Prima di ogni file si ricontrolla tutto**, contenuto compreso, tenendolo aperto: le cartelle permesse, i repository git, il cloud, le ultime 24 ore, chi lo sta usando, dimensione, data e impronta. Nel dubbio il file resta dov'è, col motivo, e si passa al successivo.
   - **Un doppione si toglie solo se la copia che resta è lì, identica**: rimane aperta fino alla fine, e intanto nessuno la può cambiare né eliminare.
-  - **Mai eliminare per sempre**: prima di ogni file si guarda se il Cestino di quel disco è acceso e ha posto. Se è spento, se non si sa, o se per far posto Windows butterebbe i file più vecchi, si rifiuta. Se succede lo stesso lo si dice, e non si va avanti.
+  - **Mai eliminare per sempre**: prima di ogni file si guarda se il Cestino di quel disco è acceso e ha posto. Se è spento, se non si sa, o se per far posto Windows butterebbe i file più vecchi, si rifiuta; contano anche i limiti messi da un amministratore. Se succede lo stesso lo si dice, e non si va avanti.
+  - **Se un programma salva proprio in quel momento** la versione nuova non si tocca. Se è già finita nel Cestino torna al suo posto; se non si può, si dice dov'è.
+  - **Di un file che non è più al suo posto si dice dov'è.** Se non si riesce a saperlo, gli altri non si toccano.
   - **Mai sopra un altro file**, né spostando né rimettendo; e solo sullo stesso disco. Le cartelle che mancano si creano, ma se intanto portano altrove il file non si muove.
   - **I file con dati nascosti accanto al contenuto non si toccano**, salvo il segno che Windows mette a quelli scaricati.
   - **Se isola si chiude** si finisce solo il file in corso.

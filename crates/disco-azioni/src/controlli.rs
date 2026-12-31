@@ -20,7 +20,7 @@ use std::os::windows::ffi::OsStrExt;
 use std::os::windows::fs::OpenOptionsExt;
 use std::os::windows::io::AsRawHandle;
 use std::path::{Path, PathBuf};
-use std::time::SystemTime;
+use std::time::{Duration, Instant, SystemTime};
 
 use disco::doppioni::secondi;
 use disco::impronte::{self, esadecimale, Lettura, Stato};
@@ -38,7 +38,7 @@ use windows::Win32::Storage::FileSystem::{
 use windows_core::PCWSTR;
 
 use crate::cestino;
-use crate::shell::{Shell, ShellVera};
+use crate::shell::{Atteso, Shell, ShellVera};
 
 const CARTELLA: u32 = 0x10;
 const PUNTO_DI_ANALISI: u32 = 0x400;
@@ -51,8 +51,8 @@ type Posto = Box<dyn Fn(&Path, u64) -> Result<(), Motivo>>;
 
 /// Ciò che si chiede al sistema: nelle prove è finto, o ristretto alla cartella temporanea.
 pub(crate) struct Ambiente {
-    /// Le cartelle dove non si tocca mai niente.
-    pub sistema: Vec<PathBuf>,
+    /// Le cartelle dove non si tocca mai niente. Se non si sa quali sono, non si tocca niente da nessuna parte.
+    pub sistema: Result<Vec<PathBuf>, Motivo>,
     pub fissa: fn(&Path) -> bool,
     pub risolvi: fn(&Path) -> io::Result<PathBuf>,
     pub esiste: Domanda<Path, io::Result<bool>>,
@@ -73,10 +73,8 @@ pub(crate) struct Ambiente {
 
 impl Ambiente {
     pub fn vero() -> Self {
-        let mut vietate = cartelle_di_sistema();
-        vietate.extend(altre_appdata());
         Self {
-            sistema: vietate,
+            sistema: altre_appdata(profili(), sistema::percorso_risolto).map(|altre| cartelle_di_sistema().into_iter().chain(altre).collect()),
             fissa: sistema::unita_fissa,
             risolvi: sistema::percorso_risolto,
             esiste: Box::new(sistema::esiste),
@@ -99,18 +97,23 @@ pub(crate) fn volume_del(f: &File) -> Option<u64> {
 }
 
 /// Dove portano le `AppData` degli altri utenti, se sono state spostate altrove: lì il nome non le tradisce più. Di un
-/// profilo che non si può leggere non si sa: resta il controllo di [`luogo_ammesso`].
-fn altre_appdata() -> Vec<PathBuf> {
-    let Some(profili) = std::env::var_os("USERPROFILE").and_then(|p| Some(Path::new(&p).parent()?.to_path_buf())) else { return Vec::new() };
-    let Ok(voci) = fs::read_dir(profili) else { return Vec::new() };
+/// profilo che non si può leggere non si sa: resta il controllo di [`luogo_ammesso`]. Se non si sa quali sono i profili,
+/// non si tocca niente.
+pub(crate) fn altre_appdata(profili: io::Result<Vec<PathBuf>>, risolvi: impl Fn(&Path) -> io::Result<PathBuf>) -> Result<Vec<PathBuf>, Motivo> {
     let mut dove = Vec::new();
-    for voce in voci.flatten() {
-        let base = voce.path().join("AppData");
+    for profilo in profili.map_err(|_| Motivo::FuoriPerimetro)? {
+        let base = profilo.join("AppData");
         for cartella in [base.clone(), base.join("Local"), base.join("LocalLow"), base.join("Roaming")] {
-            dove.extend(sistema::percorso_risolto(&cartella).ok().and_then(risolto).map(|(p, _)| p));
+            dove.extend(risolvi(&cartella).ok().and_then(risolto).map(|(p, _)| p));
         }
     }
-    dove
+    Ok(dove)
+}
+
+/// Le cartelle degli utenti di questo PC.
+fn profili() -> io::Result<Vec<PathBuf>> {
+    let mio = std::env::var_os("USERPROFILE").ok_or(io::ErrorKind::NotFound)?;
+    fs::read_dir(Path::new(&mio).parent().ok_or(io::ErrorKind::NotFound)?)?.map(|voce| voce.map(|v| v.path())).collect()
 }
 
 /// Il testo per Windows, finito da zero e col prefisso `\\?\`: niente limite di lunghezza e niente interpretazioni. Va
@@ -138,7 +141,7 @@ fn attributi_nell_elenco(p: &Path) -> io::Result<u32> {
 
 /// Ciò che la richiesta permette, chiesto adesso.
 pub(crate) fn perimetro(a: &Ambiente, r: &Richiesta) -> Result<Perimetro, Motivo> {
-    Perimetro::nuovo(r, &a.sistema, a.fissa, a.risolvi, &*a.esiste, a.file_system).map_err(|_| Motivo::FuoriPerimetro)
+    Perimetro::nuovo(r, a.sistema.as_ref().map_err(|m| *m)?, a.fissa, a.risolvi, &*a.esiste, a.file_system).map_err(|_| Motivo::FuoriPerimetro)
 }
 
 /// Le cartelle dove leggere era un rischio accettato e agire no: un repository git, anche bare, in qualunque cartella
@@ -192,6 +195,40 @@ pub(crate) enum Presa {
     Resta,
 }
 
+/// Perché un file si rifiuta, e dov'è se si era già mosso.
+#[cfg_attr(test, derive(Debug, PartialEq, Eq))]
+pub(crate) struct Rifiuto {
+    pub motivo: Motivo,
+    /// Pieno solo se non è più dov'era e il posto si conosce.
+    pub ora_in: Option<PathBuf>,
+    /// Non si sa più dov'è.
+    pub perso: bool,
+}
+
+impl From<Motivo> for Rifiuto {
+    fn from(motivo: Motivo) -> Self {
+        Self { motivo, ora_in: None, perso: false }
+    }
+}
+
+/// Il rifiuto di un file aperto che stava in `era`: dice dov'è adesso.
+pub(crate) fn rifiuto(f: &File, era: &Path, motivo: Motivo) -> Rifiuto {
+    let ora = dove_sta(f);
+    Rifiuto { motivo, perso: ora.is_none(), ora_in: ora.filter(|p| p != era) }
+}
+
+/// Riapre nel posto nuovo un file appena mosso, in modo che nessuno lo possa scrivere e lo si possa ancora rinominare.
+/// Appena arriva un antivirus può tenerlo per un attimo: si aspetta al più due secondi.
+pub(crate) fn riapri(p: &Path) -> Result<File, Motivo> {
+    let fino = Instant::now() + Duration::from_secs(2);
+    loop {
+        match apri(p, GENERIC_READ.0 | DELETE.0, FILE_SHARE_READ.0, (FILE_FLAG_OPEN_NO_RECALL | FILE_FLAG_OPEN_REPARSE_POINT).0).map_err(|e| da_errore(&e)) {
+            Err(Motivo::InUso) if Instant::now() < fino => std::thread::sleep(Duration::from_millis(50)),
+            esito => return esito,
+        }
+    }
+}
+
 /// Un file controllato e tenuto aperto.
 pub(crate) struct Preso {
     pub file: File,
@@ -207,6 +244,11 @@ impl Preso {
     /// Se non è cambiato niente dall'ultimo controllo: identità, dimensione, date e posto.
     pub fn ancora_lui(&self) -> Result<(), Motivo> {
         impronte::ancora_lui(&self.file, &self.com_era, self.stato).map_err(da_lettura)
+    }
+
+    /// Ciò che la shell deve ritrovare quando sta per toccarlo.
+    pub fn atteso(&self) -> Atteso {
+        Atteso { identita: self.stato.identita, byte: self.com_era.byte, modificato: self.com_era.modificato }
     }
 
     /// Lascia il file libero di essere spostato da altri, ma non scritto, e ricontrolla che sia ancora lui.
@@ -293,9 +335,23 @@ fn prendi<'a>(a: &Ambiente, percorso: &'a Path, presa: Presa, non_lui: Option<(u
 fn leggi(aperto: Aperto<'_>, nuvola: Nuvola) -> Result<Preso, Motivo> {
     let Aperto { percorso, file, filo, byte, modificato } = aperto;
     let com_era = Trovato { percorso: percorso.to_path_buf(), byte, modificato, nuvola, nascosto: false };
-    let stato = impronte::controlla(&file, &com_era).map_err(da_lettura)?;
-    match impronte::intero_della(&file, &com_era, stato, &Sempre) {
-        Some(Lettura::Fatta(i)) => Ok(Preso { file, filo, com_era, stato, impronta: esadecimale(&i) }),
+    let (stato, impronta) = impronta_di(&file, &com_era)?;
+    Ok(Preso { file, filo, com_era, stato, impronta })
+}
+
+/// L'impronta di un file riaperto in `p`, com'è adesso.
+pub(crate) fn impronta_adesso(file: &File, p: &Path) -> Result<String, Motivo> {
+    let m = file.metadata().map_err(|e| da_errore(&e))?;
+    let modificato = m.modified().map_err(|e| da_errore(&e))?;
+    let t = Trovato { percorso: p.to_path_buf(), byte: m.len(), modificato, nuvola: Nuvola::NonSiSa, nascosto: false };
+    impronta_di(file, &t).map(|(_, i)| i)
+}
+
+/// L'impronta di tutto il file aperto, riletta adesso.
+fn impronta_di(file: &File, t: &Trovato) -> Result<(Stato, String), Motivo> {
+    let stato = impronte::controlla(file, t).map_err(da_lettura)?;
+    match impronte::intero_della(file, t, stato, &Sempre) {
+        Some(Lettura::Fatta(i)) => Ok((stato, esadecimale(&i))),
         Some(l) => Err(da_lettura(l)),
         None => Err(Motivo::NonRiuscito),
     }

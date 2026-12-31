@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
-use std::time::{Duration, SystemTime};
+use std::time::{Duration, Instant, SystemTime};
 
 use disco::doppioni::secondi;
 use disco::impronte::{completa, esadecimale, Lettura};
@@ -18,10 +18,13 @@ use disco_protocollo::azioni::{evento_azione_da_riga, DaRimettere, EventoAzione,
 use disco_protocollo::{Nuvola, Richiesta};
 
 use crate::ciclo::Canale;
-use crate::controlli::{dove_sta, volume_del, Ambiente, Sempre};
-use crate::shell::{Shell, ShellVera};
+use crate::cestino::riguarda;
+use crate::controlli::{altre_appdata, apri, dove_sta, prendi_provato, riapri, volume_del, Ambiente, Presa, Sempre};
+use crate::shell::{giudica, Atteso, Fallita, Mossa, Shell, ShellVera};
+use windows::Win32::Foundation::GENERIC_READ;
+use windows::Win32::UI::Shell::TSF_DELETE_RECYCLE_IF_POSSIBLE;
 
-type Uso = Box<dyn Fn(&Path, &Path) -> Result<PathBuf, Motivo>>;
+type Uso = Box<dyn Fn(&Path, &Path, &Atteso) -> Result<PathBuf, Fallita>>;
 
 /// La shell finta: `cestina` riceve il file e la cartella del Cestino finto, `rimetti` da dove e verso dove.
 struct Finta {
@@ -32,14 +35,20 @@ struct Finta {
 }
 
 impl Shell for Finta {
-    fn cestina(&self, p: &Path) -> Result<PathBuf, Motivo> {
+    fn cestina(&self, p: &Path, atteso: &Atteso) -> Result<PathBuf, Fallita> {
         self.chiamate.set(self.chiamate.get() + 1);
-        (self.cestina)(p, &self.cestino)
+        (self.cestina)(p, &self.cestino, atteso)
     }
-    fn rimetti(&self, da: &Path, a: &Path) -> Result<PathBuf, Motivo> {
+    fn rimetti(&self, da: &Path, a: &Path, atteso: &Atteso) -> Result<PathBuf, Fallita> {
         self.chiamate.set(self.chiamate.get() + 1);
-        (self.rimetti)(da, a)
+        (self.rimetti)(da, a, atteso)
     }
+}
+
+/// Lo stesso veto della shell vera, su ciò che c'è adesso.
+fn veto(mossa: Mossa, p: &Path, atteso: &Atteso) -> Result<(), Fallita> {
+    let flag = if mossa == Mossa::Cestina { TSF_DELETE_RECYCLE_IF_POSSIBLE.0 as u32 } else { 0 };
+    giudica((mossa, mossa), flag, (p, atteso), (Some(p), Atteso::adesso(p))).map_err(|motivo| Fallita { motivo, veto: true })
 }
 
 fn nel_cestino_finto(p: &Path, cestino: &Path) -> Result<PathBuf, Motivo> {
@@ -107,7 +116,7 @@ impl Banco {
         let dentro = base.clone();
         let a = Ambiente {
             // La cartella temporanea sta in `AppData`.
-            sistema: vec![],
+            sistema: Ok(vec![]),
             fissa: sistema::unita_fissa,
             risolvi: sistema::percorso_risolto,
             // Fuori dalla cartella temporanea non si guarda.
@@ -124,7 +133,17 @@ impl Banco {
             shell: Box::new(ShellVera),
         };
         let mut b = Self { _t: t, base, a, uscita: Uscita::default(), chiuso: Arc::default(), chiamate: Rc::default() };
-        b.shell(Box::new(nel_cestino_finto), Box::new(|da, a| if a.exists() { Err(Motivo::EsisteGia) } else { fs::rename(da, a).map(|()| a.into()).map_err(|_| Motivo::InUso) }));
+        b.shell(
+            Box::new(|p, c, atteso| {
+                veto(Mossa::Cestina, p, atteso)?;
+                Ok(nel_cestino_finto(p, c)?)
+            }),
+            Box::new(|da, a, atteso| {
+                veto(Mossa::Rimetti, da, atteso)?;
+                assert!(!a.exists());
+                fs::rename(da, a).map(|()| a.into()).map_err(|_| Motivo::InUso.into())
+            }),
+        );
         b
     }
 
@@ -134,7 +153,19 @@ impl Banco {
     }
 
     fn cestina_cosi(&mut self, cestina: impl Fn(&Path, &Path) -> Result<PathBuf, Motivo> + 'static) {
-        self.shell(Box::new(cestina), Box::new(|_, _| panic!("non si rimette niente")));
+        self.shell(Box::new(move |p, c, _| Ok(cestina(p, c)?)), Box::new(|_, _, _| panic!("non si rimette niente")));
+    }
+
+    /// Qualcuno tocca il file quando i controlli sono finiti e la shell sta per cominciare.
+    fn prima_della_shell(&mut self, tocca: impl Fn(&Path) + 'static) {
+        self.shell(
+            Box::new(move |p, c, atteso| {
+                tocca(p);
+                veto(Mossa::Cestina, p, atteso)?;
+                Ok(nel_cestino_finto(p, c)?)
+            }),
+            Box::new(|_, _, _| panic!("non si rimette niente")),
+        );
     }
 
     /// Un file di tre giorni fa, con una data che non sta in secondi interi.
@@ -207,6 +238,15 @@ fn testo(p: &Path) -> String {
 
 fn invecchia(p: &Path, quando: SystemTime) {
     File::options().write(true).open(p).unwrap().set_times(FileTimes::new().set_modified(quando)).unwrap();
+    aspetta_libero(p);
+}
+
+/// Un antivirus può tenere per un attimo un file appena scritto: aspetta al più due secondi che nessuno lo abbia aperto.
+pub(crate) fn aspetta_libero(p: &Path) {
+    let fino = Instant::now() + Duration::from_secs(2);
+    while apri(p, GENERIC_READ.0, 0, 0).is_err() && Instant::now() < fino {
+        std::thread::sleep(Duration::from_millis(20));
+    }
 }
 
 fn prova(p: &Path) -> Prova {
@@ -218,7 +258,11 @@ fn prova(p: &Path) -> Prova {
 }
 
 fn no(indice: u32, motivo: Motivo) -> EventoAzione {
-    EventoAzione::Rifiutato { indice, motivo }
+    EventoAzione::Rifiutato { indice, motivo, ora_in: None }
+}
+
+fn no_ed_e_in(indice: u32, motivo: Motivo, ora_in: &Path) -> EventoAzione {
+    EventoAzione::Rifiutato { indice, motivo, ora_in: Some(testo(ora_in)) }
 }
 
 fn comincio(indice: u32) -> EventoAzione {
@@ -621,7 +665,7 @@ fn non_riuscito() {
         fs::rename(p, &li).unwrap();
         Ok(li.clone())
     });
-    assert_eq!(b.fai(&o), [comincio(0), no(0, Motivo::NonRiuscito)]);
+    assert_eq!(b.fai(&o), [comincio(0), no_ed_e_in(0, Motivo::NonRiuscito, &altrove)]);
     assert_eq!(letto(&altrove), "x");
 }
 
@@ -658,6 +702,183 @@ fn cambiato_fra_un_tentativo_e_l_altro() {
     assert_eq!(b.fai(&o), [comincio(0), no(0, Motivo::Cambiato)]);
     assert_eq!((b.chiamate.get(), f.exists()), (1, true));
     sola_lettura(&f, false);
+}
+
+// ---- Qualcuno tocca il file mentre la shell lavora
+
+/// Un programma salva: rinomina il vecchio, o lo toglie, e ne mette uno nuovo con lo stesso nome. Il nuovo non si tocca.
+#[test]
+fn scambiato_prima_della_shell() {
+    for resta_il_vecchio in [true, false] {
+        let mut b = Banco::nuovo();
+        let (f, altro) = (b.doc("a", "vecchio"), b.doc("altro", "x"));
+        let o = b.installer(&[&f, &altro]);
+        let vecchio = b.base.join(r"documenti\a.bak");
+        let di_lato = vecchio.clone();
+        b.prima_della_shell(move |p| {
+            if p.ends_with("a") {
+                if resta_il_vecchio { fs::rename(p, &di_lato).unwrap() } else { fs::remove_file(p).unwrap() }
+                fs::write(p, "appena salvato").unwrap();
+            }
+        });
+        let eventi = b.fai(&o);
+        let atteso = if resta_il_vecchio { no_ed_e_in(0, Motivo::Cambiato, &vecchio) } else { no(0, Motivo::Cambiato) };
+        // Un veto non si riprova, e gli altri vanno avanti.
+        assert_eq!((&eventi[..2], eventi.len(), b.chiamate.get()), (&[comincio(0), atteso][..], 4, 2));
+        assert_eq!((letto(&f), vecchio.exists(), altro.exists()), ("appena salvato".into(), resta_il_vecchio, false));
+    }
+}
+
+/// Un errore si riprova, un veto no, qualunque sia il motivo.
+#[test]
+fn un_veto_non_si_riprova() {
+    for (veto, chiamate) in [(false, 2), (true, 1)] {
+        for motivo in [Motivo::InUso, Motivo::NonRiuscito] {
+            let mut b = Banco::nuovo();
+            let f = b.doc("a", "x");
+            b.shell(Box::new(move |_, _, _| Err(Fallita { motivo, veto })), Box::new(|_, _, _| panic!("non si rimette niente")));
+            assert_eq!((b.fai(&b.installer(&[&f])), b.chiamate.get()), (vec![comincio(0), no(0, motivo)], chiamate));
+        }
+    }
+}
+
+/// La shell vuole il file chiuso, e subito prima che lo tocchi un programma ci scrive: il veto vede la data.
+#[test]
+fn scritto_prima_della_shell() {
+    let mut b = Banco::nuovo();
+    let f = b.doc("a", "vecchio");
+    b.shell(
+        Box::new(|p, c, atteso| {
+            fs::write(p, "nuovo!!").map_err(|_| Motivo::InUso)?;
+            veto(Mossa::Cestina, p, atteso)?;
+            Ok(nel_cestino_finto(p, c)?)
+        }),
+        Box::new(|_, _, _| panic!("non si rimette niente")),
+    );
+    assert_eq!(b.fai(&b.installer(&[&f])), [comincio(0), no(0, Motivo::Cambiato)]);
+    assert_eq!((letto(&f), b.chiamate.get()), ("nuovo!!".into(), 2));
+}
+
+/// Scritto dopo il veto: è già nel Cestino, e torna dov'era.
+#[test]
+fn scritto_durante_la_mossa() {
+    for posto_occupato in [false, true] {
+        let mut b = Banco::nuovo();
+        let f = b.doc("a", "vecchio");
+        b.cestina_cosi(move |p, c| {
+            fs::write(p, "nuovo!!").map_err(|_| Motivo::InUso)?;
+            let dove = nel_cestino_finto(p, c)?;
+            if posto_occupato {
+                fs::write(p, "un altro").unwrap();
+            }
+            Ok(dove)
+        });
+        let nel_cestino = b.base.join(r"cestino-finto\$Ra");
+        let (atteso, qui) = if posto_occupato { (no_ed_e_in(0, Motivo::Cambiato, &nel_cestino), "un altro") } else { (no(0, Motivo::Cambiato), "nuovo!!") };
+        assert_eq!(b.fai(&b.installer(&[&f])), [comincio(0), atteso]);
+        assert_eq!((letto(&f), nel_cestino.exists()), (qui.to_owned(), posto_occupato));
+        if posto_occupato {
+            assert_eq!(letto(&nel_cestino), "nuovo!!");
+        }
+    }
+}
+
+/// Se nel posto nuovo non si riesce a rileggerlo, non si dice `Fatto`: si dice dov'è.
+#[test]
+fn non_si_rilegge_nel_posto_nuovo() {
+    let mut b = Banco::nuovo();
+    let f = b.doc("a", "x");
+    let tenuto = Rc::new(RefCell::new(None));
+    let presa = tenuto.clone();
+    b.cestina_cosi(move |p, c| {
+        // Al secondo tentativo, col file chiuso: chi lo apre in scrittura non lo lascia più.
+        let aperto = File::options().read(true).append(true).open(p).map_err(|_| Motivo::InUso)?;
+        *presa.borrow_mut() = Some(aperto);
+        nel_cestino_finto(p, c)
+    });
+    let nel_cestino = b.base.join(r"cestino-finto\$Ra");
+    assert_eq!(b.fai(&b.installer(&[&f])), [comincio(0), no_ed_e_in(0, Motivo::NonRiuscito, &nel_cestino)]);
+    drop(tenuto.take());
+}
+
+/// Nel posto nuovo c'è un file uguale, ma non è lui.
+#[test]
+fn riguarda_vuole_proprio_lui() {
+    let b = Banco::nuovo();
+    let (f, copia) = (b.doc("a", "uguale"), b.doc("copia", "uguale"));
+    let preso = prendi_provato(&b.a, &b.richiesta(), &prova(&f), Presa::Cestino, None).unwrap_or_else(|m| panic!("{m:?}"));
+    assert_eq!(riguarda(&preso, &copia, true), Err(Motivo::NonRiuscito.into()));
+    assert!(copia.exists());
+}
+
+/// Un antivirus che tiene il file per un attimo non basta a fallire.
+#[test]
+fn riapre_dopo_un_attimo() {
+    let b = Banco::nuovo();
+    let f = b.doc("a", "x");
+    let tenuto = apri(&f, GENERIC_READ.0, 0, 0).unwrap();
+    let chi = std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(200));
+        drop(tenuto);
+    });
+    assert!(riapri(&f).is_ok());
+    chi.join().unwrap();
+}
+
+/// Fra il veto e la mossa la shell ha tolto un file mai controllato: si dice dov'è.
+#[test]
+fn la_shell_ne_toglie_un_altro() {
+    let mut b = Banco::nuovo();
+    let f = b.doc("a", "vecchio");
+    let di_lato = b.base.join(r"documenti\a.bak");
+    b.cestina_cosi(move |p, c| {
+        fs::rename(p, &di_lato).unwrap();
+        fs::write(p, "appena salvato").unwrap();
+        nel_cestino_finto(p, c)
+    });
+    let nel_cestino = b.base.join(r"cestino-finto\$Ra");
+    assert_eq!(b.fai(&b.installer(&[&f])), [comincio(0), no_ed_e_in(0, Motivo::Cambiato, &nel_cestino)]);
+    assert_eq!(letto(&nel_cestino), "appena salvato");
+}
+
+/// Non si sa più dov'è: gli altri non si toccano.
+#[test]
+fn posto_sconosciuto_ferma_il_lotto() {
+    let mut b = Banco::nuovo();
+    let (uno, due) = (b.doc("uno", "1"), b.doc("due", "2"));
+    let strano = format!(r"\\?\{}", testo(&b.base.join("strano.")));
+    let li = strano.clone();
+    b.cestina_cosi(move |p, _| {
+        fs::rename(p, &li).unwrap();
+        Ok(li.clone().into())
+    });
+    assert_eq!(b.fai(&b.installer(&[&uno, &due])), [comincio(0), no(0, Motivo::NonRiuscito), no(1, Motivo::NonRiuscito)]);
+    assert!(due.exists() && b.chiamate.get() == 1);
+    fs::remove_file(strano).unwrap();
+}
+
+// ---- Le `AppData` degli altri
+
+#[test]
+fn appdata_degli_altri() {
+    let mut b = Banco::nuovo();
+    let f = b.file(r"documenti\dati-spostati\programma\a", "x");
+    let profili = b.base.join("profili");
+    for p in [r"profili\primo\AppData", r"profili\secondo"] {
+        fs::create_dir_all(b.base.join(p)).unwrap();
+    }
+    giunzione(&profili.join(r"primo\AppData\Local"), &b.base.join(r"documenti\dati-spostati"));
+    let elenco = vec![profili.join("primo"), profili.join("secondo"), profili.join("manca")];
+    let vietate = altre_appdata(Ok(elenco), sistema::percorso_risolto).unwrap();
+    assert_eq!(vietate, [profili.join(r"primo\AppData"), b.base.join(r"documenti\dati-spostati")]);
+    let o = b.installer(&[&f]);
+    b.a.sistema = Ok(vietate);
+    b.rifiuta(&o, Motivo::FuoriPerimetro);
+    // Se non si sa quali sono i profili, niente da nessuna parte.
+    b.a.sistema = altre_appdata(Err(io::ErrorKind::PermissionDenied.into()), sistema::percorso_risolto);
+    b.rifiuta(&b.installer(&[&b.doc("a", "x")]), Motivo::FuoriPerimetro);
+    b.rifiuta(&b.sposta(&[&b.doc("c", "x")], "archivio"), Motivo::FuoriPerimetro);
+    b.rifiuta(&b.rimetti(&b.di_adesso(r"cestino-finto\$Rb"), &b.base.join(r"documenti\b"), true), Motivo::FuoriPerimetro);
 }
 
 // ---- Spostare
@@ -740,7 +961,7 @@ fn arrivo_fuori_perimetro() {
     b.rifiuta(&Ordine::Sposta { lotto, dove: testo(&b.base.join(r"esclusa\nuova")) }, Motivo::FuoriPerimetro);
     // Vietata per nome anche se non c'è ancora.
     let o = b.sposta(&[&f], r"nuova\AppData\x");
-    b.a.sistema = vec![r"*:\nome-inventato".into(), b.base.join("nuova")];
+    b.a.sistema = Ok(vec![r"*:\nome-inventato".into(), b.base.join("nuova")]);
     b.rifiuta(&o, Motivo::FuoriPerimetro);
     assert!(f.exists() && !b.base.join("nuova").exists() && !b.base.join(r"vera\nuova").exists());
 }
@@ -809,7 +1030,7 @@ fn rimetti_non_copre_un_file_nato_dopo() {
     // Nato proprio adesso: la shell gli dà un altro nome accanto, e si dice quello vero.
     let ora = b.di_adesso(r"cestino-finto\$Ra");
     let o = b.rimetti(&ora, &b.base.join(r"documenti\b"), true);
-    b.shell(Box::new(|_, _| panic!("non si cestina")), Box::new(|da, a| {
+    b.shell(Box::new(|_, _, _| panic!("non si cestina")), Box::new(|da, a, _| {
         fs::write(a, "nato adesso").unwrap();
         let accanto = a.with_file_name("b (2)");
         fs::rename(da, &accanto).unwrap();
@@ -818,6 +1039,21 @@ fn rimetti_non_copre_un_file_nato_dopo() {
     let p = prova(&ora);
     assert_eq!(b.fai(&o), [comincio(0), fatto(0, &b.base.join(r"documenti\b (2)"), &p)]);
     assert_eq!((letto(&era), letto(&b.base.join(r"documenti\b"))), ("nato dopo".into(), "nato adesso".into()));
+}
+
+/// Scritto mentre torna: resta dov'era in origine, dove lo si vede, e lo si dice.
+#[test]
+fn rimesso_ma_scritto_intanto() {
+    let mut b = Banco::nuovo();
+    let (ora, era) = (b.di_adesso(r"cestino-finto\$Ra"), b.base.join(r"documenti\a"));
+    let o = b.rimetti(&ora, &era, true);
+    b.shell(Box::new(|_, _, _| panic!("non si cestina")), Box::new(|da, a, _| {
+        fs::write(da, "y").map_err(|_| Motivo::InUso)?;
+        fs::rename(da, a).unwrap();
+        Ok(a.into())
+    }));
+    assert_eq!(b.fai(&o), [comincio(0), no_ed_e_in(0, Motivo::Cambiato, &era)]);
+    assert_eq!(letto(&era), "y");
 }
 
 #[test]
@@ -880,13 +1116,13 @@ mod gira {
     struct Contata(Rc<Cell<u32>>);
 
     impl Shell for Contata {
-        fn cestina(&self, p: &Path) -> Result<PathBuf, Motivo> {
+        fn cestina(&self, p: &Path, atteso: &Atteso) -> Result<PathBuf, Fallita> {
             self.0.set(self.0.get() + 1);
-            ShellVera.cestina(p)
+            ShellVera.cestina(p, atteso)
         }
-        fn rimetti(&self, da: &Path, a: &Path) -> Result<PathBuf, Motivo> {
+        fn rimetti(&self, da: &Path, a: &Path, atteso: &Atteso) -> Result<PathBuf, Fallita> {
             self.0.set(self.0.get() + 1);
-            ShellVera.rimetti(da, a)
+            ShellVera.rimetti(da, a, atteso)
         }
     }
 
@@ -894,6 +1130,7 @@ mod gira {
     fn vero() -> Banco {
         let mut b = Banco::nuovo();
         let a = Ambiente::vero();
+        assert!(a.sistema.is_ok(), "l'elenco dei profili non si legge");
         b.a.nel_cestino = a.nel_cestino;
         b.a.posto = a.posto;
         b.a.nell_elenco = a.nell_elenco;
@@ -943,10 +1180,17 @@ mod gira {
         let nel_cestino = arrivo(&b.fai(&b.installer(&[&f])));
         let altro = b.doc("a.txt", "nato dopo");
         b.rifiuta_senza_contare(&b.rimetti(&nel_cestino, &f, true), Motivo::EsisteGia);
-        let esito = ShellVera.rimetti(&nel_cestino, &f);
-        di(&format!("RIPRISTINO SU UN NOME ESISTENTE: {}", if esito.is_ok() { "altro nome" } else { "rifiutato" }));
+        let esito = ShellVera.rimetti(&nel_cestino, &f, &Atteso::adesso(&nel_cestino).unwrap());
+        di(&format!("RIPRISTINO SU UN NOME ESISTENTE: {}", detto(&esito)));
         assert_eq!(letto(&altro), "nato dopo");
-        let mio = esito.unwrap_or(nel_cestino);
+        // Un altro nome, o il nostro veto: ogni altro errore vorrebbe dire che non si è provato niente.
+        let mio = match esito {
+            Ok(accanto) => accanto,
+            Err(e) => {
+                assert_eq!(e.motivo, Motivo::EsisteGia);
+                nel_cestino
+            }
+        };
         assert_eq!(letto(&mio), "mio");
         assert_ne!(mio, altro);
     }
@@ -958,22 +1202,25 @@ mod gira {
         }
     }
 
+    /// Un esito della shell in una parola, senza percorsi.
+    fn detto(esito: &Result<PathBuf, Fallita>) -> String {
+        esito.as_ref().map_or_else(|e| format!("{:?}", e.motivo), |_| "Ok".to_owned())
+    }
+
     /// Un'unità di rete non ha Cestino: il file resta. È il caso che ferma solo la shell.
     #[test]
     fn volume_senza_cestino() {
         let Some(_uno) = solo_su_github() else { return };
         let b = vero();
         let f = b.doc("a.txt", "x");
+        let prima = prova(&f);
         let (unita, resto) = f.to_str().unwrap().split_once(":\\").unwrap();
         let in_rete = PathBuf::from(format!(r"\\localhost\{unita}$\{resto}"));
-        if !in_rete.exists() {
-            di("NON GIRA: volume_senza_cestino, la condivisione di prova non c'è");
-            return;
-        }
-        let esito = ShellVera.cestina(&in_rete);
-        di(&format!("SENZA CESTINO: {:?}", esito.as_ref().err()));
-        assert!(esito.is_err());
-        assert_eq!(letto(&f), "x");
+        let atteso = Atteso::adesso(&in_rete).expect("NON GIRA: la condivisione di prova non c'è");
+        let esito = ShellVera.cestina(&in_rete, &atteso);
+        di(&format!("SENZA CESTINO: {}", detto(&esito)));
+        assert!(f.exists(), "il file non c'è più");
+        assert_eq!((detto(&esito), prova(&f)), ("SenzaCestino".to_owned(), prima));
     }
 
     /// Un numero del registro cambiato per una prova: quando esce rimette ciò che c'era, anche se la prova fallisce.
@@ -1029,7 +1276,22 @@ mod gira {
     #[test]
     fn figlio() {
         let Some(p) = std::env::var_os(FIGLIO).filter(|_| std::env::var_os("CI").is_some()) else { return };
-        di(&format!("ESITO DELLA SHELL: {:?}", ShellVera.cestina(Path::new(&p)).map(|_| "nel Cestino")));
+        let p = Path::new(&p);
+        di(&format!("{ESITO}{}", detto(&ShellVera.cestina(p, &Atteso::adesso(p).unwrap()))));
+    }
+
+    const ESITO: &str = "ESITO DELLA SHELL: ";
+
+    /// Ciò che ha stampato il figlio. `None` = niente: la prova non ha provato.
+    fn esito_in(errori: &str) -> Option<String> {
+        errori.lines().find_map(|r| r.strip_prefix(ESITO)).map(str::to_owned)
+    }
+
+    #[test]
+    fn esito_del_figlio() {
+        assert_eq!(esito_in(&format!("\naltro\r\n{ESITO}SenzaCestino\r\n")).as_deref(), Some("SenzaCestino"));
+        assert_eq!(esito_in("altro\n"), None);
+        assert_eq!((detto(&Err(Motivo::SenzaCestino.into())), detto(&Ok("x".into()))), ("SenzaCestino".into(), "Ok".into()));
     }
 
     fn in_un_altro_processo(p: &Path) -> String {
@@ -1039,13 +1301,18 @@ mod gira {
             .output()
             .unwrap();
         assert!(esito.status.success());
-        String::from_utf8_lossy(&esito.stderr).lines().find(|r| r.starts_with("ESITO")).unwrap_or("ESITO DELLA SHELL: nessuno").to_owned()
+        esito_in(&String::from_utf8_lossy(&esito.stderr)).expect("il figlio non ha detto niente")
     }
 
     /// Con un'impostazione del Cestino che farebbe eliminare: i controlli prima rifiutano, e la shell da sola anche.
     fn resta_al_suo_posto(nome: &'static str, n: u32, motivo: Motivo) {
         let b = vero();
         let f = b.doc("a.bin", &"x".repeat(3 << 20));
+        let prima = prova(&f);
+        // Senza l'impostazione lo stesso processo ci riesce: dopo, se rifiuta, è per quella.
+        let di_controllo = b.doc("controllo.bin", &"x".repeat(3 << 20));
+        assert_eq!(in_un_altro_processo(&di_controllo), "Ok");
+        assert!(!di_controllo.exists());
         let unita = f.ancestors().last().unwrap().to_path_buf();
         let messa = Impostazione::cambia(&unita, nome, n);
         b.rifiuta_senza_contare(&b.installer(&[&f]), motivo);
@@ -1054,6 +1321,7 @@ mod gira {
         drop(messa);
         di(&format!("{nome}={n}: {esito}; il file {}", if f.exists() { "resta" } else { "NON C'È PIÙ" }));
         assert!(f.exists(), "la seconda difesa non basta: {esito}");
+        assert_eq!((esito.as_str(), prova(&f)), ("SenzaCestino", prima));
     }
 
     #[test]

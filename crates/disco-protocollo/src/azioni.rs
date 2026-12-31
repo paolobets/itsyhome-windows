@@ -84,9 +84,14 @@ pub enum EventoAzione {
     /// `ora_in` è dove sta davvero. Rimettendo un file dal Cestino il nome può non essere quello chiesto, se proprio in
     /// quel momento ne è nato un altro uguale.
     Fatto { indice: u32, ora_in: String, impronta: String },
-    /// Il file è rimasto dov'era, salvo con [`Motivo::EliminatoPerSempre`]; con [`Motivo::NonRiuscito`] dopo un `Comincio`
-    /// conviene guardare.
-    Rifiutato { indice: u32, motivo: Motivo },
+    /// `ora_in` vuoto: il file è dov'era, salvo con [`Motivo::EliminatoPerSempre`]; con [`Motivo::NonRiuscito`] dopo un
+    /// `Comincio` conviene guardare. Pieno: non è più lì, e questo è il posto dove si trova.
+    Rifiutato {
+        indice: u32,
+        motivo: Motivo,
+        #[serde(default)]
+        ora_in: Option<String>,
+    },
     /// L'ordine è finito.
     Finito,
 }
@@ -156,7 +161,9 @@ impl fmt::Debug for EventoAzione {
             EventoAzione::Pronto { versione } => f.debug_struct("Pronto").field("versione", versione).finish(),
             EventoAzione::Comincio { indice } => f.debug_struct("Comincio").field("indice", indice).finish(),
             EventoAzione::Fatto { indice, .. } => f.debug_struct("Fatto").field("indice", indice).finish_non_exhaustive(),
-            EventoAzione::Rifiutato { indice, motivo } => f.debug_struct("Rifiutato").field("indice", indice).field("motivo", motivo).finish(),
+            EventoAzione::Rifiutato { indice, motivo, ora_in } => {
+                f.debug_struct("Rifiutato").field("indice", indice).field("motivo", motivo).field("ora_in", &ora_in.is_some()).finish()
+            }
             EventoAzione::Finito => f.write_str("Finito"),
         }
     }
@@ -233,7 +240,9 @@ mod tests {
             EventoAzione::Fatto { indice: 1, ora_in: "C:\\segreto\n".into(), impronta: "segreto".into() },
             EventoAzione::Finito,
         ];
-        tutti.extend(MOTIVI.map(|(motivo, _)| EventoAzione::Rifiutato { indice: 2, motivo }));
+        for ora_in in [None, Some("C:\\segreto\n".to_owned())] {
+            tutti.extend(MOTIVI.map(|(motivo, _)| EventoAzione::Rifiutato { indice: 2, motivo, ora_in: ora_in.clone() }));
+        }
         tutti
     }
 
@@ -254,8 +263,9 @@ mod tests {
     #[test]
     fn forma_delle_righe() {
         for (motivo, nome) in MOTIVI {
-            let riga = riga_da_evento_azione(&EventoAzione::Rifiutato { indice: 7, motivo });
-            assert_eq!(riga, format!(r#"{{"tipo":"rifiutato","indice":7,"motivo":"{nome}"}}"#));
+            let evento = EventoAzione::Rifiutato { indice: 7, motivo, ora_in: None };
+            assert_eq!(riga_da_evento_azione(&evento), format!(r#"{{"tipo":"rifiutato","indice":7,"motivo":"{nome}","ora_in":null}}"#));
+            assert_eq!(evento_azione_da_riga(&format!(r#"{{"tipo":"rifiutato","indice":7,"motivo":"{nome}"}}"#)), Ok(evento));
         }
         assert_eq!(riga_da_evento_azione(&EventoAzione::Finito), r#"{"tipo":"finito"}"#);
         assert!(riga_da_ordine(&ordini()[0]).starts_with(r#"{"tipo":"cestina","genere":"doppioni","lotto":{"file":[{"percorso":"#));

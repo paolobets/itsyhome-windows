@@ -83,7 +83,7 @@ impl<'a> Canale<'a> {
 
     /// Rifiuta le voci da una in poi. `false` = non legge nessuno.
     pub fn rifiuta_da(&mut self, da: usize, quante: usize, motivo: Motivo) -> bool {
-        (da..quante).all(|indice| self.scrivi(&EventoAzione::Rifiutato { indice: indice as u32, motivo }))
+        (da..quante).all(|indice| self.scrivi(&EventoAzione::Rifiutato { indice: indice as u32, motivo, ora_in: None }))
     }
 }
 
@@ -175,7 +175,7 @@ mod tests {
         let (_aperto, ingresso) = aperto(&(due_voci() + &due_voci()));
         let mut uscita = Vec::new();
         let codice = esegui_con(ingresso, &mut uscita, |o, c| c.rifiuta_da(0, quanti(o), Motivo::NonRiuscito));
-        let no = |indice| EventoAzione::Rifiutato { indice, motivo: Motivo::NonRiuscito };
+        let no = |indice| EventoAzione::Rifiutato { indice, motivo: Motivo::NonRiuscito, ora_in: None };
         assert_eq!((codice, eventi(&uscita)), (0, vec![PRONTO, no(0), no(1), EventoAzione::Finito]));
     }
 
@@ -185,7 +185,7 @@ mod tests {
         let (_aperto, ingresso) = aperto(&due_voci());
         let mut uscita = Vec::new();
         assert_eq!(esegui_con(ingresso, &mut uscita, lavoro), 0);
-        let no = |indice| EventoAzione::Rifiutato { indice, motivo: Motivo::NonRiuscito };
+        let no = |indice| EventoAzione::Rifiutato { indice, motivo: Motivo::NonRiuscito, ora_in: None };
         assert_eq!(eventi(&uscita), [PRONTO, no(0), no(1), EventoAzione::Finito]);
     }
 

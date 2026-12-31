@@ -22,7 +22,7 @@ use windows::Win32::Storage::FileSystem::{
     FILE_SHARE_READ, FILE_SHARE_WRITE,
 };
 
-use crate::controlli::{apri, arrivo, da_errore, di_windows, dove_sta, largo, Ambiente, Arrivo};
+use crate::controlli::{apri, arrivo, da_errore, di_windows, dove_sta, largo, rifiuto, Ambiente, Arrivo, Rifiuto};
 
 /// Dà al file aperto un altro nome, anche in un'altra cartella dello stesso volume. Mai sopra un altro.
 pub(crate) fn rinomina(file: &File, verso: &Path) -> Result<(), Motivo> {
@@ -84,13 +84,13 @@ pub(crate) fn prepara(a: &Ambiente, r: &Richiesta, dove: &Path) -> Result<Tenuta
 }
 
 /// Sposta il file aperto in `verso`, e controlla che sia arrivato proprio lì. Se è finito altrove lo riporta indietro.
-pub(crate) fn sposta(file: &File, da: &Path, verso: &Path) -> Result<PathBuf, Motivo> {
-    rinomina(file, verso)?;
+pub(crate) fn sposta(file: &File, da: &Path, verso: &Path) -> Result<PathBuf, Rifiuto> {
+    rinomina(file, verso).map_err(|m| rifiuto(file, da, m))?;
     if dove_sta(file).as_deref() == Some(verso) {
         return Ok(verso.to_path_buf());
     }
     let _ = rinomina(file, da);
-    Err(Motivo::NonRiuscito)
+    Err(rifiuto(file, da, Motivo::NonRiuscito))
 }
 
 #[cfg(test)]
@@ -101,7 +101,26 @@ mod tests {
     use windows::Win32::Storage::FileSystem::DELETE;
 
     fn da_spostare(p: &Path) -> File {
+        crate::prove::aspetta_libero(p);
         apri(p, GENERIC_READ.0 | DELETE.0, 0, 0).unwrap()
+    }
+
+    /// Un rifiuto dice dov'è il file.
+    #[test]
+    fn rifiuto_dice_dove() {
+        let t = tempfile::tempdir().unwrap();
+        let base = risolto(sistema::percorso_risolto(t.path()).unwrap()).unwrap().0;
+        let (a, b) = (base.join("primo"), base.join("secondo"));
+        fs::write(&a, "x").unwrap();
+        let f = da_spostare(&a);
+        let detto = |ora_in, perso| Rifiuto { motivo: Motivo::InUso, ora_in, perso };
+        assert_eq!(rifiuto(&f, &a, Motivo::InUso), detto(None, false));
+        rinomina(&f, &b).unwrap();
+        assert_eq!(rifiuto(&f, &a, Motivo::InUso), detto(Some(b), false));
+        // Un nome che non si può ridare a Windows senza prefisso: è come non saperlo.
+        rinomina(&f, &base.join("strano.")).unwrap();
+        assert_eq!(rifiuto(&f, &a, Motivo::InUso), detto(None, true));
+        rinomina(&f, &a).unwrap();
     }
 
     #[test]

@@ -11,6 +11,11 @@
 //! - `NoRecycleFiles` (windows/client-management/mdm/policy-csp-admx-windowsexplorer): il criterio «Do not move deleted
 //!   files to the Recycle Bin», in `Software\Microsoft\Windows\CurrentVersion\Policies\Explorer`. È dell'utente; si guarda
 //!   anche in HKLM.
+//! - `RecycleBinSize`, nella stessa pagina: il criterio «Maximum allowed Recycle Bin size», «limits the percentage of a
+//!   volume's disk space that can be used to store deleted files», per tutti i volumi e nella stessa chiave. **Il nome del
+//!   valore nel registro non è nella tabella della pagina**: `RecycleBinSize`, `REG_DWORD` da 0 a 100, lo dà una risposta su
+//!   Microsoft Q&A (answers/questions/433924/change-recycle-bin-size-for-other-users, letta il 31/12/2026). Può solo
+//!   abbassare il limite.
 //! - «Managing the Recycle bin with Redirected Folders» (archive/blogs/askds/…, blog di Microsoft): `NukeOnDelete`, 1 =
 //!   elimina, e `MaxCapacity`, in MB, sotto `HKCU\…\Explorer\BitBucket\KnownFolder\{GUID}`; le cartelle spostate altrove
 //!   hanno un Cestino loro. Cambiarle «is officially unsupported»: qui si leggono soltanto. Quelle di un volume stanno in
@@ -29,7 +34,9 @@ use windows::Win32::System::Registry::{RegCloseKey, RegEnumKeyExW, RegGetValueW,
 use windows::Win32::UI::Shell::{SHQueryRecycleBinW, SHQUERYRBINFO};
 use windows_core::{HSTRING, PWSTR};
 
-use crate::controlli::{dove_sta, eliminato, filo, Ambiente, Preso};
+use crate::controlli::{dove_sta, eliminato, filo, impronta_adesso, riapri, rifiuto, Ambiente, Preso, Rifiuto};
+use crate::shell::{Atteso, Fallita};
+use crate::sposta::rinomina;
 
 pub(crate) const BITBUCKET: &str = r"Software\Microsoft\Windows\CurrentVersion\Explorer\BitBucket";
 const CRITERI: &str = r"Software\Microsoft\Windows\CurrentVersion\Policies\Explorer";
@@ -95,12 +102,24 @@ fn ci_sta(l: &dyn Letture, p: &Path, byte: u64) -> Result<Option<bool>, NonSiSa>
         let di_serie = l.grandezza(unita)? / 20;
         capienza = Some(capienza.map_or(di_serie, |c| c.min(di_serie)));
     }
+    for ramo in [Ramo::Utente, Ramo::Macchina] {
+        if let Some(percento) = l.numero(ramo, CRITERI, "RecycleBinSize")? {
+            let percento = Some(u64::from(percento)).filter(|n| *n <= 100).ok_or(NonSiSa)?;
+            let massimo = l.grandezza(unita)? / 100 * percento;
+            capienza = Some(capienza.map_or(massimo, |c| c.min(massimo)));
+        }
+    }
     // Arrotondato in su: sul disco occupa un po' di più, e il Cestino ci mette accanto le sue note.
     let serve = byte.checked_next_multiple_of(MB).and_then(|b| b.checked_add(l.contenuto(unita).ok()?)).ok_or(NonSiSa)?;
     Ok(Some(capienza.is_some_and(|c| serve <= c)))
 }
 
 pub(crate) struct LettureVere;
+
+/// Un nome che non si legge non si può cercare: la sua chiave sembrerebbe vuota.
+fn nome_di_chiave(nome: &[u16]) -> Result<String, NonSiSa> {
+    String::from_utf16(nome).map_err(|_| NonSiSa)
+}
 
 impl Letture for LettureVere {
     fn numero(&self, ramo: Ramo, chiave: &str, nome: &str) -> Result<Option<u32>, NonSiSa> {
@@ -131,7 +150,10 @@ impl Letture for LettureVere {
             let (mut nome, mut lungo) = ([0u16; 256], 256u32);
             // SAFETY: `aperta` è una chiave aperta qui; `nome` è scrivibile per i posti dichiarati in `lungo`.
             match unsafe { RegEnumKeyExW(aperta, nomi.len() as u32, Some(PWSTR(nome.as_mut_ptr())), &mut lungo, None, None, None, None) } {
-                ERROR_SUCCESS => nomi.push(String::from_utf16_lossy(&nome[..lungo as usize])),
+                ERROR_SUCCESS => match nome_di_chiave(&nome[..lungo as usize]) {
+                    Ok(n) => nomi.push(n),
+                    Err(e) => break Err(e),
+                },
                 ERROR_NO_MORE_ITEMS => break Ok(nomi),
                 _ => break Err(NonSiSa),
             }
@@ -167,29 +189,60 @@ impl Letture for LettureVere {
 }
 
 /// Dà alla shell un file [allentato](Preso::allenta) e dice dov'è finito, guardando il file e non ciò che la shell racconta.
-/// Se la shell non sopporta che sia aperto si chiude, si ricontrolla tutto e si riprova una volta. `arrivato` dice se un
-/// posto è quello voluto.
+/// Se la shell non sopporta che sia aperto si chiude, si ricontrolla tutto e si riprova una volta; dopo un veto nostro no.
+/// `arrivato` dice se un posto è quello voluto.
 pub(crate) fn con_la_shell(
     preso: &mut Preso,
-    chiama: &dyn Fn() -> Result<PathBuf, Motivo>,
+    chiama: &dyn Fn(&Atteso) -> Result<PathBuf, Fallita>,
     arrivato: &dyn Fn(&Path) -> bool,
-) -> Result<PathBuf, Motivo> {
-    let mut esito = chiama();
-    if matches!(esito, Err(Motivo::InUso | Motivo::NonRiuscito)) && !eliminato(&preso.filo) && dove_sta(&preso.filo).as_ref() == Some(&preso.com_era.percorso) {
-        preso.lascia()?;
-        esito = chiama();
+) -> Result<PathBuf, Rifiuto> {
+    let atteso = preso.atteso();
+    let era = preso.com_era.percorso.clone();
+    let mut esito = chiama(&atteso);
+    let si_riprova = matches!(esito, Err(Fallita { motivo: Motivo::InUso | Motivo::NonRiuscito, veto: false }));
+    if si_riprova && !eliminato(&preso.filo) && dove_sta(&preso.filo).as_ref() == Some(&era) {
+        preso.lascia().map_err(|m| rifiuto(&preso.filo, &era, m))?;
+        esito = chiama(&atteso);
     }
+    let chi_c_e = |p: &Path| filo(p).ok().and_then(|f| sistema::identita(&f));
+    let un_altro = |p: &Path| chi_c_e(p).is_some_and(|i| i != atteso.identita);
+    // Fra il veto e la mossa qualcuno ha messo un altro file con quel nome, ed è lui che la shell ha tolto: si dice dov'è.
+    if let Some(dove) = esito.as_ref().ok().filter(|dove| arrivato(dove) && un_altro(dove)) {
+        return Err(Rifiuto { motivo: Motivo::Cambiato, ora_in: Some(dove.clone()), perso: false });
+    }
+    let motivo = esito.as_ref().err().map(|f| f.motivo);
     if eliminato(&preso.filo) {
-        return Err(Motivo::EliminatoPerSempre);
+        // La shell dice di non aver fatto niente e con quel nome c'è un altro file: lo ha sostituito un altro programma.
+        let sostituito = motivo.is_some_and(|m| m != Motivo::EliminatoPerSempre) && un_altro(&era);
+        return Err(if sostituito { Motivo::Cambiato } else { Motivo::EliminatoPerSempre }.into());
     }
-    let ora = dove_sta(&preso.filo).ok_or(Motivo::NonRiuscito)?;
-    if ora == preso.com_era.percorso {
-        // La shell non può aver eliminato ciò che è ancora qui.
-        return Err(esito.err().filter(|m| *m != Motivo::EliminatoPerSempre).unwrap_or(Motivo::NonRiuscito));
+    // Il file c'è ancora: la shell non può averlo eliminato.
+    let motivo = motivo.filter(|m| *m != Motivo::EliminatoPerSempre).unwrap_or(Motivo::NonRiuscito);
+    match dove_sta(&preso.filo) {
+        // Anche se la shell ha detto un errore: conta dov'è. Il nome deve portare proprio a questo file.
+        Some(ora) if ora != era && arrivato(&ora) && chi_c_e(&ora) == Some(atteso.identita) => Ok(ora),
+        _ => Err(rifiuto(&preso.filo, &era, motivo)),
     }
-    // Anche se la shell ha detto un errore: conta dov'è. Il nome deve portare proprio a questo file.
-    let lui = arrivato(&ora) && filo(&ora).ok().and_then(|f| sistema::identita(&f)) == Some(preso.stato.identita);
-    if lui { Ok(ora) } else { Err(Motivo::NonRiuscito) }
+}
+
+/// Dopo la mossa riapre il file nel posto nuovo e rilegge il contenuto: mentre la shell lo muoveva qualcuno può averlo
+/// scritto. Se è cambiato, e `indietro`, lo rimette dov'era, mai sopra un altro. Un rifiuto dice dove si trova.
+pub(crate) fn riguarda(preso: &Preso, ora: &Path, indietro: bool) -> Result<(), Rifiuto> {
+    let era = &preso.com_era.percorso;
+    let file = riapri(ora).map_err(|_| rifiuto(&preso.filo, era, Motivo::NonRiuscito))?;
+    if sistema::identita(&file) != Some(preso.stato.identita) {
+        return Err(rifiuto(&preso.filo, era, Motivo::NonRiuscito));
+    }
+    match impronta_adesso(&file, ora) {
+        Ok(i) if i == preso.impronta => return Ok(()),
+        Ok(_) | Err(Motivo::Cambiato) => {}
+        Err(_) => return Err(rifiuto(&file, era, Motivo::NonRiuscito)),
+    }
+    if indietro {
+        // Riuscito o no, lo dice il posto dove sta.
+        let _ = rinomina(&file, era);
+    }
+    Err(rifiuto(&file, era, Motivo::Cambiato))
 }
 
 pub(crate) fn nel_cestino(a: &Ambiente, p: &Path) -> bool {
@@ -308,6 +361,32 @@ mod tests {
         // Vale la capienza più stretta.
         assert_eq!(con(0).nota("MaxCapacity", 10).posto(11 * MB), PIENO);
         assert_eq!(Finte::nuove().nota("MaxCapacity", 1 << 20).posto(6 * GB), PIENO);
+    }
+
+    /// Il criterio di Windows sulla misura può solo stringere, in tutti e due i rami.
+    #[test]
+    fn criterio_sulla_misura() {
+        let dove = format!(r"{CRITERI}\RecycleBinSize");
+        for ramo in [Ramo::Utente, Ramo::Macchina] {
+            let con = |n| Finte::nuove().con(ramo, &dove, n);
+            assert_eq!((con(Ok(Some(1))).posto(GB), con(Ok(Some(1))).posto(GB + 1)), (Ok(()), PIENO));
+            assert_eq!((con(Ok(Some(100))).posto(5 * GB), con(Ok(Some(100))).posto(5 * GB + 1)), (Ok(()), PIENO));
+            assert_eq!(con(Ok(Some(1))).volume("MaxCapacity", 10 * 1024).posto(GB + 1), PIENO);
+            assert_eq!(con(Ok(Some(50))).volume("MaxCapacity", 1).posto(2 * MB), PIENO);
+            assert_eq!(con(Ok(Some(0))).posto(1), PIENO);
+            for illeggibile in [Ok(Some(101)), Ok(Some(u32::MAX)), Err(NonSiSa)] {
+                assert_eq!(con(illeggibile).posto(1), SENZA);
+            }
+        }
+        // Di due vale il più basso.
+        let due = |u, m| Finte::nuove().con(Ramo::Utente, &dove, Ok(Some(u))).con(Ramo::Macchina, &dove, Ok(Some(m)));
+        assert_eq!((due(1, 3).posto(2 * GB), due(3, 1).posto(2 * GB), due(3, 2).posto(2 * GB)), (PIENO, PIENO, Ok(())));
+    }
+
+    #[test]
+    fn nome_di_chiave_non_leggibile() {
+        assert_eq!(nome_di_chiave(&[0x7B, 0x61, 0x7D]), Ok("{a}".into()));
+        assert_eq!(nome_di_chiave(&[0x7B, 0xD800, 0x7D]), Err(NonSiSa));
     }
 
     #[test]

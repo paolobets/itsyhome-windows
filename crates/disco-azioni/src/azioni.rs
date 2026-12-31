@@ -9,19 +9,25 @@ use disco_protocollo::Richiesta;
 
 use crate::cestino;
 use crate::ciclo::Canale;
-use crate::controlli::{arrivo, filo, prendi_da_rimettere, prendi_provato, Ambiente, Presa, Preso};
+use crate::controlli::{arrivo, filo, prendi_da_rimettere, prendi_provato, Ambiente, Presa, Preso, Rifiuto};
 use crate::sposta;
 
 /// Perché un file non si è mosso.
 enum Fermo {
-    No(Motivo),
+    No(Rifiuto),
     /// isola non c'è più, o non legge: il file non è stato toccato, e non si va avanti.
     Smetti,
 }
 
 impl From<Motivo> for Fermo {
     fn from(m: Motivo) -> Self {
-        Self::No(m)
+        Self::No(m.into())
+    }
+}
+
+impl From<Rifiuto> for Fermo {
+    fn from(r: Rifiuto) -> Self {
+        Self::No(r)
     }
 }
 
@@ -72,15 +78,20 @@ fn uno_per_volta<T>(voci: &[T], canale: &mut Canale<'_>, fai: &dyn Fn(&T, usize,
             return false;
         }
         let indice = i as u32;
-        let evento = match fai(voce, i, canale) {
-            Ok((dove, impronta)) => EventoAzione::Fatto { indice, ora_in: dove.to_string_lossy().into_owned(), impronta },
-            Err(Fermo::No(motivo)) => EventoAzione::Rifiutato { indice, motivo },
+        match fai(voce, i, canale) {
+            Ok((dove, impronta)) => _ = canale.scrivi(&EventoAzione::Fatto { indice, ora_in: dove.to_string_lossy().into_owned(), impronta }),
+            Err(Fermo::No(r)) => {
+                let ora_in = r.ora_in.map(|p| p.to_string_lossy().into_owned());
+                canale.scrivi(&EventoAzione::Rifiutato { indice, motivo: r.motivo, ora_in });
+                // Il Cestino non ha fatto ciò che prometteva, o il file non si trova più: gli altri non si toccano.
+                if r.motivo == Motivo::EliminatoPerSempre {
+                    return canale.rifiuta_da(i + 1, voci.len(), Motivo::SenzaCestino);
+                }
+                if r.perso {
+                    return canale.rifiuta_da(i + 1, voci.len(), Motivo::NonRiuscito);
+                }
+            }
             Err(Fermo::Smetti) => return false,
-        };
-        canale.scrivi(&evento);
-        // Il Cestino non ha fatto ciò che prometteva: non gli si dà altro.
-        if evento == (EventoAzione::Rifiutato { indice, motivo: Motivo::EliminatoPerSempre }) {
-            return canale.rifiuta_da(i + 1, voci.len(), Motivo::SenzaCestino);
         }
     }
     true
@@ -95,7 +106,8 @@ fn cestina(a: &Ambiente, mut preso: Preso, i: usize, canale: &mut Canale<'_>) ->
     (a.posto)(&p, preso.com_era.byte)?;
     preso.allenta()?;
     comincio(canale, i)?;
-    let ora = cestino::con_la_shell(&mut preso, &|| a.shell.cestina(&p), &|ora| cestino::nel_cestino(a, ora))?;
+    let ora = cestino::con_la_shell(&mut preso, &|atteso| a.shell.cestina(&p, atteso), &|ora| cestino::nel_cestino(a, ora))?;
+    cestino::riguarda(&preso, &ora, true)?;
     Ok((ora, preso.impronta))
 }
 
@@ -135,7 +147,10 @@ fn rimetti(a: &Ambiente, r: &Richiesta, voce: &DaRimettere, i: usize, canale: &m
     let verso = cartella.dove.join(nome);
     let arrivato = if voce.nel_cestino {
         // Il nome può non essere quello, la cartella sì.
-        cestino::con_la_shell(&mut preso, &|| a.shell.rimetti(ora, &verso), &|p| p.parent() == Some(&cartella.dove))?
+        let arrivato = cestino::con_la_shell(&mut preso, &|atteso| a.shell.rimetti(ora, &verso, atteso), &|p| p.parent() == Some(&cartella.dove))?;
+        // Nel Cestino, senza le sue note, non lo si vedrebbe più: se è cambiato resta qui, e lo si dice.
+        cestino::riguarda(&preso, &arrivato, false)?;
+        arrivato
     } else {
         sposta::sposta(&preso.file, ora, &verso)?
     };
