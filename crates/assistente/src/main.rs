@@ -1,6 +1,9 @@
 // In release niente console: l'assistente vive solo nella pillola.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+#[cfg(windows)]
+#[allow(dead_code)] // tolto in I2, Task 7
+mod agente_disco;
 mod arbitro;
 mod attenzione;
 mod avvio;

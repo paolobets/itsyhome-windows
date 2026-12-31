@@ -344,6 +344,7 @@ dependencies = [
  "claude-hook",
  "disco",
  "disco-azioni",
+ "disco-protocollo",
  "gestione-protocollo",
  "global-hotkey",
  "i-slint-backend-testing",

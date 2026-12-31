@@ -116,6 +116,13 @@ fn fissa_con(radice: &Path, tipo: impl Fn(&Path) -> u32, volume: impl Fn(&Path) 
 #[cfg(windows)]
 const DRIVE_FIXED: u32 = 3;
 
+/// Se l'unità è in rete. Guarda solo la lettera: non sveglia nessuno.
+#[cfg(windows)]
+pub fn unita_di_rete(unita: &Path) -> bool {
+    const DRIVE_REMOTE: u32 = 4;
+    tipo_di_unita(unita) == DRIVE_REMOTE
+}
+
 /// Il testo per Windows, finito da zero. `None` se ha uno zero in mezzo, che lo troncherebbe.
 #[cfg(windows)]
 fn largo(p: &Path) -> Option<Vec<u16>> {

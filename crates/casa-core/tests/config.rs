@@ -581,3 +581,31 @@ fn configurazione_senza_contatori() {
     assert_eq!(st.leggi(), c);
     assert!(!tmp.exists(), "scrittura atomica: il `.tmp` è stato riscritto e rinominato, non ne resta nessuno");
 }
+
+/// I2: un file di prima dice «mai configurato»; un valore del tipo sbagliato vale lo stesso, e il resto si legge.
+#[test]
+fn disco_configurato_si_ricorda() {
+    let d = tempfile::tempdir().unwrap();
+    let st = ConfigStore::apri(d.path());
+    assert!(!st.leggi().disco_configurato);
+    st.salva(&Config { disco_configurato: true, ..Config::default() }).unwrap();
+    assert!(std::fs::read_to_string(d.path().join("assistente.json")).unwrap().contains(r#""discoConfigurato": true"#));
+    assert!(st.leggi().disco_configurato);
+    std::fs::write(d.path().join("assistente.json"), r#"{"discoConfigurato":"si","panoramica":"orologio"}"#).unwrap();
+    let c = st.leggi();
+    assert_eq!((c.disco_configurato, c.panoramica.as_str()), (false, "orologio"));
+}
+
+/// Se la rinomina non riesce il file di prima resta, e il temporaneo no.
+#[test]
+fn scrittura_atomica_o_niente() {
+    let d = tempfile::tempdir().unwrap();
+    let file = d.path().join("a.jsonl");
+    scrivi_atomico(&file, b"uno").unwrap();
+    scrivi_atomico(&file, b"due").unwrap();
+    assert_eq!(std::fs::read(&file).unwrap(), b"due");
+    let occupato = d.path().join("cartella");
+    std::fs::create_dir_all(occupato.join("dentro")).unwrap();
+    assert!(scrivi_atomico(&occupato, b"x").is_err());
+    assert_eq!(std::fs::read_dir(d.path()).unwrap().count(), 2, "nessun temporaneo");
+}

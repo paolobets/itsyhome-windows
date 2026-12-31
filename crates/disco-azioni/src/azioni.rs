@@ -9,7 +9,8 @@ use disco_protocollo::Richiesta;
 
 use crate::cestino;
 use crate::ciclo::Canale;
-use crate::controlli::{arrivo, filo, prendi_da_rimettere, prendi_provato, Ambiente, Presa, Preso, Rifiuto};
+use crate::controlli::{filo, prendi_da_rimettere, prendi_provato, Ambiente, Presa, Preso, Rifiuto};
+use crate::luogo::arrivo;
 use crate::shell::Mossa;
 use crate::sposta;
 

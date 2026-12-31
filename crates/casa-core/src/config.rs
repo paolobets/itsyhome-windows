@@ -239,6 +239,10 @@ pub struct Config {
     /// valore vale come `""`. Lo decide l'assistente (`ponte::con_benvenuto`).
     #[serde(deserialize_with = "o_predefinito")]
     pub benvenuto: String,
+    /// L'agente disco (I2) è già stato configurato una volta: da lì in poi, se `disco.json` manca, il modulo si ferma
+    /// invece di ripartire di serie.
+    #[serde(deserialize_with = "o_predefinito")]
+    pub disco_configurato: bool,
     /// Le chiavi della radice che questa versione non conosce (H1.a).
     #[serde(flatten)]
     pub extra: Extra,
@@ -678,6 +682,7 @@ impl Default for Config {
             avvisi: ConfigAvvisi::default(),
             google: ConfigGoogle::default(),
             benvenuto: String::new(),
+            disco_configurato: false,
             extra: Extra::new(),
         }
     }
@@ -740,6 +745,43 @@ type Lettore = Box<dyn Fn(&Path) -> io::Result<Vec<u8>> + Send + Sync>;
 /// tutto, quanto basta a un antivirus o a una sincronizzazione per lasciarlo.
 const RIPROVE: usize = 5;
 const FRA_LE_RIPROVE: Duration = Duration::from_millis(100);
+
+/// I byte di un file; `None` se non c'è. Dopo un errore si riprova, e lì anche «non c'è» è un errore: chi sostituisce il
+/// file può farlo sparire per un attimo.
+pub fn leggi_riprovando(leggi: impl Fn() -> io::Result<Vec<u8>>) -> io::Result<Option<Vec<u8>>> {
+    let mut errore = match leggi() {
+        Ok(b) => return Ok(Some(b)),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => e,
+    };
+    for _ in 0..RIPROVE {
+        std::thread::sleep(FRA_LE_RIPROVE);
+        match leggi() {
+            Ok(b) => return Ok(Some(b)),
+            Err(e) => errore = e,
+        }
+    }
+    Err(errore)
+}
+
+/// Scrive tutto il file in modo atomico: un temporaneo accanto (`<nome>.tmp`), sul disco, poi la rinomina. La cartella
+/// deve esserci. Due scritture insieme dello stesso file userebbero lo stesso temporaneo: ci pensa chi chiama.
+pub fn scrivi_atomico(file: &Path, byte: &[u8]) -> io::Result<()> {
+    let mut tmp = file.as_os_str().to_owned();
+    tmp.push(".tmp");
+    let tmp = PathBuf::from(tmp);
+    let scrivi = || {
+        use std::io::Write;
+        let mut f = std::fs::File::create(&tmp)?;
+        f.write_all(byte)?;
+        // Sul disco prima della rinomina: uno spegnimento non deve lasciare un file vuoto al
+        // posto di quello di prima.
+        f.sync_all()?;
+        drop(f);
+        std::fs::rename(&tmp, file)
+    };
+    scrivi().inspect_err(|_| drop(std::fs::remove_file(&tmp)))
+}
 
 /// Perché un salvataggio non è riuscito.
 #[derive(Debug)]
@@ -823,22 +865,9 @@ impl ConfigStore {
         self.non_letta.load(Ordering::SeqCst)
     }
 
-    /// I byte del file; `None` se non c'è. Dopo un errore si riprova, e lì anche «non c'è» è un errore:
-    /// chi sostituisce il file può farlo sparire per un attimo.
+    /// I byte del file: vedi [`leggi_riprovando`].
     fn byte(&self) -> io::Result<Option<Vec<u8>>> {
-        let mut errore = match (self.lettore)(&self.file) {
-            Ok(b) => return Ok(Some(b)),
-            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
-            Err(e) => e,
-        };
-        for _ in 0..RIPROVE {
-            std::thread::sleep(FRA_LE_RIPROVE);
-            match (self.lettore)(&self.file) {
-                Ok(b) => return Ok(Some(b)),
-                Err(e) => errore = e,
-            }
-        }
-        Err(errore)
+        leggi_riprovando(|| (self.lettore)(&self.file))
     }
 
     /// Se `leggi` troverebbe le impostazioni di Paolo, o nessun file. Guarda soltanto: un file rovinato
@@ -929,25 +958,11 @@ impl ConfigStore {
         if let Some(dir) = self.file.parent() {
             std::fs::create_dir_all(dir)?;
         }
-        let tmp = self.file.with_extension("json.tmp");
         let mut pulita = config.clone();
         togli_segreti(&mut pulita);
         let json = serde_json::to_string_pretty(&pulita)
             .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
-        let scrivi = || {
-            use std::io::Write;
-            let mut f = std::fs::File::create(&tmp)?;
-            f.write_all(json.as_bytes())?;
-            // Sul disco prima della rinomina: uno spegnimento non deve lasciare un file vuoto al
-            // posto delle impostazioni di prima.
-            f.sync_all()?;
-            drop(f);
-            std::fs::rename(&tmp, &self.file)
-        };
-        scrivi().map_err(|e| {
-            let _ = std::fs::remove_file(&tmp);
-            ErroreSalva::Disco(e)
-        })
+        scrivi_atomico(&self.file, json.as_bytes()).map_err(ErroreSalva::Disco)
     }
 }
 
@@ -1090,6 +1105,8 @@ pub fn importa_v2(v2: &Path, segreti: &dyn Segreti) -> Result<Option<Config>, St
         google: ConfigGoogle::default(),
         // Il giro di benvenuto lo decide chi avvia (H4).
         benvenuto: String::new(),
+        // Né l'agente disco: mai acceso.
+        disco_configurato: false,
         avvisi: ConfigAvvisi::default(),
         // Nessuna chiave della v2 si porta in `assistente.json` (i token restano fuori).
         extra: Extra::new(),
@@ -1259,7 +1276,7 @@ mod test {
                 "areaIcons", "camerasEnabled", "launchAtLogin", "mostraIconaBarra", "importataDaV2",
                 "collegamenti", "meteoEntita", "latoSinistro", "latoDestro", "schermo", "volumeRotella",
                 "avvisiBt", "btAvvisati", "claude", "moduli", "panoramica", "focus", "avvisi", "google",
-                "benvenuto",
+                "benvenuto", "discoConfigurato",
             ])
         );
         assert_eq!(chiavi(&v["avvisi"]), attese(&["notificheWindows", "suoni", "regole"]));

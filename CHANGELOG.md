@@ -32,6 +32,12 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
   - **I file con dati nascosti accanto al contenuto non si toccano**, salvo il segno che Windows mette a quelli scaricati.
   - **Se isola si chiude** si finisce solo il file in corso.
   - Il Cestino vero si prova solo su GitHub Actions.
+- **Configurazione e registro dell'agente disco** (`assistente`, `casa-core`): che cosa guardare, che cosa escludere, dove si possono mettere i file, e che cosa si è fatto. Nessuno li usa ancora: non si vede niente. Solo su Windows.
+  - **Nel dubbio si ferma**: se `disco.json` manca dopo la prima accensione, è rovinato, incompleto o di una versione più nuova, l'agente disco si ferma e il file resta com'è. Non riparte mai di serie, perché le cartelle escluse sembrerebbero non esserci.
+  - **Le protezioni non si riducono da fuori senza saperlo**: accanto c'è una copia dell'ultima configurazione scritta da isola. Se qualcuno toglie un'esclusa o un segno di cloud, aggiunge una cartella da guardare, cambia una destinazione o chiede meno copie, ci si ferma finché la persona non conferma o torna indietro. Lo stesso posto scritto in un altro modo non conta; aggiungere un'esclusa non ferma niente.
+  - **Una destinazione si prova prima di salvarla**: solo cartelle su questo PC, fuori dal cloud, dalle cartelle di sistema e da quelle escluse, e che non contengano una cartella guardata. Ogni rifiuto dice perché. Se dietro la stessa lettera c'è un altro disco, la destinazione è mancante.
+  - **Ogni azione si scrive prima di cominciarla**, sul disco, e poi con il suo esito. Se isola si ferma in mezzo, alla riapertura si guarda dove sta il file, da dimensione e contenuto; se non basta resta «non si sa». Il registro tiene dodici mesi, e non butta mai un'azione senza esito.
+  - **Sta tutto nella cartella locale di isola**, mai in una cartella sincronizzata.
 
 ### Changed (I2: agente disco, pagina)
 - **Una data nel nome da sola non fa una versione**: «elenco 2026-11-01» ed «elenco 2026-12-01» sono documenti diversi, come le scansioni e le foto con la data nel nome. Lo restano anche con un segno in più dopo la data; «elenco 2026-11-01» ed «elenco 2026-11-01 (1)» invece sono versioni, e così «documento v1 2026-11-01» e «documento v2 2026-12-01».

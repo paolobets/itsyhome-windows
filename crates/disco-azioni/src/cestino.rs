@@ -29,12 +29,13 @@ use disco::perimetro::componenti;
 use disco::sistema;
 use disco_protocollo::azioni::Motivo;
 use windows::Win32::Foundation::{ERROR_FILE_NOT_FOUND, ERROR_NO_MORE_ITEMS, ERROR_PATH_NOT_FOUND, ERROR_SUCCESS};
-use windows::Win32::Storage::FileSystem::{GetDiskFreeSpaceExW, GetVolumeNameForVolumeMountPointW};
+use windows::Win32::Storage::FileSystem::GetDiskFreeSpaceExW;
 use windows::Win32::System::Registry::{RegCloseKey, RegEnumKeyExW, RegGetValueW, RegOpenKeyExW, HKEY, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, KEY_READ, RRF_RT_REG_DWORD};
 use windows::Win32::UI::Shell::{SHQueryRecycleBinW, SHQUERYRBINFO};
 use windows_core::{HSTRING, PWSTR};
 
 use crate::controlli::{altrove, dove_sta, eliminato, filo, misura_adesso, riapri, rifiuto, Ambiente, Preso, Rifiuto};
+use crate::luogo;
 use crate::shell::{Atteso, Fallita, Mossa};
 use crate::sposta::rinomina;
 
@@ -164,13 +165,7 @@ impl Letture for LettureVere {
     }
 
     fn guid(&self, unita: &Path) -> Result<String, NonSiSa> {
-        let mut nome = [0u16; 64];
-        // SAFETY: il testo finisce con uno zero; `nome` porta con sé la sua misura.
-        unsafe { GetVolumeNameForVolumeMountPointW(&HSTRING::from(unita), &mut nome) }.map_err(|_| NonSiSa)?;
-        let testo = String::from_utf16_lossy(&nome);
-        let da = testo.find('{').ok_or(NonSiSa)?;
-        let a = testo.find('}').filter(|a| *a > da).ok_or(NonSiSa)?;
-        Ok(testo[da..=a].to_owned())
+        luogo::guid(unita).ok_or(NonSiSa)
     }
 
     fn grandezza(&self, unita: &Path) -> Result<u64, NonSiSa> {

@@ -337,24 +337,27 @@ mod sorgente {
         resta
     }
 
+    /// Quante volte c'è una regola nei pezzi di un sorgente, senza le forme ammesse.
+    fn volte(p: &[String], regola: &str) -> usize {
+        let cercati = pezzi(regola.trim_end_matches('*'));
+        let ultimo = cercati.len() - 1;
+        let trovata = |(dove, w): &(usize, &[String])| {
+            let uguali = w[..ultimo] == cercati[..ultimo]
+                && if regola.ends_with('*') { w[ultimo].starts_with(&cercati[ultimo]) } else { w[ultimo] == cercati[ultimo] };
+            uguali && !AMMESSE.iter().any(|(parola, seguito)| *parola == regola && p[dove + 1..].starts_with(&pezzi(seguito)))
+        };
+        p.windows(cercati.len()).enumerate().filter(trovata).count()
+    }
+
+    fn stella(p: &[String]) -> bool {
+        p.iter().enumerate().any(|(i, pezzo)| pezzo == "use" && p[i..].iter().take_while(|p| *p != ";").any(|p| p == "*"))
+    }
+
     /// Ciò che di vietato c'è in un sorgente, prove escluse.
     fn vietati(sorgente: &str, indice: bool) -> Vec<&'static str> {
         let p = senza_prove(&pezzi(sorgente));
-        let stella = p.iter().enumerate().any(|(i, pezzo)| pezzo == "use" && p[i..].iter().take_while(|p| *p != ";").any(|p| p == "*"));
         let regole = MAI.iter().chain(if indice { &[] } else { SOLO_INDICE });
-        regole
-            .copied()
-            .filter(|regola| {
-                let cercati = pezzi(regola.trim_end_matches('*'));
-                let ultimo = cercati.len() - 1;
-                p.windows(cercati.len()).enumerate().any(|(dove, w)| {
-                    let uguali = w[..ultimo] == cercati[..ultimo]
-                        && if regola.ends_with('*') { w[ultimo].starts_with(&cercati[ultimo]) } else { w[ultimo] == cercati[ultimo] };
-                    uguali && !AMMESSE.iter().any(|(parola, seguito)| parola == regola && p[dove + 1..].starts_with(&pezzi(seguito)))
-                })
-            })
-            .chain((stella && !indice).then_some(STELLA))
-            .collect()
+        regole.copied().filter(|regola| volte(&p, regola) > 0).chain((stella(&p) && !indice).then_some(STELLA)).collect()
     }
 
     fn crates() -> PathBuf {
@@ -392,6 +395,55 @@ mod sorgente {
         }
         // Uno script di compilazione sfuggirebbe.
         assert!(!crates().join("disco/build.rs").exists() && !crates().join("disco-protocollo/build.rs").exists());
+    }
+
+    /// Nella parte di isola sono vietate anche le funzioni di altri crate che scrivono o toccano i file.
+    const DI_ALTRI: &[&str] = &["scrivi_atomico", "esegui"];
+
+    /// Quante volte un file della parte di isola può usare una cosa vietata, `use` compresi. Una in più va scritta qui.
+    const IN_ISOLA: &[(&str, &[(&str, usize)])] = &[
+        // La cartella dei dati.
+        ("assistente/src/agente_disco/mod.rs", &[("create*", 1)]),
+        // `disco.json` e la confermata; il file di prova, che si toglie da solo.
+        (
+            "assistente/src/agente_disco/config.rs",
+            &[("scrivi_atomico", 3), (".write(", 1), ("create*", 1), ("access_mode", 1), ("GENERIC_WRITE", 2), ("custom_flags", 1), ("FILE_FLAG_DELETE_ON_CLOSE", 1)],
+        ),
+        // Una riga in fondo, e la pulizia dei dodici mesi.
+        ("assistente/src/agente_disco/registro.rs", &[("scrivi_atomico", 2), (".append(", 1), ("create*", 1)]),
+    ];
+
+    /// Ciò che un file della parte di isola usa in modo diverso da [`IN_ISOLA`]: regola, volte trovate, volte ammesse.
+    fn fuori_regola(nome: &str, testo: &str) -> Vec<(&'static str, usize, usize)> {
+        let p = senza_prove(&pezzi(testo));
+        let ammesse = IN_ISOLA.iter().find(|(file, _)| *file == nome).map_or(&[][..], |(_, a)| a);
+        let regole = MAI.iter().chain(SOLO_INDICE).chain(DI_ALTRI).map(|r| (*r, volte(&p, r)));
+        regole
+            .chain([(STELLA, stella(&p).into())])
+            .map(|(r, trovate)| (r, trovate, ammesse.iter().find(|(a, _)| *a == r).map_or(0, |(_, n)| *n)))
+            .filter(|(_, trovate, ammesse)| trovate != ammesse)
+            .collect()
+    }
+
+    /// I2, R4: isola decide e ordina, ma i file della persona li tocca solo `disco-azioni`. Vale anche per i file che
+    /// nasceranno in quella cartella, e per il ponte dell'agente disco.
+    #[test]
+    fn fuori_da_disco_azioni_nessuna_eliminazione() {
+        let mut tutti = sorgenti("assistente/src/agente_disco");
+        tutti.extend(sorgenti("assistente/src/ponte").into_iter().filter(|(nome, _)| nome.starts_with("assistente/src/ponte/con_disco")));
+        for (atteso, _) in IN_ISOLA {
+            assert!(tutti.iter().any(|(nome, _)| nome == atteso), "{atteso} non c'è: si controllerebbe altro");
+        }
+        for (nome, testo) in &tutti {
+            assert_eq!(fuori_regola(nome, testo), [], "{nome}");
+        }
+        // Il controllo vede davvero, anche in un file nuovo e anche dove qualcosa è ammesso.
+        for vietata in ["std::fs::remove_file(p)", "fs::rename(a, b)", "fs::copy(a, b)", "scrivi_atomico(p, b)", "disco_azioni::esegui(a, b)", "Command::new(a)"] {
+            assert_eq!(fuori_regola("assistente/src/agente_disco/nuovo.rs", &format!("fn f() {{ {vietata} }}")).len(), 1, "{vietata}");
+            for (nome, testo) in &tutti {
+                assert_eq!(fuori_regola(nome, &format!("fn f() {{ {vietata} }}\n{testo}")).len(), 1, "{nome}: {vietata}");
+            }
+        }
     }
 
     #[test]

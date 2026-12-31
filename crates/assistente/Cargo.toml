@@ -44,6 +44,8 @@ ring = "0.17"
 zeroize = "1"
 
 [target.'cfg(windows)'.dependencies]
+# Agente disco (I2): gli ordini e gli esiti dei suoi processi; il modulo c'è solo su Windows.
+disco-protocollo = { path = "../disco-protocollo" }
 # Stessa versione usata da winit 0.30 (HMONITOR = isize): area di lavoro del monitor, ritaglio e procedura della pillola.
 windows-sys = { version = "0.52", features = [
     "Win32_Foundation",
@@ -118,6 +120,8 @@ windows = { version = "0.62.2", features = [
     # La scelta del file del client di Google (H3, Task 4): `IFileOpenDialog` e il filtro `*.json`.
     "Win32_UI_Shell",
     "Win32_UI_Shell_Common",
+    # Agente disco (I2): il file di prova di una destinazione, che si toglie da solo.
+    "Win32_Storage_FileSystem",
 ] }
 # `#[implement]` (callback COM di Core Audio): la macro scrive `::windows_core`, quindi serve come
 # dipendenza diretta (stessa versione di `windows`, già nel Cargo.lock).

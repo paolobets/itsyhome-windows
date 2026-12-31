@@ -198,7 +198,7 @@ fn esamina(p: &Path, fissa: &impl Fn(&Path) -> bool, risolvi: &impl Fn(&Path) ->
 }
 
 /// Se il file system della cartella è uno di quelli da cui si legge. Se non si sa, no.
-fn adatto(p: &Path, file_system: &impl Fn(&Path) -> Option<String>) -> bool {
+pub fn adatto(p: &Path, file_system: &impl Fn(&Path) -> Option<String>) -> bool {
     file_system(p).is_some_and(|nome| FILE_SYSTEM.iter().any(|f| nome.eq_ignore_ascii_case(f)))
 }
 

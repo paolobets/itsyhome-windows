@@ -22,7 +22,8 @@ use windows::Win32::Storage::FileSystem::{
     FILE_SHARE_READ, FILE_SHARE_WRITE,
 };
 
-use crate::controlli::{apri, arrivo, da_errore, di_windows, dove_sta, largo, rifiuto, Ambiente, Arrivo, Rifiuto};
+use crate::controlli::{apri, da_errore, di_windows, dove_sta, largo, rifiuto, Ambiente, Rifiuto};
+use crate::luogo::{arrivo, Arrivo};
 
 /// Dà al file aperto un altro nome, anche in un'altra cartella dello stesso volume. Mai sopra un altro.
 pub(crate) fn rinomina(file: &File, verso: &Path) -> Result<(), Motivo> {

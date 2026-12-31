@@ -4,6 +4,7 @@
 //! - [`ciclo`]: legge un ordine, riferisce ed esce;
 //! - `azioni`: un file alla volta, dai controlli all'esito;
 //! - `controlli`: tutto ciò che si ricontrolla prima di toccare un file, con le regole di `disco`;
+//! - `luogo`: in quali cartelle si può agire; in sola lettura, lo usa anche isola;
 //! - `sposta`: la rinomina sul file aperto, mai sopra un altro;
 //! - `cestino`: se nel Cestino c'è posto, e dov'è finito davvero un file dato alla shell;
 //! - `shell`: la shell di Windows (`IFileOperation`).
@@ -18,6 +19,8 @@ mod azioni;
 mod cestino;
 #[cfg(windows)]
 mod controlli;
+#[cfg(windows)]
+pub mod luogo;
 #[cfg(windows)]
 mod shell;
 #[cfg(windows)]

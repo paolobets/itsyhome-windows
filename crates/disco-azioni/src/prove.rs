@@ -19,7 +19,8 @@ use disco_protocollo::{Nuvola, Richiesta};
 
 use crate::ciclo::Canale;
 use crate::cestino::riguarda;
-use crate::controlli::{altre_appdata, apri, dove_sta, prendi_provato, riapri, volume_del, Ambiente, Presa, Sempre};
+use crate::controlli::{apri, dove_sta, prendi_provato, riapri, volume_del, Ambiente, Presa, Sempre};
+use crate::luogo::{altre_appdata, Luoghi};
 use crate::shell::{giudica, Atteso, Fallita, Mossa, Shell, ShellVera};
 use windows::Win32::Foundation::GENERIC_READ;
 use windows::Win32::UI::Shell::TSF_DELETE_RECYCLE_IF_POSSIBLE;
@@ -115,20 +116,22 @@ impl Banco {
         }
         let dentro = base.clone();
         let a = Ambiente {
-            // La cartella temporanea sta in `AppData`.
-            sistema: Ok(vec![]),
-            fissa: sistema::unita_fissa,
-            risolvi: sistema::percorso_risolto,
-            // Fuori dalla cartella temporanea non si guarda.
-            esiste: Box::new(move |p| if p.starts_with(&dentro) { sistema::esiste(p) } else { Ok(dentro.starts_with(p)) }),
-            file_system: sistema::file_system,
-            attributi: Box::new(PerNome),
+            luoghi: Luoghi {
+                // La cartella temporanea sta in `AppData`.
+                sistema: Ok(vec![]),
+                fissa: sistema::unita_fissa,
+                risolvi: sistema::percorso_risolto,
+                // Fuori dalla cartella temporanea non si guarda.
+                esiste: Box::new(move |p| if p.starts_with(&dentro) { sistema::esiste(p) } else { Ok(dentro.starts_with(p)) }),
+                file_system: sistema::file_system,
+                attributi: Box::new(PerNome),
+                onedrive: OneDrive::default,
+                volume_di_lettera: |p| !ha(p, "montato"),
+                nel_cestino: |c| c.iter().any(|n| n == "cestino-finto"),
+            },
             nell_elenco: Box::new(|p| fs::symlink_metadata(p).map(|m| AttributiVeri.attributi(&m))),
-            onedrive: OneDrive::default,
             adesso: SystemTime::now,
-            volume_di_lettera: |p| !ha(p, "montato"),
             volume: Box::new(|f| if ha(&dove_sta(f)?, "altro-disco") { Some(7) } else { volume_del(f) }),
-            nel_cestino: |c| c.iter().any(|n| n == "cestino-finto"),
             posto: Box::new(|_, _| Ok(())),
             shell: Box::new(ShellVera),
         };

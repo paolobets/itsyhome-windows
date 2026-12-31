@@ -14,8 +14,9 @@
 //!   (fileapi/nf-fileapi-findfirstfilew), prima di aprire: aprire potrebbe bastare a scaricare il file.
 
 use std::ffi::c_void;
-use std::fs::{self, File};
+use std::fs::File;
 use std::io;
+use std::ops::Deref;
 use std::os::windows::ffi::OsStrExt;
 use std::os::windows::fs::OpenOptionsExt;
 use std::os::windows::io::AsRawHandle;
@@ -24,8 +25,8 @@ use std::time::{Duration, Instant, SystemTime};
 
 use disco::doppioni::secondi;
 use disco::impronte::{self, esadecimale, Lettura, Stato};
-use disco::perimetro::{cartelle_di_sistema, componenti, risolto, Perimetro};
-use disco::scorri::{nuvola_di, Attributi, AttributiVeri, Controllo, OneDrive, Recenti, Trovato};
+use disco::perimetro::{componenti, risolto};
+use disco::scorri::{Controllo, Recenti, Trovato};
 use disco::sistema::{self, Reparse};
 use disco_protocollo::azioni::{Motivo, Prova};
 use disco_protocollo::{Nuvola, Richiesta, ORE_RECENTE};
@@ -38,35 +39,24 @@ use windows::Win32::Storage::FileSystem::{
 use windows_core::PCWSTR;
 
 use crate::cestino;
+use crate::luogo::{arrivo, luogo_ammesso, nuvola, perimetro, Domanda, Luoghi};
 use crate::shell::{Atteso, Shell, ShellVera};
 
 const CARTELLA: u32 = 0x10;
 const PUNTO_DI_ANALISI: u32 = 0x400;
-
-/// Una domanda su un percorso, o su un file aperto.
-type Domanda<T, R> = Box<dyn Fn(&T) -> R>;
 
 /// Se nel Cestino del disco di un file c'è posto per tanti byte.
 type Posto = Box<dyn Fn(&Path, u64) -> Result<(), Motivo>>;
 
 /// Ciò che si chiede al sistema: nelle prove è finto, o ristretto alla cartella temporanea.
 pub(crate) struct Ambiente {
-    /// Le cartelle dove non si tocca mai niente. Se non si sa quali sono, non si tocca niente da nessuna parte.
-    pub sistema: Result<Vec<PathBuf>, Motivo>,
-    pub fissa: fn(&Path) -> bool,
-    pub risolvi: fn(&Path) -> io::Result<PathBuf>,
-    pub esiste: Domanda<Path, io::Result<bool>>,
-    pub file_system: fn(&Path) -> Option<String>,
-    pub attributi: Box<dyn Attributi>,
+    /// Le cartelle, e le loro regole.
+    pub luoghi: Luoghi,
     /// Gli attributi di un file secondo l'elenco della sua cartella.
     pub nell_elenco: Domanda<Path, io::Result<u32>>,
-    pub onedrive: fn() -> OneDrive,
     pub adesso: fn() -> SystemTime,
-    pub volume_di_lettera: fn(&Path) -> bool,
     /// Il volume di un file aperto.
     pub volume: Domanda<File, Option<u64>>,
-    /// Se un percorso diviso in componenti è dentro un Cestino.
-    pub nel_cestino: fn(&[String]) -> bool,
     pub posto: Posto,
     pub shell: Box<dyn Shell>,
 }
@@ -74,46 +64,33 @@ pub(crate) struct Ambiente {
 impl Ambiente {
     pub fn vero() -> Self {
         Self {
-            sistema: altre_appdata(profili(), sistema::percorso_risolto).map(|altre| cartelle_di_sistema().into_iter().chain(altre).collect()),
-            fissa: sistema::unita_fissa,
-            risolvi: sistema::percorso_risolto,
-            esiste: Box::new(sistema::esiste),
-            file_system: sistema::file_system,
-            attributi: Box::new(AttributiVeri),
+            luoghi: Luoghi::veri(),
             nell_elenco: Box::new(attributi_nell_elenco),
-            onedrive: OneDrive::del_sistema,
             adesso: SystemTime::now,
-            volume_di_lettera: sistema::volume_di_lettera,
             volume: Box::new(volume_del),
-            nel_cestino: |c| c.len() > 3 && c[1] == "$recycle.bin",
             posto: Box::new(|p, byte| cestino::posto(&cestino::LettureVere, p, byte)),
             shell: Box::new(ShellVera),
         }
     }
 }
 
+impl Deref for Ambiente {
+    type Target = Luoghi;
+
+    fn deref(&self) -> &Luoghi {
+        &self.luoghi
+    }
+}
+
+#[cfg(test)]
+impl std::ops::DerefMut for Ambiente {
+    fn deref_mut(&mut self) -> &mut Luoghi {
+        &mut self.luoghi
+    }
+}
+
 pub(crate) fn volume_del(f: &File) -> Option<u64> {
     sistema::identita(f).map(|i| i.0)
-}
-
-/// Dove portano le `AppData` degli altri utenti, se sono state spostate altrove: lì il nome non le tradisce più. Di un
-/// profilo che non si può leggere non si sa: resta il controllo di [`luogo_ammesso`]. Se non si sa quali sono i profili,
-/// non si tocca niente.
-pub(crate) fn altre_appdata(profili: io::Result<Vec<PathBuf>>, risolvi: impl Fn(&Path) -> io::Result<PathBuf>) -> Result<Vec<PathBuf>, Motivo> {
-    let mut dove = Vec::new();
-    for profilo in profili.map_err(|_| Motivo::FuoriPerimetro)? {
-        let base = profilo.join("AppData");
-        for cartella in [base.clone(), base.join("Local"), base.join("LocalLow"), base.join("Roaming")] {
-            dove.extend(risolvi(&cartella).ok().and_then(risolto).map(|(p, _)| p));
-        }
-    }
-    Ok(dove)
-}
-
-/// Le cartelle degli utenti di questo PC.
-fn profili() -> io::Result<Vec<PathBuf>> {
-    let mio = std::env::var_os("USERPROFILE").ok_or(io::ErrorKind::NotFound)?;
-    fs::read_dir(Path::new(&mio).parent().ok_or(io::ErrorKind::NotFound)?)?.map(|voce| voce.map(|v| v.path())).collect()
 }
 
 /// Il testo per Windows, finito da zero e col prefisso `\\?\`: niente limite di lunghezza e niente interpretazioni. Va
@@ -137,28 +114,6 @@ fn attributi_nell_elenco(p: &Path) -> io::Result<u32> {
         let _ = FindClose(ricerca);
     }
     Ok(dati.dwFileAttributes)
-}
-
-/// Ciò che la richiesta permette, chiesto adesso.
-pub(crate) fn perimetro(a: &Ambiente, r: &Richiesta) -> Result<Perimetro, Motivo> {
-    Perimetro::nuovo(r, a.sistema.as_ref().map_err(|m| *m)?, a.fissa, a.risolvi, &*a.esiste, a.file_system).map_err(|_| Motivo::FuoriPerimetro)
-}
-
-/// Le cartelle dove leggere era un rischio accettato e agire no: un repository git, anche bare, in qualunque cartella
-/// sopra; un disco montato in una cartella; la `AppData` di qualcuno, spostata e senza più il suo nome. Se non si può
-/// sapere, no.
-fn luogo_ammesso(a: &Ambiente, cartella: &Path) -> Result<(), Motivo> {
-    let puo_esserci = |p: PathBuf| !matches!((a.esiste)(&p), Ok(false));
-    let tutti = |c: &Path, nomi: [&str; 3]| nomi.into_iter().all(|n| puo_esserci(c.join(n)));
-    let vietata = |c: &Path| puo_esserci(c.join(".git")) || tutti(c, ["HEAD", "objects", "refs"]) || tutti(c, ["Local", "LocalLow", "Roaming"]);
-    if !(a.volume_di_lettera)(cartella) || cartella.ancestors().any(vietata) {
-        return Err(Motivo::FuoriPerimetro);
-    }
-    Ok(())
-}
-
-fn nuvola(a: &Ambiente, p: &Perimetro, cartella: &Path) -> Nuvola {
-    nuvola_di(p, &(a.onedrive)(), &*a.attributi, cartella)
 }
 
 pub(crate) fn da_errore(e: &io::Error) -> Motivo {
@@ -441,55 +396,6 @@ pub(crate) fn prendi_da_rimettere(a: &Ambiente, percorso: &Path, byte: u64, impr
     if preso.impronta != impronta { Err(Motivo::Cambiato) } else { Ok(preso) }
 }
 
-/// Una cartella dove si può mettere un file.
-pub(crate) struct Arrivo {
-    /// La più profonda che c'è già.
-    pub esistente: PathBuf,
-    /// Quelle da creare, dalla più esterna.
-    pub mancano: Vec<PathBuf>,
-}
-
-/// Controlla una cartella d'arrivo coi divieti di una radice, più il cloud. Della richiesta contano le escluse e le
-/// cartelle nel cloud. Non crea niente.
-pub(crate) fn arrivo(a: &Ambiente, r: &Richiesta, dove: &Path) -> Result<Arrivo, Motivo> {
-    let fuori = Motivo::FuoriPerimetro;
-    let scritta = componenti(dove).ok_or(fuori)?;
-    // Una `.git` nuova farebbe un repository di ciò che le sta intorno.
-    if scritta.iter().any(|n| n == ".git") {
-        return Err(fuori);
-    }
-    // Prima l'unità: cercare una cartella in rete sveglierebbe chi sta in rete.
-    if (a.nel_cestino)(&scritta) || !(a.fissa)(dove.ancestors().last().ok_or(fuori)?) {
-        return Err(fuori);
-    }
-    let mut mancano = Vec::new();
-    let mut esistente = None;
-    for c in dove.ancestors() {
-        match (a.esiste)(c) {
-            Ok(true) => {
-                esistente = Some(c);
-                break;
-            }
-            Ok(false) => mancano.push(c.to_path_buf()),
-            Err(_) => return Err(Motivo::NonRiuscito),
-        }
-    }
-    mancano.reverse();
-    let esistente = esistente.ok_or(fuori)?;
-    let testo = esistente.to_str().ok_or(fuori)?.to_owned();
-    let p = perimetro(a, &Richiesta { radici: vec![testo], scaricati: Vec::new(), ..r.clone() })?;
-    // Scritta per dove porta davvero, e niente di ciò che manca vietato per nome.
-    let vera = p.radici().first().and_then(|v| componenti(v));
-    if vera != componenti(esistente) || !p.cartella_ammessa(dove) {
-        return Err(fuori);
-    }
-    luogo_ammesso(a, esistente)?;
-    if nuvola(a, &p, esistente) != Nuvola::No {
-        return Err(Motivo::NelCloud);
-    }
-    Ok(Arrivo { esistente: esistente.to_path_buf(), mancano })
-}
-
 /// Dove sta adesso il file aperto, senza `\\?\`. `None` se non c'è più, o se il posto non ha un nome normale.
 pub(crate) fn dove_sta(f: &File) -> Option<PathBuf> {
     sistema::percorso_della(f, Path::new("")).ok().and_then(risolto).map(|(p, _)| p)
@@ -550,6 +456,7 @@ fn nomi_dei_flussi(byte: &[u8]) -> Option<Vec<String>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::fs;
 
     #[test]
     fn flussi_di_un_file() {
