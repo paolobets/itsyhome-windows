@@ -5,6 +5,10 @@
 //! prima di toccare il file e poi `Fatto` o `Rifiutato`; un file che non passa i controlli dà `Rifiutato` senza
 //! `Comincio`. In fondo `Finito`.
 //!
+//! **Dopo `Comincio` si aspetta**: il file si tocca solo quando arriva sullo stdin la sua [`Conferma`](Risposta::Conferma), e ciò che è legato al
+//! percorso si ricontrolla lì. Così isola lo scrive nel registro prima che succeda. Se lo stdin si chiude al posto della
+//! conferma il file non si tocca, e non esce altro.
+//!
 //! **Lo stdin deve restare aperto**: se si chiude, si finisce il file cominciato e si esce senza `Finito`. Lo stesso se
 //! nessuno legge più lo stdout. Una voce di cui non è uscito niente non è stata toccata.
 //!
@@ -79,8 +83,13 @@ pub struct DaRimettere {
 #[serde(tag = "tipo", rename_all = "snake_case")]
 pub enum EventoAzione {
     Pronto { versione: u32 },
-    /// I controlli sono passati: da qui in poi il file può non essere più al suo posto.
-    Comincio { indice: u32 },
+    /// I controlli sono passati: si aspetta la [`Conferma`](Risposta::Conferma), e da lì in poi il file può non essere più al suo posto.
+    Comincio {
+        indice: u32,
+        /// L'impronta appena riletta: serve a riconoscerlo, se poi non si sa com'è finita.
+        #[serde(default)]
+        impronta: Option<String>,
+    },
     /// `ora_in` è dove sta davvero. Rimettendo un file dal Cestino il nome può non essere quello chiesto, se proprio in
     /// quel momento ne è nato un altro uguale.
     Fatto { indice: u32, ora_in: String, impronta: String },
@@ -98,9 +107,20 @@ pub enum EventoAzione {
         /// La sua dimensione: c'è se c'è `impronta`, perché sono della stessa lettura.
         #[serde(default)]
         byte: Option<u64>,
+        /// Non si sa più dov'è il file, qualunque sia il motivo: `ora_in` è vuoto, ma non vuol dire che è dov'era.
+        #[serde(default)]
+        perso: bool,
     },
     /// L'ordine è finito.
     Finito,
+}
+
+/// Verso il processo, dopo l'ordine: isola ha scritto nel registro il `Comincio` di quella voce, che si può toccare. Ogni
+/// altra riga si ignora.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "tipo", rename_all = "snake_case")]
+pub enum Risposta {
+    Conferma { indice: u32 },
 }
 
 /// Perché un file non si è toccato.
@@ -166,10 +186,10 @@ impl fmt::Debug for EventoAzione {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             EventoAzione::Pronto { versione } => f.debug_struct("Pronto").field("versione", versione).finish(),
-            EventoAzione::Comincio { indice } => f.debug_struct("Comincio").field("indice", indice).finish(),
+            EventoAzione::Comincio { indice, .. } => f.debug_struct("Comincio").field("indice", indice).finish_non_exhaustive(),
             EventoAzione::Fatto { indice, .. } => f.debug_struct("Fatto").field("indice", indice).finish_non_exhaustive(),
-            EventoAzione::Rifiutato { indice, motivo, ora_in, .. } => {
-                f.debug_struct("Rifiutato").field("indice", indice).field("motivo", motivo).field("ora_in", &ora_in.is_some()).finish_non_exhaustive()
+            EventoAzione::Rifiutato { indice, motivo, ora_in, perso, .. } => {
+                f.debug_struct("Rifiutato").field("indice", indice).field("motivo", motivo).field("ora_in", &ora_in.is_some()).field("perso", perso).finish_non_exhaustive()
             }
             EventoAzione::Finito => f.write_str("Finito"),
         }
@@ -187,6 +207,16 @@ pub fn ordine_da_riga(s: &str) -> Result<Ordine, Codice> {
 
 pub fn evento_azione_da_riga(s: &str) -> Result<EventoAzione, Codice> {
     da_riga(s.trim_end_matches(['\r', '\n']))
+}
+
+/// Legge una conferma.
+pub fn risposta_da_riga(s: &str) -> Result<Risposta, Codice> {
+    da_riga(s.trim_end_matches(['\r', '\n']))
+}
+
+/// Scrive una conferma come una sola riga, senza `\n` finale.
+pub fn riga_da_risposta(r: &Risposta) -> String {
+    serde_json::to_string(r).expect("conferma serializzabile")
 }
 
 /// Scrive un ordine come una sola riga, senza `\n` finale. Chi la manda controlla che stia in [`RIGA_MASSIMA`].
@@ -243,12 +273,13 @@ mod tests {
     fn eventi() -> Vec<EventoAzione> {
         let mut tutti = vec![
             EventoAzione::Pronto { versione: crate::VERSIONE },
-            EventoAzione::Comincio { indice: 0 },
+            EventoAzione::Comincio { indice: 0, impronta: None },
+            EventoAzione::Comincio { indice: 0, impronta: Some("segreto".into()) },
             EventoAzione::Fatto { indice: 1, ora_in: "C:\\segreto\n".into(), impronta: "segreto".into() },
             EventoAzione::Finito,
         ];
         for ora_in in [None, Some("C:\\segreto\n".to_owned())] {
-            tutti.extend(MOTIVI.map(|(motivo, _)| EventoAzione::Rifiutato { indice: 2, motivo, ora_in: ora_in.clone(), impronta: ora_in.clone(), byte: ora_in.as_ref().map(|_| 7351) }));
+            tutti.extend(MOTIVI.map(|(motivo, _)| EventoAzione::Rifiutato { indice: 2, motivo, ora_in: ora_in.clone(), impronta: ora_in.clone(), byte: ora_in.as_ref().map(|_| 7351), perso: ora_in.is_none() }));
         }
         tutti
     }
@@ -270,9 +301,15 @@ mod tests {
     #[test]
     fn forma_delle_righe() {
         for (motivo, nome) in MOTIVI {
-            let evento = EventoAzione::Rifiutato { indice: 7, motivo, ora_in: None, impronta: None, byte: None };
-            assert_eq!(riga_da_evento_azione(&evento), format!(r#"{{"tipo":"rifiutato","indice":7,"motivo":"{nome}","ora_in":null,"impronta":null,"byte":null}}"#));
+            let evento = EventoAzione::Rifiutato { indice: 7, motivo, ora_in: None, impronta: None, byte: None, perso: false };
+            assert_eq!(riga_da_evento_azione(&evento), format!(r#"{{"tipo":"rifiutato","indice":7,"motivo":"{nome}","ora_in":null,"impronta":null,"byte":null,"perso":false}}"#));
             assert_eq!(evento_azione_da_riga(&format!(r#"{{"tipo":"rifiutato","indice":7,"motivo":"{nome}"}}"#)), Ok(evento));
+        }
+        assert_eq!(evento_azione_da_riga(r#"{"tipo":"comincio","indice":3}"#), Ok(EventoAzione::Comincio { indice: 3, impronta: None }));
+        assert_eq!(riga_da_risposta(&Risposta::Conferma { indice: 3 }), r#"{"tipo":"conferma","indice":3}"#);
+        assert_eq!(risposta_da_riga("{\"tipo\":\"conferma\",\"indice\":3}\r\n"), Ok(Risposta::Conferma { indice: 3 }));
+        for riga in ["", "{}", r#"{"indice":3}"#, r#"{"tipo":"comincio","indice":3}"#, r#"{"tipo":"conferma"}"#, &riga_da_ordine(&ordini()[0])] {
+            assert_eq!(risposta_da_riga(riga), Err(Codice::RigaNonValida), "{riga}");
         }
         assert_eq!(riga_da_evento_azione(&EventoAzione::Finito), r#"{"tipo":"finito"}"#);
         assert!(riga_da_ordine(&ordini()[0]).starts_with(r#"{"tipo":"cestina","genere":"doppioni","lotto":{"file":[{"percorso":"#));

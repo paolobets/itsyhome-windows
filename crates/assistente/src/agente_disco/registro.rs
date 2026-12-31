@@ -1,8 +1,9 @@
 //! Il registro delle azioni sui file (`disco-registro.jsonl`): una riga JSON per ogni cambio di stato, e vale l'ultima.
 //!
-//! Prima si scrive l'intenzione, sul disco davvero, e solo poi si ordina: qualunque cosa succeda in mezzo, resta scritto quale
-//! file si stava toccando. Un'azione cominciata e senza esito diventa [`StatoAzione::NonSiSa`], e si scioglie solo guardando
-//! dove sta il file ([`guarda`]). Ciò che non si legge non si butta, e non fa perdere il resto.
+//! Prima si scrive l'intenzione, sul disco davvero, e solo poi si ordina. Quando `disco-azioni` dice `Comincio` si scrive
+//! [`StatoAzione::Toccata`], e solo poi gli si dà la conferma: il registro non resta mai indietro rispetto ai file. Un'azione
+//! senza esito diventa [`StatoAzione::NonSiSa`], e si scioglie solo guardando dove sta il file ([`guarda`]); senza `Toccata`
+//! non è mai avvenuta. Ciò che non si legge non si butta, e non fa perdere il resto.
 
 use std::collections::{HashMap, HashSet};
 use std::fmt;
@@ -25,6 +26,8 @@ use super::Sistema;
 const FILE: &str = "disco-registro.jsonl";
 /// Dodici mesi, contando anche l'anno bisestile.
 const TENUTA: i64 = 366 * 24 * 3600;
+/// Se dall'ultima azione è passato più tempo di così, può essere l'orologio: non si butta niente.
+const SALTO: i64 = 60 * 24 * 3600;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -39,7 +42,10 @@ pub enum Genere {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum StatoAzione {
+    /// Scritta, ma `disco-azioni` non ha ancora avuto il permesso di toccare il file.
     Cominciata,
+    /// I controlli sono passati e il permesso sta per partire: da qui il file può non essere più al suo posto.
+    Toccata,
     Fatta,
     Rifiutata(Motivo),
     Rimessa,
@@ -49,7 +55,7 @@ pub enum StatoAzione {
 
 impl StatoAzione {
     fn senza_esito(self) -> bool {
-        matches!(self, Self::Cominciata | Self::NonSiSa)
+        matches!(self, Self::Cominciata | Self::Toccata | Self::NonSiSa)
     }
 }
 
@@ -71,9 +77,12 @@ pub struct Azione {
     /// Dove sta il file, se non è in `da`.
     #[serde(default)]
     pub ora_in: Option<String>,
-    /// Lo si sta riportando in `da`: riguarda `Cominciata` e `NonSiSa`.
+    /// Lo si sta riportando in `da`: riguarda `Cominciata`, `Toccata` e `NonSiSa`.
     #[serde(default)]
     pub indietro: bool,
+    /// Se in questa mossa si è passati da [`StatoAzione::Toccata`]: senza, il file non l'ha mosso isola.
+    #[serde(default)]
+    pub toccata: bool,
     #[serde(flatten)]
     pub extra: Extra,
 }
@@ -120,13 +129,21 @@ pub struct Registro {
     prossimo: u64,
     /// L'ultima riga del file non è finita: prima della prossima si va a capo.
     a_meta: bool,
-    /// Le azioni di cui è uscito `Comincio`: il file può non essere più al suo posto.
-    toccate: HashSet<u64>,
+    /// Aggiunge in fondo al file, e torna quando è sul disco.
+    accoda: Accoda,
+}
+
+type Accoda = Box<dyn Fn(&Path, &[u8]) -> io::Result<()> + Send>;
+
+fn accoda_sul_disco(file: &Path, righe: &[u8]) -> io::Result<()> {
+    let mut file = File::options().append(true).create(true).open(file)?;
+    file.write_all(righe)?;
+    file.sync_all()
 }
 
 impl Registro {
     /// Legge il registro di `dati`, la cartella di [`cartella_dati`](super::cartella_dati), e toglie le azioni finite da più
-    /// di dodici mesi. Con un errore non si comincia nessuna azione. `ora` è in secondi Unix.
+    /// di dodici mesi, se l'orologio sembra giusto. Con un errore non si comincia nessuna azione. `ora` è in secondi Unix.
     pub fn apri(dati: &Path, ora: i64) -> io::Result<Self> {
         /// Di una riga che non si capisce, almeno il numero: non va dato a un'altra.
         #[derive(Deserialize)]
@@ -150,7 +167,10 @@ impl Registro {
                 None => azioni.push(a.clone()),
             }
         }
-        let vecchie: HashSet<u64> = azioni.iter().filter(|a| !a.stato.senza_esito() && a.quando < ora.saturating_sub(TENUTA)).map(|a| a.id).collect();
+        // Un orologio sbagliato farebbe sembrare vecchio tutto, insieme ai posti da cui rimettere i file.
+        let ultima = azioni.iter().map(|a| a.quando).max().unwrap_or(ora);
+        let credibile = (ultima..=ultima.saturating_add(SALTO)).contains(&ora);
+        let vecchie: HashSet<u64> = azioni.iter().filter(|a| credibile && !a.stato.senza_esito() && a.quando < ora.saturating_sub(TENUTA)).map(|a| a.id).collect();
         let mut a_meta = byte.last().is_some_and(|b| *b != b'\n');
         if !vecchie.is_empty() {
             let restano = righe.iter().filter(|(_, a)| a.as_ref().is_none_or(|a| !vecchie.contains(&a.id)));
@@ -161,10 +181,10 @@ impl Registro {
                 azioni.retain(|a| !vecchie.contains(&a.id));
             }
         }
-        for a in azioni.iter_mut().filter(|a| a.stato == StatoAzione::Cominciata) {
+        for a in azioni.iter_mut().filter(|a| a.stato.senza_esito()) {
             a.stato = StatoAzione::NonSiSa;
         }
-        Ok(Self { file, azioni, prossimo, a_meta, toccate: HashSet::new() })
+        Ok(Self { file, azioni, prossimo, a_meta, accoda: Box::new(accoda_sul_disco) })
     }
 
     pub fn azioni(&self) -> &[Azione] {
@@ -172,7 +192,8 @@ impl Registro {
     }
 
     /// Scrive che si stanno per fare queste azioni, e dà i loro numeri nello stesso ordine. Si ordina solo dopo un `Ok`: le
-    /// righe sono già sul disco.
+    /// righe sono già sul disco. Con un errore quelle arrivate si chiudono come mai ordinate; se non si può nemmeno quello, lo
+    /// fa [`guarda`] alla prossima apertura.
     pub fn comincia(&mut self, nuove: Vec<Nuova>, ora: i64) -> io::Result<Vec<u64>> {
         let da = self.prossimo;
         // Anche se la scrittura non riesce: qualche riga può essere arrivata sul disco.
@@ -190,10 +211,17 @@ impl Registro {
                 stato: StatoAzione::Cominciata,
                 ora_in: None,
                 indietro: false,
+                toccata: false,
                 extra: Extra::new(),
             })
             .collect();
-        self.aggiungi(&nuove)?;
+        if let Err(e) = self.aggiungi(&nuove) {
+            let mai: Vec<Azione> = nuove.into_iter().map(|a| Azione { stato: StatoAzione::Rifiutata(Motivo::NonRiuscito), ..a }).collect();
+            if self.aggiungi(&mai).is_ok() {
+                self.azioni.extend(mai);
+            }
+            return Err(e);
+        }
         let id = nuove.iter().map(|a| a.id).collect();
         self.azioni.extend(nuove);
         Ok(id)
@@ -206,24 +234,36 @@ impl Registro {
             .iter()
             .map(|id| {
                 let a = self.azioni.iter().find(|a| a.id == *id).filter(|a| a.da_rimettere().is_some())?;
-                Some(Azione { stato: StatoAzione::Cominciata, indietro: true, ..a.clone() })
+                Some(Azione { stato: StatoAzione::Cominciata, indietro: true, toccata: false, ..a.clone() })
             })
             .collect::<Option<Vec<_>>>()
             .ok_or(io::ErrorKind::InvalidInput)?;
-        self.aggiungi(&nuove)?;
+        if let Err(e) = self.aggiungi(&nuove) {
+            // Com'erano prima.
+            let prima: Vec<Azione> = self.azioni.iter().filter(|a| id.contains(&a.id)).cloned().collect();
+            let _ = self.aggiungi(&prima);
+            return Err(e);
+        }
         nuove.into_iter().for_each(|a| self.metti(a));
         Ok(())
     }
 
-    /// Segna ciò che ha detto il processo delle azioni di una cominciata; tutto il resto non cambia niente. Con un errore
-    /// l'esito vale finché isola è aperta, poi torna [`StatoAzione::NonSiSa`].
+    /// Segna ciò che ha detto il processo delle azioni di una cominciata; tutto il resto non cambia niente.
+    ///
+    /// Per `Comincio` la conferma si manda **solo dopo un `Ok`**, quando [`StatoAzione::Toccata`] è sul disco; con un errore si
+    /// chiude lo stdin, e il file non si tocca. Per gli altri, con un errore l'esito vale finché isola è aperta, poi torna
+    /// [`StatoAzione::NonSiSa`].
     pub fn esito(&mut self, id: u64, evento: &EventoAzione) -> io::Result<()> {
-        let Some(a) = self.azioni.iter().find(|a| a.id == id && a.stato == StatoAzione::Cominciata) else { return Ok(()) };
+        let Some(a) = self.azioni.iter().find(|a| a.id == id && matches!(a.stato, StatoAzione::Cominciata | StatoAzione::Toccata)) else { return Ok(()) };
         let mut a = a.clone();
         match evento {
             EventoAzione::Pronto { .. } | EventoAzione::Finito => return Ok(()),
-            EventoAzione::Comincio { .. } => {
-                self.toccate.insert(id);
+            EventoAzione::Comincio { impronta, .. } => {
+                a.stato = StatoAzione::Toccata;
+                a.toccata = true;
+                a.impronta = impronta.clone().unwrap_or(a.impronta);
+                self.aggiungi(std::slice::from_ref(&a))?;
+                self.metti(a);
                 return Ok(());
             }
             EventoAzione::Fatto { ora_in, impronta, .. } => {
@@ -231,6 +271,8 @@ impl Registro {
                 a.ora_in = Some(ora_in.clone()).filter(|p| *p != a.da);
                 a.impronta = impronta.clone();
             }
+            // Non si sa dov'è: nessun motivo dice che è al suo posto.
+            EventoAzione::Rifiutato { perso: true, .. } => a.stato = StatoAzione::NonSiSa,
             // Non è più dov'era, e là può esserci altro: vale solo ciò che si è misurato.
             EventoAzione::Rifiutato { motivo, ora_in: Some(ora_in), impronta, byte, .. } => {
                 a.stato = StatoAzione::Rifiutata(*motivo);
@@ -241,18 +283,18 @@ impl Registro {
                 a.stato = StatoAzione::Rifiutata(Motivo::EliminatoPerSempre);
                 a.ora_in = None;
             }
-            EventoAzione::Rifiutato { motivo: Motivo::NonRiuscito, .. } if self.toccate.contains(&id) => a.stato = StatoAzione::NonSiSa,
+            EventoAzione::Rifiutato { motivo: Motivo::NonRiuscito, .. } if a.toccata => a.stato = StatoAzione::NonSiSa,
             EventoAzione::Rifiutato { motivo, .. } => a.stato = ferma(&a, *motivo),
         }
         self.cambia(a)
     }
 
     /// Il processo delle azioni è finito e se n'è letto tutto lo stdout. Di quelle ancora senza esito, chi non ha dato nemmeno
-    /// `Comincio` non è stata toccata; delle altre non si sa.
+    /// `Comincio`, o non ha avuto la conferma, non è stata toccata; delle altre non si sa.
     pub fn finito(&mut self, id: &[u64]) -> io::Result<()> {
         let mut esito = Ok(());
-        for a in self.azioni.clone().into_iter().filter(|a| id.contains(&a.id) && a.stato == StatoAzione::Cominciata) {
-            let stato = if self.toccate.contains(&a.id) { StatoAzione::NonSiSa } else { ferma(&a, Motivo::NonRiuscito) };
+        for a in self.azioni.clone().into_iter().filter(|a| id.contains(&a.id) && a.stato.senza_esito() && a.stato != StatoAzione::NonSiSa) {
+            let stato = if a.toccata { StatoAzione::NonSiSa } else { ferma(&a, Motivo::NonRiuscito) };
             esito = esito.and(self.cambia(Azione { stato, ..a }));
         }
         esito
@@ -261,6 +303,10 @@ impl Registro {
     /// Scioglie un'azione [`StatoAzione::NonSiSa`] con ciò che ha visto [`guarda`]. Se intanto è cambiata non fa niente.
     pub fn verificata(&mut self, id: u64, dove: Dove) -> io::Result<()> {
         let Some(mut a) = self.azioni.iter().find(|a| a.id == id && a.stato == StatoAzione::NonSiSa).cloned() else { return Ok(()) };
+        // Il file si è mosso, ma isola non aveva il permesso: non è stata lei.
+        if !a.toccata && (dove == Dove::Altrove) != a.indietro {
+            return Ok(());
+        }
         (a.stato, a.ora_in) = match (dove, a.indietro) {
             (Dove::AlSuoPosto, false) => (StatoAzione::Rifiutata(Motivo::NonRiuscito), None),
             (Dove::AlSuoPosto, true) => (StatoAzione::Rimessa, None),
@@ -272,7 +318,6 @@ impl Registro {
 
     fn cambia(&mut self, mut a: Azione) -> io::Result<()> {
         a.indietro &= a.stato.senza_esito();
-        self.toccate.remove(&a.id);
         let scritta = self.aggiungi(std::slice::from_ref(&a));
         self.metti(a);
         scritta
@@ -294,11 +339,9 @@ impl Registro {
             serde_json::to_writer(&mut righe, a).map_err(|_| io::ErrorKind::InvalidData)?;
             righe.push(b'\n');
         }
-        let mut file = File::options().append(true).create(true).open(&self.file)?;
         // Finché non si sa che è andata, l'ultima riga può essere a metà.
         self.a_meta = true;
-        file.write_all(&righe)?;
-        file.sync_all()?;
+        (self.accoda)(&self.file, &righe)?;
         self.a_meta = false;
         Ok(())
     }
@@ -319,28 +362,45 @@ pub enum Dove {
 }
 
 /// Guarda dov'è il file di un'azione [`StatoAzione::NonSiSa`], dalla dimensione e dall'impronta. `None` = non basta: è in
-/// tutti e due i posti, in nessuno, non se ne sa l'impronta, non si legge o qualcuno lo tiene aperto. Legge tutto il file: va
-/// chiamata fuori dal thread dell'interfaccia, e mai con un processo delle azioni avviato da isola ancora in corso.
+/// tutti e due i posti, in nessuno, non se ne sa l'impronta, non si legge o qualcuno lo tiene aperto. Che si sia mosso lo dice
+/// solo se dov'era non c'è più niente.
+///
+/// Se non si era arrivati a [`StatoAzione::Toccata`] non si è mosso niente: basta che sia ancora dov'era, e il posto dove
+/// doveva andare non si guarda, perché una copia uguale può esserci già da prima. Se dov'era non c'è più, resta `None`: non è
+/// stata isola.
+///
+/// Legge tutto il file: va chiamata fuori dal thread dell'interfaccia, e mai con un processo delle azioni avviato da isola
+/// ancora in corso.
 pub fn guarda(a: &Azione, s: &dyn Sistema, c: &dyn Controllo) -> Option<Dove> {
+    let altrove = if a.indietro { a.ora_in.as_deref()? } else { &a.a };
+    // Da dove parte e dove arriva questa mossa.
+    let (partenza, arrivo) = if a.indietro { (altrove, a.da.as_str()) } else { (a.da.as_str(), altrove) };
+    let (fermo, mosso) = if a.indietro { (Dove::Altrove, Dove::AlSuoPosto) } else { (Dove::AlSuoPosto, Dove::Altrove) };
+    let qui = cerca(partenza, a, s, c);
+    if !a.toccata {
+        return (qui == Trovata::Si).then_some(fermo);
+    }
     if a.impronta.is_empty() {
         return None;
     }
-    let altrove = if a.indietro { a.ora_in.as_deref()? } else { &a.a };
-    let la = if altrove.is_empty() { Trovata::No } else { cerca(altrove, a, s, c) };
-    match (cerca(&a.da, a, s, c), la) {
-        (Trovata::Si, Trovata::No) => Some(Dove::AlSuoPosto),
-        (Trovata::No, Trovata::Si) => Some(Dove::Altrove),
+    let la = if arrivo.is_empty() { Trovata::Niente } else { cerca(arrivo, a, s, c) };
+    match (qui, la) {
+        (Trovata::Si, Trovata::Niente | Trovata::Altro) => Some(fermo),
+        (Trovata::Niente, Trovata::Si) => Some(mosso),
         _ => None,
     }
 }
 
+#[derive(PartialEq, Eq)]
 enum Trovata {
     Si,
-    /// Lì non c'è niente, o c'è un altro file.
-    No,
+    Niente,
+    /// C'è qualcos'altro.
+    Altro,
     NonSiSa,
 }
 
+/// Se lì c'è il file dell'azione. Senza impronta basta la dimensione.
 fn cerca(percorso: &str, a: &Azione, s: &dyn Sistema, c: &dyn Controllo) -> Trovata {
     let l = s.luoghi();
     let p = Path::new(percorso);
@@ -350,18 +410,18 @@ fn cerca(percorso: &str, a: &Azione, s: &dyn Sistema, c: &dyn Controllo) -> Trov
     }
     match (l.esiste)(p) {
         Ok(true) => {}
-        Ok(false) => return Trovata::No,
+        Ok(false) => return Trovata::Niente,
         Err(_) => return Trovata::NonSiSa,
     }
     let Ok(m) = fs::symlink_metadata(p) else { return Trovata::NonSiSa };
     if !m.is_file() || m.len() != a.byte {
-        return Trovata::No;
+        return Trovata::Altro;
     }
     let Ok(modificato) = m.modified() else { return Trovata::NonSiSa };
     let t = Trovato { percorso: p.to_owned(), byte: a.byte, modificato, nuvola: Nuvola::No, nascosto: false };
     let Lettura::Fatta(i) = completa(&t, c) else { return Trovata::NonSiSa };
-    if esadecimale(&i) != a.impronta {
-        return Trovata::No;
+    if !a.impronta.is_empty() && esadecimale(&i) != a.impronta {
+        return Trovata::Altro;
     }
     // Un processo delle azioni rimasto da prima finisce il file che ha in mano, e lo tiene aperto.
     if File::options().read(true).share_mode(0).open(p).is_err() {
@@ -405,10 +465,10 @@ mod tests {
     }
 
     fn rifiutato(motivo: Motivo) -> EventoAzione {
-        EventoAzione::Rifiutato { indice: 0, motivo, ora_in: None, impronta: None, byte: None }
+        EventoAzione::Rifiutato { indice: 0, motivo, ora_in: None, impronta: None, byte: None, perso: false }
     }
 
-    const COMINCIO: EventoAzione = EventoAzione::Comincio { indice: 0 };
+    const COMINCIO: EventoAzione = EventoAzione::Comincio { indice: 0, impronta: None };
     const CESTINATO: &str = r"C:\$Recycle.Bin\S-1-5-21-0\$RABCDEF.txt";
 
     #[test]
@@ -484,15 +544,23 @@ mod tests {
         let b = Banco::nuovo();
         b.cartella("da");
         b.cartella("a");
-        // Quali posti hanno il file, e che cosa se ne deve capire. `x` = lì ce n'è un altro, della stessa misura.
-        for (da, a, atteso) in [
-            ("si", "no", Some(StatoAzione::Rifiutata(Motivo::NonRiuscito))),
-            ("si", "x", Some(StatoAzione::Rifiutata(Motivo::NonRiuscito))),
-            ("no", "si", Some(StatoAzione::Fatta)),
-            ("x", "si", Some(StatoAzione::Fatta)),
-            ("si", "si", None),
-            ("no", "no", None),
-            ("x", "x", None),
+        const MAI: Option<StatoAzione> = Some(StatoAzione::Rifiutata(Motivo::NonRiuscito));
+        // Se si era arrivati a `Toccata`, quali posti hanno il file, e che cosa se ne deve capire. `x` = lì ce n'è un altro,
+        // della stessa misura.
+        for (toccata, da, a, atteso) in [
+            (true, "si", "no", MAI),
+            (true, "si", "x", MAI),
+            (true, "no", "si", Some(StatoAzione::Fatta)),
+            (true, "x", "si", None),
+            (true, "si", "si", None),
+            (true, "no", "no", None),
+            (true, "x", "x", None),
+            // Mai avvenuta, qualunque cosa ci sia dall'altra parte; se da qui è sparito, non è stato isola.
+            (false, "si", "no", MAI),
+            (false, "si", "si", MAI),
+            (false, "no", "si", None),
+            (false, "x", "si", None),
+            (false, "no", "no", None),
         ] {
             let _ = fs::remove_file(b.dati().join(FILE));
             let (qui, la) = (b.percorso("da/f.txt"), b.percorso("a/f.txt"));
@@ -502,16 +570,20 @@ mod tests {
                     fs::write(dove, if che_cosa == "si" { "prova" } else { "altro" }).unwrap();
                 }
             }
-            apri(&b).comincia(vec![nuova(&qui, &la)], ORA).unwrap();
+            let mut r = apri(&b);
+            let id = r.comincia(vec![nuova(&qui, &la)], ORA).unwrap()[0];
+            if toccata {
+                r.esito(id, &COMINCIO).unwrap();
+            }
             // Isola si è fermata lì; alla riapertura non si sa.
             let mut r = apri(&b);
-            let id = r.azioni()[0].id;
             assert_eq!(r.azioni()[0].stato, StatoAzione::NonSiSa);
             let dove = guarda(&r.azioni()[0], &b, &Sempre);
             if let Some(dove) = dove {
                 r.verificata(id, dove).unwrap();
             }
-            assert_eq!(r.azioni()[0].stato, atteso.unwrap_or(StatoAzione::NonSiSa), "{da} {a}");
+            assert_eq!(r.azioni()[0].stato, atteso.unwrap_or(StatoAzione::NonSiSa), "{toccata} {da} {a}");
+            assert!(atteso != MAI || r.azioni()[0].da_rimettere().is_none());
             assert_eq!(r.azioni()[0].ora_in, (atteso == Some(StatoAzione::Fatta)).then_some(la));
             assert_eq!(apri(&b).azioni(), r.azioni());
             assert!(Path::new(&qui).exists() == (da != "no"), "guardare non tocca niente");
@@ -527,7 +599,7 @@ mod tests {
         fs::write(&qui, "prova").unwrap();
         let mut r = apri(&b);
         r.comincia(vec![nuova(&qui, "")], ORA).unwrap();
-        let a = r.azioni()[0].clone();
+        let a = Azione { toccata: true, ..r.azioni()[0].clone() };
         assert_eq!(guarda(&a, &b, &Sempre), Some(Dove::AlSuoPosto));
         assert_eq!(guarda(&Azione { impronta: String::new(), ..a.clone() }, &b, &Sempre), None);
         for in_rete in [r"R:\f.txt", r"\\server\f.txt", "f.txt"] {
@@ -547,7 +619,7 @@ mod tests {
         let b = Banco::nuovo();
         let mut r = apri(&b);
         let id = r.comincia(vec![nuova(r"C:\a", ""), nuova(r"C:\b", "")], ORA).unwrap();
-        let altrove = |impronta: Option<&str>, byte| EventoAzione::Rifiutato { indice: 0, motivo: Motivo::Cambiato, ora_in: Some(CESTINATO.into()), impronta: impronta.map(Into::into), byte };
+        let altrove = |impronta: Option<&str>, byte| EventoAzione::Rifiutato { indice: 0, motivo: Motivo::Cambiato, ora_in: Some(CESTINATO.into()), impronta: impronta.map(Into::into), byte, perso: false };
         r.esito(id[0], &altrove(Some("f00d"), Some(9))).unwrap();
         r.esito(id[1], &altrove(None, None)).unwrap();
         let r = apri(&b);
@@ -599,6 +671,9 @@ mod tests {
             r.esito(id, &fatto(&la)).unwrap();
             r.comincia_a_rimettere(&[id]).unwrap();
             fs::write(b.percorso(nome), "prova").unwrap();
+            // Senza il permesso di toccarlo, è ancora dov'era finito; se è in `da`, non ce l'ha riportato isola.
+            assert_eq!(guarda(apri(&b).azioni().last().unwrap(), &b, &Sempre), resta.then_some(Dove::Altrove));
+            r.esito(id, &COMINCIO).unwrap();
             let mut r = apri(&b);
             let dove = guarda(r.azioni().last().unwrap(), &b, &Sempre).unwrap();
             r.verificata(id, dove).unwrap();
@@ -606,6 +681,128 @@ mod tests {
             assert_eq!((a.stato, a.ora_in.is_some(), a.indietro), (stato, resta, false));
             fs::remove_file(b.percorso(nome)).unwrap();
         }
+    }
+
+    /// `Toccata` è sul disco, con l'impronta, prima che parta il permesso; se non si riesce a scrivere, il permesso non parte.
+    #[test]
+    fn toccata_scritta_prima_del_permesso() {
+        let b = Banco::nuovo();
+        b.cartella("da");
+        let qui = b.percorso("da/setup.exe");
+        fs::write(&qui, "prova").unwrap();
+        let mut r = apri(&b);
+        // Un installer: l'impronta non la dà il motore.
+        let nuova = || Nuova { genere: Genere::Installer, impronta: String::new(), ..nuova(&qui, "") };
+        let id = r.comincia(vec![nuova(), nuova()], ORA).unwrap();
+        let comincio = EventoAzione::Comincio { indice: 0, impronta: Some(IMPRONTA.into()) };
+        r.esito(id[0], &comincio).unwrap();
+        let ultima: Azione = serde_json::from_str(testo(&b).lines().last().unwrap()).unwrap();
+        assert_eq!((ultima.id, ultima.stato, ultima.toccata, ultima.impronta.as_str()), (id[0], StatoAzione::Toccata, true, IMPRONTA));
+        let guarda_tutte = |r: &Registro| r.azioni().iter().map(|a| guarda(a, &b, &Sempre)).collect::<Vec<_>>();
+        assert_eq!(guarda_tutte(&apri(&b)), [Some(Dove::AlSuoPosto); 2]);
+        fs::write(&qui, "altro").unwrap();
+        assert_eq!(guarda_tutte(&apri(&b))[0], None, "con l'impronta si vede che è un altro");
+        r.accoda = Box::new(|_, _| Err(io::ErrorKind::StorageFull.into()));
+        assert!(r.esito(id[1], &comincio).is_err());
+    }
+
+    /// Senza il permesso di toccarlo, nemmeno chi dice che il file si è mosso fa passare l'azione per avvenuta.
+    #[test]
+    fn mai_toccata_mai_avvenuta() {
+        let b = Banco::nuovo();
+        let mut r = apri(&b);
+        let id = r.comincia(vec![nuova(r"C:\a", r"C:\b"), nuova(r"C:\c", "")], ORA).unwrap();
+        r.esito(id[1], &fatto(CESTINATO)).unwrap();
+        r.comincia_a_rimettere(&id[1..]).unwrap();
+        let mut r = apri(&b);
+        r.verificata(id[0], Dove::Altrove).unwrap();
+        r.verificata(id[1], Dove::AlSuoPosto).unwrap();
+        assert!(r.azioni().iter().all(|a| a.stato == StatoAzione::NonSiSa), "{:?}", r.azioni());
+        r.verificata(id[0], Dove::AlSuoPosto).unwrap();
+        r.verificata(id[1], Dove::Altrove).unwrap();
+        assert_eq!(r.azioni().iter().map(|a| a.stato).collect::<Vec<_>>(), [StatoAzione::Rifiutata(Motivo::NonRiuscito), StatoAzione::Fatta]);
+    }
+
+    /// Perso di vista non è «al suo posto», qualunque sia il motivo.
+    #[test]
+    fn perso_di_vista() {
+        for motivo in [Motivo::InUso, Motivo::Cambiato, Motivo::NonRiuscito, Motivo::EliminatoPerSempre] {
+            for indietro in [false, true] {
+                let b = Banco::nuovo();
+                let mut r = apri(&b);
+                let id = r.comincia(vec![nuova(r"C:\a", "")], ORA).unwrap()[0];
+                r.esito(id, &COMINCIO).unwrap();
+                if indietro {
+                    r.esito(id, &fatto(CESTINATO)).unwrap();
+                    r.comincia_a_rimettere(&[id]).unwrap();
+                    r.esito(id, &COMINCIO).unwrap();
+                }
+                r.esito(id, &EventoAzione::Rifiutato { indice: 0, motivo, ora_in: None, impronta: None, byte: None, perso: true }).unwrap();
+                let a = &r.azioni()[0];
+                assert_eq!((a.stato, a.da_rimettere()), (StatoAzione::NonSiSa, None), "{motivo:?} {indietro}");
+                assert_eq!(apri(&b).azioni()[0], *a);
+            }
+        }
+    }
+
+    /// Il disco si riempie a metà di `comincia`: le righe arrivate si chiudono, e se non si può ci pensa la ripresa.
+    #[test]
+    fn comincia_fallita_a_meta() {
+        for guasti in [1, 2] {
+            let b = Banco::nuovo();
+            b.cartella("da");
+            let nuove = ["uno", "due"].map(|n| {
+                let p = b.percorso(&format!("da/{n}"));
+                fs::write(&p, "prova").unwrap();
+                nuova(&p, "")
+            });
+            let mut r = apri(&b);
+            let restano = std::sync::Mutex::new(guasti);
+            r.accoda = Box::new(move |file, righe| {
+                let mut restano = restano.lock().unwrap();
+                if *restano == 0 {
+                    return accoda_sul_disco(file, righe);
+                }
+                *restano -= 1;
+                // La prima riga intera e un pezzo della seconda.
+                let fine = righe.iter().position(|b| *b == b'\n').unwrap() + 9;
+                accoda_sul_disco(file, &righe[..fine])?;
+                Err(io::ErrorKind::StorageFull.into())
+            });
+            assert!(r.comincia(nuove.into(), ORA).is_err());
+            assert!(r.azioni().iter().all(|a| !a.stato.senza_esito()));
+            let mut r = apri(&b);
+            let id: Vec<u64> = r.azioni().iter().map(|a| a.id).collect();
+            if guasti == 2 {
+                for id in &id {
+                    let a = r.azioni().iter().find(|a| a.id == *id).unwrap();
+                    let dove = guarda(a, &b, &Sempre).unwrap();
+                    r.verificata(*id, dove).unwrap();
+                }
+            }
+            assert!(!r.azioni().is_empty());
+            assert!(r.azioni().iter().all(|a| a.stato == StatoAzione::Rifiutata(Motivo::NonRiuscito)), "{:?}", r.azioni());
+        }
+    }
+
+    /// Lo stesso con `comincia_a_rimettere`: il file resta «altrove», e si può riprovare.
+    #[test]
+    fn rimettere_fallita_a_meta() {
+        let b = Banco::nuovo();
+        let mut r = apri(&b);
+        let id = r.comincia(vec![nuova(r"C:\a", "")], ORA).unwrap()[0];
+        r.esito(id, &fatto(CESTINATO)).unwrap();
+        let guasto = std::sync::atomic::AtomicBool::new(true);
+        r.accoda = Box::new(move |file, righe| {
+            accoda_sul_disco(file, righe)?;
+            if guasto.swap(false, std::sync::atomic::Ordering::SeqCst) { Err(io::ErrorKind::StorageFull.into()) } else { Ok(()) }
+        });
+        assert!(r.comincia_a_rimettere(&[id]).is_err());
+        for r in [&r, &apri(&b)] {
+            assert_eq!(r.azioni()[0].stato, StatoAzione::Fatta);
+            assert!(r.azioni()[0].da_rimettere().is_some());
+        }
+        r.comincia_a_rimettere(&[id]).unwrap();
     }
 
     /// Il processo è finito senza dire tutto.
@@ -637,21 +834,39 @@ mod tests {
         r.finito(&id[2..]).unwrap();
         let recente = r.comincia(vec![nuova(r"C:\recente", "")], ORA - 365 * GIORNO).unwrap()[0];
         r.esito(recente, &fatto(CESTINATO)).unwrap();
+        // L'orologio è avanti di oltre sessanta giorni, o indietro, rispetto all'ultima riga: non si toglie niente.
+        let prima = testo(&b);
+        for ora in [ORA, ORA + 400 * GIORNO, vecchio] {
+            assert_eq!((Registro::apri(&b.dati(), ora).unwrap().azioni().len(), testo(&b) == prima), (4, true));
+        }
+        let ultima = r.comincia(vec![nuova(r"C:\ultima", "")], ORA - 60 * GIORNO).unwrap()[0];
         fs::write(b.dati().join(FILE), format!("{}non si legge\n", testo(&b))).unwrap();
         // Se non si può riscrivere, non si perde niente.
         let tmp = b.dati().join(format!("{FILE}.tmp"));
         fs::create_dir(&tmp).unwrap();
         let prima = testo(&b);
-        assert_eq!(apri(&b).azioni().len(), 4);
+        assert_eq!(apri(&b).azioni().len(), 5);
         assert_eq!(testo(&b), prima);
         fs::remove_dir(&tmp).unwrap();
         let r = apri(&b);
-        assert_eq!(r.azioni().iter().map(|a| a.id).collect::<Vec<_>>(), [id[1], id[2], recente]);
+        assert_eq!(r.azioni().iter().map(|a| a.id).collect::<Vec<_>>(), [id[1], id[2], recente, ultima]);
         assert!(!testo(&b).contains("finita") && testo(&b).contains("non si legge"));
         assert_eq!(testo(&b).lines().filter(|l| l.contains("recente")).count(), 2, "tutta la sua storia");
         assert_eq!(nomi(&b.dati()), [FILE], "nessun temporaneo");
         // Con l'orologio indietro non si butta niente.
-        assert_eq!(Registro::apri(&b.dati(), 0).unwrap().azioni().len(), 3);
+        assert_eq!(Registro::apri(&b.dati(), 0).unwrap().azioni().len(), 4);
+    }
+
+    /// L'orologio è tornato indietro di poco: ciò che sembra vecchio lo è per un'ora in cui non si può credere.
+    #[test]
+    fn orologio_indietro_non_si_pulisce() {
+        let b = Banco::nuovo();
+        let mut r = apri(&b);
+        let id = r.comincia(vec![nuova(r"C:\a", "")], ORA - 400 * GIORNO).unwrap()[0];
+        r.esito(id, &fatto(CESTINATO)).unwrap();
+        r.comincia(vec![nuova(r"C:\b", "")], ORA).unwrap();
+        let restano = |ora| Registro::apri(&b.dati(), ora).unwrap().azioni().len();
+        assert_eq!((restano(ORA - 1), restano(ORA)), (2, 1));
     }
 
     #[test]

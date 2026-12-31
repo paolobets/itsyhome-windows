@@ -1,5 +1,5 @@
-//! Un ordine, un file alla volta: controlli, `Comincio`, azione, esito. Il file resta aperto dal primo controllo alla fine,
-//! e se qualcosa non torna non si tocca.
+//! Un ordine, un file alla volta: controlli, `Comincio`, conferma, di nuovo i controlli legati al posto, azione, esito. Il
+//! file resta aperto dal primo controllo alla fine, e se qualcosa non torna non si tocca.
 
 use std::path::{Path, PathBuf};
 
@@ -9,7 +9,7 @@ use disco_protocollo::Richiesta;
 
 use crate::cestino;
 use crate::ciclo::Canale;
-use crate::controlli::{filo, prendi_da_rimettere, prendi_provato, Ambiente, Presa, Preso, Rifiuto};
+use crate::controlli::{ancora_permesso, filo, prendi_da_rimettere, prendi_provato, si_riprende_da, Ambiente, Presa, Preso, Rifiuto};
 use crate::luogo::arrivo;
 use crate::shell::Mossa;
 use crate::sposta;
@@ -40,10 +40,10 @@ type Esito = Result<(PathBuf, String), Fermo>;
 pub(crate) fn esegui(ordine: &Ordine, a: &Ambiente, canale: &mut Canale<'_>) -> bool {
     match ordine {
         Ordine::Cestina { genere: GenereLotto::Doppioni, lotto } if !sono_doppioni(lotto) => canale.rifiuta_da(0, lotto.file.len(), Motivo::Cambiato),
-        Ordine::Cestina { lotto, .. } => un_lotto(a, lotto, canale, Presa::Cestino, &|preso, i, canale| cestina(a, preso, i, canale)),
+        Ordine::Cestina { lotto, .. } => un_lotto(a, lotto, canale, Presa::Cestino, &|preso, i, canale, ancora| cestina(a, preso, i, canale, ancora)),
         Ordine::Sposta { lotto, dove } => {
             let dove = Path::new(dove);
-            un_lotto(a, lotto, canale, Presa::Sposta, &|preso, i, canale| in_cartella(a, &lotto.perimetro, preso, dove, i, canale))
+            un_lotto(a, lotto, canale, Presa::Sposta, &|preso, i, canale, ancora| in_cartella(a, &lotto.perimetro, preso, dove, i, canale, ancora))
         }
         Ordine::Rimetti { voci, perimetro } => uno_per_volta(voci, canale, &|voce, i, canale| rimetti(a, perimetro, voce, i, canale)),
     }
@@ -55,8 +55,12 @@ fn sono_doppioni(l: &Lotto) -> bool {
     resta.impronta.is_some() && l.file.iter().all(|f| f.impronta == resta.impronta && f.byte == resta.byte)
 }
 
-/// Un'azione sola su un file già controllato: `Comincio`, e poi lo sposta.
-type Azione<'a> = &'a dyn Fn(Preso, usize, &mut Canale<'_>) -> Esito;
+/// Se il file è ancora da toccare, chiesto dopo la conferma.
+type Ancora<'a> = &'a dyn Fn(&Preso) -> Result<(), Motivo>;
+
+/// Un'azione sola su un file già controllato: `Comincio`, la conferma, i controlli che nell'attesa possono essere cambiati, e
+/// poi lo sposta.
+type Azione<'a> = &'a dyn Fn(Preso, usize, &mut Canale<'_>, Ancora<'_>) -> Esito;
 
 fn un_lotto(a: &Ambiente, l: &Lotto, canale: &mut Canale<'_>, presa: Presa, agisci: Azione<'_>) -> bool {
     // Resta aperto fino in fondo: nessuno lo può scrivere, spostare né eliminare.
@@ -64,13 +68,12 @@ fn un_lotto(a: &Ambiente, l: &Lotto, canale: &mut Canale<'_>, presa: Presa, agis
         Ok(r) => r,
         Err(m) => return canale.rifiuta_da(0, l.file.len(), m),
     };
+    let e_lei = || resta.as_ref().map_or(Ok(()), Preso::ancora_lui);
     let non_lui = resta.as_ref().map(|r| r.stato.identita);
     uno_per_volta(&l.file, canale, &|prova, i, canale| {
         let preso = prendi_provato(a, &l.perimetro, prova, presa, non_lui)?;
-        if let Some(r) = &resta {
-            r.ancora_lui()?;
-        }
-        agisci(preso, i, canale)
+        e_lei()?;
+        agisci(preso, i, canale, &|preso| ancora_permesso(a, &l.perimetro, preso).and_then(|()| e_lei()))
     })
 }
 
@@ -85,7 +88,7 @@ fn uno_per_volta<T>(voci: &[T], canale: &mut Canale<'_>, fai: &dyn Fn(&T, usize,
             Err(Fermo::No(r)) => {
                 let ora_in = r.ora_in.map(|p| p.to_string_lossy().into_owned());
                 let (byte, impronta) = r.misura.unzip();
-                canale.scrivi(&EventoAzione::Rifiutato { indice, motivo: r.motivo, ora_in, impronta, byte });
+                canale.scrivi(&EventoAzione::Rifiutato { indice, motivo: r.motivo, ora_in, impronta, byte, perso: r.perso });
                 // Il Cestino non ha fatto ciò che prometteva, o il file non si trova più: gli altri non si toccano.
                 if r.motivo == Motivo::EliminatoPerSempre {
                     return canale.rifiuta_da(i + 1, voci.len(), Motivo::SenzaCestino);
@@ -100,15 +103,19 @@ fn uno_per_volta<T>(voci: &[T], canale: &mut Canale<'_>, fai: &dyn Fn(&T, usize,
     true
 }
 
-fn comincio(canale: &mut Canale<'_>, i: usize) -> Result<(), Fermo> {
-    if canale.comincio(i) { Ok(()) } else { Err(Fermo::Smetti) }
+/// Da quando torna, isola ha scritto che questo file si può toccare.
+fn comincio(canale: &mut Canale<'_>, i: usize, preso: &Preso) -> Result<(), Fermo> {
+    if canale.comincio(i, &preso.impronta) { Ok(()) } else { Err(Fermo::Smetti) }
 }
 
-fn cestina(a: &Ambiente, mut preso: Preso, i: usize, canale: &mut Canale<'_>) -> Esito {
+fn cestina(a: &Ambiente, mut preso: Preso, i: usize, canale: &mut Canale<'_>, ancora: Ancora<'_>) -> Esito {
     let p = preso.com_era.percorso.clone();
     (a.posto)(&p, preso.com_era.byte)?;
+    comincio(canale, i, &preso)?;
+    ancora(&preso)?;
+    (a.posto)(&p, preso.com_era.byte)?;
+    // Per ultimo: finché si aspetta, il file non lo può muovere nessuno.
     preso.allenta()?;
-    comincio(canale, i)?;
     let ora = cestino::con_la_shell(&mut preso, Mossa::Cestina, &|atteso| a.shell.cestina(&p, atteso), &|ora| cestino::nel_cestino(a, ora))?;
     cestino::riguarda(&preso, &ora, true)?;
     Ok((ora, preso.impronta))
@@ -128,10 +135,12 @@ fn si_puo_mettere(a: &Ambiente, r: &Richiesta, preso: &Preso, cartella: &Path, v
     }
 }
 
-fn in_cartella(a: &Ambiente, r: &Richiesta, preso: Preso, dove: &Path, i: usize, canale: &mut Canale<'_>) -> Esito {
+fn in_cartella(a: &Ambiente, r: &Richiesta, preso: Preso, dove: &Path, i: usize, canale: &mut Canale<'_>, ancora: Ancora<'_>) -> Esito {
     let nome = preso.com_era.percorso.file_name().ok_or(Motivo::FuoriPerimetro)?;
     si_puo_mettere(a, r, &preso, dove, &dove.join(nome))?;
-    comincio(canale, i)?;
+    comincio(canale, i, &preso)?;
+    ancora(&preso)?;
+    si_puo_mettere(a, r, &preso, dove, &dove.join(nome))?;
     let cartella = sposta::prepara(a, r, dove)?;
     let ora = sposta::sposta(&preso.file, &preso.com_era.percorso, &cartella.dove.join(nome))?;
     Ok((ora, preso.impronta))
@@ -142,10 +151,13 @@ fn rimetti(a: &Ambiente, r: &Richiesta, voce: &DaRimettere, i: usize, canale: &m
     let (Some(_), Some(dove), Some(nome)) = (componenti(era), era.parent(), era.file_name()) else { return Err(Motivo::FuoriPerimetro.into()) };
     let mut preso = prendi_da_rimettere(a, ora, voce.byte, &voce.impronta, voce.nel_cestino, r)?;
     si_puo_mettere(a, r, &preso, dove, era)?;
+    comincio(canale, i, &preso)?;
+    si_riprende_da(a, ora, voce.nel_cestino, r)?;
+    preso.ancora_lui()?;
+    si_puo_mettere(a, r, &preso, dove, era)?;
     if voce.nel_cestino {
         preso.allenta()?;
     }
-    comincio(canale, i)?;
     let cartella = sposta::prepara(a, r, dove)?;
     let verso = cartella.dove.join(nome);
     let arrivato = if voce.nel_cestino {

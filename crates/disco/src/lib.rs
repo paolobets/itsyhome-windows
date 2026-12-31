@@ -177,6 +177,9 @@ mod sorgente {
         "soft_link", "symlink", "symlink_file", "symlink_dir", "junction_point", "set_len", "set_permissions", "set_times", "set_modified", "set_accessed",
         "set_readonly", "access_mode", "custom_flags", "CreateFile*", "CreateDirectory*", "CreateHardLink*", "CreateSymbolicLink*", "DeleteFile*", "RemoveDirectory*",
         "MoveFile*", "CopyFile*", "ReplaceFile*", "WriteFile*", "SHFileOperation*", "IFileOperation", "SetFile*", "SetEndOfFile", "DeviceIoControl",
+        // Il Cestino intero, e i file visti da WinRT.
+        "SHEmptyRecycleBin*", "DeleteAsync*", "MoveAsync*", "MoveOverload*", "MoveAndReplaceAsync*", "RenameAsync*", "CopyAsync*", "CopyOverload*",
+        "CopyAndReplaceAsync*",
         "GENERIC_WRITE", "GENERIC_ALL", "FILE_WRITE_*", "FILE_APPEND_DATA", "FILE_FLAG_DELETE_ON_CLOSE",
     ];
 
@@ -404,10 +407,10 @@ mod sorgente {
     const IN_ISOLA: &[(&str, &[(&str, usize)])] = &[
         // La cartella dei dati.
         ("assistente/src/agente_disco/mod.rs", &[("create*", 1)]),
-        // `disco.json` e la confermata; il file di prova, che si toglie da solo.
+        // `disco.json` e la confermata; la copia di una rovinata, sempre un file nuovo; il file di prova, che si toglie da solo.
         (
             "assistente/src/agente_disco/config.rs",
-            &[("scrivi_atomico", 3), (".write(", 1), ("create*", 1), ("access_mode", 1), ("GENERIC_WRITE", 2), ("custom_flags", 1), ("FILE_FLAG_DELETE_ON_CLOSE", 1)],
+            &[("scrivi_atomico", 3), (".write(", 1), ("create*", 2), ("access_mode", 1), ("GENERIC_WRITE", 2), ("custom_flags", 1), ("FILE_FLAG_DELETE_ON_CLOSE", 1)],
         ),
         // Una riga in fondo, e la pulizia dei dodici mesi.
         ("assistente/src/agente_disco/registro.rs", &[("scrivi_atomico", 2), (".append(", 1), ("create*", 1)]),
@@ -438,7 +441,7 @@ mod sorgente {
             assert_eq!(fuori_regola(nome, testo), [], "{nome}");
         }
         // Il controllo vede davvero, anche in un file nuovo e anche dove qualcosa è ammesso.
-        for vietata in ["std::fs::remove_file(p)", "fs::rename(a, b)", "fs::copy(a, b)", "scrivi_atomico(p, b)", "disco_azioni::esegui(a, b)", "Command::new(a)"] {
+        for vietata in ["std::fs::remove_file(p)", "fs::rename(a, b)", "fs::copy(a, b)", "scrivi_atomico(p, b)", "disco_azioni::esegui(a, b)", "Command::new(a)", "std::process::Command::new(a)", "SHEmptyRecycleBinW(a, b, c)", "f.DeleteAsync()", "f.DeleteAsyncOverloadDefaultOptions()", "f.MoveAsync(c)", "f.MoveAndReplaceAsync(c)"] {
             assert_eq!(fuori_regola("assistente/src/agente_disco/nuovo.rs", &format!("fn f() {{ {vietata} }}")).len(), 1, "{vietata}");
             for (nome, testo) in &tutti {
                 assert_eq!(fuori_regola(nome, &format!("fn f() {{ {vietata} }}\n{testo}")).len(), 1, "{nome}: {vietata}");

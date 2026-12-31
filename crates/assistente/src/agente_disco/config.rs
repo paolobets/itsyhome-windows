@@ -4,12 +4,15 @@
 //! vale mai come di serie**. Un file che manca, rovinato, incompleto o di una versione più nuova ferma il modulo e resta
 //! com'è. Solo i numeri fuori misura si riportano nei limiti.
 //!
-//! Accanto c'è `disco-confermata.json`, l'ultima configurazione scritta da isola (D10): se qualcuno riduce una protezione da
-//! fuori, le due non tornano e il modulo si ferma finché la persona non conferma o torna indietro. Si scrive sempre prima
-//! `disco.json`: un arresto in mezzo lascia la confermata vecchia, e al più si chiede una conferma di troppo.
+//! Accanto c'è `disco-confermata.json`, l'ultima configurazione confermata (D10), con il posto dove portava ogni percorso: se
+//! qualcuno riduce una protezione da fuori, o una strada porta altrove, le due non tornano e il modulo si ferma finché la
+//! persona non conferma o torna indietro. Si scrive sempre prima `disco.json`: un arresto in mezzo lascia la confermata
+//! vecchia. Dopo una riduzione al più si chiede una conferma di troppo; dopo un'aggiunta la rimette al passo
+//! [`allinea_confermata`], che va chiamata appena si è letto.
 //!
 //! Leggere non scrive mai niente.
 
+use std::collections::BTreeMap;
 use std::fmt;
 use std::fs::{self, File};
 use std::io;
@@ -90,7 +93,7 @@ pub struct Categoria {
     pub extra: Extra,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Soglie {
     /// Sotto questa misura non si cercano doppioni.
@@ -104,7 +107,7 @@ pub struct Soglie {
 }
 
 /// Quando partono i giri (spec §5, D11).
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Quando {
     #[serde(deserialize_with = "giorni")]
@@ -170,6 +173,23 @@ impl fmt::Debug for Categoria {
     }
 }
 
+impl fmt::Debug for Soglie {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Soglie").field("doppioni_kb", &self.doppioni_kb).field("spazio_percento", &self.spazio_percento).finish_non_exhaustive()
+    }
+}
+
+impl fmt::Debug for Quando {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Quando")
+            .field("leggero_giorni", &self.leggero_giorni)
+            .field("profondo_giorni", &self.profondo_giorni)
+            .field("inattivo_minuti", &self.inattivo_minuti)
+            .field("solo_a_corrente", &self.solo_a_corrente)
+            .finish_non_exhaustive()
+    }
+}
+
 impl ConfigDisco {
     /// Quella da cui parte la guida della prima accensione: le cartelle di Windows che stanno su questo PC, nessuna esclusa
     /// e nessuna destinazione.
@@ -202,6 +222,11 @@ impl ConfigDisco {
         }
     }
 
+    /// Tutti i suoi percorsi.
+    fn percorsi(&mut self) -> impl Iterator<Item = &mut String> {
+        self.guarda.iter_mut().chain(&mut self.escluse).chain(&mut self.cloud).chain(self.destinazioni.iter_mut().map(|d| &mut d.percorso))
+    }
+
     /// Se si può usare senza dubbi: ogni `id` indica una cosa sola, e nessuna sottocartella esce dalla sua destinazione.
     fn coerente(&self) -> bool {
         let unici = |id: Vec<&String>| id.iter().enumerate().all(|(i, uno)| !uno.is_empty() && !id[..i].contains(uno));
@@ -230,9 +255,51 @@ const CATEGORIE: [(&str, &str, &str); 6] = [
 pub enum Lettura {
     /// Mai acceso: si parte dalla guida.
     MaiConfigurato,
-    Pronta(ConfigDisco),
-    /// Nessun giro e nessuna azione finché la persona non sceglie.
-    Ferma(MotivoFermo),
+    Pronta(Letta),
+    /// Nessun giro e nessuna azione finché la persona non sceglie. Per [`conferma`] serve ciò che ha visto.
+    Ferma(MotivoFermo, Visto),
+}
+
+/// Una configurazione che si può usare, con ciò che si è visto confrontandola.
+#[derive(Clone, PartialEq)]
+pub struct Letta {
+    config: ConfigDisco,
+    veri: Veri,
+    /// La confermata dice già le stesse cose.
+    allineata: bool,
+}
+
+impl fmt::Debug for Letta {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Letta").field("config", &self.config).field("allineata", &self.allineata).finish_non_exhaustive()
+    }
+}
+
+impl Letta {
+    pub fn config(&self) -> &ConfigDisco {
+        &self.config
+    }
+}
+
+/// Per ogni percorso di una configurazione, com'è scritto, dove portava. Quelli che non si trovavano non ci sono.
+type Veri = BTreeMap<String, String>;
+
+/// Ciò che c'è in `disco-confermata.json`.
+#[derive(PartialEq, Serialize, Deserialize)]
+struct Confermata {
+    versione: u32,
+    config: ConfigDisco,
+    veri: Veri,
+}
+
+/// Il contenuto di `disco.json`, e dove portavano i suoi percorsi, quando lo si è mostrato alla persona.
+#[derive(Clone, PartialEq, Eq)]
+pub struct Visto(String);
+
+impl fmt::Debug for Visto {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("Visto")
+    }
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -245,7 +312,8 @@ pub enum MotivoFermo {
     /// Qualcuno ha ridotto le protezioni da fuori.
     Ridotta(Vec<Riduzione>),
     /// La copia confermata manca o non si legge: non si può sapere se qualcuno ha ridotto le protezioni.
-    NonConfermata,
+    /// Con ciò che c'è adesso, da mostrare.
+    NonConfermata(Box<ConfigDisco>),
 }
 
 /// Una protezione in meno rispetto all'ultima configurazione scritta da isola, coi percorsi com'erano scritti.
@@ -279,42 +347,91 @@ pub fn leggi(dati: &Path, configurato: bool) -> Lettura {
 }
 
 fn leggi_con(dati: &Path, configurato: bool, s: &dyn Sistema) -> Lettura {
-    let c = match carica(&dati.join(FILE)) {
-        Ok(c) => c,
-        Err(MotivoFermo::Manca) if !configurato && matches!(dati.join(CONFERMATA).try_exists(), Ok(false)) => return Lettura::MaiConfigurato,
-        Err(m) => return Lettura::Ferma(m),
+    let byte = match leggi_riprovando(|| fs::read(dati.join(FILE))) {
+        Ok(Some(byte)) => byte,
+        Ok(None) if !configurato && matches!(dati.join(CONFERMATA).try_exists(), Ok(false)) => return Lettura::MaiConfigurato,
+        Ok(None) => return Lettura::Ferma(MotivoFermo::Manca, Visto(String::new())),
+        Err(_) => return Lettura::Ferma(MotivoFermo::Illeggibile, Visto(String::new())),
     };
-    match confronta(dati, &c, s) {
-        Some(m) => Lettura::Ferma(m),
-        None => Lettura::Pronta(c),
-    }
+    confronta(dati, &byte, s).0
 }
 
-/// Un file di configurazione: solo intero e coerente, se no perché no.
-fn carica(file: &Path) -> Result<ConfigDisco, MotivoFermo> {
+/// Che cosa vale `disco.json` con questo contenuto; e, se si legge, che cosa ne dirà la confermata.
+fn confronta(dati: &Path, byte: &[u8], s: &dyn Sistema) -> (Lettura, Option<Confermata>) {
+    let mut c: ConfigDisco = match capisci(byte).and_then(|c: ConfigDisco| if c.coerente() { Ok(c) } else { Err(MotivoFermo::Illeggibile) }) {
+        Ok(c) => c,
+        Err(m) => return (Lettura::Ferma(m, visto(byte, &Veri::new())), None),
+    };
+    let oggi = veri_di(&mut c, s.luoghi());
+    let visto = visto(byte, &oggi);
+    let prima = confermata(dati);
+    let veri = ricorda(&mut c, &oggi, prima.as_ref());
+    let nuova = Confermata { versione: VERSIONE, config: c.clone(), veri: veri.clone() };
+    let lettura = match &prima {
+        None => Lettura::Ferma(MotivoFermo::NonConfermata(Box::new(c)), visto),
+        Some(prima) => match riduzioni(prima, &c, &oggi) {
+            r if r.is_empty() => Lettura::Pronta(Letta { config: c, veri, allineata: *prima == nuova }),
+            r => Lettura::Ferma(MotivoFermo::Ridotta(r), visto),
+        },
+    };
+    (lettura, Some(nuova))
+}
+
+/// L'impronta di ciò che si mostra alla persona: il contenuto del file, e dove portano adesso i suoi percorsi.
+fn visto(byte: &[u8], oggi: &Veri) -> Visto {
+    let mut tutto = ring::digest::Context::new(&ring::digest::SHA256);
+    tutto.update(&(byte.len() as u64).to_le_bytes());
+    tutto.update(byte);
+    for testo in oggi.iter().flat_map(|(a, b)| [a, b]) {
+        tutto.update(&(testo.len() as u64).to_le_bytes());
+        tutto.update(testo.as_bytes());
+    }
+    Visto(tutto.finish().as_ref().iter().map(|b| format!("{b:02x}")).collect())
+}
+
+/// Il contenuto di uno dei due file: solo intero e della versione giusta, se no perché no.
+fn capisci<T: serde::de::DeserializeOwned>(byte: &[u8]) -> Result<T, MotivoFermo> {
     #[derive(Deserialize)]
     struct SoloVersione {
         versione: u32,
     }
-    let byte = leggi_riprovando(|| fs::read(file)).map_err(|_| MotivoFermo::Illeggibile)?.ok_or(MotivoFermo::Manca)?;
     // Il segno che qualche editor mette in testa.
-    let byte = byte.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(&byte);
+    let byte = byte.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(byte);
     let SoloVersione { versione } = serde_json::from_slice(byte).map_err(|_| MotivoFermo::Illeggibile)?;
     if versione > VERSIONE {
         return Err(MotivoFermo::VersioneNuova);
     }
     // Dai byte, non da un `Value`: di una chiave scritta due volte terrebbe l'ultima, e la prima sparirebbe in silenzio.
-    serde_json::from_slice(byte).ok().filter(ConfigDisco::coerente).ok_or(MotivoFermo::Illeggibile)
+    serde_json::from_slice(byte).map_err(|_| MotivoFermo::Illeggibile)
 }
 
-/// Perché `c`, letta dal disco, non vale ancora.
-fn confronta(dati: &Path, c: &ConfigDisco, s: &dyn Sistema) -> Option<MotivoFermo> {
-    let Ok(prima) = carica(&dati.join(CONFERMATA)) else { return Some(MotivoFermo::NonConfermata) };
-    let r = riduzioni(&prima, c, s.luoghi());
-    (!r.is_empty()).then_some(MotivoFermo::Ridotta(r))
+/// L'ultima confermata, se si legge.
+fn confermata(dati: &Path) -> Option<Confermata> {
+    let byte = leggi_riprovando(|| fs::read(dati.join(CONFERMATA))).ok()??;
+    capisci(&byte).ok().filter(|c: &Confermata| c.versione == VERSIONE && c.config.coerente())
 }
 
-/// Un percorso com'è scritto e, se la cartella c'è, per dove porta.
+/// Dove portano adesso i percorsi della configurazione.
+fn veri_di(c: &mut ConfigDisco, l: &Luoghi) -> Veri {
+    c.percorsi().filter_map(|p| Some((p.clone(), vera(l, Path::new(p))?.0.to_str()?.to_owned()))).collect()
+}
+
+/// Ciò che si scrive nella confermata: dove portano adesso e, per quelli che adesso non si trovano, dove portavano quando si
+/// era confermato. Se no un disco staccato farebbe dimenticare che cosa si proteggeva.
+fn ricorda(c: &mut ConfigDisco, oggi: &Veri, prima: Option<&Confermata>) -> Veri {
+    let mut veri = oggi.clone();
+    if let Some(prima) = prima {
+        for p in c.percorsi().filter(|p| !oggi.contains_key(*p)) {
+            let stesso = |testo: &String| testo == p || componenti(Path::new(testo)).is_some_and(|c| Some(c) == componenti(Path::new(p)));
+            if let Some((_, vero)) = prima.veri.iter().find(|(testo, _)| stesso(testo)) {
+                veri.insert(p.clone(), vero.clone());
+            }
+        }
+    }
+    veri
+}
+
+/// Un percorso di adesso o di quando si è confermato: com'è scritto e, se la cartella c'era, per dove portava.
 struct Forma<'a> {
     testo: &'a str,
     scritta: Option<Componenti>,
@@ -322,15 +439,28 @@ struct Forma<'a> {
 }
 
 impl<'a> Forma<'a> {
-    fn di(l: &Luoghi, testo: &'a str) -> Self {
-        let p = Path::new(testo);
-        Self { testo, scritta: componenti(p), vera: vera(l, p).map(|(_, c)| c) }
+    fn nuova(testo: &'a str, veri: &Veri) -> Self {
+        Self { testo, scritta: componenti(Path::new(testo)), vera: veri.get(testo).and_then(|v| componenti(Path::new(v))) }
     }
 
-    /// Se sono la stessa cartella. Una dentro l'altra non basta: nel dubbio si chiede.
-    fn stessa(&self, altra: &Self) -> bool {
-        let uguali = |a: &Option<Componenti>, b: &Option<Componenti>| a.is_some() && a == b;
-        self.testo == altra.testo || uguali(&self.scritta, &altra.scritta) || uguali(&self.vera, &altra.vera)
+    /// Se questa, di adesso, è la cartella di `prima`. Conta dove porta; se adesso non si trova, com'è scritta: un disco
+    /// staccato non è una riduzione. Nel dubbio non è lei, e si chiede.
+    fn stessa(&self, prima: &Self) -> bool {
+        match &self.vera {
+            Some(v) => prima.posto() == Some(v),
+            None => self.testo == prima.testo || self.scritta.is_some() && [&prima.scritta, &prima.vera].contains(&&self.scritta),
+        }
+    }
+
+    /// Lo stesso, o una che la contiene: protegge almeno quanto prima.
+    fn copre(&self, prima: &Self) -> bool {
+        let sopra = self.vera.as_ref().zip(prima.posto()).is_some_and(|(sua, posto)| posto.starts_with(sua));
+        sopra || self.stessa(prima)
+    }
+
+    /// Dove portava, o com'era scritta se allora non si trovava.
+    fn posto(&self) -> Option<&Componenti> {
+        self.vera.as_ref().or(self.scritta.as_ref())
     }
 }
 
@@ -343,74 +473,149 @@ fn vera(l: &Luoghi, p: &Path) -> Option<(std::path::PathBuf, Componenti)> {
     risolto((l.risolvi)(p).ok()?)
 }
 
-/// Le protezioni che c'erano in `prima` e in `ora` non ci sono più.
-fn riduzioni(prima: &ConfigDisco, ora: &ConfigDisco, l: &Luoghi) -> Vec<Riduzione> {
-    fn forme<'a>(l: &Luoghi, elenco: &'a [String]) -> Vec<Forma<'a>> {
-        elenco.iter().map(|p| Forma::di(l, p)).collect()
+/// Le protezioni che c'erano nella confermata e in `ora`, coi suoi percorsi di `oggi`, non ci sono più.
+fn riduzioni(prima: &Confermata, ora: &ConfigDisco, oggi: &Veri) -> Vec<Riduzione> {
+    fn forme<'a>(elenco: &'a [String], veri: &Veri) -> Vec<Forma<'a>> {
+        elenco.iter().map(|p| Forma::nuova(p, veri)).collect()
     }
-    // Quelle di `di` che in `rispetto_a` non ci sono.
-    let in_piu = |di: &[String], rispetto_a: &[String], quale: fn(String) -> Riduzione| -> Vec<Riduzione> {
-        let altre = forme(l, rispetto_a);
-        forme(l, di).iter().filter(|f| !altre.iter().any(|a| a.stessa(f))).map(|f| quale(f.testo.to_owned())).collect()
+    let Confermata { config: vecchia, veri, .. } = prima;
+    let escluse = forme(&ora.escluse, oggi);
+    let cloud = forme(&ora.cloud, oggi);
+    let scoperte = |quali: &[String], da: &[&[Forma<'_>]], quale: fn(String) -> Riduzione| -> Vec<Riduzione> {
+        let coperta = |p: &Forma<'_>| da.iter().copied().flatten().any(|f| f.copre(p));
+        forme(quali, veri).iter().filter(|p| !coperta(p)).map(|p| quale(p.testo.to_owned())).collect()
     };
-    let mut r = in_piu(&prima.escluse, &ora.escluse, Riduzione::EsclusaTolta);
-    r.extend(in_piu(&prima.cloud, &ora.cloud, Riduzione::CloudTolto));
-    r.extend(in_piu(&ora.guarda, &prima.guarda, Riduzione::GuardataAggiunta));
+    let mut r = scoperte(&vecchia.escluse, &[&escluse], Riduzione::EsclusaTolta);
+    // Una che adesso è esclusa non si legge nemmeno.
+    r.extend(scoperte(&vecchia.cloud, &[&cloud, &escluse], Riduzione::CloudTolto));
+    let guardate = forme(&vecchia.guarda, veri);
+    r.extend(forme(&ora.guarda, oggi).iter().filter(|g| !guardate.iter().any(|p| g.stessa(p))).map(|g| Riduzione::GuardataAggiunta(g.testo.to_owned())));
     for d in &ora.destinazioni {
         let (nome, percorso) = (d.nome.clone(), d.percorso.clone());
-        match prima.destinazioni.iter().find(|p| p.id == d.id) {
+        match vecchia.destinazioni.iter().find(|p| p.id == d.id) {
             None => r.push(Riduzione::DestinazioneNuova { nome, percorso }),
             // Anche il nome: è ciò che la persona legge quando dice di sì.
-            Some(p) if p.nome != d.nome || p.volume != d.volume || !Forma::di(l, &p.percorso).stessa(&Forma::di(l, &d.percorso)) => {
+            Some(p) if p.nome != d.nome || p.volume != d.volume || !Forma::nuova(&d.percorso, oggi).stessa(&Forma::nuova(&p.percorso, veri)) => {
                 r.push(Riduzione::DestinazioneCambiata { nome, percorso });
             }
             Some(_) => {}
         }
     }
-    if ora.copie < prima.copie {
-        r.push(Riduzione::MenoCopie { erano: prima.copie, sono: ora.copie });
+    if ora.copie < vecchia.copie {
+        r.push(Riduzione::MenoCopie { erano: vecchia.copie, sono: ora.copie });
     }
     r
 }
 
-/// Salva ciò che la persona ha scelto in isola, e lo dà per confermato. Se sul disco c'è una configurazione rovinata o più
-/// nuova rifiuta e non la tocca. Con un errore può essere rimasta sul disco quella nuova, ma mai come confermata.
+/// Salva ciò che la persona ha scelto in isola, e lo dà per confermato. Se la configurazione sul disco è `Ferma` rifiuta e non
+/// la tocca: prima si sceglie. Con un errore può essere rimasta sul disco quella nuova, ma mai come confermata.
 /// Solo un thread per volta, e su una configurazione appena riletta: chi salva quella che aveva in memoria toglierebbe
 /// un'esclusa aggiunta da fuori intanto.
 pub fn salva(dati: &Path, c: &ConfigDisco) -> io::Result<()> {
-    match carica(&dati.join(FILE)) {
-        Ok(_) | Err(MotivoFermo::Manca) => sostituisci(dati, c),
-        Err(_) => Err(io::ErrorKind::InvalidData.into()),
+    salva_con(dati, c, &SistemaVero::default())
+}
+
+fn salva_con(dati: &Path, c: &ConfigDisco, s: &dyn Sistema) -> io::Result<()> {
+    match leggi_con(dati, false, s) {
+        Lettura::Pronta(_) | Lettura::MaiConfigurato => sostituisci(dati, c, s),
+        Lettura::Ferma(..) => Err(io::ErrorKind::InvalidData.into()),
     }
 }
 
-/// Come [`salva`], anche al posto di una configurazione rovinata o più nuova: solo dopo che la persona ha scelto di
-/// ricominciare.
-pub fn sostituisci(dati: &Path, c: &ConfigDisco) -> io::Result<()> {
-    if !c.coerente() {
+/// Come [`salva`], qualunque cosa ci sia sul disco: solo dopo che la persona ha scelto di ricominciare. Di una
+/// configurazione che non si capisce tiene prima una copia; se la copia non riesce, non sostituisce niente.
+pub fn sostituisci(dati: &Path, c: &ConfigDisco, s: &dyn Sistema) -> io::Result<()> {
+    let mut config = c.clone();
+    let oggi = veri_di(&mut config, s.luoghi());
+    let veri = ricorda(&mut config, &oggi, confermata(dati).as_ref());
+    scrivi_tutte_e_due(dati, Confermata { versione: VERSIONE, config, veri }, &tieni_copia)
+}
+
+/// `copia` mette da parte ciò che non si capisce.
+fn scrivi_tutte_e_due(dati: &Path, nuova: Confermata, copia: &dyn Fn(&Path, &[u8]) -> io::Result<()>) -> io::Result<()> {
+    if !nuova.config.coerente() {
         return Err(io::ErrorKind::InvalidInput.into());
     }
-    let json = serde_json::to_vec_pretty(c).map_err(|_| io::ErrorKind::InvalidInput)?;
+    let json = serde_json::to_vec_pretty(&nuova.config).map_err(|_| io::ErrorKind::InvalidInput)?;
+    if let Some(byte) = leggi_riprovando(|| fs::read(dati.join(FILE)))? {
+        if !capisci(&byte).is_ok_and(|c: ConfigDisco| c.coerente()) {
+            copia(dati, &byte)?;
+        }
+    }
     scrivi_atomico(&dati.join(FILE), &json)?;
+    scrivi_confermata(dati, &nuova)
+}
+
+/// Mette da parte una configurazione che non si capisce, in `disco.json.rotto-<n>`, mai sopra un altro file.
+fn tieni_copia(dati: &Path, byte: &[u8]) -> io::Result<()> {
+    use std::io::Write;
+    for n in 1u32.. {
+        match File::create_new(dati.join(format!("{FILE}.rotto-{n}"))) {
+            Ok(mut copia) => return copia.write_all(byte).and_then(|()| copia.sync_all()),
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {}
+            Err(e) => return Err(e),
+        }
+    }
+    Err(io::ErrorKind::AlreadyExists.into())
+}
+
+fn scrivi_confermata(dati: &Path, c: &Confermata) -> io::Result<()> {
+    let json = serde_json::to_vec_pretty(c).map_err(|_| io::ErrorKind::InvalidInput)?;
     scrivi_atomico(&dati.join(CONFERMATA), &json)
 }
 
-/// La persona conferma ciò che ha visto in `motivo` ([`MotivoFermo::Ridotta`] o [`MotivoFermo::NonConfermata`]). Se intanto
-/// il file è cambiato ancora non si conferma niente: va riletto e mostrato di nuovo.
-pub fn conferma(dati: &Path, motivo: &MotivoFermo, s: &dyn Sistema) -> io::Result<ConfigDisco> {
-    let c = carica(&dati.join(FILE)).map_err(|_| io::ErrorKind::InvalidData)?;
-    if confronta(dati, &c, s).as_ref() != Some(motivo) {
-        return Err(io::ErrorKind::InvalidData.into());
+/// Porta la confermata al passo di una configurazione `Pronta` con qualche protezione in più, cambiata da fuori o rimasta a
+/// metà di un salvataggio: se no, toglierla di nuovo da fuori non si vedrebbe. Scrive proprio ciò che si è confrontato, senza
+/// rileggere `disco.json`. Va chiamata subito dopo ogni [`leggi`], prima di ogni altra scrittura.
+pub fn allinea_confermata(dati: &Path, l: &Letta) -> io::Result<()> {
+    if l.allineata {
+        return Ok(());
     }
-    sostituisci(dati, &c)?;
-    Ok(c)
+    scrivi_confermata(dati, &Confermata { versione: VERSIONE, config: l.config.clone(), veri: l.veri.clone() })
 }
 
-/// La persona rivuole l'ultima configurazione confermata, qualunque cosa ci sia adesso in `disco.json`.
-pub fn torna_indietro(dati: &Path) -> io::Result<ConfigDisco> {
-    let c = carica(&dati.join(CONFERMATA)).map_err(|_| io::ErrorKind::InvalidData)?;
-    sostituisci(dati, &c)?;
-    Ok(c)
+/// Com'è andata [`conferma`].
+#[derive(Debug, Clone, PartialEq)]
+#[allow(clippy::large_enum_variant)] // una per volta, letta e subito aperta
+pub enum Conferma {
+    Fatta(ConfigDisco),
+    /// Intanto è cambiato qualcosa, o non c'è niente da confermare: non si è scritto niente, e questa è la lettura nuova.
+    Cambiata(Lettura),
+}
+
+/// La persona conferma ciò che ha visto, quando la lettura era `Ferma` per [`MotivoFermo::Ridotta`] o
+/// [`MotivoFermo::NonConfermata`]. Vale solo se `disco.json` è identico e i suoi percorsi portano dove portavano. Scrive solo
+/// la confermata.
+pub fn conferma(dati: &Path, visto: &Visto, s: &dyn Sistema) -> io::Result<Conferma> {
+    if let Some(byte) = leggi_riprovando(|| fs::read(dati.join(FILE)))? {
+        if let (Lettura::Ferma(_, adesso), Some(nuova)) = confronta(dati, &byte, s) {
+            if adesso == *visto {
+                scrivi_confermata(dati, &nuova)?;
+                return Ok(Conferma::Fatta(nuova.config));
+            }
+        }
+    }
+    Ok(Conferma::Cambiata(leggi_con(dati, true, s)))
+}
+
+/// La persona rivuole l'ultima configurazione confermata, qualunque cosa ci sia adesso in `disco.json`. Un percorso che
+/// allora portava altrove si riscrive col posto che aveva: si riprende la cartella, non la strada.
+pub fn torna_indietro(dati: &Path, s: &dyn Sistema) -> io::Result<ConfigDisco> {
+    let Confermata { mut config, veri, .. } = confermata(dati).ok_or(io::ErrorKind::InvalidData)?;
+    let oggi = veri_di(&mut config, s.luoghi());
+    let girati: Vec<String> =
+        config.percorsi().filter(|p| oggi.contains_key(*p) && !Forma::nuova(p, &oggi).stessa(&Forma::nuova(p, &veri))).map(|p| p.clone()).collect();
+    let mut nuovi = veri.clone();
+    for p in config.percorsi().filter(|p| girati.contains(p)) {
+        if let Some(vero) = veri.get(p) {
+            nuovi.insert(vero.clone(), vero.clone());
+            p.clone_from(vero);
+        }
+    }
+    let restano: Vec<String> = config.percorsi().map(|p| p.clone()).collect();
+    nuovi.retain(|p, _| restano.contains(p));
+    scrivi_tutte_e_due(dati, Confermata { versione: VERSIONE, config: config.clone(), veri: nuovi }, &tieni_copia)?;
+    Ok(config)
 }
 
 /// Le cartelle delicate da proporre come escluse quando si aggiunge `cartella`: quelle che ci sono, se dentro c'è tutta la
@@ -439,12 +644,16 @@ const SOLO_QUESTO_PC: &str = "Per ora solo cartelle su questo PC.";
 
 /// Prova una cartella scelta come destinazione, e la dà pronta da salvare; se no la frase per la persona. Le regole sono
 /// quelle con cui si spostano i file (`disco_azioni::luogo`); prima si guarda ciò che ha una frase sua.
+///
+/// Crea un file di prova, aspetta il disco e può fermarsi per qualche secondo: va chiamata fuori dal thread dell'interfaccia.
 pub fn valida_destinazione(p: &str, c: &ConfigDisco, s: &dyn Sistema) -> Result<Destinazione, String> {
     let l = s.luoghi();
     let scelta = Path::new(p);
     let in_rete = || format!("{SOLO_QUESTO_PC} Questa è in rete.");
     let altro_disco = || format!("{SOLO_QUESTO_PC} Questa è su un disco rimovibile o di un altro tipo.");
-    if p.starts_with(r"\\") {
+    // Anche `\\?\` comincia così, ma è un percorso di questo PC: lo rifiutano i nomi, che non lo vogliono.
+    let speciale = p.starts_with(r"\\?\") || p.starts_with(r"\\.\");
+    if p.starts_with(r"\\") && (!speciale || p.get(4..8).is_some_and(|n| n.eq_ignore_ascii_case(r"UNC\"))) {
         return Err(in_rete());
     }
     componenti(scelta).ok_or("Questa cartella non si può usare.")?;
@@ -479,8 +688,8 @@ pub fn valida_destinazione(p: &str, c: &ConfigDisco, s: &dyn Sistema) -> Result<
     guarda_dove(&c.escluse, &c.cloud).map_err(|m| if m == Motivo::NelCloud { nel_cloud } else { "Questa cartella è dentro una che hai escluso." })?;
     // Ciò che è già a posto non deve tornare fra le cose da riordinare.
     for g in &c.guarda {
-        let f = Forma::di(l, g);
-        if f.vera.or(f.scritta).is_some_and(|sua| sua.starts_with(&vera_sua)) {
+        let sua = vera(l, Path::new(g)).map(|(_, c)| c).or_else(|| componenti(Path::new(g)));
+        if sua.is_some_and(|sua| sua.starts_with(&vera_sua)) {
             return Err(format!("Questa cartella contiene «{g}», che è fra quelle da guardare: scegline una più interna."));
         }
     }
@@ -508,25 +717,36 @@ fn prova_di_scrittura(cartella: &Path, esiste: &dyn Fn(&Path) -> io::Result<bool
     let non_si_scrive = || "In questa cartella non si riesce a scrivere.".to_owned();
     let nome = format!(".isola-prova-{}.tmp", a_caso().ok_or_else(non_si_scrive)?);
     let file = cartella.join(&nome);
-    let mut aperto = File::options()
+    let mut aperto = apri_di_prova(&file).map_err(|_| non_si_scrive())?;
+    let scritto = aperto.write_all(b"isola").and_then(|()| aperto.sync_all());
+    drop(aperto);
+    if !sparito(&file, esiste) {
+        return Err(format!("In questa cartella isola non riesce a togliere i file. C'è rimasto quello di prova, «{nome}» in «{}»: puoi eliminarlo tu.", cartella.display()));
+    }
+    scritto.map_err(|_| non_si_scrive())
+}
+
+/// Un file nuovo, che Windows toglie quando si chiude.
+fn apri_di_prova(file: &Path) -> io::Result<File> {
+    File::options()
         .write(true)
         .create_new(true)
         .access_mode(GENERIC_WRITE.0 | win::DELETE.0)
         .share_mode((win::FILE_SHARE_READ | win::FILE_SHARE_DELETE).0)
         .custom_flags(win::FILE_FLAG_DELETE_ON_CLOSE.0)
-        .open(&file)
-        .map_err(|_| non_si_scrive())?;
-    let scritto = aperto.write_all(b"isola").and_then(|()| aperto.sync_all());
-    drop(aperto);
-    // Un antivirus può tenerlo per un attimo.
+        .open(file)
+}
+
+/// Aspetta al più un secondo che non ci sia più: un antivirus può tenerlo aperto per un attimo.
+fn sparito(file: &Path, esiste: &dyn Fn(&Path) -> io::Result<bool>) -> bool {
     let fino = Instant::now() + Duration::from_secs(1);
-    while !matches!(esiste(&file), Ok(false)) {
+    while !matches!(esiste(file), Ok(false)) {
         if Instant::now() >= fino {
-            return Err(format!("In questa cartella isola non riesce a togliere i file. C'è rimasto quello di prova, «{nome}» in «{}»: puoi eliminarlo tu.", cartella.display()));
+            return false;
         }
         std::thread::sleep(Duration::from_millis(50));
     }
-    scritto.map_err(|_| non_si_scrive())
+    true
 }
 
 #[cfg(test)]
@@ -550,6 +770,35 @@ mod tests {
         leggi_con(&b.dati(), true, b)
     }
 
+    #[track_caller]
+    fn pronta(b: &Banco) -> ConfigDisco {
+        letta(b).config
+    }
+
+    #[track_caller]
+    fn letta(b: &Banco) -> Letta {
+        let Lettura::Pronta(l) = leggi_qui(b) else { panic!("{:?}", leggi_qui(b)) };
+        l
+    }
+
+    #[track_caller]
+    fn ferma(b: &Banco) -> (MotivoFermo, Visto) {
+        let Lettura::Ferma(m, v) = leggi_qui(b) else { panic!("non è ferma") };
+        (m, v)
+    }
+
+    #[track_caller]
+    fn ridotta_ora(b: &Banco) -> Vec<Riduzione> {
+        let (MotivoFermo::Ridotta(r), _) = ferma(b) else { panic!("{:?}", ferma(b)) };
+        r
+    }
+
+    /// Una giunzione che c'era ora porta altrove.
+    fn gira(b: &Banco, strada: &str, dove: &str) {
+        fs::remove_dir(b.percorso(strada)).unwrap();
+        giunzione(&b.percorso(strada), &b.cartella(dove));
+    }
+
     /// Scrive solo `disco.json`, come farebbe un altro programma.
     fn da_fuori(b: &Banco, c: &ConfigDisco) {
         fs::write(b.dati().join(FILE), serde_json::to_vec(c).unwrap()).unwrap();
@@ -560,16 +809,16 @@ mod tests {
     fn ridotta(cambia: impl FnOnce(&Banco, &mut ConfigDisco)) -> Vec<Riduzione> {
         let b = Banco::nuovo();
         let mut c = completa(&b);
-        salva(&b.dati(), &c).unwrap();
+        salva_con(&b.dati(), &c, &b).unwrap();
         cambia(&b, &mut c);
         da_fuori(&b, &c);
         let prima = fs::read(b.dati().join(FILE)).unwrap();
         let r = match leggi_qui(&b) {
             Lettura::Pronta(letta) => {
-                assert_eq!(letta, c);
+                assert_eq!(letta.config, c);
                 vec![]
             }
-            Lettura::Ferma(MotivoFermo::Ridotta(r)) => r,
+            Lettura::Ferma(MotivoFermo::Ridotta(r), _) => r,
             altro => panic!("{altro:?}"),
         };
         assert_eq!(fs::read(b.dati().join(FILE)).unwrap(), prima);
@@ -586,12 +835,12 @@ mod tests {
     #[test]
     fn manca_dopo_la_prima_accensione() {
         let b = Banco::nuovo();
-        assert_eq!(leggi_qui(&b), Lettura::Ferma(MotivoFermo::Manca));
+        assert_eq!(ferma(&b).0, MotivoFermo::Manca);
         assert!(nomi(&b.dati()).is_empty());
         // Anche se `assistente.json` se n'è dimenticato: la confermata dice che c'era.
-        salva(&b.dati(), &completa(&b)).unwrap();
+        salva_con(&b.dati(), &completa(&b), &b).unwrap();
         fs::remove_file(b.dati().join(FILE)).unwrap();
-        assert_eq!(leggi_con(&b.dati(), false, &b), Lettura::Ferma(MotivoFermo::Manca));
+        assert!(matches!(leggi_con(&b.dati(), false, &b), Lettura::Ferma(MotivoFermo::Manca, _)));
         assert_eq!(nomi(&b.dati()), [CONFERMATA]);
     }
 
@@ -600,10 +849,10 @@ mod tests {
     fn i_file_valgono_piu_del_segno() {
         let b = Banco::nuovo();
         let c = completa(&b);
-        salva(&b.dati(), &c).unwrap();
-        assert_eq!(leggi_con(&b.dati(), false, &b), Lettura::Pronta(c));
+        salva_con(&b.dati(), &c, &b).unwrap();
+        assert!(matches!(leggi_con(&b.dati(), false, &b), Lettura::Pronta(l) if l.config == c));
         fs::write(b.dati().join(FILE), "{").unwrap();
-        assert_eq!(leggi_con(&b.dati(), false, &b), Lettura::Ferma(MotivoFermo::Illeggibile));
+        assert!(matches!(leggi_con(&b.dati(), false, &b), Lettura::Ferma(MotivoFermo::Illeggibile, _)));
     }
 
     #[test]
@@ -611,11 +860,11 @@ mod tests {
         let b = Banco::nuovo();
         let mut c = completa(&b);
         c.categorie[0].sotto = r"Carte\Da leggere".into();
-        salva(&b.dati(), &c).unwrap();
-        assert_eq!(leggi_qui(&b), Lettura::Pronta(c.clone()));
+        salva_con(&b.dati(), &c, &b).unwrap();
+        assert_eq!(pronta(&b), c.clone());
         // Con ciò che qualche editor mette in testa.
         fs::write(b.dati().join(FILE), format!("\u{feff}{}", serde_json::to_string(&c).unwrap())).unwrap();
-        assert_eq!(leggi_qui(&b), Lettura::Pronta(c));
+        assert_eq!(pronta(&b), c);
     }
 
     /// Ciò che non si capisce ferma, resta com'è, e nemmeno un salvataggio lo copre.
@@ -647,27 +896,27 @@ mod tests {
             casi.push(con(&|v| v["categorie"][0]["sotto"] = fuori.into()));
         }
         for caso in casi {
-            salva(&b.dati(), &c).unwrap();
+            salva_con(&b.dati(), &c, &b).unwrap();
             fs::write(b.dati().join(FILE), &caso).unwrap();
-            assert_eq!(leggi_qui(&b), Lettura::Ferma(MotivoFermo::Illeggibile), "{caso}");
-            assert!(salva(&b.dati(), &c).is_err());
+            assert_eq!(ferma(&b).0, MotivoFermo::Illeggibile, "{caso}");
+            assert!(salva_con(&b.dati(), &c, &b).is_err());
             assert_eq!(fs::read_to_string(b.dati().join(FILE)).unwrap(), caso);
-            assert_eq!(nomi(&b.dati()), [CONFERMATA, FILE]);
-            sostituisci(&b.dati(), &c).unwrap();
+            assert!(!nomi(&b.dati()).iter().any(|n| n.ends_with(".tmp")));
+            sostituisci(&b.dati(), &c, &b).unwrap();
         }
-        assert_eq!(leggi_qui(&b), Lettura::Pronta(c));
+        assert_eq!(pronta(&b), c);
     }
 
     #[test]
     fn versione_futura() {
         let b = Banco::nuovo();
         let c = completa(&b);
-        salva(&b.dati(), &c).unwrap();
+        salva_con(&b.dati(), &c, &b).unwrap();
         // Il resto può avere una forma che non conosciamo.
         let nuova = r#"{"versione":2,"escluse":{"altra":"forma"}}"#;
         fs::write(b.dati().join(FILE), nuova).unwrap();
-        assert_eq!(leggi_qui(&b), Lettura::Ferma(MotivoFermo::VersioneNuova));
-        assert!(salva(&b.dati(), &c).is_err());
+        assert_eq!(ferma(&b).0, MotivoFermo::VersioneNuova);
+        assert!(salva_con(&b.dati(), &c, &b).is_err());
         assert_eq!(fs::read_to_string(b.dati().join(FILE)).unwrap(), nuova);
     }
 
@@ -716,9 +965,9 @@ mod tests {
         // Sotto il minimo vale il minimo: resta una riduzione.
         let b = Banco::nuovo();
         let c = completa(&b);
-        salva(&b.dati(), &c).unwrap();
+        salva_con(&b.dati(), &c, &b).unwrap();
         da_fuori(&b, &ConfigDisco { copie: 0, ..c });
-        assert_eq!(leggi_qui(&b), Lettura::Ferma(MotivoFermo::Ridotta(vec![Riduzione::MenoCopie { erano: 2, sono: 1 }])));
+        assert_eq!(ferma(&b).0, MotivoFermo::Ridotta(vec![Riduzione::MenoCopie { erano: 2, sono: 1 }]));
     }
 
     #[test]
@@ -774,12 +1023,12 @@ mod tests {
     fn soglie_nei_limiti() {
         let b = Banco::nuovo();
         let c = completa(&b);
-        salva(&b.dati(), &c).unwrap();
+        salva_con(&b.dati(), &c, &b).unwrap();
         let mut v = serde_json::to_value(&c).unwrap();
         for (scritto, kb, percento) in [(serde_json::json!(0), 1, 1), (serde_json::json!(-5), 1, 1), (serde_json::json!(1e30), 1024 * 1024, 50), (serde_json::json!(20), 20, 20)] {
             v["soglie"] = serde_json::json!({ "doppioniKb": scritto, "spazioPercento": scritto });
             fs::write(b.dati().join(FILE), v.to_string()).unwrap();
-            let Lettura::Pronta(letta) = leggi_qui(&b) else { panic!("non è una riduzione") };
+            let letta = pronta(&b);
             assert_eq!((letta.soglie.doppioni_kb, letta.soglie.spazio_percento), (kb, percento));
         }
     }
@@ -791,34 +1040,31 @@ mod tests {
         for dove in ["", "/destinazioni/0", "/categorie/0", "/soglie", "/quando"] {
             v.pointer_mut(dove).unwrap()["domani"] = serde_json::json!({ "a": [1, "due"] });
         }
-        for f in [FILE, CONFERMATA] {
-            fs::write(b.dati().join(f), v.to_string()).unwrap();
-        }
-        let Lettura::Pronta(c) = leggi_qui(&b) else { panic!() };
-        salva(&b.dati(), &c).unwrap();
-        for f in [FILE, CONFERMATA] {
-            assert_eq!(serde_json::from_slice::<serde_json::Value>(&fs::read(b.dati().join(f)).unwrap()).unwrap(), v);
-        }
+        fs::write(b.dati().join(FILE), v.to_string()).unwrap();
+        let (_, visto) = ferma(&b);
+        assert!(matches!(conferma(&b.dati(), &visto, &b), Ok(Conferma::Fatta(_))));
+        salva_con(&b.dati(), &pronta(&b), &b).unwrap();
+        let sul_disco = |f| serde_json::from_slice::<serde_json::Value>(&fs::read(b.dati().join(f)).unwrap()).unwrap();
+        assert_eq!((sul_disco(FILE), &sul_disco(CONFERMATA)["config"]), (v.clone(), &v));
     }
 
     #[test]
     fn scrittura_atomica() {
         let b = Banco::nuovo();
         let c = completa(&b);
-        salva(&b.dati(), &c).unwrap();
+        salva_con(&b.dati(), &c, &b).unwrap();
         assert_eq!(nomi(&b.dati()), [CONFERMATA, FILE], "nessun temporaneo");
-        let prima = fs::read(b.dati().join(FILE)).unwrap();
+        let adesso = || [FILE, CONFERMATA].map(|f| fs::read(b.dati().join(f)).unwrap());
+        let prima = adesso();
         // Il temporaneo non si può creare: resta tutto com'era.
         let tmp = b.dati().join(format!("{FILE}.tmp"));
         fs::create_dir(&tmp).unwrap();
-        assert!(salva(&b.dati(), &ConfigDisco { copie: 3, ..c.clone() }).is_err());
-        for f in [FILE, CONFERMATA] {
-            assert_eq!(fs::read(b.dati().join(f)).unwrap(), prima);
-        }
+        assert!(salva_con(&b.dati(), &ConfigDisco { copie: 3, ..c.clone() }, &b).is_err());
+        assert_eq!(adesso(), prima);
         fs::remove_dir(&tmp).unwrap();
         // Una che poi non si leggerebbe non si salva.
-        assert!(salva(&b.dati(), &ConfigDisco { versione: 2, ..c }).is_err());
-        assert_eq!(fs::read(b.dati().join(FILE)).unwrap(), prima);
+        assert!(salva_con(&b.dati(), &ConfigDisco { versione: 2, ..c }, &b).is_err());
+        assert_eq!(adesso(), prima);
     }
 
     /// Isola si ferma dopo la prima delle due scritture: una protezione tolta non passa per confermata.
@@ -826,24 +1072,28 @@ mod tests {
     fn arresto_fra_le_due_scritture() {
         let b = Banco::nuovo();
         let c = completa(&b);
-        salva(&b.dati(), &c).unwrap();
+        salva_con(&b.dati(), &c, &b).unwrap();
         fs::create_dir(b.dati().join(format!("{CONFERMATA}.tmp"))).unwrap();
         let meno = ConfigDisco { escluse: vec![], ..c.clone() };
-        assert!(salva(&b.dati(), &meno).is_err());
-        assert!(matches!(leggi_qui(&b), Lettura::Ferma(MotivoFermo::Ridotta(r)) if r.len() == 2));
+        assert!(salva_con(&b.dati(), &meno, &b).is_err());
+        assert_eq!(ridotta_ora(&b).len(), 2);
+        // Finché è ferma si sceglie: salvare la confermerebbe senza dirlo.
+        fs::remove_dir(b.dati().join(format!("{CONFERMATA}.tmp"))).unwrap();
+        assert!(salva_con(&b.dati(), &c, &b).is_err());
         // Al primo salvataggio la confermata non c'è ancora.
         fs::remove_file(b.dati().join(CONFERMATA)).unwrap();
-        assert_eq!(leggi_qui(&b), Lettura::Ferma(MotivoFermo::NonConfermata));
+        assert_eq!(ferma(&b).0, MotivoFermo::NonConfermata(Box::new(meno)));
     }
 
     #[test]
     fn confermata_che_non_si_legge() {
         let b = Banco::nuovo();
-        salva(&b.dati(), &completa(&b)).unwrap();
+        let c = completa(&b);
+        salva_con(&b.dati(), &c, &b).unwrap();
         for rotta in ["", "{", r#"{"versione":2}"#] {
             fs::write(b.dati().join(CONFERMATA), rotta).unwrap();
-            assert_eq!(leggi_qui(&b), Lettura::Ferma(MotivoFermo::NonConfermata), "{rotta}");
-            assert!(torna_indietro(&b.dati()).is_err());
+            assert_eq!(ferma(&b).0, MotivoFermo::NonConfermata(Box::new(c.clone())), "{rotta}");
+            assert!(torna_indietro(&b.dati(), &b).is_err());
         }
     }
 
@@ -851,26 +1101,163 @@ mod tests {
     fn confermare_o_tornare_indietro() {
         let b = Banco::nuovo();
         let c = completa(&b);
-        salva(&b.dati(), &c).unwrap();
+        salva_con(&b.dati(), &c, &b).unwrap();
         let meno = ConfigDisco { escluse: vec![], ..c.clone() };
         da_fuori(&b, &meno);
-        let Lettura::Ferma(visto) = leggi_qui(&b) else { panic!() };
-        // Mentre la persona leggeva è cambiata ancora: ciò che ha visto non vale più.
+        let (_, visto) = ferma(&b);
+        // Mentre la persona leggeva è cambiata ancora: ciò che ha visto non vale più, e si dà la lettura nuova.
         da_fuori(&b, &ConfigDisco { copie: 1, ..meno.clone() });
-        assert!(conferma(&b.dati(), &visto, &b).is_err());
-        assert!(matches!(leggi_qui(&b), Lettura::Ferma(MotivoFermo::Ridotta(_))));
+        assert_eq!(conferma(&b.dati(), &visto, &b).unwrap(), Conferma::Cambiata(leggi_qui(&b)));
+        assert_eq!(ridotta_ora(&b).len(), 3);
         da_fuori(&b, &meno);
-        assert_eq!(conferma(&b.dati(), &visto, &b).unwrap(), meno);
-        assert_eq!(leggi_qui(&b), Lettura::Pronta(meno.clone()));
-        assert!(conferma(&b.dati(), &visto, &b).is_err(), "non c'è più niente da confermare");
+        assert_eq!(conferma(&b.dati(), &visto, &b).unwrap(), Conferma::Fatta(meno.clone()));
+        assert_eq!(pronta(&b), meno);
         for rovina in ["{", r#"{"versione":2}"#] {
             fs::write(b.dati().join(FILE), rovina).unwrap();
-            assert_eq!(torna_indietro(&b.dati()).unwrap(), meno);
-            assert_eq!(leggi_qui(&b), Lettura::Pronta(meno.clone()));
+            let (_, visto) = ferma(&b);
+            assert!(matches!(conferma(&b.dati(), &visto, &b), Ok(Conferma::Cambiata(Lettura::Ferma(..)))), "non c'è niente da confermare");
+            assert_eq!(torna_indietro(&b.dati(), &b).unwrap(), meno);
+            assert_eq!(pronta(&b), meno);
         }
         fs::remove_file(b.dati().join(CONFERMATA)).unwrap();
-        conferma(&b.dati(), &MotivoFermo::NonConfermata, &b).unwrap();
-        assert_eq!(leggi_qui(&b), Lettura::Pronta(meno));
+        let (_, visto) = ferma(&b);
+        conferma(&b.dati(), &visto, &b).unwrap();
+        assert_eq!(pronta(&b), meno);
+    }
+
+    /// Si conferma solo ciò che si è visto, anche quando il motivo resta uguale.
+    #[test]
+    fn conferma_solo_cio_che_si_e_visto() {
+        // La confermata manca; mentre si aspetta, un altro toglie un'esclusa.
+        let b = Banco::nuovo();
+        let c = completa(&b);
+        da_fuori(&b, &c);
+        let (_, visto) = ferma(&b);
+        da_fuori(&b, &ConfigDisco { escluse: vec![], ..c.clone() });
+        assert_eq!(conferma(&b.dati(), &visto, &b).unwrap(), Conferma::Cambiata(leggi_qui(&b)));
+        assert!(!b.dati().join(CONFERMATA).exists());
+        // Una destinazione già segnata cambia ancora: l'elenco delle riduzioni è identico.
+        let b = Banco::nuovo();
+        let mut c = completa(&b);
+        salva_con(&b.dati(), &c, &b).unwrap();
+        c.destinazioni[0].volume = "primo".into();
+        da_fuori(&b, &c);
+        let (motivo, visto) = ferma(&b);
+        c.destinazioni[0].volume = "secondo".into();
+        da_fuori(&b, &c);
+        assert_eq!(ferma(&b).0, motivo);
+        assert!(matches!(conferma(&b.dati(), &visto, &b), Ok(Conferma::Cambiata(_))));
+        assert_eq!(ferma(&b).0, motivo);
+        // Il file è lo stesso, ma un'esclusa ora porta altrove.
+        let b = Banco::nuovo();
+        giunzione(&b.percorso("strada"), &b.cartella("privata"));
+        let c = ConfigDisco { escluse: vec![b.percorso("strada")], ..completa(&b) };
+        da_fuori(&b, &c);
+        let (_, visto) = ferma(&b);
+        gira(&b, "strada", "altra");
+        assert!(matches!(conferma(&b.dati(), &visto, &b), Ok(Conferma::Cambiata(_))));
+    }
+
+    /// Una giunzione confermata che poi porta altrove è una riduzione, anche se il testo è lo stesso.
+    #[test]
+    fn giunzione_girata_altrove() {
+        type Metti = fn(&mut ConfigDisco, String);
+        type Atteso = fn(&Riduzione) -> bool;
+        let casi: [(Metti, Atteso); 4] = [
+            (|c, p| c.escluse.push(p), |r| matches!(r, Riduzione::EsclusaTolta(_))),
+            (|c, p| c.cloud.push(p), |r| matches!(r, Riduzione::CloudTolto(_))),
+            (|c, p| c.guarda.push(p), |r| matches!(r, Riduzione::GuardataAggiunta(_))),
+            (|c, p| c.destinazioni[0].percorso = p, |r| matches!(r, Riduzione::DestinazioneCambiata { .. })),
+        ];
+        for (n, (metti, atteso)) in casi.into_iter().enumerate() {
+            let b = Banco::nuovo();
+            giunzione(&b.percorso("strada"), &b.cartella("vera"));
+            let mut c = completa(&b);
+            metti(&mut c, b.percorso("strada"));
+            salva_con(&b.dati(), &c, &b).unwrap();
+            assert_eq!(pronta(&b), c);
+            // Sparita per un po': non ferma, e un salvataggio intanto non fa dimenticare dove portava.
+            fs::remove_dir(b.percorso("strada")).unwrap();
+            assert_eq!(pronta(&b), c, "{n}");
+            salva_con(&b.dati(), &c, &b).unwrap();
+            allinea_confermata(&b.dati(), &letta(&b)).unwrap();
+            giunzione(&b.percorso("strada"), &b.cartella("altra"));
+            let r = ridotta_ora(&b);
+            assert!(r.len() == 1 && atteso(&r[0]), "{n}: {r:?}");
+            // Tornando indietro si riprende il posto, non il testo.
+            let tornata = torna_indietro(&b.dati(), &b).unwrap();
+            assert_eq!(pronta(&b), tornata);
+            let testo = serde_json::to_string(&tornata).unwrap();
+            assert!(testo.contains("vera") && !testo.contains("strada"), "{n}");
+        }
+    }
+
+    /// Un'esclusa aggiunta da fuori, dopo [`allinea_confermata`], non si può più togliere senza che si veda.
+    #[test]
+    fn allineare_la_confermata() {
+        let b = Banco::nuovo();
+        giunzione(&b.percorso("strada"), &b.cartella("vera"));
+        let c = completa(&b);
+        salva_con(&b.dati(), &c, &b).unwrap();
+        // Se dicono già le stesse cose non si scrive.
+        let tmp = b.dati().join(format!("{CONFERMATA}.tmp"));
+        fs::create_dir(&tmp).unwrap();
+        allinea_confermata(&b.dati(), &letta(&b)).unwrap();
+        let mut piu = c.clone();
+        piu.escluse.push(b.percorso("strada"));
+        da_fuori(&b, &piu);
+        let l = letta(&b);
+        assert!(allinea_confermata(&b.dati(), &l).is_err(), "qui si scrive");
+        fs::remove_dir(&tmp).unwrap();
+        // Vale ciò che si è confrontato: ciò che è successo dopo si deve vedere.
+        da_fuori(&b, &c);
+        gira(&b, "strada", "altra");
+        allinea_confermata(&b.dati(), &l).unwrap();
+        assert!(matches!(ridotta_ora(&b)[..], [Riduzione::EsclusaTolta(_)]));
+        da_fuori(&b, &piu);
+        assert!(matches!(ridotta_ora(&b)[..], [Riduzione::EsclusaTolta(_)]), "ora porta altrove");
+    }
+
+    /// Una protezione che cresce non ferma.
+    #[test]
+    fn protezioni_che_crescono() {
+        assert_eq!(ridotta(|b, c| c.escluse[0] = b.base.to_str().unwrap().into()), []);
+        assert_eq!(ridotta(|b, c| c.cloud[0] = b.base.to_str().unwrap().into()), []);
+        assert_eq!(ridotta(|_, c| c.escluse.append(&mut c.cloud)), []);
+        // Ma non il contrario, e una cartella che non si trova non copre niente.
+        assert_eq!(ridotta(|b, c| c.cloud[0] = b.cartella("nuvola/dentro")).len(), 1);
+        assert_eq!(ridotta(|_, c| c.escluse[0] = r"R:\".into()).len(), 1);
+    }
+
+    /// Prima di sostituire una configurazione che non si capisce se ne tiene una copia.
+    #[test]
+    fn copia_di_quella_rovinata() {
+        let b = Banco::nuovo();
+        let c = completa(&b);
+        salva_con(&b.dati(), &c, &b).unwrap();
+        fs::write(b.dati().join("disco.json.rotto-1"), "di prima").unwrap();
+        for (n, rovina) in [(2, "{"), (3, r#"{"versione":2}"#)] {
+            fs::write(b.dati().join(FILE), rovina).unwrap();
+            if n == 2 { sostituisci(&b.dati(), &c, &b).unwrap() } else { drop(torna_indietro(&b.dati(), &b).unwrap()) }
+            assert_eq!(fs::read_to_string(b.dati().join(format!("disco.json.rotto-{n}"))).unwrap(), rovina);
+            assert_eq!(pronta(&b), c);
+        }
+        // Una buona non si copia.
+        sostituisci(&b.dati(), &ConfigDisco { copie: 3, ..c.clone() }, &b).unwrap();
+        assert_eq!(fs::read_to_string(b.dati().join("disco.json.rotto-1")).unwrap(), "di prima");
+        assert_eq!(nomi(&b.dati()).len(), 5);
+        // La copia non riesce: resta tutto com'è.
+        fs::write(b.dati().join(FILE), "{").unwrap();
+        let nuova = Confermata { versione: VERSIONE, config: c.clone(), veri: Veri::new() };
+        assert!(scrivi_tutte_e_due(&b.dati(), nuova, &|_, _| Err(io::ErrorKind::StorageFull.into())).is_err());
+        assert_eq!((fs::read_to_string(b.dati().join(FILE)).unwrap().as_str(), nomi(&b.dati()).len()), ("{", 5));
+        torna_indietro(&b.dati(), &b).unwrap();
+        // Se adesso non si può leggere non si può copiare, e resta tutto com'è.
+        let prima = fs::read(b.dati().join(CONFERMATA)).unwrap();
+        let tenuta = File::options().read(true).share_mode(win::FILE_SHARE_DELETE.0).open(b.dati().join(FILE)).unwrap();
+        assert!(sostituisci(&b.dati(), &c, &b).is_err());
+        drop(tenuta);
+        assert_eq!((pronta(&b).copie, fs::read(b.dati().join(CONFERMATA)).unwrap()), (3, prima));
     }
 
     #[test]
@@ -937,19 +1324,19 @@ mod tests {
         giunzione(&b.percorso("strada"), &b.percorso("privata"));
         let mut frasi = Vec::new();
         for (gruppo, inizio) in [
-            (vec![r"\\server\cartella".to_owned(), r"R:\cartella".into()], "Per ora solo cartelle su questo PC. Questa è in rete"),
+            (vec![r"\\server\cartella".to_owned(), r"R:\cartella".into(), r"\\?\UNC\server\cartella".into()], "Per ora solo cartelle su questo PC. Questa è in rete"),
             (vec![r"E:\cartella".into(), b.percorso("fat")], "Per ora solo cartelle su questo PC. Questa è su un disco"),
             (vec![b.percorso("cloud-finto/a"), b.percorso("chissa"), b.percorso("nuvola/a")], "Questa cartella è sincronizzata"),
             (vec![b.percorso("sistema-finto/a"), b.percorso("progetto/a")], "Qui isola non mette file"),
             (vec![b.percorso("privata/a"), b.percorso("privata"), b.percorso("strada/a")], "Questa cartella è dentro una che hai escluso"),
             (vec![b.percorso("grande"), b.percorso("grande/scaricati"), b.percorso("altra")], "Questa cartella contiene «"),
             (vec![b.percorso("manca"), b.percorso("file")], "Questa cartella non c'è"),
-            (vec!["cartella".into(), "C:/a".into(), r"C:\a\..\b".into(), String::new()], "Questa cartella non si può usare"),
+            (vec!["cartella".into(), "C:/a".into(), r"C:\a\..\b".into(), String::new(), format!(r"\\?\{}", b.percorso("archivio")), r"\\.\C:\a".into()], "Questa cartella non si può usare"),
         ] {
             for dove in gruppo {
                 let frase = valida_destinazione(&dove, &c, &b).unwrap_err();
                 assert!(frase.starts_with(inizio), "{dove}: {frase}");
-                if Path::new(&dove).is_dir() {
+                if Path::new(&dove).starts_with(&b.base) && Path::new(&dove).is_dir() {
                     assert!(!nomi(Path::new(&dove)).iter().any(|n| n.contains("prova")), "{dove}");
                 }
             }
@@ -978,17 +1365,35 @@ mod tests {
         let b = Banco::nuovo();
         let dove = PathBuf::from(b.cartella("nuova"));
         let visto = std::cell::RefCell::new(None);
-        // Lo tiene aperto un altro: finché non lo lascia c'è ancora.
-        let tenuto = std::cell::RefCell::new(None);
         prova_di_scrittura(&dove, &|p| {
             assert!(visto.borrow().is_none() || visto.borrow().as_deref() == Some(p));
             visto.replace(Some(p.to_owned()));
-            tenuto.replace(None::<File>);
             disco::sistema::esiste(p)
         })
         .unwrap();
         assert!(visto.borrow().as_ref().unwrap().starts_with(&dove));
         assert!(nomi(&dove).is_empty());
+        // Se lo tiene aperto un altro c'è ancora: si aspetta un attimo, e se non lo lascia lo si dice.
+        for lascia in [true, false] {
+            let file = dove.join("tenuto");
+            let aperto = apri_di_prova(&file).unwrap();
+            let altro = File::options().read(true).open(&file);
+            let altro = altro.or_else(|_| File::options().read(true).share_mode(7).open(&file)).unwrap();
+            drop(aperto);
+            assert!(!matches!(disco::sistema::esiste(&file), Ok(false)));
+            let altro = if lascia {
+                std::thread::spawn(move || {
+                    std::thread::sleep(Duration::from_millis(200));
+                    drop(altro);
+                });
+                None
+            } else {
+                Some(altro)
+            };
+            assert_eq!(sparito(&file, &disco::sistema::esiste), lascia);
+            drop(altro);
+            assert!(nomi(&dove).is_empty());
+        }
         // Se non si riesce a sapere che non c'è più, la destinazione si rifiuta e si dice dov'è.
         for non_va in [|| Ok(true), || Err(io::ErrorKind::PermissionDenied.into())] {
             let frase = prova_di_scrittura(&dove, &|_| non_va()).unwrap_err();
@@ -1032,7 +1437,14 @@ mod tests {
             Riduzione::DestinazioneNuova { nome: segreto(), percorso: segreto() },
             Riduzione::DestinazioneCambiata { nome: segreto(), percorso: segreto() },
         ];
-        let testo = format!("{d:?} {categoria:?} {:?} {:?}", Lettura::Pronta(c), Lettura::Ferma(MotivoFermo::Ridotta(r)));
+        let mut c = c;
+        for extra in [&mut c.soglie.extra, &mut c.quando.extra, &mut c.extra] {
+            extra.insert("domani".into(), "segreto".into());
+        }
+        let soli = format!("{:?} {:?}", c.soglie, c.quando);
+        let l = Letta { config: c.clone(), veri: [(segreto(), segreto())].into(), allineata: false };
+        let ferma = |m| Lettura::Ferma(m, Visto(segreto()));
+        let testo = format!("{soli} {d:?} {categoria:?} {:?} {:?} {:?}", Lettura::Pronta(l), ferma(MotivoFermo::Ridotta(r)), ferma(MotivoFermo::NonConfermata(Box::new(c))));
         assert!(!testo.contains("segreto"), "{testo}");
     }
 }

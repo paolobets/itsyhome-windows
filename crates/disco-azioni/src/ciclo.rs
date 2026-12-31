@@ -9,7 +9,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{mpsc, Arc};
 
 use disco::motore::prossima;
-use disco_protocollo::azioni::{ordine_da_riga, riga_da_evento_azione, EventoAzione, Motivo, Ordine};
+use disco_protocollo::azioni::{ordine_da_riga, riga_da_evento_azione, risposta_da_riga, EventoAzione, Motivo, Ordine, Risposta};
 use disco_protocollo::VERSIONE;
 
 const FINITO: i32 = 0;
@@ -50,6 +50,9 @@ fn quanti(ordine: &Ordine) -> usize {
 /// Lo stdout, e se si può cominciare un altro file.
 pub(crate) struct Canale<'a> {
     dove: &'a mut dyn Write,
+    /// Le conferme arrivate, dallo stdin.
+    #[cfg_attr(not(windows), allow(dead_code))]
+    conferme: mpsc::Receiver<u32>,
     /// Lo stdin si è chiuso: isola non c'è più.
     chiuso: Arc<AtomicBool>,
     /// Non legge più nessuno.
@@ -57,8 +60,8 @@ pub(crate) struct Canale<'a> {
 }
 
 impl<'a> Canale<'a> {
-    pub fn nuovo(dove: &'a mut dyn Write, chiuso: Arc<AtomicBool>) -> Self {
-        Self { dove, chiuso, rotto: false }
+    pub fn nuovo(dove: &'a mut dyn Write, chiuso: Arc<AtomicBool>, conferme: mpsc::Receiver<u32>) -> Self {
+        Self { dove, conferme, chiuso, rotto: false }
     }
 
     /// Una riga intera, scritta in una volta e svuotata. `false` = non legge nessuno.
@@ -75,27 +78,32 @@ impl<'a> Canale<'a> {
         !self.rotto && !self.chiuso.load(Ordering::SeqCst)
     }
 
-    /// Dice che si comincia. `false` = non toccare il file.
-    #[cfg(windows)]
-    pub fn comincio(&mut self, indice: usize) -> bool {
-        self.avanti() && self.scrivi(&EventoAzione::Comincio { indice: indice as u32 })
+    /// Dice che si comincia e aspetta la conferma: isola la manda dopo averlo scritto nel registro. `false` = non toccare il
+    /// file. Non c'è un tempo massimo: se isola non c'è più, lo stdin si chiude.
+    #[cfg(any(windows, test))]
+    pub fn comincio(&mut self, indice: usize, impronta: &str) -> bool {
+        let indice = indice as u32;
+        // Una arrivata prima di `Comincio` non dice niente del registro.
+        while self.conferme.try_recv().is_ok() {}
+        self.avanti() && self.scrivi(&EventoAzione::Comincio { indice, impronta: Some(impronta.to_owned()) }) && self.conferme.iter().any(|i| i == indice)
     }
 
     /// Rifiuta le voci da una in poi. `false` = non legge nessuno.
     pub fn rifiuta_da(&mut self, da: usize, quante: usize, motivo: Motivo) -> bool {
-        (da..quante).all(|indice| self.scrivi(&EventoAzione::Rifiutato { indice: indice as u32, motivo, ora_in: None, impronta: None, byte: None }))
+        (da..quante).all(|indice| self.scrivi(&EventoAzione::Rifiutato { indice: indice as u32, motivo, ora_in: None, impronta: None, byte: None, perso: false }))
     }
 }
 
 /// `lavoro` esegue l'ordine e dice se è arrivato in fondo.
 pub(crate) fn esegui_con(ingresso: impl BufRead + Send + 'static, mut uscita: impl Write, lavoro: impl FnOnce(&Ordine, &mut Canale<'_>) -> bool) -> i32 {
     let chiuso = Arc::new(AtomicBool::new(false));
-    let mut canale = Canale::nuovo(&mut uscita, chiuso.clone());
+    let (conferma, conferme) = mpsc::channel();
+    let mut canale = Canale::nuovo(&mut uscita, chiuso.clone(), conferme);
     if !canale.scrivi(&EventoAzione::Pronto { versione: VERSIONE }) {
         return GUASTO;
     }
     let (manda, arrivi) = mpsc::channel();
-    std::thread::spawn(move || ascolta(ingresso, &manda, &chiuso));
+    std::thread::spawn(move || ascolta(ingresso, &manda, &conferma, &chiuso));
     let ordine = match arrivi.recv() {
         Ok(Some(ordine)) => ordine,
         Ok(None) => return RIFIUTATO,
@@ -119,21 +127,27 @@ impl Drop for Chiusura<'_> {
     }
 }
 
-/// Manda l'ordine, `None` se non è valido, e poi aspetta che lo stdin si chiuda: un secondo ordine non si legge.
-fn ascolta(mut ingresso: impl BufRead, manda: &mpsc::Sender<Option<Ordine>>, chiuso: &AtomicBool) {
+/// Manda l'ordine, `None` se non è valido, e poi le conferme finché lo stdin non si chiude. Tutto il resto, anche un secondo
+/// ordine, si ignora.
+fn ascolta(mut ingresso: impl BufRead, manda: &mpsc::Sender<Option<Ordine>>, conferma: &mpsc::Sender<u32>, chiuso: &AtomicBool) {
     let _chiuso = Chiusura(chiuso);
     let mut riga = Vec::new();
     let Some(letta) = prossima(&mut ingresso, &mut riga) else { return };
     let ordine = letta.and_then(ordine_da_riga).ok();
-    if manda.send(ordine).is_ok() {
-        let _ = io::copy(&mut ingresso, &mut io::sink());
+    if manda.send(ordine).is_err() {
+        return;
+    }
+    while let Some(letta) = prossima(&mut ingresso, &mut riga) {
+        if let Ok(Risposta::Conferma { indice }) = letta.and_then(risposta_da_riga) {
+            let _ = conferma.send(indice);
+        }
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use disco_protocollo::azioni::{evento_azione_da_riga, riga_da_ordine, DaRimettere};
+    use disco_protocollo::azioni::{evento_azione_da_riga, riga_da_risposta, riga_da_ordine, Risposta, DaRimettere};
     use disco_protocollo::Richiesta;
     use std::io::{BufReader, Read};
 
@@ -175,7 +189,7 @@ mod tests {
         let (_aperto, ingresso) = aperto(&(due_voci() + &due_voci()));
         let mut uscita = Vec::new();
         let codice = esegui_con(ingresso, &mut uscita, |o, c| c.rifiuta_da(0, quanti(o), Motivo::NonRiuscito));
-        let no = |indice| EventoAzione::Rifiutato { indice, motivo: Motivo::NonRiuscito, ora_in: None, impronta: None, byte: None };
+        let no = |indice| EventoAzione::Rifiutato { indice, motivo: Motivo::NonRiuscito, ora_in: None, impronta: None, byte: None, perso: false };
         assert_eq!((codice, eventi(&uscita)), (0, vec![PRONTO, no(0), no(1), EventoAzione::Finito]));
     }
 
@@ -185,7 +199,7 @@ mod tests {
         let (_aperto, ingresso) = aperto(&due_voci());
         let mut uscita = Vec::new();
         assert_eq!(esegui_con(ingresso, &mut uscita, lavoro), 0);
-        let no = |indice| EventoAzione::Rifiutato { indice, motivo: Motivo::NonRiuscito, ora_in: None, impronta: None, byte: None };
+        let no = |indice| EventoAzione::Rifiutato { indice, motivo: Motivo::NonRiuscito, ora_in: None, impronta: None, byte: None, perso: false };
         assert_eq!(eventi(&uscita), [PRONTO, no(0), no(1), EventoAzione::Finito]);
     }
 
@@ -213,6 +227,62 @@ mod tests {
         assert_eq!((codice, eventi(&uscita)), (0, vec![PRONTO]), "senza `Finito`");
     }
 
+    /// Chi risponde a `Comincio` con queste righe, e poi chiude lo stdin se non basta.
+    struct Risponde {
+        scritto: Vec<u8>,
+        manda: Option<mpsc::Sender<Vec<u8>>>,
+        righe: Vec<String>,
+        chiude: bool,
+    }
+
+    impl Write for Risponde {
+        fn write(&mut self, b: &[u8]) -> io::Result<usize> {
+            self.scritto.extend_from_slice(b);
+            if String::from_utf8_lossy(b).contains("comincio") {
+                for r in &self.righe {
+                    self.manda.as_ref().unwrap().send(format!("{r}\n").into_bytes()).unwrap();
+                }
+                if self.chiude {
+                    self.manda = None;
+                }
+            }
+            Ok(b.len())
+        }
+
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+
+    /// Si va avanti solo con la conferma di quella voce, arrivata dopo il suo `Comincio`.
+    #[test]
+    fn dopo_comincio_aspetta_la_conferma() {
+        let si = |indice| riga_da_risposta(&Risposta::Conferma { indice });
+        let rumore = || vec!["?".to_owned(), due_voci().trim_end().to_owned(), si(0), String::new()];
+        let con = |altra: Vec<String>| rumore().into_iter().chain(altra).collect::<Vec<_>>();
+        for (subito, righe, chiude, atteso) in [
+            (String::new(), vec![si(1)], false, true),
+            (String::new(), con(vec![si(1)]), false, true),
+            // Chiuso subito dopo la conferma: la conferma vale.
+            (String::new(), vec![si(1)], true, true),
+            (String::new(), vec![], true, false),
+            (String::new(), rumore(), true, false),
+            // Data in anticipo non dice che il registro è scritto.
+            (si(1) + "\n", vec![], true, false),
+        ] {
+            let (manda, ingresso) = aperto(&(due_voci() + &subito));
+            let mut uscita = Risponde { scritto: vec![], manda: Some(manda), righe, chiude };
+            let mut andato = None;
+            let codice = esegui_con(ingresso, &mut uscita, |_, c| {
+                std::thread::sleep(std::time::Duration::from_millis(50));
+                andato = Some(c.comincio(1, "f00d"));
+                false
+            });
+            let comincio = EventoAzione::Comincio { indice: 1, impronta: Some("f00d".into()) };
+            assert_eq!((codice, andato, eventi(&uscita.scritto)), (0, Some(atteso), vec![PRONTO, comincio]), "{:?} {chiude}", uscita.righe);
+        }
+    }
+
     /// Scrive le prime righe, poi non legge più nessuno.
     struct Rotto(u32);
 
@@ -232,7 +302,7 @@ mod tests {
         assert_eq!(esegui_con(io::empty(), Rotto(0), |_, _| panic!("niente da fare")), 1);
         let (_aperto, ingresso) = aperto(&due_voci());
         let codice = esegui_con(ingresso, Rotto(1), |_, c| {
-            assert!(c.avanti() && !c.scrivi(&EventoAzione::Comincio { indice: 0 }) && !c.avanti());
+            assert!(c.avanti() && !c.scrivi(&EventoAzione::Comincio { indice: 0, impronta: None }) && !c.avanti());
             false
         });
         assert_eq!(codice, 1);

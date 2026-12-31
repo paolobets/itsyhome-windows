@@ -6,7 +6,7 @@ use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
+use std::sync::{mpsc, Arc};
 use std::time::{Duration, Instant, SystemTime};
 
 use disco::doppioni::secondi;
@@ -77,12 +77,25 @@ fn ha(p: &Path, nome: &str) -> bool {
     p.iter().any(|c| c == nome)
 }
 
+/// Che cosa succede fra un `Comincio` e la sua conferma, che poi arriva se è `true`.
+type Intanto = Box<dyn FnMut(u32) -> bool>;
+
+/// Lo stdout, e isola che risponde a ogni `Comincio`.
 #[derive(Clone, Default)]
-struct Uscita(Rc<RefCell<Vec<u8>>>);
+struct Uscita(Rc<RefCell<Vec<u8>>>, Rc<RefCell<Option<Intanto>>>, Rc<RefCell<Option<mpsc::Sender<u32>>>>);
 
 impl Write for Uscita {
     fn write(&mut self, b: &[u8]) -> io::Result<usize> {
-        self.0.borrow_mut().write(b)
+        self.0.borrow_mut().extend_from_slice(b);
+        if let Ok(EventoAzione::Comincio { indice, .. }) = evento_azione_da_riga(std::str::from_utf8(b).unwrap()) {
+            if self.1.borrow_mut().as_mut().is_none_or(|intanto| intanto(indice)) {
+                self.2.borrow().as_ref().unwrap().send(indice).unwrap();
+            } else {
+                // Lo stdin si chiude.
+                self.2.take();
+            }
+        }
+        Ok(b.len())
     }
     fn flush(&mut self) -> io::Result<()> {
         Ok(())
@@ -90,8 +103,13 @@ impl Write for Uscita {
 }
 
 impl Uscita {
-    fn eventi(&self) -> Vec<EventoAzione> {
+    fn come_sono(&self) -> Vec<EventoAzione> {
         String::from_utf8(self.0.borrow().clone()).unwrap().lines().map(|r| evento_azione_da_riga(r).unwrap()).collect()
+    }
+
+    /// L'impronta dei `Comincio` la guarda una prova sola.
+    fn eventi(&self) -> Vec<EventoAzione> {
+        self.come_sono().into_iter().map(|e| if let EventoAzione::Comincio { indice, .. } = e { comincio(indice) } else { e }).collect()
     }
 }
 
@@ -217,8 +235,15 @@ impl Banco {
     fn esegui(&self, o: &Ordine) -> (Vec<EventoAzione>, bool) {
         self.uscita.0.borrow_mut().clear();
         let mut uscita = self.uscita.clone();
-        let finito = crate::azioni::esegui(o, &self.a, &mut Canale::nuovo(&mut uscita, self.chiuso.clone()));
+        let (manda, conferme) = mpsc::channel();
+        self.uscita.2.replace(Some(manda));
+        let finito = crate::azioni::esegui(o, &self.a, &mut Canale::nuovo(&mut uscita, self.chiuso.clone(), conferme));
         (self.uscita.eventi(), finito)
+    }
+
+    /// Fa qualcosa fra un `Comincio` e la conferma, che non arriva se dà `false`.
+    fn intanto(&self, fai: impl FnMut(u32) -> bool + 'static) {
+        self.uscita.1.replace(Some(Box::new(fai)));
     }
 
     /// Gli eventi di un ordine finito.
@@ -261,12 +286,12 @@ fn prova(p: &Path) -> Prova {
 }
 
 fn no(indice: u32, motivo: Motivo) -> EventoAzione {
-    EventoAzione::Rifiutato { indice, motivo, ora_in: None, impronta: None, byte: None }
+    EventoAzione::Rifiutato { indice, motivo, ora_in: None, impronta: None, byte: None, perso: false }
 }
 
 /// `contenuto` è ciò che c'è in `ora_in`; `None` = non si può leggere.
 fn no_ed_e_in(indice: u32, motivo: Motivo, ora_in: &Path, contenuto: Option<&str>) -> EventoAzione {
-    EventoAzione::Rifiutato { indice, motivo, ora_in: Some(testo(ora_in)), impronta: contenuto.map(sha), byte: contenuto.map(|c| c.len() as u64) }
+    EventoAzione::Rifiutato { indice, motivo, ora_in: Some(testo(ora_in)), impronta: contenuto.map(sha), byte: contenuto.map(|c| c.len() as u64), perso: false }
 }
 
 pub(crate) fn sha(contenuto: &str) -> String {
@@ -277,7 +302,7 @@ pub(crate) fn sha(contenuto: &str) -> String {
 }
 
 fn comincio(indice: u32) -> EventoAzione {
-    EventoAzione::Comincio { indice }
+    EventoAzione::Comincio { indice, impronta: None }
 }
 
 fn fatto(indice: u32, ora_in: &Path, contenuto: &Prova) -> EventoAzione {
@@ -450,6 +475,133 @@ fn stdin_chiuso_durante_i_controlli() {
     });
     assert_eq!(b.esegui(&b.installer(&[&f])), (vec![], false));
     assert!(f.exists() && b.chiamate.get() == 0);
+}
+
+// ---- Fra `Comincio` e la conferma
+
+/// Le tre mosse su un file `documenti\a` (per rimettere, dal Cestino a lì).
+fn tre_mosse(b: &Banco) -> [(PathBuf, Ordine); 3] {
+    let (uno, due, tre) = (b.doc("uno", "x"), b.doc("due", "x"), b.di_adesso(r"cestino-finto\$Rtre"));
+    let rimetti = b.rimetti(&tre, &b.base.join(r"documenti\nuova\tre"), true);
+    [(uno.clone(), b.installer(&[&uno])), (due.clone(), b.sposta(&[&due], r"documenti\nuova")), (tre, rimetti)]
+}
+
+#[test]
+fn comincio_porta_l_impronta() {
+    let b = Banco::nuovo();
+    for (_, o) in tre_mosse(&b) {
+        b.fai(&o);
+        assert_eq!(b.uscita.come_sono()[0], EventoAzione::Comincio { indice: 0, impronta: Some(sha("x")) });
+    }
+}
+
+/// Lo stdin si chiude al posto della conferma: non si tocca niente, e nessun altro file si comincia.
+#[test]
+fn senza_conferma_non_si_tocca() {
+    let b = Banco::nuovo();
+    for (f, o) in tre_mosse(&b) {
+        let qui = f.clone();
+        b.intanto(move |_| {
+            // Mentre si aspetta nessuno lo può cambiare né togliere.
+            assert!(fs::write(&qui, "y").is_err() && fs::remove_file(&qui).is_err() && fs::rename(&qui, qui.with_extension("x")).is_err());
+            false
+        });
+        assert_eq!(b.esegui(&o), (vec![comincio(0)], false));
+        assert_eq!((letto(&f), b.chiamate.get()), ("x".into(), 0));
+        assert!(!b.base.join(r"documenti\nuova").exists());
+    }
+    let (uno, due) = (b.doc("uno", "1"), b.doc("due", "2"));
+    b.intanto(|i| i == 0);
+    let (eventi, finito) = b.esegui(&b.installer(&[&uno, &due]));
+    assert_eq!((eventi.len(), &eventi[2], finito, uno.exists(), due.exists()), (3, &comincio(1), false, false, true));
+}
+
+/// Mentre si aspettava la conferma il posto è cambiato: vale ciò che c'è adesso.
+#[test]
+fn il_posto_si_ricontrolla_dopo_la_conferma() {
+    // Un repository sopra il file, o sopra l'arrivo.
+    for quale in 0..3 {
+        let b = Banco::nuovo();
+        let (f, o) = tre_mosse(&b).into_iter().nth(quale).unwrap();
+        let git = b.base.join(r"documenti\.git");
+        b.intanto(move |_| fs::create_dir(&git).is_ok());
+        assert_eq!(b.fai(&o), [comincio(0), no(0, Motivo::FuoriPerimetro)], "{quale}");
+        assert!(f.exists() && b.chiamate.get() == 0 && !b.base.join(r"documenti\nuova").exists());
+    }
+    // Un repository sopra il solo file di partenza.
+    let b = Banco::nuovo();
+    let (f, g) = (b.doc("a", "x"), b.di_adesso(r"altrove\g"));
+    for (f, o, sopra) in [(&f, b.sposta(&[&f], "archivio"), "documenti"), (&g, b.rimetti(&g, &b.base.join(r"archivio\g"), false), "altrove")] {
+        let git = b.base.join(sopra).join(".git");
+        b.intanto(move |_| fs::create_dir(&git).is_ok());
+        assert_eq!(b.fai(&o), [comincio(0), no(0, Motivo::FuoriPerimetro)], "{sopra}");
+        assert!(f.exists() && !b.base.join("archivio").exists());
+    }
+    // Sopra il solo arrivo, che prima non c'era.
+    let b = Banco::nuovo();
+    let f = b.doc("a", "x");
+    let git = b.base.join(r"archivio\.git");
+    b.intanto(move |_| fs::create_dir_all(&git).is_ok());
+    assert_eq!(b.fai(&b.sposta(&[&f], "archivio")), [comincio(0), no(0, Motivo::FuoriPerimetro)]);
+    assert!(f.exists() && !b.base.join(r"archivio\a").exists());
+}
+
+#[test]
+fn cloud_cestino_e_arrivo_si_ricontrollano_dopo_la_conferma() {
+    /// Tutto è sincronizzato, da un certo momento.
+    struct DaAdesso(Rc<Cell<bool>>);
+    impl Attributi for DaAdesso {
+        fn attributi(&self, m: &fs::Metadata) -> u32 {
+            AttributiVeri.attributi(m)
+        }
+        fn reparse(&self, p: &Path) -> io::Result<Reparse> {
+            AttributiVeri.reparse(p)
+        }
+        fn sincronizzata(&self, _: &Path) -> io::Result<bool> {
+            Ok(self.0.get())
+        }
+    }
+    for quale in 0..3 {
+        let mut b = Banco::nuovo();
+        let acceso = Rc::new(Cell::new(false));
+        b.a.attributi = Box::new(DaAdesso(acceso.clone()));
+        let (f, o) = tre_mosse(&b).into_iter().nth(quale).unwrap();
+        b.intanto(move |_| !acceso.replace(true));
+        assert_eq!(b.fai(&o), [comincio(0), no(0, Motivo::NelCloud)], "{quale}");
+        assert!(f.exists() && b.chiamate.get() == 0);
+    }
+    // Il Cestino si è riempito.
+    let mut b = Banco::nuovo();
+    let pieno = Rc::new(Cell::new(false));
+    let detto = pieno.clone();
+    b.a.posto = Box::new(move |_, _| if detto.get() { Err(Motivo::CestinoPieno) } else { Ok(()) });
+    b.intanto(move |_| !pieno.replace(true));
+    let f = b.doc("a", "x");
+    assert_eq!(b.fai(&b.installer(&[&f])), [comincio(0), no(0, Motivo::CestinoPieno)]);
+    assert!(f.exists() && b.chiamate.get() == 0);
+    // Dove si rimette è nato un altro file: la shell non si chiama nemmeno.
+    let b = Banco::nuovo();
+    let (ora, era) = (b.di_adesso(r"cestino-finto\$Ra"), b.base.join(r"documenti\a"));
+    let nato = era.clone();
+    b.intanto(move |_| fs::write(&nato, "nato adesso").is_ok());
+    assert_eq!(b.fai(&b.rimetti(&ora, &era, true)), [comincio(0), no(0, Motivo::EsisteGia)]);
+    assert_eq!((letto(&era), ora.exists(), b.chiamate.get()), ("nato adesso".into(), true, 0));
+}
+
+/// Chi resta è stato toccato mentre si aspettava: il doppione resta.
+#[test]
+fn chi_resta_si_ricontrolla_dopo_la_conferma() {
+    let b = Banco::nuovo();
+    let (uno, resta) = (b.doc("uno", "uguale"), b.doc("resta", "uguale"));
+    let r = resta.clone();
+    b.intanto(move |_| {
+        assert!(fs::write(&r, "altro").is_err() && fs::remove_file(&r).is_err());
+        sola_lettura(&r, true);
+        true
+    });
+    assert_eq!(b.fai(&b.doppioni(&[&uno], &resta)), [comincio(0), no(0, Motivo::Cambiato)]);
+    assert!(uno.exists() && b.chiamate.get() == 0);
+    sola_lettura(&resta, false);
 }
 
 // ---- Un motivo per volta
@@ -901,16 +1053,21 @@ fn eliminato_prima_di_rileggerlo() {
 #[test]
 fn posto_sconosciuto_ferma_il_lotto() {
     let mut b = Banco::nuovo();
-    let (uno, due) = (b.doc("uno", "1"), b.doc("due", "2"));
+    let due = b.doc("due", "2");
     let strano = format!(r"\\?\{}", testo(&b.base.join("strano.")));
     let li = strano.clone();
-    b.cestina_cosi(move |p, _| {
-        fs::rename(p, &li).unwrap();
-        Ok(li.clone().into())
-    });
-    assert_eq!(b.fai(&b.installer(&[&uno, &due])), [comincio(0), no(0, Motivo::NonRiuscito), no(1, Motivo::NonRiuscito)]);
-    assert!(due.exists() && b.chiamate.get() == 1);
-    fs::remove_file(strano).unwrap();
+    // Se la shell dice di avere eliminato qualcosa si dice anche quello.
+    for (racconto, motivo, altri) in [(Ok(li.into()), Motivo::NonRiuscito, Motivo::NonRiuscito), (Err(Motivo::EliminatoPerSempre), Motivo::EliminatoPerSempre, Motivo::SenzaCestino)] {
+        let (li, uno) = (strano.clone(), b.doc("uno", "1"));
+        b.cestina_cosi(move |p, _| {
+            fs::rename(p, &li).unwrap();
+            racconto.clone()
+        });
+        let perso = EventoAzione::Rifiutato { indice: 0, motivo, ora_in: None, impronta: None, byte: None, perso: true };
+        assert_eq!(b.fai(&b.installer(&[&uno, &due])), [comincio(0), perso, no(1, altri)]);
+        assert!(due.exists() && b.chiamate.take() == 1);
+        fs::remove_file(&strano).unwrap();
+    }
 }
 
 // ---- Le `AppData` degli altri

@@ -25,7 +25,7 @@ use std::time::{Duration, Instant, SystemTime};
 
 use disco::doppioni::secondi;
 use disco::impronte::{self, esadecimale, Lettura, Stato};
-use disco::perimetro::{componenti, risolto};
+use disco::perimetro::{componenti, risolto, Perimetro};
 use disco::scorri::{Controllo, Recenti, Trovato};
 use disco::sistema::{self, Reparse};
 use disco_protocollo::azioni::{Motivo, Prova};
@@ -339,15 +339,33 @@ fn impronta_di(file: &File, t: &Trovato) -> Result<(Stato, String), Motivo> {
     }
 }
 
-/// Un file di un lotto, coi controlli del brief nel loro ordine. `non_lui` è l'identità del file che resta.
-pub(crate) fn prendi_provato(a: &Ambiente, r: &Richiesta, prova: &Prova, presa: Presa, non_lui: Option<(u64, u64)>) -> Result<Preso, Motivo> {
-    let percorso = Path::new(&prova.percorso);
+/// Se di un file in quel posto ci si può occupare. Vale solo adesso: dopo un'attesa si richiede.
+fn posto_permesso(a: &Ambiente, r: &Richiesta, percorso: &Path) -> Result<Perimetro, Motivo> {
     let cartella = percorso.parent().filter(|_| componenti(percorso).is_some()).ok_or(Motivo::FuoriPerimetro)?;
     let p = perimetro(a, r)?;
     if !p.cartella_ammessa(cartella) || !p.cartella_ammessa(percorso) {
         return Err(Motivo::FuoriPerimetro);
     }
     luogo_ammesso(a, cartella)?;
+    Ok(p)
+}
+
+/// Rifà i controlli legati al posto di un file già preso: mentre è aperto non può cambiare lui, ma ciò che gli sta intorno
+/// sì.
+pub(crate) fn ancora_permesso(a: &Ambiente, r: &Richiesta, preso: &Preso) -> Result<(), Motivo> {
+    let percorso = &preso.com_era.percorso;
+    let p = posto_permesso(a, r, percorso)?;
+    if nuvola(a, &p, percorso.parent().unwrap_or(percorso)) != Nuvola::No {
+        return Err(Motivo::NelCloud);
+    }
+    preso.ancora_lui()
+}
+
+/// Un file di un lotto, coi controlli del brief nel loro ordine. `non_lui` è l'identità del file che resta.
+pub(crate) fn prendi_provato(a: &Ambiente, r: &Richiesta, prova: &Prova, presa: Presa, non_lui: Option<(u64, u64)>) -> Result<Preso, Motivo> {
+    let percorso = Path::new(&prova.percorso);
+    let p = posto_permesso(a, r, percorso)?;
+    let cartella = percorso.parent().ok_or(Motivo::FuoriPerimetro)?;
     let aperto = prendi(a, percorso, presa, non_lui)?;
     if Recenti::nuovi((a.adesso)(), r.ore_recente).almeno(ORE_RECENTE).comprende(aperto.modificato) {
         return Err(Motivo::Recente);
@@ -369,25 +387,30 @@ pub(crate) fn prendi_provato(a: &Ambiente, r: &Richiesta, prova: &Prova, presa: 
     Ok(preso)
 }
 
-/// Un file da rimettere a posto: conta che il contenuto sia quello, non da quanto non si tocca.
-pub(crate) fn prendi_da_rimettere(a: &Ambiente, percorso: &Path, byte: u64, impronta: &str, nel_cestino: bool, r: &Richiesta) -> Result<Preso, Motivo> {
+/// Se da quel posto si può riprendere un file da rimettere, e come tenerlo aperto.
+pub(crate) fn si_riprende_da(a: &Ambiente, percorso: &Path, nel_cestino: bool, r: &Richiesta) -> Result<Presa, Motivo> {
     let c = componenti(percorso).ok_or(Motivo::FuoriPerimetro)?;
     let cartella = percorso.parent().ok_or(Motivo::FuoriPerimetro)?;
     if (a.nel_cestino)(&c) != nel_cestino {
         return Err(Motivo::FuoriPerimetro);
     }
-    let presa = if nel_cestino {
+    if nel_cestino {
         // Del Cestino si guarda solo che stia su un disco del PC, non montato altrove.
         if !(a.fissa)(cartella) || !(a.volume_di_lettera)(cartella) {
             return Err(Motivo::FuoriPerimetro);
         }
-        Presa::Cestino
+        Ok(Presa::Cestino)
     } else {
         if !arrivo(a, r, cartella)?.mancano.is_empty() {
             return Err(Motivo::Sparito);
         }
-        Presa::Sposta
-    };
+        Ok(Presa::Sposta)
+    }
+}
+
+/// Un file da rimettere a posto: conta che il contenuto sia quello, non da quanto non si tocca.
+pub(crate) fn prendi_da_rimettere(a: &Ambiente, percorso: &Path, byte: u64, impronta: &str, nel_cestino: bool, r: &Richiesta) -> Result<Preso, Motivo> {
+    let presa = si_riprende_da(a, percorso, nel_cestino, r)?;
     let aperto = prendi(a, percorso, presa, None)?;
     if aperto.byte != byte {
         return Err(Motivo::Cambiato);

@@ -113,8 +113,19 @@ fn cartella_dati_da(base: &Path, s: &dyn Sistema) -> Result<PathBuf, ErroreDati>
     if !base.is_absolute() || !base.ancestors().last().is_some_and(l.fissa) {
         return Err(ErroreDati::NonAmmessa);
     }
+    // Poi la cartella più interna che c'è già: se è nel cloud, non ci si lascia nemmeno una cartella vuota.
+    let gia_li = base.ancestors().find(|p| !matches!((l.esiste)(p), Ok(false))).ok_or(ErroreDati::NonAmmessa)?;
+    if !gia_li.is_dir() {
+        return Err(ErroreDati::NonSiCrea);
+    }
+    va_bene(gia_li, l)?;
     std::fs::create_dir_all(base).map_err(|_| ErroreDati::NonSiCrea)?;
-    let (vera, _) = (l.risolvi)(base).ok().and_then(risolto).ok_or(ErroreDati::NonAmmessa)?;
+    va_bene(base, l)
+}
+
+/// Dove porta davvero una cartella che c'è, se ci possono stare i dati.
+fn va_bene(cartella: &Path, l: &Luoghi) -> Result<PathBuf, ErroreDati> {
+    let (vera, _) = (l.risolvi)(cartella).ok().and_then(risolto).ok_or(ErroreDati::NonAmmessa)?;
     let testo = vera.to_str().ok_or(ErroreDati::NonAmmessa)?.to_owned();
     // Le regole di una radice, senza quelle che qui non valgono: il suo posto è dentro `AppData`, e un `.git` sopra non conta.
     let p = Perimetro::nuovo(&richiesta(vec![testo]), &[], l.fissa, l.risolvi, |_| Ok(false), l.file_system).map_err(|_| ErroreDati::NonAmmessa)?;
@@ -266,7 +277,9 @@ mod tests {
     #[test]
     fn dati_mai_nel_cloud_ne_in_rete() {
         let b = Banco::nuovo();
-        b.cartella("cloud-finto");
+        for c in ["cloud-finto", "chissa", "fat"] {
+            b.cartella(c);
+        }
         giunzione(&b.percorso("strada"), &b.percorso("cloud-finto"));
         for (dove, errore) in [
             (b.percorso("cloud-finto/dati"), ErroreDati::NelCloud),
@@ -277,7 +290,11 @@ mod tests {
             (r"\\server\dati".into(), ErroreDati::NonAmmessa),
             ("dati".into(), ErroreDati::NonAmmessa),
         ] {
+            // Quelle in rete non si cercano nemmeno qui.
+            let c_e = || Path::new(&dove).starts_with(&b.base) && Path::new(&dove).exists();
+            let c_era = c_e();
             assert_eq!(cartella_dati_da(Path::new(&dove), &b), Err(errore), "{dove}");
+            assert_eq!(c_e(), c_era, "se si rifiuta non si crea: {dove}");
         }
         std::fs::write(b.percorso("file"), "x").unwrap();
         assert_eq!(cartella_dati_da(Path::new(&b.percorso("file")), &b), Err(ErroreDati::NonSiCrea));
