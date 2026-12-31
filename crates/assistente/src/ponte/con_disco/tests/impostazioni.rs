@@ -823,7 +823,7 @@ mod test {
         }
     }
 
-    /// Una spenta riaggiunta a mano è una riga sola, accesa; e una spenta dentro una guardata lo dice.
+    /// Una spenta riaggiunta a mano si riaccende dov'è, una riga sola; e una spenta dentro una guardata lo dice.
     #[test]
     fn spente_ed_elenco_d_accordo() {
         let mut b = Banco::nuovo();
@@ -838,7 +838,7 @@ mod test {
         premi(&f, "Aggiungi una cartella…");
         sceglie(&s, Some(&s.b.percorso("utente/Download")));
         arriva(&s);
-        assert_eq!((nomi(&f), riga(&f, "Download").acceso), (vec!["Desktop".to_owned(), "Download".into()], true));
+        assert_eq!((nomi(&f), riga(&f, "Download").acceso), (vec!["Download".to_owned(), "Desktop".into()], true));
         premi(&f, "Download");
         assert_eq!(riga(&f, "Download").avviso, "");
         premi(&f, "Aggiungi una cartella…");
@@ -910,24 +910,25 @@ mod test {
         }
     }
 
-    /// «Comincia» che non riesce a salvare: niente è cominciato, e la bozza resta.
+    /// «Comincia» che non riesce a salvare: niente è cominciato, la bozza resta com'era, e si può riprovare.
     #[test]
     fn comincia_non_salvata() {
-        let mut b = Banco::nuovo();
-        let p = b.cartella("Download").into();
-        b.note.insert("Download", p);
-        let s = prova_su(b, DA_IMPOSTARE);
-        // Una cartella al posto del file provvisorio e di quello vero: non si può scrivere.
-        std::fs::create_dir(s.b.dati().join("disco-confermata.json")).unwrap();
-        s.p.avvia_disco();
+        let s = da_cominciare();
         let f = aperte(&s);
-        if titolo(&f) == "Quali cartelle posso guardare?" {
-            conferma_con(&f, "Comincia");
-            arriva(&s);
-            assert!(dice(&f).starts_with("Non sono riuscito a salvare"), "{}", dice(&f));
-            assert_eq!(nomi(&f), ["Download"]);
-        }
-        assert!(!s.p.casa.con_config(|c| c.disco_configurato));
+        premi(&f, "Download");
+        // Una cartella al posto del file provvisorio: si legge, ma non si scrive.
+        let provvisorio = s.b.dati().join("disco.json.tmp");
+        std::fs::create_dir(&provvisorio).unwrap();
+        conferma_con(&f, "Comincia");
+        arriva(&s);
+        assert_eq!(dice(&f), "Non sono riuscito a salvare: non ho cominciato niente. Riprova.");
+        assert_eq!((nomi(&f), riga(&f, "Download").acceso), (vec!["Download".to_owned(), "Desktop".into()], false));
+        assert_eq!((byte(&s), s.p.casa.con_config(|c| c.disco_configurato), s.argomenti()), (None, false, 0));
+        std::fs::remove_dir(&provvisorio).unwrap();
+        let _m = s.finti.nuovo();
+        conferma_con(&f, "Comincia");
+        arriva(&s);
+        assert_eq!(salvata(&s).guarda, [s.b.percorso("Desktop")]);
     }
 
     /// Il clic: vale solo se ciò che si preme è ancora ciò che si vedeva premendo.
@@ -1187,6 +1188,25 @@ mod test {
             assert_eq!(salvata(&s).escluse, [s.b.percorso("altra"), nuova]);
         }
 
+        /// Salvata a metà: la frase resta in pagina, anche se intanto si chiede un controllo nuovo.
+        #[test]
+        fn salvata_a_meta_si_dice() {
+            let s = sparita(Elenco::Escluse);
+            let p = sulla_pagina(&s);
+            let confermata = s.b.dati().join("disco-confermata.json");
+            let sola_lettura = |si: bool| {
+                let mut p = std::fs::metadata(&confermata).unwrap().permissions();
+                p.set_readonly(si);
+                std::fs::set_permissions(&confermata, p).unwrap();
+            };
+            sola_lettura(true);
+            premi_li(&p, "Non escluderla più");
+            premi_li(&p, "Non escluderla più");
+            s.fino(|n| matches!(n, Notizia::Impostazioni(..)));
+            sola_lettura(false);
+            assert_eq!(p.get_disco_avviso(), "Non sono riuscito a salvare tutto: guarda come sono adesso.");
+        }
+
         /// La cartella indicata tardi, quando la pagina parla d'altro, non conta; e il sì vale solo per quella che si vedeva.
         #[test]
         fn vale_solo_per_quella_mostrata() {
@@ -1235,6 +1255,399 @@ mod test {
         assert!(!format!("{n:?}").contains("segreto"), "{n:?}");
     }
 
+    const CINQUE: [&str; 5] = ["Download", "Desktop", "Documenti", "Immagini", "Video"];
+
+    /// Prima accensione con le cinque cartelle di Windows.
+    fn cinque() -> Scena {
+        let mut b = Banco::nuovo();
+        for nome in CINQUE {
+            let p = b.cartella(nome).into();
+            b.note.insert(nome, p);
+        }
+        let s = prova_su(b, DA_IMPOSTARE);
+        s.p.avvia_disco();
+        s
+    }
+
+    /// Il comando dell'interruttore, senza passare dal puntatore.
+    #[track_caller]
+    fn commuta(f: &FinestraImpostazioni, nome: &str) {
+        f.global::<DiscoImp>().invoke_comando(riga(f, nome).interruttore);
+    }
+
+    fn accese(f: &FinestraImpostazioni) -> Vec<String> {
+        righe(f).iter().filter(|r| r.acceso).map(|r| r.nome.to_string()).collect()
+    }
+
+    fn in_ogni_ordine(resto: &[&'static str]) -> Vec<Vec<&'static str>> {
+        if resto.is_empty() {
+            return vec![Vec::new()];
+        }
+        let mut tutti = Vec::new();
+        for (n, primo) in resto.iter().enumerate() {
+            let altri: Vec<_> = resto.iter().enumerate().filter(|(k, _)| *k != n).map(|(_, a)| *a).collect();
+            tutti.extend(in_ogni_ordine(&altri).into_iter().map(|mut v| {
+                v.insert(0, primo);
+                v
+            }));
+        }
+        tutti
+    }
+
+    /// Le righe non si scambiano mai di posto, e si guardano proprio quelle accese.
+    #[test]
+    fn spente_e_riaccese_in_ogni_ordine() {
+        let s = cinque();
+        let f = aperte(&s);
+        for spente in in_ogni_ordine(&CINQUE) {
+            let al_contrario: Vec<_> = spente.iter().rev().copied().collect();
+            for riaccese in [spente.clone(), al_contrario, CINQUE.to_vec()] {
+                for (n, nome) in spente.iter().chain(&riaccese).enumerate() {
+                    commuta(&f, nome);
+                    let dove = format!("spente {spente:?}, riaccese {riaccese:?}, clic {n}");
+                    assert_eq!(nomi(&f), CINQUE, "{dove}");
+                    assert_eq!(riga(&f, nome).acceso, n >= CINQUE.len(), "{dove}");
+                    let guarda: Vec<String> = s.p.disco.impostazioni.borrow().guarda().iter().map(|p| nome_a_schermo(p)).collect();
+                    assert_eq!(guarda, accese(&f), "{dove}");
+                }
+            }
+        }
+    }
+
+    /// Le due sequenze della revisione, col puntatore, fino a ciò che si salva.
+    #[test]
+    fn tre_spente_dall_alto() {
+        for (clic, restano) in [(&["Download", "Desktop", "Documenti"][..], &["Immagini", "Video"][..]), (&["Documenti", "Download", "Desktop", "Immagini", "Documenti"], &["Documenti", "Video"])] {
+            let s = cinque();
+            let f = aperte(&s);
+            let posti: Vec<_> = CINQUE.iter().map(|n| centro_di(&f, n)).collect();
+            for nome in clic {
+                clic_in(&f, posti[CINQUE.iter().position(|n| n == nome).unwrap()]);
+                assert_eq!(nomi(&f), CINQUE, "dopo {nome}");
+            }
+            assert_eq!(accese(&f), restano);
+            let _m = s.finti.nuovo();
+            conferma_con(&f, "Comincia");
+            arriva(&s);
+            let attese: Vec<String> = restano.iter().map(|n| s.b.percorso(n)).collect();
+            assert_eq!(salvata(&s).guarda, attese);
+        }
+    }
+
+    /// Spenta e riaccesa, una cartella che non si legge continua a dirlo; anche se è diventata così mentre era spenta.
+    #[test]
+    fn riaccesa_tiene_il_suo_avviso() {
+        for prima_spenta in [false, true] {
+            let mut b = Banco::nuovo();
+            for nome in ["Download", "Desktop"] {
+                let p = b.cartella(&format!("utente/{nome}")).into();
+                b.note.insert(nome, p);
+            }
+            let s = prova_su(b, DA_IMPOSTARE);
+            s.p.avvia_disco();
+            let f = aperte(&s);
+            if prima_spenta {
+                premi(&f, "Download");
+            }
+            premi(&f, "Altre impostazioni");
+            premi(&f, "Cartelle escluse");
+            premi(&f, "Aggiungi una cartella…");
+            sceglie(&s, Some(&s.b.percorso("utente/Download")));
+            arriva(&s);
+            premi(&f, "Indietro");
+            premi(&f, "Indietro");
+            if !prima_spenta {
+                premi(&f, "Download");
+            }
+            premi(&f, "Download");
+            let r = righe(&f)[0].clone();
+            assert_eq!((r.nome.as_str(), r.acceso, r.avviso.as_str()), ("Download", true, "Non si legge: è dentro «Download»."), "spenta prima: {prima_spenta}");
+        }
+    }
+
+    /// Un `disco.json` che c'è già ma non si può usare, e nessuno che abbia mai premuto «Comincia» su questo PC.
+    fn da_riprendere(rovina: impl FnOnce(&Path)) -> (Scena, Vec<u8>) {
+        let mut b = Banco::nuovo();
+        let p = b.cartella("Download").into();
+        b.note.insert("Download", p);
+        letta(&b, |c| c.escluse = vec![b.cartella("privata")]);
+        let file = b.dati().join("disco.json");
+        let buono = std::fs::read(&file).unwrap();
+        rovina(&file);
+        let s = prova_su(b, DA_IMPOSTARE);
+        s.p.avvia_disco();
+        (s, buono)
+    }
+
+    /// Niente è partito, e niente può partire da solo: nemmeno un altro giorno, né riaprendo isola.
+    #[track_caller]
+    fn niente_parte(s: &Scena, quando: &str) {
+        for riaperta in [false, true] {
+            if riaperta {
+                s.p.disco_modulo(false);
+                s.p.disco_modulo(true);
+            }
+            s.fino_a_vuoto();
+            for _ in 0..3 {
+                s.passano(GIORNO);
+                s.passa();
+                s.fino_a_vuoto();
+            }
+            assert_eq!(s.argomenti(), 0, "{quando}: è partito un processo");
+            assert!(!s.p.casa.con_config(|c| c.disco_configurato), "{quando}: risulta impostato senza «Comincia»");
+            assert!(s.p.disco.dentro.borrow().officina.is_none(), "{quando}");
+        }
+    }
+
+    /// Nota 6: solo «Comincia» dice che Disco è impostato. Il file rotto torna a posto da solo: nessun processo parte.
+    #[test]
+    fn file_rimesso_a_posto_aspetta_comincia() {
+        for rovinato in ["{ rotto", "sparito", "ridotto"] {
+            let (s, buono) = da_riprendere(|file| match rovinato {
+                "sparito" => std::fs::remove_file(file).unwrap(),
+                "ridotto" => {
+                    let mut c: serde_json::Value = serde_json::from_slice(&std::fs::read(file).unwrap()).unwrap();
+                    c["escluse"] = serde_json::json!([]);
+                    std::fs::write(file, c.to_string()).unwrap();
+                }
+                testo => std::fs::write(file, testo).unwrap(),
+            });
+            let f = aperte(&s);
+            let g = f.global::<DiscoImp>();
+            assert_eq!(righe(&f).len(), 0, "{rovinato}");
+            g.invoke_comando(g.get_segno_primario());
+            s.fino_a_vuoto();
+            niente_parte(&s, rovinato);
+            std::fs::write(s.b.dati().join("disco.json"), &buono).unwrap();
+            niente_parte(&s, &format!("{rovinato}, rimesso a posto"));
+            s.p.finestra_chiusa();
+            drop(f);
+            let f = aperte(&s);
+            assert_eq!((titolo(&f).as_str(), nomi(&f)), ("Quali cartelle posso guardare?", vec!["prima".to_owned(), "seconda".into(), "privata".into()]), "{rovinato}");
+            assert_eq!(byte(&s).unwrap(), buono, "{rovinato}");
+            niente_parte(&s, &format!("{rovinato}, riaperto"));
+        }
+    }
+
+    fn rotto(file: &Path) {
+        std::fs::write(file, "{ rotto").unwrap();
+    }
+
+    /// Quanti file nella cartella dei dati contengono questo testo.
+    fn copie_con(s: &Scena, testo: &str) -> usize {
+        std::fs::read_dir(s.b.dati()).unwrap().filter(|f| std::fs::read_to_string(f.as_ref().unwrap().path()).is_ok_and(|t| t.contains(testo))).count()
+    }
+
+    /// Da un `disco.json` rotto si esce da qui: si riprendono le cartelle di prima o si ricomincia, le si vede, e scrive solo «Comincia».
+    #[test]
+    fn uscire_da_un_file_rotto() {
+        for (bottone, frase, righe, guarda, escluse) in [
+            ("Riprendi quelle di prima", "Sono le cartelle di prima.", &["prima", "seconda", "privata"][..], &["prima", "seconda"][..], &["privata"][..]),
+            ("Ricomincia da capo", "Riparto da queste. Quelle di prima restano in una copia.", &["Download"], &["Download"], &[]),
+        ] {
+            let (s, _) = da_riprendere(rotto);
+            let f = aperte(&s);
+            assert_eq!(etichetta_col_fuoco(&f), "", "{bottone}");
+            // Il pulsante bianco, come ovunque, con Narrator vuole due azioni.
+            if f.global::<DiscoImp>().get_primario() == bottone {
+                conferma_con(&f, bottone);
+            } else {
+                premi(&f, bottone);
+            }
+            arriva(&s);
+            assert_eq!((titolo(&f).as_str(), dice(&f).as_str()), ("Quali cartelle posso guardare?", frase));
+            assert_eq!((nomi(&f), etichetta_col_fuoco(&f).as_str()), (righe.iter().map(|r| r.to_string()).collect(), "Aggiungi una cartella…"));
+            // Una rilettura non la butta, e fin qui niente è scritto né letto.
+            s.p.disco_modulo(true);
+            arriva(&s);
+            assert_eq!((titolo(&f).as_str(), nomi(&f).len()), ("Quali cartelle posso guardare?", righe.len()), "{bottone}");
+            assert_eq!((byte(&s).unwrap().as_slice(), s.p.casa.con_config(|c| c.disco_configurato), s.argomenti()), (&b"{ rotto"[..], false, 0), "{bottone}");
+            let _m = s.finti.nuovo();
+            conferma_con(&f, "Comincia");
+            arriva(&s);
+            assert_eq!(dice(&f), "Fatto: comincio a guardare.", "{bottone}");
+            let c = salvata(&s);
+            let percorsi = |n: &[&str]| n.iter().map(|n| s.b.percorso(n)).collect::<Vec<_>>();
+            assert_eq!((c.guarda, c.escluse), (percorsi(guarda), percorsi(escluse)), "{bottone}");
+            assert!(s.p.casa.con_config(|c| c.disco_configurato) && copie_con(&s, "{ rotto") == 1, "{bottone}: ciò che c'era resta in una copia");
+        }
+    }
+
+    /// Il file torna a posto mentre si guarda la ripresa: «Comincia» non ci scrive sopra, e si vede che cosa c'è adesso.
+    #[test]
+    fn rimesso_a_posto_prima_di_comincia() {
+        let (s, buono) = da_riprendere(rotto);
+        let f = aperte(&s);
+        premi(&f, "Ricomincia da capo");
+        arriva(&s);
+        std::fs::write(s.b.dati().join("disco.json"), &buono).unwrap();
+        conferma_con(&f, "Comincia");
+        arriva(&s);
+        assert_eq!(dice(&f), "Intanto le impostazioni sono cambiate: guarda come sono adesso, e riprova.");
+        assert_eq!((nomi(&f), byte(&s).unwrap()), (vec!["prima".to_owned(), "seconda".into(), "privata".into()], buono));
+        assert!(!s.p.casa.con_config(|c| c.disco_configurato));
+        // Lo stesso al clic: ciò che c'è adesso, non ciò che c'era.
+        let (s, buono) = da_riprendere(rotto);
+        let f = aperte(&s);
+        std::fs::write(s.b.dati().join("disco.json"), &buono).unwrap();
+        premi(&f, "Ricomincia da capo");
+        arriva(&s);
+        assert_eq!(nomi(&f), ["prima", "seconda", "privata"]);
+    }
+
+    /// Senza quelle di prima si può solo ricominciare, o riprovare; di una versione più nuova non si tocca niente; e mai confermate
+    /// si vedono subito, perché le conferma «Comincia».
+    #[test]
+    fn che_cosa_si_puo_fare_prima_di_cominciare() {
+        let (s, _) = da_riprendere(|file| {
+            rotto(file);
+            std::fs::remove_file(file.with_file_name("disco-confermata.json")).unwrap();
+        });
+        let f = aperte(&s);
+        let g = f.global::<DiscoImp>();
+        assert_eq!((g.get_primario().as_str(), g.get_secondario().as_str()), ("Ricomincia da capo", "Riprova"));
+
+        let (s, _) = da_riprendere(|file| std::fs::write(file, r#"{"versione":99}"#).unwrap());
+        let f = aperte(&s);
+        let g = f.global::<DiscoImp>();
+        assert!(g.get_vuoto().contains("Aggiorna isola") && g.get_segno_primario().is_empty(), "{}", g.get_vuoto());
+
+        let (s, buono) = da_riprendere(|file| std::fs::remove_file(file.with_file_name("disco-confermata.json")).unwrap());
+        let f = aperte(&s);
+        assert_eq!(nomi(&f), ["prima", "seconda", "privata"]);
+        let _m = s.finti.nuovo();
+        conferma_con(&f, "Comincia");
+        arriva(&s);
+        assert_eq!(salvata(&s).escluse, [s.b.percorso("privata")]);
+        assert_eq!(serde_json::from_slice::<ConfigDisco>(&buono).unwrap().guarda, salvata(&s).guarda);
+    }
+
+    /// A destra di ogni voce che è un elenco c'è quante sono; Narrator lo dice.
+    #[test]
+    fn quante_sono() {
+        let s = con(|b, c| c.escluse = vec![b.cartella("privata")]);
+        let f = aperte(&s);
+        for (voce, quante) in [("Cartelle da guardare", 2), ("Cartelle escluse", 1), ("Cartelle nel cloud", 0), ("Destinazioni", 0), ("Categorie", salvata(&s).categorie.len())] {
+            let detto = trova(&f, voce).unwrap().accessible_description().unwrap();
+            assert!(detto.ends_with(&format!(" In elenco: {quante}.")), "{voce}: {detto}");
+        }
+        for voce in ["Quando lavorare", "Soglie"] {
+            assert!(!trova(&f, voce).unwrap().accessible_description().unwrap().contains("In elenco"), "{voce}");
+        }
+    }
+
+    /// Una destinazione ancora da provare quando la lettura riparte da capo: l'attesa finisce, e lo dice.
+    #[test]
+    fn prova_superata_da_una_rilettura() {
+        let s = pronta();
+        let f = aperte(&s);
+        premi(&f, "Destinazioni");
+        premi(&f, "Nuova destinazione…");
+        premi(&f, "Sfoglia: scegli la cartella");
+        let fermo = blocca(&s.dischi_lenti);
+        sceglie(&s, Some(&s.b.cartella("archivio")));
+        assert_eq!(riga(&f, "Cartella").sotto, "Guardo se ci posso scrivere…");
+        s.p.disco_modulo(true);
+        drop(fermo);
+        arriva(&s);
+        s.fino_a_vuoto();
+        let r = riga(&f, "Cartella");
+        assert_eq!((r.sotto.as_str(), r.avviso.as_str()), ("Nessuna", "Non ho finito di guardarla: scegli di nuovo la cartella."));
+    }
+
+    /// Una rilettura chiesta da altri mentre si salva non butta via ciò che si salva, né la frase se non riesce.
+    #[test]
+    fn rilettura_mentre_si_salva() {
+        for scrive in [true, false] {
+            let s = pronta();
+            let f = aperte(&s);
+            premi(&f, "Cartelle escluse");
+            premi(&f, "Aggiungi una cartella…");
+            let nuova = s.b.cartella("privata");
+            let file = s.b.dati().join("disco.json");
+            let sola_lettura = |si: bool| {
+                let mut p = std::fs::metadata(&file).unwrap().permissions();
+                p.set_readonly(si);
+                std::fs::set_permissions(&file, p).unwrap();
+            };
+            sola_lettura(!scrive);
+            let fermo = blocca(&s.dischi_lenti);
+            sceglie(&s, Some(&nuova));
+            s.p.disco_azione(carta::IMPOSTA);
+            f.global::<DiscoImp>().invoke_aperta(true, true);
+            drop(fermo);
+            arriva(&s);
+            s.fino_a_vuoto();
+            sola_lettura(false);
+            assert_eq!(salvata(&s).escluse.len(), usize::from(scrive));
+            assert_eq!(dice(&f), if scrive { "" } else { "Non sono riuscito a salvare: le impostazioni sono rimaste com'erano." });
+        }
+    }
+
+    /// Il thread dei lavori muore mentre si salva: non si aspetta per sempre, si dice che non si sa, e si va avanti.
+    #[test]
+    fn salvataggio_senza_risposta() {
+        let s = pronta();
+        let f = aperte(&s);
+        premi(&f, "Soglie");
+        scrive(&f, "Spazio libero, in %", "20");
+        s.rotto.store(true, Ordering::SeqCst);
+        conferma_con(&f, "Salva");
+        std::thread::sleep(Duration::from_millis(200));
+        s.rotto.store(false, Ordering::SeqCst);
+        s.fino_a_vuoto();
+        tempo(20);
+        assert!(!f.global::<DiscoImp>().get_occupato(), "aspetta ancora");
+        assert_eq!(dice(&f), "Non so se ho salvato: guarda come sono adesso.");
+        // Si riprova, e funziona.
+        if titolo(&f) != "Soglie" {
+            premi(&f, "Soglie");
+        }
+        scrive(&f, "Spazio libero, in %", "21");
+        conferma_con(&f, "Salva");
+        arriva(&s);
+        assert_eq!(salvata(&s).soglie.spazio_percento, 21);
+    }
+
+    /// Le impostazioni cambiano mentre si scrive in un modulo: si chiude, ma non in silenzio.
+    #[test]
+    fn modulo_chiuso_lo_dice() {
+        let s = pronta();
+        let f = aperte(&s);
+        premi(&f, "Soglie");
+        scrive(&f, "Spazio libero, in %", "20");
+        let mut c = salvata(&s);
+        c.quando.inattivo_minuti = 7;
+        salva_con(&s.b.dati(), &c, &s.b).unwrap();
+        s.p.disco_imp_da_capo(true);
+        arriva(&s);
+        assert_eq!((titolo(&f).as_str(), dice(&f).as_str()), ("Disco", "Intanto le impostazioni sono cambiate: guarda come sono adesso, e riprova."));
+    }
+
+    /// Il selettore sta accanto al nome, sulla riga dei pulsanti; dove non ci sta scende con loro, e il nome ha tutta la riga.
+    #[test]
+    fn selettore_accanto_al_nome() {
+        let s = pronta();
+        let f = aperte(&s);
+        premi(&f, "Categorie");
+        for (largo, accanto) in [(760.0, true), (720.0, true), (600.0, false)] {
+            f.window().set_size(slint::LogicalSize::new(largo, 520.0));
+            tempo(20);
+            let nome = nomi(&f)[0].clone();
+            let (scelta, modifica, togli) = (centro_di(&f, &format!("Destinazione di {nome}")), centro_di(&f, &format!("Modifica {nome}")), centro_di(&f, &format!("Togli {nome}")));
+            assert!((scelta.1 - modifica.1).abs() < 1.0 && scelta.0 < modifica.0 && modifica.0 < togli.0, "{largo}: {scelta:?} {modifica:?}");
+            let ultimo = trova(&f, &format!("Togli {nome}")).unwrap();
+            let fine = ultimo.absolute_position().x + ultimo.size().width;
+            assert!(fine <= largo - 28.0 - 14.0 + 0.5, "{largo}: «Togli…» arriva a {fine}");
+            let testo = ElementQuery::from_root(&f).match_descendants().match_predicate({
+                let nome = nome.clone();
+                move |e| e.accessible_role() == Some(AccessibleRole::Text) && e.accessible_label().is_some_and(|l| l == nome.as_str())
+            }).find_all().into_iter().next().expect("il nome");
+            let sopra = testo.absolute_position().y + testo.size().height < scelta.1 - 15.0;
+            assert_eq!(sopra, !accanto, "{largo}");
+        }
+    }
+
     /// Le immagini del rapporto: `FOTO_IMP_DISCO=<cartella> cargo test foto_delle_impostazioni_disco -- --ignored`.
     #[test]
     #[ignore = "scrive le foto del rapporto: si lancia a mano con FOTO_IMP_DISCO"]
@@ -1270,6 +1683,13 @@ mod test {
             scatta(&f, "inizio");
             premi(&f, "Immagini");
             scatta(&f, "inizio-una-spenta");
+            for nome in ["Download", "Desktop", "Documenti"] {
+                premi(&f, nome);
+            }
+            scatta(&f, "inizio-quattro-spente");
+            for nome in ["Download", "Desktop", "Documenti"] {
+                premi(&f, nome);
+            }
             premi(&f, "Altre impostazioni");
             scatta(&f, "inizio-altre");
             for (nome, pagina) in [("escluse-vuote", "Cartelle escluse"), ("cloud-vuote", "Cartelle nel cloud"), ("destinazioni-vuote", "Destinazioni")] {
@@ -1288,6 +1708,19 @@ mod test {
             arriva(&s);
             scatta(&f, "inizio-da-rifare");
 
+            // Un `disco.json` rotto prima di «Comincia».
+            let (s, _) = da_riprendere(rotto);
+            let f = aperte(&s);
+            misura(&f, 760.0, 640.0);
+            scatta(&f, "riprendere");
+            conferma_con(&f, "Riprendi quelle di prima");
+            arriva(&s);
+            scatta(&f, "riprendere-di-prima");
+            let (s, _) = da_riprendere(|file| std::fs::write(file, r#"{"versione":99}"#).unwrap());
+            let f = aperte(&s);
+            misura(&f, 760.0, 640.0);
+            scatta(&f, "riprendere-piu-nuova");
+
             // Configurato.
             let s = con(|b, c| {
                 c.guarda = ["Download", "Desktop", "Documenti", "Privato/Foto"].map(|n| b.cartella(n)).into();
@@ -1304,6 +1737,11 @@ mod test {
             scatta(&f, "principale");
             misura(&f, 600.0, 510.0);
             scatta(&f, "principale-minima");
+            misura(&f, 760.0, 640.0);
+            misura(&f, 600.0, 510.0);
+            premi(&f, "Cartelle da guardare");
+            scatta(&f, "guarda-minima");
+            premi(&f, "Indietro");
             misura(&f, 760.0, 640.0);
             for (nome, pagina, togli) in [
                 ("guarda", "Cartelle da guardare", "Togli Documenti"),
@@ -1324,6 +1762,8 @@ mod test {
             scatta(&f, "categorie");
             misura(&f, 600.0, 510.0);
             scatta(&f, "categorie-minima");
+            misura(&f, 720.0, 520.0);
+            scatta(&f, "categorie-di-serie");
             misura(&f, 760.0, 640.0);
             premi(&f, "Togli Documenti");
             scatta(&f, "categorie-togli");

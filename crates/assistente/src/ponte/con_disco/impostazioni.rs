@@ -12,6 +12,9 @@
 //! **Prima accensione**: finché la persona non preme «Comincia» si lavora su una bozza in memoria. Una rilettura non cancella ciò
 //! che la persona ha cambiato lì, nemmeno chiudendo la finestra; se la bozza va rifatta lo si dice. A modulo spento qui non si
 //! legge niente, nemmeno `disco.json`.
+//!
+//! **Solo «Comincia» dice che Disco è impostato.** Anche da un `disco.json` che c'era già e non si può usare si esce così: si
+//! sceglie da dove ripartire, si vedono le cartelle, e «Comincia» lo sostituisce.
 
 use std::collections::HashMap;
 use std::fmt;
@@ -23,8 +26,9 @@ use slint::{ComponentHandle, ModelRc, VecModel};
 
 use super::{Lavoro, Mezzi, Notizia, Stato};
 use crate::agente_disco::config::{
-    a_caso, allinea_confermata, escluse_consigliate, leggi_con, non_si_leggono, presente, salva_con, si_trova, sotto_valida, valida_cartella,
-    valida_destinazione, Categoria, ConfigDisco, Destinazione, Elenco, Letta, Lettura, NonSiLegge, Visto, DOPPIONI_KB, MINUTI, SPAZIO_PERCENTO,
+    a_caso, allinea_confermata, di_prima, escluse_consigliate, leggi_con, non_si_leggono, presente, salva_con, si_trova, sostituisci, sotto_valida,
+    valida_cartella, valida_destinazione, Categoria, ConfigDisco, Destinazione, Elenco, Letta, Lettura, MotivoFermo, NonSiLegge, Visto, DOPPIONI_KB,
+    MINUTI, SPAZIO_PERCENTO,
 };
 use crate::agente_disco::proposte::{nome_a_schermo, pulisci, quanto};
 use crate::agente_disco::{ErroreDati, Sistema};
@@ -38,6 +42,9 @@ use crate::{DiscoImp, DiscoImpCampo, DiscoImpRiga, FinestraImpostazioni};
 const CAMBIATE: &str = "Intanto le impostazioni sono cambiate: guarda come sono adesso, e riprova.";
 const NON_SALVATE: &str = "Non sono riuscito a salvare: le impostazioni sono rimaste com'erano.";
 const SALVATE_A_META: &str = "Non sono riuscito a salvare tutto: guarda come sono adesso.";
+const NON_SO_SE_SALVATE: &str = "Non so se ho salvato: guarda come sono adesso.";
+const NON_FUNZIONA: &str = "Qualcosa non ha funzionato: riprova.";
+const NON_PROVATA: &str = "Non ho finito di guardarla: scegli di nuovo la cartella.";
 const NON_C_E_PIU: &str = "Non c'è più: guarda come sono adesso.";
 pub(super) const GIA_APERTA: &str = "C'è già una finestra aperta per scegliere una cartella.";
 pub(super) const NON_SI_USA: &str = "Questa cartella non si può usare.";
@@ -156,8 +163,8 @@ pub(super) enum Davanti {
     Tutto(Visto),
     /// Solo la cartella che la modifica nomina, nella pagina Disco: dev'esserci ancora.
     SoloLei,
-    /// La bozza della prima accensione, mai salvata, e le impostazioni sul disco da cui è partita, se c'erano.
-    Bozza(Box<ConfigDisco>, Option<Visto>),
+    /// La bozza della prima accensione, mai salvata.
+    Bozza(Box<Quadro>),
 }
 
 pub(super) enum Cosa {
@@ -165,8 +172,10 @@ pub(super) enum Cosa {
     Cambia(Cambio, Davanti),
     /// Prova una cartella come destinazione, senza salvare. `Some` = al posto di quella con questo `id`.
     Prova(String, Option<String>, Davanti),
-    /// Il primo salvataggio. `Some`: le impostazioni che c'erano già.
-    Comincia(Box<ConfigDisco>, Option<Visto>),
+    /// Una bozza nuova al posto di un `disco.json` che non si può usare: vero = dalle ultime confermate. Non scrive niente.
+    Riparti(bool),
+    /// Il primo salvataggio, di questa bozza.
+    Comincia(Box<Quadro>),
 }
 
 /// Il numero delle modifiche chieste dalla pagina Disco: com'è andata lo dice lei.
@@ -179,16 +188,49 @@ pub(super) struct Domanda {
     cosa: Cosa,
     /// Falso se intanto la persona ha chiuso, o scelto altro: ciò che era ancora da provare non si salva.
     serve: Arc<AtomicBool>,
+    /// A chi si risponde, e di quale accensione è.
+    a: Option<(Arc<Mezzi>, u64)>,
+}
+
+impl Domanda {
+    pub(super) fn rispondi(mut self, r: Risultato) {
+        self.di(r);
+    }
+
+    fn di(&mut self, r: Risultato) {
+        if let Some((m, accensione)) = self.a.take() {
+            (m.torna)(accensione, Notizia::Impostazioni(self.numero, Box::new(r)));
+        }
+    }
+}
+
+/// Se il thread che doveva rispondere muore, o non parte, lo si dice: se no si aspetterebbe per sempre.
+impl Drop for Domanda {
+    fn drop(&mut self) {
+        self.di(Risultato { perso: true, errore: NON_SO_SE_SALVATE.into(), ..Default::default() });
+    }
+}
+
+/// Una cartella della prima accensione, spenta o accesa.
+#[derive(Clone)]
+struct Cartella {
+    percorso: String,
+    accesa: bool,
+    non_si_legge: Option<NonSiLegge>,
 }
 
 /// Le impostazioni come sono, con ciò che si è visto guardando i dischi.
 #[derive(Clone)]
-struct Quadro {
+pub(super) struct Quadro {
     config: ConfigDisco,
     /// `None`: non sono su disco.
     visto: Option<Visto>,
     /// Manca ancora il primo «Comincia».
     da_cominciare: bool,
+    /// Prima di «Comincia»: il `disco.json` che c'è non si può usare, e questa ne prende il posto.
+    al_posto: bool,
+    /// Prima di «Comincia»: le cartelle nell'ordine in cui si vedono, sempre lo stesso. `config.guarda` sono quelle accese.
+    cartelle: Vec<Cartella>,
     non_si_leggono: Vec<Option<NonSiLegge>>,
     /// Le escluse e quelle nel cloud che non si trovano.
     mancano: [Vec<bool>; 2],
@@ -205,7 +247,19 @@ enum Letto {
     Quadro(Box<Quadro>),
     /// Prima c'è da scegliere nella pagina Disco.
     Ferma,
+    /// Non si è mai cominciato, e il `disco.json` che c'è non si può usare: si sceglie da dove ripartire.
+    DaRiprendere(DaRiprendere),
     SenzaDati(ErroreDati),
+}
+
+#[derive(Clone)]
+struct DaRiprendere {
+    perche: String,
+    visto: Visto,
+    /// Falso se è di una versione più nuova: non si tocca.
+    si_sostituisce: bool,
+    /// Le ultime confermate si leggono ancora.
+    di_prima: bool,
 }
 
 /// Com'è andata. `Debug` non mostra percorsi.
@@ -217,6 +271,8 @@ pub struct Risultato {
     /// `Some`: qualcosa sul disco è cambiato; vero se sono le cartelle.
     pub(super) scritto: Option<bool>,
     cominciato: bool,
+    /// Nessuno ha risposto: non si sa com'è andata.
+    perso: bool,
     /// La destinazione provata, e quanto spazio ha.
     prova: Option<Result<(Destinazione, Option<Spazio>), String>>,
 }
@@ -236,17 +292,61 @@ impl fmt::Debug for CartellaScelta {
     }
 }
 
-fn quadro(m: &Mezzi, s: &dyn Sistema, config: ConfigDisco, letta: Option<&Letta>, visto: Option<Visto>, da_cominciare: bool) -> Letto {
+impl Quadro {
+    /// Ciò che si ricava dalle cartelle accese e spente: l'unico elenco è quello.
+    fn accorda(&mut self) {
+        let accese = || self.cartelle.iter().filter(|c| c.accesa);
+        (self.config.guarda, self.non_si_leggono) = accese().map(|c| (c.percorso.clone(), c.non_si_legge.clone())).unzip();
+        self.base = base(&self.config, self.visto.as_ref());
+    }
+}
+
+fn base(config: &ConfigDisco, visto: Option<&Visto>) -> String {
+    vista::impronta(&(visto, serde_json::to_string(config).unwrap_or_default()))
+}
+
+/// Una bozza: queste cartelle, accese o spente, e il resto di `config`.
+fn bozza(m: &Mezzi, s: &dyn Sistema, mut config: ConfigDisco, cartelle: Vec<(String, bool)>, letta: Option<&Letta>, visto: Option<Visto>, al_posto: bool) -> Letto {
+    // Anche delle spente: riaccesa, una deve dire subito se non si legge.
+    config.guarda = cartelle.iter().map(|(p, _)| p.clone()).collect();
+    let mut q = quadro(m, s, config, letta, visto);
+    q.cartelle = cartelle.into_iter().zip(std::mem::take(&mut q.non_si_leggono)).map(|((percorso, accesa), non_si_legge)| Cartella { percorso, accesa, non_si_legge }).collect();
+    (q.da_cominciare, q.al_posto) = (true, al_posto);
+    q.accorda();
+    Letto::Quadro(q)
+}
+
+/// Le cartelle da proporre, tutte accese.
+fn accese(config: &ConfigDisco) -> Vec<(String, bool)> {
+    config.guarda.iter().map(|p| (p.clone(), true)).collect()
+}
+
+/// L'elenco di prima dopo una modifica alle cartelle da guardare: nessuna cambia posto, le nuove vanno in fondo, e una spenta
+/// riaggiunta si riaccende dov'è.
+fn accordate(prima: &[Cartella], guarda: &[String]) -> Vec<(String, bool)> {
+    let stessa = |a: &str, b: &str| a.to_lowercase() == b.to_lowercase();
+    let restano = prima.iter().filter_map(|c| match guarda.iter().find(|g| stessa(g, &c.percorso)) {
+        Some(g) => Some((g.clone(), true)),
+        // Tolta dall'elenco, se era accesa.
+        None => (!c.accesa).then(|| (c.percorso.clone(), false)),
+    });
+    let nuove = guarda.iter().filter(|g| !prima.iter().any(|c| stessa(g, &c.percorso))).map(|g| (g.clone(), true));
+    restano.chain(nuove).collect()
+}
+
+fn quadro(m: &Mezzi, s: &dyn Sistema, config: ConfigDisco, letta: Option<&Letta>, visto: Option<Visto>) -> Box<Quadro> {
     let manca = |elenco: &[String]| elenco.iter().map(|p| !si_trova(p, s)).collect();
-    Letto::Quadro(Box::new(Quadro {
+    Box::new(Quadro {
         non_si_leggono: non_si_leggono(&config, letta, s),
         mancano: [manca(&config.escluse), manca(&config.cloud)],
         destinazioni: config.destinazioni.iter().map(|d| presente(d, s).then(|| (m.spazio)(Path::new(&d.percorso)))).collect(),
-        base: vista::impronta(&(&visto, serde_json::to_string(&config).unwrap_or_default())),
+        base: base(&config, visto.as_ref()),
         config,
         visto,
-        da_cominciare,
-    }))
+        da_cominciare: false,
+        al_posto: false,
+        cartelle: Vec::new(),
+    })
 }
 
 /// Rilegge, e dà anche ciò che ha letto per chi deve cambiarlo.
@@ -254,10 +354,22 @@ fn rileggi(m: &Mezzi, dati: &Path, s: &dyn Sistema, configurato: bool) -> (Letto
     match leggi_con(dati, configurato, s) {
         Lettura::Pronta(l) => {
             let _ = allinea_confermata(dati, &l);
-            (quadro(m, s, l.config().clone(), Some(&l), Some(l.visto().clone()), !configurato), Some(l))
+            let (c, visto) = (l.config().clone(), Some(l.visto().clone()));
+            let letto = if configurato { Letto::Quadro(quadro(m, s, c, Some(&l), visto)) } else { bozza(m, s, c.clone(), accese(&c), Some(&l), visto, false) };
+            (letto, Some(l))
         }
-        Lettura::MaiConfigurato => (quadro(m, s, ConfigDisco::di_serie(s), None, None, true), None),
-        Lettura::Ferma(..) => (Letto::Ferma, None),
+        Lettura::MaiConfigurato => {
+            let c = ConfigDisco::di_serie(s);
+            (bozza(m, s, c.clone(), accese(&c), None, None, false), None)
+        }
+        Lettura::Ferma(..) if configurato => (Letto::Ferma, None),
+        // Le conferma «Comincia», dopo averle fatte vedere.
+        Lettura::Ferma(MotivoFermo::NonConfermata(c), visto) => (bozza(m, s, (*c).clone(), accese(&c), None, Some(visto), true), None),
+        Lettura::Ferma(motivo, visto) => {
+            let (frase, sotto) = carta::perche_fermo(&motivo);
+            let si_sostituisce = motivo != MotivoFermo::VersioneNuova;
+            (Letto::DaRiprendere(DaRiprendere { perche: format!("{frase}. {sotto}"), visto, si_sostituisce, di_prima: di_prima(dati, s).is_some() }), None)
+        }
     }
 }
 
@@ -269,7 +381,7 @@ pub(super) fn svolgi(m: &Mezzi, dati: &Path, d: &Domanda) -> Risultato {
     let rileggi = || rileggi(m, dati, s, d.configurato);
     // La configurazione da cui partire, se è ancora quella che si vedeva.
     let da_cui = |davanti: &Davanti, letta: Option<&Letta>| match (davanti, letta) {
-        (Davanti::Bozza(c, _), _) => Some((**c).clone()),
+        (Davanti::Bozza(q), _) => Some(q.config.clone()),
         (Davanti::Tutto(v), Some(l)) if l.visto() == v => Some(l.config().clone()),
         (Davanti::SoloLei, Some(l)) => Some(l.config().clone()),
         _ => None,
@@ -277,8 +389,8 @@ pub(super) fn svolgi(m: &Mezzi, dati: &Path, d: &Domanda) -> Risultato {
     match &d.cosa {
         Cosa::Leggi => r.letto = rileggi().0,
         Cosa::Cambia(cambio, davanti) => {
-            let bozza = if let Davanti::Bozza(_, visto) = davanti { Some(visto) } else { None };
-            let (adesso, letta) = if bozza.is_some() { (Letto::Niente, None) } else { rileggi() };
+            let in_bozza = if let Davanti::Bozza(q) = davanti { Some(q) } else { None };
+            let (adesso, letta) = if in_bozza.is_some() { (Letto::Niente, None) } else { rileggi() };
             r.letto = adesso;
             let Some(mut c) = da_cui(davanti, letta.as_ref()) else {
                 r.errore = CAMBIATE.into();
@@ -292,8 +404,9 @@ pub(super) fn svolgi(m: &Mezzi, dati: &Path, d: &Domanda) -> Risultato {
                     return r;
                 }
             }
-            if let Some(visto) = bozza {
-                r.letto = quadro(m, s, c, None, visto.clone(), true);
+            if let Some(q) = in_bozza {
+                let cartelle = accordate(&q.cartelle, &c.guarda);
+                r.letto = bozza(m, s, c, cartelle, None, q.visto.clone(), q.al_posto);
                 return r;
             }
             // Provare una cartella può durare: se intanto la persona se n'è andata non si aggiunge.
@@ -329,17 +442,30 @@ pub(super) fn svolgi(m: &Mezzi, dati: &Path, d: &Domanda) -> Risultato {
                 Ok((nuova, spazio))
             }));
         }
-        Cosa::Comincia(c, visto) => {
-            let ancora = match (leggi_con(dati, d.configurato, s), visto) {
+        Cosa::Riparti(da_prima) => match leggi_con(dati, d.configurato, s) {
+            Lettura::Ferma(motivo, visto) if motivo != MotivoFermo::VersioneNuova => {
+                match if *da_prima { di_prima(dati, s) } else { Some(ConfigDisco::di_serie(s)) } {
+                    Some(c) => {
+                        r.detto = if *da_prima { "Sono le cartelle di prima." } else { "Riparto da queste. Quelle di prima restano in una copia." }.into();
+                        r.letto = bozza(m, s, c.clone(), accese(&c), None, Some(visto), true);
+                    }
+                    None => (r.letto, r.errore) = (rileggi().0, CAMBIATE.into()),
+                }
+            }
+            _ => (r.letto, r.errore) = (rileggi().0, CAMBIATE.into()),
+        },
+        Cosa::Comincia(q) => {
+            let ancora = match (leggi_con(dati, d.configurato, s), &q.visto) {
                 (Lettura::MaiConfigurato, None) => true,
-                (Lettura::Pronta(l), Some(v)) => l.visto() == v,
+                (Lettura::Pronta(l), Some(v)) => !q.al_posto && l.visto() == v,
+                (Lettura::Ferma(_, adesso), Some(v)) => q.al_posto && adesso == *v,
                 _ => false,
             };
             if !ancora {
                 (r.letto, r.errore) = (rileggi().0, CAMBIATE.into());
                 return r;
             }
-            r.cominciato = salva_con(dati, c, s).is_ok();
+            r.cominciato = if q.al_posto { sostituisci(dati, &q.config, s) } else { salva_con(dati, &q.config, s) }.is_ok();
             if r.cominciato {
                 r.letto = self::rileggi(m, dati, s, true).0;
             } else {
@@ -395,6 +521,8 @@ enum Comando {
     DoveVa(String),
     Salva,
     PaginaDisco,
+    /// Da un `disco.json` che non si può usare: vero = dalle ultime confermate.
+    Riparti(bool),
     Rileggi,
 }
 
@@ -453,8 +581,6 @@ pub(super) struct Impostazioni {
     conferma: Option<Voce>,
     esito: String,
     errore: bool,
-    /// Proposte alla prima accensione, e spente dalla persona, col posto che avevano. Mai anche fra quelle da guardare.
-    spente: Vec<(usize, String)>,
     /// La persona ha cambiato qualcosa nella bozza.
     toccata: bool,
     /// La bozza toccata, mentre non si vede: sezione chiusa, o impostazioni che per ora non si leggono.
@@ -466,11 +592,19 @@ pub(super) struct Impostazioni {
     da_fuori: bool,
     /// Il fuoco va sul primo campo del modulo.
     fuoco_campo: bool,
+    /// Le impostazioni sono cambiate mentre si aspettava altro: si rilegge appena si può.
+    da_rileggere: bool,
 }
 
 impl Impostazioni {
     fn quadro(&self) -> Option<&Quadro> {
         if let Letto::Quadro(q) = &self.letto { Some(q) } else { None }
+    }
+
+    /// Le cartelle che «Comincia» farebbe guardare.
+    #[cfg(test)]
+    pub(super) fn guarda(&self) -> Vec<String> {
+        self.quadro().map(|q| q.config.guarda.clone()).unwrap_or_default()
     }
 
     /// Una richiesta nuova: quelle di prima non contano più.
@@ -489,8 +623,19 @@ impl Impostazioni {
         bozza.filter(|q| q.da_cominciare && self.toccata)
     }
 
+    /// Si aspetta qualcosa che una rilettura butterebbe via.
+    fn in_attesa(&self) -> bool {
+        matches!(self.attende, Some(Attende::Salvataggio | Attende::Scelta(_))) || self.modulo.as_ref().is_some_and(|m| m.provo)
+    }
+
+    /// La cartella che si stava provando: la risposta non arriva più.
+    fn non_provata(&mut self) {
+        if let Some(m) = self.modulo.as_mut().filter(|m| m.provo) {
+            (m.provo, m.non_va) = (false, NON_PROVATA.into());
+        }
+    }
+
     fn senza_bozza(&mut self) {
-        self.spente.clear();
         (self.toccata, self.tenuta) = (false, None);
     }
 
@@ -502,7 +647,7 @@ impl Impostazioni {
         let q = self.quadro()?;
         Some(match &q.visto {
             Some(v) if !q.da_cominciare => Davanti::Tutto(v.clone()),
-            v => Davanti::Bozza(Box::new(q.config.clone()), v.clone()),
+            _ => Davanti::Bozza(Box::new(q.clone())),
         })
     }
 }
@@ -603,6 +748,8 @@ fn schermo(i: &Impostazioni) -> (Schermo, HashMap<String, Comando>) {
     let vuoto = Schermo { titolo: "Disco".into(), spiegazione: "Tiene in ordine le cartelle che scegli.".into(), ..Default::default() };
     let mut segni = Segni { base: i.quadro().map(|q| q.base.clone()).unwrap_or_default(), dati: HashMap::new() };
     let mut p = match &i.letto {
+        // Nessuno ha risposto.
+        Letto::Niente if i.errore && i.attende.is_none() => Schermo { chiave: "leggo".into(), secondario: "Riprova".into(), segno_secondario: segni.di(Comando::Rileggi), ..vuoto },
         Letto::Niente => Schermo { chiave: "leggo".into(), vuoto: "Leggo le impostazioni…".into(), ..vuoto },
         Letto::SenzaDati(e) => {
             let (frase, sotto) = carta::dati_rifiutati(*e);
@@ -615,6 +762,21 @@ fn schermo(i: &Impostazioni) -> (Schermo, HashMap<String, Comando>) {
             segno_primario: segni.di(Comando::PaginaDisco),
             ..vuoto
         },
+        Letto::DaRiprendere(d) => {
+            let perche = if d.si_sostituisce { format!("{} Scegli da dove ripartire: ti faccio vedere le cartelle, e comincio solo quando premi «Comincia».", d.perche) } else { d.perche.clone() };
+            let mut p = Schermo { chiave: "riprendere".into(), vuoto: perche, ..vuoto };
+            let mut da_capo = || ("Ricomincia da capo".to_owned(), segni.di(Comando::Riparti(false)));
+            if d.si_sostituisce && d.di_prima {
+                (p.secondario, p.segno_secondario) = da_capo();
+                (p.primario, p.segno_primario) = ("Riprendi quelle di prima".into(), segni.di(Comando::Riparti(true)));
+            } else {
+                if d.si_sostituisce {
+                    (p.primario, p.segno_primario) = da_capo();
+                }
+                (p.secondario, p.segno_secondario) = ("Riprova".into(), segni.di(Comando::Rileggi));
+            }
+            p
+        }
         Letto::Quadro(q) => match &i.modulo {
             Some(m) => modulo(m, q, &mut segni),
             None => pagina(i, q, &mut segni, vuoto),
@@ -693,8 +855,9 @@ fn pagina(i: &Impostazioni, q: &Quadro, segni: &mut Segni, vuoto: Schermo) -> Sc
         Dove::Inizio => inizio(i, q, segni),
         Dove::Principale => {
             let (testo, segno) = if q.da_cominciare { indietro(Dove::Inizio, "‹ Prima di cominciare") } else { Default::default() };
-            let mut apre = |gruppo: &str, nome: &str, sotto: String, avviso: String, c: Comando| DiscoImpRiga {
+            let mut apre = |gruppo: &str, nome: &str, quante: Option<usize>, sotto: String, avviso: String, c: Comando| DiscoImpRiga {
                 gruppo: gruppo.into(),
+                quante: quante.map(|n| n.to_string()).unwrap_or_default().into(),
                 avviso: avviso.into(),
                 apre: segni.di(c).into(),
                 ..riga(nome, &sotto)
@@ -720,13 +883,13 @@ fn pagina(i: &Impostazioni, q: &Quadro, segni: &mut Segni, vuoto: Schermo) -> Sc
             let quando = format!("Una volta al giorno, dopo {} senza usare il PC{corrente}.", minuti(c.quando.inattivo_minuti));
             let soglie = format!("Avviso sotto il {} % libero, doppioni da {} KB.", c.soglie.spazio_percento, c.soglie.doppioni_kb);
             let righe = vec![
-                apre("Cosa e dove", "Cartelle da guardare", guardate, match non_lette { 0 => String::new(), 1 => "Una non si legge.".into(), n => format!("{n} non si leggono.") }, Comando::Vai(Dove::Cartelle(Elenco::Guarda))),
-                apre("", "Cartelle escluse", escluse, mancano(0), Comando::Vai(Dove::Cartelle(Elenco::Escluse))),
-                apre("", "Cartelle nel cloud", cloud, mancano(1), Comando::Vai(Dove::Cartelle(Elenco::Cloud))),
-                apre("", "Destinazioni", destinazioni, String::new(), Comando::Vai(Dove::Destinazioni)),
-                apre("", "Categorie", categorie, String::new(), Comando::Vai(Dove::Categorie)),
-                apre("Come", "Quando lavorare", quando, String::new(), Comando::Modulo(Che::Quando)),
-                apre("", "Soglie", soglie, String::new(), Comando::Modulo(Che::Soglie)),
+                apre("Cosa e dove", "Cartelle da guardare", Some(c.guarda.len()), guardate, match non_lette { 0 => String::new(), 1 => "Una non si legge.".into(), n => format!("{n} non si leggono.") }, Comando::Vai(Dove::Cartelle(Elenco::Guarda))),
+                apre("", "Cartelle escluse", Some(c.escluse.len()), escluse, mancano(0), Comando::Vai(Dove::Cartelle(Elenco::Escluse))),
+                apre("", "Cartelle nel cloud", Some(c.cloud.len()), cloud, mancano(1), Comando::Vai(Dove::Cartelle(Elenco::Cloud))),
+                apre("", "Destinazioni", Some(c.destinazioni.len()), destinazioni, String::new(), Comando::Vai(Dove::Destinazioni)),
+                apre("", "Categorie", Some(c.categorie.len()), categorie, String::new(), Comando::Vai(Dove::Categorie)),
+                apre("Come", "Quando lavorare", None, quando, String::new(), Comando::Modulo(Che::Quando)),
+                apre("", "Soglie", None, soglie, String::new(), Comando::Modulo(Che::Soglie)),
             ];
             Schermo {
                 chiave: "principale".into(),
@@ -836,7 +999,8 @@ fn minuti(n: u16) -> String {
 
 fn estensioni_a_schermo(g: &Categoria) -> String {
     let tipi = if g.estensioni.is_empty() { "Tutto ciò che non sta nelle altre".into() } else { pulisci(&g.estensioni.join(" ")) };
-    if g.sotto.is_empty() { tipi } else { format!("{tipi} · in «{}»", percorso_pulito(&g.sotto)) }
+    // La sottocartella per prima: i tipi di file possono non starci tutti.
+    if g.sotto.is_empty() { tipi } else { format!("In «{}» · {tipi}", percorso_pulito(&g.sotto)) }
 }
 
 /// «Nessuna» e poi le destinazioni.
@@ -855,14 +1019,20 @@ fn sta_in(p: &str, sopra: &str) -> bool {
 }
 
 fn inizio(i: &Impostazioni, q: &Quadro, segni: &mut Segni) -> Schermo {
-    let mut tutte: Vec<(String, bool, String)> = q.config.guarda.iter().enumerate().map(|(n, p)| (p.clone(), true, perche(q.non_si_leggono.get(n)))).collect();
-    for (posto, p) in &i.spente {
-        let avviso = q.config.guarda.iter().find(|g| sta_in(p, g)).map(|g| format!("La guardo lo stesso: è dentro «{}». Se non vuoi, aggiungila alle escluse.", nome_a_schermo(g)));
-        tutte.insert((*posto).min(tutte.len()), (p.clone(), false, avviso.unwrap_or_default()));
-    }
-    let mut righe: Vec<DiscoImpRiga> = tutte
-        .into_iter()
-        .map(|(p, acceso, avviso)| DiscoImpRiga { interruttore: segni.di(Comando::Commuta(p.clone())).into(), acceso, avviso: avviso.into(), ..riga(&nome_a_schermo(&p), &percorso_pulito(&p)) })
+    let avviso = |c: &Cartella| match q.config.guarda.iter().find(|g| sta_in(&c.percorso, g)) {
+        _ if c.accesa => perche(Some(&c.non_si_legge)),
+        Some(g) => format!("La guardo lo stesso: è dentro «{}». Se non vuoi, aggiungila alle escluse.", nome_a_schermo(g)),
+        None => String::new(),
+    };
+    let mut righe: Vec<DiscoImpRiga> = q
+        .cartelle
+        .iter()
+        .map(|c| DiscoImpRiga {
+            interruttore: segni.di(Comando::Commuta(c.percorso.clone())).into(),
+            acceso: c.accesa,
+            avviso: avviso(c).into(),
+            ..riga(&nome_a_schermo(&c.percorso), &percorso_pulito(&c.percorso))
+        })
         .collect();
     let mut escluse = righe_cartelle(Elenco::Escluse, i, q, segni);
     if let Some(prima) = escluse.first_mut() {
@@ -1074,6 +1244,11 @@ impl Ponte {
         }
         let legge = {
             let mut i = self.disco.impostazioni.borrow_mut();
+            if i.aperta && i.attende == Some(Attende::Salvataggio) {
+                // La risposta porta già come sono dopo, e se non è riuscita lo dice.
+                i.da_fuori |= col_fuoco;
+                return;
+            }
             let legge = i.aperta && i.modulo.is_none() && i.attende == Some(Attende::Lettura);
             i.aperta = true;
             (i.modulo, i.conferma) = (None, None);
@@ -1097,7 +1272,7 @@ impl Ponte {
         i.serve.store(false, Ordering::SeqCst);
         let numero = i.numero + 1;
         *i = match i.bozza_toccata().filter(|_| acceso) {
-            Some(b) => Impostazioni { numero, tenuta: Some(b), toccata: true, spente: std::mem::take(&mut i.spente), ..Default::default() },
+            Some(b) => Impostazioni { numero, tenuta: Some(b), toccata: true, ..Default::default() },
             None => Impostazioni { numero, ..Default::default() },
         };
     }
@@ -1107,12 +1282,40 @@ impl Ponte {
         if !acceso {
             return self.disco_imp_chiusa();
         }
-        if self.disco.impostazioni.borrow().aperta {
+        {
+            let mut i = self.disco.impostazioni.borrow_mut();
+            if !i.aperta {
+                return;
+            }
+            if i.attende == Some(Attende::Salvataggio) {
+                i.dice(NON_SO_SE_SALVATE, true);
+            }
+        }
+        self.disco_imp_rileggi();
+    }
+
+    /// Le impostazioni sono cambiate da un'altra parte. Ciò che si sta salvando, scegliendo o provando qui non si butta: si
+    /// rilegge dopo.
+    fn disco_imp_rinfresca(&self) {
+        {
+            let mut i = self.disco.impostazioni.borrow_mut();
+            i.da_rileggere = i.aperta;
+        }
+        self.disco_imp_se_serve();
+    }
+
+    fn disco_imp_se_serve(&self) {
+        let adesso = {
+            let i = self.disco.impostazioni.borrow();
+            i.aperta && i.da_rileggere && !i.in_attesa()
+        };
+        if adesso {
             self.disco_imp_rileggi();
         }
     }
 
     fn disco_imp_rileggi(&self) {
+        self.disco.impostazioni.borrow_mut().da_rileggere = false;
         self.disco_imp_chiedi(Cosa::Leggi, Attende::Lettura);
     }
 
@@ -1124,7 +1327,8 @@ impl Ponte {
         let Some(m) = self.disco.mezzi.borrow().clone() else { return };
         let (numero, serve) = self.disco.impostazioni.borrow_mut().chiede(attende);
         let configurato = self.casa.con_config(|c| c.disco_configurato);
-        let domanda = Domanda { numero, configurato, cosa, serve };
+        let accensione = self.disco.accensione.get();
+        let domanda = Domanda { numero, configurato, cosa, serve, a: Some((m.clone(), accensione)) };
         let domanda = {
             let d = self.disco.dentro.borrow();
             match d.officina.as_ref().filter(|o| !o.finita() && !matches!(d.stato, Stato::SenzaDati(_))) {
@@ -1136,25 +1340,32 @@ impl Ponte {
                 None => domanda,
             }
         };
-        let accensione = self.disco.accensione.get();
-        let partito = std::thread::Builder::new().name("disco-impostazioni".into()).spawn(move || {
+        // Se non parte, la domanda cade e lo dice lei.
+        let _ = std::thread::Builder::new().name("disco-impostazioni".into()).spawn(move || {
             let r = match (m.dati)(&*(m.sistema)()) {
                 Ok(dati) => svolgi(&m, &dati, &domanda),
                 Err(e) => Risultato { letto: Letto::SenzaDati(e), ..Default::default() },
             };
-            (m.torna)(accensione, Notizia::Impostazioni(domanda.numero, Box::new(r)));
+            domanda.rispondi(r);
         });
-        if partito.is_err() {
-            let mut i = self.disco.impostazioni.borrow_mut();
-            i.attende = None;
-            i.dice("Qualcosa non ha funzionato: riprova.", true);
-        }
     }
 
     /// Una modifica chiesta dalla pagina Disco, che nomina una cartella sola. Falso se non c'è chi la fa.
     pub(super) fn disco_cambia_cartella(&self, cambio: Cambio) -> bool {
-        let domanda = Domanda { numero: DALLA_PAGINA, configurato: true, cosa: Cosa::Cambia(cambio, Davanti::SoloLei), serve: Arc::new(AtomicBool::new(true)) };
-        self.disco.dentro.borrow().chiedi(Lavoro::Impostazioni(Box::new(domanda)))
+        let (d, m) = (self.disco.dentro.borrow(), self.disco.mezzi.borrow().clone());
+        let (Some(o), Some(m)) = (&d.officina, m) else { return false };
+        let a = Some((m, self.disco.accensione.get()));
+        let domanda = Domanda { numero: DALLA_PAGINA, configurato: true, cosa: Cosa::Cambia(cambio, Davanti::SoloLei), serve: Arc::new(AtomicBool::new(true)), a };
+        match o.invio.send(Lavoro::Impostazioni(Box::new(domanda))) {
+            Ok(()) => true,
+            Err(mpsc::SendError(l)) => {
+                if let Lavoro::Impostazioni(mut d) = l {
+                    // Mai arrivata: lo dice chi ha chiesto.
+                    d.a = None;
+                }
+                false
+            }
+        }
     }
 
     /// Una modifica alle impostazioni che si vedono.
@@ -1221,6 +1432,7 @@ impl Ponte {
                 }
             }
         }
+        self.disco_imp_se_serve();
         self.disco_imp_scrivi();
     }
 
@@ -1230,9 +1442,7 @@ impl Ponte {
             self.casa.aggiorna_config(|c| c.disco_configurato = true);
         }
         let (cominciato, scritto, cartelle) = (r.cominciato, r.scritto.is_some(), r.scritto == Some(true));
-        if numero == DALLA_PAGINA {
-            self.disco.dentro.borrow_mut().nota_cartella.clone_from(&r.errore);
-        }
+        let (perso, nota) = (r.perso, (numero == DALLA_PAGINA).then(|| r.errore.clone()));
         let mia = {
             let mut i = self.disco.impostazioni.borrow_mut();
             let mia = i.aperta && i.numero == numero;
@@ -1252,11 +1462,22 @@ impl Ponte {
             // R43: le proposte di prima non valgono più. Con un'azione in corso aspetta che finisca.
             self.disco_controlla_ora();
         }
+        if perso && (nota.is_some() || mia && self.disco.impostazioni.borrow().da_rileggere) {
+            // Il thread che doveva rispondere non c'è più.
+            self.disco_da_capo();
+        }
+        if let Some(nota) = nota {
+            // Per ultima: il controllo nuovo toglie quella di prima.
+            self.disco.dentro.borrow_mut().nota_cartella = nota;
+            self.disco_mostra();
+        }
+        if !mia && (cominciato || scritto) {
+            // Cambiate dalla pagina Disco, o da una richiesta di prima: qui si vedono come sono adesso.
+            self.disco_imp_rinfresca();
+        }
+        self.disco_imp_se_serve();
         if mia {
             self.disco_imp_scrivi();
-        } else if cominciato || scritto {
-            // Cambiate dalla pagina Disco, o da una richiesta di prima: qui si vedono come sono adesso.
-            self.disco_imp_da_capo(true);
         }
     }
 
@@ -1293,6 +1514,7 @@ impl Ponte {
         };
         if let Some(c) = comando.filter(|_| self.disco_acceso()) {
             self.disco_imp_fai(c, scelta);
+            self.disco_imp_se_serve();
         }
         self.disco_imp_scrivi();
     }
@@ -1344,7 +1566,7 @@ impl Ponte {
             Comando::Commuta(p) => i.commuta(&p),
             Comando::Comincia => {
                 let Some(q) = i.quadro() else { return };
-                let cosa = Cosa::Comincia(Box::new(q.config.clone()), q.visto.clone());
+                let cosa = Cosa::Comincia(Box::new(q.clone()));
                 drop(i);
                 if self.impostazioni_non_lette() {
                     // Non si potrebbe ricordare che si è cominciato.
@@ -1403,6 +1625,10 @@ impl Ponte {
                 drop(i);
                 self.disco_imp_pagina();
             }
+            Comando::Riparti(da_prima) => {
+                drop(i);
+                self.disco_imp_chiedi(Cosa::Riparti(da_prima), Attende::Salvataggio);
+            }
             Comando::Rileggi => {
                 drop(i);
                 self.disco_imp_rileggi();
@@ -1410,12 +1636,8 @@ impl Ponte {
         }
     }
 
-    /// Ci sono già delle impostazioni, e non vanno: si sceglie nella pagina Disco, che c'è solo se Disco risulta impostato.
+    /// Le impostazioni non vanno più: si sceglie nella pagina Disco. Prima di «Comincia» no, si sceglie qui.
     fn disco_imp_pagina(&self) {
-        if !self.casa.con_config(|c| c.disco_configurato) {
-            self.casa.aggiorna_config(|c| c.disco_configurato = true);
-            self.disco_impostato();
-        }
         let pannello = self.pannello.borrow().upgrade();
         if let Some(p) = pannello {
             p.invoke_vai_alla_vista(DISCO.id.into());
@@ -1446,6 +1668,7 @@ impl Ponte {
             }
         };
         self.disco_imp_fai(comando, None);
+        self.disco_imp_se_serve();
         self.disco_imp_scrivi();
         true
     }
@@ -1471,6 +1694,17 @@ impl Ponte {
 impl Impostazioni {
     fn arrivato(&mut self, r: Risultato) {
         let salvava = self.attende.take() == Some(Attende::Salvataggio);
+        if r.perso {
+            self.non_provata();
+            self.dice(if salvava { NON_SO_SE_SALVATE } else { NON_FUNZIONA }, true);
+            // Una lettura persa no: si riprova a mano, se no si riproverebbe per sempre.
+            self.da_rileggere = salvava;
+            return;
+        }
+        if salvava {
+            // È già com'è dopo il salvataggio.
+            self.da_rileggere = false;
+        }
         if let Some(prova) = r.prova {
             if let Some(m) = &mut self.modulo {
                 m.provo = false;
@@ -1486,6 +1720,7 @@ impl Impostazioni {
             }
             return;
         }
+        self.non_provata();
         let sbagliato = !r.errore.is_empty();
         if sbagliato {
             self.dice(r.errore, true);
@@ -1498,9 +1733,11 @@ impl Impostazioni {
             Letto::Niente => {}
             // La bozza com'è dopo una modifica della persona.
             Letto::Quadro(q) if q.da_cominciare && salvava && !sbagliato => {
-                self.toccata = true;
-                self.spente.retain(|(_, p)| !q.config.guarda.iter().any(|g| g.to_lowercase() == p.to_lowercase()));
+                (self.toccata, self.tenuta) = (true, None);
                 self.letto = Letto::Quadro(q);
+                if prima.is_none() {
+                    self.fuoco = Some(Comando::Aggiungi(Elenco::Guarda));
+                }
             }
             letto => rifatta = self.riletto(letto),
         }
@@ -1513,7 +1750,6 @@ impl Impostazioni {
         }
         let da_cominciare = self.quadro().is_some_and(|q| q.da_cominciare);
         if r.cominciato {
-            self.spente.clear();
             self.dove = Dove::Principale;
             self.fuoco = Some(Comando::Vai(Dove::Cartelle(Elenco::Guarda)));
             self.dice("Fatto: comincio a guardare.", false);
@@ -1523,8 +1759,13 @@ impl Impostazioni {
             self.dove = Dove::Principale;
         }
         // Un modulo salvato si chiude; uno di impostazioni che nel frattempo sono cambiate non dice più il vero.
-        if self.modulo.is_some() && (salvava && !sbagliato || self.quadro().map(|q| &q.visto) != prima.as_ref()) {
+        let salvato = salvava && !sbagliato;
+        if self.modulo.is_some() && (salvato || self.quadro().map(|q| &q.visto) != prima.as_ref()) {
             self.lascia_modulo();
+            if !salvato && self.esito.is_empty() && self.quadro().is_some() {
+                // Ciò che si era scritto si è perso.
+                self.dice(CAMBIATE, true);
+            }
         }
         if rifatta {
             // Chi stava per premere «Comincia» non lo prema su ciò che non ha ancora visto.
@@ -1538,6 +1779,7 @@ impl Impostazioni {
                 (Letto::Quadro(_), Dove::Cartelle(e)) => Some(Comando::Aggiungi(e)),
                 (Letto::Quadro(_), _) => Some(Comando::Vai(Dove::Cartelle(Elenco::Guarda))),
                 (Letto::SenzaDati(_), _) => Some(Comando::Rileggi),
+                (Letto::DaRiprendere(d), _) => Some(if d.si_sostituisce { Comando::Riparti(d.di_prima) } else { Comando::Rileggi }),
                 _ => Some(Comando::PaginaDisco),
             };
         }
@@ -1549,11 +1791,18 @@ impl Impostazioni {
         let vista = self.quadro().filter(|q| q.da_cominciare).map(|q| q.base.clone());
         let toccata = self.bozza_toccata();
         let Letto::Quadro(nuovo) = &letto else {
+            if let (Letto::DaRiprendere(d), Some(b)) = (&letto, &toccata) {
+                // La ripresa già scelta parte ancora da lì.
+                if b.al_posto && b.visto.as_ref() == Some(&d.visto) {
+                    self.letto = Letto::Quadro(b.clone());
+                    return false;
+                }
+            }
             // Per ora non si leggono: la bozza aspetta.
             (self.letto, self.tenuta) = (letto, toccata);
             return false;
         };
-        if let Some(b) = toccata.as_ref().filter(|b| nuovo.da_cominciare && b.visto == nuovo.visto) {
+        if let Some(b) = toccata.as_ref().filter(|b| nuovo.da_cominciare && (b.al_posto, &b.visto) == (nuovo.al_posto, &nuovo.visto)) {
             self.letto = Letto::Quadro(b.clone());
             return false;
         }
@@ -1565,21 +1814,10 @@ impl Impostazioni {
 
     fn commuta(&mut self, p: &String) {
         let Letto::Quadro(q) = &mut self.letto else { return };
+        let Some(c) = q.cartelle.iter_mut().find(|c| c.percorso == *p) else { return };
+        c.accesa = !c.accesa;
+        q.accorda();
         self.toccata = true;
-        if let Some(n) = q.config.guarda.iter().position(|g| g == p) {
-            q.config.guarda.remove(n);
-            q.non_si_leggono.remove(n);
-            // Il posto che ha a schermo, contando anche le altre spente.
-            let prima = self.spente.iter().filter(|(posto, _)| *posto <= n).count();
-            self.spente.push((n + prima, p.clone()));
-            self.spente.sort();
-        } else if let Some(k) = self.spente.iter().position(|(_, s)| s == p) {
-            let (posto, _) = self.spente.remove(k);
-            let n = (posto - self.spente.iter().filter(|(altro, _)| *altro < posto).count()).min(q.config.guarda.len());
-            q.config.guarda.insert(n, p.clone());
-            q.non_si_leggono.insert(n, None);
-        }
-        q.base = vista::impronta(&(&q.visto, serde_json::to_string(&q.config).unwrap_or_default()));
         self.fuoco = Some(Comando::Commuta(p.clone()));
     }
 

@@ -23,6 +23,8 @@ export struct DiscoImpRiga {
     avviso: string,
     // Tutta la riga è un comando: apre un'altra pagina.
     apre: string,
+    // Quante voci ha l'elenco che apre.
+    quante: string,
     // Fino a due pulsanti: il testo, il nome per Narrator e il segno.
     uno-testo: string,
     uno-nome: string,
@@ -130,7 +132,8 @@ component RigaApre inherits FocusScope {
     focus-on-click: false;
     accessible-role: button;
     accessible-label: root.riga.nome;
-    accessible-description: root.riga.avviso != "" ? root.riga.sotto + " " + root.riga.avviso : root.riga.sotto;
+    accessible-description: root.riga.sotto + (root.riga.avviso != "" ? " " + root.riga.avviso : "")
+        + (root.riga.quante != "" ? " In elenco: " + root.riga.quante + "." : "");
     accessible-action-default => { DiscoImp.comando(root.riga.apre); }
     changed has-focus => {
         if (self.has-focus) {
@@ -191,6 +194,14 @@ component RigaApre inherits FocusScope {
                 color: Tema.aspetta;
                 accessible-role: none;
             }
+        }
+
+        if root.riga.quante != "": Text {
+            text: root.riga.quante;
+            vertical-alignment: center;
+            font-size: Tema.testo-corpo;
+            color: Tema.testo-2;
+            accessible-role: none;
         }
 
         VerticalLayout {
@@ -281,13 +292,12 @@ component RigaConferma inherits Rectangle {
     }
 }
 
-// Una riga coi suoi comandi a destra; il selettore, se c'è, sotto.
+// Una riga coi suoi comandi a destra.
 component RigaComandi inherits Rectangle {
     in property <DiscoImpRiga> riga;
     callback in-vista();
-    property <length> alto-scelta: root.riga.scelta != "" ? 32px + 10px : 0px;
 
-    height: corpo.preferred-height + root.alto-scelta;
+    height: corpo.preferred-height;
     border-radius: Tema.raggio-xl;
     background: Tema.g1;
     border-width: Tema.filo-1;
@@ -317,18 +327,10 @@ component RigaComandi inherits Rectangle {
                 color: Tema.testo;
             }
 
-            // A capo e mai tagliato: di un percorso conta anche la fine. Un percorso è una parola sola, e si spezza dov'è;
-            // i tipi di file di una categoria no.
-            if root.riga.sotto != "" && root.riga.scelta == "": Text {
+            // A capo e mai tagliato: di un percorso conta anche la fine. Un percorso è una parola sola, e si spezza dov'è.
+            if root.riga.sotto != "": Text {
                 text: root.riga.sotto;
                 wrap: char-wrap;
-                font-size: Tema.testo-piccolo;
-                color: Tema.testo-tenue;
-            }
-
-            if root.riga.sotto != "" && root.riga.scelta != "": Text {
-                text: root.riga.sotto;
-                wrap: word-wrap;
                 font-size: Tema.testo-piccolo;
                 color: Tema.testo-tenue;
             }
@@ -382,17 +384,93 @@ component RigaComandi inherits Rectangle {
             }
         }
     }
+}
 
-    if root.riga.scelta != "": Scelta {
+// Una riga col selettore della destinazione accanto al nome, e poi i pulsanti. Dove non ci sta, i comandi scendono sotto e il nome
+// ha tutta la riga.
+component RigaScelta inherits Rectangle {
+    in property <DiscoImpRiga> riga;
+    callback in-vista();
+    property <bool> con-pulsanti: root.riga.uno != "";
+    property <bool> accanto: !root.con-pulsanti || root.width >= 440px;
+
+    height: root.accanto ? max(testi.preferred-height, 32px) + 20px : testi.preferred-height + 60px;
+    border-radius: Tema.raggio-xl;
+    background: Tema.g1;
+    border-width: Tema.filo-1;
+    border-color: Tema.filo;
+    accessible-role: groupbox;
+    accessible-label: root.riga.nome;
+    accessible-description: root.riga.sotto;
+
+    testi := VerticalLayout {
         x: 16px;
-        y: corpo.height;
-        width: root.width - 30px;
-        etichetta: root.riga.scelta-nome;
-        voci: DiscoImp.destinazioni;
-        indice: root.riga.indice;
-        comparsa: root.riga.scelta;
-        scelto(i) => { DiscoImp.scegli(root.riga.scelta, i); }
-        fuoco-preso => { root.in-vista(); }
+        y: root.accanto ? (root.height - self.height) / 2 : 10px;
+        width: root.accanto ? comandi.x - 16px - 12px : root.width - 30px;
+        height: self.preferred-height;
+        spacing: 3px;
+
+        Text {
+            text: root.riga.nome;
+            overflow: elide;
+            font-weight: 500;
+            font-size: Tema.testo-medio;
+            color: Tema.testo;
+        }
+
+        // Nell'elenco una riga sola: i tipi di file possono essere tanti, e si leggono tutti in «Modifica».
+        if root.riga.sotto != "" && root.con-pulsanti: Text {
+            text: root.riga.sotto;
+            overflow: elide;
+            font-size: Tema.testo-piccolo;
+            color: Tema.testo-tenue;
+        }
+
+        if root.riga.sotto != "" && !root.con-pulsanti: Text {
+            text: root.riga.sotto;
+            wrap: word-wrap;
+            font-size: Tema.testo-piccolo;
+            color: Tema.testo-tenue;
+        }
+    }
+
+    comandi := HorizontalLayout {
+        x: root.accanto ? root.width - 14px - self.width : 16px;
+        y: root.accanto ? (root.height - self.height) / 2 : testi.preferred-height + 18px;
+        width: root.accanto ? self.preferred-width : root.width - 30px;
+        height: 32px;
+        spacing: 8px;
+
+        Rectangle {
+            horizontal-stretch: 1;
+            // Nella finestra più stretta cede lui: i pulsanti non devono uscire dalla riga.
+            min-width: 110px;
+            preferred-width: 140px;
+
+            Scelta {
+                width: parent.width;
+                etichetta: root.riga.scelta-nome;
+                voci: DiscoImp.destinazioni;
+                indice: root.riga.indice;
+                comparsa: root.riga.scelta;
+                scelto(i) => { DiscoImp.scegli(root.riga.scelta, i); }
+                fuoco-preso => { root.in-vista(); }
+            }
+        }
+
+        if root.con-pulsanti: Comando {
+            testo: root.riga.uno-testo;
+            nome-accessibile: root.riga.uno-nome;
+            segno: root.riga.uno;
+            in-vista => { root.in-vista(); }
+        }
+
+        if root.riga.due != "": Comando {
+            testo: root.riga.due-testo;
+            nome-accessibile: root.riga.due-nome;
+            segno: root.riga.due;
+            in-vista => { root.in-vista(); }
+        }
     }
 }
 
@@ -412,26 +490,28 @@ export component PaginaDisco inherits Rectangle {
     VerticalLayout {
         spacing: 10px;
 
-        if DiscoImp.segno-indietro != "": HorizontalLayout {
-            alignment: start;
-
-            Comando {
-                testo: DiscoImp.indietro;
-                nome-accessibile: "Indietro";
-                segno: DiscoImp.segno-indietro;
-            }
-        }
-
         // La spiegazione va a capo: tagliata non direbbe che cosa si sta per fare.
         VerticalLayout {
-            spacing: 2px;
+            spacing: DiscoImp.segno-indietro != "" ? 8px : 2px;
 
-            Text {
-                text: DiscoImp.titolo;
-                wrap: word-wrap;
-                font-weight: 700;
-                font-size: Tema.testo-valore;
-                color: Tema.testo;
+            HorizontalLayout {
+                spacing: 12px;
+
+                if DiscoImp.segno-indietro != "": Comando {
+                    testo: DiscoImp.indietro;
+                    nome-accessibile: "Indietro";
+                    segno: DiscoImp.segno-indietro;
+                }
+
+                Text {
+                    horizontal-stretch: 1;
+                    text: DiscoImp.titolo;
+                    wrap: word-wrap;
+                    vertical-alignment: center;
+                    font-weight: 700;
+                    font-size: Tema.testo-valore;
+                    color: Tema.testo;
+                }
             }
 
             Text {
@@ -525,7 +605,12 @@ export component PaginaDisco inherits Rectangle {
                         in-vista => { posto.mostra(); }
                     }
 
-                    if r.apre == "" && r.domanda == "": RigaComandi {
+                    if r.scelta != "": RigaScelta {
+                        riga: r;
+                        in-vista => { posto.mostra(); }
+                    }
+
+                    if r.apre == "" && r.domanda == "" && r.scelta == "": RigaComandi {
                         riga: r;
                         in-vista => { posto.mostra(); }
                     }

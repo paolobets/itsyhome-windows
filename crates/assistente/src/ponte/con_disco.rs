@@ -821,7 +821,7 @@ impl Lavorante {
                     }
                     None => {}
                 }
-                self.di(Notizia::Impostazioni(d.numero, Box::new(r)));
+                d.rispondi(r);
             }
             Lavoro::Elenco => self.alle_azioni(Azioni::elenco),
             Lavoro::Avvisate(viste) => self.alle_azioni(|a| a.avvisate(viste)),

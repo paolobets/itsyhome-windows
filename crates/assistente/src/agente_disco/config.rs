@@ -701,7 +701,19 @@ pub fn conferma(dati: &Path, visto: &Visto, s: &dyn Sistema) -> io::Result<Confe
 /// La persona rivuole l'ultima configurazione confermata, qualunque cosa ci sia adesso in `disco.json`. Un percorso che
 /// allora portava altrove si riscrive col posto che aveva: si riprende la cartella, non la strada.
 pub fn torna_indietro(dati: &Path, s: &dyn Sistema) -> io::Result<ConfigDisco> {
-    let Confermata { mut config, veri, .. } = confermata(dati).ok_or(io::ErrorKind::InvalidData)?;
+    let prima = da_rimettere(dati, s).ok_or(io::ErrorKind::InvalidData)?;
+    let config = prima.config.clone();
+    scrivi_tutte_e_due(dati, prima, &tieni_copia)?;
+    Ok(config)
+}
+
+/// Quella che [`torna_indietro`] rimetterebbe, senza scrivere niente: per farla vedere prima. `None` se non c'è.
+pub fn di_prima(dati: &Path, s: &dyn Sistema) -> Option<ConfigDisco> {
+    da_rimettere(dati, s).map(|c| c.config)
+}
+
+fn da_rimettere(dati: &Path, s: &dyn Sistema) -> Option<Confermata> {
+    let Confermata { mut config, veri, .. } = confermata(dati)?;
     let oggi = veri_di(&mut config, s.luoghi());
     let girati: Vec<String> =
         config.percorsi().filter(|p| oggi.contains_key(*p) && !Forma::nuova(p, &oggi).stessa(&Forma::nuova(p, &veri))).map(|p| p.clone()).collect();
@@ -714,8 +726,7 @@ pub fn torna_indietro(dati: &Path, s: &dyn Sistema) -> io::Result<ConfigDisco> {
     }
     let restano: Vec<String> = config.percorsi().map(|p| p.clone()).collect();
     nuovi.retain(|p, _| restano.contains(p));
-    scrivi_tutte_e_due(dati, Confermata { versione: VERSIONE, config: config.clone(), veri: nuovi }, &tieni_copia)?;
-    Ok(config)
+    Some(Confermata { versione: VERSIONE, config, veri: nuovi })
 }
 
 /// Le cartelle delicate da proporre come escluse quando si aggiunge `cartella`: quelle che ci sono, se dentro c'è tutta la
