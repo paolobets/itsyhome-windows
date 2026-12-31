@@ -878,7 +878,8 @@ mod tests {
         };
         let repository = |p: &Prova| fs::write(p.dove("r/s/.git"), "x").unwrap();
         // La cartella r è già consegnata; s conta fra i negati, salvo i collegamenti e i repository.
-        let casi: [(&str, &dyn Fn(&Prova), u64); 5] =
+        type Cambia<'a> = &'a dyn Fn(&Prova);
+        let casi: [(&str, Cambia, u64); 5] =
             [("sparita", &sparita, 1), ("rinominata", &rinominata, 1), ("giunzione", &giunzione, 0), ("più in alto", &piu_in_alto, 1), ("repository", &repository, 0)];
         for (caso, cambia, negati) in casi {
             let prova = Prova::nuova(&["r/s/1", "r/s/2", "fuori/1", "fuori/s/1"]);
