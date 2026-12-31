@@ -339,7 +339,7 @@ pub fn perche(m: Motivo) -> &'static str {
         Motivo::EliminatoPerSempre => "Windows l'ha eliminato invece di metterlo nel Cestino: non si può recuperare.",
         Motivo::EsisteGia => "Nella cartella d'arrivo c'è già un file con questo nome.",
         Motivo::AltroDisco => "La cartella d'arrivo è su un altro disco: non l'ho toccato.",
-        Motivo::StessoFile => "È lo stesso file di quello che resta: toglierlo non libera spazio.",
+        Motivo::StessoFile => "Questo file ha più di un nome sul disco: non l'ho toccato.",
         Motivo::FlussiNascosti => "Porta con sé altri dati che andrebbero persi: non l'ho toccato.",
         Motivo::NonRiuscito => "Windows non ci è riuscito.",
     }
@@ -563,6 +563,17 @@ mod tests {
         let mosso = com_e_andata(&azione(StatoAzione::Rifiutata(Motivo::Cambiato), Some(r"C:\altrove\a.bin")), None).unwrap();
         assert!(mosso.contains(r"C:\altrove\a.bin") && !mosso.contains("non l'ho toccato"), "{mosso}");
         assert_eq!(com_e_andata(&azione(StatoAzione::Toccata, None), None), None);
+    }
+
+    /// Dei doppioni resta una copia; di un installer o di uno spostamento no. La frase è la stessa, e dev'essere vera per tutti.
+    #[test]
+    fn piu_nomi_vero_per_ogni_genere() {
+        for (genere, a) in [(Genere::Doppioni, ""), (Genere::Installer, ""), (Genere::Sposta, r"C:\la\a.bin")] {
+            let azione = AzioneDisco { genere, a: a.into(), ..azione(StatoAzione::Rifiutata(Motivo::StessoFile), None) };
+            let f = com_e_andata(&azione, None).unwrap();
+            assert!(f.contains("più di un nome") && f.contains("non l'ho toccato"), "{genere:?}: {f}");
+            assert!(!f.contains("resta") && !f.contains("spazio"), "{genere:?}: {f}");
+        }
     }
 
     #[test]

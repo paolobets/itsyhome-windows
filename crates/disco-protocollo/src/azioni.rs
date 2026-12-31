@@ -172,7 +172,7 @@ pub enum Motivo {
     /// A destinazione c'è già qualcosa con quel nome.
     EsisteGia,
     AltroDisco,
-    /// Ha più nomi, o è lo stesso file di quello che resta: toglierlo non libera spazio.
+    /// Ha più di un nome sul disco (collegamenti fisici), anche quando uno dei nomi è quello che resta.
     StessoFile,
     /// Porta altri dati oltre al contenuto e al segno di Windows sui file scaricati: andrebbero persi senza dirlo.
     FlussiNascosti,

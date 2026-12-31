@@ -31,6 +31,7 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
   - **Di un file che non è più al suo posto si dice dov'è.** Se non si riesce a saperlo, gli altri non si toccano.
   - **Mai sopra un altro file**, né spostando né rimettendo; e solo sullo stesso disco. Le cartelle che mancano si creano, ma se intanto portano altrove il file non si muove.
   - **I file con dati nascosti accanto al contenuto non si toccano**, salvo il segno che Windows mette a quelli scaricati.
+  - **Un file con più di un nome sul disco non si tocca** (collegamenti fisici): né nel Cestino né spostato, e la pagina dice questo motivo per doppioni, installer e scaricati.
   - **Un file si tocca solo dopo che isola l'ha scritto nel registro**: il processo dice che è pronto e aspetta la conferma, col file tenuto aperto; poi ricontrolla cartelle, cloud, Cestino e copia che resta. Senza conferma il file resta dov'è; se isola non risponde per un minuto il processo lo lascia libero ed esce.
   - **Se isola si chiude** si finisce solo il file già confermato.
   - Il Cestino vero si prova solo su GitHub Actions.
