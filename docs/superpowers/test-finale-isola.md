@@ -911,4 +911,92 @@ Mostra a schermo i primi 5 gruppi di doppioni e i primi 5 di versioni (di più c
 ### Da decidere
 1. **La soglia dei doppioni a 100 KB**: sotto, i file identici non si segnalano. Va bene, o la alziamo (meno gruppi, solo quelli che contano) o la abbassiamo?
 2. **I segni di versione**: oggi `(1)` fino a tre cifre, `v2`, `v2.1`, `rev3`, una data in fondo e le parole «copia», «copy», «def», «definitivo», «finale», «ok», «bozza». Ne manca qualcuno, o qualcuno è di troppo?
-3. **Le date nel nome.** Oggi due documenti periodici, «elenco 2026-11-01» e «elenco 2026-12-01», risultano versioni dello stesso file. Così anche le scansioni e le foto con la sola data (`Scan_20261201`, `IMG_20261201`), e le serie numerate con una data nel nome («Figura 2026-06-01 (1)», «Figura 2026-06-01 (2)»). Sono documenti diversi: conviene non contare più la data come segno, contarla solo insieme a un altro segno, o lasciare così? Va deciso prima di I2, che su questi gruppi farà proposte.
+3. **Le date nel nome.** Nel motore di I1 due documenti periodici, «elenco 2026-11-01» e «elenco 2026-12-01», risultano versioni dello stesso file. Così anche le scansioni e le foto con la sola data (`Scan_20261201`, `IMG_20261201`), e le serie numerate con una data nel nome («Figura 2026-06-01 (1)», «Figura 2026-06-01 (2)»). Sono documenti diversi: conviene non contare più la data come segno, contarla solo insieme a un altro segno, o lasciare così? Con I2 la data da sola non conta più: vedi «Da decidere», 2, nella sezione I2.
+
+---
+
+## I2 — Agente disco (pagina) (codice fino a `6d65cad`)
+
+In breve: il nono modulo, Disco. Guarda le cartelle che scegli tu, propone che cosa togliere o spostare, e agisce solo dopo un tuo sì nella pagina. «Eliminare» vuol dire sempre Cestino. È spento finché non lo accendi in Impostazioni › Isola › Moduli.
+
+### Da provare
+
+**A. Prima una cartella di prova**, con copie di file che puoi perdere: qualche doppione oltre i 100 KB, un paio di «documento v1» e «documento v2». I file devono avere più di 24 ore, se no si saltano.
+- [ ] Accendere Disco, poi Impostazioni › Disco: la prima accensione propone le cartelle di Windows. Spegnerle, aggiungere solo quella di prova, premere «Comincia». Prima di «Comincia» non parte niente.
+- [ ] Il pulsante che aggiunge una cartella apre la finestra di scelta di Windows, davanti alle Impostazioni; annullandola non cambia niente. Finora la finestra vera non è mai stata aperta.
+- [ ] Scegliere apposta una cartella che non va (un disco intero, una cartella di Windows, una di rete): dice perché.
+- [ ] «Controlla ora»: le proposte sono giuste? I file e i pesi sono quelli veri?
+- [ ] **Un doppione nel Cestino**: servono due sì, e il secondo ripete quanti file e quanto pesano. Guardare nel Cestino che ci sia, poi «Rimetti a posto».
+- [ ] Un doppio clic sul sì, e Invio tenuto premuto: vale una volta sola.
+- [ ] «Vedi i file» e «Apri la cartella» aprono Esplora file sulla cartella giusta, mai il file.
+- [ ] Cambiare un file dopo che è comparsa la proposta, poi dire sì: non lo tocca e lo dice.
+
+**B. Poi Download vero.** Spostamenti e installer si propongono solo per i file della cartella Download di Windows: con la cartella di prova non si vedono.
+- [ ] **Uno spostamento**: mettere prima in Download un file di prova vecchio più di 24 ore, e scegliere nelle Impostazioni una destinazione sullo stesso disco per la sua categoria. Un sì, poi «Fatto» › «Rimetti a posto»: il file torna dov'era, identico. La cartella creata per l'arrivo resta, vuota.
+- [ ] Le proposte per genere: gli installer sono di programmi che hai davvero? Le categorie sono giuste?
+- [ ] Un file scaricato oggi non compare.
+- [ ] «No» e «Più tardi» su una proposta: al controllo dopo non torna.
+- [ ] Usare il PC mentre controlla: si sospende da solo appena muovi il mouse, se era partito da solo.
+
+**C. OneDrive vero** (mai provato con cartelle vere)
+- [ ] Una cartella di OneDrive fra quelle guardate: le copie lì si vedono come «nel cloud» e non si possono scegliere per il Cestino.
+- [ ] I file con la nuvoletta restano con la nuvoletta: niente si scarica.
+- [ ] Se usi una libreria di SharePoint sincronizzata, lo stesso. Google Drive e Dropbox vanno segnati a mano fra le cartelle nel cloud.
+
+**D. Quando qualcosa va storto** (sempre con la cartella di prova)
+- [ ] Chiudere isola durante uno spostamento o un Cestino di molti file: finisce il file che ha in mano e si ferma. Alla riapertura «Fatto» dice il vero file per file.
+- [ ] Spegnimento del PC durante un'azione: alla riaccensione, se c'è qualcosa da controllare, un avviso porta lì. Al più resta un file «non si sa».
+- [ ] A isola chiusa, rovinare `disco.json` (farne prima una copia): Disco si ferma e lo dice, non riparte di serie. Provare «Riprendi quelle di prima», «‹ Indietro», «Ricomincia da capo»: niente cambia fino a «Comincia», e accanto al file resta la copia.
+- [ ] A isola chiusa, togliere a mano una cartella esclusa dal file: la pagina dice che cosa è cambiato, e «Confermo» si accende solo dopo aver visto tutto l'elenco.
+- [ ] Rinominare una cartella esclusa: Disco si ferma e dice quale manca. «Indica dov'è ora» la ritrova.
+
+**E. Tastiera, Narrator, tocco, aspetto**
+- [ ] Con la sola tastiera: scegliere una proposta, dire no, dire sì, annullare la seconda conferma con Esc.
+- [ ] Narrator: ogni pulsante dice di quale proposta parla. Due conferme di fila non fanno due azioni: la prima porta sul pulsante, la seconda risponde.
+- [ ] **Schermo a tocco, se c'è**: i sì chiedono che il puntatore si sia mosso, per non prendere un clic destinato ad altro. Al tocco i sì rispondono, o restano muti?
+- [ ] Impostazioni › Disco con la finestra a dimensione normale: nelle categorie i tipi di file si leggono solo in parte e un nome lungo si taglia. È il prezzo del menu accanto al nome: va bene?
+- [ ] Con 9 moduli accesi la Griglia ha due pagine di carte: guardare lo scivolo col touchpad e i due difetti d'aspetto descritti in F6.
+
+### Da sapere
+- **Ubuntu, macOS, Cestino vero e catena intera si vedono solo dopo il push**, su GitHub Actions. Sul PC di sviluppo queste prove si saltano. **Disco non si rilascia finché non sono verdi.**
+- **Che cosa fa oggi**: installer di programmi già installati e doppioni nel Cestino, scaricati spostati per categoria, versioni solo mostrate. I file grandi e fermi, gli altri dischi, la rete e Claude arrivano dopo.
+- **Le proposte non si salvano**: riaperta isola la carta dice «Ancora da controllare» fino al controllo dopo.
+- **Dei doppioni si confronta il contenuto**, non i permessi, la cifratura di Windows o le date: la copia che resta può averli diversi.
+- **Un gruppo di versioni può non avere l'ultima**, se è delle ultime 24 ore; la pagina non lo dice.
+- **In pausa** una cartella può restare aperta: finché dura, Windows può rifiutare di rinominarla. Basta «Ferma».
+- **Fermando un controllo a metà** i doppioni di quel controllo possono mancare; quello dopo riprende da ciò che era già letto.
+- La pagina dice quanti file ha guardato, non quanti minuti mancano.
+- Il motore legge solo i programmi `.exe`, non i pacchetti `.msi`: un installer `.msi` non viene mai proposto come già installato.
+- Le parole che indicano una versione e le 24 ore non hanno ancora un'impostazione.
+- **Memoria: tre limiti superati**, e non corretti (vedi «Da decidere», 12). Isola a riposo passa da 9,0 MB a 9,1 col modulo spento e a 9,5 col modulo acceso, contro 0,2 MB in più concessi. Col pannello aperto da 16,1 a 16,4 e a 16,9. Il processore resta come prima. Dopo un controllo si aggiunge il suo risultato: circa 1 MB di solito, quasi 26 nel caso più grande possibile.
+- **Il motore** usa 143 MB con 200.000 file da confrontare, ma 248 con 450.000: il tetto era 150. Succede solo se così tanti file hanno la stessa dimensione di un altro e superano la soglia.
+- **Non misurati**: isola aperta proprio sulla pagina Disco, e quanto costa ricontrollare i file finiti nel Cestino.
+
+### Da decidere
+1. **Destinazioni solo sullo stesso disco del file** (D3): per spostare su un altro disco si aspetta I3. Va bene?
+2. **Le date nel nome** (D6): una data da sola non fa una versione, quindi «elenco 2026-11-01» ed «elenco 2026-12-01» sono documenti diversi. Resta un caso: con anche un altro segno, «verbale def 2026-11-01» e «verbale def 2026-12-01» risultano versioni. Va bene? (Risponde anche alla domanda 3 di I1.)
+3. **Quando proporre un installer** (D9): solo se fra i programmi installati ce n'è uno con lo stesso nome e la stessa versione, o una più nuova. Sbaglia in due casi: se il programma è stato tolto ma la sua voce è rimasta nell'elenco, e se il file è un programma portatile con lo stesso nome. In tutti e due finisce nel Cestino, dopo due sì. Va bene?
+4. **La soglia dei doppioni a 100 KB**, che ora si cambia nelle Impostazioni: quella di serie va bene?
+5. **I segni di versione**: `(1)`, `v2`, `rev3`, «copia», «copy», «def», «definitivo», «finale», «ok», «bozza». Ne manca qualcuno, o qualcuno è di troppo?
+6. **Una copia in OneDrive e una in Download**: non si propone mai di togliere quella in Download, perché fuori dal cloud è l'unica. È prudente, ma è un caso comune. Lo lasciamo?
+7. **Il «No» scade dopo 12 mesi**: poi la proposta può tornare. Va bene, o deve valere per sempre?
+8. **Un controllo completo al giorno**, invece di uno leggero ogni giorno e uno profondo a settimana come era scritto all'inizio. Dal secondo in poi rilegge solo i file cambiati: con 450.000 file finti da un byte, 10 minuti il primo e 4 il secondo. Con file veri il primo dura di più, non sappiamo quanto. Va bene?
+9. **Il riepilogo torna a ogni controllo** anche se le proposte sono le stesse di ieri. Lo vuoi solo quando c'è qualcosa di nuovo?
+10. **La prima accensione sta nelle Impostazioni**, non nel pannello come nella bozza che avevi approvato. Va bene?
+11. **Un caso raro legato alla 10**: se c'è già un file di impostazioni mai confermato, la prima accensione mostra le sue cartelle senza dire che vengono da lì; destinazioni e cloud si vedono solo in «Altre impostazioni». Lo facciamo dire?
+12. **La memoria oltre i limiti** (numeri in «Da sapere»): accettiamo quasi mezzo MB in più a modulo acceso, o lo si riduce prima del rilascio? Lo stesso per il risultato tenuto in memoria e per il motore con centinaia di migliaia di file da confrontare.
+
+### Decisioni prese a nome di Paolo (da confermare)
+Tra parentesi il costo se è sbagliata.
+- **Un solo tipo di controllo**, completo, una volta al giorno (costo: un campo nel protocollo; vedi «Da decidere», 8).
+- **Un aggiornamento di isola aspetta Disco al più 3 minuti**, poi si riapre la versione di prima: isola non deve restare chiusa (costo: un numero).
+- **Com'è andata un'azione lo scrive anche il processo che la fa**, in un file suo, compreso il posto dov'è finito il file: così non si perde se isola si chiude (costo: un file piccolo in più).
+- **Finito il controllo, il motore ha 3 minuti per riordinare il suo elenco**; se è isola a lasciarlo, 30 secondi. Poi si chiude (costo: un numero).
+- **Le proposte non si salvano sul disco**, per non lasciare in giro altri file con i tuoi nomi (costo: dopo un riavvio serve «Controlla ora»).
+- **Un file da controllare si avvisa una volta sola**, e di nuovo se si viene a sapere altro (costo: un avviso di troppo).
+- **«Confermo» si accende solo dopo aver visto tutto l'elenco** di ciò che è cambiato da fuori (costo: uno scorrimento in più).
+- **I pulsanti in alto nella pagina rispondono subito**, senza il controllo «hai visto proprio questo?» dei sì: nessuno di loro sposta o elimina (costo: si può fermare un ordine che si voleva tenere, e va ridato).
+- **La prima accensione nelle Impostazioni** (costo: una vista in più nel pannello).
+- **Niente comincia senza «Comincia»**, nemmeno dopo aver ripreso le impostazioni di prima (costo: una schermata in più in un caso raro).
+- **Il Cestino pieno o spento fa rifiutare**, perché Windows eliminerebbe per sempre (costo: qualche rifiuto di troppo).
+- Due scelte solo interne, che non si vedono: la prova sui tempi confronta due misure invece di un limite fisso, e le impostazioni di Disco stanno in un file di codice a parte.

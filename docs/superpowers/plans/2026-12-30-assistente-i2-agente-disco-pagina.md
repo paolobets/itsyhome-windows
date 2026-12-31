@@ -254,3 +254,52 @@ Dalla bozza, sezione 4: pagina con riassunti e «›» per Cartelle da guardare,
 - [ ] Tabella O1–O35: fatto in quale task, o perché no.
 - [ ] Test finale: voci per Paolo (cartella di prova, poi Download vero; OneDrive vero), «Da decidere» con D3, D6, D9.
 - [ ] Verifiche verdi; commit `docs: chiusura di I2 (Task 10)`.
+
+## Dopo I2
+I3 comincia da qui. Le decisioni che aspettano Paolo sono in `test-finale-isola.md`, sezione «I2».
+
+### Obblighi O1–O35 di I1
+Controllati nel codice il 31/12/2026: accanto a ognuno il task di I2 che l'ha chiuso e la prova col nome di oggi. Le prove segnate (GIRA) sul PC di sviluppo si saltano: girano solo su GitHub Actions, quindi dopo il push.
+
+| # | Obbligo, in breve | Esito | Task | Prova, o perché no |
+|---|---|---|---|---|
+| O1 | Librerie sincronizzate fuori da `%OneDrive%` | Fatto, non visto dal vero | 1 | `solo_un_errore_vuol_dire_non_sincronizzata`; `radice_sincronizzata_vera` (GIRA). Mai provato con una libreria di SharePoint vera |
+| O2 | Cloud a tre stati; «non si sa» come cloud | Fatto | 1, 3, 5 | `nuvola_tre_stati`, `cloud_non_si_sa_come_cloud`, `nel_cloud`. Un servizio che Windows non riconosce risulta «no» finché non si segna a mano |
+| O3 | Ricalcolare l'impronta di tutte le copie, senza indice | Fatto | 3 | `cambiato`, `chi_resta_cambia` |
+| O4 | Dal ricalcolo al Cestino senza buchi | Fatto; col Cestino vero solo su GitHub | 3 | `chi_resta_toccato_a_meta_lotto`, `scritto_prima_della_shell`, `scambiato_prima_della_shell`; `nel_cestino_e_ritorno_identico` (GIRA) |
+| O5 | Due copie che sono lo stesso file | Fatto | 3 | `stesso_file` in `disco-azioni` |
+| O6 | Rifare tutto il perimetro al momento dell'azione | Fatto | 3 | `fuori_perimetro`, `cartelle_dove_non_si_agisce`, `nel_cloud`, `recente` |
+| O7 | Vale anche per le versioni | Non serve in I2 | 5, 8 | Le versioni si mostrano soltanto: `Genere::Versioni` ha «Apri la cartella», «Va bene così» e «Più tardi». Da riaprire se un giorno si potranno eliminare |
+| O8 | Flussi, permessi, cifratura, date | In parte | 3 | Flussi: `flussi_di_un_file`, `flussi_nascosti`, con un flusso diverso da `Zone.Identifier` il file non si tocca. Permessi, cifratura EFS e date delle due copie non si confrontano e non si dicono |
+| O9 | I quattro casi accettati in lettura | Fatto | 3 | Repository bare e `AppData` altrui: `cartelle_dove_non_si_agisce`, `appdata_degli_altri`. Collegamenti fisici: `stesso_file`. Dischi montati in una cartella: `fuori_perimetro` |
+| O10 | Solo NTFS e ReFS | Fatto | 1 | `solo_ntfs_e_refs` |
+| O11 | Date nel nome | Fatto, da confermare (D6) | 1 | `data_da_sola_non_e_versione` |
+| O12 | Cartelle delicate escluse di serie | Fatto | 4, 9 | `cartelle_delicate_consigliate`, `prima_accensione` |
+| O13 | `dati` coi controlli delle radici | Fatto | 1 | `dati_come_le_radici`, `indice_con_due_nomi`, `mai_attraverso_un_collegamento` |
+| O14 | `dati` nella cartella locale, mai sincronizzata | Fatto | 4 | `dati_mai_nel_cloud_ne_in_rete` |
+| O15 | Un motore per volta | Fatto | 1 | `un_motore_per_volta` |
+| O16 | Pulizia e limite dell'indice | Fatto | 1 | `indice_dimentica_gli_spariti`, `indice_smisurato_si_ricomincia` |
+| O17 | «Nessun doppione» solo se si è letto tutto | Fatto | 7 | `nessun_doppione_solo_se_letto_tutto` |
+| O18 | Dopo `Ferma`: consegnare ogni gruppo appena pronto | Non fatto | — | Se il lavoro non si ferma entro 1,5 secondi i doppioni di quel giro mancano ancora. Le impronte già calcolate restano, quindi il giro dopo fa prima: `interrotto_conserva_le_impronte` |
+| O19 | Il più recente può non essere l'ultimo | Non detto a schermo | — | La pagina scrive «Contenuto diverso: decidi tu» e la data di ogni file, ma non che mancano quelli delle ultime 24 ore |
+| O20 | Due conti per ciò che resta fuori | Fatto | 1 | `doppioni_oltre_tutti_e_due_i_tetti` |
+| O21 | Impronta nell'esito | Fatto | 1, 5 | `gruppi_con_l_impronta`, `no_finche_non_cambia` |
+| O22 | Nomi ripuliti a schermo | Fatto | 5, 8 | `nome_con_direzione`, `nessun_carattere_che_inganna` |
+| O23 | Senza finestra, argomento per primo | Fatto | 6 | `argomento_per_primo_e_da_solo`; `CREATE_NO_WINDOW` in `agente_disco/processi.rs`, senza una prova sua |
+| O24 | Leggere sempre lo stdout, eventi oltre 1 MiB | Fatto | 1, 6 | `evento_oltre_un_mega`, `esito_da_3_mb_dopo_l_uscita` |
+| O25 | Errori senza percorsi | Fatto | 1 | `evento_non_valido_non_cita_il_testo` |
+| O26 | Controllare la versione | Fatto | 1, 6 | `versione_diversa_interrotto`, `versione_diversa_niente_ordine`, `richiesta_della_versione_1_si_legge` |
+| O27 | Aspettare che il motore riordini l'indice | Fatto | 6 | `tempo_per_finire_la_pulizia`, `chi_non_esce_si_termina` |
+| O28 | Prima di installare, chiudere il motore | Fatto | 6, 7 | `installa_aspetta_disco`, `il_turno_chiude_tutto_ma_non_termina_le_azioni` |
+| O29 | Il motore non apre tubi | Vero, senza un divieto apposta | — | Nel sorgente di `disco` e `disco-azioni` non ce n'è nessuno; `sorgente_in_sola_lettura` vieta la rete e i socket, non i tubi con nome |
+| O30 | Un ciclo suo per le azioni | Fatto | 3 | `un_ordine_poi_esce`, `azioni_prima_dell_istanza` |
+| O31 | `Pausa` appena torna la persona | Fatto; l'oplock no | 6, 7 | `torna_al_pc_pausa`, `pausa_a_meta_del_file`. L'oplock resta un'idea per dopo |
+| O32 | In pausa una cartella può restare aperta | Non fatto | — | La visita si ferma anche a metà di un elenco (`scorri.rs`, `leggi`). Finché dura la pausa Windows può rifiutare di rinominare quella cartella |
+| O33 | Dire quale cartella fa rifiutare | Fatto, tranne un caso | 1, 7 | `errore_dice_quale_cartella`, `esclusa_mancante_ferma_e_nomina`, `cartella_rifiutata_toglie_le_proposte`. Un `APPDATA` su un percorso di rete non ha una prova |
+| O34 | Dire quanto dura | In parte | 8 | La pagina conta i file guardati e mostra una barra rispetto all'ultimo controllo (`avanzamento_non_rifa_la_pagina`); non dice i minuti. Tempi misurati nel CHANGELOG, «I2, chiusura: misure» |
+| O35 | `misura.ps1` somma tutto l'albero | Tenuto presente | 10 | Le corse di I2 valgono solo con un processo in tutta la misura; lo script comune non è cambiato |
+
+Dei paragrafi generici prima dell'elenco: tutto viene dalla configurazione, senza valori personali di serie (`richiesta_dalla_configurazione`, `di_serie_senza_destinazioni`); un'esclusa che manca ferma e si dice (`esclusa_mancante_ferma_e_nomina`); una radice dentro un'esclusa si vede (`guardata_dentro_un_esclusa`); `disco.json` illeggibile ferma il modulo (`illeggibile_non_si_riscrive`). Dei tre campi nuovi le cartelle nel cloud si impostano; **le parole di versione e le ore «recenti» il motore le accetta (`parole_di_versione_dalla_richiesta`, `ore_recente_minimo_uno`), ma isola manda sempre quelle di serie: non c'è un'impostazione.**
+
+### Per I3
+O8 (permessi, cifratura, date), O18, O19, O29 (un divieto apposta), O32, i minuti di O34, le impostazioni per parole di versione e ore, l'oplock di O31.
