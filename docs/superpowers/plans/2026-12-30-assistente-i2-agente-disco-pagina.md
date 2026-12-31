@@ -301,5 +301,15 @@ Controllati nel codice il 31/12/2026: accanto a ognuno il task di I2 che l'ha ch
 
 Dei paragrafi generici prima dell'elenco: tutto viene dalla configurazione, senza valori personali di serie (`richiesta_dalla_configurazione`, `di_serie_senza_destinazioni`); un'esclusa che manca ferma e si dice (`esclusa_mancante_ferma_e_nomina`); una radice dentro un'esclusa si vede (`guardata_dentro_un_esclusa`); `disco.json` illeggibile ferma il modulo (`illeggibile_non_si_riscrive`). Dei tre campi nuovi le cartelle nel cloud si impostano; **le parole di versione e le ore «recenti» il motore le accetta (`parole_di_versione_dalla_richiesta`, `ore_recente_minimo_uno`), ma isola manda sempre quelle di serie: non c'è un'impostazione.**
 
+### Scarto dalla spec §6
+«I doppioni fra il PC e una destinazione sono normali […] e non generano proposte»: il codice invece li propone, se la destinazione sta dentro una cartella guardata (`doppioni` in `agente_disco/proposte.rs` non guarda le destinazioni). Lo ha trovato la revisione finale (M4). Nessun file è a rischio: servono due sì, si passa dal Cestino e una copia resta. Si decide prima di I3, quando le copie in una destinazione conteranno per A13 (R54; «Da decidere», 13, nel test finale).
+
 ### Per I3
-O8 (permessi, cifratura, date), O18 (consegnare i gruppi appena pronti e, di un giro fermato, non buttare le proposte di prima), i minuti di O34, le impostazioni per parole di versione e ore, l'oplock di O31.
+**Si comincia da qui**, rilievi della revisione finale rinviati (R53). Nessuno mette file a rischio.
+1. **M3**: `scrivi_atomico` di `casa-core` prova la rinomina una volta sola. Se in quell'istante un antivirus tiene il file, l'avviso dello spazio slitta di un'ora. Riprovare per qualche decimo di secondo, come `leggi_riprovando`. È anche la causa probabile, non provata, della caduta vista una volta di `spazio_una_volta_al_giorno`.
+2. **M6**: il divieto di rete, tubi e altri programmi non copre `disco-azioni/src`. Applicare l'elenco `MAI`, con le eccezioni necessarie.
+3. **Una cartella esclusa rinominata a giro in corso**, dentro una guardata, si legge fino a fine giro (`perimetro.rs`). Va chiuso prima che Claude riceva dei nomi.
+4. **`riavvia` in `aggiorna.rs`**: se Windows non avvia l'eseguibile entro circa 2 secondi isola resta chiusa. Insistere più a lungo, per esempio 30 secondi.
+5. **m12**: `servizi.rs` passa sempre `Some` per lo schermo intero, quindi una lettura non riuscita vale «no» invece di «non si sa».
+
+Poi: O8 (permessi, cifratura, date), O18 (consegnare i gruppi appena pronti e, di un giro fermato, non buttare le proposte di prima), i minuti di O34, le impostazioni per parole di versione e ore, l'oplock di O31.

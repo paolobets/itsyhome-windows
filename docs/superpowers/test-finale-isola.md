@@ -915,7 +915,7 @@ Mostra a schermo i primi 5 gruppi di doppioni e i primi 5 di versioni (di più c
 
 ---
 
-## I2 — Agente disco (pagina) (codice fino a `b0ae52c`)
+## I2 — Agente disco (pagina) (codice fino a `a7fa728`)
 
 In breve: il nono modulo, Disco. Guarda le cartelle che scegli tu, propone che cosa togliere o spostare, e agisce solo dopo un tuo sì nella pagina. «Eliminare» vuol dire sempre Cestino. È spento finché non lo accendi in Impostazioni › Isola › Moduli.
 
@@ -963,6 +963,7 @@ In breve: il nono modulo, Disco. Guarda le cartelle che scegli tu, propone che c
 - **Che cosa fa oggi**: installer di programmi già installati e doppioni nel Cestino, scaricati spostati per categoria, versioni solo mostrate. I file grandi e fermi, gli altri dischi, la rete e Claude arrivano dopo.
 - **Le proposte non si salvano**: riaperta isola la carta dice «Ancora da controllare» fino al controllo dopo.
 - **Dei doppioni si confronta il contenuto**, non i permessi, la cifratura di Windows o le date: la copia che resta può averli diversi.
+- **I doppioni dentro una destinazione si propongono**, se la destinazione sta in una cartella guardata. Esempio: `Documenti` è guardata e `Documenti\Archivio` è una destinazione; se lo stesso file è in tutte e due, Disco può proporre di togliere la copia archiviata, perché di serie tiene quella col percorso più corto. Si vede quale resta e si può cambiare, servono due sì, si passa dal Cestino e una copia resta sempre. Il progetto diceva di non proporli (vedi «Da decidere», 13).
 - **Un gruppo di versioni può non avere l'ultima**, se è delle ultime 24 ore: la pagina scrive «Escluse le ultime 24 ore».
 - **In pausa** il controllo non tiene aperta nessuna cartella: le puoi rinominare, spostare o togliere. Quando riprende rilegge da capo quella che aveva lasciato a metà.
 - **Fermando un controllo a metà** il suo risultato, anche incompleto, prende il posto di quello di prima: se si era fermato prima di aver confrontato i file, **spariscono anche le proposte di doppioni che vedevi già**, fino al controllo dopo, che riprende da ciò che era già letto. Nessun file si tocca, e la pagina dice che il controllo non è arrivato in fondo. Si corregge in I3, perché cambia il modo in cui il motore parla con isola.
@@ -987,6 +988,7 @@ In breve: il nono modulo, Disco. Guarda le cartelle che scegli tu, propone che c
 10. **La prima accensione sta nelle Impostazioni**, non nel pannello come nella bozza che avevi approvato. Va bene?
 11. **Un caso raro legato alla 10**: se c'è già un file di impostazioni mai confermato, la prima accensione mostra le sue cartelle senza dire che vengono da lì; destinazioni e cloud si vedono solo in «Altre impostazioni». Lo facciamo dire?
 12. **La memoria oltre i limiti** (numeri in «Da sapere»): accettiamo quasi mezzo MB in più a modulo acceso, o lo si riduce prima del rilascio? Lo stesso per il risultato tenuto in memoria e per il motore con centinaia di migliaia di file da confrontare.
+13. **I doppioni dentro una destinazione** (vedi «Da sapere»): li vogliamo proporre o no? Va deciso prima di I3, quando le copie in una destinazione conteranno come archivio.
 
 ### Decisioni prese a nome di Paolo (da confermare)
 Tra parentesi il costo se è sbagliata.
