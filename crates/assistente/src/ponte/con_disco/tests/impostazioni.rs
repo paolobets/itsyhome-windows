@@ -1443,7 +1443,7 @@ mod test {
     fn uscire_da_un_file_rotto() {
         for (bottone, frase, righe, guarda, escluse) in [
             ("Riprendi quelle di prima", "Sono le cartelle di prima.", &["prima", "seconda", "privata"][..], &["prima", "seconda"][..], &["privata"][..]),
-            ("Ricomincia da capo", "Riparto da queste. Quelle di prima restano in una copia.", &["Download"], &["Download"], &[]),
+            ("Ricomincia da capo", "Riparto da queste. Quando premi «Comincia» tengo una copia di quelle di prima.", &["Download"], &["Download"], &[]),
         ] {
             let (s, _) = da_riprendere(rotto);
             let f = aperte(&s);
@@ -1495,6 +1495,172 @@ mod test {
         assert_eq!(nomi(&f), ["prima", "seconda", "privata"]);
     }
 
+    const SCEGLI_DI_NUOVO: &str = "Intanto le impostazioni sono cambiate: scegli da dove ripartire. Ciò che avevi scelto qui va rifatto.";
+
+    /// Chi preme «Comincia» o una delle due scelte: il pulsante bianco con Narrator vuole due azioni.
+    #[track_caller]
+    fn sceglie_da_dove(s: &Scena, f: &FinestraImpostazioni, bottone: &str) {
+        if f.global::<DiscoImp>().get_primario() == bottone {
+            conferma_con(f, bottone);
+        } else {
+            premi(f, bottone);
+        }
+        arriva(s);
+    }
+
+    /// N1: il file è cambiato ma non si può ancora usare. Si torna alla scelta, dicendo perché e che cosa va rifatto.
+    #[test]
+    fn cambiato_e_ancora_da_riprendere_lo_dice() {
+        let (s, _) = da_riprendere(rotto);
+        let f = aperte(&s);
+        assert_eq!(dice(&f), "", "la prima volta non c'è niente da rifare");
+        sceglie_da_dove(&s, &f, "Ricomincia da capo");
+        premi(&f, "Aggiungi una cartella…");
+        sceglie(&s, Some(&s.b.cartella("nuova")));
+        arriva(&s);
+        assert_eq!(nomi(&f), ["Download", "nuova"]);
+        let file = s.b.dati().join("disco.json");
+        std::fs::write(&file, "{ un altro").unwrap();
+        sceglie_da_dove(&s, &f, "Comincia");
+        let g = f.global::<DiscoImp>();
+        assert_eq!((g.get_primario().as_str(), dice(&f).as_str(), g.get_esito_errore()), ("Riprendi quelle di prima", SCEGLI_DI_NUOVO, true));
+        assert_eq!(byte(&s).unwrap(), b"{ un altro");
+        // Riaprendo lo dice ancora: è ancora vero.
+        g.invoke_aperta(false, false);
+        g.invoke_aperta(true, false);
+        arriva(&s);
+        assert_eq!(dice(&f), SCEGLI_DI_NUOVO);
+        // Tornato com'era, la bozza vale di nuovo, con ciò che la persona aveva aggiunto.
+        rotto(&file);
+        s.p.disco_modulo(true);
+        arriva(&s);
+        assert_eq!((nomi(&f), dice(&f).as_str()), (vec!["Download".to_owned(), "nuova".into()], ""));
+        // Scelta un'altra strada, la frase non vale più.
+        std::fs::write(&file, "{ un altro").unwrap();
+        sceglie_da_dove(&s, &f, "Comincia");
+        sceglie_da_dove(&s, &f, "Riprendi quelle di prima");
+        assert_eq!((nomi(&f), dice(&f).as_str()), (vec!["prima".to_owned(), "seconda".into(), "privata".into()], "Sono le cartelle di prima."));
+        niente_parte(&s, "mai cominciato");
+    }
+
+    /// N2: `disco.json` è scritto e la confermata no. Lo si dice, la bozza resta, e riprovando si finisce.
+    #[test]
+    fn salvata_a_meta_e_riprovata() {
+        for (caso, bottone) in [("rotto", "Ricomincia da capo"), ("rotto", "Riprendi quelle di prima"), ("mai", "")] {
+            let quale = format!("{caso}, {bottone}");
+            let s = if caso == "mai" { da_cominciare() } else { da_riprendere(rotto).0 };
+            let f = aperte(&s);
+            if !bottone.is_empty() {
+                sceglie_da_dove(&s, &f, bottone);
+            }
+            let (mie, prima) = (nomi(&f), byte(&s));
+            let intralcio = s.b.dati().join("disco-confermata.json.tmp");
+            std::fs::create_dir(&intralcio).unwrap();
+            sceglie_da_dove(&s, &f, "Comincia");
+            assert_ne!(byte(&s), prima, "{quale}: la prova vuole un salvataggio a metà");
+            assert_eq!((dice(&f).as_str(), nomi(&f)), ("Non sono riuscito a salvare tutto: non ho cominciato niente. Riprova.", mie.clone()), "{quale}");
+            assert!(!s.p.casa.con_config(|c| c.disco_configurato) && s.argomenti() == 0, "{quale}");
+            // Una rilettura, o la finestra chiusa e riaperta, non la buttano.
+            s.p.disco_modulo(true);
+            arriva(&s);
+            assert_eq!(nomi(&f), mie, "{quale}");
+            f.global::<DiscoImp>().invoke_aperta(false, false);
+            f.global::<DiscoImp>().invoke_aperta(true, false);
+            arriva(&s);
+            assert_eq!(nomi(&f), mie, "{quale}");
+            // Non riesce di nuovo, e poi sì.
+            sceglie_da_dove(&s, &f, "Comincia");
+            assert_eq!(dice(&f), "Non sono riuscito a salvare tutto: non ho cominciato niente. Riprova.", "{quale}");
+            std::fs::remove_dir(&intralcio).unwrap();
+            let _m = s.finti.nuovo();
+            sceglie_da_dove(&s, &f, "Comincia");
+            assert_eq!(dice(&f), "Fatto: comincio a guardare.", "{quale}");
+            assert!(s.p.casa.con_config(|c| c.disco_configurato), "{quale}");
+            let _ = salvata(&s);
+            let copie = std::fs::read_dir(s.b.dati()).unwrap().filter(|v| v.as_ref().unwrap().file_name().to_string_lossy().starts_with("disco.json.")).count();
+            assert_eq!(copie, usize::from(caso == "rotto"), "{quale}: una copia di ciò che c'era, e nessuna di ciò che ho scritto io");
+        }
+    }
+
+    /// N2 e N3: isola riaperta dopo un salvataggio a metà, o un file cambiato a mano. Prima di «Comincia» non c'è niente da
+    /// confermare, e non si sa chi l'ha cambiato: non lo si dice.
+    #[test]
+    fn da_riprendere_non_accusa_nessuno() {
+        let (s, _) = da_riprendere(rotto);
+        let f = aperte(&s);
+        sceglie_da_dove(&s, &f, "Ricomincia da capo");
+        std::fs::create_dir(s.b.dati().join("disco-confermata.json.tmp")).unwrap();
+        sceglie_da_dove(&s, &f, "Comincia");
+        // Isola riaperta: la bozza stava solo in memoria.
+        *s.p.disco.impostazioni.borrow_mut() = Default::default();
+        f.global::<DiscoImp>().invoke_aperta(true, false);
+        arriva(&s);
+        let g = f.global::<DiscoImp>();
+        let detto = g.get_vuoto();
+        assert!(!detto.contains("da isola") && !detto.contains("conferm"), "{detto}");
+        assert_eq!(detto, "Le impostazioni di Disco sono cambiate. Scegli da dove ripartire: ti faccio vedere le cartelle, e comincio solo quando premi «Comincia».");
+        assert_eq!((g.get_primario().as_str(), g.get_secondario().as_str()), ("Riprendi quelle di prima", "Ricomincia da capo"));
+    }
+
+    /// Come un altro programma: cambia `disco.json` e lascia stare la confermata.
+    fn cambiato_a_mano(file: &Path, cambia: impl FnOnce(&mut serde_json::Value)) {
+        let mut c: serde_json::Value = serde_json::from_slice(&std::fs::read(file).unwrap()).unwrap();
+        cambia(&mut c);
+        std::fs::write(file, c.to_string()).unwrap();
+    }
+
+    /// N3: un `disco.json` che si legge ma è cambiato a mano si sostituisce solo dopo averne tenuto una copia, uguale.
+    #[test]
+    fn cambiato_a_mano_resta_in_una_copia() {
+        for bottone in ["Riprendi quelle di prima", "Ricomincia da capo"] {
+            let (s, _) = da_riprendere(|file| cambiato_a_mano(file, |c| c["escluse"] = serde_json::json!([])));
+            let a_mano = byte(&s).unwrap();
+            let f = aperte(&s);
+            let detto = f.global::<DiscoImp>().get_vuoto();
+            assert!(!detto.contains("conferm") && detto.contains("«privata» non è più fra quelle escluse"), "{detto}");
+            sceglie_da_dove(&s, &f, bottone);
+            assert_eq!(byte(&s).unwrap(), a_mano, "{bottone}: fin qui non si scrive");
+            let _m = s.finti.nuovo();
+            sceglie_da_dove(&s, &f, "Comincia");
+            assert_eq!(dice(&f), "Fatto: comincio a guardare.", "{bottone}");
+            let copie = std::fs::read_dir(s.b.dati()).unwrap().filter(|v| std::fs::read(v.as_ref().unwrap().path()).is_ok_and(|b| b == a_mano)).count();
+            assert_eq!(copie, 1, "{bottone}");
+        }
+    }
+
+    /// N4: scelta una strada si può tornare a scegliere l'altra. Non si scrive niente, e la bozza si butta.
+    #[test]
+    fn indietro_fino_alla_scelta() {
+        for (una, altra) in [("Riprendi quelle di prima", "Ricomincia da capo"), ("Ricomincia da capo", "Riprendi quelle di prima")] {
+            let (s, _) = da_riprendere(rotto);
+            let f = aperte(&s);
+            sceglie_da_dove(&s, &f, una);
+            assert_eq!(f.global::<DiscoImp>().get_indietro(), "‹ Indietro");
+            premi(&f, "Aggiungi una cartella…");
+            sceglie(&s, Some(&s.b.cartella("nuova")));
+            arriva(&s);
+            premi(&f, "Altre impostazioni");
+            premi(&f, "Indietro");
+            assert!(nomi(&f).contains(&"nuova".to_owned()), "dalle altre impostazioni si torna qui, non alla scelta");
+            premi(&f, "Indietro");
+            arriva(&s);
+            let g = f.global::<DiscoImp>();
+            assert_eq!((g.get_primario().as_str(), g.get_secondario().as_str(), dice(&f).as_str()), ("Riprendi quelle di prima", "Ricomincia da capo", ""));
+            assert_eq!(etichetta_col_fuoco(&f), una, "il fuoco torna su ciò che si era scelto");
+            assert_eq!(byte(&s).unwrap(), b"{ rotto");
+            sceglie_da_dove(&s, &f, altra);
+            assert!(!nomi(&f).contains(&"nuova".to_owned()), "{una}: la bozza si è buttata");
+            assert_eq!(nomi(&f).contains(&"Download".to_owned()), altra == "Ricomincia da capo");
+            niente_parte(&s, una);
+        }
+        // Dove non c'è stata una scelta non c'è dove tornare.
+        let s = da_cominciare();
+        let f = aperte(&s);
+        assert_eq!(f.global::<DiscoImp>().get_segno_indietro(), "");
+        let (s, _) = da_riprendere(|file| std::fs::remove_file(file.with_file_name("disco-confermata.json")).unwrap());
+        let f = aperte(&s);
+        assert_eq!((titolo(&f).as_str(), f.global::<DiscoImp>().get_segno_indietro().as_str()), ("Quali cartelle posso guardare?", ""));
+    }
     /// Senza quelle di prima si può solo ricominciare, o riprovare; di una versione più nuova non si tocca niente; e mai confermate
     /// si vedono subito, perché le conferma «Comincia».
     #[test]
@@ -1716,6 +1882,22 @@ mod test {
             conferma_con(&f, "Riprendi quelle di prima");
             arriva(&s);
             scatta(&f, "riprendere-di-prima");
+            premi(&f, "Indietro");
+            arriva(&s);
+            sceglie_da_dove(&s, &f, "Ricomincia da capo");
+            scatta(&f, "riprendere-da-capo");
+            let intralcio = s.b.dati().join("disco-confermata.json.tmp");
+            std::fs::create_dir(&intralcio).unwrap();
+            sceglie_da_dove(&s, &f, "Comincia");
+            scatta(&f, "salvata-a-meta");
+            std::fs::remove_dir(&intralcio).unwrap();
+            rotto(&s.b.dati().join("disco.json"));
+            sceglie_da_dove(&s, &f, "Comincia");
+            scatta(&f, "riprendere-di-nuovo");
+            let (s, _) = da_riprendere(|file| cambiato_a_mano(file, |c| c["escluse"] = serde_json::json!([])));
+            let f = aperte(&s);
+            misura(&f, 760.0, 640.0);
+            scatta(&f, "riprendere-cambiato-a-mano");
             let (s, _) = da_riprendere(|file| std::fs::write(file, r#"{"versione":99}"#).unwrap());
             let f = aperte(&s);
             misura(&f, 760.0, 640.0);

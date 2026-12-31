@@ -284,6 +284,16 @@ pub fn perche_fermo(m: &MotivoFermo) -> (String, String) {
     (frase, dove + sotto)
 }
 
+/// Lo stesso, prima del primo «Comincia»: lì non c'è niente da confermare, e può essere stata anche isola, se si è fermata a
+/// metà di un salvataggio.
+pub fn perche_da_riprendere(m: &MotivoFermo) -> String {
+    let (frase, sotto) = match m {
+        MotivoFermo::Ridotta(r) => (perche_fermo(m).0, if let [una] = &r[..] { dove_porta(una) } else { String::new() }),
+        _ => perche_fermo(m),
+    };
+    format!("{frase}. {sotto}").trim_end().to_owned()
+}
+
 /// Quale cartella delle impostazioni ha fermato il giro.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum QualeCartella {

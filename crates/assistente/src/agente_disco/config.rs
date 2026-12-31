@@ -33,8 +33,10 @@ use super::{richiesta, CartellaNota, Sistema};
 
 const FILE: &str = "disco.json";
 const CONFERMATA: &str = "disco-confermata.json";
-/// Le copie di una `disco.json` che non si capisce, e quelle della confermata che si sostituisce ricominciando.
+/// Le copie di una `disco.json` che non si capisce, di una che si legge ma è cambiata da fuori, e della confermata che si
+/// sostituisce ricominciando.
 const ROTTO: &str = "disco.json.rotto";
+const CAMBIATO: &str = "disco.json.cambiato";
 const DI_PRIMA: &str = "disco-confermata.json.prima";
 /// La versione del formato che si scrive e si legge.
 const VERSIONE: u32 = 1;
@@ -604,15 +606,36 @@ pub fn salva_con(dati: &Path, c: &ConfigDisco, s: &dyn Sistema) -> io::Result<()
 }
 
 /// Come [`salva_con`], qualunque cosa ci sia sul disco: solo dopo che la persona ha scelto di ricominciare. Di una
-/// configurazione che non si capisce tiene prima una copia, e se era `Ferma` anche dell'ultima confermata, se è diversa: può
-/// essere la sola buona. Se una copia non riesce, non sostituisce niente.
+/// configurazione che non si capisce, o cambiata da fuori, tiene prima una copia, e se era `Ferma` anche dell'ultima
+/// confermata, se è diversa: può essere la sola buona. Se una copia non riesce, non sostituisce niente.
 pub fn sostituisci(dati: &Path, c: &ConfigDisco, s: &dyn Sistema) -> io::Result<()> {
     if matches!(leggi_con(dati, true, s), Lettura::Ferma(..)) && confermata(dati).is_none_or(|prima| prima.config != *c) {
         if let Some(byte) = leggi_riprovando(|| fs::read(dati.join(CONFERMATA)))? {
             tieni_copia(dati, DI_PRIMA, &byte)?;
         }
     }
+    tieni_la_cambiata(dati, c, s)?;
     scrivi_nuova(dati, c, s)
+}
+
+/// Prima di sostituire con `nuova` un `disco.json` che si legge ma che nessuno ha confermato, ne tiene una copia: può averlo
+/// scritto la persona. Se dice già lo stesso non si perde niente.
+fn tieni_la_cambiata(dati: &Path, nuova: &ConfigDisco, s: &dyn Sistema) -> io::Result<()> {
+    if let Some(byte) = leggi_riprovando(|| fs::read(dati.join(FILE)))? {
+        if let (Lettura::Ferma(..), Some(adesso)) = confronta(dati, &byte, s) {
+            if adesso.config != *nuova {
+                tieni_copia(dati, CAMBIATO, &byte)?;
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Dopo un salvataggio non riuscito: se `disco.json` è già `c`, scritto da qui, e la confermata no, che cosa vale adesso. Da lì
+/// si può riprovare.
+pub fn a_meta(dati: &Path, c: &ConfigDisco, s: &dyn Sistema) -> Option<Lettura> {
+    let byte = leggi_riprovando(|| fs::read(dati.join(FILE))).ok()??;
+    (byte == serde_json::to_vec_pretty(c).ok()?).then(|| confronta(dati, &byte, s).0)
 }
 
 fn scrivi_nuova(dati: &Path, c: &ConfigDisco, s: &dyn Sistema) -> io::Result<()> {
@@ -703,6 +726,7 @@ pub fn conferma(dati: &Path, visto: &Visto, s: &dyn Sistema) -> io::Result<Confe
 pub fn torna_indietro(dati: &Path, s: &dyn Sistema) -> io::Result<ConfigDisco> {
     let prima = da_rimettere(dati, s).ok_or(io::ErrorKind::InvalidData)?;
     let config = prima.config.clone();
+    tieni_la_cambiata(dati, &config, s)?;
     scrivi_tutte_e_due(dati, prima, &tieni_copia)?;
     Ok(config)
 }
@@ -1682,6 +1706,39 @@ mod tests {
         assert_eq!((sul_disco(FILE), sul_disco(CONFERMATA)), (b"{".to_vec(), b"altra".to_vec()));
     }
 
+    /// Una che si legge, ma cambiata da fuori e mai confermata, si sostituisce solo dopo averne tenuto una copia, uguale.
+    #[test]
+    fn copia_di_quella_cambiata_da_fuori() {
+        let b = Banco::nuovo();
+        let c = completa(&b);
+        salva_con(&b.dati(), &c, &b).unwrap();
+        let a_mano = |n: u32| {
+            let cambiata = ConfigDisco { escluse: vec![], soglie: Soglie { doppioni_kb: 200 + n, ..c.soglie.clone() }, ..c.clone() };
+            let byte = serde_json::to_vec(&cambiata).unwrap();
+            fs::write(b.dati().join(FILE), &byte).unwrap();
+            (cambiata, byte)
+        };
+        let copia = |n: u32| fs::read(b.dati().join(format!("disco.json.cambiato-{n}"))).ok();
+        let (_, byte) = a_mano(1);
+        torna_indietro(&b.dati(), &b).unwrap();
+        assert_eq!((copia(1), pronta(&b)), (Some(byte), c.clone()));
+        let (_, byte) = a_mano(2);
+        sostituisci(&b.dati(), &ConfigDisco { copie: 3, ..c.clone() }, &b).unwrap();
+        assert_eq!(copia(2), Some(byte));
+        // Sostituita con sé stessa non si perde niente, e non si copia.
+        let (cambiata, _) = a_mano(3);
+        sostituisci(&b.dati(), &cambiata, &b).unwrap();
+        assert_eq!((copia(3), pronta(&b)), (None, cambiata.clone()));
+        // Nemmeno se la persona salva da isola.
+        salva_con(&b.dati(), &c, &b).unwrap();
+        assert_eq!(copia(3), None);
+        // La copia non riesce: resta tutto com'è.
+        let (_, byte) = a_mano(4);
+        fs::create_dir(b.dati().join("disco.json.cambiato-3.tmp")).unwrap();
+        let confermata = fs::read(b.dati().join(CONFERMATA)).unwrap();
+        assert!(sostituisci(&b.dati(), &ConfigDisco { copie: 4, ..c.clone() }, &b).is_err() && torna_indietro(&b.dati(), &b).is_err());
+        assert_eq!((fs::read(b.dati().join(FILE)).unwrap(), fs::read(b.dati().join(CONFERMATA)).unwrap()), (byte, confermata));
+    }
     #[test]
     fn di_serie_senza_destinazioni() {
         let mut b = Banco::nuovo();

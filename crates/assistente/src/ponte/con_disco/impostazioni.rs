@@ -26,7 +26,7 @@ use slint::{ComponentHandle, ModelRc, VecModel};
 
 use super::{Lavoro, Mezzi, Notizia, Stato};
 use crate::agente_disco::config::{
-    a_caso, allinea_confermata, di_prima, escluse_consigliate, leggi_con, non_si_leggono, presente, salva_con, si_trova, sostituisci, sotto_valida,
+    a_caso, a_meta, allinea_confermata, di_prima, escluse_consigliate, leggi_con, non_si_leggono, presente, salva_con, si_trova, sostituisci, sotto_valida,
     valida_cartella, valida_destinazione, Categoria, ConfigDisco, Destinazione, Elenco, Letta, Lettura, MotivoFermo, NonSiLegge, Visto, DOPPIONI_KB,
     MINUTI, SPAZIO_PERCENTO,
 };
@@ -40,6 +40,9 @@ use crate::sistema::risorse::Spazio;
 use crate::{DiscoImp, DiscoImpCampo, DiscoImpRiga, FinestraImpostazioni};
 
 const CAMBIATE: &str = "Intanto le impostazioni sono cambiate: guarda come sono adesso, e riprova.";
+/// Prima di «Comincia»: il `disco.json` che c'è è cambiato ancora, e ancora non si può usare.
+const SCEGLI_ANCORA: &str = "Intanto le impostazioni sono cambiate: scegli da dove ripartire.";
+const SCEGLI_DI_NUOVO: &str = "Intanto le impostazioni sono cambiate: scegli da dove ripartire. Ciò che avevi scelto qui va rifatto.";
 const NON_SALVATE: &str = "Non sono riuscito a salvare: le impostazioni sono rimaste com'erano.";
 const SALVATE_A_META: &str = "Non sono riuscito a salvare tutto: guarda come sono adesso.";
 const NON_SO_SE_SALVATE: &str = "Non so se ho salvato: guarda come sono adesso.";
@@ -229,6 +232,8 @@ pub(super) struct Quadro {
     da_cominciare: bool,
     /// Prima di «Comincia»: il `disco.json` che c'è non si può usare, e questa ne prende il posto.
     al_posto: bool,
+    /// Prima di «Comincia»: da che scelta viene, se c'è stata, per poterci tornare. Vero = dalle ultime confermate.
+    ripresa: Option<bool>,
     /// Prima di «Comincia»: le cartelle nell'ordine in cui si vedono, sempre lo stesso. `config.guarda` sono quelle accese.
     cartelle: Vec<Cartella>,
     non_si_leggono: Vec<Option<NonSiLegge>>,
@@ -252,6 +257,16 @@ enum Letto {
     SenzaDati(ErroreDati),
 }
 
+impl Letto {
+    /// Una bozza che viene da questa scelta.
+    fn dalla_scelta(mut self, ripresa: Option<bool>) -> Self {
+        if let Self::Quadro(q) = &mut self {
+            q.ripresa = ripresa;
+        }
+        self
+    }
+}
+
 #[derive(Clone)]
 struct DaRiprendere {
     perche: String,
@@ -271,6 +286,8 @@ pub struct Risultato {
     /// `Some`: qualcosa sul disco è cambiato; vero se sono le cartelle.
     pub(super) scritto: Option<bool>,
     cominciato: bool,
+    /// «Comincia» ha scritto `disco.json` e non la confermata: che cosa c'è adesso, e se va sostituito, per riprovare.
+    a_meta: Option<(Visto, bool)>,
     /// Nessuno ha risposto: non si sa com'è andata.
     perso: bool,
     /// La destinazione provata, e quanto spazio ha.
@@ -345,6 +362,7 @@ fn quadro(m: &Mezzi, s: &dyn Sistema, config: ConfigDisco, letta: Option<&Letta>
         visto,
         da_cominciare: false,
         al_posto: false,
+        ripresa: None,
         cartelle: Vec::new(),
     })
 }
@@ -366,9 +384,8 @@ fn rileggi(m: &Mezzi, dati: &Path, s: &dyn Sistema, configurato: bool) -> (Letto
         // Le conferma «Comincia», dopo averle fatte vedere.
         Lettura::Ferma(MotivoFermo::NonConfermata(c), visto) => (bozza(m, s, (*c).clone(), accese(&c), None, Some(visto), true), None),
         Lettura::Ferma(motivo, visto) => {
-            let (frase, sotto) = carta::perche_fermo(&motivo);
             let si_sostituisce = motivo != MotivoFermo::VersioneNuova;
-            (Letto::DaRiprendere(DaRiprendere { perche: format!("{frase}. {sotto}"), visto, si_sostituisce, di_prima: di_prima(dati, s).is_some() }), None)
+            (Letto::DaRiprendere(DaRiprendere { perche: carta::perche_da_riprendere(&motivo), visto, si_sostituisce, di_prima: di_prima(dati, s).is_some() }), None)
         }
     }
 }
@@ -406,7 +423,7 @@ pub(super) fn svolgi(m: &Mezzi, dati: &Path, d: &Domanda) -> Risultato {
             }
             if let Some(q) = in_bozza {
                 let cartelle = accordate(&q.cartelle, &c.guarda);
-                r.letto = bozza(m, s, c, cartelle, None, q.visto.clone(), q.al_posto);
+                r.letto = bozza(m, s, c, cartelle, None, q.visto.clone(), q.al_posto).dalla_scelta(q.ripresa);
                 return r;
             }
             // Provare una cartella può durare: se intanto la persona se n'è andata non si aggiunge.
@@ -446,8 +463,8 @@ pub(super) fn svolgi(m: &Mezzi, dati: &Path, d: &Domanda) -> Risultato {
             Lettura::Ferma(motivo, visto) if motivo != MotivoFermo::VersioneNuova => {
                 match if *da_prima { di_prima(dati, s) } else { Some(ConfigDisco::di_serie(s)) } {
                     Some(c) => {
-                        r.detto = if *da_prima { "Sono le cartelle di prima." } else { "Riparto da queste. Quelle di prima restano in una copia." }.into();
-                        r.letto = bozza(m, s, c.clone(), accese(&c), None, Some(visto), true);
+                        r.detto = if *da_prima { "Sono le cartelle di prima." } else { "Riparto da queste. Quando premi «Comincia» tengo una copia di quelle di prima." }.into();
+                        r.letto = bozza(m, s, c.clone(), accese(&c), None, Some(visto), true).dalla_scelta(Some(*da_prima));
                     }
                     None => (r.letto, r.errore) = (rileggi().0, CAMBIATE.into()),
                 }
@@ -469,8 +486,14 @@ pub(super) fn svolgi(m: &Mezzi, dati: &Path, d: &Domanda) -> Risultato {
             if r.cominciato {
                 r.letto = self::rileggi(m, dati, s, true).0;
             } else {
-                // La bozza resta: si può riprovare.
-                r.errore = "Non sono riuscito a salvare: non ho cominciato niente. Riprova.".into();
+                // La bozza resta: si può riprovare, anche se `disco.json` è già scritto.
+                r.a_meta = a_meta(dati, &q.config, s).and_then(|l| match l {
+                    Lettura::Pronta(l) => Some((l.visto().clone(), false)),
+                    Lettura::Ferma(_, visto) => Some((visto, true)),
+                    Lettura::MaiConfigurato => None,
+                });
+                let che = if r.a_meta.is_some() { "salvare tutto" } else { "salvare" };
+                r.errore = format!("Non sono riuscito a {che}: non ho cominciato niente. Riprova.");
             }
         }
     }
@@ -523,6 +546,8 @@ enum Comando {
     PaginaDisco,
     /// Da un `disco.json` che non si può usare: vero = dalle ultime confermate.
     Riparti(bool),
+    /// Butta la bozza, e torna a quella scelta.
+    TornaAScegliere,
     Rileggi,
 }
 
@@ -1039,8 +1064,12 @@ fn inizio(i: &Impostazioni, q: &Quadro, segni: &mut Segni) -> Schermo {
         prima.gruppo = "Qui non guardo mai".into();
     }
     righe.extend(escluse);
+    // Fin qui non si è scritto niente: chi ha scelto per sbaglio torna indietro.
+    let (indietro, segno_indietro) = if q.ripresa.is_some() { ("‹ Indietro".into(), segni.di(Comando::TornaAScegliere)) } else { Default::default() };
     Schermo {
         chiave: "inizio".into(),
+        indietro,
+        segno_indietro,
         titolo: "Quali cartelle posso guardare?".into(),
         spiegazione: "Non sposto e non elimino niente senza il tuo sì. Finché non premi «Comincia» non leggo niente.".into(),
         vuoto: if righe.is_empty() { "Aggiungi almeno una cartella.".into() } else { String::new() },
@@ -1629,6 +1658,14 @@ impl Ponte {
                 drop(i);
                 self.disco_imp_chiedi(Cosa::Riparti(da_prima), Attende::Salvataggio);
             }
+            Comando::TornaAScegliere => {
+                let Some(ripresa) = i.quadro().and_then(|q| q.ripresa) else { return };
+                lascia(&mut i);
+                i.senza_bozza();
+                (i.letto, i.conferma, i.fuoco) = (Letto::Niente, None, Some(Comando::Riparti(ripresa)));
+                drop(i);
+                self.disco_imp_rileggi();
+            }
             Comando::Rileggi => {
                 drop(i);
                 self.disco_imp_rileggi();
@@ -1721,13 +1758,19 @@ impl Impostazioni {
             return;
         }
         self.non_provata();
-        let sbagliato = !r.errore.is_empty();
+        let (sbagliato, detto) = (!r.errore.is_empty(), !r.detto.is_empty());
         if sbagliato {
             self.dice(r.errore, true);
-        } else if !r.detto.is_empty() {
+        } else if detto {
             self.dice(r.detto, false);
         }
         let prima = self.quadro().map(|q| q.visto.clone());
+        let si_sceglieva = matches!(self.letto, Letto::DaRiprendere(_));
+        if let (Some((visto, al_posto)), Letto::Quadro(q)) = (r.a_meta, &mut self.letto) {
+            // Riprovando si finisce ciò che si è scritto a metà, e una rilettura non butta la bozza.
+            (q.visto, q.al_posto) = (Some(visto), al_posto);
+            self.toccata = true;
+        }
         let mut rifatta = false;
         match r.letto {
             Letto::Niente => {}
@@ -1744,9 +1787,13 @@ impl Impostazioni {
         if rifatta && !sbagliato {
             self.dice(CAMBIATE, true);
         }
-        if self.quadro().is_none() {
+        match &self.letto {
+            Letto::Quadro(_) if !si_sceglieva || rifatta || sbagliato || detto => {}
+            // Si torna a scegliere, o lo si deve ancora fare: non in silenzio.
+            Letto::DaRiprendere(_) if self.tenuta.is_some() => self.dice(SCEGLI_DI_NUOVO, true),
+            Letto::DaRiprendere(_) if sbagliato || prima.is_some() => self.dice(SCEGLI_ANCORA, true),
             // Ciò che si era detto era di un'altra pagina.
-            self.dice("", false);
+            _ => self.dice("", false),
         }
         let da_cominciare = self.quadro().is_some_and(|q| q.da_cominciare);
         if r.cominciato {
