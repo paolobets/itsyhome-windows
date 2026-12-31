@@ -216,8 +216,10 @@ pub enum Notizia {
     DaRifare,
     /// `nuovo`: sono quelle di un giro appena finito.
     Proposte { proposte: Vec<Proposta>, nuovo: bool },
-    Ordine(ComeVa),
-    Azioni(NovitaAzioni),
+    /// Col numero dell'ordine.
+    Ordine(u64, ComeVa),
+    /// Col numero dell'ultimo ordine accettato: conta solo per `Finita` e `NonPartita`.
+    Azioni(u64, NovitaAzioni),
     /// A modulo spento: di qualche file la persona dovrebbe sapere. Si risponde quando la voce è in Coda, e solo allora lo si segna.
     Ritrovati(Sender<()>),
 }
@@ -321,12 +323,16 @@ struct Dentro {
     poco: bool,
     spazio_letto: i64,
     /// Gli ordini approvati, nell'ordine; il primo è quello in corso se `in_corso`.
-    coda: VecDeque<Ordine>,
+    coda: VecDeque<(u64, Ordine)>,
+    /// Il numero dell'ultimo ordine: una risposta tardiva non deve chiuderne un altro.
+    numero: u64,
     in_corso: bool,
     /// Al giro prima chi doveva eseguirlo non c'era più.
     muto: bool,
     /// Quando ritentare il primo.
     ritenta: i64,
+    /// I thread sono da riavviare, appena non c'è più niente in mano.
+    riparti: bool,
     /// La proposta e la copia di cui si aspetta il secondo sì.
     conferma: Option<(String, Option<usize>)>,
     esiti: Vec<EsitoFile>,
@@ -357,9 +363,11 @@ impl Default for Dentro {
             poco: false,
             spazio_letto: 0,
             coda: VecDeque::new(),
+            numero: 0,
             in_corso: false,
             muto: false,
             ritenta: 0,
+            riparti: false,
             conferma: None,
             esiti: Vec::new(),
             indietro: HashSet::new(),
@@ -381,7 +389,13 @@ impl Dentro {
         if self.coda.is_empty() {
             self.nota = "";
         }
-        self.coda.push_back(o);
+        self.numero += 1;
+        self.coda.push_back((self.numero, o));
+    }
+
+    /// `numero`: di quale ordine si parla. `None` = quello in corso, se c'è.
+    fn e_in_corso(&self, numero: Option<u64>) -> bool {
+        self.in_corso && self.coda.front().is_some_and(|(n, _)| numero.is_none_or(|x| x == *n))
     }
 
     fn aggiungi_esito(&mut self, e: EsitoFile) {
@@ -471,7 +485,7 @@ enum Lavoro {
     Ferma,
     /// Com'è finito il giro col numero.
     Finito(u64, NovitaGiro),
-    Esegui(Ordine),
+    Esegui(u64, Ordine),
     /// L'ordine dato è finito; `toccati`: i suoi file non sono più da proporre.
     Eseguito { toccati: bool },
     Rispondi(Box<Proposta>, Risposta),
@@ -488,6 +502,8 @@ struct Lavorante {
     invio: Sender<Lavoro>,
     dati: PathBuf,
     azioni: Option<Arc<Azioni>>,
+    /// L'ordine che le azioni hanno accettato per ultimo.
+    accettato: Arc<Mutex<u64>>,
     storia: Storia,
     risposte: Risposte,
     /// L'ultima configurazione letta, con le cartelle che si trovano.
@@ -515,6 +531,7 @@ impl Lavorante {
             invio: invio.clone(),
             dati: PathBuf::new(),
             azioni: None,
+            accettato: Arc::default(),
             storia: Storia::default(),
             risposte: Risposte::default(),
             config: None,
@@ -553,8 +570,10 @@ impl Lavorante {
             }
         } else {
             // Chi ha chiesto intanto non aspetti per sempre.
-            for _ in lavori.try_iter().filter(|l| matches!(l, Lavoro::Esegui(_))) {
-                self.di(Notizia::Ordine(ComeVa::No(carta::NON_LAVORO)));
+            for l in lavori.try_iter() {
+                if let Lavoro::Esegui(n, _) = l {
+                    self.di(Notizia::Ordine(n, ComeVa::No(carta::NON_LAVORO)));
+                }
             }
         }
         // Il giro cade con `self`, e il motore si ferma. Le azioni finiscono il file che hanno in mano.
@@ -581,8 +600,12 @@ impl Lavorante {
             if prima.is_some_and(|a| !a.chiudi(Duration::from_millis(500))) {
                 continue;
             }
-            let (m, accensione) = (self.m.clone(), self.accensione);
-            match metti_azioni(&self.m, &self.dati, move |n| (m.torna)(accensione, Notizia::Azioni(n))) {
+            let (m, accensione, accettato) = (self.m.clone(), self.accensione, self.accettato.clone());
+            let al_novita = move |n| {
+                let numero = *blocca(&accettato);
+                (m.torna)(accensione, Notizia::Azioni(numero, n));
+            };
+            match metti_azioni(&self.m, &self.dati, al_novita) {
                 Ok(a) => {
                     self.azioni = Some(a);
                     return true;
@@ -617,9 +640,9 @@ impl Lavorante {
                     self.finito(n);
                 }
             }
-            Lavoro::Esegui(o) => {
-                if let Err(come) = self.ordina(o) {
-                    self.di(Notizia::Ordine(come));
+            Lavoro::Esegui(n, o) => {
+                if let Err(come) = self.ordina(n, o) {
+                    self.di(Notizia::Ordine(n, come));
                 }
             }
             Lavoro::Eseguito { toccati } => {
@@ -788,12 +811,15 @@ impl Lavorante {
     }
 
     /// Un ordine approvato. Se parte, com'è andata lo dicono le azioni.
-    fn ordina(&mut self, o: Ordine) -> Result<(), ComeVa> {
+    fn ordina(&mut self, numero: u64, o: Ordine) -> Result<(), ComeVa> {
         self.chiudi_giro();
         let s = (self.m.sistema)();
         let letta = self.leggi(&*s).ok_or(ComeVa::No("Le impostazioni di Disco sono cambiate: non ho toccato niente."))?;
         let perimetro = prepara(&letta, &self.dati, &*s).richiesta;
         let azioni = self.azioni.clone().ok_or(ComeVa::No(carta::non_partita(PercheNo::Fermato)))?;
+        // Finché il numero non è scritto le azioni non possono rispondere.
+        let accettato = self.accettato.clone();
+        let mut accettato = blocca(&accettato);
         let dato = match o {
             Ordine::Rimetti { id, .. } => {
                 self.in_mano.clear();
@@ -816,6 +842,9 @@ impl Lavorante {
                 }
             }
         };
+        if dato.is_ok() {
+            *accettato = numero;
+        }
         dato.map_err(|no| match no {
             NonParte::Occupato(_) => ComeVa::Aspetta,
             no => ComeVa::No(carta::non_partita(no.into())),
@@ -968,24 +997,33 @@ impl Ponte {
         };
         if !al_lavoro {
             self.disco_da_capo();
+            self.disco_mostra();
         }
     }
 
-    /// Il thread dei lavori ha smesso: se ne avvia un altro. Gli ordini rimasti non si fanno più, e gli esiti restano.
+    /// I thread hanno smesso, o vanno rifatti. Gli ordini che non si possono più dare si chiudono; quello in corso si aspetta,
+    /// perché com'è andata lo può ancora dire.
     fn disco_da_capo(&self) {
-        loop {
-            let in_corso = {
-                let mut d = self.disco.dentro.borrow_mut();
-                if d.coda.is_empty() {
-                    break;
-                }
-                std::mem::replace(&mut d.in_corso, true)
-            };
-            self.disco_ordine_finito(None, if in_corso { carta::NON_SO } else { carta::NON_LAVORO });
+        {
+            let mut d = self.disco.dentro.borrow_mut();
+            (d.riparti, d.ritenta) = (true, 0);
         }
-        let esiti = std::mem::take(&mut self.disco.dentro.borrow_mut().esiti);
+        self.disco_prossimo_ordine();
+        self.disco_riparti();
+    }
+
+    /// Riavvia i thread, se serve e se non c'è più niente in mano. Gli esiti e la richiesta di un controllo restano.
+    fn disco_riparti(&self) {
+        if !self.disco.dentro.borrow().riparti || self.disco_occupato() {
+            return;
+        }
+        let (esiti, chiesto) = {
+            let mut d = self.disco.dentro.borrow_mut();
+            (std::mem::take(&mut d.esiti), d.chiesto)
+        };
         self.disco_modulo(true);
-        self.disco.dentro.borrow_mut().esiti = esiti;
+        let mut d = self.disco.dentro.borrow_mut();
+        (d.esiti, d.chiesto) = (esiti, chiesto);
     }
 
     /// C'è un ordine da finire: niente giri e niente aggiornamenti.
@@ -1010,6 +1048,7 @@ impl Ponte {
         }
         self.disco_senza_risposta();
         self.disco_prossimo_ordine();
+        self.disco_riparti();
         self.disco_muovi();
     }
 
@@ -1019,6 +1058,8 @@ impl Ponte {
             // Se non ci sono ancora, le sta avviando il thread dei lavori.
             blocca(&m.posto).azioni.as_ref().map_or((false, false), |a| (a.occupata(), a.uscita()))
         });
+        // Finché si legge possono essere quelle dell'accensione prima, o dello sguardo: l'ordine non l'hanno mai avuto.
+        let uscite = uscite && self.disco.dentro.borrow().stato != Stato::Leggo;
         let perso = {
             let mut d = self.disco.dentro.borrow_mut();
             let muto = d.in_corso && !occupate && (uscite || d.officina.as_ref().is_none_or(Officina::finita));
@@ -1026,7 +1067,7 @@ impl Ponte {
         };
         if perso {
             self.disco.dentro.borrow_mut().muto = false;
-            self.disco_ordine_finito(None, carta::NON_SO);
+            self.disco_ordine_finito(None, None, carta::NON_SO);
             self.disco_mostra();
         }
     }
@@ -1083,6 +1124,7 @@ impl Ponte {
 
     /// «Controlla ora».
     pub fn disco_controlla_ora(&self) {
+        let morte = self.disco.mezzi.borrow().as_ref().is_some_and(|m| blocca(&m.posto).azioni.as_ref().is_some_and(|a| a.uscita()));
         let da_capo = {
             let mut d = self.disco.dentro.borrow_mut();
             d.nota = "";
@@ -1091,11 +1133,12 @@ impl Ponte {
             if matches!(d.stato, Stato::Ferma(..) | Stato::Rifiutata(_)) {
                 d.chiedi(Lavoro::Leggi);
             }
-            // La cartella può essere tornata a posto. Con un ordine in corso si aspetta che finisca.
-            d.officina.as_ref().is_some_and(Officina::finita) || matches!(d.stato, Stato::SenzaDati(_)) && d.coda.is_empty()
+            // Uno dei due thread non c'è più, o la cartella dei dati può essere tornata a posto. Mentre si legge le azioni uscite
+            // sono quelle di prima.
+            d.officina.as_ref().is_some_and(|o| o.finita() || morte && d.stato != Stato::Leggo) || matches!(d.stato, Stato::SenzaDati(_))
         };
         if da_capo {
-            return self.disco_da_capo();
+            self.disco_da_capo();
         }
         self.disco_muovi();
         self.disco_mostra();
@@ -1200,7 +1243,7 @@ impl Ponte {
         {
             let mut d = self.disco.dentro.borrow_mut();
             let ordine = Ordine::Rimetti { id, nome: nome_a_schermo(da) };
-            if d.coda.contains(&ordine) {
+            if d.coda.iter().any(|(_, o)| *o == ordine) {
                 return;
             }
             if d.officina.is_some() {
@@ -1230,16 +1273,16 @@ impl Ponte {
             if d.in_corso || (1..=ASPETTA).contains(&(d.ritenta - ora)) {
                 return;
             }
-            let Some(o) = d.coda.front().cloned() else { return };
+            let Some((n, o)) = d.coda.front().cloned() else { return };
             (d.in_corso, d.muto) = (true, false);
             // Perché non si è fatto quello prima resta: lo si deve poter leggere.
             if d.nota == carta::ASPETTO {
                 d.nota = "";
             }
-            d.chiedi(Lavoro::Esegui(o))
+            d.chiedi(Lavoro::Esegui(n, o))
         };
         if !dato {
-            self.disco_ordine_finito(None, carta::NON_LAVORO);
+            self.disco_ordine_finito(None, None, carta::NON_LAVORO);
         }
     }
 
@@ -1247,7 +1290,7 @@ impl Ponte {
     pub fn disco_arrivato(&self, accensione: u64, n: Notizia) {
         if accensione != self.disco.accensione.get() {
             // Di prima dello spegnimento. «Installa» però può aspettare che quel file sia finito.
-            if matches!(n, Notizia::Azioni(NovitaAzioni::Finita { .. } | NovitaAzioni::NonPartita(_))) {
+            if matches!(n, Notizia::Azioni(_, NovitaAzioni::Finita { .. } | NovitaAzioni::NonPartita(_))) {
                 self.aggiornamento_segui();
             }
             return;
@@ -1319,7 +1362,7 @@ impl Ponte {
                 {
                     let mut d = self.disco.dentro.borrow_mut();
                     // Quelle già approvate non si chiedono di nuovo.
-                    let da_chiedere = proposte.into_iter().filter(|p| !d.coda.iter().any(|o| matches!(o, Ordine::Proposta(q, _) if q.chiave == p.chiave)));
+                    let da_chiedere = proposte.into_iter().filter(|p| !d.coda.iter().any(|o| matches!(o, (_, Ordine::Proposta(q, _)) if q.chiave == p.chiave)));
                     d.proposte = da_chiedere.collect();
                     let c_e = d.conferma.as_ref().is_none_or(|(c, _)| d.proposte.iter().any(|p| p.chiave == *c));
                     if !c_e {
@@ -1328,12 +1371,15 @@ impl Ponte {
                 }
                 self.disco_voce_proposte(nuovo);
             }
-            Notizia::Ordine(ComeVa::Aspetta) | Notizia::Azioni(NovitaAzioni::NonPartita(PercheNo::NonParte(NonParte::Occupato(_)))) => {
+            Notizia::Ordine(n, ComeVa::Aspetta) | Notizia::Azioni(n, NovitaAzioni::NonPartita(PercheNo::NonParte(NonParte::Occupato(_)))) => {
                 let mut d = self.disco.dentro.borrow_mut();
+                if !d.e_in_corso(Some(n)) {
+                    return;
+                }
                 (d.in_corso, d.ritenta, d.nota) = (false, ora + ASPETTA, carta::ASPETTO);
             }
-            Notizia::Ordine(ComeVa::No(perche)) => self.disco_ordine_finito(None, perche),
-            Notizia::Azioni(a) => self.disco_azioni(a),
+            Notizia::Ordine(n, ComeVa::No(perche)) => self.disco_ordine_finito(Some(n), None, perche),
+            Notizia::Azioni(n, a) => self.disco_azioni(n, a),
             Notizia::Ritrovati(in_coda) => {
                 let (titolo, dettaglio) = ("Un file toccato da Disco è da controllare", "Accendi Disco per sapere che cosa gli è successo.");
                 let v = voce_disco(ID_DISCO_RITROVATO, Livello::Attenzione, titolo.into(), dettaglio.into(), Instant::now());
@@ -1344,11 +1390,12 @@ impl Ponte {
                 return;
             }
         }
+        self.disco_riparti();
         self.disco_muovi();
         self.disco_mostra();
     }
 
-    fn disco_azioni(&self, n: NovitaAzioni) {
+    fn disco_azioni(&self, numero: u64, n: NovitaAzioni) {
         let mut d = self.disco.dentro.borrow_mut();
         match n {
             NovitaAzioni::Cambiata { azione, evento } => {
@@ -1378,26 +1425,26 @@ impl Ponte {
             }
             NovitaAzioni::Finita { intera } => {
                 drop(d);
-                self.disco_ordine_finito(Some(true), if intera { "" } else { carta::INTERROTTO });
+                self.disco_ordine_finito(Some(numero), Some(true), if intera { "" } else { carta::INTERROTTO });
             }
             NovitaAzioni::NonPartita(p) => {
                 drop(d);
-                self.disco_ordine_finito(Some(false), carta::non_partita(p));
+                self.disco_ordine_finito(Some(numero), Some(false), carta::non_partita(p));
             }
             NovitaAzioni::Elenco(_) | NovitaAzioni::DaAvvisare(_) => {}
         }
     }
 
-    /// Il primo ordine non è più in corso. `toccati`: vero se era partito, e di ogni suo file si è detto com'è andata; se no la
+    /// L'ordine in corso non lo è più. `numero`: quello di chi risponde; `None` = lo decide isola. `toccati`: vero se era partito, e di ogni suo file si è detto com'è andata; se no la
     /// `nota` resta anche fra gli esiti, coi suoi file.
-    fn disco_ordine_finito(&self, toccati: Option<bool>, nota: &'static str) {
+    fn disco_ordine_finito(&self, numero: Option<u64>, toccati: Option<bool>, nota: &'static str) {
         {
             let mut d = self.disco.dentro.borrow_mut();
-            if !d.in_corso {
+            if !d.e_in_corso(numero) {
                 // Una risposta arrivata quando non la si aspettava più.
                 return;
             }
-            if let Some(o) = d.coda.pop_front().filter(|_| toccati != Some(true)) {
+            if let Some((_, o)) = d.coda.pop_front().filter(|_| toccati != Some(true)) {
                 d.non_fatto(&o, nota);
             }
             (d.in_corso, d.riguarda) = (false, 0);
@@ -1589,6 +1636,8 @@ mod tests {
         senza_dati: Arc<AtomicBool>,
         /// Il prossimo lavoro va in panico.
         rotto: Arc<AtomicBool>,
+        /// Finché è preso la cartella dei dati non risponde.
+        lento: Arc<Mutex<()>>,
         turno: Turno,
         posto: PostoComune,
         p: Rc<Ponte>,
@@ -1618,13 +1667,18 @@ mod tests {
         let (o, s, l) = (ora.clone(), sistemi.clone(), liberi.clone());
         let (senza_dati, rotto): (Arc<AtomicBool>, Arc<AtomicBool>) = Default::default();
         let (senza, si_rompe) = (senza_dati.clone(), rotto.clone());
+        let lento: Arc<Mutex<()>> = Arc::default();
+        let aspetta = lento.clone();
         p.disco_usa(Mezzi {
             sistema: Arc::new(move || {
                 s.fetch_add(1, Ordering::SeqCst);
                 assert!(!si_rompe.load(Ordering::SeqCst), "rotto apposta");
                 Box::new(Banco::su(base.clone()))
             }),
-            dati: Box::new(move |_| if senza.load(Ordering::SeqCst) { Err(ErroreDati::NelCloud) } else { Ok(dati.clone()) }),
+            dati: Box::new(move |_| {
+                drop(blocca(&aspetta));
+                if senza.load(Ordering::SeqCst) { Err(ErroreDati::NelCloud) } else { Ok(dati.clone()) }
+            }),
             programmi: || Some(Vec::new()),
             spazio: Box::new(move |_| Some(Spazio { libero: l.load(Ordering::SeqCst) * GB, totale: 100 * GB })),
             avviatore: finti.clone(),
@@ -1634,7 +1688,7 @@ mod tests {
             pc: Box::new(|| (Some(true), Some(8 * GB))),
             torna: Box::new(move |g, n| drop(manda.send((g, n)))),
         });
-        Scena { arrivi, finti, ora, sistemi, liberi, senza_dati, rotto, turno, posto, p, pillola, _spegni: spegni, _t: t, b }
+        Scena { arrivi, finti, ora, sistemi, liberi, senza_dati, rotto, lento, turno, posto, p, pillola, _spegni: spegni, _t: t, b }
     }
 
     /// Acceso, configurato e pronto.
@@ -1748,7 +1802,7 @@ mod tests {
             }
             a.dice(&riga_da_evento_azione(&EventoAzione::Finito));
             a.esce();
-            self.fino(|n| matches!(n, Notizia::Azioni(NovitaAzioni::Finita { .. })));
+            self.fino(|n| matches!(n, Notizia::Azioni(_, NovitaAzioni::Finita { .. })));
             self.fino(|n| matches!(n, Notizia::Spazio { .. }));
             ordine
         }
@@ -1880,7 +1934,7 @@ mod tests {
         letta(&s.b, |c| c.escluse.push(s.b.cartella("prima")));
         s.p.disco_risposta(&chiave, RispostaDisco::Si { tieni: None });
         assert_eq!(s.p.disco_conferma(&chiave, None), Accolta::Si);
-        s.fino(|n| matches!(n, Notizia::Ordine(ComeVa::No(_))));
+        s.fino(|n| matches!(n, Notizia::Ordine(_, ComeVa::No(_))));
         assert_eq!((s.argomenti(), occupato(&s)), (1, false));
         assert_eq!(s.p.disco.dentro.borrow().nota, carta::CAMBIATA);
         assert_eq!(s.carta().1, "Ancora da controllare");
@@ -1894,7 +1948,7 @@ mod tests {
         s.ora.store(ORA - 30 * GIORNO + 3600, Ordering::SeqCst);
         s.p.disco_risposta(&chiave, RispostaDisco::Si { tieni: None });
         assert_eq!(s.p.disco_conferma(&chiave, None), Accolta::Si);
-        s.fino(|n| matches!(n, Notizia::Ordine(_) | Notizia::Azioni(_)));
+        s.fino(|n| matches!(n, Notizia::Ordine(..) | Notizia::Azioni(..)));
         assert_eq!((s.argomenti(), occupato(&s), s.p.disco.dentro.borrow().nota), (1, false, carta::CAMBIATA));
         assert_eq!(s.chiavi().len(), 1);
     }
@@ -1939,7 +1993,7 @@ mod tests {
         let g = Giro::avvia(&s.turno, &*s.finti, prepara(&c, &s.b.dati(), &s.b), Modi::default(), |_| {}).unwrap();
         s.p.disco_risposta(&chiave, RispostaDisco::Si { tieni: None });
         s.p.disco_conferma(&chiave, None);
-        s.fino(|n| matches!(n, Notizia::Ordine(ComeVa::Aspetta) | Notizia::Azioni(NovitaAzioni::NonPartita(_))));
+        s.fino(|n| matches!(n, Notizia::Ordine(_, ComeVa::Aspetta) | Notizia::Azioni(_, NovitaAzioni::NonPartita(_))));
         assert!(occupato(&s));
         assert_eq!(s.p.disco.dentro.borrow().nota, carta::ASPETTO);
         altro.esce();
@@ -2130,7 +2184,7 @@ mod tests {
         s.p.disco_rimetti(7, r"C:\inventata\foto.bin");
         s.p.disco_rimetti(7, r"C:\inventata\foto.bin");
         assert_eq!(s.p.disco.dentro.borrow().coda.len(), 1);
-        s.fino(|n| matches!(n, Notizia::Azioni(NovitaAzioni::NonPartita(PercheNo::NonSiRimette))));
+        s.fino(|n| matches!(n, Notizia::Azioni(_, NovitaAzioni::NonPartita(PercheNo::NonSiRimette))));
         assert_eq!((s.argomenti(), occupato(&s)), (0, false));
         assert_eq!(s.p.disco.dentro.borrow().nota, carta::non_partita(PercheNo::NonSiRimette));
     }
@@ -2307,7 +2361,7 @@ mod tests {
         let a = s.finti.nuovo();
         approva(&s, &prima);
         approva(&s, &seconda);
-        s.fino(|n| matches!(n, Notizia::Ordine(ComeVa::No(_))));
+        s.fino(|n| matches!(n, Notizia::Ordine(_, ComeVa::No(_))));
         s.rifiuta_tutto(&a);
         let detti = esiti(&s);
         assert_eq!(detti[0], ("segreto0.bin".into(), carta::CAMBIATA.into()));
@@ -2322,7 +2376,7 @@ mod tests {
         s.giro(s.doppioni(1));
         std::fs::remove_file(s.b.dati().join("disco.json")).unwrap();
         approva(&s, &s.chiavi().remove(0));
-        s.fino(|n| matches!(n, Notizia::Ordine(ComeVa::No(_))));
+        s.fino(|n| matches!(n, Notizia::Ordine(_, ComeVa::No(_))));
         assert!(matches!(s.stato(), Stato::Ferma(..)));
         assert_eq!(esiti(&s).iter().map(|e| e.0.as_str()).collect::<Vec<_>>(), ["segreto0.bin"]);
         assert!(esiti(&s)[0].1.contains("non ho toccato niente") && sotto(&s).contains(&esiti(&s)[0].1), "{}", sotto(&s));
@@ -2334,7 +2388,7 @@ mod tests {
         s.fino(|n| matches!(n, Notizia::Spazio { .. }));
         rifiuta_la_cartella(&s);
         s.p.disco_rimetti(7, r"C:\inventata\foto.bin");
-        s.fino(|n| matches!(n, Notizia::Azioni(NovitaAzioni::NonPartita(_))));
+        s.fino(|n| matches!(n, Notizia::Azioni(_, NovitaAzioni::NonPartita(_))));
         assert!(matches!(s.stato(), Stato::Rifiutata(_)));
         let no = carta::non_partita(PercheNo::NonSiRimette);
         assert_eq!(esiti(&s), [("foto.bin".into(), no.into())]);
@@ -2419,7 +2473,7 @@ mod tests {
     #[test]
     fn rimetti_mai_cominciato_si_dice() {
         let s = pronta();
-        let cambiata = |stato, indietro| Notizia::Azioni(NovitaAzioni::Cambiata { azione: Box::new(una(stato, indietro)), evento: None });
+        let cambiata = |stato, indietro| Notizia::Azioni(0, NovitaAzioni::Cambiata { azione: Box::new(una(stato, indietro)), evento: None });
         let g = s.p.disco.accensione.get();
         s.p.disco_arrivato(g, cambiata(StatoAzione::Fatta, false));
         assert_eq!(esiti(&s), [("foto.bin".into(), "Nel Cestino.".into())]);
@@ -2434,7 +2488,7 @@ mod tests {
         let s = pronta();
         let evento = Some(EventoAzione::Fatto { indice: 0, ora_in: r"C:\$Recycle.Bin\$Rfoto.bin".into(), impronta: "aa".into() });
         let n = NovitaAzioni::RegistroNonSiScrive { azione: Box::new(una(StatoAzione::Toccata, false)), evento };
-        s.p.disco_arrivato(s.p.disco.accensione.get(), Notizia::Azioni(n));
+        s.p.disco_arrivato(s.p.disco.accensione.get(), Notizia::Azioni(0, n));
         assert_eq!((esiti(&s), s.p.disco.dentro.borrow().nota), (Vec::new(), carta::NON_SI_SCRIVE));
     }
 
@@ -2494,7 +2548,7 @@ mod tests {
         use crate::attenzione::ID_AGGIORNAMENTO;
         let b = crate::ponte::con_aggiornamento::test::Banco::nuovo();
         b.pronta("3.1.0");
-        b.p.disco.dentro.borrow_mut().coda.push_back(Ordine::Rimetti { id: 1, nome: "a".into() });
+        b.p.disco.dentro.borrow_mut().coda.push_back((1, Ordine::Rimetti { id: 1, nome: "a".into() }));
         b.p.aggiornamento_segui();
         assert_eq!((b.ui().installa_inerte, b.ui().avviso.as_str()), (true, "Disco sta finendo di spostare un file."));
         assert_eq!(b.voce(ID_AGGIORNAMENTO).unwrap().1, ["Note"]);
@@ -2518,5 +2572,121 @@ mod tests {
         assert_eq!(comando_da_riga(&m.riceve().unwrap()), Ok(Comando::Riprendi));
         s.p.disco_ferma();
         assert_eq!(comando_da_riga(&m.riceve().unwrap()), Ok(Comando::Ferma));
+    }
+
+    /// Le azioni nel posto comune sono uscite.
+    #[track_caller]
+    fn finche_uscite(s: &Scena) {
+        let entro = Instant::now() + LARGO;
+        while !blocca(&s.posto).azioni.as_ref().is_some_and(|a| a.uscita()) {
+            assert!(Instant::now() < entro, "le azioni restano aperte");
+            std::thread::sleep(Duration::from_millis(2));
+        }
+    }
+
+    /// Il thread dei lavori va in panico.
+    #[track_caller]
+    fn si_rompe(s: &Scena) {
+        s.rotto.store(true, Ordering::SeqCst);
+        s.p.disco_impostato();
+        let entro = Instant::now() + LARGO;
+        while !s.p.disco.dentro.borrow().officina.as_ref().is_some_and(Officina::finita) {
+            assert!(Instant::now() < entro, "non si è rotto");
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        s.rotto.store(false, Ordering::SeqCst);
+    }
+
+    /// Riacceso, la cartella dei dati risponde lenta: le azioni chiuse sono quelle di prima, e l'ordine non è interrotto.
+    #[test]
+    fn ordine_mentre_si_rilegge_non_e_interrotto() {
+        let s = pronta();
+        let lento = s.lento.clone();
+        let tieni = lento.lock().unwrap();
+        s.p.cambia_modulo_attivo(DISCO.id, false);
+        finche_uscite(&s);
+        s.p.cambia_modulo_attivo(DISCO.id, true);
+        s.p.disco_rimetti(7, r"C:\inventata\foto.bin");
+        for _ in 0..4 {
+            s.passa();
+        }
+        assert_eq!((s.stato(), occupato(&s), esiti(&s)), (Stato::Leggo, true, Vec::new()));
+        drop(tieni);
+        s.fino(|n| matches!(n, Notizia::Azioni(_, NovitaAzioni::NonPartita(_))));
+        assert_eq!(esiti(&s), [("foto.bin".into(), carta::non_partita(PercheNo::NonSiRimette).into())]);
+    }
+
+    /// La risposta di un ordine già chiuso non chiude quello che lavora adesso, e non lo fa aspettare.
+    #[test]
+    fn risposta_tardiva_non_chiude_un_altro_ordine() {
+        let s = pronta();
+        s.p.disco_rimetti(7, r"C:\inventata\foto.bin");
+        let primo = s.p.disco.dentro.borrow().coda[0].0;
+        s.fino(|n| matches!(n, Notizia::Azioni(_, NovitaAzioni::NonPartita(_))));
+        s.p.disco_rimetti(8, r"C:\inventata\altra.bin");
+        let g = s.p.disco.accensione.get();
+        for tardi in [
+            Notizia::Ordine(primo, ComeVa::Aspetta),
+            Notizia::Ordine(primo, ComeVa::No(carta::CAMBIATA)),
+            Notizia::Azioni(primo, NovitaAzioni::Finita { intera: true }),
+            Notizia::Azioni(primo, NovitaAzioni::NonPartita(PercheNo::Fermato)),
+            Notizia::Azioni(primo, NovitaAzioni::NonPartita(PercheNo::NonParte(NonParte::Chiuso))),
+        ] {
+            let detto = format!("{tardi:?}");
+            s.p.disco_arrivato(g, tardi);
+            let d = s.p.disco.dentro.borrow();
+            assert_eq!((d.in_corso, d.coda.len(), d.esiti.len(), d.nota), (true, 1, 1, ""), "{detto}");
+        }
+        s.fino(|n| matches!(n, Notizia::Azioni(_, NovitaAzioni::NonPartita(_))));
+        assert_eq!(esiti(&s).iter().map(|e| e.0.as_str()).collect::<Vec<_>>(), ["foto.bin", "altra.bin"]);
+        assert!(!occupato(&s));
+    }
+
+    /// Il thread dei lavori muore mentre le azioni hanno un file in mano: «Controlla ora» aspetta, e l'esito vero si legge.
+    #[test]
+    fn riavvio_aspetta_il_file_in_mano() {
+        let s = pronta();
+        s.giro(s.doppioni(1));
+        let a = s.finti.nuovo();
+        approva(&s, &s.chiavi().remove(0));
+        a.dice(&riga_da_evento_azione(&EventoAzione::Pronto { versione: VERSIONE }));
+        assert!(a.riceve().is_some());
+        si_rompe(&s);
+        let prima = s.p.disco.accensione.get();
+        s.p.disco_controlla_ora();
+        s.passa();
+        assert_eq!((s.p.disco.accensione.get(), occupato(&s), esiti(&s)), (prima, true, Vec::new()));
+        let mai = EventoAzione::Rifiutato { indice: 0, motivo: Motivo::InUso, ora_in: None, impronta: None, byte: None, perso: false };
+        a.dice(&riga_da_evento_azione(&mai));
+        a.dice(&riga_da_evento_azione(&EventoAzione::Finito));
+        a.esce();
+        s.fino(|n| matches!(n, Notizia::Azioni(_, NovitaAzioni::Finita { .. })));
+        assert_eq!(esiti(&s), [("segreto0.bin".into(), carta::perche(Motivo::InUso).into())]);
+        // Finito, riparte da solo: la richiesta non va rifatta.
+        s.passa();
+        s.fino(|n| matches!(n, Notizia::Spazio { .. }));
+        assert_eq!((s.stato(), esiti(&s).len()), (Stato::Pronta, 1));
+        assert!(s.p.disco.accensione.get() > prima);
+    }
+
+    /// Muore solo il thread delle azioni: «Controlla ora» ne avvia un altro, e mai due insieme.
+    #[test]
+    fn riavvia_le_azioni_morte() {
+        let s = pronta();
+        let morte = blocca(&s.posto).azioni.clone().unwrap();
+        assert!(morte.chiudi(LARGO));
+        s.p.disco_rimetti(7, r"C:\inventata\foto.bin");
+        s.fino(|n| matches!(n, Notizia::Ordine(..)));
+        assert!(esiti(&s)[0].1.contains("non ho toccato niente"));
+        s.p.disco_controlla_ora();
+        s.fino(|n| matches!(n, Notizia::Spazio { .. }));
+        let nuove = blocca(&s.posto).azioni.clone().unwrap();
+        assert!(!Arc::ptr_eq(&morte, &nuove) && !nuove.uscita());
+        s.p.disco_rimetti(7, r"C:\inventata\foto.bin");
+        s.fino(|n| matches!(n, Notizia::Azioni(_, NovitaAzioni::NonPartita(PercheNo::NonSiRimette))));
+        // Vive, non si riavviano.
+        let prima = s.p.disco.accensione.get();
+        s.p.disco_controlla_ora();
+        assert_eq!(s.p.disco.accensione.get(), prima);
     }
 }
