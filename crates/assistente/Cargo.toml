@@ -84,7 +84,7 @@ windows-sys = { version = "0.52", features = [
     # Suono senza toast (H2, Task 4): solo le costanti SND_*
     "Win32_Media_Audio",
 ] }
-# Registro (solo HKCU): avvio con il sistema e identificativo dei toast.
+# Registro: avvio con il sistema e identificativo dei toast (solo HKCU); i programmi installati, in sola lettura.
 windows-registry = "0.6"
 # Icona nella tray con il suo menu (stessa famiglia di muda, già usata da Slint).
 tray-icon = { version = "0.26", default-features = false }

@@ -40,6 +40,13 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
   - **Una destinazione si prova prima di salvarla**: solo cartelle su questo PC, fuori dal cloud, dalle cartelle di sistema e da quelle escluse, e che non contengano una cartella guardata. Ogni rifiuto dice perché. Se dietro la stessa lettera c'è un altro disco, la destinazione è mancante.
   - **Ogni azione si scrive prima di cominciarla**, sul disco, e poi con il suo esito. Se isola si ferma in mezzo, alla riapertura si guarda dove sta il file, da dimensione e contenuto; se non basta resta «non si sa», e di uno spostamento mai confermato non si dice mai che è avvenuto. Il registro tiene dodici mesi, non butta mai un'azione senza esito, e non butta niente se l'orologio sembra sbagliato.
   - **Sta tutto nella cartella locale di isola**, mai in una cartella sincronizzata.
+- **Le proposte dell'agente disco** (`assistente`): da ciò che ha visto il motore si decide che cosa suggerire. Nessuno le mostra ancora: non si vede niente. Solo su Windows.
+  - **Quattro generi**: installer di programmi già installati, doppioni, scaricati da spostare per categoria, versioni solo da guardare. Un file sta in una proposta sola, e se ne mostrano al più dieci: con poco spazio su un disco prima quelle che ne liberano lì, poi le più pesanti.
+  - **Un installer solo se il programma c'è già**: stesso nome, non simile, alla stessa versione o a una più nuova. Se le versioni non si possono confrontare, niente.
+  - **Dei doppioni ne resta sempre uno**, di serie mai quello in Download o sul Desktop se ce n'è un altro. Le copie nel cloud, o di cui non si sa, restano dove sono; se fuori dal cloud ce n'è una sola non si propone di toglierla.
+  - **Mai un file delle ultime 24 ore**, né uno spostamento su un altro disco o di ciò che è già al suo posto.
+  - **«No» vale finché il file non cambia**, al più dodici mesi, e «Più tardi» sette giorni: per ogni file, così uno scaricato in più non fa tornare gli altri. Le risposte si salvano senza nomi né percorsi; se il file delle risposte si rovina si riparte senza, tenendone una copia.
+  - **I nomi si mostrano come sono davvero**: senza i caratteri che fanno sembrare un programma un documento, e con l'estensione vera anche quando si accorciano.
 
 ### Changed (I2: agente disco, pagina)
 - **Una data nel nome da sola non fa una versione**: «elenco 2026-11-01» ed «elenco 2026-12-01» sono documenti diversi, come le scansioni e le foto con la data nel nome. Lo restano anche con un segno in più dopo la data; «elenco 2026-11-01» ed «elenco 2026-11-01 (1)» invece sono versioni, e così «documento v1 2026-11-01» e «documento v2 2026-12-01».

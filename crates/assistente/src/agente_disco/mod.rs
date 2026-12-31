@@ -1,6 +1,7 @@
 //! L'agente disco visto da isola (I2): configurazione, regole e registro, senza interfaccia. Solo Windows.
 //!
 //! - [`config`]: `disco.json`, la copia confermata, e che cosa va bene come destinazione;
+//! - [`proposte`]: che cosa suggerire, e le risposte già date;
 //! - [`registro`]: ogni azione sui file, da prima che cominci.
 //!
 //! Qui non si sposta e non si elimina nessun file dell'utente: lo fa solo `disco-azioni`, in un altro processo. Lo controlla
@@ -14,6 +15,7 @@
 //!   cartella in rete «might take longer». Se c'è lo guardiamo noi, e solo sui dischi del PC.
 
 pub mod config;
+pub mod proposte;
 pub mod registro;
 
 use std::cell::OnceCell;

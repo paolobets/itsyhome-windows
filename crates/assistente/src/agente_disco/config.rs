@@ -650,7 +650,7 @@ fn scrivi_tutte_e_due(dati: &Path, nuova: Confermata, copia: Copia<'_>) -> io::R
 
 /// Mette da parte dei byte in `<nome>-<n>`, mai sopra un altro file; se una copia uguale c'è già, basta quella. La scrittura è
 /// atomica: interrotta, non lascia un pezzo che sembra una copia.
-fn tieni_copia(dati: &Path, nome: &str, byte: &[u8]) -> io::Result<()> {
+pub(super) fn tieni_copia(dati: &Path, nome: &str, byte: &[u8]) -> io::Result<()> {
     for n in 1u32.. {
         let copia = dati.join(format!("{nome}-{n}"));
         match fs::read(&copia) {
