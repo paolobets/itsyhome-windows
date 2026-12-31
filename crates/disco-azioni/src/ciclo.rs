@@ -273,12 +273,15 @@ mod tests {
     #[cfg(windows)]
     use std::path::PathBuf;
 
-    /// Uno stdin che resta aperto finché c'è chi manda.
-    struct Aperto(mpsc::Receiver<Vec<u8>>, Vec<u8>);
+    /// Uno stdin che resta aperto finché c'è chi manda. Dà un segno ogni volta che gli si chiede altro e non ha più niente: dal
+    /// secondo in poi, chi legge ha già consegnato tutte le righe di prima.
+    struct Aperto(mpsc::Receiver<Vec<u8>>, Vec<u8>, mpsc::Sender<()>);
 
     impl Read for Aperto {
         fn read(&mut self, dove: &mut [u8]) -> io::Result<usize> {
             if self.1.is_empty() {
+                // Quasi nessuna prova ascolta.
+                let _ = self.2.send(());
                 self.1 = self.0.recv().unwrap_or_default();
             }
             let n = self.1.len().min(dove.len());
@@ -289,9 +292,15 @@ mod tests {
     }
 
     fn aperto(testo: &str) -> (mpsc::Sender<Vec<u8>>, BufReader<Aperto>) {
-        let (manda, arrivi) = mpsc::channel();
+        let (manda, ingresso, _) = aperto_coi_segni(testo);
+        (manda, ingresso)
+    }
+
+    /// Come [`aperto`], coi segni di [`Aperto`].
+    fn aperto_coi_segni(testo: &str) -> (mpsc::Sender<Vec<u8>>, BufReader<Aperto>, mpsc::Receiver<()>) {
+        let ((manda, arrivi), (segna, segni)) = (mpsc::channel(), mpsc::channel());
         manda.send(testo.as_bytes().to_vec()).unwrap();
-        (manda, BufReader::new(Aperto(arrivi, Vec::new())))
+        (manda, BufReader::new(Aperto(arrivi, Vec::new(), segna)), segni)
     }
 
     fn due_voci() -> String {
@@ -507,11 +516,14 @@ mod tests {
             // Data in anticipo non dice che il registro è scritto.
             (si(1) + "\n", vec![], true, false),
         ] {
-            let (manda, ingresso) = aperto(&(due_voci() + &subito));
+            let (manda, ingresso, segni) = aperto_coi_segni(&(due_voci() + &subito));
             let mut uscita = Risponde { scritto: vec![], manda: Some(manda), righe, chiude };
             let mut andato = None;
             let codice = esegui_con(ingresso, &mut uscita, ATTESA, |_, c| {
-                std::thread::sleep(std::time::Duration::from_millis(50));
+                // Al secondo segno la conferma in anticipo è già arrivata: a tempo, su un PC lento, arriverebbe dopo `Comincio`.
+                for _ in 0..2 {
+                    segni.recv_timeout(ATTESA).expect("nessuno legge lo stdin");
+                }
                 andato = Some(c.comincio(1, "f00d"));
                 false
             });
