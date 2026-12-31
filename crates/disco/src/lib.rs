@@ -159,10 +159,12 @@ mod sorgente {
     use std::fs;
     use std::path::{Path, PathBuf};
 
-    /// Vietato ovunque: rete, altri programmi, e codice o funzioni che da qui non si vedrebbero.
+    /// Vietato ovunque: rete, tubi, altri programmi, e codice o funzioni che da qui non si vedrebbero.
     const MAI: &[&str] = &[
         "TcpStream", "TcpListener", "UdpSocket", "UnixStream", "UnixListener", "UnixDatagram", "std::net", "ureq", "reqwest", "Command", "CreateProcess*",
         "ShellExecute*", "WinExec", "include!", "path = \"", "GetProcAddress", "NtCreateFile", "NtSetInformationFile",
+        // I tubi: il motore parla solo con chi l'ha avviato.
+        "CreateNamedPipe*", "CallNamedPipe*", "WaitNamedPipe*", "ConnectNamedPipe", "TransactNamedPipe", "CreatePipe", "io::pipe",
         // Le funzioni dei file nel cloud che scaricano, svuotano o cambiano qualcosa: si può solo chiedere.
         "CfClose*", "CfConnect*", "CfConvert*", "CfCreate*", "CfDehydrate*", "CfDisconnect*", "CfExecute", "CfHydrate*", "CfOpen*", "CfRegister*", "CfReport*",
         "CfRevert*", "CfSet*", "CfUnregister*", "CfUpdate*",
@@ -548,6 +550,15 @@ mod sorgente {
             ("#[path = \"../altro.rs\"] mod altro;", "path = \""),
             ("#[cfg_attr(windows, path = \"../altro.rs\")] mod altro;", "path = \""),
             ("GetProcAddress(a, b)", "GetProcAddress"),
+            // Con un tubo si può comandare un altro programma.
+            ("CreateNamedPipeW(a)", "CreateNamedPipe*"),
+            ("use x::CreateNamedPipeA as tubo;", "CreateNamedPipe*"),
+            ("CallNamedPipeW(a)", "CallNamedPipe*"),
+            ("WaitNamedPipeW(a, 0)", "WaitNamedPipe*"),
+            ("ConnectNamedPipe(a, b)", "ConnectNamedPipe"),
+            ("TransactNamedPipe(a)", "TransactNamedPipe"),
+            ("CreatePipe(a, b)", "CreatePipe"),
+            ("io::pipe()", "io::pipe"),
             ("NtSetInformationFile(a)", "NtSetInformationFile"),
             ("NtCreateFile(a)", "NtCreateFile"),
             ("CfHydratePlaceholder(a)", "CfHydrate*"),
