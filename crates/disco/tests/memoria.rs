@@ -158,18 +158,22 @@ fn misura(c: Caso) {
     let lunghezza = percorso(&file, &c, 0).as_os_str().len();
     println!("{} file e {SCARICATI} scaricati, {} per cartella, {} voci: creati in {:.0?}, percorsi di circa {lunghezza} caratteri", c.file, c.per_cartella, c.voci, da.elapsed());
 
+    // Il limite si guarda alla fine: se il primo giro lo supera servono lo stesso i numeri degli altri.
+    let mut picchi = Vec::new();
     for n in 1..=c.giri {
         println!("giro {n} di {}", c.giri);
-        giro(&file, &dati, &c, n);
+        picchi.push(giro(&file, &dati, &c, n));
     }
     // Se la prova si ferma prima li toglie `TempDir`, uno per volta.
     let da = Instant::now();
     insieme(&c, |n| fs::remove_file(percorso(&file, &c, n)).unwrap());
     t.close().unwrap();
     println!("cancellati in {:.0?}", da.elapsed());
+    assert!(picchi.iter().all(|p| (1..=MEMORIA_MASSIMA).contains(p)), "picchi: {:.1?} MB", picchi.iter().map(|p| mb(*p)).collect::<Vec<_>>());
 }
 
-fn giro(file: &Path, dati: &Path, c: &Caso, numero: usize) {
+/// Restituisce il picco di memoria privata.
+fn giro(file: &Path, dati: &Path, c: &Caso, numero: usize) -> usize {
     let exe = esempio();
     let costruito = fs::metadata(&exe).unwrap().modified().unwrap().elapsed().unwrap_or_default();
     println!("{} costruito {:.0} minuti fa", exe.display(), costruito.as_secs_f64() / 60.0);
@@ -239,7 +243,7 @@ fn giro(file: &Path, dati: &Path, c: &Caso, numero: usize) {
     // Durante il giro le voci dei file spariti tengono il posto; alla fine si dimenticano.
     let spariti = if numero == 1 { c.voci } else { 0 };
     assert_eq!(righe, (c.file + SCARICATI).min(INDICE_PIENO - spariti));
-    assert!(m.PeakPagefileUsage > 0 && m.PeakPagefileUsage <= MEMORIA_MASSIMA, "{:.1} MB", mb(m.PeakPagefileUsage));
+    m.PeakPagefileUsage
 }
 
 /// Per vedere in pochi secondi che la misura funziona.
