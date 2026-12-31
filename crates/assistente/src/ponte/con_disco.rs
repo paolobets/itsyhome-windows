@@ -2322,6 +2322,7 @@ pub(crate) mod tests {
     static APERTI: Mutex<Vec<String>> = Mutex::new(Vec::new());
 
     mod impostazioni;
+    mod insieme;
 
     /// Le finestre per scegliere una cartella chieste e ancora senza risposta.
     type Domande = Arc<Mutex<Vec<Box<dyn FnOnce(Option<PathBuf>) + Send>>>>;
@@ -2361,6 +2362,11 @@ pub(crate) mod tests {
     }
 
     fn prova_su(b: Banco, config: &str) -> Scena {
+        prova_con(b, config, |finti| finti.clone())
+    }
+
+    /// Coi processi di un altro avviatore: inti resta senza lavoro.
+    fn prova_con(b: Banco, config: &str, avviatore: impl FnOnce(&Arc<Finti>) -> Arc<dyn Avviatore>) -> Scena {
         let (spegni, p, pillola, t) = ponte_di_prova_con(Some(config));
         let (manda, arrivi) = mpsc::channel();
         let finti = Arc::new(Finti::default());
@@ -2394,7 +2400,7 @@ pub(crate) mod tests {
             }),
             programmi: || Some(Vec::new()),
             spazio: Box::new(move |_| Some(Spazio { libero: l.load(Ordering::SeqCst) * GB, totale: 100 * GB })),
-            avviatore: finti.clone(),
+            avviatore: avviatore(&finti),
             turno: turno.clone(),
             posto: posto.clone(),
             adesso: Box::new(move || o.load(Ordering::SeqCst)),

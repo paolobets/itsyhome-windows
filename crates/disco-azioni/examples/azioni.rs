@@ -2,7 +2,7 @@
 //!
 //! `--prova <cartella>`: senza cartelle di sistema da evitare, perché quelle temporanee stanno in `AppData`, e senza guardare
 //! niente fuori da quella cartella. La shell e il Cestino invece sono quelli veri: sul PC di chi sviluppa si usa solo con
-//! ordini che si rifiutano prima di arrivarci.
+//! ordini che non ci arrivano. Sono quelli che si rifiutano prima, e gli spostamenti fra cartelle, andata e ritorno.
 
 #[cfg(windows)]
 fn main() {

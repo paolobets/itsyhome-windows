@@ -101,7 +101,7 @@ impl Avviatore for QuestoProgramma {
 }
 
 /// L'argomento per primo e da solo: altrimenti partirebbe un'altra isola.
-pub(super) fn comando(programma: &Path, argomento: &str) -> Command {
+pub(crate) fn comando(programma: &Path, argomento: &str) -> Command {
     use std::os::windows::process::CommandExt;
     use windows_sys::Win32::System::Threading::CREATE_NO_WINDOW;
     let mut c = Command::new(programma);
