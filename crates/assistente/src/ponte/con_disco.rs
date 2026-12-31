@@ -3737,6 +3737,11 @@ pub(crate) mod tests {
         }
         s.fino(|n| matches!(n, Notizia::Nota(_)));
         assert_eq!(s.p.disco.dentro.borrow().nota, carta::NON_SI_APRE);
+        // Ognuno si apre sul suo thread: il primo può arrivare dopo.
+        let entro = Instant::now() + LARGO;
+        while !APERTI.lock().unwrap().contains(&format!(r"{CASA}\Download\Programma-0-setup.exe")) && Instant::now() < entro {
+            std::thread::sleep(Duration::from_millis(10));
+        }
         let aperti = APERTI.lock().unwrap().clone();
         assert!(aperti.contains(&format!(r"{CASA}\Download\Programma-0-setup.exe")), "{aperti:?}");
         assert!(!aperti.iter().any(|a| a.contains("notepad")), "solo ciò che la pagina mostra");
@@ -3868,6 +3873,11 @@ pub(crate) mod tests {
             assert_eq!(p.get_disco_avviso(), carta::RIMETTI_RITIRATO);
             let voci: Vec<String> = slint::Model::iter(&p.get_disco_voci()).map(|v| v.testo.to_string()).collect();
             assert!(voci.iter().any(|v| v.contains(carta::RIMETTI_RITIRATO)), "{voci:?}");
+            // Si può richiedere, e nel registro non resta niente: è una cosa detta, non fatta.
+            assert!(vede(&s).pulsanti.iter().any(|b| b.id == vista::RIMETTI && !b.spento));
+            let d = s.p.disco.dentro.borrow();
+            assert!(d.registro.iter().flatten().all(|a| a.stato == StatoAzione::Fatta && !a.da_avvisare()));
+            drop(d);
             s.p.disco.dentro.borrow_mut().coda.clear();
             s.p.disco.dentro.borrow_mut().in_corso = false;
         }
@@ -4227,6 +4237,15 @@ pub(crate) mod tests {
                 assert_eq!(s.p.disco.sguardo.borrow().letta, p.get_disco_dettaglio().chiave.as_str(), "resta letto");
                 assert!(!acceso(&p, "Confermo"), "prima si risponde a Claude");
             }
+            // Risposto a Claude i pulsanti tornano: l'elenco si rilegge da solo, e non cambia più.
+            s.p.permesso_finito_di_prova(1);
+            for _ in 0..4 {
+                tempo(500);
+            }
+            let dopo = segno(&p);
+            assert!(dopo != prima && acceso(&p, "Confermo"));
+            tempo(1000);
+            assert_eq!(segno(&p), dopo);
         }
 
         /// «Toglila dall'elenco» parla di una cartella: per un'altra è un altro segno, anche se il pulsante è lo stesso.
