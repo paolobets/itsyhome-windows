@@ -258,12 +258,12 @@ fn prova(p: &Path) -> Prova {
 }
 
 fn no(indice: u32, motivo: Motivo) -> EventoAzione {
-    EventoAzione::Rifiutato { indice, motivo, ora_in: None, impronta: None }
+    EventoAzione::Rifiutato { indice, motivo, ora_in: None, impronta: None, byte: None }
 }
 
 /// `contenuto` è ciò che c'è in `ora_in`; `None` = non si può leggere.
 fn no_ed_e_in(indice: u32, motivo: Motivo, ora_in: &Path, contenuto: Option<&str>) -> EventoAzione {
-    EventoAzione::Rifiutato { indice, motivo, ora_in: Some(testo(ora_in)), impronta: contenuto.map(sha) }
+    EventoAzione::Rifiutato { indice, motivo, ora_in: Some(testo(ora_in)), impronta: contenuto.map(sha), byte: contenuto.map(|c| c.len() as u64) }
 }
 
 pub(crate) fn sha(contenuto: &str) -> String {

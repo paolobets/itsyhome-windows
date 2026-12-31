@@ -83,7 +83,8 @@ fn uno_per_volta<T>(voci: &[T], canale: &mut Canale<'_>, fai: &dyn Fn(&T, usize,
             Ok((dove, impronta)) => _ = canale.scrivi(&EventoAzione::Fatto { indice, ora_in: dove.to_string_lossy().into_owned(), impronta }),
             Err(Fermo::No(r)) => {
                 let ora_in = r.ora_in.map(|p| p.to_string_lossy().into_owned());
-                canale.scrivi(&EventoAzione::Rifiutato { indice, motivo: r.motivo, ora_in, impronta: r.impronta });
+                let (byte, impronta) = r.misura.unzip();
+                canale.scrivi(&EventoAzione::Rifiutato { indice, motivo: r.motivo, ora_in, impronta, byte });
                 // Il Cestino non ha fatto ciò che prometteva, o il file non si trova più: gli altri non si toccano.
                 if r.motivo == Motivo::EliminatoPerSempre {
                     return canale.rifiuta_da(i + 1, voci.len(), Motivo::SenzaCestino);

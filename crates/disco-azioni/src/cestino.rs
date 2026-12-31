@@ -34,7 +34,7 @@ use windows::Win32::System::Registry::{RegCloseKey, RegEnumKeyExW, RegGetValueW,
 use windows::Win32::UI::Shell::{SHQueryRecycleBinW, SHQUERYRBINFO};
 use windows_core::{HSTRING, PWSTR};
 
-use crate::controlli::{altrove, dove_sta, eliminato, filo, impronta_adesso, riapri, rifiuto, Ambiente, Preso, Rifiuto};
+use crate::controlli::{altrove, dove_sta, eliminato, filo, misura_adesso, riapri, rifiuto, Ambiente, Preso, Rifiuto};
 use crate::shell::{Atteso, Fallita, Mossa};
 use crate::sposta::rinomina;
 
@@ -241,8 +241,8 @@ pub(crate) fn riguarda(preso: &Preso, ora: &Path, indietro: bool) -> Result<(), 
     if sistema::identita(&file) != Some(preso.stato.identita) {
         return Err(rifiuto(&preso.filo, era, Motivo::NonRiuscito));
     }
-    match impronta_adesso(&file, ora) {
-        Ok(i) if i == preso.impronta => return Ok(()),
+    match misura_adesso(&file, ora) {
+        Ok((_, i)) if i == preso.impronta => return Ok(()),
         Ok(_) | Err(Motivo::Cambiato) => {}
         Err(_) => return Err(rifiuto(&file, era, Motivo::NonRiuscito)),
     }

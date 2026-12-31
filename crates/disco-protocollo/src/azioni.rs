@@ -95,6 +95,9 @@ pub enum EventoAzione {
         /// Il contenuto di ciò che c'è in `ora_in`, se si è potuto rileggere: serve a [`DaRimettere`].
         #[serde(default)]
         impronta: Option<String>,
+        /// La sua dimensione: c'è se c'è `impronta`, perché sono della stessa lettura.
+        #[serde(default)]
+        byte: Option<u64>,
     },
     /// L'ordine è finito.
     Finito,
@@ -245,7 +248,7 @@ mod tests {
             EventoAzione::Finito,
         ];
         for ora_in in [None, Some("C:\\segreto\n".to_owned())] {
-            tutti.extend(MOTIVI.map(|(motivo, _)| EventoAzione::Rifiutato { indice: 2, motivo, ora_in: ora_in.clone(), impronta: ora_in.clone() }));
+            tutti.extend(MOTIVI.map(|(motivo, _)| EventoAzione::Rifiutato { indice: 2, motivo, ora_in: ora_in.clone(), impronta: ora_in.clone(), byte: ora_in.as_ref().map(|_| 7351) }));
         }
         tutti
     }
@@ -267,8 +270,8 @@ mod tests {
     #[test]
     fn forma_delle_righe() {
         for (motivo, nome) in MOTIVI {
-            let evento = EventoAzione::Rifiutato { indice: 7, motivo, ora_in: None, impronta: None };
-            assert_eq!(riga_da_evento_azione(&evento), format!(r#"{{"tipo":"rifiutato","indice":7,"motivo":"{nome}","ora_in":null,"impronta":null}}"#));
+            let evento = EventoAzione::Rifiutato { indice: 7, motivo, ora_in: None, impronta: None, byte: None };
+            assert_eq!(riga_da_evento_azione(&evento), format!(r#"{{"tipo":"rifiutato","indice":7,"motivo":"{nome}","ora_in":null,"impronta":null,"byte":null}}"#));
             assert_eq!(evento_azione_da_riga(&format!(r#"{{"tipo":"rifiutato","indice":7,"motivo":"{nome}"}}"#)), Ok(evento));
         }
         assert_eq!(riga_da_evento_azione(&EventoAzione::Finito), r#"{"tipo":"finito"}"#);

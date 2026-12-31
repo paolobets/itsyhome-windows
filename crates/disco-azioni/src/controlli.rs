@@ -201,15 +201,15 @@ pub(crate) struct Rifiuto {
     pub motivo: Motivo,
     /// Pieno solo se non è più dov'era e il posto si conosce.
     pub ora_in: Option<PathBuf>,
-    /// Di ciò che c'è in `ora_in`, se si è potuto rileggere.
-    pub impronta: Option<String>,
+    /// Dimensione e impronta di ciò che c'è in `ora_in`, se si è potuto rileggere.
+    pub misura: Option<(u64, String)>,
     /// Non si sa più dov'è.
     pub perso: bool,
 }
 
 impl From<Motivo> for Rifiuto {
     fn from(motivo: Motivo) -> Self {
-        Self { motivo, ora_in: None, impronta: None, perso: false }
+        Self { motivo, ora_in: None, misura: None, perso: false }
     }
 }
 
@@ -229,21 +229,31 @@ pub(crate) fn rifiuto(f: &File, era: &Path, motivo: Motivo) -> Rifiuto {
 /// Il rifiuto che indica un file aperto, in `ora`. Da `f` si legge se si può: chi lo tiene in esclusiva non lo potrebbe
 /// riaprire; un filo invece non legge, e lo si riapre controllando che sia lui.
 pub(crate) fn altrove(f: &File, ora: PathBuf, motivo: Motivo) -> Rifiuto {
-    let riaperto = || riapri(&ora).ok().filter(|r| sistema::identita(r).is_some_and(|i| sistema::identita(f) == Some(i)));
-    let impronta = impronta_adesso(f, &ora).ok().or_else(|| impronta_adesso(&riaperto()?, &ora).ok());
-    Rifiuto { motivo, ora_in: Some(ora), impronta, perso: false }
+    let riaperto = || riapri_per_leggere(&ora).ok().filter(|r| sistema::identita(r).is_some_and(|i| sistema::identita(f) == Some(i)));
+    let misura = misura_adesso(f, &ora).ok().or_else(|| misura_adesso(&riaperto()?, &ora).ok());
+    Rifiuto { motivo, ora_in: Some(ora), misura, perso: false }
 }
 
 /// Riapre nel posto nuovo un file appena mosso, in modo che nessuno lo possa scrivere e lo si possa ancora rinominare.
 /// Appena arriva un antivirus può tenerlo per un attimo: si aspetta al più due secondi.
 pub(crate) fn riapri(p: &Path) -> Result<File, Motivo> {
+    aspetta_e_apri(p, GENERIC_READ.0 | DELETE.0, FILE_SHARE_READ.0)
+}
+
+fn aspetta_e_apri(p: &Path, accesso: u32, condivide: u32) -> Result<File, Motivo> {
     let fino = Instant::now() + Duration::from_secs(2);
     loop {
-        match apri(p, GENERIC_READ.0 | DELETE.0, FILE_SHARE_READ.0, (FILE_FLAG_OPEN_NO_RECALL | FILE_FLAG_OPEN_REPARSE_POINT).0).map_err(|e| da_errore(&e)) {
+        match apri(p, accesso, condivide, (FILE_FLAG_OPEN_NO_RECALL | FILE_FLAG_OPEN_REPARSE_POINT).0).map_err(|e| da_errore(&e)) {
             Err(Motivo::InUso) if Instant::now() < fino => std::thread::sleep(Duration::from_millis(50)),
             esito => return esito,
         }
     }
+}
+
+/// Riapre un file che può essere di un altro programma, solo per leggerlo: nessuno lo può scrivere, ma chi lo possiede lo
+/// può rinominare ed eliminare.
+fn riapri_per_leggere(p: &Path) -> Result<File, Motivo> {
+    aspetta_e_apri(p, GENERIC_READ.0, FILE_SHARE_READ.0 | FILE_SHARE_DELETE.0)
 }
 
 /// Un file controllato e tenuto aperto.
@@ -356,12 +366,12 @@ fn leggi(aperto: Aperto<'_>, nuvola: Nuvola) -> Result<Preso, Motivo> {
     Ok(Preso { file, filo, com_era, stato, impronta })
 }
 
-/// L'impronta di un file riaperto in `p`, com'è adesso.
-pub(crate) fn impronta_adesso(file: &File, p: &Path) -> Result<String, Motivo> {
+/// Dimensione e impronta di un file riaperto in `p`, com'è adesso.
+pub(crate) fn misura_adesso(file: &File, p: &Path) -> Result<(u64, String), Motivo> {
     let m = file.metadata().map_err(|e| da_errore(&e))?;
     let modificato = m.modified().map_err(|e| da_errore(&e))?;
     let t = Trovato { percorso: p.to_path_buf(), byte: m.len(), modificato, nuvola: Nuvola::NonSiSa, nascosto: false };
-    impronta_di(file, &t).map(|(_, i)| i)
+    impronta_di(file, &t).map(|(_, i)| (t.byte, i))
 }
 
 /// L'impronta di tutto il file aperto, riletta adesso.
@@ -570,6 +580,20 @@ mod tests {
         assert_eq!(attributi_nell_elenco(&base.join("a")).unwrap() & CARTELLA, 0);
         assert_ne!(attributi_nell_elenco(&base).unwrap() & CARTELLA, 0);
         assert_eq!(da_errore(&attributi_nell_elenco(&base.join("manca")).unwrap_err()), Motivo::Sparito);
+    }
+
+    /// Il file può essere di un altro programma, che mentre lo si legge lo deve poter rinominare ed eliminare.
+    #[test]
+    fn rileggere_un_file_altrui_non_lo_blocca() {
+        let t = tempfile::tempdir().unwrap();
+        let base = risolto(sistema::percorso_risolto(t.path()).unwrap()).unwrap().0;
+        let (a, b) = (base.join("a"), base.join("b"));
+        fs::write(&a, "x").unwrap();
+        let f = riapri_per_leggere(&a).unwrap();
+        assert!(fs::write(&a, "altro").is_err(), "finché si legge non cambia");
+        fs::rename(&a, &b).unwrap();
+        fs::remove_file(&b).unwrap();
+        assert!(eliminato(&f));
     }
 
     /// Il filo non intralcia, segue il file, e sa se è stato eliminato.
