@@ -1051,12 +1051,19 @@ mod tests {
     /// Il limite scade mentre l'esito è già in coda, perché chi coordina era fermo a scrivere: esce quello vero.
     #[test]
     fn ferma_con_l_esito_in_coda() {
+        // Il caso si presenta solo se l'errore si scrive prima che scada il limite: di norma al primo colpo, su un PC carico
+        // con più tempo.
+        let limiti = [50, 200, 1000, 5000].map(Duration::from_millis);
+        assert!(limiti.into_iter().any(esito_in_coda), "il limite è sempre scaduto prima dell'errore: non si è provato niente");
+    }
+
+    /// `false` = il limite è scaduto prima che chi coordina si fermasse a scrivere: il caso non si è presentato.
+    fn esito_in_coda(chiusura: Duration) -> bool {
         let p = Prova::con_doppioni();
         p.sporca_indice();
         p.crea("nota.txt", b"1");
         p.crea("nota v2.txt", b"22");
         let (a, chiave) = p.ambiente_col_cancello();
-        let chiusura = Duration::from_millis(50);
         let (lascia, freno) = mpsc::channel();
         let m = Motore::col_freno(Ambiente { chiusura, ..a }, Some(freno));
         m.comando(&p.avvia());
@@ -1064,13 +1071,14 @@ mod tests {
         chiave.aspetta();
         chiave.avanti.send(()).unwrap();
         chiave.aspetta();
-        // In una volta sola: l'errore si scrive ben prima che scada il limite. Se no la prova non prova niente,
-        // ma non fallisce.
+        // In una volta sola: fra l'uno e l'altro non passa il tempo di questa prova.
         m.riga(&format!("{}\n?", riga_da_comando(&Comando::Ferma)));
         let primo = m.risposta();
         drop(chiave);
         if primo != (Evento::Errore { codice: Codice::RigaNonValida, quale: None }) {
-            return;
+            assert!(matches!(primo, Evento::Esito(_)), "{primo:?}");
+            m.esce(0);
+            return false;
         }
         let da = Instant::now();
         // L'indice si chiude dopo aver mandato l'esito.
@@ -1083,6 +1091,7 @@ mod tests {
         let e = m.esito();
         assert_eq!((e.completo, e.versioni.len(), e.contatori.file), (false, 1, 5));
         m.esce(0);
+        true
     }
 
     /// Chi lavora è bloccato dal disco: l'esito arriva lo stesso, con ciò che c'è, e si esce.
