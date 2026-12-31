@@ -1,0 +1,646 @@
+// L'impianto della pagina Disco (I2, Task 8; bozza `.superpowers/ux/disco`, versione A): la testata coi due
+// filtri, l'elenco (330) e il dettaglio della riga scelta (da x 346). Senza elenco il corpo ha una frase al centro,
+// il controllo in corso o una scelta su tutta la larghezza.
+//
+// Testi, ordine e scelte li scrive Rust (`moduli::pagina_disco`): da qui tornano solo l'azione di un pulsante e il
+// numero di una riga o di una voce, mai un nome o un percorso. La tastiera la governa il pannello: qui arriva il posto
+// col fuoco (`fuoco`): 0 e 1 i filtri, 2 l'azione della testata, 3 «Riprova», 4 la riga, 5 le voci, da 6 a 9 i pulsanti.
+import { Tema } from "../tema.slint";
+import { Icone, Icona } from "../icone.slint";
+import { Anello, Fuoco, EtichettaMono, Pulsante, TipoPulsante, SfondoRiga, Cursore } from "../componenti.slint";
+import { TestataPagina } from "../guscio/pagina.slint";
+import { SintesiUi, DiscoVistaUi, DiscoIconaUi, DiscoRigaUi, DiscoVoceUi, DiscoVoceTipo, DiscoPulsanteUi, DiscoPulsanteTipo, DiscoDettaglioUi } from "../voci.slint";
+
+component FiltroDisco inherits Rectangle {
+    in property <string> testo;
+    in property <string> numero;
+    in property <bool> scelto;
+    in property <bool> con-fuoco;
+    in property <int> indice;
+    callback premuto();
+
+    width: nome.preferred-width + (root.numero != "" ? numero-el.preferred-width + 6px : 0px) + 20px;
+    height: 28px;
+    border-radius: Tema.raggio-m;
+    background: root.scelto ? Tema.g3 : area.has-hover ? Tema.g2 : transparent;
+    accessible-role: tab;
+    accessible-label: root.numero != "" ? root.testo + ", " + root.numero : root.testo;
+    accessible-item-selectable: true;
+    accessible-item-selected: root.scelto;
+    accessible-item-index: root.indice;
+    accessible-item-count: 2;
+    accessible-action-default => { root.premuto(); }
+
+    Fuoco { chiede: root.con-fuoco; }
+
+    nome := Text {
+        x: 10px;
+        height: parent.height;
+        text: root.testo;
+        vertical-alignment: center;
+        font-weight: root.scelto ? 700 : 500;
+        font-size: Tema.testo-corpo;
+        color: root.scelto ? Tema.testo : Tema.testo-2;
+        accessible-role: none;
+    }
+
+    numero-el := Text {
+        x: nome.x + nome.preferred-width + 6px;
+        height: parent.height;
+        text: root.numero;
+        vertical-alignment: center;
+        font-family: Tema.carattere-mono;
+        font-weight: 500;
+        font-size: Tema.testo-piccolo;
+        color: Tema.testo-tenue;
+        accessible-role: none;
+    }
+
+    area := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.premuto(); }
+    }
+
+    if root.con-fuoco: Anello { raggio: root.border-radius; }
+}
+
+component SegnoDisco inherits Icona {
+    in property <DiscoIconaUi> quale;
+
+    width: 16px;
+    height: 16px;
+    source: root.quale == DiscoIconaUi.pacco ? Icone.pacco : root.quale == DiscoIconaUi.copie ? Icone.copie
+        : root.quale == DiscoIconaUi.strati ? Icone.strati : root.quale == DiscoIconaUi.nube ? Icone.nuvola
+        : root.quale == DiscoIconaUi.cestino ? Icone.cestino : root.quale == DiscoIconaUi.cartella ? Icone.cartella : Icone.documento;
+}
+
+component RigaDisco inherits Rectangle {
+    in property <DiscoRigaUi> riga;
+    in property <int> indice;
+    in property <int> totale;
+    in property <bool> scelta;
+    in property <bool> con-fuoco;
+    callback premuta();
+
+    height: 40px;
+    border-radius: Tema.raggio-riga;
+    accessible-role: list-item;
+    accessible-label: root.riga.narratore;
+    accessible-item-index: root.indice;
+    accessible-item-count: root.totale;
+    accessible-item-selected: root.scelta;
+    accessible-action-default => { root.premuta(); }
+
+    SfondoRiga {
+        sopra: area.has-hover;
+        scelta: root.scelta;
+        fuoco: root.con-fuoco;
+    }
+
+    Fuoco { chiede: root.con-fuoco; }
+
+    area := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.premuta(); }
+    }
+
+    SegnoDisco {
+        x: 12px;
+        y: (parent.height - self.height) / 2;
+        quale: root.riga.icona;
+        colorize: root.scelta ? Tema.icona-attiva : Tema.icona;
+    }
+
+    Text {
+        x: 38px;
+        width: max(0px, valore-el.x - self.x - 10px);
+        height: parent.height;
+        text: root.riga.nome;
+        vertical-alignment: center;
+        overflow: elide;
+        font-weight: 700;
+        font-size: Tema.testo-corpo;
+        color: Tema.testo;
+        accessible-role: none;
+    }
+
+    valore-el := Text {
+        x: parent.width - 12px - self.width;
+        width: self.preferred-width;
+        height: parent.height;
+        text: root.riga.valore;
+        vertical-alignment: center;
+        font-family: Tema.carattere-mono;
+        font-weight: 500;
+        font-size: Tema.testo-piccolo;
+        color: Tema.testo-2;
+        accessible-role: none;
+    }
+}
+
+// Una voce del dettaglio: una copia o una cartella da scegliere, una copia nel cloud (non si sceglie), un file con la sua frase.
+component VoceDisco inherits Rectangle {
+    in property <DiscoVoceUi> voce;
+    in property <bool> con-fuoco;
+    callback premuta();
+    callback in-vista(length, length);
+
+    property <bool> sceglibile: root.voce.tipo == DiscoVoceTipo.scelta;
+    property <length> rientro: root.voce.tipo == DiscoVoceTipo.testo ? 0px : 24px;
+
+    height: max(root.voce.tipo == DiscoVoceTipo.testo ? 20px : 22px, testo-el.preferred-height + (root.voce.tipo == DiscoVoceTipo.testo ? 2px : 6px));
+
+    function premi() {
+        if (root.sceglibile) {
+            root.premuta();
+        }
+    }
+
+    changed con-fuoco => {
+        if (self.con-fuoco) {
+            root.in-vista(self.y, self.height);
+        }
+    }
+
+    if root.sceglibile: Rectangle {
+        x: 0;
+        y: 4px;
+        width: 14px;
+        height: 14px;
+        border-radius: self.height / 2;
+        border-width: Tema.campo-bordo;
+        border-color: root.voce.scelta ? Tema.testo : Tema.bordo-ctl;
+
+        if root.voce.scelta: Rectangle {
+            x: (parent.width - self.width) / 2;
+            y: (parent.height - self.height) / 2;
+            width: 6px;
+            height: 6px;
+            border-radius: self.height / 2;
+            background: Tema.testo;
+        }
+    }
+
+    if root.voce.tipo == DiscoVoceTipo.nube: SegnoDisco {
+        x: 0;
+        y: 3px;
+        quale: DiscoIconaUi.nube;
+        colorize: Tema.icona-spenta;
+    }
+
+    testo-el := Text {
+        x: root.rientro;
+        y: root.voce.tipo == DiscoVoceTipo.testo ? 1px : 3px;
+        width: max(0px, parent.width - self.x - (root.voce.valore != "" ? valore-el.preferred-width + 12px : 0px));
+        text: root.voce.testo;
+        wrap: word-wrap;
+        font-size: Tema.testo-corpo;
+        color: root.voce.tipo == DiscoVoceTipo.nube ? Tema.testo-tenue : root.voce.scelta ? Tema.testo : Tema.testo-2;
+        accessible-role: none;
+    }
+
+    valore-el := Text {
+        x: parent.width - self.preferred-width;
+        y: testo-el.y + 1px;
+        text: root.voce.valore;
+        font-family: Tema.carattere-mono;
+        font-weight: 500;
+        font-size: Tema.testo-piccolo;
+        color: Tema.testo-tenue;
+        accessible-role: none;
+    }
+
+    if root.sceglibile: TouchArea {
+        mouse-cursor: pointer;
+        accessible-role: radio-button;
+        accessible-label: root.voce.narratore;
+        accessible-checkable: true;
+        accessible-checked: root.voce.scelta;
+        accessible-action-default => { root.premi(); }
+        clicked => { root.premi(); }
+
+        // Dentro chi ha il nome: Narrator legge questa voce, non il riquadro.
+        Fuoco { chiede: root.con-fuoco; }
+    }
+
+    if !root.sceglibile: Rectangle {
+        accessible-role: text;
+        accessible-label: root.voce.narratore;
+    }
+
+    if root.con-fuoco: Anello {
+        raggio: Tema.raggio-xs;
+        dentro: true;
+    }
+}
+
+component PulsanteDisco inherits Pulsante {
+    in property <DiscoPulsanteUi> p;
+    // Quale dettaglio si vede: cambiando, il clic vuole di nuovo un movimento.
+    in property <string> di-chi;
+    in property <bool> sospesa;
+    in property <bool> con-fuoco;
+    out property <bool> c-e: root.p.id != "";
+    property <bool> si: root.p.tipo == DiscoPulsanteTipo.bianco || root.p.tipo == DiscoPulsanteTipo.rosa;
+
+    visible: root.c-e;
+    testo: root.p.testo;
+    nome-accessibile: root.p.narratore != "" ? root.p.narratore : root.p.testo;
+    tipo: root.p.tipo == DiscoPulsanteTipo.bianco ? TipoPulsante.azione : root.p.tipo == DiscoPulsanteTipo.rosa ? TipoPulsante.pericolo : TipoPulsante.neutro;
+    largo-min: 60px;
+    inerte: !root.c-e || (root.sospesa && root.si);
+    // Anche «No»: chi ripete il clic non deve rispondere alla proposta che ha preso il posto.
+    chiede-movimento: root.di-chi != "";
+    comparsa: root.di-chi;
+    anello: root.con-fuoco;
+    chiede-fuoco: root.con-fuoco;
+    tasti-propri: false;
+}
+
+component DettaglioDisco inherits Rectangle {
+    in property <DiscoDettaglioUi> dettaglio;
+    in property <[DiscoVoceUi]> voci;
+    in property <[DiscoPulsanteUi]> pulsanti;
+    in property <bool> sospesa;
+    // Al centro e senza fondo: gli stati senza elenco.
+    in property <bool> centrato;
+    in property <bool> corso;
+    in property <int> fuoco;
+    in property <int> fuoco-voce;
+    callback azione(string);
+    callback voce(string);
+
+    border-radius: root.centrato || root.corso ? 0px : Tema.raggio-xl;
+    border-width: root.centrato || root.corso ? 0px : Tema.filo-1;
+    border-color: Tema.filo;
+    background: root.centrato || root.corso ? transparent : Tema.g1;
+    accessible-role: groupbox;
+    accessible-label: root.dettaglio.titolo-intero != "" ? root.dettaglio.titolo-intero : root.dettaglio.titolo;
+
+    property <length> margine: root.centrato || root.corso ? 60px : 14px;
+    property <bool> con-pulsanti: root.pulsanti.length > 0;
+    property <string> di-chi: root.dettaglio.chiave == "" ? "" : root.dettaglio.chiave + (root.dettaglio.conferma ? "!" : "");
+
+    public function scorri(di: length) {
+        corpo.content-y = min(0px, max(corpo.height - corpo.content-height, corpo.content-y + di));
+    }
+
+    changed di-chi => { corpo.content-y = 0px; }
+
+    corpo := Flickable {
+        x: root.margine;
+        y: root.centrato ? max(0px, (parent.height - (root.con-pulsanti ? 44px : 0px) - self.content-height) / 2) : root.corso ? 8px : 10px;
+        width: parent.width - 2 * root.margine;
+        height: min(self.content-height, parent.height - self.min-sotto);
+        content-width: self.width;
+        content-height: tutto.preferred-height;
+        property <length> min-sotto: (root.centrato || root.corso ? 0px : 10px) + (root.con-pulsanti ? 52px : 8px);
+
+        tutto := VerticalLayout {
+            width: corpo.width;
+            alignment: start;
+            spacing: 4px;
+
+            if root.corso: Text {
+                text: root.dettaglio.numero;
+                horizontal-alignment: center;
+                font-family: Tema.carattere-mono;
+                font-weight: 500;
+                font-size: Tema.testo-valore-mono;
+                letter-spacing: Tema.traccia-valore-mono;
+                color: Tema.testo;
+            }
+
+            if root.corso && root.dettaglio.barra >= 0: Rectangle {
+                height: 16px;
+
+                Rectangle {
+                    x: (parent.width - self.width) / 2;
+                    y: 6px;
+                    width: 360px;
+                    height: 4px;
+                    border-radius: self.height / 2;
+                    background: Tema.traccia;
+                    clip: true;
+
+                    Rectangle {
+                        x: 0;
+                        width: parent.width * min(1, root.dettaglio.barra);
+                        height: parent.height;
+                        border-radius: self.height / 2;
+                        background: Tema.attivo;
+                    }
+                }
+            }
+
+            if root.dettaglio.titolo != "": Text {
+                text: root.dettaglio.titolo;
+                horizontal-alignment: root.centrato || root.corso ? center : left;
+                wrap: word-wrap;
+                font-weight: 700;
+                font-size: root.centrato ? Tema.testo-sottotitolo : Tema.testo-titolo;
+                color: Tema.testo;
+            }
+
+            if root.dettaglio.testo != "": Text {
+                text: root.dettaglio.testo;
+                horizontal-alignment: root.centrato || root.corso ? center : left;
+                wrap: word-wrap;
+                font-size: Tema.testo-corpo;
+                color: root.centrato || root.corso ? Tema.testo-tenue : Tema.testo-2;
+            }
+
+            if root.dettaglio.da != "": HorizontalLayout {
+                spacing: 4px;
+                accessible-role: text;
+                accessible-label: "Da " + root.dettaglio.da-intero;
+                Text { width: 24px; text: "Da"; font-size: Tema.testo-corpo; color: Tema.testo-tenue; accessible-role: none; }
+                Text { text: root.dettaglio.da; horizontal-stretch: 1; wrap: word-wrap; font-size: Tema.testo-corpo; color: Tema.testo; accessible-role: none; }
+            }
+
+            if root.dettaglio.a != "": HorizontalLayout {
+                spacing: 4px;
+                accessible-role: text;
+                accessible-label: "A " + root.dettaglio.a-intero;
+                Text { width: 24px; text: "A"; font-size: Tema.testo-corpo; color: Tema.testo-tenue; accessible-role: none; }
+                Text { text: root.dettaglio.a; horizontal-stretch: 1; wrap: word-wrap; font-size: Tema.testo-corpo; color: Tema.testo; accessible-role: none; }
+            }
+
+            if root.dettaglio.nota != "": Text {
+                text: root.dettaglio.nota;
+                wrap: word-wrap;
+                font-size: Tema.testo-piccolo;
+                color: Tema.testo-tenue;
+            }
+
+            elenco-voci := VerticalLayout {
+                for v[i] in root.voci: VoceDisco {
+                    voce: v;
+                    con-fuoco: root.fuoco == 5 && root.fuoco-voce == i;
+                    premuta => { root.voce(v.id); }
+                    in-vista(y, alta) => {
+                        let su = elenco-voci.y + y;
+                        if (su + corpo.content-y < 0) {
+                            corpo.content-y = -su;
+                        } else if (su + alta + corpo.content-y > corpo.height) {
+                            corpo.content-y = corpo.height - su - alta;
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    Cursore {
+        x: parent.width - self.width - 5px;
+        y-pista: corpo.y;
+        alto-pista: corpo.height;
+        content-y: corpo.content-y;
+        alto-contenuto: corpo.content-height;
+    }
+
+    // Quattro posti fissi: chi ha il fuoco non nasce e non muore mentre cambia il dettaglio.
+    property <length> sotto: root.height - 12px - Tema.pulsante-alto;
+    property <length> tutti: (p0.c-e ? p0.width + 8px : 0px) + (p1.c-e ? p1.width : 0px) + (p2.c-e ? p2.width + 8px : 0px) + (p3.c-e ? p3.width + 8px : 0px);
+    property <length> inizio: root.centrato || root.corso ? (root.width - root.tutti) / 2 : root.margine;
+    property <length> d3: p3.c-e && p3.p.a-destra ? p3.width + 8px : 0px;
+    property <length> d2: p2.c-e && p2.p.a-destra ? p2.width + 8px : 0px;
+    property <length> d1: p1.c-e && p1.p.a-destra ? p1.width + 8px : 0px;
+    property <length> fine: root.width - root.margine;
+
+    p0 := PulsanteDisco {
+        x: self.p.a-destra ? root.fine - self.width - root.d1 - root.d2 - root.d3 : root.inizio;
+        y: root.sotto;
+        p: root.pulsanti[0];
+        di-chi: root.di-chi;
+        sospesa: root.sospesa;
+        con-fuoco: root.fuoco == 6;
+        premuto => { root.azione(self.p.id); }
+    }
+
+    p1 := PulsanteDisco {
+        x: self.p.a-destra ? root.fine - self.width - root.d2 - root.d3 : root.inizio + (p0.c-e ? p0.width + 8px : 0px);
+        y: root.sotto;
+        p: root.pulsanti[1];
+        di-chi: root.di-chi;
+        sospesa: root.sospesa;
+        con-fuoco: root.fuoco == 7;
+        premuto => { root.azione(self.p.id); }
+    }
+
+    p2 := PulsanteDisco {
+        x: self.p.a-destra ? root.fine - self.width - root.d3 : p1.x + p1.width + 8px;
+        y: root.sotto;
+        p: root.pulsanti[2];
+        di-chi: root.di-chi;
+        sospesa: root.sospesa;
+        con-fuoco: root.fuoco == 8;
+        premuto => { root.azione(self.p.id); }
+    }
+
+    p3 := PulsanteDisco {
+        x: self.p.a-destra ? root.fine - self.width : p2.x + p2.width + 8px;
+        y: root.sotto;
+        p: root.pulsanti[3];
+        di-chi: root.di-chi;
+        sospesa: root.sospesa;
+        con-fuoco: root.fuoco == 9;
+        premuto => { root.azione(self.p.id); }
+    }
+}
+
+export component ImpiantoDisco inherits Rectangle {
+    in property <SintesiUi> sintesi;
+    in property <DiscoVistaUi> vista;
+    in property <bool> con-filtri;
+    in property <bool> fatto;
+    in property <string> n-proposte;
+    in property <string> n-fatti;
+    in property <[DiscoRigaUi]> righe;
+    in property <int> scelta;
+    in property <string> piede;
+    in property <DiscoDettaglioUi> dettaglio;
+    in property <[DiscoVoceUi]> voci;
+    in property <[DiscoPulsanteUi]> pulsanti;
+    in property <string> avviso;
+    in property <bool> avviso-riprova;
+    in property <bool> sospesa;
+    // Il posto col fuoco da tastiera, -1 nessuno; `fuoco-voce`: quale voce.
+    in property <int> fuoco;
+    in property <int> fuoco-voce;
+    callback filtro(string);
+    callback testata();
+    callback riprova();
+    callback riga(string);
+    callback azione(string);
+    callback voce(string);
+
+    // Quante volte il dettaglio va fatto scorrere, in giù; lo conta il pannello.
+    in property <int> passi;
+    property <int> passi-fatti;
+    changed passi => {
+        dettaglio-el.scorri((root.passi-fatti - root.passi) * 40px);
+        root.passi-fatti = root.passi;
+    }
+
+    property <length> alto-corpo: root.height - 48px - (root.avviso != "" ? 28px : 0px);
+    property <bool> elenco: root.vista == DiscoVistaUi.elenco;
+
+    TestataPagina {
+        x: 0;
+        y: 0;
+        width: destra.x - 16px;
+        titolo: root.sintesi.titolo;
+        sotto: root.sintesi.sotto;
+        tono: root.sintesi.tono;
+    }
+
+    destra := HorizontalLayout {
+        x: root.width - self.width;
+        y: 4px;
+        height: 32px;
+        width: self.preferred-width;
+        spacing: 8px;
+
+        if root.con-filtri: Rectangle {
+            width: f0.width + f1.width + 4px;
+
+            f0 := FiltroDisco {
+                x: 0;
+                y: 2px;
+                testo: "Proposte";
+                numero: root.n-proposte;
+                scelto: !root.fatto;
+                con-fuoco: root.fuoco == 0;
+                indice: 0;
+                premuto => { root.filtro("proposte"); }
+            }
+
+            f1 := FiltroDisco {
+                x: f0.width + 4px;
+                y: 2px;
+                testo: "Fatto";
+                numero: root.n-fatti;
+                scelto: root.fatto;
+                con-fuoco: root.fuoco == 1;
+                indice: 1;
+                premuto => { root.filtro("fatto"); }
+            }
+        }
+
+        if root.sintesi.azione-testo != "": Pulsante {
+            testo: root.sintesi.azione-testo;
+            nome-accessibile: root.sintesi.azione-nome != "" ? root.sintesi.azione-nome : root.sintesi.azione-testo;
+            largo-min: 72px;
+            // «Controlla ora» può diventare «Annulla» o «Ferma» sotto il puntatore.
+            chiede-movimento: true;
+            comparsa: root.sintesi.azione-id;
+            anello: root.fuoco == 2;
+            chiede-fuoco: root.fuoco == 2;
+            tasti-propri: false;
+            premuto => { root.testata(); }
+        }
+    }
+
+    // La riga scelta fuori vista torna dentro.
+    changed scelta => { root.porta-in-vista(); }
+    function porta-in-vista() {
+        let y = root.scelta * 44px;
+        if (y + lista.content-y < 0) {
+            lista.content-y = -y;
+        } else if (y + 40px + lista.content-y > lista.height) {
+            lista.content-y = lista.height - y - 40px;
+        }
+    }
+
+    lista := Flickable {
+        visible: root.elenco;
+        x: 0;
+        y: 48px;
+        width: 330px;
+        height: root.alto-corpo;
+        content-width: self.width;
+        content-height: max(self.height, root.righe.length * 44px + (root.piede != "" ? piede-el.preferred-height + 8px : 0px));
+        accessible-role: list;
+        accessible-label: root.fatto ? "Fatto" : "Proposte";
+
+        for r[i] in root.righe: RigaDisco {
+            x: 0;
+            y: i * 44px;
+            width: lista.width - 8px;
+            riga: r;
+            indice: i;
+            totale: root.righe.length;
+            scelta: i == root.scelta;
+            con-fuoco: root.fuoco == 4 && i == root.scelta;
+            premuta => { root.riga(r.id); }
+        }
+
+        piede-el := Text {
+            x: 12px;
+            y: root.righe.length * 44px + 4px;
+            width: lista.width - 32px;
+            text: root.piede;
+            wrap: word-wrap;
+            font-size: Tema.testo-piccolo;
+            color: Tema.testo-tenue;
+        }
+    }
+
+    Cursore {
+        visible: root.elenco && lista.content-height > lista.height + 0.5px;
+        x: lista.width - self.width;
+        y-pista: lista.y;
+        alto-pista: lista.height;
+        content-y: lista.content-y;
+        alto-contenuto: lista.content-height;
+    }
+
+    dettaglio-el := DettaglioDisco {
+        x: root.elenco ? 346px : 0px;
+        y: 48px;
+        width: parent.width - self.x;
+        height: root.alto-corpo;
+        dettaglio: root.dettaglio;
+        voci: root.voci;
+        pulsanti: root.pulsanti;
+        sospesa: root.sospesa;
+        centrato: root.vista == DiscoVistaUi.centro;
+        corso: root.vista == DiscoVistaUi.corso;
+        fuoco: root.fuoco;
+        fuoco-voce: root.fuoco-voce;
+        azione(id) => { root.azione(id); }
+        voce(id) => { root.voce(id); }
+    }
+
+    if root.avviso != "": Rectangle {
+        x: 0;
+        y: root.height - self.height;
+        width: parent.width;
+        height: 24px;
+
+        Text {
+            x: 12px;
+            width: parent.width - self.x - (root.avviso-riprova ? 96px : 12px);
+            height: parent.height;
+            text: root.avviso;
+            vertical-alignment: center;
+            overflow: elide;
+            font-size: Tema.testo-piccolo;
+            color: Tema.testo-2;
+        }
+
+        if root.avviso-riprova: Pulsante {
+            x: parent.width - self.width;
+            altezza: 24px;
+            raggio: Tema.raggio-s;
+            testo: "Riprova";
+            largo-min: 72px;
+            corpo-testo: Tema.testo-piccolo;
+            anello: root.fuoco == 3;
+            chiede-fuoco: root.fuoco == 3;
+            tasti-propri: false;
+            premuto => { root.riprova(); }
+        }
+    }
+}

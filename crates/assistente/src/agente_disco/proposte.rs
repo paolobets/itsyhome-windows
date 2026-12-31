@@ -492,6 +492,17 @@ impl Verso {
     }
 }
 
+/// Le altre destinazioni in cui si può spostare tutta una proposta, per una volta: ci sono davvero, stanno sullo stesso volume,
+/// e nessun file è già lì.
+pub fn mete(p: &Proposta, c: &ConfigDisco, intorno: &Intorno) -> Vec<Arrivo> {
+    let verso = |d: &super::config::Destinazione| {
+        let base = componenti(Path::new(&d.percorso)).filter(|_| intorno.presenti.contains(&d.id))?;
+        Some(Verso { arrivo: Arrivo { destinazione: d.id.clone(), cartella: d.percorso.clone() }, base })
+    };
+    let buona = |v: &Verso| p.genere == Genere::Sposta && p.dove.as_ref() != Some(&v.arrivo) && p.file.iter().all(|f| v.va_bene(&f.percorso));
+    c.destinazioni.iter().filter_map(verso).filter(buona).map(|v| v.arrivo).collect()
+}
+
 /// Minuscola e senza punto; vuota se non c'è.
 fn estensione(percorso: &str) -> String {
     Path::new(percorso).extension().and_then(|e| e.to_str()).unwrap_or_default().to_lowercase()
@@ -526,16 +537,18 @@ fn confronta(a: &[&str], b: &[&str]) -> std::cmp::Ordering {
 /// Caratteri che si vedono come uno spazio e per Unicode non lo sono: Braille vuoto, riempitivi Hangul, nota vuota.
 const VUOTI: [char; 6] = ['\u{2800}', '\u{3164}', '\u{FFA0}', '\u{115F}', '\u{1160}', '\u{1D159}'];
 
-/// Il nome di un file da mostrare, dal suo percorso: su una riga, senza i caratteri che cambiano come si legge, e accorciato in
-/// mezzo se è lungo. L'estensione è sempre quella vera. Per agire si usa il percorso, mai questo.
-pub fn nome_a_schermo(p: &str) -> String {
-    let nome = p.rsplit('\\').next().unwrap_or(p);
+/// Un nome su una riga, senza i caratteri che cambiano come si legge; intero.
+pub fn pulisci(nome: &str) -> String {
     // Anche i segni deprecati e quelli delle note a margine, che `testo_pulito` lascia.
     let nome: String = nome.chars().filter(|c| !matches!(c, '\u{206A}'..='\u{206F}' | '\u{FFF9}'..='\u{FFFB}')).collect();
     let nome = testo_pulito(&nome.replace(VUOTI, " "));
-    if nome.is_empty() {
-        return "(nome illeggibile)".into();
-    }
+    if nome.is_empty() { "(nome illeggibile)".into() } else { nome }
+}
+
+/// Il nome di un file da mostrare, dal suo percorso: su una riga, senza i caratteri che cambiano come si legge, e accorciato in
+/// mezzo se è lungo. L'estensione è sempre quella vera. Per agire si usa il percorso, mai questo.
+pub fn nome_a_schermo(p: &str) -> String {
+    let nome = pulisci(p.rsplit('\\').next().unwrap_or(p));
     let caratteri: Vec<char> = nome.chars().collect();
     if caratteri.len() <= NOME_MASSIMO {
         return nome;

@@ -242,7 +242,6 @@ impl Azioni {
     }
 
     /// Finisce il file già cominciato, e non passa agli altri.
-    #[allow(dead_code)] // tolto in I2, Task 8
     pub fn ferma(&self) {
         let _ = self.invio.send(Arrivo::Ferma);
     }

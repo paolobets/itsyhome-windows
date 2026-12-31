@@ -601,7 +601,6 @@ pub(super) fn salva_con(dati: &Path, c: &ConfigDisco, s: &dyn Sistema) -> io::Re
 /// Come [`salva`], qualunque cosa ci sia sul disco: solo dopo che la persona ha scelto di ricominciare. Di una
 /// configurazione che non si capisce tiene prima una copia, e se era `Ferma` anche dell'ultima confermata, se è diversa: può
 /// essere la sola buona. Se una copia non riesce, non sostituisce niente.
-#[allow(dead_code)] // tolto in I2, Task 8
 pub fn sostituisci(dati: &Path, c: &ConfigDisco, s: &dyn Sistema) -> io::Result<()> {
     if matches!(leggi_con(dati, true, s), Lettura::Ferma(..)) && confermata(dati).is_none_or(|prima| prima.config != *c) {
         if let Some(byte) = leggi_riprovando(|| fs::read(dati.join(CONFERMATA)))? {
@@ -682,7 +681,6 @@ pub enum Conferma {
 /// La persona conferma ciò che ha visto, quando la lettura era `Ferma` per [`MotivoFermo::Ridotta`] o
 /// [`MotivoFermo::NonConfermata`]. Vale solo se `disco.json` è identico e i suoi percorsi portano dove portavano. Scrive solo
 /// la confermata.
-#[allow(dead_code)] // tolto in I2, Task 8
 pub fn conferma(dati: &Path, visto: &Visto, s: &dyn Sistema) -> io::Result<Conferma> {
     if let Some(byte) = leggi_riprovando(|| fs::read(dati.join(FILE)))? {
         if let (Lettura::Ferma(_, adesso), Some(nuova)) = confronta(dati, &byte, s) {
@@ -697,7 +695,6 @@ pub fn conferma(dati: &Path, visto: &Visto, s: &dyn Sistema) -> io::Result<Confe
 
 /// La persona rivuole l'ultima configurazione confermata, qualunque cosa ci sia adesso in `disco.json`. Un percorso che
 /// allora portava altrove si riscrive col posto che aveva: si riprende la cartella, non la strada.
-#[allow(dead_code)] // tolto in I2, Task 8
 pub fn torna_indietro(dati: &Path, s: &dyn Sistema) -> io::Result<ConfigDisco> {
     let Confermata { mut config, veri, .. } = confermata(dati).ok_or(io::ErrorKind::InvalidData)?;
     let oggi = veri_di(&mut config, s.luoghi());

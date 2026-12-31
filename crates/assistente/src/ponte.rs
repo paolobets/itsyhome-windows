@@ -3199,6 +3199,9 @@ impl Ponte {
         self.guardiano_voci_cambiate();
         // Un permesso sospende il giro di benvenuto; risolto l'ultimo, il giro torna.
         self.benvenuto_voci_cambiate();
+        // E sospende la pagina Disco: nessun sì, e il secondo va richiesto da capo.
+        #[cfg(windows)]
+        self.disco_voci_cambiate();
     }
 
     /// Da quanti moduli vengono le voci in attesa (la testata della Coda) e il contatore della

@@ -106,6 +106,25 @@ fn pronto(s: &Situazione) -> Result<(), Duration> {
     s.ram_libera.filter(|r| *r >= RAM_MINIMA).map(|_| ()).ok_or(RIGUARDA)
 }
 
+/// Perché un controllo chiesto dalla persona non comincia adesso.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Attesa {
+    /// Ce n'è poca, o non si sa.
+    Memoria { si_sa: bool },
+    /// Un'azione sta finendo.
+    Azione,
+}
+
+/// Le stesse regole di [`mossa`], per dirlo. `None` se nessuno l'ha chiesto, o se niente lo ferma.
+pub fn aspetta(s: &Situazione) -> Option<Attesa> {
+    match s.giro {
+        _ if !s.chiesto => None,
+        Some(GiroInCorso { sospeso: None }) => None,
+        None if s.azione => Some(Attesa::Azione),
+        _ => pronto(s).err().map(|_| Attesa::Memoria { si_sa: s.ram_libera.is_some() }),
+    }
+}
+
 /// Se il PC non serve a nessuno.
 fn tranquillo(s: &Situazione) -> Result<(), Duration> {
     let soglia = Duration::from_secs(u64::from(s.quando.inattivo_minuti) * 60);
@@ -178,6 +197,11 @@ impl Storia {
     /// Segna che un giro non è nemmeno partito, e il posto era libero: si ritenta, ma non subito.
     pub fn non_partito(&mut self, ora: i64) {
         self.tentativo = ora;
+    }
+
+    /// L'ora dell'ultimo andato fino all'esito, in secondi Unix. 0 = mai.
+    pub fn ultimo(&self) -> i64 {
+        self.ultimo
     }
 
     /// Troppi giri di fila finiti male: non si riparte finché la persona non chiede «Controlla ora».

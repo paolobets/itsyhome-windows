@@ -926,7 +926,7 @@ impl Ponte {
             #[cfg(any(windows, test))]
             ("agenda", _) => self.agenda_azione_pagina(azione, riga),
             #[cfg(windows)]
-            ("disco", _) => self.disco_azione(azione),
+            ("disco", _) => self.disco_azione_pagina(azione, riga),
             _ => eprintln!("azione di pagina sconosciuta: {modulo} {azione}"),
         }
     }

@@ -48,6 +48,9 @@ pub mod ritirata;
 #[cfg(windows)]
 pub mod schermo_bloccato;
 pub mod schermo_intero;
+// Esplora file sulla cartella di un file di Disco (I2).
+#[cfg(windows)]
+pub mod esplora;
 // La scelta del file del client di Google (H3, Task 4): solo Windows; nei test c'è solo il tipo, col finto.
 #[cfg(any(windows, test))]
 pub mod scegli_file;

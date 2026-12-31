@@ -20411,40 +20411,309 @@ mod avvisi {
     }
 }
 
-/// La pagina Disco (I2, Task 7), per ora la testata e lo stato: tastiera e Narrator.
+/// La pagina Disco (I2, Task 8), stato per stato, con dati inventati.
 #[cfg(windows)]
-#[test]
-fn pagina_disco_tastiera_e_narrator() {
-    use crate::TipoStatoPaginaUi;
-    use slint::platform::Key;
-    use crate::moduli::disco::{centro, sintesi, Punto, Vista};
-    let (p, eventi) = pannello_comandi("disco", vec![], vec![], vec![]);
-    let scrivi = |v: Vista, stato| {
-        p.set_disco_sintesi(sintesi(&v));
-        p.set_disco_stato(stato);
+mod disco {
+    use super::{etichetta_col_fuoco, pannello_comandi, tasto};
+    use crate::moduli::pagina_disco::{scrivi, Pagina};
+    use crate::ponte::con_disco::tests::stati;
+    use crate::{DiscoPulsanteTipo, DiscoVistaUi, DiscoVoceTipo, Pannello};
+    use i_slint_backend_testing::{AccessibleRole, ElementHandle};
+    use slint::platform::{Key, WindowEvent};
+    use slint::ComponentHandle;
+    use std::cell::RefCell;
+    use std::collections::HashSet;
+    use std::rc::Rc;
+
+    type Eventi = Rc<RefCell<Vec<(String, String)>>>;
+
+    fn passa(ms: u64) {
+        i_slint_backend_testing::mock_elapsed_time(std::time::Duration::from_millis(ms));
         slint::platform::update_timers_and_animations();
-    };
-    // Da impostare: un pulsante solo, quello dello stato.
-    let imposta = Some((crate::moduli::disco::IMPOSTA, "Apri Impostazioni"));
-    scrivi(Vista::default(), centro(TipoStatoPaginaUi::PrimoAvvio, "Disco non è ancora impostato", "Finché non scegli non leggo niente.", imposta));
-    tasto(&p, Key::DownArrow);
-    assert_eq!(etichetta_col_fuoco(&p), "Apri Impostazioni");
-    tasto(&p, Key::Return);
-    assert_eq!(*eventi.borrow(), ["azione-pagina disco disco.imposta"]);
-    eventi.borrow_mut().clear();
-    // Fermo: anche la testata ha il suo. Maiusc+Tab ci va, Tab ne torna.
-    scrivi(Vista { punto: Punto::Fermo, ..Default::default() }, centro(TipoStatoPaginaUi::FuoriServizio, "Non trovo la cartella", "", imposta));
-    tasto(&p, Key::Backtab);
-    assert_eq!(etichetta_col_fuoco(&p), "Controlla ora");
-    tasto(&p, Key::Return);
-    assert_eq!(*eventi.borrow(), ["azione-pagina disco disco.controlla"]);
-    eventi.borrow_mut().clear();
-    tasto(&p, Key::Tab);
-    assert_eq!(etichetta_col_fuoco(&p), "Apri Impostazioni");
-    // Pronto: resta la testata.
-    scrivi(Vista { punto: Punto::Pronto, ..Default::default() }, centro(TipoStatoPaginaUi::Vuoto, "Ancora da controllare", "", None));
-    tasto(&p, Key::Return);
-    assert_eq!(*eventi.borrow(), ["azione-pagina disco disco.controlla"]);
+    }
+
+    fn aperta(pagina: &Pagina) -> (Pannello, Eventi) {
+        let (p, _) = pannello_comandi("disco", vec![], vec![], vec![]);
+        let eventi = Eventi::default();
+        let e = eventi.clone();
+        p.on_azione_pagina(move |_, azione, riga| e.borrow_mut().push((azione.into(), riga.into())));
+        scrivi(&p, pagina);
+        passa(20);
+        passa(1000);
+        (p, eventi)
+    }
+
+    fn stato(nome: &str) -> Pagina {
+        stati().into_iter().find(|(n, _)| *n == nome).unwrap_or_else(|| panic!("nessuno stato «{nome}»")).1
+    }
+
+    fn elementi(p: &Pannello, nome: &str) -> Vec<ElementHandle> {
+        ElementHandle::find_by_accessible_label(p, nome).collect()
+    }
+
+    /// In fondo al dettaglio, con ↓ dai suoi pulsanti: ciò che è fuori vista non ha un posto.
+    fn in_fondo(p: &Pannello) {
+        for _ in 0..12 {
+            tasto(p, Key::Tab);
+            if etichetta_col_fuoco(p) == "No" {
+                break;
+            }
+        }
+        for _ in 0..12 {
+            tasto(p, Key::DownArrow);
+        }
+        passa(50);
+    }
+
+    /// Al più uno, e mai insieme al rosa: nella conferma il solo pulsante forte è quello rosa.
+    #[test]
+    fn un_solo_bianco() {
+        let mut col_bianco = Vec::new();
+        for (nome, pagina) in stati() {
+            let (p, _) = aperta(&pagina);
+            assert!(!p.get_disco_dettaglio().titolo.is_empty() || !p.get_disco_dettaglio().numero.is_empty(), "{nome}: vuota");
+            let tipi: Vec<_> = slint::Model::iter(&p.get_disco_pulsanti()).filter(|b| !b.id.is_empty()).map(|b| b.tipo).collect();
+            let quanti = |t| tipi.iter().filter(|x| **x == t).count();
+            let (bianchi, rosa) = (quanti(DiscoPulsanteTipo::Bianco), quanti(DiscoPulsanteTipo::Rosa));
+            assert!(bianchi + rosa <= 1, "{nome}: {bianchi} bianchi e {rosa} rosa");
+            assert_eq!(rosa == 1, p.get_disco_dettaglio().conferma, "{nome}");
+            // Ciò che è scritto si vede.
+            for b in slint::Model::iter(&p.get_disco_pulsanti()).filter(|b| !b.id.is_empty()) {
+                let detto = if b.narratore.is_empty() { &b.testo } else { &b.narratore };
+                assert!(!elementi(&p, detto).is_empty(), "{nome}: «{detto}» non c'è");
+            }
+            if bianchi == 1 {
+                col_bianco.push(nome);
+            }
+        }
+        for si in ["prima-accensione", "sposta", "installer", "doppioni", "esclusa-mancante", "fermo-manca"] {
+            assert!(col_bianco.contains(&si), "{si}: manca il pulsante bianco: {col_bianco:?}");
+        }
+        for no in ["versioni", "doppioni-tutti-nel-cloud", "in-corso", "fatto", "niente", "fermo-non-confermata"] {
+            assert!(!col_bianco.contains(&no), "{no}");
+        }
+    }
+
+    #[test]
+    fn conferma_fuoco_su_annulla() {
+        for (prima, dopo) in [("installer", "installer-conferma"), ("doppioni", "doppioni-conferma"), ("fermo-manca", "fermo-ricomincia")] {
+            let (p, eventi) = aperta(&stato(prima));
+            // Dalla tastiera, col fuoco sul pulsante che l'ha aperta.
+            for _ in 0..12 {
+                tasto(&p, Key::Tab);
+                if etichetta_col_fuoco(&p).starts_with("Sì") || etichetta_col_fuoco(&p) == "Ricomincia…" {
+                    break;
+                }
+            }
+            scrivi(&p, &stato(dopo));
+            passa(20);
+            assert_eq!(etichetta_col_fuoco(&p), "Annulla", "{dopo}");
+            tasto(&p, Key::Return);
+            assert_eq!(eventi.borrow().last().unwrap().0, "disco.annulla");
+            tasto(&p, Key::RightArrow);
+            assert_ne!(etichetta_col_fuoco(&p), "Annulla");
+            eventi.borrow_mut().clear();
+            tasto(&p, Key::Escape);
+            assert_eq!(eventi.borrow().iter().map(|e| e.0.as_str()).collect::<Vec<_>>(), ["disco.annulla"], "Esc chiude solo lei");
+        }
+    }
+
+    /// Tab passa da ogni comando che si può premere, in ogni stato.
+    #[test]
+    fn tastiera_giro_intero() {
+        for (nome, pagina) in stati() {
+            let (p, eventi) = aperta(&pagina);
+            let mut visti = HashSet::new();
+            for _ in 0..40 {
+                tasto(&p, Key::Tab);
+                visti.insert(etichetta_col_fuoco(&p));
+            }
+            let detto = |t: &str, n: &str| if n.is_empty() { t.to_owned() } else { n.to_owned() };
+            let mut attesi: Vec<String> = pagina.pulsanti.iter().filter(|b| !b.id.is_empty()).map(|b| detto(&b.testo, &b.narratore)).collect();
+            if !pagina.sintesi.azione_testo.is_empty() {
+                attesi.push(detto(&pagina.sintesi.azione_testo, &pagina.sintesi.azione_nome));
+            }
+            attesi.extend(pagina.riprova.then(|| "Riprova".to_owned()));
+            attesi.extend(pagina.righe.get(pagina.scelta).map(|r| r.narratore.to_string()));
+            attesi.extend(pagina.voci.iter().find(|v| v.tipo == DiscoVoceTipo::Scelta && v.scelta).map(|v| v.narratore.to_string()));
+            if pagina.con_filtri {
+                for (testo, n) in [("Proposte", &pagina.n_proposte), ("Fatto", &pagina.n_fatti)] {
+                    attesi.push(if n.is_empty() { testo.into() } else { format!("{testo}, {n}") });
+                }
+            }
+            assert!(!attesi.is_empty() || nome == "fermo-versione-nuova", "{nome}");
+            for a in attesi {
+                assert!(visti.contains(&a), "{nome}: Tab non passa da «{a}»: {visti:?}");
+            }
+            assert!(eventi.borrow().is_empty(), "{nome}: Tab non fa niente");
+        }
+        // Fra le righe e fra le copie si va con le frecce, e Invio dalla riga non dice sì.
+        let (p, eventi) = aperta(&stato("doppioni"));
+        for _ in 0..12 {
+            tasto(&p, Key::Tab);
+            if etichetta_col_fuoco(&p).starts_with("3 copie") {
+                break;
+            }
+        }
+        tasto(&p, Key::DownArrow);
+        tasto(&p, Key::UpArrow);
+        assert_eq!(*eventi.borrow(), [("disco.riga".into(), "p3".into()), ("disco.riga".into(), "p1".into())]);
+        eventi.borrow_mut().clear();
+        tasto(&p, Key::Return);
+        assert!(etichetta_col_fuoco(&p).starts_with(r"Tieni C:\"), "{}", etichetta_col_fuoco(&p));
+        tasto(&p, Key::DownArrow);
+        tasto(&p, Key::Space);
+        assert_eq!(*eventi.borrow(), [("disco.voce".into(), "c1".into())]);
+    }
+
+    #[test]
+    fn narratore_dice_cosa_e_dove() {
+        let c_e = |p: &Pannello, nome: &str| assert!(!elementi(p, nome).is_empty(), "manca «{nome}»");
+        let (p, _) = aperta(&stato("sposta"));
+        for nome in ["Sposta 5 file in Fatture", r"Da C:\Utenti\prova\Download", r"A C:\Utenti\prova\Documenti\Fatture", "5 file in Download, 5 MB", "Cambia la cartella d'arrivo", "Proposte, 4"] {
+            c_e(&p, nome);
+        }
+        c_e(&p, r"fattura-0.pdf, in C:\Utenti\prova\Download, 1 MB");
+        let (p, _) = aperta(&stato("doppioni-nel-cloud"));
+        let scelte: Vec<_> = stato("doppioni-nel-cloud").voci;
+        assert_eq!(scelte.len(), 3);
+        for (i, v) in scelte.iter().enumerate() {
+            if i == 2 {
+                in_fondo(&p);
+            }
+            c_e(&p, &v.narratore);
+            assert!(v.narratore.contains(r"C:\Utenti\prova\"), "{}", v.narratore);
+        }
+        assert!(scelte[2].narratore.contains("isola non la tocca"));
+        let (p, _) = aperta(&stato("fatto-da-controllare"));
+        assert!(elementi(&p, "3 file da controllare").is_empty(), "sono due");
+        c_e(&p, "2 file da controllare");
+        let dette: Vec<_> = stato("fatto-da-controllare").voci.iter().map(|v| v.narratore.to_string()).collect();
+        assert!(dette[0].contains("Programma-2") && !dette[0].contains("Fatta"), "{dette:?}");
+        assert!(dette[1].contains(r"C:\Utenti\prova\Download\recuperato.exe"), "dov'è il mio: {dette:?}");
+    }
+
+    /// Una copia nel cloud, o di cui non si sa: si vede, dice perché, e non risponde a niente.
+    #[test]
+    fn cloud_non_sceglibile() {
+        let pagina = stato("doppioni-nel-cloud");
+        assert!(pagina.dettaglio.testo.contains("isola non la tocca"));
+        let nube = pagina.voci.last().unwrap().clone();
+        assert_eq!((nube.tipo, nube.valore.as_str(), pagina.dettaglio.sceglibili), (DiscoVoceTipo::Nube, "resta lì", 2));
+        let (p, eventi) = aperta(&pagina);
+        in_fondo(&p);
+        let e = elementi(&p, &nube.narratore).remove(0);
+        assert_eq!(e.accessible_role(), Some(AccessibleRole::Text));
+        e.invoke_accessible_default_action();
+        let (pos, lato) = (e.absolute_position(), e.size());
+        clic(&p, pos.x + 8.0, pos.y + lato.height / 2.0);
+        for _ in 0..12 {
+            tasto(&p, Key::Tab);
+            if etichetta_col_fuoco(&p).starts_with(r"Tieni C:\") {
+                break;
+            }
+        }
+        for _ in 0..5 {
+            tasto(&p, Key::DownArrow);
+        }
+        assert!(etichetta_col_fuoco(&p).starts_with(r"Tieni C:\"), "le frecce si fermano prima");
+        assert!(eventi.borrow().is_empty(), "{:?}", eventi.borrow());
+        // Tutte nel cloud: nessun sì.
+        let tutte = stato("doppioni-tutti-nel-cloud");
+        assert!(tutte.voci.len() == 3 && tutte.pulsanti.len() == 2 && tutte.pulsanti.iter().all(|b| b.tipo == DiscoPulsanteTipo::Neutro));
+    }
+
+    fn clic(p: &Pannello, x: f32, y: f32) {
+        use slint::platform::PointerEventButton::Left;
+        let position = slint::LogicalPosition::new(x, y);
+        p.window().dispatch_event(WindowEvent::PointerMoved { position: slint::LogicalPosition::new(x - 1.0, y) });
+        p.window().dispatch_event(WindowEvent::PointerMoved { position });
+        p.window().dispatch_event(WindowEvent::PointerPressed { position, button: Left });
+        p.window().dispatch_event(WindowEvent::PointerReleased { position, button: Left });
+    }
+
+    fn scala(p: &Pannello, scala: f32) {
+        p.window().dispatch_event(WindowEvent::ScaleFactorChanged { scale_factor: scala });
+        p.global::<crate::Tema>().set_scala(scala);
+        p.window().set_size(slint::PhysicalSize::new((820.0 * scala).round() as u32, (340.0 * scala).round() as u32));
+        passa(20);
+    }
+
+    fn riquadri(p: &Pannello, id: &str) -> Vec<(f32, f32, f32, f32)> {
+        let uno = |e: ElementHandle| (e.absolute_position().x, e.absolute_position().y, e.absolute_position().x + e.size().width, e.absolute_position().y + e.size().height);
+        ElementHandle::find_by_element_id(p, id).map(uno).filter(|r| r.2 - r.0 > 0.5).collect()
+    }
+
+    /// In ogni stato, e coi nomi da 200 caratteri, niente si sovrappone e niente esce; l'estensione si legge.
+    #[test]
+    fn nome_di_200_caratteri() {
+        for (nome, pagina) in stati() {
+            for s in [1.0_f32, 1.75] {
+                let (p, _) = aperta(&pagina);
+                scala(&p, s);
+                let dove = format!("{nome} a {s}");
+                let finestra = p.window().size();
+                assert_eq!((finestra.width, finestra.height), ((820.0 * s).round() as u32, (340.0 * s).round() as u32), "{dove}: la prova guarda la misura vera");
+                let dettaglio = riquadri(&p, "ImpiantoDisco::dettaglio-el").remove(0);
+                let corpo = riquadri(&p, "DettaglioDisco::corpo").remove(0);
+                let nomi = pagina.pulsanti.iter().filter(|b| !b.id.is_empty()).map(|b| if b.narratore.is_empty() { &b.testo } else { &b.narratore });
+                let mut bottoni: Vec<_> = nomi
+                    .map(|n| {
+                        let e = elementi(&p, n).into_iter().find(|e| e.accessible_role() == Some(AccessibleRole::Button) && e.absolute_position().y > corpo.1).unwrap();
+                        (e.absolute_position().x, e.absolute_position().y, e.absolute_position().x + e.size().width, e.absolute_position().y + e.size().height)
+                    })
+                    .collect();
+                bottoni.sort_by(|a, b| a.0.total_cmp(&b.0));
+                for b in &bottoni {
+                    assert!(b.0 >= dettaglio.0 && b.2 <= dettaglio.2 && b.3 <= dettaglio.3, "{dove}: un pulsante esce {b:?} {dettaglio:?}");
+                    assert!(corpo.3 <= b.1 + 0.5, "{dove}: il testo sta sotto i pulsanti {corpo:?} {b:?}");
+                }
+                assert!(bottoni.windows(2).all(|w| w[0].2 + 4.0 <= w[1].0), "{dove}: pulsanti uno sull'altro {bottoni:?}");
+                assert!(corpo.3 - corpo.1 >= 40.0, "{dove}: il testo non ha posto {corpo:?}");
+                // Il nome di una riga sta prima del suo valore, senza che lo accorci Slint.
+                let righe = if pagina.vista == DiscoVistaUi::Elenco { pagina.righe.clone() } else { vec![] };
+                for (r, v) in righe.iter().zip(riquadri(&p, "RigaDisco::valore-el")) {
+                    let largo = crate::moduli::misura::larghezza(&r.nome, crate::moduli::misura::Stile::NomeBloccante);
+                    assert!(largo <= v.0 - corpo_riga(&p) - 38.0 - 8.0, "{dove}: «{}» largo {largo}", r.nome);
+                }
+            }
+        }
+        for nome in ["nome-lungo-sposta", "nome-lungo-doppioni", "nome-lungo-versioni"] {
+            let p = stato(nome);
+            assert!(p.dettaglio.titolo.contains('…') && p.dettaglio.titolo.contains(").pdf»"), "{nome}: {}", p.dettaglio.titolo);
+            assert!(p.dettaglio.titolo_intero.contains("planimetrie, tavole di progetto"), "{nome}: intero per chi ascolta");
+        }
+        assert!(stato("nome-lungo-doppioni").righe[0].nome.ends_with(").pdf»"));
+        assert!(stato("nome-lungo-doppioni").righe[0].narratore.contains("condizioni generali di vendita (3).pdf"));
+    }
+
+    fn corpo_riga(p: &Pannello) -> f32 {
+        riquadri(p, "ImpiantoDisco::lista").first().map_or(0.0, |l| l.0)
+    }
+
+    /// Le immagini del rapporto: `FOTO_DISCO=<cartella> cargo test foto_della_pagina_disco -- --ignored`.
+    #[test]
+    #[ignore = "scrive le foto del rapporto: si lancia a mano con FOTO_DISCO"]
+    fn foto_della_pagina_disco() {
+        let Some(cartella) = std::env::var_os("FOTO_DISCO") else { return };
+        super::piattaforma_che_disegna();
+        for (s, suffisso) in [(1.0_f32, "100"), (1.75, "175")] {
+            for (nome, pagina) in stati() {
+                let (p, _) = aperta(&pagina);
+                scala(&p, s);
+                if pagina.dettaglio.conferma {
+                    tasto(&p, Key::Tab);
+                    tasto(&p, Key::Backtab);
+                }
+                passa(1000);
+                let foto = p.window().take_snapshot().expect("il disegno del pannello");
+                assert_eq!(foto.width(), (820.0 * s).round() as u32, "la foto è intera");
+                let byte: Vec<u8> = foto.as_slice().iter().flat_map(|px| [px.r, px.g, px.b, px.a]).collect();
+                let dove = std::path::Path::new(&cartella).join(format!("{nome}-{suffisso}.png"));
+                image::save_buffer(dove, &byte, foto.width(), foto.height(), image::ExtendedColorType::Rgba8).expect("foto scritta");
+            }
+        }
+    }
 }
 
 /// La pagina Agenda (H3, Task 6).

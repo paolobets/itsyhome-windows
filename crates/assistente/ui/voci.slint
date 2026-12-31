@@ -630,3 +630,64 @@ export struct RigaMisuraUi {
     avviso: bool,
     narratore: string,
 }
+
+// ─── La pagina Disco (I2, Task 8) ───────────────────────────────────────────────────────────────
+// Tutto già pronto da `moduli::pagina_disco`: i nomi sono da mostrare, ripuliti. Gli `id` sono numeri e parole di isola,
+// mai un percorso.
+
+// `centro`: una frase con i suoi pulsanti; `corso`: il controllo; `scelta`: un dettaglio su tutta la larghezza.
+export enum DiscoVistaUi { centro, corso, elenco, scelta }
+
+export enum DiscoIconaUi { documento, pacco, copie, strati, nube, cestino, cartella }
+
+export struct DiscoRigaUi {
+    id: string,
+    icona: DiscoIconaUi,
+    nome: string,
+    valore: string,
+    narratore: string,
+}
+
+// `scelta` si può scegliere; `nube` è una copia che resta dov'è; `testo` si legge soltanto.
+export enum DiscoVoceTipo { testo, scelta, nube }
+
+export struct DiscoVoceUi {
+    id: string,
+    tipo: DiscoVoceTipo,
+    testo: string,
+    valore: string,
+    scelta: bool,
+    narratore: string,
+}
+
+// `bianco` e `rosa` sono i sì: mentre un permesso aspetta non rispondono.
+export enum DiscoPulsanteTipo { neutro, bianco, rosa }
+
+export struct DiscoPulsanteUi {
+    id: string,
+    testo: string,
+    narratore: string,
+    tipo: DiscoPulsanteTipo,
+    a-destra: bool,
+}
+
+export struct DiscoDettaglioUi {
+    // Di chi è: torna con ogni azione, che vale solo per lei.
+    chiave: string,
+    // Si aspetta il secondo sì. Il primo pulsante è vuoto: «Annulla» non nasce dove si è appena premuto.
+    conferma: bool,
+    titolo: string,
+    titolo-intero: string,
+    testo: string,
+    da: string,
+    da-intero: string,
+    a: string,
+    a-intero: string,
+    nota: string,
+    // Le prime `sceglibili` voci si scelgono; `voce-scelta` è quella scelta.
+    sceglibili: int,
+    voce-scelta: int,
+    // Il controllo in corso: quanti file, e quanta parte (-1 = non si sa).
+    numero: string,
+    barra: float,
+}

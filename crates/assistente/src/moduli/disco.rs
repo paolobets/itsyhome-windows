@@ -6,15 +6,17 @@
 use disco_protocollo::azioni::{EventoAzione, Motivo};
 use disco_protocollo::Contatori;
 
+use super::pagina_disco::{FERMA_ORDINE, PAUSA, RITIRA};
 use super::{riga, Azione, Riassunto, Tono, R1};
 use crate::agente_disco::azioni::PercheNo;
-use crate::agente_disco::config::{MotivoFermo, Riduzione};
+use crate::agente_disco::config::{Girata, MotivoFermo, Riduzione};
 use crate::agente_disco::processi::NonParte;
-use crate::agente_disco::proposte::{nome_a_schermo, quanto};
+use crate::agente_disco::proposte::{nome_a_schermo, pulisci, quanto};
+use crate::agente_disco::quando::Attesa;
 use crate::agente_disco::registro::{Azione as AzioneDisco, StatoAzione};
 use crate::agente_disco::ErroreDati;
 use crate::sistema::risorse::Spazio;
-use crate::{SintesiUi, StatoPaginaUi, TipoStatoPaginaUi};
+use crate::SintesiUi;
 
 /// «Apri le Impostazioni»: per ora la pagina delle Impostazioni, dal Task 9 la sezione di Disco.
 pub const IMPOSTA: &str = "disco.imposta";
@@ -24,6 +26,8 @@ pub const CONTROLLA: &str = "disco.controlla";
 const DA_IMPOSTARE: &str = "Da impostare";
 const LEGGO: &str = "Leggo le impostazioni";
 const IN_ORDINE: &str = "Tutto in ordine";
+/// Qualcosa non è stato letto: che sia in ordine non lo si sa.
+const NIENTE: &str = "Niente da proporre";
 const FERMO: &str = "Serve una tua scelta";
 
 /// A che punto è il modulo.
@@ -48,10 +52,14 @@ pub struct Vista {
     pub poco: bool,
     /// C'è l'esito di un giro, da quando isola è aperta.
     pub controllato: bool,
+    /// Quel giro ha letto tutto.
+    pub tutto: bool,
     /// C'è un giro in corso; vero se è sospeso.
     pub giro: Option<bool>,
     /// Un'azione approvata non è ancora finita.
     pub azione: bool,
+    /// È approvata, ma non è ancora cominciata: si può ritirare.
+    pub attende: bool,
 }
 
 pub fn quante(n: usize) -> String {
@@ -90,7 +98,7 @@ pub fn riassunto(v: &Vista) -> Riassunto {
             let r = match liberi(v) {
                 Some(liberi) if v.poco => carta(Tono::Guarda, liberi, "Spazio quasi finito"),
                 liberi if v.proposte > 0 => carta(Tono::Calmo, quante(v.proposte), liberi.as_deref().unwrap_or("Da guardare")),
-                _ if v.controllato => sotto(IN_ORDINE),
+                _ if v.controllato => sotto(if v.tutto { IN_ORDINE } else { NIENTE }),
                 // Quello che si sapeva prima di chiudere isola non si tiene: «tutto in ordine» sarebbe un'invenzione.
                 // Da titolo, senza lo spazio, la frase intera non ci sta.
                 _ if v.spazio.is_none() => sotto("Da controllare"),
@@ -111,32 +119,68 @@ fn al_lavoro(r: Riassunto, sec: &str) -> Riassunto {
     Riassunto { tono: Tono::Attivo, sec: riga(sec, false), sec_intera: sec.into(), ..r }
 }
 
-/// La testata della pagina.
+/// La testata della pagina. L'azione è quella che conta adesso: ritirare o fermare un ordine, se c'è; se no il controllo.
 pub fn sintesi(v: &Vista) -> SintesiUi {
     let r = riassunto(v);
-    let controlla = v.punto == Punto::Pronto && v.giro != Some(false) || v.punto == Punto::Fermo;
-    let (id, testo) = if controlla { (CONTROLLA, "Controlla ora") } else { ("", "") };
-    let sotto = match v.punto {
-        Punto::Pronto => liberi(v).filter(|l| *l != r.r1.fatto),
-        Punto::Fermo => Some(FERMO.to_lowercase()),
-        Punto::DaImpostare | Punto::Leggo => None,
+    let (titolo, sotto) = match v.punto {
+        Punto::Pronto => {
+            // Che cosa sta facendo, se fa qualcosa.
+            let fa = match v.giro {
+                _ if v.attende => Some("I file aspettano"),
+                _ if v.azione => Some("Sistemo i file"),
+                Some(false) => Some("Controllo in corso"),
+                Some(true) if v.proposte == 0 => Some("Controllo sospeso"),
+                _ => None,
+            };
+            // Senza proposte, e con spazio, è il titolo.
+            let titolo = fa.filter(|_| v.proposte == 0 && !v.poco).map_or(r.r1.fatto, str::to_owned);
+            let liberi = liberi(v).filter(|l| *l != titolo);
+            let sotto = Some(fa.unwrap_or("Analizza e proponi").to_owned()).filter(|s| *s != titolo);
+            (titolo, liberi.into_iter().chain(sotto).collect::<Vec<_>>().join(" · "))
+        }
+        Punto::Fermo => (r.r1.fatto, FERMO.to_lowercase()),
+        Punto::DaImpostare => ("Disco".into(), "prima di cominciare".into()),
+        Punto::Leggo => ("Disco".into(), String::new()),
     };
+    testata(super::registro::tono_ui(r.tono), &titolo, &sotto, azione_testata(v))
+}
+
+/// La testata di «Fatto». Un ordine dato si ferma o si ritira anche da qui.
+pub fn sintesi_fatto(v: &Vista, gruppi: Option<usize>) -> SintesiUi {
+    let titolo = gruppi.map_or("Fatto".into(), |n| if n == 1 { "1 azione".into() } else { format!("{n} azioni") });
+    testata(super::registro::tono_ui(Tono::Calmo), &titolo, "ultimi 30 giorni", azione_testata(v).filter(|_| v.azione))
+}
+
+fn azione_testata(v: &Vista) -> Option<(&'static str, &'static str, &'static str)> {
+    match v.punto {
+        _ if v.attende => Some((RITIRA, "Annulla", "Annulla l'ordine che aspetta")),
+        _ if v.azione => Some((FERMA_ORDINE, "Ferma", "Ferma dopo il file in corso")),
+        // Il controllo ha i suoi pulsanti nella pagina.
+        Punto::Pronto if v.giro == Some(true) && v.proposte == 0 => None,
+        Punto::Pronto if v.giro == Some(false) => (v.proposte > 0).then_some((PAUSA, "Pausa", "Sospendi il controllo")),
+        Punto::Pronto | Punto::Fermo => Some((CONTROLLA, "Controlla ora", "")),
+        Punto::DaImpostare | Punto::Leggo => None,
+    }
+}
+
+fn testata(tono: crate::TonoModuloUi, titolo: &str, sotto: &str, azione: Option<(&str, &str, &str)>) -> SintesiUi {
+    let (id, testo, nome) = azione.unwrap_or_default();
     SintesiUi {
-        tono: super::registro::tono_ui(r.tono),
-        titolo: r.r1.fatto.into(),
-        sotto: sotto.map(|s| format!("· {s}")).unwrap_or_default().into(),
+        tono,
+        titolo: titolo.into(),
+        sotto: if sotto.is_empty() { Default::default() } else { format!("· {sotto}").into() },
         azione_id: id.into(),
         azione_testo: testo.into(),
+        azione_nome: nome.into(),
         // Mai l'`Image` vuota: non è uguale a se stessa.
         azione_icona: crate::pannello::icona("nessuna"),
         ..Default::default()
     }
 }
 
-/// Una frase al centro della pagina, con al più un pulsante.
-pub fn centro(tipo: TipoStatoPaginaUi, frase: &str, sotto: &str, azione: Option<(&str, &str)>) -> StatoPaginaUi {
-    let (id, testo) = azione.unwrap_or_default();
-    StatoPaginaUi { tipo, frase: frase.into(), sotto: sotto.into(), azione_id: id.into(), azione_testo: testo.into(), ..Default::default() }
+/// Un percorso intero da mostrare, senza i caratteri che cambiano come si legge.
+pub fn percorso_pulito(p: &str) -> String {
+    p.split('\\').map(|parte| if parte.is_empty() { String::new() } else { pulisci(parte) }).collect::<Vec<_>>().join("\\")
 }
 
 /// Quanti file il giro non ha letto. I due numeri non si sommano: una cartella persa per strada conta in tutti e due.
@@ -164,30 +208,74 @@ pub fn visto(completo: bool, doppioni: usize, c: &Contatori, cartelle_saltate: &
     frasi.join(" ")
 }
 
-/// Perché il modulo è fermo: la frase, e che cosa vuol dire.
-pub fn perche_fermo(m: &MotivoFermo) -> (String, String) {
+fn ridotta(r: &Riduzione) -> String {
     let nome = |p: &str| nome_a_schermo(p);
-    let ridotta = |r: &Riduzione| match r {
+    let girata = |tipo: &str, g: &Girata| format!("La cartella {tipo} «{}» ora porta in un altro posto", nome(&g.percorso));
+    match r {
         Riduzione::EsclusaTolta(p) => format!("La cartella «{}» non è più fra quelle escluse", nome(p)),
         Riduzione::CloudTolto(p) => format!("La cartella «{}» non è più segnata come nel cloud", nome(p)),
-        Riduzione::EsclusaAltrove(g) => format!("La cartella esclusa «{}» ora porta in un altro posto", nome(&g.percorso)),
-        Riduzione::CloudAltrove(g) => format!("La cartella nel cloud «{}» ora porta in un altro posto", nome(&g.percorso)),
+        Riduzione::EsclusaAltrove(g) => girata("esclusa", g),
+        Riduzione::CloudAltrove(g) => girata("nel cloud", g),
         Riduzione::GuardataAggiunta(p) => format!("C'è una cartella in più da guardare: «{}»", nome(p)),
-        Riduzione::DestinazioneNuova { nome: n, .. } => format!("C'è una destinazione nuova: «{}»", nome(n)),
-        Riduzione::DestinazioneCambiata { nome: n, .. } => format!("La destinazione «{}» è cambiata", nome(n)),
-        Riduzione::MenoCopie { .. } => "Le copie da tenere sono di meno".into(),
+        Riduzione::DestinazioneNuova { nome: n, percorso } => format!("C'è una destinazione nuova: «{}», in «{}»", pulisci(n), percorso_pulito(percorso)),
+        Riduzione::DestinazioneCambiata { nome: n, percorso } => format!("La destinazione «{}» è cambiata: adesso è «{}»", pulisci(n), percorso_pulito(percorso)),
+        Riduzione::MenoCopie { erano, sono } => format!("Le copie da tenere sono di meno: erano {erano}, ora {sono}"),
+    }
+}
+
+/// Quale cartella è, per intero: due possono avere lo stesso nome. Se porta altrove, dove portava, se si sa, e dove porta.
+fn dove_porta(r: &Riduzione) -> String {
+    let g = match r {
+        Riduzione::EsclusaAltrove(g) | Riduzione::CloudAltrove(g) => g,
+        Riduzione::EsclusaTolta(p) | Riduzione::CloudTolto(p) | Riduzione::GuardataAggiunta(p) => return format!("È «{}». ", percorso_pulito(p)),
+        _ => return String::new(),
     };
+    let adesso = percorso_pulito(&g.porta);
+    match g.portava.as_deref() {
+        Some(p) => format!("Prima portava in «{}», adesso in «{adesso}». ", percorso_pulito(p)),
+        None => format!("Adesso porta in «{adesso}». "),
+    }
+}
+
+/// Ciò a cui si direbbe di sì con «Confermo», tutto. Vuoto se basta la frase di [`perche_fermo`].
+pub fn che_cosa_e_cambiato(m: &MotivoFermo) -> Vec<String> {
+    match m {
+        MotivoFermo::Ridotta(r) if r.len() > 1 => r.iter().map(|r| format!("{}. {}", ridotta(r), dove_porta(r)).trim_end().to_owned()).collect(),
+        MotivoFermo::NonConfermata(c) => {
+            let voci = |titolo: &str, percorsi: &[String]| {
+                let elenco = if percorsi.is_empty() { "nessuna".into() } else { percorsi.iter().map(|p| percorso_pulito(p)).collect::<Vec<_>>().join(", ") };
+                format!("{titolo}: {elenco}.")
+            };
+            let mete: Vec<String> = c.destinazioni.iter().map(|d| d.percorso.clone()).collect();
+            vec![
+                voci("Cartelle da guardare", &c.guarda),
+                voci("Cartelle escluse", &c.escluse),
+                voci("Cartelle nel cloud", &c.cloud),
+                voci("Destinazioni", &mete),
+                format!("Copie da tenere: {}.", c.copie),
+            ]
+        }
+        _ => Vec::new(),
+    }
+}
+
+/// Perché il modulo è fermo: la frase, e che cosa vuol dire.
+pub fn perche_fermo(m: &MotivoFermo) -> (String, String) {
     let (frase, sotto) = match m {
         MotivoFermo::Manca => ("Non trovo più le impostazioni di Disco".into(), "Finché non le rifai non controllo niente."),
         MotivoFermo::Illeggibile => ("Le impostazioni di Disco non si leggono".into(), "Finché non si leggono non controllo niente."),
         MotivoFermo::VersioneNuova => ("Le impostazioni di Disco sono di una versione più nuova di isola".into(), "Aggiorna isola: fino ad allora non controllo niente."),
         MotivoFermo::Ridotta(r) => (
-            r.first().map_or_else(|| "Le impostazioni di Disco sono cambiate".into(), ridotta),
+            match &r[..] {
+                [una] => ridotta(una),
+                _ => "Le impostazioni di Disco sono cambiate".into(),
+            },
             "Non l'hai cambiato da isola: finché non confermi non controllo niente.",
         ),
         MotivoFermo::NonConfermata(_) => ("Non so se le impostazioni di Disco sono ancora quelle scelte da te".into(), "Finché non le confermi non controllo niente."),
     };
-    (frase, sotto.into())
+    let dove = if let MotivoFermo::Ridotta(r) = m { if let [una] = &r[..] { dove_porta(una) } else { String::new() } } else { String::new() };
+    (frase, dove + sotto)
 }
 
 /// Quale cartella delle impostazioni ha fermato il giro.
@@ -243,7 +331,8 @@ pub fn perche(m: Motivo) -> &'static str {
 
 /// Com'è andata con un file, per la persona. `None` = non è ancora finita.
 pub fn com_e_andata(a: &AzioneDisco, evento: Option<&EventoAzione>) -> Option<String> {
-    let altrove = a.ora_in.as_deref();
+    let altrove = a.ora_in.as_deref().map(percorso_pulito);
+    let altrove = altrove.as_deref();
     let dove = |p: &str| format!("Adesso è in «{p}».");
     Some(match a.stato {
         StatoAzione::Cominciata | StatoAzione::Toccata => return None,
@@ -270,8 +359,8 @@ pub fn com_e_andata(a: &AzioneDisco, evento: Option<&EventoAzione>) -> Option<St
         StatoAzione::NonSiSa => match altrove {
             // Si stava rimettendo a posto: `ora_in` è dov'era prima.
             Some(p) => {
-                let forse = a.mosso_in.as_ref().filter(|m| **m != a.da).map(|m| format!(" Potrebbe essere in «{m}».")).unwrap_or_default();
-                format!("Non so se è tornato a posto: era in «{p}», doveva tornare in «{}».{forse} Guarda in questi posti.", a.da)
+                let forse = a.mosso_in.as_ref().filter(|m| **m != a.da).map(|m| format!(" Potrebbe essere in «{}».", percorso_pulito(m))).unwrap_or_default();
+                format!("Non so se è tornato a posto: era in «{p}», doveva tornare in «{}».{forse} Guarda in questi posti.", percorso_pulito(&a.da))
             }
             None => "Non so com'è finita: controlla se il file c'è ancora.".into(),
         },
@@ -295,6 +384,26 @@ pub const NON_RIMESSO: &str = "Non l'ho rimesso a posto: mi sono interrotto prim
 /// Il registro non si scrive: mai «fatta».
 pub const NON_SI_SCRIVE: &str = "Non riesco a scrivere nel registro com'è andata. Riprovo da solo.";
 pub const RICEVUTA_NON_SI_LEGGE: &str = "Non riesco ancora a sapere com'è andata. Riprovo da solo.";
+/// Le impostazioni che si volevano confermare non sono più quelle che si vedevano.
+pub const IMPOSTAZIONI_CAMBIATE: &str = "Nel frattempo le impostazioni sono cambiate: non ho scritto niente. Guarda di nuovo.";
+pub const IMPOSTAZIONI_NON_SCRITTE: &str = "Non sono riuscito a scrivere le impostazioni: riprova.";
+pub const PRIMA_NON_C_E: &str = "Quelle di prima non le ho più: puoi ricominciare.";
+/// «Vedi i file».
+pub const NON_SI_APRE: &str = "Non sono riuscito ad aprire la cartella: forse il file non c'è più.";
+/// Un permesso di Claude passa davanti.
+pub const PERMESSO_PRIMA: &str = "Claude aspetta un permesso: prima rispondi a quello.";
+/// «No», «Più tardi», «Va bene così» valgono finché isola è aperta.
+pub const RISPOSTA_NON_SCRITTA: &str = "Non riesco a segnarmi la risposta: chiudendo isola la dimentico.";
+
+/// Perché «Controlla ora» non comincia.
+pub fn perche_aspetta(a: Attesa) -> &'static str {
+    match a {
+        Attesa::Memoria { si_sa: true } => "Aspetto che si liberi memoria: poi comincio da solo.",
+        Attesa::Memoria { si_sa: false } => "Non riesco a sapere quanta memoria è libera: riprovo da solo.",
+        Attesa::Azione => "Prima finisco di sistemare i file, poi controllo.",
+    }
+}
+
 /// Fra il controllo e il sì è cambiato qualcosa.
 pub const CAMBIATA: &str = "Nel frattempo qualcosa è cambiato: non ho toccato niente. Guarda di nuovo le proposte.";
 
@@ -350,7 +459,7 @@ mod tests {
     const GB: u64 = 1 << 30;
 
     fn pronto() -> Vista {
-        Vista { punto: Punto::Pronto, spazio: Some(Spazio { libero: 92 * GB, totale: 500 * GB }), controllato: true, ..Default::default() }
+        Vista { punto: Punto::Pronto, spazio: Some(Spazio { libero: 92 * GB, totale: 500 * GB }), controllato: true, tutto: true, ..Default::default() }
     }
 
     fn carta(v: &Vista) -> (Tono, String, String) {
@@ -370,6 +479,8 @@ mod tests {
             (Vista { proposte: 4, ..pronto() }, Tono::Calmo, "4 proposte", "92 GB liberi"),
             (Vista { proposte: 1, ..pronto() }, Tono::Calmo, "1 proposta", "92 GB liberi"),
             (pronto(), Tono::Calmo, "92 GB", "Tutto in ordine"),
+            // m5: ha letto solo in parte.
+            (Vista { tutto: false, ..pronto() }, Tono::Calmo, "92 GB", "Niente da proporre"),
             (poco, Tono::Guarda, "41 GB liberi", "Spazio quasi finito"),
             (Vista { proposte: 4, giro: Some(false), ..poco }, Tono::Guarda, "41 GB liberi", "Spazio quasi finito"),
             (Vista { controllato: false, ..pronto() }, Tono::Calmo, "92 GB", "Ancora da controllare"),

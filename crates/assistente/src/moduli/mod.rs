@@ -35,6 +35,9 @@ pub mod pagina_agenda;
 pub mod pagina_agenti;
 pub mod pagina_casa;
 pub mod pagina_collegamenti;
+// Disco esiste solo su Windows (I2).
+#[cfg(windows)]
+pub mod pagina_disco;
 pub mod pagina_pc;
 pub mod panoramica;
 pub mod pc;
