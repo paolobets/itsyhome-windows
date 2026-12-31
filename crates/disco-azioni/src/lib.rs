@@ -2,6 +2,7 @@
 //! file dell'utente, e gira in un processo a parte. Ogni dubbio si risolve non toccando il file.
 //!
 //! - [`ciclo`]: legge un ordine, riferisce ed esce;
+//! - `ricevuta`: com'è andato ogni file, scritto sul disco prima di dirlo;
 //! - `azioni`: un file alla volta, dai controlli all'esito;
 //! - `controlli`: tutto ciò che si ricontrolla prima di toccare un file, con le regole di `disco`;
 //! - `luogo`: in quali cartelle si può agire; in sola lettura, lo usa anche isola;
@@ -21,6 +22,8 @@ mod cestino;
 mod controlli;
 #[cfg(windows)]
 pub mod luogo;
+#[cfg(windows)]
+mod ricevuta;
 #[cfg(windows)]
 mod shell;
 #[cfg(windows)]

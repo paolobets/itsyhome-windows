@@ -6,7 +6,7 @@
 //! conferma invece si aspetta al più [`ATTESA`]: poi il file resta com'è, lo si dice e si esce senza passare al successivo.
 //!
 //! Finché lavora tiene un suo file di blocco nella cartella dei dati di isola: se isola si chiude e si riapre, sa che c'è
-//! ancora. È il solo file che scrive lì. Se non lo può prendere rifiuta tutto.
+//! ancora. Lì scrive anche la ricevuta degli esiti, prima di dirli. Se una delle due non si può scrivere rifiuta tutto.
 
 use std::io::{self, BufRead, Write};
 #[cfg(windows)]
@@ -25,8 +25,11 @@ use disco::motore::prossima;
 use disco::perimetro::{componenti, risolto};
 #[cfg(windows)]
 use disco::sistema::{percorso_risolto, unita_fissa};
-use disco_protocollo::azioni::{ordine_da_riga, riga_da_evento_azione, risposta_da_riga, EventoAzione, Motivo, Ordine, Risposta};
+use disco_protocollo::azioni::{incarico_da_riga, riga_da_evento_azione, risposta_da_riga, EventoAzione, Incarico, Motivo, Ordine, Risposta};
 use disco_protocollo::VERSIONE;
+
+#[cfg(windows)]
+use crate::ricevuta::Esiti;
 
 const FINITO: i32 = 0;
 const GUASTO: i32 = 1;
@@ -42,27 +45,46 @@ const ATTESA: Duration = Duration::from_secs(60);
 /// Esegue un ordine e dà il codice d'uscita. Va chiamata una volta sola, dal thread principale di un processo che non fa
 /// altro. Chi chiama esca subito dopo: chi legge lo stdin è ancora lì.
 pub fn esegui(ingresso: impl BufRead + Send + 'static, uscita: impl Write) -> i32 {
-    // Non `eprintln!`: se lo stderr è chiuso andrebbe in panico anche lui.
-    std::panic::set_hook(Box::new(|_| drop(writeln!(io::stderr(), "{PANICO}"))));
+    panico_senza_messaggio();
     esegui_con(ingresso, uscita, ATTESA, lavoro)
 }
 
+/// Come [`esegui`], ma senza cartelle di sistema da evitare e senza guardare sopra `base`: ogni cartella temporanea sta in
+/// `AppData`. Solo per `examples/azioni.rs`: una prova di `disco` controlla che non la usi nessun altro.
 #[cfg(windows)]
-fn lavoro(ordine: &Ordine, canale: &mut Canale<'_>) -> bool {
-    da_solo(ordine, canale, |canale| crate::azioni::esegui(ordine, &crate::controlli::Ambiente::vero(), canale))
+#[doc(hidden)]
+pub fn esegui_in_prova(ingresso: impl BufRead + Send + 'static, uscita: impl Write, base: std::path::PathBuf) -> i32 {
+    panico_senza_messaggio();
+    esegui_con(ingresso, uscita, ATTESA, |i, canale| {
+        da_solo(i, canale, |canale| crate::azioni::esegui(&i.ordine, &crate::controlli::Ambiente::di_prova(base), canale))
+    })
 }
 
-/// Fa `lavora` tenendo il blocco; se non lo può prendere rifiuta tutto, senza toccare niente.
+fn panico_senza_messaggio() {
+    // Non `eprintln!`: se lo stderr è chiuso andrebbe in panico anche lui.
+    std::panic::set_hook(Box::new(|_| drop(writeln!(io::stderr(), "{PANICO}"))));
+}
+
 #[cfg(windows)]
-fn da_solo(ordine: &Ordine, canale: &mut Canale<'_>, lavora: impl FnOnce(&mut Canale<'_>) -> bool) -> bool {
-    let dati = match ordine {
+fn lavoro(i: &Incarico, canale: &mut Canale<'_>) -> bool {
+    da_solo(i, canale, |canale| crate::azioni::esegui(&i.ordine, &crate::controlli::Ambiente::vero(), canale))
+}
+
+/// Fa `lavora` tenendo il blocco, e con la ricevuta aperta; se manca uno dei due rifiuta tutto, senza toccare niente.
+#[cfg(windows)]
+fn da_solo(i: &Incarico, canale: &mut Canale<'_>, lavora: impl FnOnce(&mut Canale<'_>) -> bool) -> bool {
+    let dati = match &i.ordine {
         Ordine::Cestina { lotto, .. } | Ordine::Sposta { lotto, .. } => &lotto.perimetro.dati,
         Ordine::Rimetti { perimetro, .. } => &perimetro.dati,
     };
-    match blocco(Path::new(dati)) {
-        Some(_blocco) => lavora(canale),
-        None => canale.avanti() && canale.rifiuta_da(0, quanti(ordine), Motivo::NonRiuscito),
-    }
+    let dati = Path::new(dati);
+    let aperti = blocco(dati).and_then(|b| Some((b, Esiti::apri(dati, i.id).ok()?)));
+    let Some((_blocco, mut esiti)) = aperti else {
+        return canale.avanti() && canale.rifiuta_da(0, quanti(&i.ordine), Motivo::NonRiuscito);
+    };
+    // Se non si scrive si va avanti: il file si è già mosso, e lo si dice almeno a isola.
+    canale.annota(move |e| drop(esiti.scrivi(e)));
+    lavora(canale)
 }
 
 /// Il blocco, se la cartella è su un'unità fissa e scritta per dove porta davvero, come la vuole il motore. `None` anche se ce
@@ -80,8 +102,8 @@ fn blocco(dati: &Path) -> Option<Blocco> {
 
 /// Fuori da Windows non si tocca niente.
 #[cfg(not(windows))]
-fn lavoro(ordine: &Ordine, canale: &mut Canale<'_>) -> bool {
-    canale.avanti() && canale.rifiuta_da(0, quanti(ordine), Motivo::NonRiuscito)
+fn lavoro(i: &Incarico, canale: &mut Canale<'_>) -> bool {
+    canale.avanti() && canale.rifiuta_da(0, quanti(&i.ordine), Motivo::NonRiuscito)
 }
 
 /// Quante voci ha l'ordine.
@@ -92,12 +114,17 @@ fn quanti(ordine: &Ordine) -> usize {
     }
 }
 
+/// Dove si scrive un esito prima di dirlo.
+type Annota = Box<dyn FnMut(&EventoAzione)>;
+
 /// Lo stdout, e se si può cominciare un altro file.
 pub(crate) struct Canale<'a> {
     dove: &'a mut dyn Write,
     /// Le conferme arrivate, dallo stdin.
     #[cfg_attr(not(windows), allow(dead_code))]
     conferme: mpsc::Receiver<u32>,
+    /// Riceve ogni esito prima dello stdout, anche se non legge più nessuno.
+    ricevuta: Option<Annota>,
     /// Lo stdin si è chiuso: isola non c'è più.
     chiuso: Arc<AtomicBool>,
     /// Non legge più nessuno.
@@ -121,11 +148,19 @@ pub(crate) enum Attesa {
 
 impl<'a> Canale<'a> {
     pub fn nuovo(dove: &'a mut dyn Write, chiuso: Arc<AtomicBool>, conferme: mpsc::Receiver<u32>, attesa: Duration) -> Self {
-        Self { dove, conferme, chiuso, rotto: false, attesa }
+        Self { dove, conferme, ricevuta: None, chiuso, rotto: false, attesa }
+    }
+
+    #[cfg(windows)]
+    fn annota(&mut self, ricevuta: impl FnMut(&EventoAzione) + 'static) {
+        self.ricevuta = Some(Box::new(ricevuta));
     }
 
     /// Una riga intera, scritta in una volta e svuotata. `false` = non legge nessuno.
     pub fn scrivi(&mut self, e: &EventoAzione) -> bool {
+        if let (EventoAzione::Fatto { .. } | EventoAzione::Rifiutato { .. }, Some(ricevuta)) = (e, &mut self.ricevuta) {
+            ricevuta(e);
+        }
         if !self.rotto {
             let mut riga = riga_da_evento_azione(e);
             riga.push('\n');
@@ -167,7 +202,7 @@ impl<'a> Canale<'a> {
 }
 
 /// `lavoro` esegue l'ordine e dice se è arrivato in fondo.
-pub(crate) fn esegui_con(ingresso: impl BufRead + Send + 'static, mut uscita: impl Write, attesa: Duration, lavoro: impl FnOnce(&Ordine, &mut Canale<'_>) -> bool) -> i32 {
+pub(crate) fn esegui_con(ingresso: impl BufRead + Send + 'static, mut uscita: impl Write, attesa: Duration, lavoro: impl FnOnce(&Incarico, &mut Canale<'_>) -> bool) -> i32 {
     let chiuso = Arc::new(AtomicBool::new(false));
     let (conferma, conferme) = mpsc::channel();
     let mut canale = Canale::nuovo(&mut uscita, chiuso.clone(), conferme, attesa);
@@ -201,11 +236,11 @@ impl Drop for Chiusura<'_> {
 
 /// Manda l'ordine, `None` se non è valido, e poi le conferme finché lo stdin non si chiude. Tutto il resto, anche un secondo
 /// ordine, si ignora.
-fn ascolta(mut ingresso: impl BufRead, manda: &mpsc::Sender<Option<Ordine>>, conferma: &mpsc::Sender<u32>, chiuso: &AtomicBool) {
+fn ascolta(mut ingresso: impl BufRead, manda: &mpsc::Sender<Option<Incarico>>, conferma: &mpsc::Sender<u32>, chiuso: &AtomicBool) {
     let _chiuso = Chiusura(chiuso);
     let mut riga = Vec::new();
     let Some(letta) = prossima(&mut ingresso, &mut riga) else { return };
-    let ordine = letta.and_then(ordine_da_riga).ok();
+    let ordine = letta.and_then(incarico_da_riga).ok();
     if manda.send(ordine).is_err() {
         return;
     }
@@ -219,7 +254,9 @@ fn ascolta(mut ingresso: impl BufRead, manda: &mpsc::Sender<Option<Ordine>>, con
 #[cfg(test)]
 mod tests {
     use super::*;
-    use disco_protocollo::azioni::{evento_azione_da_riga, riga_da_risposta, riga_da_ordine, Risposta, DaRimettere};
+    use disco_protocollo::azioni::{evento_azione_da_riga, riga_da_incarico, riga_da_risposta, DaRimettere, Risposta};
+    #[cfg(windows)]
+    use disco_protocollo::azioni::{ricevuta_da_riga, Ricevuta, RICEVUTA};
     #[cfg(windows)]
     use disco_protocollo::Codice;
     use disco_protocollo::Richiesta;
@@ -251,7 +288,7 @@ mod tests {
     fn due_voci() -> String {
         let voce = DaRimettere { ora_in: "segreto".into(), era_in: "segreto".into(), byte: 1, impronta: String::new(), nel_cestino: true };
         let perimetro = Richiesta { radici: vec![], escluse: vec![], dati: String::new(), minimo_byte: 0, cloud: vec![], parole_versione: vec![], ore_recente: 24, scaricati: vec![] };
-        riga_da_ordine(&Ordine::Rimetti { voci: vec![voce; 2], perimetro }) + "\n"
+        riga_da_incarico(&Incarico { id: 41, ordine: Ordine::Rimetti { voci: vec![voce; 2], perimetro } }) + "\n"
     }
 
     fn eventi(uscita: &[u8]) -> Vec<EventoAzione> {
@@ -264,9 +301,90 @@ mod tests {
     fn un_ordine_poi_esce() {
         let (_aperto, ingresso) = aperto(&(due_voci() + &due_voci()));
         let mut uscita = Vec::new();
-        let codice = esegui_con(ingresso, &mut uscita, ATTESA, |o, c| c.rifiuta_da(0, quanti(o), Motivo::NonRiuscito));
+        let codice = esegui_con(ingresso, &mut uscita, ATTESA, |i, c| c.rifiuta_da(0, quanti(&i.ordine), Motivo::NonRiuscito));
         let no = |indice| EventoAzione::Rifiutato { indice, motivo: Motivo::NonRiuscito, ora_in: None, impronta: None, byte: None, perso: false };
         assert_eq!((codice, eventi(&uscita)), (0, vec![PRONTO, no(0), no(1), EventoAzione::Finito]));
+    }
+
+    #[cfg(windows)]
+    fn con_dati(dati: &Path) -> String {
+        let Ok(Incarico { id, ordine: Ordine::Rimetti { voci, mut perimetro } }) = incarico_da_riga(due_voci().trim_end()) else { panic!() };
+        perimetro.dati = dati.to_str().unwrap().to_owned();
+        riga_da_incarico(&Incarico { id, ordine: Ordine::Rimetti { voci, perimetro } }) + "\n"
+    }
+
+    #[cfg(windows)]
+    fn ricevuta(dati: &Path) -> Vec<Ricevuta> {
+        let testo = std::fs::read_to_string(dati.join(RICEVUTA)).unwrap();
+        testo.lines().filter_map(|r| ricevuta_da_riga(r).ok()).collect()
+    }
+
+    /// Ogni esito è già sul disco quando esce sullo stdout, e ci arriva anche se non legge più nessuno.
+    #[cfg(windows)]
+    #[test]
+    fn ricevuta_prima_dello_stdout() {
+        /// Uno stdout che a ogni esito guarda la ricevuta, o rotto dopo la prima riga.
+        struct Guarda(PathBuf, bool, usize);
+        impl Write for Guarda {
+            fn write(&mut self, b: &[u8]) -> io::Result<usize> {
+                match evento_azione_da_riga(std::str::from_utf8(b).unwrap()).unwrap() {
+                    EventoAzione::Pronto { .. } | EventoAzione::Comincio { .. } | EventoAzione::Finito => {}
+                    _ if self.1 => return Err(io::ErrorKind::BrokenPipe.into()),
+                    e => {
+                        self.2 += 1;
+                        let scritte = ricevuta(&self.0);
+                        assert_eq!((scritte.len(), scritte.last()), (self.2, Some(&Ricevuta { ordine: 41, evento: e })));
+                    }
+                }
+                Ok(b.len())
+            }
+            fn flush(&mut self) -> io::Result<()> {
+                Ok(())
+            }
+        }
+        for rotto in [false, true] {
+            let t = tempfile::tempdir().unwrap();
+            let qui = risolto(percorso_risolto(t.path()).unwrap()).unwrap().0;
+            // Una riga di prima rimasta a metà: la nuova non si attacca.
+            std::fs::write(qui.join(RICEVUTA), "{\"ordine\":4").unwrap();
+            let (_aperto, ingresso) = aperto(&con_dati(&qui));
+            let fatto = EventoAzione::Fatto { indice: 0, ora_in: "là".into(), impronta: "f00d".into() };
+            let codice = esegui_con(ingresso, Guarda(qui.clone(), rotto, 0), ATTESA, |i, c| {
+                da_solo(i, c, |c| {
+                    c.scrivi(&EventoAzione::Comincio { indice: 1, impronta: None });
+                    c.scrivi(&fatto);
+                    c.rifiuta_da(1, 2, Motivo::InUso)
+                })
+            });
+            assert_eq!(codice, i32::from(rotto));
+            let scritte: Vec<_> = ricevuta(&qui).into_iter().map(|r| r.evento).collect();
+            let no = EventoAzione::Rifiutato { indice: 1, motivo: Motivo::InUso, ora_in: None, impronta: None, byte: None, perso: false };
+            // Con lo stdout rotto ciò che è già successo si scrive lo stesso.
+            assert_eq!(scritte, [fatto, no]);
+        }
+    }
+
+    /// Dove non si può scrivere la ricevuta non si comincia; attraverso un collegamento nemmeno.
+    #[cfg(windows)]
+    #[test]
+    fn senza_ricevuta_non_si_comincia() {
+        for come in ["cartella", "collegamento fisico"] {
+            let t = tempfile::tempdir().unwrap();
+            let qui = risolto(percorso_risolto(t.path()).unwrap()).unwrap().0;
+            if come == "cartella" {
+                std::fs::create_dir(qui.join(RICEVUTA)).unwrap();
+            } else {
+                std::fs::write(qui.join("altro"), "di qualcuno").unwrap();
+                std::fs::hard_link(qui.join("altro"), qui.join(RICEVUTA)).unwrap();
+            }
+            let (_aperto, ingresso) = aperto(&con_dati(&qui));
+            let mut uscita = Vec::new();
+            assert_eq!(esegui_con(ingresso, &mut uscita, ATTESA, |i, c| da_solo(i, c, |_| panic!("cominciato"))), 0);
+            assert!(matches!(eventi(&uscita)[..], [_, EventoAzione::Rifiutato { indice: 0, .. }, EventoAzione::Rifiutato { indice: 1, .. }, EventoAzione::Finito]), "{come}");
+            if come != "cartella" {
+                assert_eq!(std::fs::read_to_string(qui.join("altro")).unwrap(), "di qualcuno");
+            }
+        }
     }
 
     /// Un altro processo delle azioni ancora vivo, o una cartella che non va: non si tocca niente.
@@ -276,9 +394,7 @@ mod tests {
         let t = tempfile::tempdir().unwrap();
         let qui = risolto(percorso_risolto(t.path()).unwrap()).unwrap().0;
         let con = |dati: &Path| {
-            let Ok(Ordine::Rimetti { voci, mut perimetro }) = ordine_da_riga(due_voci().trim_end()) else { panic!() };
-            perimetro.dati = dati.to_str().unwrap().to_owned();
-            let (_aperto, ingresso) = aperto(&(riga_da_ordine(&Ordine::Rimetti { voci, perimetro }) + "\n"));
+            let (_aperto, ingresso) = aperto(&con_dati(dati));
             let (mut uscita, mut lavorato) = (Vec::new(), false);
             let codice = esegui_con(ingresso, &mut uscita, ATTESA, |o, c| {
                 da_solo(o, c, |_| {

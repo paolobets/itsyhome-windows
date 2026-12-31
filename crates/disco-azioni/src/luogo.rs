@@ -39,11 +39,21 @@ pub struct Luoghi {
 
 impl Luoghi {
     pub fn veri() -> Self {
+        Self::con(altre_appdata(profili(), sistema::percorso_risolto).map(|altre| cartelle_di_sistema().into_iter().chain(altre).collect()), Box::new(sistema::esiste))
+    }
+
+    /// Per le prove col processo vero: nessuna cartella di sistema, e fuori da `base` non si guarda niente.
+    pub(crate) fn di_prova(base: PathBuf) -> Self {
+        let esiste: Domanda<Path, io::Result<bool>> = Box::new(move |p| if p.starts_with(&base) { sistema::esiste(p) } else { Ok(base.starts_with(p)) });
+        Self { onedrive: OneDrive::default, ..Self::con(Ok(vec![]), esiste) }
+    }
+
+    fn con(cartelle: Result<Vec<PathBuf>, Motivo>, esiste: Domanda<Path, io::Result<bool>>) -> Self {
         Self {
-            sistema: altre_appdata(profili(), sistema::percorso_risolto).map(|altre| cartelle_di_sistema().into_iter().chain(altre).collect()),
+            sistema: cartelle,
             fissa: sistema::unita_fissa,
             risolvi: sistema::percorso_risolto,
-            esiste: Box::new(sistema::esiste),
+            esiste,
             file_system: sistema::file_system,
             attributi: Box::new(AttributiVeri),
             onedrive: OneDrive::del_sistema,

@@ -15,6 +15,8 @@
 //!   a console window»; «ignored if the application is not a console application». Serve alle versioni di sviluppo.
 //! - `TerminateProcess` (api/processthreadsapi/nf-processthreadsapi-terminateprocess), che è `Child::kill`: «is asynchronous;
 //!   it initiates termination and returns immediately». Dopo si aspetta ancora.
+//! - `GetSystemMetrics` (api/winuser/nf-winuser-getsystemmetrics), `SM_SHUTTINGDOWN`: «Nonzero if the current session is
+//!   shutting down; otherwise, 0».
 
 use std::io::{self, BufRead, BufReader, Read, Write};
 use std::path::Path;
@@ -25,6 +27,7 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock, PoisonError, Weak};
 use std::thread;
 use std::time::{Duration, Instant};
 
+use disco::indice::Blocco;
 use disco::motore::ARGOMENTO;
 use disco::perimetro::{risolto, Perimetro};
 use disco_protocollo::{evento_da_riga, riga_da_comando, Codice, Comando, Esito, Evento, Quale, Richiesta, RIGA_MASSIMA, VERSIONE};
@@ -34,8 +37,39 @@ use super::{richiesta, CartellaNota, Sistema};
 
 /// Quanto si lascia a un motore che deve uscire, prima di terminarlo: da solo ci mette meno di due secondi.
 pub const PAZIENZA: Duration = Duration::from_secs(5);
+/// Quanto può restare un motore che ha già dato l'esito, o che non serve più, prima di terminarlo.
+pub const GUARDIA: Duration = Duration::from_secs(30);
+/// Una riga più lunga non è un esito vero, che pesa alcuni MB: è un processo guasto, e riempirebbe la memoria.
+pub const RIGA_DEL_FIGLIO: usize = 64 << 20;
 /// Ogni quanto si guarda se un processo che ha già chiuso lo stdout è uscito.
 const FRA_DUE_SGUARDI: Duration = Duration::from_millis(20);
+
+/// I limiti di un giro: nelle prove sono altri.
+#[derive(Clone, Copy)]
+pub struct Modi {
+    /// Per uscire dopo aver chiuso lo stdout.
+    pub pazienza: Duration,
+    /// Per uscire dopo l'`Esito`: intanto riscrive l'indice.
+    pub dopo_esito: Duration,
+    /// Per uscire quando il [`Giro`] si lascia cadere.
+    pub dopo_drop: Duration,
+    /// Byte di una riga dello stdout.
+    pub riga: usize,
+    /// Se Windows sta chiudendo la sessione.
+    pub sessione_si_chiude: fn() -> bool,
+}
+
+impl Default for Modi {
+    fn default() -> Self {
+        Self { pazienza: PAZIENZA, dopo_esito: GUARDIA, dopo_drop: GUARDIA, riga: RIGA_DEL_FIGLIO, sessione_si_chiude }
+    }
+}
+
+fn sessione_si_chiude() -> bool {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{GetSystemMetrics, SM_SHUTTINGDOWN};
+    // SAFETY: nessun puntatore.
+    unsafe { GetSystemMetrics(SM_SHUTTINGDOWN) != 0 }
+}
 
 /// Chi avvia un processo: nelle prove è finto.
 pub trait Avviatore: Send + Sync {
@@ -65,7 +99,7 @@ impl Avviatore for QuestoProgramma {
 }
 
 /// L'argomento per primo e da solo: altrimenti partirebbe un'altra isola.
-fn comando(programma: &Path, argomento: &str) -> Command {
+pub(super) fn comando(programma: &Path, argomento: &str) -> Command {
     use std::os::windows::process::CommandExt;
     use windows_sys::Win32::System::Threading::CREATE_NO_WINDOW;
     let mut c = Command::new(programma);
@@ -157,7 +191,7 @@ impl Vivo {
     }
 
     /// Da qui in poi il posto è libero.
-    pub fn segna_finito(&self) {
+    fn segna_finito(&self) {
         *blocca(&self.finito) = true;
         self.cambiato.notify_all();
     }
@@ -191,6 +225,21 @@ impl Vivo {
     }
 }
 
+/// Tiene il posto di un processo finché non è uscito, comunque finisca il thread che lo segue: anche con un panico.
+pub(super) struct FinoAllUscita {
+    pub vivo: Arc<Vivo>,
+    /// Quello di [`Vivo::raccogli`].
+    pub limite: Option<Duration>,
+}
+
+impl Drop for FinoAllUscita {
+    fn drop(&mut self) {
+        self.vivo.chiudi_stdin();
+        self.vivo.raccogli(self.limite);
+        self.vivo.segna_finito();
+    }
+}
+
 /// Il posto dell'unico processo in corso. Le copie sono lo stesso posto.
 #[derive(Clone, Default)]
 pub struct Turno(Arc<Mutex<Posto>>);
@@ -213,8 +262,8 @@ impl Turno {
         blocca(&self.0).in_corso().map(|v| v.chi)
     }
 
-    /// Avvia un processo, se il posto è libero, e dà il suo stdout. Chi lo riceve lo segue fino in fondo, e poi chiama
-    /// [`Vivo::segna_finito`].
+    /// Avvia un processo, se il posto è libero, e dà il suo stdout. Chi lo riceve lo mette subito in un
+    /// [`FinoAllUscita`], e lo segue fino in fondo.
     pub(super) fn prendi(&self, chi: Chi, avviatore: &dyn Avviatore, argomento: &str) -> Result<(Arc<Vivo>, Box<dyn Read + Send>), NonParte> {
         let mut posto = blocca(&self.0);
         if posto.chiuso {
@@ -266,10 +315,10 @@ fn scrivi_tutto(mut stdin: Box<dyn Write + Send>, righe: mpsc::Receiver<String>)
     }
 }
 
-/// La prossima riga dello stdout di un nostro processo, senza tetto. `None` = è finito. Una riga troncata non vale.
-pub(super) fn prossima<'a>(stdout: &mut impl BufRead, riga: &'a mut Vec<u8>) -> Option<Result<&'a str, Codice>> {
+/// La prossima riga dello stdout di un nostro processo. `None` = è finito. Una troncata, o più lunga di `tetto`, non vale.
+pub(super) fn prossima<'a>(stdout: &mut impl BufRead, riga: &'a mut Vec<u8>, tetto: usize) -> Option<Result<&'a str, Codice>> {
     riga.clear();
-    if stdout.read_until(b'\n', riga).ok()? == 0 {
+    if stdout.by_ref().take(tetto as u64).read_until(b'\n', riga).ok()? == 0 {
         return None;
     }
     Some(std::str::from_utf8(riga).ok().filter(|r| r.ends_with('\n')).ok_or(Codice::RigaNonValida))
@@ -346,6 +395,8 @@ pub enum NovitaGiro {
     Rifiutato { codice: Codice, quale: Option<Quale> },
     /// Il motore si è fermato senza un esito, è di un'altra versione, o non si capisce che cosa dice.
     Interrotto,
+    /// Lo stesso, mentre Windows chiude la sessione: può averlo chiuso lui, e non è un giro finito male.
+    SessioneChiusa,
 }
 
 /// I comandi dati prima che il giro cominci si mandano subito dopo: il motore da solo li ignorerebbe.
@@ -360,12 +411,13 @@ struct Comandi {
 pub struct Giro {
     vivo: Arc<Vivo>,
     comandi: Arc<Mutex<Comandi>>,
+    dopo_drop: Duration,
 }
 
 impl Giro {
-    /// Comincia un giro. `al_novita` gira su un thread suo. Se il motore deve uscire e non lo fa entro `pazienza`
-    /// ([`PAZIENZA`]) si termina.
-    pub fn avvia(turno: &Turno, avviatore: &dyn Avviatore, p: Preparata, pazienza: Duration, al_novita: impl Fn(NovitaGiro) + Send + 'static) -> Result<Self, NonParte> {
+    /// Comincia un giro, se nessun processo delle azioni lavora: per saperlo può metterci un secondo. `al_novita` gira su un
+    /// thread suo. Se il motore deve uscire e non lo fa entro i limiti di `modi` si termina.
+    pub fn avvia(turno: &Turno, avviatore: &dyn Avviatore, p: Preparata, modi: Modi, al_novita: impl Fn(NovitaGiro) + Send + 'static) -> Result<Self, NonParte> {
         if p.richiesta.radici.is_empty() {
             return Err(NonParte::NessunaCartella);
         }
@@ -373,26 +425,32 @@ impl Giro {
         if avvia.len() > RIGA_MASSIMA {
             return Err(NonParte::TroppoLunga);
         }
+        // Uno rimasto da un'altra apertura di isola non sta in nessun turno.
+        if Blocco::azioni_in_corso(Path::new(&p.richiesta.dati)) {
+            return Err(NonParte::Occupato(Chi::Azioni));
+        }
         let (vivo, stdout) = turno.prendi(Chi::Motore, avviatore, ARGOMENTO)?;
-        let giro = Self { vivo: vivo.clone(), comandi: Arc::default() };
+        let giro = Self { vivo: vivo.clone(), comandi: Arc::default(), dopo_drop: modi.dopo_drop };
         let (comandi, di_chi_segue) = (giro.comandi.clone(), vivo.clone());
         let segue = filo("disco-giro", move || {
             let vivo = di_chi_segue;
+            let uscita = FinoAllUscita { vivo: vivo.clone(), limite: Some(modi.pazienza) };
             let dille = |n: NovitaGiro| {
                 if !vivo.muto.load(Ordering::SeqCst) {
                     al_novita(n);
                 }
             };
             let mut stdout = BufReader::new(stdout);
-            let fine = ascolta(&mut stdout, &vivo, &comandi, avvia, &p, &dille);
+            let fine = ascolta(&mut stdout, &vivo, &comandi, avvia, &p, modi.riga, &dille);
+            // Chiesto subito: finché lo si raccoglie la sessione può cambiare.
+            let fine = if fine == NovitaGiro::Interrotto && (modi.sessione_si_chiude)() { NovitaGiro::SessioneChiusa } else { fine };
             if matches!(fine, NovitaGiro::Esito(_)) {
-                // Sta riscrivendo l'indice: se gli si chiudesse lo stdin lo lascerebbe a metà. Esce da solo.
+                // Sta riscrivendo l'indice: se gli si chiudesse lo stdin lo lascerebbe a metà. Esce da solo, ma non per sempre.
+                sorveglia(&vivo, modi.dopo_esito);
                 svuota(&mut stdout);
             }
-            vivo.chiudi_stdin();
             drop(stdout);
-            vivo.raccogli(Some(pazienza));
-            vivo.segna_finito();
+            drop(uscita);
             dille(fine);
         });
         if let Err(e) = segue {
@@ -440,15 +498,30 @@ impl Drop for Giro {
     fn drop(&mut self) {
         self.vivo.muto.store(true, Ordering::SeqCst);
         self.vivo.chiudi_stdin();
+        sorveglia(&self.vivo, self.dopo_drop);
     }
 }
 
+/// Se il motore non esce entro il limite, lo termina. Non aspetta.
+fn sorveglia(vivo: &Arc<Vivo>, entro: Duration) {
+    if vivo.finito() {
+        return;
+    }
+    let vivo = vivo.clone();
+    // Se il thread non parte resta l'uscita di isola, che lo chiude.
+    let _ = filo("disco-guardia", move || {
+        if !vivo.aspetta(entro) {
+            vivo.termina();
+        }
+    });
+}
+
 /// Fa cominciare il giro e lo ascolta fino alla sua ultima novità.
-fn ascolta(stdout: &mut impl BufRead, vivo: &Vivo, comandi: &Mutex<Comandi>, avvia: String, p: &Preparata, dille: &dyn Fn(NovitaGiro)) -> NovitaGiro {
+fn ascolta(stdout: &mut impl BufRead, vivo: &Vivo, comandi: &Mutex<Comandi>, avvia: String, p: &Preparata, tetto: usize, dille: &dyn Fn(NovitaGiro)) -> NovitaGiro {
     // Un esito può pesare alcuni MB: la sua riga si butta uscendo da qui.
     let mut riga = Vec::new();
     // Dopo un aggiornamento il programma sul disco può essere un altro.
-    let Some(Ok(Evento::Pronto { versione: VERSIONE })) = prossima(stdout, &mut riga).map(|r| r.and_then(evento_da_riga)) else { return NovitaGiro::Interrotto };
+    let Some(Ok(Evento::Pronto { versione: VERSIONE })) = prossima(stdout, &mut riga, tetto).map(|r| r.and_then(evento_da_riga)) else { return NovitaGiro::Interrotto };
     {
         let mut c = blocca(comandi);
         vivo.manda(avvia);
@@ -458,7 +531,7 @@ fn ascolta(stdout: &mut impl BufRead, vivo: &Vivo, comandi: &Mutex<Comandi>, avv
         c.avviato = true;
     }
     loop {
-        match prossima(stdout, &mut riga).map(|r| r.and_then(evento_da_riga)) {
+        match prossima(stdout, &mut riga, tetto).map(|r| r.and_then(evento_da_riga)) {
             Some(Ok(Evento::Avanzamento { file, byte })) => dille(NovitaGiro::Avanzamento { file, byte }),
             Some(Ok(Evento::Esito(e))) => return NovitaGiro::Esito(e),
             Some(Ok(Evento::Errore { codice, quale })) => return NovitaGiro::Rifiutato { codice, quale: quale.and_then(|q| p.nella_configurazione(q)) },
@@ -482,6 +555,8 @@ fn svuota(stdout: &mut impl BufRead) {
 pub mod prove {
     //! Processi finti: la prova fa la parte del processo, una riga per volta, senza attese fisse.
 
+    use super::super::config::{leggi_con, salva_con, ConfigDisco, Lettura};
+    use super::super::prove::Banco;
     use super::*;
     use std::collections::VecDeque;
     use std::sync::mpsc::Receiver;
@@ -626,6 +701,30 @@ pub mod prove {
         }
     }
 
+    /// Un eseguibile d'esempio, come lo cerca `disco/tests/processo.rs`.
+    pub fn esempio(nome: &str) -> std::path::PathBuf {
+        let prova = std::env::current_exe().unwrap();
+        let trovato = prova.ancestors().skip(1).map(|c| c.join("examples").join(format!("{nome}.exe"))).find(|p| p.is_file());
+        trovato.unwrap_or_else(|| panic!("manca l'esempio `{nome}`: lo costruisce `cargo test --workspace`"))
+    }
+
+    /// Le cartelle di OneDrive vere non c'entrano.
+    pub fn senza_onedrive(c: &mut Command) -> io::Result<Child> {
+        for nome in ["OneDrive", "OneDriveConsumer", "OneDriveCommercial"] {
+            c.env_remove(nome);
+        }
+        c.spawn()
+    }
+
+    /// Una configurazione vera, salvata e riletta: guarda `prima` e `seconda`.
+    pub fn letta(b: &Banco, cambia: impl FnOnce(&mut ConfigDisco)) -> Letta {
+        let mut c = ConfigDisco { guarda: vec![b.cartella("prima"), b.cartella("seconda")], ..ConfigDisco::di_serie(b) };
+        cambia(&mut c);
+        salva_con(&b.dati(), &c, b).unwrap();
+        let Lettura::Pronta(l) = leggi_con(&b.dati(), true, b) else { panic!("{:?}", leggi_con(&b.dati(), true, b)) };
+        l
+    }
+
     /// Le novità, nell'ordine in cui arrivano.
     pub struct Novita<T>(Receiver<T>);
 
@@ -651,6 +750,11 @@ pub mod prove {
             }
         }
 
+        /// Se per un poco non ne arriva nessuna. Chi fa bene passa a ogni velocità; il tempo serve a vedere chi fa male.
+        pub fn tace(&self) -> bool {
+            matches!(self.0.recv_timeout(Duration::from_millis(500)), Err(mpsc::RecvTimeoutError::Timeout))
+        }
+
         /// Quelle già arrivate.
         pub fn finora(&self) -> Vec<T> {
             self.0.try_iter().collect()
@@ -660,22 +764,17 @@ pub mod prove {
 
 #[cfg(test)]
 mod tests {
-    use super::super::config::{leggi_con, salva_con, ConfigDisco, Lettura};
+    use super::super::config::ConfigDisco;
     use super::super::prove::Banco;
-    use super::prove::{Finti, Novita, Parte, LARGO};
+    use super::prove::{esempio, letta, senza_onedrive, Finti, Novita, Parte, LARGO};
     use super::*;
     use disco_protocollo::{comando_da_riga, riga_da_evento, Gruppo, Nuvola, VoceFile};
     use std::fs;
 
     const PRONTO: Evento = Evento::Pronto { versione: VERSIONE };
 
-    fn letta(b: &Banco, cambia: impl FnOnce(&mut ConfigDisco)) -> Letta {
-        let mut c = ConfigDisco { guarda: vec![b.cartella("prima"), b.cartella("seconda")], ..ConfigDisco::di_serie(b) };
-        cambia(&mut c);
-        salva_con(&b.dati(), &c, b).unwrap();
-        let Lettura::Pronta(l) = leggi_con(&b.dati(), true, b) else { panic!("{:?}", leggi_con(&b.dati(), true, b)) };
-        l
-    }
+    /// Chi deve uscire si termina subito; gli altri limiti scattano solo se una prova si è bloccata.
+    const MODI: Modi = Modi { pazienza: Duration::ZERO, dopo_esito: LARGO, dopo_drop: LARGO, riga: RIGA_DEL_FIGLIO, sessione_si_chiude: || false };
 
     fn preparata() -> Preparata {
         let b = Banco::nuovo();
@@ -693,14 +792,22 @@ mod tests {
         }
 
         fn avvia(&self, p: Preparata) -> (Result<Giro, NonParte>, Novita<NovitaGiro>) {
+            self.avvia_con(p, MODI)
+        }
+
+        fn avvia_con(&self, p: Preparata, modi: Modi) -> (Result<Giro, NonParte>, Novita<NovitaGiro>) {
             let (al_novita, novita) = Novita::nuove();
-            (Giro::avvia(&self.turno, &self.finti, p, Duration::ZERO, al_novita), novita)
+            (Giro::avvia(&self.turno, &self.finti, p, modi, al_novita), novita)
         }
 
         /// Un giro cominciato: il motore ha già ricevuto la richiesta.
         fn cominciato(&self) -> (Giro, Parte, Novita<NovitaGiro>) {
+            self.cominciato_con(MODI)
+        }
+
+        fn cominciato_con(&self, modi: Modi) -> (Giro, Parte, Novita<NovitaGiro>) {
             let m = self.finti.nuovo();
-            let (giro, novita) = self.avvia(preparata());
+            let (giro, novita) = self.avvia_con(preparata(), modi);
             m.dice(&riga_da_evento(&PRONTO));
             assert!(matches!(comando_da_riga(&m.riceve().unwrap()), Ok(Comando::Avvia(_))));
             (giro.unwrap(), m, novita)
@@ -755,7 +862,8 @@ mod tests {
         }
     }
 
-    /// O24 e O27: nessun tetto alla riga, e finché il motore non è uscito lo stdin resta aperto e l'esito aspetta.
+    /// O24 e O27: una riga può superare il limite dei comandi, e finché il motore non è uscito lo stdin resta aperto e l'esito
+    /// aspetta.
     #[test]
     fn esito_da_3_mb_dopo_l_uscita() {
         let p = Prova::nuova();
@@ -779,6 +887,75 @@ mod tests {
         m.tace();
         assert_eq!(novita.resto(), [NovitaGiro::Interrotto]);
         assert!(m.terminato());
+    }
+
+    /// m3: dopo l'esito, o quando il giro non serve più, il motore ha un tempo per uscire; poi si termina, e il posto è libero.
+    #[test]
+    fn chi_resta_dopo_l_esito_si_termina() {
+        let p = Prova::nuova();
+        let (_giro, m, novita) = p.cominciato_con(Modi { dopo_esito: Duration::ZERO, ..MODI });
+        m.dice(&riga_da_evento(&Evento::Esito(Esito::default())));
+        assert_eq!(novita.resto(), [NovitaGiro::Esito(Esito::default())], "l'esito letto arriva");
+        assert!(m.terminato() && p.turno.in_corso().is_none());
+        // Lasciato cadere, e lui non se ne accorge.
+        let (giro, m, novita) = p.cominciato_con(Modi { dopo_drop: Duration::ZERO, ..MODI });
+        drop(giro);
+        assert_eq!(novita.resto(), []);
+        assert!(m.terminato() && p.turno.in_corso().is_none());
+    }
+
+    /// m2: un processo guasto che scrive senza andare a capo non riempie la memoria.
+    #[test]
+    fn riga_senza_fine() {
+        let p = Prova::nuova();
+        let (_giro, m, novita) = p.cominciato_con(Modi { riga: 1000, ..MODI });
+        m.dice_grezzo(vec![b'x'; 1001]);
+        assert_eq!(novita.resto(), [NovitaGiro::Interrotto]);
+        // Una lunga quanto il limite va bene.
+        let mut riga = Vec::new();
+        let giusta = [vec![b'x'; 999], b"\n?".to_vec()].concat();
+        assert_eq!(prossima(&mut &giusta[..], &mut riga, 1000), Some(Ok(std::str::from_utf8(&giusta[..1000]).unwrap())));
+        assert_eq!(prossima(&mut &giusta[..], &mut riga, 999), Some(Err(Codice::RigaNonValida)));
+    }
+
+    /// m5: spegnendo il PC Windows può chiudere il motore prima di isola.
+    #[test]
+    fn interrotto_da_windows_non_e_finito_male() {
+        let p = Prova::nuova();
+        let (_giro, m, novita) = p.cominciato_con(Modi { sessione_si_chiude: || true, ..MODI });
+        m.esce();
+        assert_eq!(novita.resto(), [NovitaGiro::SessioneChiusa]);
+        assert!(!(Modi::default().sessione_si_chiude)());
+    }
+
+    /// m1: se chi ascolta va in panico, il posto resta del motore finché non è uscito.
+    #[test]
+    fn panico_non_libera_il_posto() {
+        let p = Prova::nuova();
+        let m = p.finti.nuovo();
+        let giro = Giro::avvia(&p.turno, &p.finti, preparata(), Modi { pazienza: LARGO, ..MODI }, |_| panic!("panico inventato")).unwrap();
+        m.dice(&riga_da_evento(&PRONTO));
+        m.riceve();
+        m.dice(&riga_da_evento(&Evento::Avanzamento { file: 1, byte: 1 }));
+        assert_eq!(m.riceve(), None, "lo stdin si chiude");
+        drop(giro);
+        assert_eq!(p.turno.in_corso(), Some(Chi::Motore));
+        m.esce();
+        assert!(p.turno.chiudi(LARGO) && !m.terminato());
+    }
+
+    /// I3: un processo delle azioni rimasto da un'altra apertura di isola non sta in nessun turno.
+    #[test]
+    fn niente_giro_col_blocco_delle_azioni() {
+        let b = Banco::nuovo();
+        let preparata = || prepara(&letta(&b, |_| ()), &b.dati(), &b);
+        let p = Prova::nuova();
+        let blocco = Blocco::delle_azioni(&b.dati()).unwrap();
+        assert_eq!(p.avvia(preparata()).0.err(), Some(NonParte::Occupato(Chi::Azioni)));
+        assert!(blocca(&p.finti.argomenti).is_empty());
+        drop(blocco);
+        let _m = p.finti.nuovo();
+        assert!(p.avvia(preparata()).0.is_ok());
     }
 
     #[test]
@@ -833,6 +1010,17 @@ mod tests {
         assert!(giro.vivo.chiudi(Duration::ZERO) || giro.chiudi(LARGO));
         assert!(m.terminato());
         assert_eq!((novita.resto(), p.turno.in_corso()), (vec![], None));
+    }
+
+    /// Anche se la chiusura arriva quando il motore ha già smesso di parlare e si aspetta solo che esca.
+    #[test]
+    fn chiuso_mentre_esce_non_dice_niente() {
+        let p = Prova::nuova();
+        let (_giro, m, novita) = p.cominciato_con(Modi { pazienza: LARGO, ..MODI });
+        m.tace();
+        assert_eq!(m.riceve(), None);
+        assert!(p.turno.chiudi(Duration::ZERO) || p.turno.chiudi(LARGO));
+        assert_eq!(novita.resto(), []);
     }
 
     #[test]
@@ -968,21 +1156,13 @@ mod tests {
         }
     }
 
-    /// L'esempio `motore` di `disco`, come lo cerca `disco/tests/processo.rs`: senza cartelle di sistema da evitare, perché
-    /// quelle temporanee stanno in `AppData`.
+    /// L'esempio `motore` di `disco`: senza cartelle di sistema da evitare, perché quelle temporanee stanno in `AppData`.
     struct Esempio;
 
     impl Avviatore for Esempio {
         fn avvia(&self, argomento: &str) -> io::Result<Box<dyn Figlio>> {
             assert_eq!(argomento, ARGOMENTO);
-            let prova = std::env::current_exe()?;
-            let trovato = prova.ancestors().skip(1).map(|c| c.join("examples").join("motore.exe")).find(|p| p.is_file());
-            let mut c = super::comando(&trovato.expect("manca l'esempio `motore`: lo costruisce `cargo test --workspace`"), "--prova");
-            // Le cartelle di OneDrive vere non c'entrano.
-            for nome in ["OneDrive", "OneDriveConsumer", "OneDriveCommercial"] {
-                c.env_remove(nome);
-            }
-            Ok(Box::new(c.spawn()?))
+            Ok(Box::new(senza_onedrive(&mut super::comando(&esempio("motore"), "--prova"))?))
         }
     }
 
@@ -1001,7 +1181,7 @@ mod tests {
         let turno = Turno::default();
         let avvia = |p: Preparata| {
             let (al_novita, novita) = Novita::nuove();
-            (Giro::avvia(&turno, &Esempio, p, LARGO, al_novita).unwrap(), novita)
+            (Giro::avvia(&turno, &Esempio, p, Modi { pazienza: LARGO, ..MODI }, al_novita).unwrap(), novita)
         };
         let (_giro, novita) = avvia(prepara(&l, &b.dati(), &b));
         let mut resto = novita.resto();

@@ -524,6 +524,7 @@ fn frase_non_riuscito(n: NonRiuscito, propria: Versione) -> (String, &'static st
         Motivo::Incompleto => "Non tutti i file di prima sono tornati al loro posto.",
         Motivo::Sorvegliante => "Non riesco a controllare l'avvio della versione nuova.",
         Motivo::InCorso => "Un altro aggiornamento era già in corso.",
+        Motivo::AlLavoro => "isola stava ancora lavorando su un file: la versione nuova resta pronta.",
     };
     let titolo = match (n.versione, n.motivo) {
         (Some(v), Motivo::NonPartita) if v > propria => format!("L'aggiornamento a {v} non è partito: sei tornato alla {propria}."),

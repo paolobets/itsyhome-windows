@@ -1,6 +1,6 @@
 //! Protocollo tra l'assistente e il processo che sposta i file o li mette nel Cestino (`assistente.exe --azioni-disco`).
 //!
-//! Una riga JSON per messaggio: su stdin un solo [`Ordine`], su stdout gli [`EventoAzione`]. Il primo è `Pronto`, con la
+//! Una riga JSON per messaggio: su stdin un solo [`Incarico`], su stdout gli [`EventoAzione`]. Il primo è `Pronto`, con la
 //! stessa [`VERSIONE`](crate::VERSIONE) del motore. Per ogni voce, nell'ordine in cui è scritta, esce `Comincio` subito
 //! prima di toccare il file e poi `Fatto` o `Rifiutato`; un file che non passa i controlli dà `Rifiutato` senza
 //! `Comincio`. In fondo `Finito`.
@@ -13,6 +13,9 @@
 //! **Lo stdin deve restare aperto**: se si chiude, si finisce il file cominciato e si esce senza `Finito`. Lo stesso se
 //! nessuno legge più lo stdout. Una voce di cui non è uscito niente non è stata toccata.
 //!
+//! **Prima di dire com'è andato un file** il processo lo scrive nella ricevuta ([`RICEVUTA`]), una [`Ricevuta`] per riga: se
+//! isola intanto si è chiusa, lo legge lì quando si riapre.
+//!
 //! `Debug` non mostra mai percorsi né impronte.
 
 use std::fmt;
@@ -20,6 +23,24 @@ use std::fmt;
 use serde::{Deserialize, Serialize};
 
 use crate::{da_riga, Codice, Richiesta, RIGA_MASSIMA};
+
+/// Il file degli esiti, nella cartella `dati` del perimetro. Lo scrive il processo; isola lo toglie quando ha tutto nel registro.
+pub const RICEVUTA: &str = "disco-azioni-esiti.jsonl";
+
+/// Un ordine e il suo numero, che non torna mai: ogni riga della ricevuta lo ripete, così un esito non finisce a un altro.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Incarico {
+    pub id: u64,
+    pub ordine: Ordine,
+}
+
+/// Una riga della ricevuta: solo `Fatto` e `Rifiutato`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Ricevuta {
+    /// [`Incarico::id`].
+    pub ordine: u64,
+    pub evento: EventoAzione,
+}
 
 /// Che cosa fare. Uno per processo.
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -198,7 +219,7 @@ impl fmt::Debug for EventoAzione {
 }
 
 /// Legge un ordine, con le tolleranze di [`comando_da_riga`](crate::comando_da_riga) e lo stesso tetto.
-pub fn ordine_da_riga(s: &str) -> Result<Ordine, Codice> {
+pub fn incarico_da_riga(s: &str) -> Result<Incarico, Codice> {
     let riga = s.trim_end_matches(['\r', '\n']);
     if riga.len() > RIGA_MASSIMA {
         return Err(Codice::RigaNonValida);
@@ -221,8 +242,18 @@ pub fn riga_da_risposta(r: &Risposta) -> String {
 }
 
 /// Scrive un ordine come una sola riga, senza `\n` finale. Chi la manda controlla che stia in [`RIGA_MASSIMA`].
-pub fn riga_da_ordine(o: &Ordine) -> String {
-    serde_json::to_string(o).expect("ordine serializzabile")
+pub fn riga_da_incarico(i: &Incarico) -> String {
+    serde_json::to_string(i).expect("ordine serializzabile")
+}
+
+/// Legge una riga della ricevuta.
+pub fn ricevuta_da_riga(s: &str) -> Result<Ricevuta, Codice> {
+    da_riga(s.trim_end_matches(['\r', '\n']))
+}
+
+/// Scrive una riga della ricevuta, senza `\n` finale.
+pub fn riga_da_ricevuta(r: &Ricevuta) -> String {
+    serde_json::to_string(r).expect("ricevuta serializzabile")
 }
 
 /// Scrive un evento come una sola riga, senza `\n` finale.
@@ -252,6 +283,10 @@ mod tests {
             Ordine::Sposta { lotto: lotto(), dove: r"C:\segreto\dove".into() },
             Ordine::Rimetti { voci: vec![voce], perimetro: richiesta() },
         ]
+    }
+
+    fn incarichi() -> Vec<Incarico> {
+        ordini().into_iter().map(|ordine| Incarico { id: u64::MAX, ordine }).collect()
     }
 
     const MOTIVI: [(Motivo, &str); 14] = [
@@ -287,15 +322,20 @@ mod tests {
 
     #[test]
     fn andata_e_ritorno() {
-        for o in ordini() {
-            let riga = riga_da_ordine(&o);
+        for i in incarichi() {
+            let riga = riga_da_incarico(&i);
             assert!(!riga.contains('\n'));
-            assert_eq!(ordine_da_riga(&format!("\u{feff}{riga}\r\n")), Ok(o));
+            assert_eq!(incarico_da_riga(&format!("\u{feff}{riga}\r\n")), Ok(i));
         }
         for e in eventi() {
             let riga = riga_da_evento_azione(&e);
             assert!(!riga.contains('\n'));
-            assert_eq!(evento_azione_da_riga(&riga), Ok(e));
+            assert_eq!(evento_azione_da_riga(&riga), Ok(e.clone()));
+            let r = Ricevuta { ordine: u64::MAX, evento: e };
+            let riga = riga_da_ricevuta(&r);
+            assert!(!riga.contains('\n'));
+            assert_eq!(ricevuta_da_riga(&riga), Ok(r));
+            assert!(ricevuta_da_riga(&riga[..riga.len() - 1]).is_err(), "a metà non vale");
         }
     }
 
@@ -309,34 +349,34 @@ mod tests {
         assert_eq!(evento_azione_da_riga(r#"{"tipo":"comincio","indice":3}"#), Ok(EventoAzione::Comincio { indice: 3, impronta: None }));
         assert_eq!(riga_da_risposta(&Risposta::Conferma { indice: 3 }), r#"{"tipo":"conferma","indice":3}"#);
         assert_eq!(risposta_da_riga("{\"tipo\":\"conferma\",\"indice\":3}\r\n"), Ok(Risposta::Conferma { indice: 3 }));
-        for riga in ["", "{}", r#"{"indice":3}"#, r#"{"tipo":"comincio","indice":3}"#, r#"{"tipo":"conferma"}"#, &riga_da_ordine(&ordini()[0])] {
+        for riga in ["", "{}", r#"{"indice":3}"#, r#"{"tipo":"comincio","indice":3}"#, r#"{"tipo":"conferma"}"#, &riga_da_incarico(&incarichi()[0])] {
             assert_eq!(risposta_da_riga(riga), Err(Codice::RigaNonValida), "{riga}");
         }
         assert_eq!(riga_da_evento_azione(&EventoAzione::Finito), r#"{"tipo":"finito"}"#);
-        assert!(riga_da_ordine(&ordini()[0]).starts_with(r#"{"tipo":"cestina","genere":"doppioni","lotto":{"file":[{"percorso":"#));
+        assert!(riga_da_incarico(&incarichi()[0]).starts_with(r#"{"id":18446744073709551615,"ordine":{"tipo":"cestina","genere":"doppioni","lotto":{"file":[{"percorso":"#));
     }
 
     /// Un ordine a metà, o senza ciò che serve a controllare, non si legge.
     #[test]
     fn ordini_non_validi() {
         let senza = |campo: &str| {
-            let mut v: serde_json::Value = serde_json::from_str(&riga_da_ordine(&ordini()[0])).unwrap();
-            let tolto = v.as_object_mut().unwrap().remove(campo).or_else(|| v["lotto"].as_object_mut()?.remove(campo));
+            let mut v: serde_json::Value = serde_json::from_str(&riga_da_incarico(&incarichi()[0])).unwrap();
+            let tolto = ["", "/ordine", "/ordine/lotto"].iter().find_map(|dove| v.pointer_mut(dove)?.as_object_mut()?.remove(campo));
             assert!(tolto.is_some(), "{campo}");
-            ordine_da_riga(&v.to_string())
+            incarico_da_riga(&v.to_string())
         };
-        for campo in ["genere", "lotto", "perimetro", "file"] {
+        for campo in ["id", "ordine", "genere", "lotto", "perimetro", "file"] {
             assert_eq!(senza(campo), Err(Codice::RigaNonValida), "{campo}");
         }
         assert!(senza("resta").is_ok());
         for riga in ["", "{}", r#"{"tipo":"elimina"}"#, &" ".repeat(RIGA_MASSIMA + 1)] {
-            assert_eq!(ordine_da_riga(riga), Err(Codice::RigaNonValida));
+            assert_eq!(incarico_da_riga(riga), Err(Codice::RigaNonValida));
         }
     }
 
     #[test]
     fn debug_senza_percorsi() {
-        for testo in ordini().iter().map(|o| format!("{o:?}")).chain(eventi().iter().map(|e| format!("{e:?}"))) {
+        for testo in incarichi().iter().map(|i| format!("{i:?}")).chain(eventi().into_iter().map(|evento| format!("{:?}", Ricevuta { ordine: 1, evento }))) {
             assert!(!testo.contains("segreto"), "{testo}");
         }
         let voce = DaRimettere { ora_in: "segreto".into(), era_in: "segreto".into(), byte: 5, impronta: "segreto".into(), nel_cestino: false };

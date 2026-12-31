@@ -107,7 +107,12 @@ fn main() -> Result<(), slint::PlatformError> {
     let aggiornamento = aggiorna::Contesto::di_questa_copia(cartella_prova.as_deref());
     let installa = |v, lascia: &mut dyn FnMut()| aggiornamento.as_ref().expect("si installa solo con un contesto").installa(v, lascia);
     let di_nuovo = |comunque| aggiorna::di_nuovo(&nome_istanza, comunque);
-    let Inizio::Parti { mut istanza, non_riuscito } = aggiorna::inizia(aggiornamento.as_ref().ok(), &argomenti, istanza, installa, di_nuovo) else {
+    // Un'azione sui file di un'altra apertura di isola può non essere finita: sta usando lo stesso programma.
+    #[cfg(windows)]
+    let al_lavoro = || disco::indice::Blocco::azioni_in_corso(&avvio::cartella_locale(cartella_prova.clone()));
+    #[cfg(not(windows))]
+    let al_lavoro = || false;
+    let Inizio::Parti { mut istanza, non_riuscito } = aggiorna::inizia(aggiornamento.as_ref().ok(), &argomenti, istanza, al_lavoro, installa, di_nuovo) else {
         return Ok(());
     };
     let sano = Rc::new(aggiorna::Sano::nuovo(&argomenti, cartella_prova.as_deref()));
@@ -404,10 +409,10 @@ fn main() -> Result<(), slint::PlatformError> {
         drop(casa);
         let installa = |v, lascia: &mut dyn FnMut()| aggiornamento.installa(v, lascia);
         #[cfg(windows)]
-        let chiudi = || agente_disco::processi::turno().chiudi(agente_disco::processi::PAZIENZA);
+        let chiudi = |resta: std::time::Duration| agente_disco::processi::turno().chiudi(agente_disco::processi::PAZIENZA.min(resta)) && !al_lavoro();
         #[cfg(not(windows))]
-        let chiudi = || true;
-        aggiorna::installa_all_uscita(v, istanza, chiudi, installa, |v, motivo| aggiornamento.annota(v, motivo), |argomenti| aggiornamento.riavvia(argomenti));
+        let chiudi = |_| !al_lavoro();
+        aggiorna::installa_all_uscita(v, istanza, aggiorna::ATTESA_PROCESSI, chiudi, installa, |v, motivo| aggiornamento.annota(v, motivo), |argomenti| aggiornamento.riavvia(argomenti));
     }
     esito
 }

@@ -163,6 +163,14 @@ impl Blocco {
         Self::su(&dati.join(BLOCCO_AZIONI))
     }
 
+    /// Se in questa cartella lavora un processo delle azioni, anche uno rimasto da un'altra apertura di isola. Non crea niente.
+    pub fn azioni_in_corso(dati: &Path) -> bool {
+        let percorso = dati.join(BLOCCO_AZIONI);
+        let mut come = File::options();
+        come.write(true);
+        matches!(insisti(|| da_solo(come.clone(), &percorso), |e| *e == Codice::MotoreGiaAperto), Err(Codice::MotoreGiaAperto))
+    }
+
     fn su(percorso: &Path) -> Result<Self, Codice> {
         // Aprire un collegamento creerebbe un file altrove.
         if fs::symlink_metadata(percorso).is_ok_and(|m| !m.is_file()) {
@@ -711,7 +719,13 @@ mod tests {
         let _motore = Blocco::prendi(t.path()).unwrap();
         let azioni = Blocco::delle_azioni(t.path()).unwrap();
         assert_eq!(Blocco::delle_azioni(t.path()).err(), Some(Codice::MotoreGiaAperto));
+        assert!(Blocco::azioni_in_corso(t.path()));
         drop(azioni);
+        assert!(!Blocco::azioni_in_corso(t.path()));
+        // Chi guarda e basta non lascia niente.
+        let vuota = tempfile::tempdir().unwrap();
+        assert!(!Blocco::azioni_in_corso(vuota.path()) && !Blocco::azioni_in_corso(&vuota.path().join("manca")));
+        assert_eq!(fs::read_dir(vuota.path()).unwrap().count(), 0);
         drop(Blocco::delle_azioni(t.path()).unwrap());
     }
 

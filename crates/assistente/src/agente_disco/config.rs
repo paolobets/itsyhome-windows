@@ -42,7 +42,6 @@ const COPIE: (u8, u8) = (1, 3);
 const DOPPIONI_KB: (u32, u32) = (1, 1024 * 1024);
 /// Oltre la metà del disco l'avviso di spazio sarebbe sempre acceso.
 const SPAZIO_PERCENTO: (u8, u8) = (1, 50);
-const GIORNI: (u8, u8) = (1, 90);
 const MINUTI: (u16, u16) = (1, 240);
 
 #[derive(Clone, PartialEq, Serialize, Deserialize)]
@@ -109,14 +108,10 @@ pub struct Soglie {
     pub extra: Extra,
 }
 
-/// Quando partono i giri (spec §5, D11).
+/// Quando può partire il giro di ogni giorno (spec §5, D11, R37).
 #[derive(Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Quando {
-    #[serde(deserialize_with = "giorni")]
-    pub leggero_giorni: u8,
-    #[serde(deserialize_with = "giorni")]
-    pub profondo_giorni: u8,
     /// Minuti senza tastiera né mouse.
     #[serde(deserialize_with = "minuti")]
     pub inattivo_minuti: u16,
@@ -140,10 +135,6 @@ fn doppioni_kb<'de, D: Deserializer<'de>>(d: D) -> Result<u32, D::Error> {
 
 fn spazio_percento<'de, D: Deserializer<'de>>(d: D) -> Result<u8, D::Error> {
     nei_limiti(d, SPAZIO_PERCENTO).map(|n| n as u8)
-}
-
-fn giorni<'de, D: Deserializer<'de>>(d: D) -> Result<u8, D::Error> {
-    nei_limiti(d, GIORNI).map(|n| n as u8)
 }
 
 fn minuti<'de, D: Deserializer<'de>>(d: D) -> Result<u16, D::Error> {
@@ -185,8 +176,6 @@ impl fmt::Debug for Soglie {
 impl fmt::Debug for Quando {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("Quando")
-            .field("leggero_giorni", &self.leggero_giorni)
-            .field("profondo_giorni", &self.profondo_giorni)
             .field("inattivo_minuti", &self.inattivo_minuti)
             .field("solo_a_corrente", &self.solo_a_corrente)
             .finish_non_exhaustive()
@@ -220,7 +209,7 @@ impl ConfigDisco {
             categorie: CATEGORIE.map(categoria).into(),
             copie: 2,
             soglie: Soglie { doppioni_kb: 100, spazio_percento: 15, extra: Extra::new() },
-            quando: Quando { leggero_giorni: 1, profondo_giorni: 7, inattivo_minuti: 10, solo_a_corrente: true, extra: Extra::new() },
+            quando: Quando { inattivo_minuti: 10, solo_a_corrente: true, extra: Extra::new() },
             extra: Extra::new(),
         }
     }
@@ -1128,6 +1117,18 @@ mod tests {
         // Percorsi in rete: non si cercano, e non sono quelli di prima.
         let r = ridotta(|_, c| (c.escluse[0], c.escluse[1]) = (r"R:\a".into(), r"\\server\a".into()));
         assert_eq!(r.len(), 2);
+    }
+
+    /// Il giro è uno solo: le frequenze di prima non danno errore, e restano dove sono.
+    #[test]
+    fn frequenze_di_prima_conservate() {
+        let b = Banco::nuovo();
+        let mut v = serde_json::to_value(completa(&b)).unwrap();
+        assert!(v["quando"].get("leggeroGiorni").is_none());
+        v["quando"]["leggeroGiorni"] = 1.into();
+        v["quando"]["profondoGiorni"] = "sette".into();
+        let c: ConfigDisco = serde_json::from_value(v.clone()).unwrap();
+        assert_eq!(serde_json::to_value(&c).unwrap(), v);
     }
 
     #[test]

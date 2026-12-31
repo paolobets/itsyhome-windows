@@ -418,8 +418,8 @@ mod sorgente {
         ("assistente/src/agente_disco/processi.rs", &[("Command", 3)]),
         // Quando si sono fatti gli ultimi giri: solo numeri.
         ("assistente/src/agente_disco/quando.rs", &[("scrivi_atomico", 2)]),
-        // Una riga in fondo, e la pulizia dei dodici mesi.
-        ("assistente/src/agente_disco/registro.rs", &[("scrivi_atomico", 2), (".append(", 1), ("create*", 1)]),
+        // Una riga in fondo, e la pulizia dei dodici mesi; la ricevuta delle azioni, tolta quando il registro ha tutto.
+        ("assistente/src/agente_disco/registro.rs", &[("scrivi_atomico", 2), (".append(", 1), ("create*", 1), ("remove_*", 1)]),
     ];
 
     /// Ciò che un file della parte di isola usa in modo diverso da [`IN_ISOLA`]: regola, volte trovate, volte ammesse.
@@ -615,7 +615,7 @@ mod sorgente {
         }
     }
 
-    /// Il motore senza cartelle di sistema da evitare non deve poter partire da isola né da altri.
+    /// Il motore e le azioni senza cartelle di sistema da evitare non devono poter partire da isola né da altri.
     #[test]
     fn modo_di_prova_solo_nell_esempio() {
         let mut chi: Vec<String> = fs::read_dir(crates())
@@ -625,6 +625,6 @@ mod sorgente {
             .map(|(nome, _)| nome)
             .collect();
         chi.sort();
-        assert_eq!(chi, ["disco/examples/motore.rs", "disco/src/motore.rs"]);
+        assert_eq!(chi, ["disco-azioni/examples/azioni.rs", "disco-azioni/src/ciclo.rs", "disco/examples/motore.rs", "disco/src/motore.rs"]);
     }
 }

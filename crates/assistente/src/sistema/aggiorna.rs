@@ -48,6 +48,8 @@ const FRA_I_CONTROLLI: Duration = Duration::from_secs(5);
 const ULTIMO_CONTROLLO: Duration = Duration::from_secs(LIMITE.as_secs() - 15);
 /// Dopo che si è detta sana, il tempo perché chi la sorveglia chiuda lo scambio e scriva lo stato.
 const CHIUDE_LO_SCAMBIO: Duration = Duration::from_secs(5);
+/// Quanto si aspettano i processi dell'agente disco prima di installare (R39). Poi si riapre la versione di prima.
+pub const ATTESA_PROCESSI: Duration = Duration::from_secs(3 * 60);
 /// Quanto si aspetta l'istanza unica quando si sa che chi la tiene se ne sta andando.
 pub const ATTESA_ISTANZA: Duration = Duration::from_secs(5);
 
@@ -97,9 +99,11 @@ pub enum Motivo {
     Incompleto,
     Sorvegliante,
     InCorso,
+    /// Un processo dell'agente disco non ha finito in tempo: può avere un file in mano.
+    AlLavoro,
 }
 
-const MOTIVI: [(Motivo, &str); 9] = [
+const MOTIVI: [(Motivo, &str); 10] = [
     (Motivo::NonPartita, "non-partita"),
     (Motivo::Verifica, "verifica"),
     (Motivo::TroppoVecchia, "troppo-vecchia"),
@@ -109,6 +113,7 @@ const MOTIVI: [(Motivo, &str); 9] = [
     (Motivo::Incompleto, "incompleto"),
     (Motivo::Sorvegliante, "sorvegliante"),
     (Motivo::InCorso, "in-corso"),
+    (Motivo::AlLavoro, "al-lavoro"),
 ];
 
 impl Motivo {
@@ -132,8 +137,8 @@ impl Motivo {
     }
 
     #[cfg(test)]
-    pub const TUTTI: [Motivo; 9] = {
-        let mut tutti = [Motivo::NonPartita; 9];
+    pub const TUTTI: [Motivo; 10] = {
+        let mut tutti = [Motivo::NonPartita; 10];
         let mut i = 0;
         while i < tutti.len() {
             tutti[i] = MOTIVI[i].0;
@@ -175,12 +180,15 @@ pub fn detto_da_prima(argomenti: &[String], propria: Versione) -> Option<NonRius
 /// Dopo un'installazione chiesta con isola aperta: gli argomenti con cui riavviare isola, o `None` se la
 /// versione nuova è già lì. Anche se qualcun altro sta scambiando: la nuova isola se ne accorge da sé.
 pub fn argomenti_di_riavvio(v: Versione, esito: EsitoInstalla) -> Option<Vec<String>> {
-    let motivo = Motivo::di(esito)?;
-    let mut argomenti = vec![FALLITO.to_owned(), v.to_string(), MOTIVO.to_owned(), motivo.parola().to_owned()];
+    let mut argomenti = non_rimasta(v, Motivo::di(esito)?);
     if viva(esito) {
         argomenti.push(NUOVA_VIVA.to_owned());
     }
     Some(argomenti)
+}
+
+fn non_rimasta(v: Versione, motivo: Motivo) -> Vec<String> {
+    vec![FALLITO.to_owned(), v.to_string(), MOTIVO.to_owned(), motivo.parola().to_owned()]
 }
 
 /// L'istanza unica, secondo il perché si parte. La versione nuova e quella riavviata aspettano un poco:
@@ -320,11 +328,13 @@ pub enum Inizio {
 /// questo avvio. Nessun errore impedisce di partire.
 ///
 /// `installa` e `riprendi_istanza` sono gli effetti: il primo riceve anche come lasciare l'istanza (se
-/// non la lascia resta nostra), il secondo se la versione nuova gira ancora.
+/// non la lascia resta nostra), il secondo se la versione nuova gira ancora. `al_lavoro` dice se è rimasto un processo delle
+/// azioni da un'altra apertura: allora si parte senza installare, e il segnaposto resta per il prossimo avvio.
 pub fn inizia(
     c: Option<&Contesto>,
     argomenti: &[String],
     istanza: Istanza,
+    al_lavoro: impl FnOnce() -> bool,
     installa: impl FnOnce(Versione, &mut dyn FnMut()) -> EsitoInstalla,
     riprendi_istanza: impl FnOnce(bool) -> Option<Istanza>,
 ) -> Inizio {
@@ -345,6 +355,12 @@ pub fn inizia(
     }
     if avvio != Avvio::Normale {
         return Inizio::Parti { istanza, non_riuscito: da_prima };
+    }
+    let stato = Stato::leggi(&c.dati);
+    if let Some(v) = da_installare_all_avvio(&stato, c.propria, &c.cartelle) {
+        if al_lavoro() {
+            return Inizio::Parti { istanza, non_riuscito: Some(NonRiuscito { versione: Some(v), motivo: Motivo::AlLavoro }) };
+        }
     }
     let v = match togli_segnaposto(c) {
         Segnaposto::Installa(v) => v,
@@ -383,17 +399,30 @@ fn lascia(istanza: &mut Option<Istanza>) {
 /// di riavviare: l'isola nuova la trova libera.
 ///
 /// `chiudi` chiude i processi dell'agente disco e dice se non ce n'è più nessuno: usano lo stesso programma, e uno può avere
-/// un file in mano. Finché non sono usciti non si installa, quanto ci vuole: a ogni giro aspetta lei.
+/// un file in mano. A ogni giro aspetta lei, al più quanto le si dice. Finché non sono usciti non si installa; scaduto `entro`
+/// (`ATTESA_PROCESSI`) si riapre questa versione, e quella nuova resta pronta: isola non deve restare chiusa.
 pub fn installa_all_uscita(
     v: Versione,
     istanza: Istanza,
-    mut chiudi: impl FnMut() -> bool,
+    entro: Duration,
+    mut chiudi: impl FnMut(Duration) -> bool,
     installa: impl FnOnce(Versione, &mut dyn FnMut()) -> EsitoInstalla,
     annota: impl FnOnce(Versione, Motivo),
     riavvia: impl FnOnce(&[String]),
 ) {
-    while !chiudi() {}
     let mut mia = Some(istanza);
+    let da = Instant::now();
+    loop {
+        let resta = entro.saturating_sub(da.elapsed());
+        if chiudi(resta) {
+            break;
+        }
+        if resta.is_zero() {
+            lascia(&mut mia);
+            annota(v, Motivo::AlLavoro);
+            return riavvia(&non_rimasta(v, Motivo::AlLavoro));
+        }
+    }
     let esito = installa(v, &mut || lascia(&mut mia));
     lascia(&mut mia);
     // Prima di riavviare: chi parte può trovare l'istanza presa da un'altra isola, o non partire affatto.
@@ -634,6 +663,7 @@ pub(crate) mod test {
                 Some(&self.c),
                 &argomenti,
                 mia,
+                || false,
                 |v, lascia| {
                     installate.push(v);
                     if esito != EsitoInstalla::NonFatto(ErroreScambio::InCorso) {
@@ -777,7 +807,7 @@ pub(crate) mod test {
     fn copia_che_non_si_aggiorna_parte_e_basta() {
         let mai = |_, _: &mut dyn FnMut()| -> EsitoInstalla { panic!("installa") };
         let nome = unico("inerte");
-        let inizio = inizia(None, &[], istanza::prendi(&nome).unwrap(), mai, |_| panic!("riprende l'istanza"));
+        let inizio = inizia(None, &[], istanza::prendi(&nome).unwrap(), || panic!("guarda le azioni"), mai, |_| panic!("riprende l'istanza"));
         assert_eq!(non_riuscito(&inizio), None);
     }
 
@@ -843,6 +873,7 @@ pub(crate) mod test {
             Some(&b.c),
             &[],
             istanza::prendi(&nome).unwrap(),
+            || false,
             |quale, lascia| {
                 installata = Some(quale);
                 #[cfg(windows)]
@@ -888,6 +919,7 @@ pub(crate) mod test {
                 Some(&b.c),
                 &[],
                 istanza::prendi(&nome).unwrap(),
+                || false,
                 |_, lascia| {
                     lascia();
                     altrui = istanza::prendi(&nome);
@@ -909,10 +941,50 @@ pub(crate) mod test {
         let b = Banco::nuovo();
         let nome = unico("mai-lasciata");
         let installa = |_, _: &mut dyn FnMut()| EsitoInstalla::NonFatto(ErroreScambio::Registro);
-        let inizio = inizia(Some(&b.c), &[], istanza::prendi(&nome).unwrap(), installa, |_| panic!("riprende l'istanza"));
+        let inizio = inizia(Some(&b.c), &[], istanza::prendi(&nome).unwrap(), || false, installa, |_| panic!("riprende l'istanza"));
         assert_eq!(non_riuscito(&inizio).unwrap().motivo, Motivo::Registro);
         #[cfg(windows)]
         assert!(istanza::prendi(&nome).is_none());
+    }
+
+    /// I3: un'azione di un'altra apertura è ancora in corso. Isola parte subito, non installa, e al prossimo avvio riprova.
+    #[test]
+    fn con_un_azione_in_corso_non_si_installa_all_avvio() {
+        let b = Banco::nuovo();
+        let (nome, prima) = (unico("al-lavoro"), b.stato());
+        let inizio = inizia(Some(&b.c), &[], istanza::prendi(&nome).unwrap(), || true, |_, _| panic!("installa"), |_| panic!("riprende l'istanza"));
+        assert_eq!(non_riuscito(&inizio), Some(NonRiuscito { versione: Some(v(NUOVA)), motivo: Motivo::AlLavoro }));
+        assert_eq!(b.stato(), prima);
+        drop(inizio);
+        assert_eq!(b.inizia("", &unico("al-lavoro-dopo"), TORNATO).1, [v(NUOVA)]);
+        // Senza niente da installare non lo si chiede nemmeno.
+        let inizio = inizia(Some(&b.c), &[], istanza::prendi(&unico("niente")).unwrap(), || panic!("guarda"), |_, _| panic!("installa"), |_| panic!("riprende"));
+        assert_eq!(non_riuscito(&inizio), None);
+    }
+
+    /// R39: scaduto il tempo non si installa, e isola torna aperta sapendo perché.
+    #[test]
+    fn all_uscita_non_si_aspetta_per_sempre() {
+        let nome = unico("per-sempre");
+        let (mut annotato, mut argomenti, mut volte) = (None, None, 0);
+        installa_all_uscita(
+            v(NUOVA),
+            istanza::prendi(&nome).unwrap(),
+            Duration::ZERO,
+            |resta| {
+                volte += 1;
+                assert!(volte < 10 && resta.is_zero(), "aspetta ancora");
+                false
+            },
+            |_, _| panic!("installa con un'azione in corso"),
+            |quale, motivo| annotato = Some((quale, motivo)),
+            |a| {
+                assert!(istanza::prendi(&nome).is_some(), "l'isola riavviata uscirebbe");
+                argomenti = Some(a.to_vec());
+            },
+        );
+        assert_eq!((annotato, volte), (Some((v(NUOVA), Motivo::AlLavoro)), 1));
+        assert_eq!(detto_da_prima(&argomenti.unwrap(), v("3.0.0")), Some(NonRiuscito { versione: Some(v(NUOVA)), motivo: Motivo::AlLavoro }));
     }
 
     /// All'uscita: l'istanza resta nostra finché `installa` non la fa lasciare, ed è libera quando si
@@ -932,7 +1004,8 @@ pub(crate) mod test {
             installa_all_uscita(
                 v(NUOVA),
                 istanza::prendi(&nome).unwrap(),
-                || {
+                Duration::from_secs(60),
+                |_| {
                     ancora.set(ancora.get() - 1);
                     ancora.get() == 0
                 },

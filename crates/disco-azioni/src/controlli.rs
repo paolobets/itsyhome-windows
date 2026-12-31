@@ -63,14 +63,23 @@ pub(crate) struct Ambiente {
 
 impl Ambiente {
     pub fn vero() -> Self {
+        Self::in_luoghi(Luoghi::veri())
+    }
+
+    fn in_luoghi(luoghi: Luoghi) -> Self {
         Self {
-            luoghi: Luoghi::veri(),
+            luoghi,
             nell_elenco: Box::new(attributi_nell_elenco),
             adesso: SystemTime::now,
             volume: Box::new(volume_del),
             posto: Box::new(|p, byte| cestino::posto(&cestino::LettureVere, p, byte)),
             shell: Box::new(ShellVera),
         }
+    }
+
+    /// Come [`vero`](Self::vero), ma senza cartelle di sistema: vedi [`Luoghi::di_prova`].
+    pub fn di_prova(base: PathBuf) -> Self {
+        Self::in_luoghi(Luoghi::di_prova(base))
     }
 }
 
