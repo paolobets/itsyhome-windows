@@ -35,7 +35,7 @@ use crate::agente_disco::processi::{prepara, Avviatore, Giro, Modi, NonParte, No
 use crate::agente_disco::proposte::{mete, nome_a_schermo, proposte, quanto, Arrivo, Genere, Intorno, Programma, Proposta, Risposta, Risposte};
 use crate::agente_disco::quando::{aspetta, mossa, Attesa, GiroInCorso, Mossa, Situazione, Sospeso, Storia};
 use crate::agente_disco::registro::{Azione, StatoAzione};
-use crate::agente_disco::{cartella_dati, processi, ErroreDati, Sistema, SistemaVero};
+use crate::agente_disco::{cartella_dati, processi, CartellaNota, ErroreDati, Sistema, SistemaVero};
 use crate::attenzione::{
     voce_disco, Livello, ID_DISCO_PROPOSTE, ID_DISCO_RITROVATO, ID_DISCO_SPAZIO, PULSANTE_APRI, PULSANTE_IMPOSTAZIONI,
 };
@@ -218,6 +218,8 @@ impl fmt::Debug for Visita {
 #[derive(Debug)]
 pub enum Notizia {
     Stato { stato: Stato, storia: Storia, quando: Option<Quando> },
+    /// La cartella dell'utente.
+    Casa(Casa),
     /// `avvisa`: è la prima volta oggi.
     Spazio { spazio: Option<Spazio>, poco: bool, avvisa: bool },
     GiroNonParte(NonParte),
@@ -240,6 +242,16 @@ pub enum Notizia {
     Azioni(u64, NovitaAzioni),
     /// A modulo spento: di qualche file la persona dovrebbe sapere. Si risponde quando la voce è in Coda, e solo allora lo si segna.
     Ritrovati(Sender<()>),
+}
+
+/// La cartella dell'utente, vuota se non si sa. `Debug` non la mostra: ha il nome della persona.
+#[derive(Clone, Default, PartialEq, Eq)]
+pub struct Casa(String);
+
+impl fmt::Debug for Casa {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("Casa")
+    }
 }
 
 /// Che ne è dell'ordine dato al thread dei lavori.
@@ -327,6 +339,7 @@ impl Drop for Officina {
 /// Ciò che si vede.
 struct Dentro {
     officina: Option<Officina>,
+    casa: Casa,
     stato: Stato,
     storia: Storia,
     proposte: Vec<Proposta>,
@@ -384,6 +397,7 @@ impl Default for Dentro {
     fn default() -> Self {
         Self {
             officina: None,
+            casa: Casa::default(),
             stato: Stato::DaImpostare,
             storia: Storia::default(),
             proposte: Vec::new(),
@@ -513,6 +527,10 @@ struct Sguardo {
     da_capo: bool,
     /// Si viene dalla voce «è da controllare»: la pagina si apre su «Fatto».
     da_controllare: bool,
+    /// Che cosa c'è a schermo, e di chi è: una risposta vale solo se porta questo segno, e solo per questa chiave.
+    mostrato: (String, String),
+    /// Il segno dell'elenco di impostazioni che si è visto tutto.
+    letta: String,
 }
 
 /// Il modulo fra quelli vivi: la carta, già pronta.
@@ -672,6 +690,7 @@ impl Lavorante {
     /// La cartella dei dati, ciò che c'è dentro e il thread delle azioni. Falso se non si può o non serve più.
     fn comincia(&mut self) -> bool {
         let s = (self.m.sistema)();
+        self.di(Notizia::Casa(Casa(s.nota(CartellaNota::Utente).map(|p| p.to_string_lossy().into_owned()).unwrap_or_default())));
         self.dati = match (self.m.dati)(&*s) {
             Ok(dati) => dati,
             Err(e) => {
@@ -1483,6 +1502,7 @@ impl Ponte {
                 drop(d);
                 self.disco_voce_proposte(false);
             }
+            Notizia::Casa(casa) => self.disco.dentro.borrow_mut().casa = casa,
             Notizia::Spazio { spazio, poco, avvisa } => self.disco_spazio(spazio, poco, avvisa, ora),
             Notizia::GiroNonParte(no) => {
                 let mut d = self.disco.dentro.borrow_mut();
@@ -1498,11 +1518,15 @@ impl Ponte {
                 (d.giro, d.riguarda) = (None, 0);
             }
             Notizia::Avanza(file) => {
-                match &mut self.disco.dentro.borrow_mut().giro {
-                    Some(g) => g.file = file,
-                    None => return,
+                let mut d = self.disco.dentro.borrow_mut();
+                let Some(g) = &mut d.giro else { return };
+                g.file = file;
+                if self.pagina_aperta.get() == Some(DISCO.id) {
+                    if let Some(p) = self.pannello.borrow().upgrade() {
+                        vista::scrivi_avanzamento(&p, file, d.visita.as_ref().map(|v| v.contatori.file));
+                    }
                 }
-                return self.scrivi_pagina_disco();
+                return;
             }
             Notizia::GiroFinito { visita, storia, rifiutata } => {
                 let mut d = self.disco.dentro.borrow_mut();
@@ -1543,7 +1567,12 @@ impl Ponte {
                     // Una scelta fatta su una proposta che non c'è più non deve valere per un'altra.
                     let chiavi: HashSet<String> = d.proposte.iter().map(|p| p.chiave.clone()).collect();
                     d.copie.retain(|c, _| chiavi.contains(c));
+                    d.altrove.retain(|c, _| chiavi.contains(c));
+                    let restano = d.altrove.len();
                     d.altrove.retain(|c, a| mete.get(c).is_some_and(|m| m.contains(a)));
+                    if d.altrove.len() < restano {
+                        d.nota = carta::NON_PIU_LI;
+                    }
                     d.mete = mete;
                     let c_e = d.conferma.as_ref().is_none_or(|(c, _)| d.proposte.iter().any(|p| p.chiave == *c));
                     if !c_e {
@@ -1691,8 +1720,25 @@ impl Ponte {
         self.scrivi_pagina_disco();
     }
 
-    /// Un'azione della pagina. `riga`: la chiave del dettaglio che si vedeva, o il numero di una riga o di una voce.
+    /// Di chi è ciò che si vedeva, se è ancora ciò che si vede. Un clic, un tasto o un'azione di Narrator partiti prima che la
+    /// pagina cambiasse non valgono per ciò che ha preso il posto.
+    fn disco_mostrato(&self, segno: &str) -> Option<String> {
+        let s = self.disco.sguardo.borrow();
+        let (a_schermo, chiave) = &s.mostrato;
+        (self.pagina_aperta.get() == Some(DISCO.id) && !segno.is_empty() && a_schermo == segno).then(|| chiave.clone())
+    }
+
+    /// Un'azione della pagina. `riga`: il segno del dettaglio che si vedeva, il numero di una riga, o quello di una voce col
+    /// segno (`c1@…`).
     pub(super) fn disco_azione_pagina(&self, azione: &str, riga: &str) {
+        let chiave;
+        let riga = if vista::risponde(azione) || azione == vista::VEDI {
+            let Some(c) = self.disco_mostrato(riga) else { return self.scrivi_pagina_disco() };
+            chiave = c;
+            chiave.as_str()
+        } else {
+            riga
+        };
         match azione {
             vista::FILTRO | vista::RIGA | vista::VOCE | vista::CAMBIA => self.disco_guarda(azione, riga),
             vista::ANNULLA => {
@@ -1725,7 +1771,21 @@ impl Ponte {
                 };
                 self.disco_rimetti(&quali);
             }
-            vista::CONFERMO => self.disco_imposta(Scelta::Conferma),
+            vista::LETTO => {
+                // Dietro un pannello chiuso non lo si è visto.
+                let a_schermo = self.pannello.borrow().upgrade().is_some_and(|p| p.get_aperto());
+                if riga.is_empty() || a_schermo && self.disco_mostrato(riga).is_some() {
+                    self.disco.sguardo.borrow_mut().letta = riga.to_owned();
+                    self.scrivi_pagina_disco();
+                }
+            }
+            vista::CONFERMO => {
+                // Solo ciò che si è visto tutto.
+                let letta = { let s = self.disco.sguardo.borrow(); !s.letta.is_empty() && s.letta == s.mostrato.0 };
+                if letta {
+                    self.disco_imposta(Scelta::Conferma);
+                }
+            }
             vista::COME_PRIMA => self.disco_imposta(Scelta::ComePrima),
             vista::DA_CAPO => {
                 self.disco.sguardo.borrow_mut().da_capo = true;
@@ -1747,12 +1807,13 @@ impl Ponte {
 
     /// Ciò che cambia solo quello che si guarda. Una conferma aperta non vale più.
     fn disco_guarda(&self, azione: &str, riga: &str) {
+        let di_chi = riga.split_once('@').and_then(|(voce, segno)| Some((voce.to_owned(), self.disco_mostrato(segno)?)));
         {
             let mut d = self.disco.dentro.borrow_mut();
             let mut s = self.disco.sguardo.borrow_mut();
             d.conferma = None;
             s.da_capo = false;
-            if d.nota == carta::NON_SI_APRE {
+            if [carta::NON_SI_APRE, carta::NON_PIU_LI].contains(&d.nota) {
                 d.nota = "";
             }
             match azione {
@@ -1773,8 +1834,8 @@ impl Ponte {
                 }
                 vista::CAMBIA => s.cambia = riga.to_owned(),
                 vista::VOCE => {
-                    let Some(chiave) = scelta(&d, &s).map(|p| p.chiave.clone()) else { return };
-                    let numero = |c| riga.strip_prefix(c).and_then(|n: &str| n.parse::<usize>().ok());
+                    let Some((voce, chiave)) = di_chi else { return };
+                    let numero = |c| voce.strip_prefix(c).and_then(|n: &str| n.parse::<usize>().ok());
                     if let Some(i) = numero('c').filter(|i| d.proposte.iter().any(|p| p.chiave == chiave && *i < p.file.len() && !p.nel_cloud.contains(i))) {
                         d.copie.insert(chiave, i);
                     } else if let Some(i) = numero('m') {
@@ -1909,6 +1970,7 @@ impl Ponte {
             if self.bloccante_in_attesa() {
                 sospendi(&mut nuova);
             }
+            s.mostrato = (nuova.dettaglio.segno.to_string(), nuova.dettaglio.chiave.to_string());
             // Ciò che è davvero a schermo. Le azioni lo segnano solo senza ordini in corso.
             let gruppi = vista::gruppi(d.registro.as_deref().unwrap_or_default(), ora);
             let mostrato = gruppi.into_iter().find(|g| s.fatto && nuova.dettaglio.chiave == g.id.as_str());
@@ -1927,17 +1989,13 @@ impl Ponte {
     }
 }
 
-/// Un permesso di Claude passa davanti: si legge, ma nessun sì risponde.
+/// Un permesso di Claude passa davanti: si legge, ma nessun sì risponde, e si vede.
 fn sospendi(p: &mut vista::Pagina) {
-    p.sospesa = true;
+    p.pulsanti.iter_mut().filter(|b| vista::agisce(&b.id)).for_each(|b| b.spento = true);
     (p.avviso, p.riprova) = (carta::PERMESSO_PRIMA.into(), false);
 }
 
 /// La proposta che si guarda: quella scelta, o chi ne ha preso il posto.
-fn scelta<'a>(d: &'a Dentro, s: &Sguardo) -> Option<&'a Proposta> {
-    d.proposte.get(posto_scelto(d, s))
-}
-
 fn posto_scelto(d: &Dentro, s: &Sguardo) -> usize {
     let (chiave, posto) = &s.riga[0];
     d.proposte.iter().position(|p| p.chiave == *chiave).unwrap_or_else(|| (*posto).min(d.proposte.len().saturating_sub(1)))
@@ -1980,8 +2038,8 @@ fn pagina_proposte(d: &Dentro, s: &mut Sguardo, ora: i64) -> vista::Pagina {
             let (frase, sotto) = carta::dati_rifiutati(*e);
             return vista::centro("dati", &frase, &sotto, vec![imposta()]);
         }
-        Stato::Ferma(..) if s.da_capo => return vista::da_capo(),
-        Stato::Ferma(m, _) => {
+        Stato::Ferma(_, visto) if s.da_capo => return vista::da_capo(&vista::impronta(visto)),
+        Stato::Ferma(m, visto) => {
             let (frase, sotto) = carta::perche_fermo(m);
             let da_capo = || vista::pulsante(vista::DA_CAPO, "Ricomincia…", Neutro);
             let come_prima = || vista::pulsante(vista::COME_PRIMA, "Rimetti quelle di prima", Bianco);
@@ -1994,10 +2052,9 @@ fn pagina_proposte(d: &Dentro, s: &mut Sguardo, ora: i64) -> vista::Pagina {
             };
             // Se cambia ciò a cui si direbbe di sì cambia anche la chiave: un clic già in volo non vale per il nuovo.
             let cambiate = carta::che_cosa_e_cambiato(m);
-            let mut impronta = std::hash::DefaultHasher::new();
-            std::hash::Hash::hash(&(&frase, &sotto, &cambiate), &mut impronta);
-            let chiave = format!("fermo-{:x}", std::hash::Hasher::finish(&impronta));
-            return vista::scelta(&chiave, &frase, &sotto, &cambiate, pulsanti);
+            let chiave = format!("fermo-{}", vista::impronta(&(&frase, &sotto, &cambiate, visto)));
+            let p = vista::scelta(&chiave, &frase, &sotto, &cambiate, pulsanti);
+            return if s.letta == chiave { p.letta() } else { p };
         }
         Stato::Rifiutata(quale) => {
             let (frase, sotto) = carta::cartella_rifiutata(quale.clone());
@@ -2015,6 +2072,7 @@ fn pagina_proposte(d: &Dentro, s: &mut Sguardo, ora: i64) -> vista::Pagina {
     if let Some(p) = d.proposte.get(posto) {
         s.riga[0] = (p.chiave.clone(), posto);
         let come = vista::Scelta {
+            casa: &d.casa.0,
             tieni: d.copie.get(&p.chiave).copied(),
             mete: d.mete.get(&p.chiave).map_or(&[], Vec::as_slice),
             altrove: d.altrove.get(&p.chiave),
@@ -2024,7 +2082,7 @@ fn pagina_proposte(d: &Dentro, s: &mut Sguardo, ora: i64) -> vista::Pagina {
         let (dettaglio, voci, pulsanti) = vista::proposta(p, &come);
         return vista::Pagina {
             vista: DiscoVistaUi::Elenco,
-            righe: d.proposte.iter().enumerate().map(|(i, p)| vista::riga_proposta(i, p)).collect(),
+            righe: vista::righe(&d.proposte.iter().enumerate().map(|(i, p)| vista::riga_proposta(i, p)).collect::<Vec<_>>()),
             scelta: posto,
             piede: format!("{ultimo} {visto}").trim().into(),
             dettaglio,
@@ -2061,6 +2119,7 @@ fn pagina_fatto(d: &Dentro, s: &mut Sguardo, ora: i64) -> vista::Pagina {
     let non_fatti: Vec<&EsitoFile> = d.esiti.iter().filter(|e| e.id.is_none()).rev().collect();
     let righe: Vec<_> =
         non_fatti.iter().enumerate().map(|(i, e)| vista::riga_non_fatto(i, &e.nome)).chain(gruppi.iter().map(|g| vista::riga_fatto(g, ora))).collect();
+    let righe = vista::righe(&righe);
     if righe.is_empty() {
         return vista::centro("ancora-niente", "Ancora niente", "Qui trovi ciò che sposto o metto nel Cestino dopo il tuo sì.", Vec::new());
     }
@@ -2078,7 +2137,7 @@ fn pagina_fatto(d: &Dentro, s: &mut Sguardo, ora: i64) -> vista::Pagina {
         Some(i) => {
             let g = &gruppi[i];
             let frase = |id| d.esiti.iter().find(|e| e.id == Some(id)).map(|e| e.frase.clone());
-            vista::fatto(g, frase, !g.azioni.iter().any(|a| d.si_rimette(a.id)), ora)
+            vista::fatto(g, frase, !g.azioni.iter().any(|a| d.si_rimette(a.id)), ora, &d.casa.0)
         }
     };
     s.riga[1] = (righe[posto].id.to_string(), posto);
@@ -3237,6 +3296,7 @@ pub(crate) mod tests {
         let mut storia = Storia::default();
         storia.segna(&NovitaGiro::Esito(Esito::default()), ORA - 7200);
         Dentro {
+            casa: Casa(CASA.into()),
             stato: Stato::Pronta,
             storia,
             spazio: Some(Spazio { libero: 92 * GB, totale: 500 * GB }),
@@ -3305,6 +3365,9 @@ pub(crate) mod tests {
         nuvola.nel_cloud = vec![2];
         let mut tutte_nuvole = manuale();
         (tutte_nuvole.nel_cloud, tutte_nuvole.tieni) = (vec![0, 1, 2], None);
+        let uguali = |genere| proposta("uguali", genere, [r"Foto\2024\Mare", r"Backup\Foto\2024\Mare", r"Desktop"].iter().map(|c| vera(&format!(r"{c}\tramonto.jpg"), 12, 40)).collect());
+        let sparsi = [r"Download\Programma-1-setup.exe", r"Desktop\Programma-2-setup.exe", r"Download\Vecchi\Programma-3-setup.exe"];
+        let sparsi = proposta("sparsi", Genere::Installer, sparsi.iter().map(|p| vera(p, 307, 40)).collect());
         let mut falliti = Storia::default();
         (0..9).for_each(|_| falliti.segna(&NovitaGiro::Interrotto, ORA));
         let zero = Sguardo::default;
@@ -3331,6 +3394,12 @@ pub(crate) mod tests {
             ("doppioni-conferma", Dentro { conferma: Some(("copie".into(), Some(0))), ..quattro() }, guarda("copie")),
             ("doppioni-nel-cloud", Dentro { proposte: vec![fatture(), nuvola], ..quattro() }, guarda("copie")),
             ("doppioni-tutti-nel-cloud", Dentro { proposte: vec![tutte_nuvole], ..quattro() }, zero()),
+            ("doppioni-cartelle-simili", Dentro { proposte: vec![uguali(Genere::Doppioni)], ..quattro() }, zero()),
+            ("doppioni-cartelle-simili-conferma", Dentro { proposte: vec![uguali(Genere::Doppioni)], conferma: Some(("uguali".into(), Some(0))), ..quattro() }, zero()),
+            ("installer-piu-cartelle", Dentro { proposte: vec![sparsi], ..quattro() }, zero()),
+            ("versioni-piu-cartelle", Dentro { proposte: vec![uguali(Genere::Versioni)], ..quattro() }, zero()),
+            ("righe-uguali", Dentro { proposte: vec![uguali(Genere::Doppioni), Proposta { chiave: "altre".into(), file: uguali(Genere::Doppioni).file.into_iter().rev().collect(), ..uguali(Genere::Doppioni) }], ..quattro() }, zero()),
+            ("cartella-non-va-piu", Dentro { nota: carta::NON_PIU_LI, non_scritta: true, ..quattro() }, zero()),
             ("versioni", quattro(), guarda("versioni")),
             ("nome-lungo-sposta", lunga(Proposta { file: fatture().file[..1].to_vec(), ..fatture() }), zero()),
             ("nome-lungo-doppioni", lunga(manuale()), zero()),
@@ -3389,7 +3458,11 @@ pub(crate) mod tests {
 
     /// Dove sta un pulsante; `None` se non c'è.
     fn posto_di(p: &crate::Pannello, nome: &str) -> Option<(f32, f32)> {
-        let e = i_slint_backend_testing::ElementHandle::find_by_accessible_label(p, nome).next()?;
+        use i_slint_backend_testing::{AccessibleRole, ElementHandle, ElementQuery};
+        // Il pulsante può dire dopo il suo nome di che proposta è.
+        let (inizio, nome) = (format!("{nome}: "), nome.to_owned());
+        let suo = move |e: &ElementHandle| e.accessible_role() == Some(AccessibleRole::Button) && e.accessible_label().is_some_and(|l| l == nome.as_str() || l.starts_with(&inizio));
+        let e = ElementQuery::from_root(p).match_descendants().match_predicate(suo).find_all().into_iter().next()?;
         let (pos, lato) = (e.absolute_position(), e.size());
         Some((pos.x + lato.width / 2.0, pos.y + lato.height / 2.0))
     }
@@ -3406,6 +3479,11 @@ pub(crate) mod tests {
         }
         p.window().dispatch_event(WindowEvent::PointerPressed { position, button: PointerEventButton::Left });
         p.window().dispatch_event(WindowEvent::PointerReleased { position, button: PointerEventButton::Left });
+    }
+
+    /// Il segno di ciò che si vede.
+    fn segno(p: &crate::Pannello) -> String {
+        p.get_disco_dettaglio().segno.into()
     }
 
     fn quante_proposte(s: &Scena) -> (usize, usize) {
@@ -3472,12 +3550,12 @@ pub(crate) mod tests {
             let s = due_spostamenti();
             let p = sulla_pagina(&s);
             for _ in 0..12 {
-                if etichetta_col_fuoco(&p) == "Sì, sposta" {
+                if etichetta_col_fuoco(&p).starts_with("Sì, sposta") {
                     break;
                 }
                 tasto(&p, Key::Tab);
             }
-            assert_eq!(etichetta_col_fuoco(&p), "Sì, sposta");
+            assert!(etichetta_col_fuoco(&p).starts_with("Sì, sposta"));
             p.window().dispatch_event(WindowEvent::KeyPressed { text: t.into() });
             for _ in 0..30 {
                 p.window().dispatch_event(WindowEvent::KeyPressRepeated { text: t.into() });
@@ -3485,7 +3563,7 @@ pub(crate) mod tests {
             }
             p.window().dispatch_event(WindowEvent::KeyReleased { text: t.into() });
             assert_eq!(quante_proposte(&s).0, 2, "una risposta sola");
-            assert_ne!(etichetta_col_fuoco(&p), "Sì, sposta", "il fuoco non resta su un sì");
+            assert!(!etichetta_col_fuoco(&p).starts_with("Sì, sposta"), "il fuoco non resta su un sì");
             tasto(&p, t);
             assert_eq!(quante_proposte(&s).0, 2, "premere ancora non basta");
         }
@@ -3520,22 +3598,22 @@ pub(crate) mod tests {
         let p = sulla_pagina(&s);
         let testo = || p.get_disco_dettaglio().testo.to_string();
         assert!(testo().contains("10 MB"), "{}", testo());
-        s.p.disco_azione_pagina(vista::SI, chiave);
+        s.p.disco_azione_pagina(vista::SI, &segno(&p));
         assert!(p.get_disco_dettaglio().conferma);
-        s.p.disco_azione_pagina(vista::VOCE, "c2");
+        s.p.disco_azione_pagina(vista::VOCE, &format!("c2@{}", segno(&p)));
         assert!(!p.get_disco_dettaglio().conferma && s.p.disco.dentro.borrow().conferma.is_none());
         assert!(testo().ends_with("48 MB."), "{}", testo());
         assert_eq!(s.p.disco_conferma(chiave, None), Accolta::NonCePiu, "il sì di prima non vale più");
         // Quella nel cloud, o una che non c'è, non si sceglie.
         for no in ["c1", "c9", "m1", "x"] {
-            s.p.disco_azione_pagina(vista::VOCE, no);
+            s.p.disco_azione_pagina(vista::VOCE, &format!("{no}@{}", segno(&p)));
             assert_eq!(s.p.disco.dentro.borrow().copie.get(chiave), Some(&2), "{no}");
         }
-        s.p.disco_azione_pagina(vista::SI, chiave);
+        s.p.disco_azione_pagina(vista::SI, &segno(&p));
         let voci: Vec<String> = slint::Model::iter(&p.get_disco_voci()).map(|v| v.narratore.to_string()).collect();
         assert!(voci.len() == 1 && voci[0].contains("Manuali"), "{voci:?}");
         assert!(p.get_disco_dettaglio().nota.contains("Desktop"), "che cosa resta");
-        s.p.disco_azione_pagina(vista::CONFERMA, chiave);
+        s.p.disco_azione_pagina(vista::CONFERMA, &segno(&p));
         let d = s.p.disco.dentro.borrow();
         assert!(matches!(d.coda.front(), Some((_, Ordine::Proposta(_, Some(2), None)))), "{}", d.coda.len());
     }
@@ -3552,7 +3630,7 @@ pub(crate) mod tests {
         clic(&p, posto_di(&p, "Sì, tieni questa").expect("il sì"), true);
         let secondo = posto_di(&p, "Metti nel Cestino").expect("il secondo sì");
         let decisione = s.p.permesso_di_prova(1, "s1", 1);
-        assert!(p.get_disco_sospesa() && !p.get_disco_dettaglio().conferma);
+        assert!(!p.get_disco_dettaglio().conferma);
         assert_eq!(p.get_disco_avviso(), carta::PERMESSO_PRIMA);
         clic(&p, secondo, true);
         clic(&p, posto_di(&p, "Sì, tieni questa").expect("si legge ancora"), true);
@@ -3569,7 +3647,7 @@ pub(crate) mod tests {
         assert!(decisione.try_recv().is_err(), "e il permesso aspetta ancora");
         // Risolto altrove, la pagina torna: il sì si dà da capo.
         s.p.permesso_finito_di_prova(1);
-        assert!(!p.get_disco_sospesa() && !p.get_disco_dettaglio().conferma);
+        assert!(p.get_disco_avviso().is_empty() && !p.get_disco_dettaglio().conferma);
         assert_eq!(s.p.disco_risposta(&chiave, RispostaDisco::Si { tieni: None }), Accolta::DaConfermare);
     }
 
@@ -3615,7 +3693,7 @@ pub(crate) mod tests {
         let file = s.b.dati().join("disco-risposte.json");
         let _ = std::fs::remove_file(&file);
         std::fs::create_dir(&file).unwrap();
-        s.p.disco_azione_pagina(vista::NO, &s.chiavi()[0]);
+        s.p.disco_azione_pagina(vista::NO, &segno(&p));
         s.fino(|n| matches!(n, Notizia::Risposte(false)));
         assert!(p.get_disco_avviso().contains(carta::RISPOSTA_NON_SCRITTA) && p.get_disco_avviso_riprova());
         std::fs::remove_dir(&file).unwrap();
@@ -3631,7 +3709,8 @@ pub(crate) mod tests {
         let s = pronta();
         s.p.disco.dentro.borrow_mut().proposte = vec![installer(), Proposta { file: vec![vera(r"Download\sparito.exe", 1, 9)], ..Proposta { chiave: "via".into(), ..installer() } }];
         let _p = sulla_pagina(&s);
-        for chiave in ["installer", "via", "nessuna", r"C:\Windows\notepad.exe"] {
+        for (riga, chiave) in [("p0", "installer"), ("p1", "via"), ("p1", "nessuna"), ("p1", r"C:\Windows\notepad.exe")] {
+            s.p.disco_azione_pagina(vista::RIGA, riga);
             s.p.disco_azione_pagina(vista::VEDI, chiave);
         }
         s.fino(|n| matches!(n, Notizia::Nota(_)));
@@ -3661,25 +3740,26 @@ pub(crate) mod tests {
         assert!(p.get_disco_dettaglio().titolo.contains("«Privata» non è più fra quelle escluse"), "{}", p.get_disco_dettaglio().titolo);
         // Con un permesso di Claude davanti non vale.
         let _decisione = s.p.permesso_di_prova(1, "s1", 1);
-        s.p.disco_azione_pagina(vista::CONFERMO, "");
+        s.p.disco_azione_pagina(vista::CONFERMO, &segno(&p));
         s.p.permesso_finito_di_prova(1);
         s.fino_a_vuoto();
         assert!(matches!(s.stato(), Stato::Ferma(..)));
         let prima = p.get_disco_dettaglio().chiave;
         // Cambia ancora, mentre la si guarda.
         senza(1);
-        s.p.disco_azione_pagina(vista::CONFERMO, "");
+        s.p.disco_azione_pagina(vista::CONFERMO, &segno(&p));
         s.fino(|n| matches!(n, Notizia::Nota(_)));
         assert!(matches!(s.stato(), Stato::Ferma(..)) && p.get_disco_avviso() == carta::IMPOSTAZIONI_CAMBIATE);
         assert_ne!(p.get_disco_dettaglio().chiave, prima, "un clic già in volo non vale per ciò che si vede ora");
         // Adesso l'ha visto. Prima «Torna com'era», poi di nuovo e «Confermo».
-        s.p.disco_azione_pagina(vista::COME_PRIMA, "");
+        s.p.disco_azione_pagina(vista::COME_PRIMA, &segno(&p));
         s.fino(|n| matches!(n, Notizia::Stato { stato: Stato::Pronta, .. }));
         assert!(std::fs::read_to_string(&file).unwrap().contains("Privata"));
         senza(2);
         s.p.disco_impostato();
         s.fino(|n| matches!(n, Notizia::Stato { stato: Stato::Ferma(..), .. }));
-        s.p.disco_azione_pagina(vista::CONFERMO, "");
+        tempo(20);
+        s.p.disco_azione_pagina(vista::CONFERMO, &segno(&p));
         s.fino(|n| matches!(n, Notizia::Stato { stato: Stato::Pronta, .. }));
         assert!(!std::fs::read_to_string(&file).unwrap().contains("Privata"));
     }
@@ -3695,17 +3775,17 @@ pub(crate) mod tests {
         s.p.avvia_disco();
         s.fino(|n| matches!(n, Notizia::Stato { stato: Stato::Ferma(..), .. }));
         let p = sulla_pagina(&s);
-        s.p.disco_azione_pagina(vista::DA_CAPO_SI, "");
+        s.p.disco_azione_pagina(vista::DA_CAPO_SI, &segno(&p));
         s.fino_a_vuoto();
         assert_eq!(std::fs::read_to_string(&file).unwrap(), "{rotto", "senza la domanda non vale");
-        s.p.disco_azione_pagina(vista::DA_CAPO, "");
+        s.p.disco_azione_pagina(vista::DA_CAPO, &segno(&p));
         assert!(p.get_disco_dettaglio().conferma);
         s.p.disco_azione_pagina(vista::ANNULLA, "");
-        s.p.disco_azione_pagina(vista::DA_CAPO_SI, "");
+        s.p.disco_azione_pagina(vista::DA_CAPO_SI, &segno(&p));
         s.fino_a_vuoto();
         assert_eq!(std::fs::read_to_string(&file).unwrap(), "{rotto");
-        s.p.disco_azione_pagina(vista::DA_CAPO, "");
-        s.p.disco_azione_pagina(vista::DA_CAPO_SI, "");
+        s.p.disco_azione_pagina(vista::DA_CAPO, &segno(&p));
+        s.p.disco_azione_pagina(vista::DA_CAPO_SI, &segno(&p));
         s.fino(|n| matches!(n, Notizia::Stato { stato: Stato::Pronta, .. }));
         let copie = std::fs::read_dir(s.b.dati()).unwrap().filter(|f| std::fs::read_to_string(f.as_ref().unwrap().path()).is_ok_and(|t| t.contains("Privata") || t == "{rotto")).count();
         assert_eq!(copie, 2, "ciò che c'era e l'ultima confermata");
@@ -3776,14 +3856,14 @@ pub(crate) mod tests {
         s.fino(|n| matches!(n, Notizia::Spazio { .. }));
         let f = s.file("prima/segreto.pdf", "b1");
         s.giro(Esito { completo: true, scaricati: vec![Scaricato { file: f, sito: None, installer: None }], ..Default::default() });
-        let chiave = s.chiavi().pop().expect("la proposta");
+        assert_eq!(s.chiavi().len(), 1);
         let p = sulla_pagina(&s);
         clic(&p, posto_di(&p, "Cambia la cartella d'arrivo").expect("Cambia"), true);
         assert_eq!(slint::Model::iter(&p.get_disco_voci()).filter(|v| v.tipo == crate::DiscoVoceTipo::Scelta).count(), 2);
-        s.p.disco_azione_pagina(vista::VOCE, "m1");
+        s.p.disco_azione_pagina(vista::VOCE, &format!("m1@{}", segno(&p)));
         assert!(p.get_disco_dettaglio().titolo.ends_with("in Altro"), "{}", p.get_disco_dettaglio().titolo);
         let a = s.finti.nuovo();
-        s.p.disco_azione_pagina(vista::SI, &chiave);
+        s.p.disco_azione_pagina(vista::SI, &segno(&p));
         let OrdineDato::Sposta { dove, .. } = s.rifiuta_tutto(&a) else { panic!("un altro ordine") };
         assert!(dove.starts_with(&s.b.percorso("Altro")), "la cartella scelta");
     }
@@ -3848,5 +3928,500 @@ pub(crate) mod tests {
         assert_eq!(titolo("niente").titolo, "Nessuna proposta");
         assert_eq!(titolo("niente-non-letto-tutto").titolo, "Niente da proporre");
         assert!(titolo("niente-non-letto-tutto").testo.contains("14 file non si sono potuti leggere"));
+    }
+
+    /// Il giro di correzione 1: un sì vale solo per ciò che si è visto.
+    mod cio_che_si_e_visto {
+        use super::*;
+        use crate::test_ui::{etichetta_col_fuoco, tasto};
+        use crate::Pannello;
+        use i_slint_backend_testing::{AccessibleRole, ElementHandle, ElementQuery};
+        use slint::platform::{Key, PointerEventButton, WindowEvent};
+        use slint::ComponentHandle;
+
+        /// Il pulsante che si chiama così, o che dopo il suo nome dice di che proposta è.
+        fn trova(p: &Pannello, nome: &str) -> Option<ElementHandle> {
+            let nome = nome.to_owned();
+            let suo = move |e: &ElementHandle| e.accessible_role() == Some(AccessibleRole::Button) && e.accessible_label().is_some_and(|l| l == nome.as_str() || l.starts_with(&format!("{nome}: ")));
+            ElementQuery::from_root(p).match_descendants().match_predicate(suo).find_all().into_iter().next()
+        }
+
+        /// L'azione predefinita: è ciò che chiede Narrator.
+        fn narratore(p: &Pannello, nome: &str) {
+            trova(p, nome).unwrap_or_else(|| panic!("manca «{nome}»")).invoke_accessible_default_action();
+        }
+
+        fn acceso(p: &Pannello, nome: &str) -> bool {
+            trova(p, nome).unwrap_or_else(|| panic!("manca «{nome}»")).accessible_enabled() == Some(true)
+        }
+
+        fn fuoco_su(p: &Pannello, inizio: &str) {
+            for _ in 0..14 {
+                if etichetta_col_fuoco(p).starts_with(inizio) {
+                    return;
+                }
+                tasto(p, Key::Tab);
+            }
+            panic!("Tab non arriva a «{inizio}»");
+        }
+
+        fn si_legge(p: &Pannello, pezzo: &str) -> bool {
+            let pezzo = pezzo.to_owned();
+            !ElementQuery::from_root(p).match_descendants().match_predicate(move |e| e.accessible_label().is_some_and(|l| l.contains(&pezzo))).find_all().is_empty()
+        }
+
+        fn arriva(s: &Scena, n: Notizia) {
+            s.p.disco_arrivato(s.p.disco.accensione.get(), n);
+        }
+
+        fn arriva_stato(s: &Scena, stato: Stato) {
+            s.p.disco.dentro.borrow_mut().stato = stato;
+            s.p.disco_mostra();
+        }
+
+        fn visto() -> Visto {
+            let Lettura::Ferma(_, v) = leggi_con(&Banco::nuovo().dati(), true, &Banco::nuovo()) else { panic!("doveva mancare") };
+            v
+        }
+
+        fn non_confermata(guarda: usize) -> Stato {
+            let c = ConfigDisco { guarda: (0..guarda).map(|i| format!(r"{CASA}\Cartella {i}")).collect(), ..ConfigDisco::di_serie(&Banco::nuovo()) };
+            Stato::Ferma(MotivoFermo::NonConfermata(Box::new(c)), visto())
+        }
+
+        fn una_cambiata() -> Stato {
+            Stato::Ferma(MotivoFermo::Ridotta(vec![Riduzione::MenoCopie { erano: 3, sono: 2 }]), visto())
+        }
+
+        /// C1: due azioni di fila, con lo stesso pulsante o cercandolo di nuovo, danno una risposta sola; e il fuoco va a dire
+        /// quale proposta ha preso il posto.
+        #[test]
+        fn due_azioni_di_narratore_una_risposta() {
+            for nome in ["Sì, sposta", "No", "Più tardi"] {
+                for (stesso, aspetta) in [(true, false), (true, true), (false, false), (false, true)] {
+                    let s = due_spostamenti();
+                    let p = sulla_pagina(&s);
+                    let quello = trova(&p, nome).unwrap();
+                    let agisci = || if stesso { quello.invoke_accessible_default_action() } else { narratore(&p, nome) };
+                    for _ in 0..2 {
+                        if quante_proposte(&s).0 == 3 {
+                            agisci();
+                            tempo(20);
+                        }
+                    }
+                    assert_eq!(quante_proposte(&s).0, 2, "{nome}: la prima risposta vale");
+                    // Se non aspetta, la seconda arriva prima che la pagina si ridisegni.
+                    if aspetta {
+                        tempo(500);
+                    }
+                    agisci();
+                    let (restano, ordini) = quante_proposte(&s);
+                    assert!(restano == 2 && ordini <= 1, "{nome}, stesso {stesso}, dopo {aspetta}: restano {restano}, ordini {ordini}");
+                }
+            }
+            // Dopo la risposta il fuoco è sulla riga nuova, e il pulsante dice la proposta.
+            let s = due_spostamenti();
+            let p = sulla_pagina(&s);
+            assert!(trova(&p, "Sì, sposta").unwrap().accessible_label().unwrap().contains("Fatture"), "dice quale proposta");
+            fuoco_su(&p, "Sì, sposta");
+            narratore(&p, "Sì, sposta");
+            tempo(20);
+            assert_eq!(quante_proposte(&s), (2, 1));
+            assert!(etichetta_col_fuoco(&p).starts_with("5 file"), "{}", etichetta_col_fuoco(&p));
+        }
+
+        /// C1: la proposta cambia da sola fra l'annuncio e la risposta.
+        #[test]
+        fn proposta_cambiata_dopo_l_annuncio() {
+            let s = due_spostamenti();
+            let p = sulla_pagina(&s);
+            fuoco_su(&p, "Sì, sposta");
+            s.p.disco.dentro.borrow_mut().proposte.remove(0);
+            s.p.disco_mostra();
+            // Il tasto era per quella di prima, e così l'azione di Narrator: portano il fuoco, e basta.
+            tasto(&p, Key::Return);
+            assert_eq!(quante_proposte(&s), (2, 0), "niente è partito");
+            narratore(&p, "Sì, sposta");
+            tempo(20);
+            assert_eq!(quante_proposte(&s), (2, 0), "niente è partito");
+        }
+
+        /// C1 in Rust: vale la chiave che si vedeva, non una qualunque che c'è.
+        #[test]
+        fn la_risposta_porta_la_chiave_vista() {
+            let s = due_spostamenti();
+            let _p = sulla_pagina(&s);
+            for azione in [vista::SI, vista::NO, vista::TARDI, vista::CONFERMA] {
+                for chiave in ["tre", "nessuna", ""] {
+                    s.p.disco_azione_pagina(azione, chiave);
+                    assert_eq!(quante_proposte(&s), (3, 0), "{azione} per «{chiave}» mentre si vede «una»");
+                }
+            }
+            s.p.disco_azione_pagina(vista::SI, "una");
+            s.p.disco_azione_pagina(vista::SI, "una");
+            assert_eq!(quante_proposte(&s), (2, 1));
+        }
+
+        /// I4: la conferma aperta da Narrator porta il fuoco vero su «Annulla».
+        #[test]
+        fn conferma_da_narratore_fuoco_su_annulla() {
+            let s = pronta();
+            s.giro(s.doppioni(2));
+            let p = sulla_pagina(&s);
+            for _ in 0..2 {
+                if !p.get_disco_dettaglio().conferma {
+                    narratore(&p, "Sì, tieni questa");
+                    tempo(20);
+                }
+            }
+            assert!(p.get_disco_dettaglio().conferma);
+            assert_eq!(etichetta_col_fuoco(&p), "Annulla");
+            assert_eq!(quante_proposte(&s), (2, 0));
+        }
+
+        /// I2: il fuoco non arriva da solo su «Confermo», nemmeno quando l'elenco ci sta tutto.
+        #[test]
+        fn fuoco_mai_da_solo_su_confermo() {
+            for stato in [non_confermata(1), non_confermata(12), una_cambiata()] {
+                let s = due_spostamenti();
+                let p = sulla_pagina(&s);
+                fuoco_su(&p, "Sì, sposta");
+                arriva_stato(&s, stato.clone());
+                tempo(20);
+                tempo(500);
+                assert!(!etichetta_col_fuoco(&p).starts_with("Confermo"), "{stato:?}: {}", etichetta_col_fuoco(&p));
+                // E cambiando ancora sotto gli occhi.
+                fuoco_su(&p, "Confermo");
+                arriva_stato(&s, non_confermata(3));
+                tempo(20);
+                tempo(500);
+                assert!(!etichetta_col_fuoco(&p).starts_with("Confermo"), "{stato:?}: {}", etichetta_col_fuoco(&p));
+            }
+        }
+
+        /// R45: «Confermo» si accende solo quando l'elenco si è visto tutto, da qualunque strada, e finché è spento si dice perché.
+        #[test]
+        fn confermo_solo_dopo_aver_visto_tutto() {
+            let ferma = |s: &Scena| {
+                s.fino_a_vuoto();
+                matches!(s.stato(), Stato::Ferma(MotivoFermo::NonConfermata(_), _))
+            };
+            for strada in ["rotella", "tastiera", "Narrator"] {
+                let s = pronta();
+                let p = sulla_pagina(&s);
+                arriva_stato(&s, non_confermata(3));
+                tempo(20);
+                tempo(500);
+                assert!(!acceso(&p, "Confermo"), "l'elenco non ci sta");
+                assert!(si_legge(&p, "visto tutto l'elenco"), "dice perché è spento");
+                narratore(&p, "Confermo");
+                clic(&p, posto_di(&p, "Confermo").unwrap(), true);
+                fuoco_su(&p, "Confermo");
+                tasto(&p, Key::Return);
+                s.p.disco_azione_pagina(vista::CONFERMO, &p.get_disco_dettaglio().chiave);
+                assert!(ferma(&s), "{strada}: spento non risponde");
+                match strada {
+                    "rotella" => {
+                        let position = slint::LogicalPosition::new(300.0, 200.0);
+                        for _ in 0..30 {
+                            p.window().dispatch_event(WindowEvent::PointerScrolled { position, delta_x: 0.0, delta_y: -30.0 });
+                            tempo(20);
+                        }
+                    }
+                    "tastiera" => (0..30).for_each(|_| {
+                        tasto(&p, Key::DownArrow);
+                        tempo(20);
+                    }),
+                    _ => (0..30).for_each(|_| {
+                        if trova(&p, "Scorri").is_some() {
+                            narratore(&p, "Scorri");
+                            tempo(20);
+                        }
+                    }),
+                }
+                tempo(500);
+                assert!(acceso(&p, "Confermo"), "{strada}: visto tutto");
+                assert!(!si_legge(&p, "visto tutto l'elenco"));
+                // L'elenco cambia: si ricomincia.
+                let prima = p.get_disco_dettaglio().chiave;
+                arriva_stato(&s, non_confermata(4));
+                tempo(20);
+                tempo(500);
+                assert!(!acceso(&p, "Confermo"), "{strada}: è un altro elenco");
+                s.p.disco_azione_pagina(vista::CONFERMO, &prima);
+                assert!(ferma(&s), "{strada}: la conferma di prima non vale per questo");
+            }
+            // Con altrettanti righi ma più lunghi non basta la misura di prima.
+            let s = pronta();
+            let p = sulla_pagina(&s);
+            arriva_stato(&s, non_confermata(1));
+            tempo(200);
+            arriva_stato(&s, non_confermata(20));
+            tempo(200);
+            tempo(200);
+            assert!(!acceso(&p, "Confermo"));
+            // Se ci sta tutto è acceso subito, e risponde.
+            let s = pronta();
+            let p = sulla_pagina(&s);
+            arriva_stato(&s, una_cambiata());
+            tempo(20);
+            tempo(500);
+            assert!(acceso(&p, "Confermo"));
+            s.p.disco_azione_pagina(vista::CONFERMO, "");
+            assert!({ s.fino_a_vuoto(); matches!(s.stato(), Stato::Ferma(..)) }, "senza la chiave della schermata non vale");
+            for _ in 0..2 {
+                if matches!(s.stato(), Stato::Ferma(..)) {
+                    narratore(&p, "Confermo");
+                    tempo(20);
+                    s.fino_a_vuoto();
+                }
+            }
+            assert!(!matches!(s.stato(), Stato::Ferma(..)), "la richiesta è arrivata al thread dei lavori");
+        }
+
+        fn tutti_diversi(che: &str, voci: &[crate::DiscoVoceUi]) {
+            let testi: HashSet<_> = voci.iter().map(|v| v.testo.split(": ").next().unwrap().to_owned()).collect();
+            let detti: HashSet<_> = voci.iter().map(|v| v.narratore.split(": ").next().unwrap().to_owned()).collect();
+            let elenco: Vec<_> = voci.iter().map(|v| format!("{} / {}", v.testo, v.narratore)).collect();
+            assert_eq!((testi.len(), detti.len()), (voci.len(), voci.len()), "{che}: {elenco:#?}");
+        }
+
+        /// I1 e m5: due file diversi non si leggono mai uguali, a video e per il Narrator.
+        #[test]
+        fn file_diversi_mai_uguali() {
+            let lungo = |c: &str| format!(r"Download\{}{c}{}.pdf", "Verbale di consegna ".repeat(5), " e allegati tecnici di fornitura".repeat(3));
+            let casi: [(&str, Vec<String>); 4] = [
+                ("stesse ultime cartelle", vec![r"Foto\2024\Mare\a.jpg".into(), r"Backup\Foto\2024\Mare\a.jpg".into(), r"Altro\Foto\2024\Mare\a.jpg".into()]),
+                ("parte tagliata", vec![lungo("uno"), lungo("due"), lungo("tre")]),
+                ("caratteri tolti", vec![r"Download\a.pdf".into(), "Download\\a\u{200B}.pdf".into(), "Download\\\u{202E}a.pdf".into()]),
+                ("spazi", vec![r"Download\a b.pdf".into(), r"Download\a  b.pdf".into(), r"Download\a   b.pdf".into()]),
+            ];
+            for (caso, percorsi) in casi {
+                for genere in [Genere::Doppioni, Genere::Installer, Genere::Sposta, Genere::Versioni] {
+                    let p = Proposta { dove: Some(arrivo("doc", "Documenti")), ..proposta("k", genere, percorsi.iter().map(|x| vera(x, 1, 9)).collect()) };
+                    for conferma in [None, Some(("k".to_owned(), p.tieni))] {
+                        if conferma.is_some() && matches!(genere, Genere::Sposta | Genere::Versioni) {
+                            continue;
+                        }
+                        let e = conferma.is_some();
+                        let vista = pagina(&Dentro { proposte: vec![p.clone()], conferma, ..pronto() }, &mut guarda("k"), ORA);
+                        tutti_diversi(&format!("{caso}, {genere:?}, conferma {e}"), &vista.voci);
+                        if e && genere == Genere::Doppioni {
+                            // Quella che resta non si legge come una di quelle che vanno.
+                            let resta = vista.dettaglio.nota.to_string();
+                            for v in &vista.voci {
+                                let va = v.testo.to_string();
+                                assert!(!resta.contains(&va), "{caso}: «{resta}» e «{va}»");
+                                let (nome, dove) = va.split_once(" — ").unwrap_or((&va, "\u{0}"));
+                                assert!(!(resta.contains(&format!("«{nome}»")) && resta.contains(&format!(" in {dove}."))), "{caso}: «{resta}» e «{va}»");
+                            }
+                        }
+                    }
+                }
+                let fatte: Vec<Azione> = percorsi.iter().zip(1..).map(|(x, i)| Azione { da: format!(r"{CASA}\{x}"), ..azione(i, 1, "installer", "x", StatoAzione::Fatta) }).collect();
+                let vista = pagina(&Dentro { registro: Some(fatte), ..pronto() }, &mut Sguardo { fatto: true, ..Default::default() }, ORA);
+                tutti_diversi(&format!("{caso}, Fatto"), &vista.voci);
+                // E due proposte per due file diversi.
+                let due = |i: usize| Proposta { chiave: format!("k{i}"), ..proposta("", Genere::Doppioni, vec![vera(&percorsi[i], 1, 9), vera(&format!(r"Desktop\{i}\x.pdf"), 1, 9)]) };
+                let vista = pagina(&Dentro { proposte: vec![due(0), due(1)], ..pronto() }, &mut Sguardo::default(), ORA);
+                assert!(vista.righe[0].nome != vista.righe[1].nome && vista.righe[0].narratore != vista.righe[1].narratore, "{caso}: {:?}", vista.righe);
+            }
+        }
+
+        /// m5 e m11: cartelle diverse si dicono, e «Vedi i file» dice quale apre.
+        #[test]
+        fn piu_cartelle_si_dicono() {
+            let p = proposta("k", Genere::Installer, vec![vera(r"Download\a.exe", 1, 9), vera(r"Desktop\b.exe", 1, 9)]);
+            let v = pagina(&Dentro { proposte: vec![p], ..pronto() }, &mut guarda("k"), ORA);
+            assert_eq!(v.dettaglio.da, "2 cartelle diverse");
+            assert!(v.dettaglio.nota.contains("«Vedi i file» apre solo la prima: Download."), "{}", v.dettaglio.nota);
+            assert!(v.voci[1].testo.contains("Desktop"), "{}", v.voci[1].testo);
+        }
+
+        /// I3 e m4: «Fatto» parla solo di ciò che è nel Cestino e si può rimettere, e pesa solo quello.
+        #[test]
+        fn fatto_conta_solo_cio_che_e_andato() {
+            let di = |nome: &str| stati().into_iter().find(|(n, _)| *n == nome).unwrap().1.dettaglio;
+            let parte = di("fatto-in-parte");
+            assert_eq!(parte.nota, "Finché non svuoti il Cestino puoi rimetterne a posto 4.");
+            assert!(parte.testo.contains("1,2 GB") && !parte.testo.contains("1,8 GB"), "{}", parte.testo);
+            let persa = di("fatto-da-controllare");
+            assert!(persa.nota.starts_with("1 file è eliminato per sempre."), "{}", persa.nota);
+            assert!(persa.nota.ends_with("Finché non svuoti il Cestino puoi rimetterne a posto 4."), "{}", persa.nota);
+            assert!(persa.testo.contains("1,2 GB"), "{}", persa.testo);
+            assert_eq!(di("fatto").nota, "Finché non svuoti il Cestino puoi rimetterli a posto.");
+            // Senza impronta non si può rimettere: non lo si promette.
+            let a = Azione { impronta: String::new(), ..azione(1, 1, "installer", "a.exe", StatoAzione::Fatta) };
+            let v = pagina(&Dentro { registro: Some(vec![a]), ..pronto() }, &mut Sguardo { fatto: true, ..Default::default() }, ORA);
+            assert!(!v.dettaglio.nota.contains("rimetter"), "{}", v.dettaglio.nota);
+            // m3: la promessa vale quanto l'elenco.
+            assert!(di("installer-conferma").testo.contains("30 giorni"), "{}", di("installer-conferma").testo);
+        }
+
+        /// m1: la cartella scelta non va più bene. Lo si dice, e un clic già premuto non vale per l'altra.
+        #[test]
+        fn cartella_scelta_sparita_si_dice() {
+            let s = pronta();
+            let arc = arrivo("arc", "Archivio");
+            {
+                let mut d = s.p.disco.dentro.borrow_mut();
+                d.proposte = vec![fatture()];
+                d.mete = HashMap::from([("sposta".into(), vec![arc.clone()])]);
+                d.altrove = HashMap::from([("sposta".into(), arc)]);
+            }
+            let p = sulla_pagina(&s);
+            assert!(p.get_disco_dettaglio().titolo.ends_with("in Archivio"));
+            let (x, y) = posto_di(&p, "Sì, sposta").unwrap();
+            let position = slint::LogicalPosition::new(x, y);
+            for x in [x - 1.0, x] {
+                p.window().dispatch_event(WindowEvent::PointerMoved { position: slint::LogicalPosition::new(x, y) });
+            }
+            p.window().dispatch_event(WindowEvent::PointerPressed { position, button: PointerEventButton::Left });
+            arriva(&s, Notizia::Proposte { proposte: vec![fatture()], mete: HashMap::new(), nuovo: false });
+            p.window().dispatch_event(WindowEvent::PointerReleased { position, button: PointerEventButton::Left });
+            assert_eq!(quante_proposte(&s), (1, 0), "il clic era per l'altra cartella");
+            assert!(p.get_disco_dettaglio().titolo.ends_with("in Fatture"));
+            assert!(p.get_disco_avviso().contains("cartella che avevi scelto"), "{}", p.get_disco_avviso());
+        }
+
+        /// m2: dopo «Cambia» da tastiera il fuoco è sulle cartelle.
+        #[test]
+        fn cambia_da_tastiera_va_alle_cartelle() {
+            let s = pronta();
+            {
+                let mut d = s.p.disco.dentro.borrow_mut();
+                d.proposte = vec![fatture()];
+                d.mete = HashMap::from([("sposta".into(), vec![arrivo("arc", "Archivio")])]);
+            }
+            let p = sulla_pagina(&s);
+            fuoco_su(&p, "Cambia la cartella");
+            tasto(&p, Key::Return);
+            tempo(20);
+            assert_eq!(etichetta_col_fuoco(&p), format!(r"{CASA}\Documenti\Fatture"));
+            tasto(&p, Key::DownArrow);
+            tasto(&p, Key::Space);
+            tempo(20);
+            assert!(p.get_disco_dettaglio().titolo.ends_with("in Archivio"));
+            assert_eq!(etichetta_col_fuoco(&p), format!(r"{CASA}\Archivio"), "e ci resta");
+        }
+
+        /// m9: mentre controlla cambiano solo i numeri; il resto non si rifà.
+        #[test]
+        fn avanzamento_non_rifa_la_pagina() {
+            let s = due_spostamenti();
+            s.p.disco.dentro.borrow_mut().giro = Some(GiroVisto { sospeso: None, file: 1 });
+            let p = sulla_pagina(&s);
+            p.set_disco_piede("non toccato".into());
+            arriva(&s, Notizia::Avanza(500));
+            assert_eq!(p.get_disco_piede(), "non toccato");
+            s.p.disco.dentro.borrow_mut().proposte.clear();
+            s.p.disco_mostra();
+            arriva(&s, Notizia::Avanza(1500));
+            assert_eq!(p.get_disco_dettaglio().numero, "1.500");
+        }
+
+        /// m8: con un permesso davanti ciò che non risponde si vede spento.
+        #[test]
+        fn col_permesso_spento_cio_che_non_risponde() {
+            let s = pronta();
+            let p = sulla_pagina(&s);
+            let _decisione = s.p.permesso_di_prova(1, "s1", 1);
+            arriva_stato(&s, una_cambiata());
+            tempo(20);
+            tempo(500);
+            assert!(!acceso(&p, "Confermo") && !acceso(&p, "Rimetti quelle di prima"));
+            {
+                let mut d = s.p.disco.dentro.borrow_mut();
+                (d.stato, d.registro) = (Stato::Pronta, Some(vec![azione(1, 1, "installer", "a.exe", StatoAzione::Fatta)]));
+            }
+            s.p.disco_azione_pagina(vista::FILTRO, "fatto");
+            tempo(20);
+            assert!(!acceso(&p, "Rimetti a posto"));
+        }
+
+        /// m10: Invio su ogni comando fa la sua cosa, dal pannello al ponte.
+        #[test]
+        fn invio_su_ogni_comando() {
+            let s = pronta();
+            s.giro(s.doppioni(2));
+            let p = sulla_pagina(&s);
+            fuoco_su(&p, "Fatto");
+            tasto(&p, Key::Return);
+            assert!(p.get_disco_fatto());
+            fuoco_su(&p, "Proposte");
+            tasto(&p, Key::Return);
+            assert!(!p.get_disco_fatto());
+            fuoco_su(&p, "Sì, tieni questa");
+            tasto(&p, Key::Return);
+            fuoco_su(&p, "Metti nel Cestino");
+            tasto(&p, Key::Return);
+            assert_eq!(quante_proposte(&s), (1, 1), "il secondo sì");
+            s.p.disco.dentro.borrow_mut().non_scritta = true;
+            s.p.disco_mostra();
+            fuoco_su(&p, "Riprova");
+            tasto(&p, Key::Return);
+            s.fino(|n| matches!(n, Notizia::Risposte(true)));
+            assert!(!p.get_disco_avviso_riprova());
+            {
+                let mut d = s.p.disco.dentro.borrow_mut();
+                d.coda.clear();
+                (d.in_corso, d.chiesto) = (false, false);
+            }
+            s.p.disco_mostra();
+            fuoco_su(&p, "Controlla ora");
+            tasto(&p, Key::Return);
+            let d = s.p.disco.dentro.borrow();
+            assert!(d.chiesto || d.giro.is_some(), "la testata");
+        }
+
+        /// Dalla bozza: «Controlla ora» anche in «Fatto», i luoghi della persona corti, la copia nel cloud per prima.
+        #[test]
+        fn come_nella_bozza() {
+            let di = |nome: &str| stati().into_iter().find(|(n, _)| *n == nome).unwrap().1;
+            assert_eq!(di("fatto").sintesi.azione_testo, "Controlla ora");
+            assert_eq!((di("sposta").dettaglio.da.as_str(), di("sposta").dettaglio.a.as_str()), ("Download", "Documenti › Fatture"));
+            // Fuori da lì comincia dall'unità: non si confondono.
+            let p = proposta("k", Genere::Doppioni, vec![Prova { percorso: r"D:\Download\a.pdf".into(), ..vera("x", 1, 1) }, vera(r"Download\a.pdf", 1, 1), Prova { percorso: r"C:\Utenti\altro\Download\a.pdf".into(), ..vera("x", 1, 1) }]);
+            let v = pagina(&Dentro { proposte: vec![p], ..pronto() }, &mut guarda("k"), ORA);
+            assert_eq!(v.voci.iter().map(|v| v.testo.as_str()).collect::<Vec<_>>(), ["D: › Download", "Download", "C: › … › altro › Download"]);
+            let nube = di("doppioni-nel-cloud");
+            assert_eq!(nube.voci[0].tipo, crate::DiscoVoceTipo::Nube);
+            assert!(nube.voci[1].scelta);
+        }
+
+        /// m6 e m7: quattro proposte e l'ora dell'ultimo controllo si vedono senza scorrere, nessuna riga è tagliata a metà, e
+        /// gli avvisi si leggono interi.
+        #[test]
+        fn quattro_righe_e_avvisi_interi() {
+            let uno = |p: &Pannello, id: &str| {
+                let e = ElementHandle::find_by_element_id(p, id).next().unwrap_or_else(|| panic!("{id}"));
+                (e.absolute_position().y, e.absolute_position().y + e.size().height)
+            };
+            let s = pronta();
+            {
+                let (q, mut d) = (quattro(), s.p.disco.dentro.borrow_mut());
+                (d.proposte, d.storia, d.visita) = (q.proposte, q.storia, q.visita);
+            }
+            let p = sulla_pagina(&s);
+            let (lista, piede) = (uno(&p, "ImpiantoDisco::lista"), uno(&p, "ImpiantoDisco::piede-el"));
+            let dettaglio = uno(&p, "ImpiantoDisco::dettaglio-el");
+            let righe: Vec<_> = ElementHandle::find_by_element_type_name(&p, "RigaDisco").map(|e| (e.absolute_position().y, e.absolute_position().y + e.size().height)).collect();
+            assert_eq!(righe.len(), 4);
+            assert!(righe[3].1 <= lista.1 + 0.5 && piede.0 >= righe[3].1 && piede.1 <= dettaglio.1 + 1.0, "{righe:?} {piede:?} {dettaglio:?}");
+            {
+                let mut d = s.p.disco.dentro.borrow_mut();
+                (d.non_scritta, d.nota) = (true, carta::CAMBIATA);
+            }
+            s.p.disco_mostra();
+            tempo(20);
+            let lista = uno(&p, "ImpiantoDisco::lista");
+            let righe: Vec<_> = ElementHandle::find_by_element_type_name(&p, "RigaDisco").map(|e| (e.absolute_position().y, e.absolute_position().y + e.size().height)).filter(|r| r.0 < lista.1).collect();
+            assert!(!righe.is_empty() && righe.iter().all(|r| r.1 <= lista.1 + 0.5), "una riga è tagliata: {righe:?} {lista:?}");
+            let avviso = p.get_disco_avviso();
+            let largo = crate::moduli::misura::larghezza(&avviso, crate::moduli::misura::Stile::Riga);
+            let testo = ElementHandle::find_by_accessible_label(&p, &avviso).next().expect("l'avviso");
+            let alte = (largo / testo.size().width).ceil();
+            assert!(testo.size().height >= alte * 14.0, "{alte} righe in {}", testo.size().height);
+        }
     }
 }

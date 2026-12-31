@@ -349,7 +349,7 @@ struct Confermata {
 }
 
 /// Il contenuto di `disco.json`, e dove portavano i suoi percorsi, quando lo si è mostrato alla persona.
-#[derive(Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq, Hash)]
 pub struct Visto(String);
 
 impl fmt::Debug for Visto {

@@ -1,10 +1,10 @@
 //! La pagina Disco (I2, Task 8): che cosa si vede, tutto puro. Chi l'aggiorna e chi risponde è `ponte::con_disco`.
 //!
 //! I nomi passano da [`pulisci`] prima di arrivare a schermo, e si accorciano in mezzo: l'estensione resta sempre visibile, e il
-//! testo intero lo dice il Narrator. Dall'interfaccia tornano solo le parole qui sotto, la chiave di una proposta e i numeri di
+//! testo intero lo dice il Narrator. Dall'interfaccia tornano solo le parole qui sotto, il segno di ciò che si vedeva e i numeri di
 //! una riga o di una voce: mai un nome o un percorso.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::fmt;
 
 use chrono::{DateTime, Local};
@@ -47,6 +47,20 @@ pub const DA_CAPO_SI: &str = "disco.da-capo-si";
 /// Una cartella protetta che non si trova: per ora tutte e due aprono le Impostazioni (Task 9).
 pub const DOVE_E: &str = "disco.dove-e";
 pub const NON_PIU: &str = "disco.non-piu";
+/// L'elenco con questo segno si è visto tutto, fino in fondo; senza segno, non più.
+pub const LETTO: &str = "disco.letto";
+/// Una schermata più in giù: la fa il pannello, qui non arriva.
+pub const SCORRI: &str = "disco.scorri";
+
+/// Agisce sui file o sulle impostazioni: con un permesso di Claude davanti è spento.
+pub fn agisce(id: &str) -> bool {
+    [SI, CONFERMA, CONFERMO, COME_PRIMA, DA_CAPO, DA_CAPO_SI, RIMETTI].contains(&id)
+}
+
+/// Risponde a ciò che si vede: vale solo col segno che era a schermo.
+pub fn risponde(id: &str) -> bool {
+    agisce(id) || [NO, TARDI, CAMBIA].contains(&id)
+}
 
 /// Quanto indietro va «Fatto», in secondi.
 const FATTI: i64 = 30 * 24 * 3600;
@@ -74,7 +88,6 @@ pub struct Pagina {
     pub pulsanti: Vec<DiscoPulsanteUi>,
     pub avviso: String,
     pub riprova: bool,
-    pub sospesa: bool,
 }
 
 impl Default for Pagina {
@@ -95,7 +108,6 @@ impl Default for Pagina {
             pulsanti: Vec::new(),
             avviso: String::new(),
             riprova: false,
-            sospesa: false,
         }
     }
 }
@@ -141,14 +153,29 @@ pub fn scrivi(p: &Pannello, n: &Pagina) {
     se_cambia!(get_disco_dettaglio, set_disco_dettaglio, n.dettaglio.clone());
     se_cambia!(get_disco_avviso, set_disco_avviso, n.avviso.as_str().into());
     se_cambia!(get_disco_avviso_riprova, set_disco_avviso_riprova, n.riprova);
-    se_cambia!(get_disco_sospesa, set_disco_sospesa, n.sospesa);
-    if (&prima.chiave, prima.conferma) != (&n.dettaglio.chiave, n.dettaglio.conferma) {
-        p.invoke_disco_nuovo(n.dettaglio.conferma);
+    if prima.segno != n.dettaglio.segno {
+        p.invoke_disco_nuovo(n.dettaglio.conferma, prima.chiave == n.dettaglio.chiave);
+    }
+}
+
+/// Solo i numeri del controllo in corso, se è lui che si vede: il resto della pagina non si rifà a ogni notizia.
+pub fn scrivi_avanzamento(p: &Pannello, file: u64, prima: Option<u64>) {
+    let adesso = p.get_disco_dettaglio();
+    if adesso.chiave == CORSO {
+        let nuovo = numeri(adesso.clone(), file, prima);
+        if nuovo != adesso {
+            p.set_disco_dettaglio(nuovo);
+        }
     }
 }
 
 pub fn pulsante(id: &str, testo: &str, tipo: DiscoPulsanteTipo) -> DiscoPulsanteUi {
-    DiscoPulsanteUi { id: id.into(), testo: testo.into(), tipo, ..Default::default() }
+    DiscoPulsanteUi { id: id.into(), testo: testo.into(), tipo, risponde: risponde(id), ..Default::default() }
+}
+
+/// Lo stesso, e per chi ascolta di che cosa parla: due proposte di fila hanno gli stessi pulsanti.
+fn pulsante_di(id: &str, testo: &str, tipo: DiscoPulsanteTipo, che: &str) -> DiscoPulsanteUi {
+    DiscoPulsanteUi { narratore: format!("{testo}: {che}").into(), ..pulsante(id, testo, tipo) }
 }
 
 fn a_destra(p: DiscoPulsanteUi) -> DiscoPulsanteUi {
@@ -160,9 +187,20 @@ use DiscoPulsanteTipo::{Bianco, Neutro, Rosa};
 /// Una frase al centro, coi suoi pulsanti. `chiave`: quale frase è.
 pub fn centro(chiave: &str, frase: &str, sotto: &str, pulsanti: Vec<DiscoPulsanteUi>) -> Pagina {
     Pagina {
-        dettaglio: DiscoDettaglioUi { chiave: chiave.into(), titolo: frase.into(), testo: sotto.into(), barra: -1.0, ..Default::default() },
+        dettaglio: DiscoDettaglioUi { chiave: chiave.into(), segno: chiave.into(), titolo: frase.into(), testo: sotto.into(), barra: -1.0, ..Default::default() },
         pulsanti,
         ..Default::default()
+    }
+}
+
+const CORSO: &str = "corso";
+
+fn numeri(d: DiscoDettaglioUi, file: u64, prima: Option<u64>) -> DiscoDettaglioUi {
+    DiscoDettaglioUi {
+        numero: migliaia(file).into(),
+        numero_di: if file == 1 { "file guardato" } else { "file guardati" }.into(),
+        barra: prima.filter(|p| *p > 0).map_or(-1.0, |p| (file as f32 / p as f32).min(0.98)),
+        ..d
     }
 }
 
@@ -177,18 +215,20 @@ pub fn prima_accensione() -> Pagina {
 
 /// Il controllo in corso. `prima`: quanti file aveva guardato l'ultimo, se si sa.
 pub fn corso(file: u64, prima: Option<u64>, sospeso: bool) -> Pagina {
-    let barra = prima.filter(|p| *p > 0).map_or(-1.0, |p| (file as f32 / p as f32).min(0.98));
     let (id, testo) = if sospeso { (RIPRENDI, "Riprendi") } else { (PAUSA, "Pausa") };
     Pagina {
         vista: DiscoVistaUi::Corso,
-        dettaglio: DiscoDettaglioUi {
-            chiave: "corso".into(),
-            titolo_intero: if sospeso { "Controllo sospeso" } else { "Controllo in corso" }.into(),
-            testo: format!("{}. Legge soltanto: non sposta e non elimina niente.", if file == 1 { "file guardato" } else { "file guardati" }).into(),
-            numero: migliaia(file).into(),
-            barra,
-            ..Default::default()
-        },
+        dettaglio: numeri(
+            DiscoDettaglioUi {
+                chiave: CORSO.into(),
+                segno: CORSO.into(),
+                titolo_intero: if sospeso { "Controllo sospeso" } else { "Controllo in corso" }.into(),
+                testo: "Legge soltanto: non sposta e non elimina niente.".into(),
+                ..Default::default()
+            },
+            file,
+            prima,
+        ),
         pulsanti: vec![pulsante(id, testo, Neutro), pulsante(FERMA, "Ferma", Neutro)],
         ..Default::default()
     }
@@ -206,18 +246,39 @@ fn migliaia(n: u64) -> String {
     fuori
 }
 
-/// Le impostazioni cambiate da fuori, tutte: si dice di sì solo a ciò che si legge.
+const PERCHE_SPENTO: &str = "si accende quando hai visto tutto l'elenco";
+
+/// Le impostazioni cambiate da fuori, tutte: si dice di sì solo a ciò che si è letto. «Confermo» nasce spento: lo accende
+/// [`Pagina::letta`].
 pub fn scelta(chiave: &str, frase: &str, sotto: &str, cambiate: &[String], pulsanti: Vec<DiscoPulsanteUi>) -> Pagina {
     let mut p = centro(chiave, frase, sotto, pulsanti);
     if !cambiate.is_empty() {
         p.vista = DiscoVistaUi::Scelta;
         p.voci = cambiate.iter().map(|c| voce_testo(c, c)).collect();
     }
+    if let Some(b) = p.pulsanti.iter_mut().find(|b| b.id == CONFERMO) {
+        (b.spento, b.narratore) = (true, format!("Confermo: {PERCHE_SPENTO}").into());
+        p.dettaglio.da_leggere = true;
+        p.dettaglio.perche = format!("«Confermo» {PERCHE_SPENTO}.").into();
+        p.pulsanti.push(DiscoPulsanteUi { narratore: "Scorri: mostra il resto dell'elenco".into(), ..pulsante(SCORRI, "Scorri", Neutro) });
+    }
     p
 }
 
-/// La seconda conferma di «Ricomincia».
-pub fn da_capo() -> Pagina {
+impl Pagina {
+    /// L'elenco si è visto tutto.
+    pub fn letta(mut self) -> Self {
+        self.pulsanti.retain(|b| b.id != SCORRI);
+        for b in self.pulsanti.iter_mut().filter(|b| b.id == CONFERMO) {
+            (b.spento, b.narratore) = Default::default();
+        }
+        self.dettaglio.perche = Default::default();
+        self
+    }
+}
+
+/// La seconda conferma di «Ricomincia». `quale`: le impostazioni che si vedevano.
+pub fn da_capo(quale: &str) -> Pagina {
     let mut p = centro(
         "da-capo",
         "Ricominciare da capo?",
@@ -225,6 +286,7 @@ pub fn da_capo() -> Pagina {
         vec![Default::default(), pulsante(ANNULLA, "Annulla", Neutro), pulsante(DA_CAPO_SI, "Ricomincia", Rosa)],
     );
     p.dettaglio.conferma = true;
+    p.dettaglio.segno = format!("da-capo#{quale}!").into();
     p
 }
 
@@ -243,7 +305,13 @@ pub fn nel_mezzo(testo: &str, stile: Stile, massimo: f32) -> String {
         let coda = (restano / 3).max(estensione + 3).min(restano);
         c[..restano - coda].iter().chain(&['…']).chain(&c[c.len() - coda..]).collect::<String>()
     };
-    (1..c.len()).map(composto).find(|t| larghezza(t, stile) <= massimo).unwrap_or_else(|| "…".into())
+    // Più se ne toglie più è stretto: si cerca a metà.
+    let (mut poco, mut basta) = (0, c.len());
+    while basta - poco > 1 {
+        let meta = (poco + basta) / 2;
+        if larghezza(&composto(meta), stile) <= massimo { basta = meta } else { poco = meta }
+    }
+    if basta < c.len() { composto(basta) } else { "…".into() }
 }
 
 fn nome(p: &str, massimo: f32) -> String {
@@ -259,27 +327,160 @@ fn cartella_di(p: &str) -> &str {
     p.rsplit_once('\\').map_or(p, |(c, _)| c)
 }
 
-/// Le ultime due cartelle: «Documenti › Fatture», «… › Documenti › Fatture».
-fn luogo(cartella: &str) -> String {
-    let intero = percorso_pulito(cartella);
-    let parti: Vec<&str> = intero.split('\\').filter(|p| !p.is_empty()).collect();
-    let ultime = &parti[parti.len().saturating_sub(2)..];
-    let corte: Vec<String> = ultime.iter().map(|p| nel_mezzo(p, Stile::NomeBloccante, 170.0)).collect();
-    format!("{}{}", if parti.len() > 2 { "… › " } else { "" }, corte.join(" › "))
+/// Dove sta una cartella, in breve: «Documenti › Fatture» sotto la cartella dell'utente (`casa`, vuota se non si sa),
+/// «D: › Archivio» altrove, con «…» al posto di ciò che manca. Fuori si comincia sempre dal disco: non si confondono.
+fn luogo(cartella: &str, casa: &str) -> String {
+    luogo_fino_a(cartella, casa, 2)
 }
 
-/// Un testo diverso per ognuno: chi sceglie deve sapere quale. Prima la cartella, poi il percorso intero.
-fn distinti(percorsi: &[String], cartelle: bool) -> Vec<String> {
-    let corto = |p: &String| luogo(if cartelle { p } else { cartella_di(p) });
-    let unici = |v: &[String]| v.iter().collect::<HashSet<_>>().len() == v.len();
-    let mut testi: Vec<String> = percorsi.iter().map(corto).collect();
-    if !unici(&testi) {
-        testi = percorsi.iter().map(|p| percorso_pulito(p)).collect();
+/// Le ultime `quante` cartelle; col massimo tutte, senza accorciare i nomi.
+fn luogo_fino_a(cartella: &str, casa: &str, quante: usize) -> String {
+    let parti = |p: &str| p.split('\\').filter(|p| !p.is_empty()).map(str::to_owned).collect::<Vec<_>>();
+    let (tutte, sua) = (parti(cartella), parti(casa));
+    let dentro = !sua.is_empty() && tutte.len() >= sua.len() && tutte.iter().zip(&sua).all(|(a, b)| a.to_lowercase() == b.to_lowercase());
+    let (disco, resto) = match (dentro, tutte.split_first()) {
+        (true, _) => (None, &tutte[sua.len()..]),
+        (false, Some((d, r))) => (Some(if cartella.starts_with(r"\\") { format!(r"\\{}", pulisci(d)) } else { pulisci(d) }), r),
+        (false, None) => (None, &tutte[..]),
+    };
+    if dentro && resto.is_empty() {
+        return "La tua cartella".into();
     }
-    if !unici(&testi) {
-        testi = testi.iter().enumerate().map(|(i, t)| format!("{t} ({})", i + 1)).collect();
+    let ultime = &resto[resto.len().saturating_sub(quante)..];
+    let mancano = (resto.len() > quante).then(|| "…".to_owned());
+    let largo = if quante == usize::MAX { f32::MAX } else { 170.0 };
+    disco.into_iter().chain(mancano).chain(ultime.iter().map(|p| nel_mezzo(&pulisci(p), Stile::NomeBloccante, largo))).collect::<Vec<_>>().join(" › ")
+}
+
+/// Un testo diverso per ognuno. `livelli`: come si dice, dal più corto al più preciso. Chi si legge come un altro passa al
+/// livello dopo; se non basta nemmeno l'ultimo si contano.
+fn distingui(quanti: usize, livelli: &[&dyn Fn(usize) -> String]) -> Vec<String> {
+    let mut a: Vec<usize> = vec![0; quanti];
+    let mut testi: Vec<String> = (0..quanti).map(livelli[0]).collect();
+    loop {
+        let mut volte: HashMap<&str, usize> = HashMap::new();
+        testi.iter().for_each(|t| *volte.entry(t).or_default() += 1);
+        let uguali: Vec<usize> = (0..quanti).filter(|i| volte[testi[*i].as_str()] > 1).collect();
+        if uguali.is_empty() {
+            return testi;
+        }
+        let salgono: Vec<usize> = uguali.iter().copied().filter(|i| a[*i] + 1 < livelli.len()).collect();
+        for i in &salgono {
+            a[*i] += 1;
+            testi[*i] = livelli[a[*i]](*i);
+        }
+        if salgono.is_empty() {
+            let mut n = 0;
+            for i in uguali {
+                testi[i] = std::iter::repeat_with(|| {
+                    n += 1;
+                    format!("{} ({n})", livelli[a[i]](i))
+                })
+                .find(|t| !testi.contains(t))
+                .unwrap_or_default();
+            }
+            return testi;
+        }
     }
-    testi
+}
+
+/// Se nel percorso c'è qualcosa che non si vede lo dice: senza, due si leggerebbero uguali.
+fn segnato(p: &str, come: String) -> String {
+    if percorso_pulito(p) == p { come } else { format!("{come} (il nome ha caratteri che non si vedono)") }
+}
+
+/// Un file per intero: nome e tutte le sue cartelle.
+fn per_intero(p: &str, casa: &str) -> String {
+    format!("{} — {}", nome_intero(p), luogo_fino_a(cartella_di(p), casa, usize::MAX))
+}
+
+/// I file, ognuno col suo nome e diverso dagli altri. `luoghi`: anche la cartella, perché non è una sola. `massimo`: px del nome.
+fn nomi_diversi(percorsi: &[&str], massimo: f32, luoghi: bool, casa: &str) -> Vec<String> {
+    let corto = |i: usize| nome(percorsi[i], massimo);
+    let dove = |i: usize| format!("{} — {}", corto(i), luogo(cartella_di(percorsi[i]), casa));
+    let dove_intero = |i: usize| format!("{} — {}", corto(i), luogo_fino_a(cartella_di(percorsi[i]), casa, usize::MAX));
+    let intero = |i: usize| per_intero(percorsi[i], casa);
+    let segno = |i: usize| segnato(percorsi[i], intero(i));
+    if luoghi { distingui(percorsi.len(), &[&dove, &dove_intero, &intero, &segno]) } else { distingui(percorsi.len(), &[&corto, &dove, &dove_intero, &intero, &segno]) }
+}
+
+/// Lo stesso per chi ascolta: nome e cartella, per intero.
+fn detti_diversi(percorsi: &[&str]) -> Vec<String> {
+    let detto = |i: usize| format!("{}, in {}", nome_intero(percorsi[i]), percorso_pulito(cartella_di(percorsi[i])));
+    distingui(percorsi.len(), &[&detto, &|i| segnato(percorsi[i], detto(i))])
+}
+
+/// Le cartelle fra cui scegliere, o quelle delle copie fra cui scegliere (`file`).
+fn luoghi_diversi(percorsi: &[&str], file: bool, casa: &str) -> Vec<String> {
+    let corto = |i: usize| luogo(if file { cartella_di(percorsi[i]) } else { percorsi[i] }, casa);
+    let tutto = |i: usize| luogo_fino_a(if file { cartella_di(percorsi[i]) } else { percorsi[i] }, casa, usize::MAX);
+    let dove = |i: usize| format!("{} — {}", nome(percorsi[i], 240.0), corto(i));
+    let intero = |i: usize| per_intero(percorsi[i], casa);
+    let segno = |i: usize| segnato(percorsi[i], if file { intero(i) } else { tutto(i) });
+    if file { distingui(percorsi.len(), &[&corto, &tutto, &dove, &intero, &segno]) } else { distingui(percorsi.len(), &[&corto, &tutto, &segno]) }
+}
+
+/// Quante cartelle diverse, senza badare alle maiuscole.
+fn quante_cartelle<'a>(percorsi: impl Iterator<Item = &'a str>) -> usize {
+    percorsi.map(|p| cartella_di(p).to_lowercase()).collect::<HashSet<_>>().len()
+}
+
+/// «Da»: la cartella, o quante sono.
+fn da_dove(d: &mut DiscoDettaglioUi, percorsi: &[&str], casa: &str) {
+    let Some(primo) = percorsi.first() else { return };
+    match quante_cartelle(percorsi.iter().copied()) {
+        1 => (d.da, d.da_intero) = (luogo(cartella_di(primo), casa).into(), percorso_pulito(cartella_di(primo)).into()),
+        n => (d.da, d.da_intero) = (format!("{n} cartelle diverse").into(), format!("{n} cartelle diverse").into()),
+    }
+}
+
+/// Una riga dell'elenco ancora da confrontare con le altre.
+pub struct Riga {
+    id: String,
+    icona: DiscoIconaUi,
+    valore: String,
+    /// Ciò che viene prima del nome, e il nome da accorciare se non ci sta (vuoto = niente nome).
+    testo: String,
+    percorso: String,
+    detto: String,
+    /// Che cosa la distingue da una uguale: in breve e per intero.
+    accanto: (String, String),
+}
+
+/// Le righe, nessuna uguale a un'altra, ognuna larga quanto il suo posto.
+pub fn righe(r: &[Riga]) -> Vec<DiscoRigaUi> {
+    let largo = |t: &str| larghezza(t, Stile::NomeBloccante);
+    let scritta = |i: usize, dopo: &str| {
+        let r = &r[i];
+        let resto = LARGO_RIGA - largo(&format!("{}{}{dopo}", r.testo, r.valore)) - if r.percorso.is_empty() { 0.0 } else { largo("«»") };
+        if r.percorso.is_empty() { format!("{}{dopo}", r.testo) } else { format!("{}«{}»{dopo}", r.testo, nome(&r.percorso, resto)) }
+    };
+    // Il luogo prende al più metà del posto: il nome resta riconoscibile.
+    let accanto = |i: usize| {
+        if r[i].accanto.0.is_empty() {
+            return scritta(i, "");
+        }
+        let posto = (LARGO_RIGA - largo(&format!("{}{} — ", r[i].testo, r[i].valore))) * if r[i].percorso.is_empty() { 1.0 } else { 0.5 };
+        scritta(i, &format!(" — {}", nel_mezzo(&r[i].accanto.0, Stile::NomeBloccante, posto.max(40.0))))
+    };
+    let base = |i: usize| scritta(i, "");
+    // Se nemmeno il luogo basta si contano, col numero dentro lo spazio.
+    let contate = |i: usize| {
+        let n = (0..=i).filter(|j| accanto(*j) == accanto(i)).count();
+        scritta(i, &format!(" ({n})"))
+    };
+    let testi = distingui(r.len(), &[&base, &accanto, &contate]);
+    let detti = distingui(r.len(), &[&|i| r[i].detto.clone(), &|i| format!("{}{}{}", r[i].detto, if r[i].accanto.1.is_empty() { "" } else { ", " }, r[i].accanto.1)]);
+    r.iter()
+        .zip(testi.into_iter().zip(detti))
+        .map(|(r, (nome, detto))| DiscoRigaUi {
+            id: r.id.as_str().into(),
+            icona: r.icona,
+            narratore: if r.valore.is_empty() { detto } else { format!("{detto}, {}", r.valore) }.into(),
+            nome: nome.into(),
+            valore: r.valore.as_str().into(),
+        })
+        .collect()
 }
 
 fn locale(t: i64) -> Option<DateTime<Local>> {
@@ -320,11 +521,12 @@ fn voce_testo(testo: &str, narratore: &str) -> DiscoVoceUi {
     DiscoVoceUi { testo: testo.into(), narratore: narratore.into(), ..Default::default() }
 }
 
-fn voce_file(p: &str, valore: String) -> DiscoVoceUi {
-    let narratore = format!("{}, in {}, {valore}", nome_intero(p), percorso_pulito(cartella_di(p)));
+/// Le voci di questi file, fra tutti quelli della proposta: anche chi non è in elenco non si deve confondere.
+fn voci_file(tutti: &[&str], quali: &[usize], luoghi: bool, casa: &str, valore: impl Fn(usize) -> String) -> Vec<DiscoVoceUi> {
     // Il valore è in mono da 12 px.
-    let massimo = LARGO_VOCE - valore.chars().count() as f32 * 7.4;
-    DiscoVoceUi { valore: valore.into(), ..voce_testo(&nome(p, massimo), narratore.trim_end_matches(", ")) }
+    let largo = quali.iter().map(|i| valore(*i).chars().count()).max().unwrap_or(0) as f32 * 7.4;
+    let (testi, detti) = (nomi_diversi(tutti, LARGO_VOCE - largo, luoghi, casa), detti_diversi(tutti));
+    quali.iter().map(|i| DiscoVoceUi { valore: valore(*i).into(), ..voce_testo(&testi[*i], &format!("{}, {}", detti[*i], valore(*i))) }).collect()
 }
 
 // ─── Le proposte ─────────────────────────────────────────────────────────────────────────────────
@@ -332,6 +534,8 @@ fn voce_file(p: &str, valore: String) -> DiscoVoceUi {
 /// Che cosa si vede di una proposta oltre a lei.
 #[derive(Default, Clone, Copy)]
 pub struct Scelta<'a> {
+    /// La cartella dell'utente.
+    pub casa: &'a str,
     /// La copia che resta, se la persona ne ha scelta una.
     pub tieni: Option<usize>,
     /// Le altre cartelle in cui si può spostare.
@@ -344,23 +548,25 @@ pub struct Scelta<'a> {
     pub conferma: bool,
 }
 
-pub fn riga_proposta(i: usize, p: &Proposta) -> DiscoRigaUi {
+pub fn riga_proposta(i: usize, p: &Proposta) -> Riga {
     let n = p.file.len();
     let primo = p.file.first().map_or("", |f| f.percorso.as_str());
-    let valore = quanto(p.byte);
-    let citato = |prima: &str| {
-        let resto = larghezza(&format!("{prima}«»{valore}"), Stile::NomeBloccante);
-        format!("{prima}«{}»", nome(primo, LARGO_RIGA - resto))
+    let da = cartella_di(primo);
+    let (icona, testo, citato) = match p.genere {
+        Genere::Installer if n == 1 => (DiscoIconaUi::Pacco, "1 installer già installato".into(), false),
+        Genere::Installer => (DiscoIconaUi::Pacco, format!("{n} installer già installati"), false),
+        Genere::Doppioni => (DiscoIconaUi::Copie, format!("{n} copie di "), true),
+        Genere::Versioni => (DiscoIconaUi::Strati, format!("{n} versioni di "), true),
+        Genere::Sposta => (DiscoIconaUi::Documento, format!("{} in {}", file(n), nome(da, 130.0)), false),
     };
-    let (icona, testo, narratore) = match p.genere {
-        Genere::Installer if n == 1 => (DiscoIconaUi::Pacco, "1 installer già installato".into(), None),
-        Genere::Installer => (DiscoIconaUi::Pacco, format!("{n} installer già installati"), None),
-        Genere::Doppioni => (DiscoIconaUi::Copie, citato(&format!("{n} copie di ")), Some(format!("{n} copie di «{}»", nome_intero(primo)))),
-        Genere::Versioni => (DiscoIconaUi::Strati, citato(&format!("{n} versioni di ")), Some(format!("{n} versioni di «{}»", nome_intero(primo)))),
-        Genere::Sposta => (DiscoIconaUi::Documento, format!("{} in {}", file(n), nome(cartella_di(primo), 130.0)), None),
+    let detto = if citato { format!("{testo}«{}»", nome_intero(primo)) } else { testo.clone() };
+    let accanto = match &p.dove {
+        // Le cartelle d'arrivo sono ciò che distingue due spostamenti dallo stesso posto.
+        Some(d) if p.genere == Genere::Sposta => (format!("verso {}", nome_a_schermo(&d.cartella)), format!("verso {}", percorso_pulito(&d.cartella))),
+        // Nella riga c'è posto per una cartella sola.
+        _ => (nome_a_schermo(da), format!("in {}", percorso_pulito(da))),
     };
-    let detto = narratore.unwrap_or_else(|| testo.clone());
-    DiscoRigaUi { id: format!("p{i}").into(), icona, nome: testo.into(), narratore: format!("{detto}, {valore}").into(), valore: valore.into() }
+    Riga { id: format!("p{i}"), icona, valore: quanto(p.byte), testo, percorso: if citato { primo.into() } else { String::new() }, detto, accanto }
 }
 
 /// I file che un sì toglierebbe, e quanto pesano.
@@ -370,67 +576,88 @@ fn da_togliere(p: &Proposta, resta: Option<usize>) -> (Vec<usize>, u64) {
     (quali, byte)
 }
 
-/// La cartella comune, se è una sola.
-fn da(p: &Proposta) -> Option<&str> {
-    let prima = cartella_di(&p.file.first()?.percorso);
-    p.file.iter().all(|f| cartella_di(&f.percorso).eq_ignore_ascii_case(prima)).then_some(prima)
+/// Un numero al posto di un percorso: il segno esce dalla pagina.
+pub fn impronta(che: &impl std::hash::Hash) -> String {
+    let mut h = std::hash::DefaultHasher::new();
+    che.hash(&mut h);
+    format!("{:x}", std::hash::Hasher::finish(&h))
 }
 
 /// Il dettaglio di una proposta, le sue voci e i suoi pulsanti.
 pub fn proposta(p: &Proposta, s: &Scelta<'_>) -> (DiscoDettaglioUi, Vec<DiscoVoceUi>, Vec<DiscoPulsanteUi>) {
     let n = p.file.len();
-    let primo = p.file.first().map_or("", |f| f.percorso.as_str());
+    let tutti: Vec<&str> = p.file.iter().map(|f| f.percorso.as_str()).collect();
+    let primo = tutti.first().copied().unwrap_or_default();
     let resta = if p.genere == Genere::Doppioni { s.tieni.or(p.tieni) } else { None };
     let (vanno, byte) = da_togliere(p, resta);
-    let mut d = DiscoDettaglioUi { chiave: p.chiave.as_str().into(), barra: -1.0, ..Default::default() };
-    if let Some(c) = da(p) {
-        (d.da, d.da_intero) = (luogo(c).into(), percorso_pulito(c).into());
+    let mut segno = p.chiave.clone();
+    if let Some(i) = s.tieni.or(p.tieni) {
+        segno += &format!("#c{i}");
     }
-    let no = || pulsante(NO, "No", Neutro);
-    let tardi = || pulsante(TARDI, "Più tardi", Neutro);
-    let elenco = |quali: &[usize]| quali.iter().map(|i| voce_file(&p.file[*i].percorso, quanto(p.file[*i].byte))).collect::<Vec<_>>();
+    if let Some(a) = s.altrove {
+        segno += &format!("#m{}", impronta(&(&a.destinazione, &a.cartella)));
+    }
+    if s.conferma {
+        segno.push('!');
+    }
+    let mut d = DiscoDettaglioUi { chiave: p.chiave.as_str().into(), segno: segno.into(), barra: -1.0, ..Default::default() };
+    da_dove(&mut d, &tutti, s.casa);
+    let sparsi = quante_cartelle(tutti.iter().copied()) > 1;
+    // Una cartella sola si apre: se sono di più si dice quale.
+    let apre = |che: &str| if sparsi { format!("«{che}» apre solo la prima: {}.", luogo_fino_a(cartella_di(primo), s.casa, usize::MAX)) } else { String::new() };
+    let elenco = |quali: &[usize], luoghi: bool| voci_file(&tutti, quali, luoghi, s.casa, |i| quanto(p.file[i].byte));
     if s.conferma {
         d.conferma = true;
         d.titolo = format!("Mettere nel Cestino {}, {}?", file(vanno.len()), quanto(byte)).into();
-        d.testo = "Finché restano nel Cestino puoi rimetterli a posto da «Fatto».".into();
-        if let Some(r) = resta.and_then(|r| p.file.get(r)) {
-            d.nota = format!("Resta «{}» in {}.", nome(&r.percorso, 240.0), luogo(cartella_di(&r.percorso))).into();
+        d.testo = format!("Finché {} nel Cestino, e per 30 giorni, puoi {} a posto da «Fatto».", if vanno.len() == 1 { "resta" } else { "restano" }, rimetterli(vanno.len())).into();
+        let doppioni = p.genere == Genere::Doppioni;
+        // Le copie hanno spesso lo stesso nome: si dice sempre da dove, e chi resta non si legge come chi va.
+        let (testi, detti) = (nomi_diversi(&tutti, LARGO_VOCE - 70.0, doppioni || sparsi, s.casa), detti_diversi(&tutti));
+        let mut che = format!("{}, {}", file(vanno.len()), quanto(byte));
+        if let Some(r) = resta.filter(|r| *r < n) {
+            d.nota = format!("Resta: {}.", testi[r]).into();
+            d.nota_intera = format!("Resta: {}.", detti[r]).into();
+            che += &format!("; resta {}", detti[r]);
+            (d.da, d.da_intero) = Default::default();
         }
-        let voci = vanno.iter().map(|i| {
-            let v = voce_file(&p.file[*i].percorso, quanto(p.file[*i].byte));
-            // Le copie hanno spesso lo stesso nome: si dice da dove.
-            if p.genere == Genere::Doppioni { DiscoVoceUi { testo: format!("{} — {}", v.testo, luogo(cartella_di(&p.file[*i].percorso))).into(), ..v } } else { v }
-        });
-        let pulsanti = vec![Default::default(), a_destra(pulsante(ANNULLA, "Annulla", Neutro)), a_destra(pulsante(CONFERMA, "Metti nel Cestino", Rosa))];
-        return (d, voci.collect(), pulsanti);
+        let voce = |i: &usize| {
+            let v = quanto(p.file[*i].byte);
+            DiscoVoceUi { valore: v.as_str().into(), ..voce_testo(&testi[*i], &format!("{}, {v}", detti[*i])) }
+        };
+        let voci = vanno.iter().map(voce).collect();
+        let pulsanti = vec![Default::default(), a_destra(pulsante(ANNULLA, "Annulla", Neutro)), a_destra(pulsante_di(CONFERMA, "Metti nel Cestino", Rosa, &che))];
+        return (d, voci, pulsanti);
     }
+    let no = |che: &str| pulsante_di(NO, "No", Neutro, che);
+    let tardi = |che: &str| pulsante_di(TARDI, "Più tardi", Neutro, che);
     match p.genere {
         Genere::Sposta => {
             let dove = s.altrove.map(|m| m.cartella.as_str()).or(p.dove.as_ref().map(|a| a.cartella.as_str())).unwrap_or_default();
-            (d.a, d.a_intero) = (luogo(dove).into(), percorso_pulito(dove).into());
+            (d.a, d.a_intero) = (luogo(dove, s.casa).into(), percorso_pulito(dove).into());
             let chi = |nome: String| if n == 1 { format!("«{nome}»") } else { file(n) };
             d.titolo = format!("Sposta {} in {}", chi(nome(primo, LARGO_TITOLO - 260.0)), nome(dove, 170.0)).into();
             d.titolo_intero = format!("Sposta {} in {}", chi(nome_intero(primo)), nome_intero(dove)).into();
+            let che = format!("{}, da {} a {}", chi(nome_intero(primo)), d.da_intero, percorso_pulito(dove));
             let date = p.file.iter().map(|f| f.modificato);
             let (prima, ultima) = (data(date.clone().min().unwrap_or_default()), data(date.max().unwrap_or_default()));
             d.testo = if prima == ultima { format!("Data di modifica: {prima}.") } else { format!("Modificati fra il {prima} e il {ultima}.") }.into();
             d.nota = "Resta sullo stesso disco: ordina, non libera spazio.".into();
-            let mut voci = elenco(&vanno);
+            let mut voci = elenco(&vanno, sparsi);
             if s.cambia {
-                let di_serie = p.dove.iter().map(|a| a.cartella.clone());
-                let tutte: Vec<String> = di_serie.chain(s.mete.iter().map(|m| m.cartella.clone())).collect();
+                let di_serie = p.dove.iter().map(|a| a.cartella.as_str());
+                let tutte: Vec<&str> = di_serie.chain(s.mete.iter().map(|m| m.cartella.as_str())).collect();
                 let scelta = s.altrove.and_then(|m| s.mete.iter().position(|x| x == m)).map_or(0, |i| i + 1);
-                let testi = distinti(&tutte, true);
-                voci = tutte
-                    .iter()
-                    .zip(testi)
+                let detti = distingui(tutte.len(), &[&|i| percorso_pulito(tutte[i]), &|i| segnato(tutte[i], percorso_pulito(tutte[i]))]);
+                voci = luoghi_diversi(&tutte, false, s.casa)
+                    .into_iter()
+                    .zip(detti)
                     .enumerate()
-                    .map(|(i, (c, testo))| DiscoVoceUi {
+                    .map(|(i, (testo, detto))| DiscoVoceUi {
                         id: format!("m{i}").into(),
                         tipo: DiscoVoceTipo::Scelta,
                         testo: testo.into(),
                         scelta: i == scelta,
-                        narratore: percorso_pulito(c).into(),
+                        narratore: detto.into(),
                         ..Default::default()
                     })
                     .collect();
@@ -438,7 +665,7 @@ pub fn proposta(p: &Proposta, s: &Scelta<'_>) -> (DiscoDettaglioUi, Vec<DiscoVoc
                 // Dove va lo dice già la cartella scelta: il posto serve alle altre.
                 (d.testo, d.nota, d.a, d.a_intero) = Default::default();
             }
-            let mut pulsanti = vec![pulsante(SI, "Sì, sposta", Bianco), no(), tardi()];
+            let mut pulsanti = vec![pulsante_di(SI, "Sì, sposta", Bianco, &che), no(&che), tardi(&che)];
             if !s.mete.is_empty() && !s.cambia {
                 pulsanti.push(DiscoPulsanteUi { narratore: "Cambia la cartella d'arrivo".into(), ..a_destra(pulsante(CAMBIA, "Cambia", Neutro)) });
             }
@@ -447,8 +674,10 @@ pub fn proposta(p: &Proposta, s: &Scelta<'_>) -> (DiscoDettaglioUi, Vec<DiscoVoc
         Genere::Installer => {
             d.titolo = format!("Metti nel Cestino {}", if n == 1 { "1 installer".into() } else { format!("{n} installer") }).into();
             d.testo = if n == 1 { "Il programma è già installato, alla stessa versione o a una più nuova." } else { "I programmi sono già installati, alla stessa versione o a una più nuova." }.into();
-            d.nota = format!("{}, liberi quando svuoti il Cestino.", quanto(byte)).into();
-            (d, elenco(&vanno), vec![pulsante(SI, "Sì, nel Cestino", Bianco), no(), tardi(), a_destra(pulsante(VEDI, "Vedi i file", Neutro))])
+            d.nota = format!("{}, liberi quando svuoti il Cestino. {}", quanto(byte), apre("Vedi i file")).trim_end().into();
+            let che = format!("{}, {}, da {}", if n == 1 { format!("«{}»", nome_intero(primo)) } else { format!("{n} installer") }, quanto(byte), d.da_intero);
+            let pulsanti = vec![pulsante_di(SI, "Sì, nel Cestino", Bianco, &che), no(&che), tardi(&che), a_destra(pulsante(VEDI, "Vedi i file", Neutro))];
+            (d, elenco(&vanno, sparsi), pulsanti)
         }
         Genere::Doppioni => {
             let titolo = |nome: String| if vanno.is_empty() { format!("{n} copie di «{nome}»") } else { format!("Tieni una copia di «{nome}»") };
@@ -464,11 +693,10 @@ pub fn proposta(p: &Proposta, s: &Scelta<'_>) -> (DiscoDettaglioUi, Vec<DiscoVoc
                 testo += &format!(" Nel Cestino {}: {}.", if vanno.len() == 1 { "ne va uno".into() } else { format!("ne vanno {}", vanno.len()) }, quanto(byte));
             }
             d.testo = testo.into();
-            let percorsi: Vec<String> = p.file.iter().map(|f| f.percorso.clone()).collect();
-            let testi = distinti(&percorsi, false);
+            let testi = luoghi_diversi(&tutti, true, s.casa);
+            let interi = distingui(n, &[&|i| percorso_pulito(tutti[i]), &|i| segnato(tutti[i], percorso_pulito(tutti[i]))]);
             let voce = |i: usize| {
-                let (f, nube) = (&p.file[i], p.nel_cloud.contains(&i));
-                let intero = percorso_pulito(&f.percorso);
+                let (f, nube, intero) = (&p.file[i], p.nel_cloud.contains(&i), &interi[i]);
                 DiscoVoceUi {
                     id: format!("c{i}").into(),
                     tipo: if nube { DiscoVoceTipo::Nube } else { DiscoVoceTipo::Scelta },
@@ -478,24 +706,36 @@ pub fn proposta(p: &Proposta, s: &Scelta<'_>) -> (DiscoDettaglioUi, Vec<DiscoVoc
                     narratore: if nube { format!("{intero}, nel cloud o non si sa: resta lì, isola non la tocca") } else { format!("Tieni {intero}, modificato il {}", data(f.modificato)) }.into(),
                 }
             };
-            let (libere, nube): (Vec<usize>, Vec<usize>) = (0..n).partition(|i| !p.nel_cloud.contains(i));
-            d.sceglibili = libere.len() as i32;
-            d.voce_scelta = libere.iter().position(|i| Some(*i) == resta).unwrap_or(0) as i32;
-            let voci = libere.into_iter().chain(nube).map(voce).collect();
-            let mut pulsanti = if resta.is_some() && !vanno.is_empty() { vec![pulsante(SI, "Sì, tieni questa", Bianco)] } else { Vec::new() };
-            pulsanti.extend([no(), tardi()]);
+            // Per prima quella che resta comunque.
+            let (nube, libere): (Vec<usize>, Vec<usize>) = (0..n).partition(|i| p.nel_cloud.contains(i));
+            (d.prima, d.sceglibili) = (nube.len() as i32, libere.len() as i32);
+            d.voce_scelta = d.prima + libere.iter().position(|i| Some(*i) == resta).unwrap_or(0) as i32;
+            let voci = nube.into_iter().chain(libere).map(voce).collect();
+            let che = format!("{n} copie di «{}», la prima in {}", nome_intero(primo), percorso_pulito(cartella_di(primo)));
+            let mut pulsanti = match resta.filter(|r| *r < n && !vanno.is_empty()) {
+                Some(r) => vec![pulsante_di(SI, "Sì, tieni questa", Bianco, &format!("{}; nel Cestino {}, {}", detti_diversi(&tutti)[r], file(vanno.len()), quanto(byte)))],
+                None => Vec::new(),
+            };
+            pulsanti.extend([no(&che), tardi(&che)]);
             (d, voci, pulsanti)
         }
         Genere::Versioni => {
             let titolo = |nome: String| format!("{n} versioni di «{nome}»");
             (d.titolo, d.titolo_intero) = (titolo(nome(primo, LARGO_TITOLO - 160.0)).into(), titolo(nome_intero(primo)).into());
             d.testo = "Contenuto diverso: decidi tu.".into();
-            // Le cartelle le dicono le voci, a chi ascolta: qui servono i tre nomi.
+            // Se la cartella è una sola la dicono le voci, a chi ascolta: qui servono i tre nomi.
             (d.da, d.da_intero) = Default::default();
-            let voci = p.file.iter().map(|f| voce_file(&f.percorso, format!("{} · {}", data(f.modificato), quanto(f.byte)))).collect();
-            (d, voci, vec![pulsante(VEDI, "Apri la cartella", Neutro), pulsante(NO, "Va bene così", Neutro), tardi()])
+            d.nota = apre("Apri la cartella").into();
+            let tutte: Vec<usize> = (0..n).collect();
+            let voci = voci_file(&tutti, &tutte, sparsi, s.casa, |i| format!("{} · {}", data(p.file[i].modificato), quanto(p.file[i].byte)));
+            let che = format!("{}, la prima in {}", titolo(nome_intero(primo)), percorso_pulito(cartella_di(primo)));
+            (d, voci, vec![pulsante(VEDI, "Apri la cartella", Neutro), pulsante_di(NO, "Va bene così", Neutro, &che), tardi(&che)])
         }
     }
+}
+
+fn rimetterli(n: usize) -> &'static str {
+    if n == 1 { "rimetterlo" } else { "rimetterli" }
 }
 
 // ─── Fatto ───────────────────────────────────────────────────────────────────────────────────────
@@ -546,13 +786,19 @@ pub fn da_rimettere(g: &Gruppo<'_>) -> Vec<(u64, String)> {
     g.azioni.iter().filter(|a| a.da_rimettere().is_some()).map(|a| (a.id, a.da.clone())).collect()
 }
 
-/// Il file da far vedere in Esplora file, se non è nel Cestino.
-pub fn da_vedere(g: &Gruppo<'_>) -> Option<String> {
-    g.azioni.iter().find_map(|a| match (&a.ora_in, a.stato) {
+/// I file che si possono far vedere in Esplora file: non sono nel Cestino.
+fn visibili(g: &Gruppo<'_>) -> Vec<String> {
+    let dov_e = |a: &&Azione| match (&a.ora_in, a.stato) {
         (Some(p), _) if !nel_cestino(p) => Some(p.clone()),
         (None, StatoAzione::Rimessa) => Some(a.da.clone()),
         _ => None,
-    })
+    };
+    g.azioni.iter().filter_map(dov_e).collect()
+}
+
+/// Quello da far vedere: il primo.
+pub fn da_vedere(g: &Gruppo<'_>) -> Option<String> {
+    visibili(g).into_iter().next()
 }
 
 fn nel_cestino(p: &str) -> bool {
@@ -586,68 +832,99 @@ fn titolo_gruppo(g: &Gruppo<'_>) -> String {
     }
 }
 
-pub fn riga_fatto(g: &Gruppo<'_>, adesso: i64) -> DiscoRigaUi {
-    let nome = titolo_gruppo(g);
-    let quando = giorno(g.azioni.iter().map(|a| a.quando).max().unwrap_or_default(), adesso);
+pub fn riga_fatto(g: &Gruppo<'_>, adesso: i64) -> Riga {
+    let testo = titolo_gruppo(g);
     let icona = match g.azioni[0].genere {
         _ if g.azioni.iter().all(|a| a.stato == StatoAzione::Rimessa) => DiscoIconaUi::Cartella,
         GenereAzione::Sposta => DiscoIconaUi::Documento,
         GenereAzione::Installer | GenereAzione::Doppioni => DiscoIconaUi::Cestino,
     };
-    DiscoRigaUi { id: g.id.as_str().into(), icona, narratore: format!("{nome}, {quando}").into(), nome: nome.into(), valore: quando.into() }
+    let primo = &g.azioni[0].da;
+    Riga {
+        id: g.id.clone(),
+        icona,
+        valore: giorno(g.azioni.iter().map(|a| a.quando).max().unwrap_or_default(), adesso),
+        detto: testo.clone(),
+        testo,
+        percorso: String::new(),
+        accanto: (nome_intero(primo), percorso_pulito(primo)),
+    }
 }
 
 /// Il dettaglio di un gruppo. `frase`: com'è andata l'azione col numero, se lo si è appena saputo. `rimetti`: falso se lo si sta
 /// già facendo.
-pub fn fatto(g: &Gruppo<'_>, frase: impl Fn(u64) -> Option<String>, rimetti: bool, adesso: i64) -> (DiscoDettaglioUi, Vec<DiscoVoceUi>, Vec<DiscoPulsanteUi>) {
+pub fn fatto(g: &Gruppo<'_>, frase: impl Fn(u64) -> Option<String>, rimetti: bool, adesso: i64, casa: &str) -> (DiscoDettaglioUi, Vec<DiscoVoceUi>, Vec<DiscoPulsanteUi>) {
     let n = g.azioni.len();
     let ora = g.azioni.iter().map(|a| a.quando).max().unwrap_or_default();
-    let byte = g.azioni.iter().map(|a| a.byte).sum();
+    let quali = da_rimettere(g);
+    // Quanto pesa ciò che si è fatto, o ciò che si è rimesso: mai ciò che è rimasto dov'era.
+    let pesa = |s: StatoAzione| g.azioni.iter().filter(|a| a.stato == s).map(|a| a.byte).sum::<u64>();
+    let byte = [StatoAzione::Fatta, StatoAzione::Rimessa].into_iter().map(pesa).find(|b| *b > 0);
+    let titolo = titolo_gruppo(g);
     let mut d = DiscoDettaglioUi {
         chiave: g.id.as_str().into(),
-        titolo: titolo_gruppo(g).into(),
-        testo: format!("{}, con il tuo sì. {}.", maiuscola(&quando(ora, adesso)), quanto(byte)).into(),
+        segno: format!("{}#{}", g.id, impronta(&quali)).into(),
+        titolo: titolo.as_str().into(),
+        testo: format!("{}, con il tuo sì.{}", maiuscola(&quando(ora, adesso)), byte.map(|b| format!(" {}.", quanto(b))).unwrap_or_default()).into(),
         barra: -1.0,
         ..Default::default()
     };
-    let prima = cartella_di(&g.azioni[0].da);
-    if g.azioni.iter().all(|a| cartella_di(&a.da).eq_ignore_ascii_case(prima)) {
-        (d.da, d.da_intero) = (luogo(prima).into(), percorso_pulito(prima).into());
-    }
     // Per primo ciò che la persona deve andare a vedere, poi ciò che non è riuscito.
     let mut ordinate = g.azioni.clone();
     ordinate.sort_by_key(|a| (!da_controllare(a), !matches!(a.stato, StatoAzione::Rifiutata(_))));
+    let tutti: Vec<&str> = ordinate.iter().map(|a| a.da.as_str()).collect();
+    da_dove(&mut d, &tutti, casa);
+    let sparsi = quante_cartelle(tutti.iter().copied()) > 1;
+    let dove = |i: usize| format!("{}, in {}", nome_intero(tutti[i]), percorso_pulito(cartella_di(tutti[i])));
+    let detti = distingui(n, &[&|i| nome_intero(tutti[i]), &dove, &|i| segnato(tutti[i], dove(i))]);
     let voci = ordinate
         .iter()
-        .map(|a| {
+        .zip(nomi_diversi(&tutti, 300.0, sparsi, casa).into_iter().zip(detti))
+        .map(|(a, (testo, detto))| {
             let com_e = frase(a.id).or_else(|| com_e_andata(a, None)).unwrap_or_default();
-            voce_testo(&format!("{}: {com_e}", nome(&a.da, 300.0)), &format!("{}: {com_e}", nome_intero(&a.da)))
+            voce_testo(&format!("{testo}: {com_e}"), &format!("{detto}: {com_e}"))
         })
         .collect();
-    let si_rimettono = da_rimettere(g).len();
-    if g.azioni.iter().any(|a| a.stato == StatoAzione::Fatta && a.ora_in.as_deref().is_some_and(nel_cestino)) {
-        d.nota = "Finché non svuoti il Cestino puoi rimetterli a posto.".into();
+    let mut note = Vec::new();
+    // Quelli della persona: col posto pieno quello perso è un altro.
+    let persi = g.azioni.iter().filter(|a| a.stato == StatoAzione::Rifiutata(disco_protocollo::azioni::Motivo::EliminatoPerSempre) && a.ora_in.is_none()).count();
+    match persi {
+        0 => {}
+        1 => note.push("1 file è eliminato per sempre.".to_owned()),
+        p => note.push(format!("{p} file sono eliminati per sempre.")),
     }
+    // Solo ciò che è davvero nel Cestino e si può rimettere.
+    let nel_cestino = g.azioni.iter().filter(|a| a.stato == StatoAzione::Fatta && a.da_rimettere().is_some() && a.ora_in.as_deref().is_some_and(nel_cestino)).count();
+    if nel_cestino == n {
+        note.push(format!("Finché non svuoti il Cestino puoi {} a posto.", rimetterli(n)));
+    } else if nel_cestino > 0 {
+        note.push(format!("Finché non svuoti il Cestino puoi rimetterne a posto {nel_cestino}."));
+    }
+    let da_mostrare = visibili(g);
+    if quante_cartelle(da_mostrare.iter().map(String::as_str)) > 1 {
+        note.push(format!("«Vedi i file» apre solo la prima cartella: {}.", luogo_fino_a(cartella_di(&da_mostrare[0]), casa, usize::MAX)));
+    }
+    d.nota = note.join(" ").into();
     let mut pulsanti = Vec::new();
-    if rimetti && si_rimettono > 0 {
-        let testo = if si_rimettono == n { "Rimetti a posto".into() } else { format!("Rimetti a posto {si_rimettono} di {n}") };
-        pulsanti.push(pulsante(RIMETTI, &testo, Neutro));
+    if rimetti && !quali.is_empty() {
+        let testo = if quali.len() == n { "Rimetti a posto".into() } else { format!("Rimetti a posto {} di {n}", quali.len()) };
+        pulsanti.push(pulsante_di(RIMETTI, &testo, Neutro, &format!("{titolo}, da {}", d.da_intero)));
     }
-    if da_vedere(g).is_some() {
+    if !da_mostrare.is_empty() {
         pulsanti.push(pulsante(VEDI, "Vedi i file", Neutro));
     }
     (d, voci, pulsanti)
 }
 
 /// Ciò che non è nemmeno partito: nel registro non c'è.
-pub fn riga_non_fatto(i: usize, nome: &str) -> DiscoRigaUi {
-    let testo = format!("Non fatto: {}", nel_mezzo(nome, Stile::NomeBloccante, 170.0));
-    DiscoRigaUi { id: format!("n{i}").into(), icona: DiscoIconaUi::Documento, narratore: format!("Non fatto: {nome}").into(), nome: testo.into(), valore: Default::default() }
+pub fn riga_non_fatto(i: usize, nome: &str) -> Riga {
+    let testo = format!("Non fatto: {}", nel_mezzo(nome, Stile::NomeBloccante, 180.0));
+    Riga { id: format!("n{i}"), icona: DiscoIconaUi::Documento, valore: String::new(), testo, percorso: String::new(), detto: format!("Non fatto: {nome}"), accanto: Default::default() }
 }
 
 pub fn non_fatto(i: usize, nome: &str, frase: &str) -> DiscoDettaglioUi {
     let titolo = quali_file(&[nome.to_owned()]);
-    DiscoDettaglioUi { chiave: format!("n{i}").into(), titolo: "Non fatto".into(), titolo_intero: format!("Non fatto: {titolo}").into(), testo: titolo.into(), nota: frase.into(), barra: -1.0, ..Default::default() }
+    DiscoDettaglioUi { chiave: format!("n{i}").into(), segno: format!("n{i}").into(), titolo: "Non fatto".into(), titolo_intero: format!("Non fatto: {titolo}").into(), testo: titolo.into(), nota: frase.into(), barra: -1.0, ..Default::default() }
 }
 
 #[cfg(test)]
@@ -681,7 +958,7 @@ mod tests {
         (b.id, b.stato, b.ora_in) = (2, StatoAzione::NonSiSa, None);
         let due = [a, b];
         let g = gruppi(&due, ORA).remove(0);
-        let mut testi = format!("{:?}{:?}", riga_fatto(&g, ORA), fatto(&g, |_| None, true, ORA));
+        let mut testi = format!("{:?}{:?}", righe(&[riga_fatto(&g, ORA)]), fatto(&g, |_| None, true, ORA, ""));
         let prova = disco_protocollo::azioni::Prova { percorso: male.into(), byte: 1, modificato: 0, impronta: None };
         let arrivo = Arrivo { destinazione: "a".into(), cartella: male.into() };
         for genere in [Genere::Installer, Genere::Doppioni, Genere::Sposta, Genere::Versioni] {
@@ -689,7 +966,7 @@ mod tests {
             for (conferma, cambia) in [(false, false), (true, false), (false, true)] {
                 testi += &format!("{:?}", proposta(&p, &Scelta { mete: std::slice::from_ref(&arrivo), conferma, cambia, ..Default::default() }));
             }
-            testi += &format!("{:?}", riga_proposta(0, &p));
+            testi += &format!("{:?}", righe(&[riga_proposta(0, &p)]));
         }
         let girata = Girata { percorso: male.into(), portava: Some(male.into()), porta: male.into() };
         for m in [
@@ -731,7 +1008,7 @@ mod tests {
         let titolo = |stati: &[StatoAzione], genere: &str| {
             let a: Vec<_> = stati.iter().enumerate().map(|(i, s)| azione(i as u64 + 1, 1, genere, "a.exe", *s)).collect();
             let g = gruppi(&a, ORA);
-            let (d, _, p) = fatto(&g[0], |_| None, true, ORA);
+            let (d, _, p) = fatto(&g[0], |_| None, true, ORA, "");
             (d.titolo.to_string(), p.iter().find(|p| p.id == RIMETTI).map(|p| p.testo.to_string()).unwrap_or_default())
         };
         use StatoAzione::{Fatta, NonSiSa, Rifiutata, Rimessa};
@@ -756,10 +1033,47 @@ mod tests {
     /// Due voci fra cui scegliere non si leggono mai uguali.
     #[test]
     fn voci_da_scegliere_mai_uguali() {
-        let due = [r"C:\a\uno\Foto\x.jpg".to_owned(), r"C:\b\uno\Foto\x.jpg".to_owned(), "C:\\b\\uno\\Foto\\x\u{200B}.jpg".to_owned()];
-        let t = distinti(&due, false);
+        let due = [r"C:\a\uno\Foto\x.jpg", r"C:\b\uno\Foto\x.jpg", "C:\\b\\uno\\Foto\\x\u{200B}.jpg"];
+        let t = luoghi_diversi(&due, true, "");
         assert_eq!(t.iter().collect::<HashSet<_>>().len(), 3, "{t:?}");
-        assert_eq!(distinti(&due[..1], false), ["… › uno › Foto"]);
+        assert!(t[2].contains("non si vedono"), "{t:?}");
+        assert_eq!(luoghi_diversi(&due[..1], true, ""), ["C: › … › uno › Foto"]);
+        // Due uguali fino in fondo si contano, e il numero non ne copia un'altra.
+        assert_eq!(distingui(3, &[&|i| ["a", "a", "a (1)"][i].into()]), ["a (2)", "a (3)", "a (1)"]);
+    }
+
+    /// Sotto la cartella dell'utente si comincia da lì; fuori, sempre dal disco. Mai il nome dell'utente al posto di un luogo.
+    #[test]
+    fn luoghi_corti_e_senza_ambiguita() {
+        let casa = r"C:\Utenti\prova";
+        for (cartella, atteso) in [
+            (r"C:\Utenti\prova\Download", "Download"),
+            (r"c:\utenti\PROVA\Documenti\Manuali", "Documenti › Manuali"),
+            (r"C:\Utenti\prova\a\b\c", "… › b › c"),
+            (r"C:\Utenti\prova", "La tua cartella"),
+            (r"C:\Utenti\prova2\Download", "C: › … › prova2 › Download"),
+            (r"C:\Utenti", "C: › Utenti"),
+            (r"D:\Download", "D: › Download"),
+            (r"D:", "D:"),
+            (r"\\nas\foto\mare", r"\\nas › foto › mare"),
+        ] {
+            assert_eq!(luogo(cartella, casa), atteso, "{cartella}");
+        }
+        assert_eq!(luogo(r"C:\Utenti\prova\Download", ""), "C: › … › prova › Download", "se non si sa quale sia");
+    }
+
+    /// Il taglio cercato a metà è quello più largo che ci sta.
+    #[test]
+    fn il_taglio_e_il_piu_largo() {
+        for testo in ["Contratto molto lungo ".repeat(9) + ".pdf", "i".repeat(200), "Wil.".repeat(40), "a.".to_owned() + &"b".repeat(90)] {
+            for massimo in [20.0, 61.0, 160.0, 300.0] {
+                let t = nel_mezzo(&testo, Stile::NomeBloccante, massimo);
+                assert!(larghezza(&t, Stile::NomeBloccante) <= massimo, "{t}");
+                let largo = |c: char| larghezza(&c.to_string(), Stile::NomeBloccante);
+                let piu_largo = testo.chars().map(largo).fold(0.0, f32::max);
+                assert!(t == "…" || larghezza(&t, Stile::NomeBloccante) + piu_largo > massimo, "{massimo}: {t}");
+            }
+        }
     }
 
     #[test]

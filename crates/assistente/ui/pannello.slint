@@ -237,8 +237,6 @@ export component Pannello inherits Window {
     in property <[DiscoPulsanteUi]> disco-pulsanti;
     in property <string> disco-avviso;
     in property <bool> disco-avviso-riprova;
-    // Un permesso di Claude aspetta: i sì non rispondono.
-    in property <bool> disco-sospesa;
     // La riga col fuoco, che resta quella anche mentre il fuoco è nella testata (`agenda-su-testata`). Si
     // legge sempre in `agenda-fuoco-valido`. Rust la sposta quando le righe cambiano, perché resti sullo
     // stesso impegno.
@@ -1327,8 +1325,13 @@ export component Pannello inherits Window {
             : n == 3 ? disco-avviso != "" && disco-avviso-riprova : n == 4 ? disco-vista == DiscoVistaUi.elenco && disco-righe.length > 0
             : n == 5 ? disco-dettaglio.sceglibili > 0 : n >= 6 && n <= 9 && disco-pulsanti.length > n - 6 && disco-pulsanti[n - 6].id != "";
     }
-    property <int> disco-fuoco-valido: disco-ha(disco-fuoco) ? disco-fuoco : disco-ha(4) ? 4 : disco-ha(6) ? 6 : disco-ha(7) ? 7
-        : disco-ha(2) ? 2 : disco-ha(0) ? 0 : -2;
+    // Se quel posto non c'è più si va dove non si risponde a niente, e mai su «Confermo».
+    property <int> disco-fuoco-valido: disco-ha(disco-fuoco) ? disco-fuoco : disco-ha(4) ? 4 : disco-ha(2) ? 2 : disco-ha(0) ? 0
+        : disco-ha(6) && disco-pulsanti[0].id != "disco.confermo" ? 6 : disco-ha(7) && disco-pulsanti[1].id != "disco.confermo" ? 7 : -2;
+    // Il segno di ciò che si vedeva quando il fuoco è andato dov'è: ogni risposta porta questo, non quello del momento in cui
+    // si preme.
+    property <string> disco-annunciata;
+    property <int> disco-pagine;
     pure function disco-dopo(f: int) -> int {
         return f < 0 && disco-ha(0) ? 0 : f < 1 && disco-ha(1) ? 1 : f < 2 && disco-ha(2) ? 2 : f < 3 && disco-ha(3) ? 3
             : f < 4 && disco-ha(4) ? 4 : f < 5 && disco-ha(5) ? 5 : f < 6 && disco-ha(6) ? 6 : f < 7 && disco-ha(7) ? 7
@@ -2257,9 +2260,9 @@ export component Pannello inherits Window {
         if (vista == "coda" && coda-aperta-valida) {
             chiudi-permesso();
         } else if (vista == "disco" && disco-dettaglio.conferma) {
-            root.azione-pagina("disco", "disco.annulla", disco-dettaglio.chiave);
+            root.azione-pagina("disco", "disco.annulla", disco-dettaglio.segno);
         } else if (vista == "disco" && disco-fuoco-valido > 4 && disco-ha(4)) {
-            disco-fuoco = 4;
+            disco-vai(4);
         } else if (vista == "agenti" && elenco-lato-valido >= 1) {
             // Dal dettaglio (o dalla casella) all'elenco, sulla sua riga.
             elenco-lato = 0;
@@ -2540,8 +2543,10 @@ export component Pannello inherits Window {
         }
     }
 
+    // L'unico modo di spostare il fuoco nella pagina Disco.
     function disco-vai(n: int) {
         disco-fuoco = n;
+        disco-annunciata = disco-dettaglio.segno;
         if (n == 5) {
             disco-voce-fuoco = disco-dettaglio.voce-scelta;
         }
@@ -2552,23 +2557,68 @@ export component Pannello inherits Window {
         if (disco-ha(5)) {
             disco-vai(5);
         } else if (disco-ha(6) && disco-pulsanti[0].tipo == DiscoPulsanteTipo.neutro) {
-            disco-fuoco = 6;
+            disco-vai(6);
         } else if (disco-ha(7)) {
-            disco-fuoco = 7;
+            disco-vai(7);
         }
     }
 
-    // Da Rust, appena cambia di chi è il dettaglio, o se aspetta il secondo sì: il fuoco non resta su un pulsante che ora
-    // vorrebbe dire un'altra cosa.
-    public function disco-nuovo(conferma: bool) {
-        disco-voce-fuoco = 0;
+    // Da Rust, appena cambia ciò che si vede nel dettaglio: il fuoco non resta su un pulsante che ora vorrebbe dire un'altra
+    // cosa. `stessa`: è ancora la stessa proposta, con un'altra copia o un'altra cartella; chi le stava scegliendo resta lì.
+    public function disco-nuovo(conferma: bool, stessa: bool) {
         if (conferma) {
             if (vista == "disco") {
                 zona = Zona.contenuto;
             }
-            disco-fuoco = 7;
-        } else if (disco-fuoco >= 5) {
-            disco-fuoco = 4;
+            disco-vai(7);
+        } else if (stessa && disco-fuoco == 5 && disco-ha(5)) {
+            disco-vai(5);
+        } else {
+            disco-voce-fuoco = disco-dettaglio.prima;
+            disco-vai(min(4, disco-fuoco));
+        }
+    }
+
+    // Preme il pulsante o sceglie la voce, per ciò che ha questo segno.
+    function disco-agisci(id: string, segno: string) {
+        if (id == "disco.scorri") {
+            disco-pagine += 1;
+        } else {
+            root.azione-pagina("disco", id, segno);
+            if (id == "disco.cambia" && disco-ha(5)) {
+                // «Cambia» se n'è andato: si scelgono le cartelle.
+                disco-vai(5);
+            }
+        }
+    }
+
+    // Il fuoco vero è già lì, per ciò che si vede adesso: Narrator l'ha letto.
+    pure function disco-letto-qui(n: int) -> bool {
+        return da-tastiera && zona == Zona.contenuto && disco-fuoco-valido == n && disco-annunciata == disco-dettaglio.segno;
+    }
+
+    // L'azione di Narrator su un pulsante. Una risposta vale solo dal pulsante che ha il fuoco: se no ci va, Narrator lo legge,
+    // e risponde la volta dopo. Due azioni di fila non rispondono a due proposte.
+    function disco-narratore(n: int) {
+        if (disco-letto-qui(n) || !disco-pulsanti[n - 6].risponde) {
+            da-tastiera = true;
+            zona = Zona.contenuto;
+            disco-vai(n);
+            attiva-disco();
+        } else {
+            da-tastiera = true;
+            zona = Zona.contenuto;
+            disco-vai(n);
+        }
+    }
+    function disco-narratore-voce(i: int) {
+        if (disco-letto-qui(5) && disco-voce-fuoco == i) {
+            attiva-disco();
+        } else {
+            da-tastiera = true;
+            zona = Zona.contenuto;
+            disco-vai(5);
+            disco-voce-fuoco = i;
         }
     }
 
@@ -2585,32 +2635,32 @@ export component Pannello inherits Window {
             }
         } else if (f == 5) {
             if (k == Key.DownArrow) {
-                disco-voce-fuoco = min(disco-dettaglio.sceglibili - 1, disco-voce-fuoco + 1);
+                disco-voce-fuoco = min(disco-dettaglio.prima + disco-dettaglio.sceglibili - 1, disco-voce-fuoco + 1);
             } else if (k == Key.UpArrow) {
-                disco-voce-fuoco = max(0, disco-voce-fuoco - 1);
+                disco-voce-fuoco = max(disco-dettaglio.prima, disco-voce-fuoco - 1);
             } else if (k == Key.LeftArrow && disco-ha(4)) {
-                disco-fuoco = 4;
+                disco-vai(4);
             } else if (k == Key.RightArrow && disco-dopo(5) > 5) {
-                disco-fuoco = disco-dopo(5);
+                disco-vai(disco-dopo(5));
             }
         } else if (f >= 6) {
             if (k == Key.RightArrow && disco-dopo(f) > f) {
-                disco-fuoco = disco-dopo(f);
+                disco-vai(disco-dopo(f));
             } else if (k == Key.LeftArrow && disco-prima(f) >= 6) {
-                disco-fuoco = disco-prima(f);
+                disco-vai(disco-prima(f));
             } else if (k == Key.LeftArrow && disco-ha(4) && !disco-dettaglio.conferma) {
-                disco-fuoco = 4;
+                disco-vai(4);
             } else if (k == Key.DownArrow) {
                 disco-passi += 1;
             } else if (k == Key.UpArrow) {
                 disco-passi -= 1;
             }
         } else if (k == Key.DownArrow) {
-            disco-fuoco = disco-ha(4) ? 4 : disco-ha(6) ? 6 : f;
+            disco-vai(disco-ha(4) ? 4 : disco-ha(6) ? 6 : f);
         } else if (k == Key.RightArrow && f >= 0 && disco-dopo(f) > f && disco-dopo(f) < 3) {
-            disco-fuoco = disco-dopo(f);
+            disco-vai(disco-dopo(f));
         } else if (k == Key.LeftArrow && f < 3 && disco-prima(f) >= 0) {
-            disco-fuoco = disco-prima(f);
+            disco-vai(disco-prima(f));
         }
     }
 
@@ -2625,9 +2675,9 @@ export component Pannello inherits Window {
         } else if (f == 4) {
             disco-entra();
         } else if (f == 5) {
-            root.azione-pagina("disco", "disco.voce", disco-voci[disco-voce-fuoco].id);
-        } else if (f >= 6 && !(disco-sospesa && disco-pulsanti[f - 6].tipo != DiscoPulsanteTipo.neutro)) {
-            root.azione-pagina("disco", disco-pulsanti[f - 6].id, disco-dettaglio.chiave);
+            disco-agisci("disco.voce", disco-voci[disco-voce-fuoco].id + "@" + disco-annunciata);
+        } else if (f >= 6 && !disco-pulsanti[f - 6].spento) {
+            disco-agisci(disco-pulsanti[f - 6].id, disco-annunciata);
         }
     }
 
@@ -2812,7 +2862,7 @@ export component Pannello inherits Window {
                 } else if (vista == "disco" && disco-dettaglio.conferma) {
                     // Il secondo sì di Disco: si chiude solo lui, e non si fa niente.
                     da-tastiera = true;
-                    root.azione-pagina("disco", "disco.annulla", disco-dettaglio.chiave);
+                    root.azione-pagina("disco", "disco.annulla", disco-dettaglio.segno);
                 } else if (puo-tornare-al-filtro) {
                     da-tastiera = true;
                     torna-al-filtro-iniziale();
@@ -3737,8 +3787,9 @@ export component Pannello inherits Window {
                     pulsanti: root.disco-pulsanti;
                     avviso: root.disco-avviso;
                     avviso-riprova: root.disco-avviso-riprova;
-                    sospesa: root.disco-sospesa;
+                    attivo: root.aperto;
                     passi: root.disco-passi;
+                    pagine: root.disco-pagine;
                     fuoco: da-tastiera && zona == Zona.contenuto && vista == "disco" ? root.disco-fuoco-valido : -1;
                     fuoco-voce: root.disco-voce-fuoco;
                     filtro(id) => {
@@ -3756,17 +3807,20 @@ export component Pannello inherits Window {
                     riga(id) => {
                         da-tastiera = false;
                         zona = Zona.contenuto;
-                        root.disco-fuoco = 4;
+                        root.disco-vai(4);
                         root.azione-pagina("disco", "disco.riga", id);
                     }
                     azione(id) => {
                         da-tastiera = false;
-                        root.azione-pagina("disco", id, root.disco-dettaglio.chiave);
+                        root.disco-agisci(id, root.disco-dettaglio.segno);
                     }
                     voce(id) => {
                         da-tastiera = false;
-                        root.azione-pagina("disco", "disco.voce", id);
+                        root.disco-agisci("disco.voce", id);
                     }
+                    narratore(n) => { root.disco-narratore(n); }
+                    narratore-voce(i) => { root.disco-narratore-voce(i); }
+                    letto(segno) => { root.azione-pagina("disco", "disco.letto", segno); }
                 }
 
                 // La pagina Agenda (H3, Task 6): la testata, poi gli impegni o lo stato; in fondo i

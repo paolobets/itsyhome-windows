@@ -669,11 +669,18 @@ export struct DiscoPulsanteUi {
     narratore: string,
     tipo: DiscoPulsanteTipo,
     a-destra: bool,
+    // Si vede ma non risponde: `narratore` dice perché.
+    spento: bool,
+    // Risponde a ciò che si vede: Narrator prima ci porta il fuoco e lo legge, poi lo preme.
+    risponde: bool,
 }
 
 export struct DiscoDettaglioUi {
-    // Di chi è: torna con ogni azione, che vale solo per lei.
+    // Di chi è.
     chiave: string,
+    // Che cosa si vede di lei, per intero: la copia scelta, la cartella, il secondo sì. Torna con ogni azione, che vale solo
+    // se è ancora questo. Mai un percorso.
+    segno: string,
     // Si aspetta il secondo sì. Il primo pulsante è vuoto: «Annulla» non nasce dove si è appena premuto.
     conferma: bool,
     titolo: string,
@@ -684,10 +691,16 @@ export struct DiscoDettaglioUi {
     a: string,
     a-intero: string,
     nota: string,
-    // Le prime `sceglibili` voci si scelgono; `voce-scelta` è quella scelta.
+    nota-intera: string,
+    // Da `prima` si scelgono `sceglibili` voci di seguito; `voce-scelta` è quella scelta.
+    prima: int,
     sceglibili: int,
     voce-scelta: int,
-    // Il controllo in corso: quanti file, e quanta parte (-1 = non si sa).
+    // Si dice di sì solo dopo averlo visto tutto: la pagina lo segnala con `disco.letto`. `perche`: finché non lo si è visto.
+    da-leggere: bool,
+    perche: string,
+    // Il controllo in corso: quanti file, di che cosa, e quanta parte (-1 = non si sa).
     numero: string,
+    numero-di: string,
     barra: float,
 }

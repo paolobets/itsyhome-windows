@@ -6,7 +6,7 @@
 use disco_protocollo::azioni::{EventoAzione, Motivo};
 use disco_protocollo::Contatori;
 
-use super::pagina_disco::{FERMA_ORDINE, PAUSA, RITIRA};
+use super::pagina_disco::{FERMA_ORDINE, PAUSA, RIPRENDI, RITIRA};
 use super::{riga, Azione, Riassunto, Tono, R1};
 use crate::agente_disco::azioni::PercheNo;
 use crate::agente_disco::config::{Girata, MotivoFermo, Riduzione};
@@ -145,10 +145,16 @@ pub fn sintesi(v: &Vista) -> SintesiUi {
     testata(super::registro::tono_ui(r.tono), &titolo, &sotto, azione_testata(v))
 }
 
-/// La testata di «Fatto». Un ordine dato si ferma o si ritira anche da qui.
+/// La testata di «Fatto»: la stessa azione, e qui anche quella che nel controllo in corso sta nella pagina.
 pub fn sintesi_fatto(v: &Vista, gruppi: Option<usize>) -> SintesiUi {
     let titolo = gruppi.map_or("Fatto".into(), |n| if n == 1 { "1 azione".into() } else { format!("{n} azioni") });
-    testata(super::registro::tono_ui(Tono::Calmo), &titolo, "ultimi 30 giorni", azione_testata(v).filter(|_| v.azione))
+    let azione = match v.giro {
+        Some(sospeso) if v.punto == Punto::Pronto && !v.azione && !v.attende => {
+            Some(if sospeso { (RIPRENDI, "Riprendi", "Riprendi il controllo") } else { (PAUSA, "Pausa", "Sospendi il controllo") })
+        }
+        _ => azione_testata(v),
+    };
+    testata(super::registro::tono_ui(Tono::Calmo), &titolo, "ultimi 30 giorni", azione)
 }
 
 fn azione_testata(v: &Vista) -> Option<(&'static str, &'static str, &'static str)> {
@@ -390,6 +396,8 @@ pub const IMPOSTAZIONI_NON_SCRITTE: &str = "Non sono riuscito a scrivere le impo
 pub const PRIMA_NON_C_E: &str = "Quelle di prima non le ho più: puoi ricominciare.";
 /// «Vedi i file».
 pub const NON_SI_APRE: &str = "Non sono riuscito ad aprire la cartella: forse il file non c'è più.";
+/// La cartella scelta con «Cambia» non è più fra quelle buone.
+pub const NON_PIU_LI: &str = "La cartella che avevi scelto non va più bene: ho rimesso quella di prima.";
 /// Un permesso di Claude passa davanti.
 pub const PERMESSO_PRIMA: &str = "Claude aspetta un permesso: prima rispondi a quello.";
 /// «No», «Più tardi», «Va bene così» valgono finché isola è aperta.

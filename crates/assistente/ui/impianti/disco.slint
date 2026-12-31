@@ -82,7 +82,7 @@ component RigaDisco inherits Rectangle {
     in property <bool> con-fuoco;
     callback premuta();
 
-    height: 40px;
+    height: 36px;
     border-radius: Tema.raggio-riga;
     accessible-role: list-item;
     accessible-label: root.riga.narratore;
@@ -143,6 +143,8 @@ component VoceDisco inherits Rectangle {
     in property <DiscoVoceUi> voce;
     in property <bool> con-fuoco;
     callback premuta();
+    // Narrator: prima il fuoco, che la fa leggere, poi la scelta.
+    callback premuta-da-narratore();
     callback in-vista(length, length);
 
     property <bool> sceglibile: root.voce.tipo == DiscoVoceTipo.scelta;
@@ -216,7 +218,7 @@ component VoceDisco inherits Rectangle {
         accessible-label: root.voce.narratore;
         accessible-checkable: true;
         accessible-checked: root.voce.scelta;
-        accessible-action-default => { root.premi(); }
+        accessible-action-default => { root.premuta-da-narratore(); }
         clicked => { root.premi(); }
 
         // Dentro chi ha il nome: Narrator legge questa voce, non il riquadro.
@@ -238,17 +240,16 @@ component PulsanteDisco inherits Pulsante {
     in property <DiscoPulsanteUi> p;
     // Quale dettaglio si vede: cambiando, il clic vuole di nuovo un movimento.
     in property <string> di-chi;
-    in property <bool> sospesa;
     in property <bool> con-fuoco;
     out property <bool> c-e: root.p.id != "";
-    property <bool> si: root.p.tipo == DiscoPulsanteTipo.bianco || root.p.tipo == DiscoPulsanteTipo.rosa;
 
     visible: root.c-e;
     testo: root.p.testo;
     nome-accessibile: root.p.narratore != "" ? root.p.narratore : root.p.testo;
     tipo: root.p.tipo == DiscoPulsanteTipo.bianco ? TipoPulsante.azione : root.p.tipo == DiscoPulsanteTipo.rosa ? TipoPulsante.pericolo : TipoPulsante.neutro;
     largo-min: 60px;
-    inerte: !root.c-e || (root.sospesa && root.si);
+    inerte: !root.c-e || root.p.spento;
+    narratore-a-parte: true;
     // Anche «No»: chi ripete il clic non deve rispondere alla proposta che ha preso il posto.
     chiede-movimento: root.di-chi != "";
     comparsa: root.di-chi;
@@ -261,7 +262,8 @@ component DettaglioDisco inherits Rectangle {
     in property <DiscoDettaglioUi> dettaglio;
     in property <[DiscoVoceUi]> voci;
     in property <[DiscoPulsanteUi]> pulsanti;
-    in property <bool> sospesa;
+    // Il pannello è aperto: solo allora ciò che si vede è visto.
+    in property <bool> attivo;
     // Al centro e senza fondo: gli stati senza elenco.
     in property <bool> centrato;
     in property <bool> corso;
@@ -269,6 +271,11 @@ component DettaglioDisco inherits Rectangle {
     in property <int> fuoco-voce;
     callback azione(string);
     callback voce(string);
+    // L'azione di Narrator sul pulsante o sulla voce col numero.
+    callback narratore(int);
+    callback narratore-voce(int);
+    // Si è visto tutto ciò che ha questo segno.
+    callback letto(string);
 
     border-radius: root.centrato || root.corso ? 0px : Tema.raggio-xl;
     border-width: root.centrato || root.corso ? 0px : Tema.filo-1;
@@ -279,13 +286,52 @@ component DettaglioDisco inherits Rectangle {
 
     property <length> margine: root.centrato || root.corso ? 60px : 14px;
     property <bool> con-pulsanti: root.pulsanti.length > 0;
-    property <string> di-chi: root.dettaglio.chiave == "" ? "" : root.dettaglio.chiave + (root.dettaglio.conferma ? "!" : "");
+    property <string> di-chi: root.dettaglio.segno;
 
     public function scorri(di: length) {
         corpo.content-y = min(0px, max(corpo.height - corpo.content-height, corpo.content-y + di));
     }
 
-    changed di-chi => { corpo.content-y = 0px; }
+    // Fin dove si è visto, senza saltare niente, di ciò che ha il segno `posato`. Si conta da quando la pagina si è posata: i
+    // righi di un elenco nuovo nascono dopo i dati, e per un istante la misura sembra bastare.
+    property <string> posato;
+    property <length> visto-fino;
+    // Ogni voce è alta almeno 20.
+    property <bool> voci-nate: elenco-voci.preferred-height >= root.voci.length * 20px;
+    posa := Timer {
+        interval: 150ms;
+        running: root.attivo && root.posato != root.di-chi;
+        triggered => {
+            root.posato = root.di-chi;
+            root.guarda();
+        }
+    }
+    function guarda() {
+        if (root.attivo && root.posato == root.di-chi && corpo.height > 0px && root.voci-nate && -corpo.content-y <= root.visto-fino + 1px) {
+            root.visto-fino = max(root.visto-fino, min(corpo.content-height, corpo.height - corpo.content-y));
+        }
+    }
+    // «Scorri»: da dove si è rimasti, con una riga già vista in cima.
+    public function avanti-di-una() {
+        corpo.content-y = min(0px, max(corpo.height - corpo.content-height, 24px - root.visto-fino));
+    }
+
+    changed di-chi => {
+        corpo.content-y = 0px;
+        root.visto-fino = 0px;
+    }
+    property <length> finestra: corpo.height;
+    property <length> scorso: corpo.content-y;
+    property <length> alto-tutto: corpo.content-height;
+    changed finestra => { root.guarda(); }
+    changed scorso => { root.guarda(); }
+    changed alto-tutto => { root.guarda(); }
+    changed attivo => { root.guarda(); }
+    // Il segno, non un sì: un altro elenco che ci sta tutto va detto anche lui. Vuoto se non lo si è visto tutto, o se poi si è
+    // allungato: allora non vale più.
+    property <string> letto-di: root.dettaglio.da-leggere && root.attivo && root.posato == root.di-chi && root.voci-nate && corpo.height > 0px
+        && root.visto-fino >= corpo.content-height - 1px ? root.di-chi : "";
+    changed letto-di => { root.letto(root.letto-di); }
 
     corpo := Flickable {
         x: root.margine;
@@ -301,14 +347,29 @@ component DettaglioDisco inherits Rectangle {
             alignment: start;
             spacing: 4px;
 
-            if root.corso: Text {
-                text: root.dettaglio.numero;
-                horizontal-alignment: center;
-                font-family: Tema.carattere-mono;
-                font-weight: 500;
-                font-size: Tema.testo-valore-mono;
-                letter-spacing: Tema.traccia-valore-mono;
-                color: Tema.testo;
+            if root.corso: HorizontalLayout {
+                alignment: center;
+                spacing: 8px;
+                accessible-role: text;
+                accessible-label: root.dettaglio.numero + " " + root.dettaglio.numero-di;
+
+                numero-el := Text {
+                    text: root.dettaglio.numero;
+                    font-family: Tema.carattere-mono;
+                    font-weight: 500;
+                    font-size: Tema.testo-valore-mono;
+                    letter-spacing: Tema.traccia-valore-mono;
+                    color: Tema.testo;
+                    accessible-role: none;
+                }
+
+                Text {
+                    text: root.dettaglio.numero-di;
+                    vertical-alignment: center;
+                    font-size: Tema.testo-corpo;
+                    color: Tema.testo-2;
+                    accessible-role: none;
+                }
             }
 
             if root.corso && root.dettaglio.barra >= 0: Rectangle {
@@ -328,7 +389,7 @@ component DettaglioDisco inherits Rectangle {
                         width: parent.width * min(1, root.dettaglio.barra);
                         height: parent.height;
                         border-radius: self.height / 2;
-                        background: Tema.attivo;
+                        background: Tema.testo;
                     }
                 }
             }
@@ -371,13 +432,15 @@ component DettaglioDisco inherits Rectangle {
                 wrap: word-wrap;
                 font-size: Tema.testo-piccolo;
                 color: Tema.testo-tenue;
+                accessible-label: root.dettaglio.nota-intera != "" ? root.dettaglio.nota-intera : root.dettaglio.nota;
             }
 
             elenco-voci := VerticalLayout {
                 for v[i] in root.voci: VoceDisco {
                     voce: v;
                     con-fuoco: root.fuoco == 5 && root.fuoco-voce == i;
-                    premuta => { root.voce(v.id); }
+                    premuta => { root.voce(v.id + "@" + root.di-chi); }
+                    premuta-da-narratore => { root.narratore-voce(i); }
                     in-vista(y, alta) => {
                         let su = elenco-voci.y + y;
                         if (su + corpo.content-y < 0) {
@@ -413,9 +476,9 @@ component DettaglioDisco inherits Rectangle {
         y: root.sotto;
         p: root.pulsanti[0];
         di-chi: root.di-chi;
-        sospesa: root.sospesa;
         con-fuoco: root.fuoco == 6;
         premuto => { root.azione(self.p.id); }
+        premuto-da-narratore => { root.narratore(6); }
     }
 
     p1 := PulsanteDisco {
@@ -423,9 +486,9 @@ component DettaglioDisco inherits Rectangle {
         y: root.sotto;
         p: root.pulsanti[1];
         di-chi: root.di-chi;
-        sospesa: root.sospesa;
         con-fuoco: root.fuoco == 7;
         premuto => { root.azione(self.p.id); }
+        premuto-da-narratore => { root.narratore(7); }
     }
 
     p2 := PulsanteDisco {
@@ -433,9 +496,9 @@ component DettaglioDisco inherits Rectangle {
         y: root.sotto;
         p: root.pulsanti[2];
         di-chi: root.di-chi;
-        sospesa: root.sospesa;
         con-fuoco: root.fuoco == 8;
         premuto => { root.azione(self.p.id); }
+        premuto-da-narratore => { root.narratore(8); }
     }
 
     p3 := PulsanteDisco {
@@ -443,9 +506,22 @@ component DettaglioDisco inherits Rectangle {
         y: root.sotto;
         p: root.pulsanti[3];
         di-chi: root.di-chi;
-        sospesa: root.sospesa;
         con-fuoco: root.fuoco == 9;
         premuto => { root.azione(self.p.id); }
+        premuto-da-narratore => { root.narratore(9); }
+    }
+
+    // Perché «Confermo» è spento.
+    if root.dettaglio.perche != "": Text {
+        x: root.inizio + root.tutti + 8px;
+        y: root.sotto;
+        width: max(0px, root.width - self.x - 12px);
+        height: Tema.pulsante-alto;
+        text: root.dettaglio.perche;
+        wrap: word-wrap;
+        vertical-alignment: center;
+        font-size: Tema.testo-piccolo;
+        color: Tema.testo-2;
     }
 }
 
@@ -464,7 +540,7 @@ export component ImpiantoDisco inherits Rectangle {
     in property <[DiscoPulsanteUi]> pulsanti;
     in property <string> avviso;
     in property <bool> avviso-riprova;
-    in property <bool> sospesa;
+    in property <bool> attivo;
     // Il posto col fuoco da tastiera, -1 nessuno; `fuoco-voce`: quale voce.
     in property <int> fuoco;
     in property <int> fuoco-voce;
@@ -474,6 +550,9 @@ export component ImpiantoDisco inherits Rectangle {
     callback riga(string);
     callback azione(string);
     callback voce(string);
+    callback narratore(int);
+    callback narratore-voce(int);
+    callback letto(string);
 
     // Quante volte il dettaglio va fatto scorrere, in giù; lo conta il pannello.
     in property <int> passi;
@@ -483,7 +562,11 @@ export component ImpiantoDisco inherits Rectangle {
         root.passi-fatti = root.passi;
     }
 
-    property <length> alto-corpo: root.height - 48px - (root.avviso != "" ? 28px : 0px);
+    // Quante schermate in giù («Scorri»).
+    in property <int> pagine;
+    changed pagine => { dettaglio-el.avanti-di-una(); }
+
+    property <length> alto-corpo: root.height - 48px - (root.avviso != "" ? avviso-el.height + 4px : 0px);
     property <bool> elenco: root.vista == DiscoVistaUi.elenco;
 
     TestataPagina {
@@ -545,7 +628,7 @@ export component ImpiantoDisco inherits Rectangle {
     // La riga scelta fuori vista torna dentro.
     changed scelta => { root.porta-in-vista(); }
     function porta-in-vista() {
-        let y = root.scelta * 44px;
+        let y = root.scelta * 40px;
         if (y + lista.content-y < 0) {
             lista.content-y = -y;
         } else if (y + 40px + lista.content-y > lista.height) {
@@ -558,15 +641,16 @@ export component ImpiantoDisco inherits Rectangle {
         x: 0;
         y: 48px;
         width: 330px;
-        height: root.alto-corpo;
+        // Righe intere: una tagliata a metà sembra finire lì.
+        height: max(1, floor((root.alto-corpo - (root.piede != "" ? piede-el.height + 4px : 0px) + 4px) / 40px)) * 40px;
         content-width: self.width;
-        content-height: max(self.height, root.righe.length * 44px + (root.piede != "" ? piede-el.preferred-height + 8px : 0px));
+        content-height: max(self.height, root.righe.length * 40px);
         accessible-role: list;
         accessible-label: root.fatto ? "Fatto" : "Proposte";
 
         for r[i] in root.righe: RigaDisco {
             x: 0;
-            y: i * 44px;
+            y: i * 40px;
             width: lista.width - 8px;
             riga: r;
             indice: i;
@@ -575,16 +659,19 @@ export component ImpiantoDisco inherits Rectangle {
             con-fuoco: root.fuoco == 4 && i == root.scelta;
             premuta => { root.riga(r.id); }
         }
+    }
 
-        piede-el := Text {
-            x: 12px;
-            y: root.righe.length * 44px + 4px;
-            width: lista.width - 32px;
-            text: root.piede;
-            wrap: word-wrap;
-            font-size: Tema.testo-piccolo;
-            color: Tema.testo-tenue;
-        }
+    // Fuori dallo scorrimento: quando si è controllato si vede sempre.
+    piede-el := Text {
+        visible: root.elenco && root.piede != "";
+        x: 12px;
+        y: 48px + root.alto-corpo - self.height;
+        width: lista.width - 32px;
+        height: self.preferred-height;
+        text: root.piede;
+        wrap: word-wrap;
+        font-size: Tema.testo-piccolo;
+        color: Tema.testo-tenue;
     }
 
     Cursore {
@@ -604,28 +691,33 @@ export component ImpiantoDisco inherits Rectangle {
         dettaglio: root.dettaglio;
         voci: root.voci;
         pulsanti: root.pulsanti;
-        sospesa: root.sospesa;
+        attivo: root.attivo;
         centrato: root.vista == DiscoVistaUi.centro;
         corso: root.vista == DiscoVistaUi.corso;
         fuoco: root.fuoco;
         fuoco-voce: root.fuoco-voce;
         azione(id) => { root.azione(id); }
         voce(id) => { root.voce(id); }
+        narratore(n) => { root.narratore(n); }
+        narratore-voce(i) => { root.narratore-voce(i); }
+        letto(segno) => { root.letto(segno); }
     }
 
-    if root.avviso != "": Rectangle {
+    avviso-el := Rectangle {
+        visible: root.avviso != "";
         x: 0;
         y: root.height - self.height;
         width: parent.width;
-        height: 24px;
+        height: max(24px, avviso-testo.preferred-height + 4px);
 
-        Text {
+        // Su più righe se serve: è la sola traccia di ciò che non è andato.
+        avviso-testo := Text {
             x: 12px;
             width: parent.width - self.x - (root.avviso-riprova ? 96px : 12px);
             height: parent.height;
             text: root.avviso;
             vertical-alignment: center;
-            overflow: elide;
+            wrap: word-wrap;
             font-size: Tema.testo-piccolo;
             color: Tema.testo-2;
         }

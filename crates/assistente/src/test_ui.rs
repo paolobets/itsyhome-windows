@@ -20436,7 +20436,16 @@ mod disco {
         let (p, _) = pannello_comandi("disco", vec![], vec![], vec![]);
         let eventi = Eventi::default();
         let e = eventi.clone();
-        p.on_azione_pagina(move |_, azione, riga| e.borrow_mut().push((azione.into(), riga.into())));
+        // La scheda accesa in basso: il pannello di prova degli altri ha solo i moduli di prima.
+        let registro = crate::moduli::registro::Registro::con_moduli(&[casa_core::config::ConfigModulo { id: "disco".into(), fissato: true, attivo: true, extra: Default::default() }], &[&crate::moduli::AGENTI, &crate::moduli::CASA, &crate::moduli::PC, &crate::moduli::DISCO]);
+        p.set_schede(slint::ModelRc::new(slint::VecModel::from(crate::pannello::schede_ui(&registro, "disco", crate::moduli::panoramica::ModoPanoramica::Griglia, false).voci)));
+        super::accendi_la_scheda(&p);
+        let (debole, intera) = (p.as_weak(), pagina.clone());
+        p.on_azione_pagina(move |_, azione, riga| match azione.as_str() {
+            // Ciò che fa il ponte: visto tutto, «Confermo» si accende.
+            "disco.letto" => scrivi(&debole.upgrade().unwrap(), &if riga.is_empty() { intera.clone() } else { intera.clone().letta() }),
+            _ => e.borrow_mut().push((azione.into(), riga.into())),
+        });
         scrivi(&p, pagina);
         passa(20);
         passa(1000);
@@ -20455,7 +20464,7 @@ mod disco {
     fn in_fondo(p: &Pannello) {
         for _ in 0..12 {
             tasto(p, Key::Tab);
-            if etichetta_col_fuoco(p) == "No" {
+            if etichetta_col_fuoco(p).starts_with("No: ") {
                 break;
             }
         }
@@ -20529,7 +20538,7 @@ mod disco {
                 visti.insert(etichetta_col_fuoco(&p));
             }
             let detto = |t: &str, n: &str| if n.is_empty() { t.to_owned() } else { n.to_owned() };
-            let mut attesi: Vec<String> = pagina.pulsanti.iter().filter(|b| !b.id.is_empty()).map(|b| detto(&b.testo, &b.narratore)).collect();
+            let mut attesi: Vec<String> = slint::Model::iter(&p.get_disco_pulsanti()).filter(|b| !b.id.is_empty()).map(|b| detto(&b.testo, &b.narratore)).collect();
             if !pagina.sintesi.azione_testo.is_empty() {
                 attesi.push(detto(&pagina.sintesi.azione_testo, &pagina.sintesi.azione_nome));
             }
@@ -20563,7 +20572,7 @@ mod disco {
         assert!(etichetta_col_fuoco(&p).starts_with(r"Tieni C:\"), "{}", etichetta_col_fuoco(&p));
         tasto(&p, Key::DownArrow);
         tasto(&p, Key::Space);
-        assert_eq!(*eventi.borrow(), [("disco.voce".into(), "c1".into())]);
+        assert_eq!(*eventi.borrow(), [("disco.voce".into(), "c1@copie#c0".into())]);
     }
 
     #[test]
@@ -20577,14 +20586,12 @@ mod disco {
         let (p, _) = aperta(&stato("doppioni-nel-cloud"));
         let scelte: Vec<_> = stato("doppioni-nel-cloud").voci;
         assert_eq!(scelte.len(), 3);
-        for (i, v) in scelte.iter().enumerate() {
-            if i == 2 {
-                in_fondo(&p);
-            }
+        in_fondo(&p);
+        for v in &scelte {
             c_e(&p, &v.narratore);
             assert!(v.narratore.contains(r"C:\Utenti\prova\"), "{}", v.narratore);
         }
-        assert!(scelte[2].narratore.contains("isola non la tocca"));
+        assert!(scelte[0].narratore.contains("isola non la tocca"));
         let (p, _) = aperta(&stato("fatto-da-controllare"));
         assert!(elementi(&p, "3 file da controllare").is_empty(), "sono due");
         c_e(&p, "2 file da controllare");
@@ -20598,7 +20605,7 @@ mod disco {
     fn cloud_non_sceglibile() {
         let pagina = stato("doppioni-nel-cloud");
         assert!(pagina.dettaglio.testo.contains("isola non la tocca"));
-        let nube = pagina.voci.last().unwrap().clone();
+        let nube = pagina.voci.first().unwrap().clone();
         assert_eq!((nube.tipo, nube.valore.as_str(), pagina.dettaglio.sceglibili), (DiscoVoceTipo::Nube, "resta lì", 2));
         let (p, eventi) = aperta(&pagina);
         in_fondo(&p);
@@ -20656,10 +20663,11 @@ mod disco {
                 assert_eq!((finestra.width, finestra.height), ((820.0 * s).round() as u32, (340.0 * s).round() as u32), "{dove}: la prova guarda la misura vera");
                 let dettaglio = riquadri(&p, "ImpiantoDisco::dettaglio-el").remove(0);
                 let corpo = riquadri(&p, "DettaglioDisco::corpo").remove(0);
-                let nomi = pagina.pulsanti.iter().filter(|b| !b.id.is_empty()).map(|b| if b.narratore.is_empty() { &b.testo } else { &b.narratore });
+                let pulsanti = p.get_disco_pulsanti();
+                let nomi = slint::Model::iter(&pulsanti).filter(|b| !b.id.is_empty()).map(|b| if b.narratore.is_empty() { b.testo } else { b.narratore });
                 let mut bottoni: Vec<_> = nomi
                     .map(|n| {
-                        let e = elementi(&p, n).into_iter().find(|e| e.accessible_role() == Some(AccessibleRole::Button) && e.absolute_position().y > corpo.1).unwrap();
+                        let e = elementi(&p, &n).into_iter().find(|e| e.accessible_role() == Some(AccessibleRole::Button) && e.absolute_position().y > corpo.1).unwrap();
                         (e.absolute_position().x, e.absolute_position().y, e.absolute_position().x + e.size().width, e.absolute_position().y + e.size().height)
                     })
                     .collect();
@@ -20706,11 +20714,25 @@ mod disco {
                     tasto(&p, Key::Backtab);
                 }
                 passa(1000);
-                let foto = p.window().take_snapshot().expect("il disegno del pannello");
-                assert_eq!(foto.width(), (820.0 * s).round() as u32, "la foto è intera");
-                let byte: Vec<u8> = foto.as_slice().iter().flat_map(|px| [px.r, px.g, px.b, px.a]).collect();
-                let dove = std::path::Path::new(&cartella).join(format!("{nome}-{suffisso}.png"));
-                image::save_buffer(dove, &byte, foto.width(), foto.height(), image::ExtendedColorType::Rgba8).expect("foto scritta");
+                let scatta = |nome: &str| {
+                    let foto = p.window().take_snapshot().expect("il disegno del pannello");
+                    assert_eq!(foto.width(), (820.0 * s).round() as u32, "la foto è intera");
+                    let byte: Vec<u8> = foto.as_slice().iter().flat_map(|px| [px.r, px.g, px.b, px.a]).collect();
+                    let dove = std::path::Path::new(&cartella).join(format!("{nome}-{suffisso}.png"));
+                    image::save_buffer(dove, &byte, foto.width(), foto.height(), image::ExtendedColorType::Rgba8).expect("foto scritta");
+                };
+                scatta(nome);
+                // L'elenco visto tutto: «Confermo» acceso.
+                if !p.get_disco_dettaglio().perche.is_empty() {
+                    for _ in 0..12 {
+                        for e in elementi(&p, "Scorri: mostra il resto dell'elenco") {
+                            e.invoke_accessible_default_action();
+                            passa(200);
+                        }
+                    }
+                    assert!(p.get_disco_dettaglio().perche.is_empty(), "{nome}: visto tutto");
+                    scatta(&format!("{nome}-visto"));
+                }
             }
         }
     }

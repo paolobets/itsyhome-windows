@@ -184,6 +184,9 @@ export component Pulsante inherits FocusScope {
     // Narrator e la tastiera non passano di qui.
     in property <bool> chiede-movimento;
     in property <string> comparsa;
+    // Di quale `comparsa` sono il movimento e la pressione: `changed` arriva dopo, e un clic nel mezzo sarebbe per un'altra.
+    property <string> mosso-su;
+    property <string> premuto-su;
     property <bool> mosso;
     property <bool> con-punto;
     property <length> punto-x;
@@ -194,6 +197,9 @@ export component Pulsante inherits FocusScope {
     }
     property <bool> vuole-fuoco: chiede-fuoco && Fuochi.pronti;
     callback premuto();
+    // L'azione di Narrator separata dagli altri ingressi, per chi vuole prima portarci il fuoco e poi rispondere.
+    in property <bool> narratore-a-parte;
+    callback premuto-da-narratore();
     // Ha appena preso il fuoco (Tab): chi lo contiene lo porta in vista.
     callback fuoco-preso();
     changed has-focus => {
@@ -221,7 +227,11 @@ export component Pulsante inherits FocusScope {
     accessible-enabled: !inerte;
     accessible-action-default => {
         if (!root.inerte) {
-            root.premuto();
+            if (root.narratore-a-parte) {
+                root.premuto-da-narratore();
+            } else {
+                root.premuto();
+            }
         }
     }
     key-pressed(evento) => {
@@ -293,6 +303,9 @@ export component Pulsante inherits FocusScope {
         // d'arrivo della vista il pulsante si sposta sotto un puntatore fermo, e quello non è un
         // gesto.
         pointer-event(e) => {
+            if (e.kind == PointerEventKind.down) {
+                root.premuto-su = root.comparsa;
+            }
             // Slint manda dopo ogni rilascio un movimento finto nel punto del rilascio, a pulsante
             // già alzato (i-slint-core 1.18.1, input.rs:1615-1623): il punto di partenza si
             // riancora lì, così quel movimento non è mai un gesto (ri-revisione 2, I1-bis).
@@ -310,11 +323,12 @@ export component Pulsante inherits FocusScope {
                     root.con-punto = true;
                 } else if (abs(x - root.punto-x) > 0.5px || abs(y - root.punto-y) > 0.5px) {
                     root.mosso = true;
+                    root.mosso-su = root.comparsa;
                 }
             }
         }
         clicked => {
-            if (!root.inerte && (!root.chiede-movimento || root.mosso)) {
+            if (!root.inerte && (!root.chiede-movimento || (root.mosso && root.mosso-su == root.comparsa && root.premuto-su == root.comparsa))) {
                 // Un clic, non un tasto: il fuoco dato dal codice poco dopo non porta l'anello.
                 Tastiera.ultimo-tasto = false;
                 root.premuto();
