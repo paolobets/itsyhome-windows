@@ -2366,7 +2366,7 @@ pub(crate) mod tests {
         prova_con(b, config, |finti| finti.clone())
     }
 
-    /// Coi processi di un altro avviatore: inti resta senza lavoro.
+    /// Coi processi di un altro avviatore: `finti` resta senza lavoro.
     fn prova_con(b: Banco, config: &str, avviatore: impl FnOnce(&Arc<Finti>) -> Arc<dyn Avviatore>) -> Scena {
         let (spegni, p, pillola, t) = ponte_di_prova_con(Some(config));
         let (manda, arrivi) = mpsc::channel();

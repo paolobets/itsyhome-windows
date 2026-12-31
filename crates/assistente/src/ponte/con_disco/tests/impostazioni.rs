@@ -1582,6 +1582,53 @@ mod test {
         }
     }
 
+    /// m1: con `disco.json` salvato e la confermata no, rileggere non la scrive al posto di «Comincia». Dopo «Comincia» invece
+    /// un'esclusa aggiunta da fuori ci entra appena si rilegge (R29).
+    #[test]
+    fn la_confermata_aspetta_comincia() {
+        let (s, _) = da_riprendere(rotto);
+        let f = aperte(&s);
+        sceglie_da_dove(&s, &f, "Riprendi quelle di prima");
+        // Un'esclusa in più: `disco.json` si legge, e la confermata resta indietro.
+        premi(&f, "Altre impostazioni");
+        premi(&f, "Cartelle escluse");
+        premi(&f, "Aggiungi una cartella…");
+        sceglie(&s, Some(&s.b.cartella("nuova")));
+        arriva(&s);
+        premi(&f, "Indietro");
+        premi(&f, "Indietro");
+        let confermata = || std::fs::read(s.b.dati().join("disco-confermata.json")).unwrap();
+        let prima = confermata();
+        let intralcio = s.b.dati().join("disco-confermata.json.tmp");
+        std::fs::create_dir(&intralcio).unwrap();
+        sceglie_da_dove(&s, &f, "Comincia");
+        assert_eq!(dice(&f), "Non sono riuscito a salvare tutto: non ho cominciato niente. Riprova.");
+        std::fs::remove_dir(&intralcio).unwrap();
+        // La sezione chiusa e riaperta, e una rilettura.
+        f.global::<DiscoImp>().invoke_aperta(false, false);
+        f.global::<DiscoImp>().invoke_aperta(true, false);
+        arriva(&s);
+        s.p.disco_modulo(true);
+        arriva(&s);
+        assert!(confermata() == prima, "scritta senza «Comincia»");
+
+        let _m = s.finti.nuovo();
+        sceglie_da_dove(&s, &f, "Comincia");
+        assert_eq!(dice(&f), "Fatto: comincio a guardare.");
+        assert!(confermata() != prima);
+        // Col modulo spento rilegge solo la sezione.
+        s.p.disco_modulo(false);
+        s.fino_a_vuoto();
+        f.global::<DiscoImp>().invoke_aperta(false, false);
+        let mut c = salvata(&s);
+        c.escluse.push(s.b.cartella("da-fuori"));
+        std::fs::write(s.b.dati().join("disco.json"), serde_json::to_vec(&c).unwrap()).unwrap();
+        assert!(!String::from_utf8(confermata()).unwrap().contains("da-fuori"));
+        f.global::<DiscoImp>().invoke_aperta(true, false);
+        arriva(&s);
+        assert!(String::from_utf8(confermata()).unwrap().contains("da-fuori"), "R29");
+    }
+
     /// N2 e N3: isola riaperta dopo un salvataggio a metà, o un file cambiato a mano. Prima di «Comincia» non c'è niente da
     /// confermare, e non si sa chi l'ha cambiato: non lo si dice.
     #[test]

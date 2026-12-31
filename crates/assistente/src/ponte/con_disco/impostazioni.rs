@@ -371,7 +371,10 @@ fn quadro(m: &Mezzi, s: &dyn Sistema, config: ConfigDisco, letta: Option<&Letta>
 fn rileggi(m: &Mezzi, dati: &Path, s: &dyn Sistema, configurato: bool) -> (Letto, Option<Letta>) {
     match leggi_con(dati, configurato, s) {
         Lettura::Pronta(l) => {
-            let _ = allinea_confermata(dati, &l);
+            // Prima di «Comincia» la persona non ha confermato niente.
+            if configurato {
+                let _ = allinea_confermata(dati, &l);
+            }
             let (c, visto) = (l.config().clone(), Some(l.visto().clone()));
             let letto = if configurato { Letto::Quadro(quadro(m, s, c, Some(&l), visto)) } else { bozza(m, s, c.clone(), accese(&c), Some(&l), visto, false) };
             (letto, Some(l))
