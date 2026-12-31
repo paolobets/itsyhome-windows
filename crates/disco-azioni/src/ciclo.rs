@@ -1,12 +1,16 @@
 //! Il processo: legge un ordine da stdin, lo esegue, riferisce su stdout ed esce.
 //!
 //! In uscita: 0 = ordine finito, o stdin chiuso; 2 = ordine non valido; 1 = guasto interno, o nessuno legge più lo stdout.
-//! Un file cominciato si finisce sempre: niente tempo massimo, perché uscire a metà lascerebbe il registro senza risposta.
+//! Un file confermato si finisce sempre, senza un tempo massimo: uscire a metà lascerebbe il registro senza risposta. La
+//! conferma invece si aspetta al più [`ATTESA`]: poi il file resta com'è, lo si dice e si esce senza passare al successivo.
 
 use std::io::{self, BufRead, Write};
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{mpsc, Arc};
+use std::time::Duration;
+#[cfg(any(windows, test))]
+use std::time::Instant;
 
 use disco::motore::prossima;
 use disco_protocollo::azioni::{ordine_da_riga, riga_da_evento_azione, risposta_da_riga, EventoAzione, Motivo, Ordine, Risposta};
@@ -19,12 +23,16 @@ const RIFIUTATO: i32 = 2;
 /// Tutto ciò che si scrive su stderr per un errore interno: il messaggio di Rust può contenere un percorso.
 const PANICO: &str = "azioni disco: errore interno";
 
+/// Quanto si aspetta la conferma di un file, tenuto aperto: di norma arriva in pochi millisecondi. Se isola è viva ma non
+/// risponde, il file non può restare bloccato.
+const ATTESA: Duration = Duration::from_secs(60);
+
 /// Esegue un ordine e dà il codice d'uscita. Va chiamata una volta sola, dal thread principale di un processo che non fa
 /// altro. Chi chiama esca subito dopo: chi legge lo stdin è ancora lì.
 pub fn esegui(ingresso: impl BufRead + Send + 'static, uscita: impl Write) -> i32 {
     // Non `eprintln!`: se lo stderr è chiuso andrebbe in panico anche lui.
     std::panic::set_hook(Box::new(|_| drop(writeln!(io::stderr(), "{PANICO}"))));
-    esegui_con(ingresso, uscita, lavoro)
+    esegui_con(ingresso, uscita, ATTESA, lavoro)
 }
 
 #[cfg(windows)]
@@ -57,11 +65,26 @@ pub(crate) struct Canale<'a> {
     chiuso: Arc<AtomicBool>,
     /// Non legge più nessuno.
     rotto: bool,
+    /// Il tempo massimo per una conferma.
+    #[cfg_attr(not(windows), allow(dead_code))]
+    attesa: Duration,
+}
+
+/// Com'è finita l'attesa di una conferma.
+#[cfg(any(windows, test))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Attesa {
+    /// Il file si può toccare.
+    Confermata,
+    /// isola c'è, ma non ha risposto in tempo. Una conferma in ritardo non vale più.
+    Scaduta,
+    /// isola non c'è più, o non legge.
+    Chiusa,
 }
 
 impl<'a> Canale<'a> {
-    pub fn nuovo(dove: &'a mut dyn Write, chiuso: Arc<AtomicBool>, conferme: mpsc::Receiver<u32>) -> Self {
-        Self { dove, conferme, chiuso, rotto: false }
+    pub fn nuovo(dove: &'a mut dyn Write, chiuso: Arc<AtomicBool>, conferme: mpsc::Receiver<u32>, attesa: Duration) -> Self {
+        Self { dove, conferme, chiuso, rotto: false, attesa }
     }
 
     /// Una riga intera, scritta in una volta e svuotata. `false` = non legge nessuno.
@@ -78,14 +101,26 @@ impl<'a> Canale<'a> {
         !self.rotto && !self.chiuso.load(Ordering::SeqCst)
     }
 
-    /// Dice che si comincia e aspetta la conferma: isola la manda dopo averlo scritto nel registro. `false` = non toccare il
-    /// file. Non c'è un tempo massimo: se isola non c'è più, lo stdin si chiude.
+    /// Dice che si comincia e aspetta la conferma, al più `attesa`: isola la manda dopo averlo scritto nel registro. Il file si
+    /// tocca solo con [`Attesa::Confermata`].
     #[cfg(any(windows, test))]
-    pub fn comincio(&mut self, indice: usize, impronta: &str) -> bool {
+    pub fn comincio(&mut self, indice: usize, impronta: &str) -> Attesa {
         let indice = indice as u32;
         // Una arrivata prima di `Comincio` non dice niente del registro.
         while self.conferme.try_recv().is_ok() {}
-        self.avanti() && self.scrivi(&EventoAzione::Comincio { indice, impronta: Some(impronta.to_owned()) }) && self.conferme.iter().any(|i| i == indice)
+        if !self.avanti() || !self.scrivi(&EventoAzione::Comincio { indice, impronta: Some(impronta.to_owned()) }) {
+            return Attesa::Chiusa;
+        }
+        let fino = Instant::now() + self.attesa;
+        loop {
+            match self.conferme.recv_timeout(fino.saturating_duration_since(Instant::now())) {
+                Ok(i) if i == indice => return Attesa::Confermata,
+                // Quella di un'altra voce non allunga l'attesa.
+                Ok(_) if Instant::now() < fino => {}
+                Ok(_) | Err(mpsc::RecvTimeoutError::Timeout) => return Attesa::Scaduta,
+                Err(mpsc::RecvTimeoutError::Disconnected) => return Attesa::Chiusa,
+            }
+        }
     }
 
     /// Rifiuta le voci da una in poi. `false` = non legge nessuno.
@@ -95,10 +130,10 @@ impl<'a> Canale<'a> {
 }
 
 /// `lavoro` esegue l'ordine e dice se è arrivato in fondo.
-pub(crate) fn esegui_con(ingresso: impl BufRead + Send + 'static, mut uscita: impl Write, lavoro: impl FnOnce(&Ordine, &mut Canale<'_>) -> bool) -> i32 {
+pub(crate) fn esegui_con(ingresso: impl BufRead + Send + 'static, mut uscita: impl Write, attesa: Duration, lavoro: impl FnOnce(&Ordine, &mut Canale<'_>) -> bool) -> i32 {
     let chiuso = Arc::new(AtomicBool::new(false));
     let (conferma, conferme) = mpsc::channel();
-    let mut canale = Canale::nuovo(&mut uscita, chiuso.clone(), conferme);
+    let mut canale = Canale::nuovo(&mut uscita, chiuso.clone(), conferme, attesa);
     if !canale.scrivi(&EventoAzione::Pronto { versione: VERSIONE }) {
         return GUASTO;
     }
@@ -188,7 +223,7 @@ mod tests {
     fn un_ordine_poi_esce() {
         let (_aperto, ingresso) = aperto(&(due_voci() + &due_voci()));
         let mut uscita = Vec::new();
-        let codice = esegui_con(ingresso, &mut uscita, |o, c| c.rifiuta_da(0, quanti(o), Motivo::NonRiuscito));
+        let codice = esegui_con(ingresso, &mut uscita, ATTESA, |o, c| c.rifiuta_da(0, quanti(o), Motivo::NonRiuscito));
         let no = |indice| EventoAzione::Rifiutato { indice, motivo: Motivo::NonRiuscito, ora_in: None, impronta: None, byte: None, perso: false };
         assert_eq!((codice, eventi(&uscita)), (0, vec![PRONTO, no(0), no(1), EventoAzione::Finito]));
     }
@@ -198,7 +233,7 @@ mod tests {
     fn altrove_ogni_ordine_non_riesce() {
         let (_aperto, ingresso) = aperto(&due_voci());
         let mut uscita = Vec::new();
-        assert_eq!(esegui_con(ingresso, &mut uscita, lavoro), 0);
+        assert_eq!(esegui_con(ingresso, &mut uscita, ATTESA, lavoro), 0);
         let no = |indice| EventoAzione::Rifiutato { indice, motivo: Motivo::NonRiuscito, ora_in: None, impronta: None, byte: None, perso: false };
         assert_eq!(eventi(&uscita), [PRONTO, no(0), no(1), EventoAzione::Finito]);
     }
@@ -207,7 +242,7 @@ mod tests {
     fn ordine_non_valido_non_fa_niente() {
         for (riga, atteso) in [("?\n", 2), ("{\"tipo\":\"finito\"}\n", 2), ("", 0), (due_voci().trim_end(), 0)] {
             let mut uscita = Vec::new();
-            let codice = esegui_con(io::Cursor::new(riga.to_owned()), &mut uscita, |_, _| panic!("niente da fare"));
+            let codice = esegui_con(io::Cursor::new(riga.to_owned()), &mut uscita, ATTESA, |_, _| panic!("niente da fare"));
             assert_eq!((codice, eventi(&uscita)), (atteso, vec![PRONTO]), "{riga}");
         }
     }
@@ -216,7 +251,7 @@ mod tests {
     fn stdin_chiuso_si_vede() {
         let (manda, ingresso) = aperto(&due_voci());
         let mut uscita = Vec::new();
-        let codice = esegui_con(ingresso, &mut uscita, move |_, c| {
+        let codice = esegui_con(ingresso, &mut uscita, ATTESA, move |_, c| {
             assert!(c.avanti());
             drop(manda);
             while c.avanti() {
@@ -273,13 +308,36 @@ mod tests {
             let (manda, ingresso) = aperto(&(due_voci() + &subito));
             let mut uscita = Risponde { scritto: vec![], manda: Some(manda), righe, chiude };
             let mut andato = None;
-            let codice = esegui_con(ingresso, &mut uscita, |_, c| {
+            let codice = esegui_con(ingresso, &mut uscita, ATTESA, |_, c| {
                 std::thread::sleep(std::time::Duration::from_millis(50));
                 andato = Some(c.comincio(1, "f00d"));
                 false
             });
             let comincio = EventoAzione::Comincio { indice: 1, impronta: Some("f00d".into()) };
-            assert_eq!((codice, andato, eventi(&uscita.scritto)), (0, Some(atteso), vec![PRONTO, comincio]), "{:?} {chiude}", uscita.righe);
+            assert_eq!((codice, andato, eventi(&uscita.scritto)), (0, Some(if atteso { Attesa::Confermata } else { Attesa::Chiusa }), vec![PRONTO, comincio]), "{:?} {chiude}", uscita.righe);
+        }
+    }
+
+    /// isola è viva, ma la conferma giusta non arriva: si smette da soli, e una in ritardo non conta.
+    #[test]
+    fn conferma_attesa_al_piu_un_tempo() {
+        for righe in [vec![], vec![riga_da_risposta(&Risposta::Conferma { indice: 0 }); 3]] {
+            let (manda, ingresso) = aperto(&due_voci());
+            let mut uscita = Risponde { scritto: vec![], manda: Some(manda.clone()), righe, chiude: false };
+            let da = Instant::now();
+            // Se si aspettasse senza limite, la prova finirebbe così.
+            std::thread::spawn(move || {
+                std::thread::sleep(Duration::from_secs(5));
+                let _ = manda.send(vec![]);
+                drop(manda);
+            });
+            let mut andata = None;
+            let codice = esegui_con(ingresso, &mut uscita, Duration::from_millis(100), |_, c| {
+                andata = Some(c.comincio(1, "f00d"));
+                false
+            });
+            assert_eq!((codice, andata), (0, Some(Attesa::Scaduta)));
+            assert!((Duration::from_millis(100)..Duration::from_secs(4)).contains(&da.elapsed()));
         }
     }
 
@@ -299,9 +357,9 @@ mod tests {
 
     #[test]
     fn stdout_chiuso_si_ferma() {
-        assert_eq!(esegui_con(io::empty(), Rotto(0), |_, _| panic!("niente da fare")), 1);
+        assert_eq!(esegui_con(io::empty(), Rotto(0), ATTESA, |_, _| panic!("niente da fare")), 1);
         let (_aperto, ingresso) = aperto(&due_voci());
-        let codice = esegui_con(ingresso, Rotto(1), |_, c| {
+        let codice = esegui_con(ingresso, Rotto(1), ATTESA, |_, c| {
             assert!(c.avanti() && !c.scrivi(&EventoAzione::Comincio { indice: 0, impronta: None }) && !c.avanti());
             false
         });
@@ -321,7 +379,7 @@ mod tests {
         if std::env::var_os(FIGLIO).is_some() {
             assert_eq!(esegui(BufReader::new(Guasto), io::sink()), 0);
             let (_aperto, ingresso) = aperto(&due_voci());
-            assert_eq!(esegui_con(ingresso, io::sink(), |_, _| panic!(r"C:\segreto\nome.pdf")), 1);
+            assert_eq!(esegui_con(ingresso, io::sink(), ATTESA, |_, _| panic!(r"C:\segreto\nome.pdf")), 1);
             return;
         }
         let esito = std::process::Command::new(std::env::current_exe().unwrap())

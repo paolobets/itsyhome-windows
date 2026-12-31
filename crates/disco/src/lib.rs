@@ -407,10 +407,10 @@ mod sorgente {
     const IN_ISOLA: &[(&str, &[(&str, usize)])] = &[
         // La cartella dei dati.
         ("assistente/src/agente_disco/mod.rs", &[("create*", 1)]),
-        // `disco.json` e la confermata; la copia di una rovinata, sempre un file nuovo; il file di prova, che si toglie da solo.
+        // `disco.json`, la confermata e le loro copie, mai sopra un altro file; il file di prova, che si toglie da solo.
         (
             "assistente/src/agente_disco/config.rs",
-            &[("scrivi_atomico", 3), (".write(", 1), ("create*", 2), ("access_mode", 1), ("GENERIC_WRITE", 2), ("custom_flags", 1), ("FILE_FLAG_DELETE_ON_CLOSE", 1)],
+            &[("scrivi_atomico", 4), (".write(", 1), ("create*", 1), ("access_mode", 1), ("GENERIC_WRITE", 2), ("custom_flags", 1), ("FILE_FLAG_DELETE_ON_CLOSE", 1)],
         ),
         // Una riga in fondo, e la pulizia dei dodici mesi.
         ("assistente/src/agente_disco/registro.rs", &[("scrivi_atomico", 2), (".append(", 1), ("create*", 1)]),

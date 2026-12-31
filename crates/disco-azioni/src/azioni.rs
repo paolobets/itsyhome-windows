@@ -8,7 +8,7 @@ use disco_protocollo::azioni::{DaRimettere, EventoAzione, GenereLotto, Lotto, Mo
 use disco_protocollo::Richiesta;
 
 use crate::cestino;
-use crate::ciclo::Canale;
+use crate::ciclo::{Attesa, Canale};
 use crate::controlli::{ancora_permesso, filo, prendi_da_rimettere, prendi_provato, si_riprende_da, Ambiente, Presa, Preso, Rifiuto};
 use crate::luogo::arrivo;
 use crate::shell::Mossa;
@@ -19,6 +19,8 @@ enum Fermo {
     No(Rifiuto),
     /// isola non c'è più, o non legge: il file non è stato toccato, e non si va avanti.
     Smetti,
+    /// isola non ha confermato in tempo: lo stesso, ma lo si dice.
+    Scaduto,
 }
 
 impl From<Motivo> for Fermo {
@@ -98,6 +100,10 @@ fn uno_per_volta<T>(voci: &[T], canale: &mut Canale<'_>, fai: &dyn Fn(&T, usize,
                 }
             }
             Err(Fermo::Smetti) => return false,
+            Err(Fermo::Scaduto) => {
+                canale.rifiuta_da(i, i + 1, Motivo::NonRiuscito);
+                return false;
+            }
         }
     }
     true
@@ -105,7 +111,11 @@ fn uno_per_volta<T>(voci: &[T], canale: &mut Canale<'_>, fai: &dyn Fn(&T, usize,
 
 /// Da quando torna, isola ha scritto che questo file si può toccare.
 fn comincio(canale: &mut Canale<'_>, i: usize, preso: &Preso) -> Result<(), Fermo> {
-    if canale.comincio(i, &preso.impronta) { Ok(()) } else { Err(Fermo::Smetti) }
+    match canale.comincio(i, &preso.impronta) {
+        Attesa::Confermata => Ok(()),
+        Attesa::Scaduta => Err(Fermo::Scaduto),
+        Attesa::Chiusa => Err(Fermo::Smetti),
+    }
 }
 
 fn cestina(a: &Ambiente, mut preso: Preso, i: usize, canale: &mut Canale<'_>, ancora: Ancora<'_>) -> Esito {

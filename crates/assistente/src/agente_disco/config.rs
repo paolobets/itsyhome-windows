@@ -32,6 +32,9 @@ use super::{richiesta, CartellaNota, Sistema, SistemaVero};
 
 const FILE: &str = "disco.json";
 const CONFERMATA: &str = "disco-confermata.json";
+/// Le copie di una `disco.json` che non si capisce, e quelle della confermata che si sostituisce ricominciando.
+const ROTTO: &str = "disco.json.rotto";
+const DI_PRIMA: &str = "disco-confermata.json.prima";
 /// La versione del formato che si scrive e si legge.
 const VERSIONE: u32 = 1;
 
@@ -264,7 +267,10 @@ pub enum Lettura {
 #[derive(Clone, PartialEq)]
 pub struct Letta {
     config: ConfigDisco,
+    /// Dove portano i percorsi e, per quelli che non si trovano, dove portavano quando si è confermato.
     veri: Veri,
+    /// Solo dove portano adesso.
+    oggi: Veri,
     /// La confermata dice già le stesse cose.
     allineata: bool,
 }
@@ -279,6 +285,66 @@ impl Letta {
     pub fn config(&self) -> &ConfigDisco {
         &self.config
     }
+
+    /// Dove porta ogni cartella da guardare, nel loro ordine, com'era al confronto: si legge solo lì. `None` = non si trova.
+    pub fn guarda(&self) -> Vec<Option<&str>> {
+        self.config.guarda.iter().map(|p| self.oggi.get(p).map(String::as_str)).collect()
+    }
+}
+
+/// Le cartelle protette da mandare al motore e alle azioni, `Rimetti` compreso: vedi [`protezioni`].
+#[derive(Clone, PartialEq, Eq)]
+pub struct Protezioni {
+    pub escluse: Protette,
+    pub cloud: Protette,
+}
+
+/// Prima i testi della configurazione, nel loro ordine, poi i posti in più dove portavano.
+#[derive(Clone, PartialEq, Eq)]
+pub struct Protette {
+    pub percorsi: Vec<String>,
+    /// Per ognuno dei posti in più, da quale testo viene.
+    origini: Vec<usize>,
+}
+
+impl fmt::Debug for Protezioni {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Protezioni").field("escluse", &self.escluse).field("cloud", &self.cloud).finish()
+    }
+}
+
+impl fmt::Debug for Protette {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_tuple("Protette").field(&self.percorsi.len()).finish()
+    }
+}
+
+impl Protette {
+    fn nuove(testi: &[String], veri: Option<&Veri>) -> Self {
+        let mut noti: Vec<Componenti> = testi.iter().filter_map(|t| componenti(Path::new(t))).collect();
+        let (mut percorsi, mut origini) = (testi.to_vec(), Vec::new());
+        for (i, vero) in testi.iter().enumerate().filter_map(|(i, t)| Some((i, veri?.get(t)?))) {
+            let Some(posto) = componenti(Path::new(vero)).filter(|p| !noti.contains(p)) else { continue };
+            noti.push(posto);
+            percorsi.push(vero.clone());
+            origini.push(i);
+        }
+        Self { percorsi, origini }
+    }
+
+    /// Quale voce della configurazione indica un posto in questo elenco, come quello di un [`Quale`](disco_protocollo::Quale).
+    pub fn voce(&self, indice: usize) -> Option<usize> {
+        let testi = self.percorsi.len() - self.origini.len();
+        if indice < testi { Some(indice) } else { self.origini.get(indice - testi).copied() }
+    }
+}
+
+/// Le escluse e le cartelle nel cloud da far rispettare: una protezione vale dove porta oggi, perché c'è il suo testo, e dove
+/// portava quando è stata confermata. Una che non si trova resta nell'elenco: il motore rifiuta, e lo si dice. `c` può avere
+/// modifiche non ancora salvate; `letta` manca solo se non si è mai configurato niente.
+pub fn protezioni(c: &ConfigDisco, letta: Option<&Letta>) -> Protezioni {
+    let veri = letta.map(|l| &l.veri);
+    Protezioni { escluse: Protette::nuove(&c.escluse, veri), cloud: Protette::nuove(&c.cloud, veri) }
 }
 
 /// Per ogni percorso di una configurazione, com'è scritto, dove portava. Quelli che non si trovavano non ci sono.
@@ -321,10 +387,23 @@ pub enum MotivoFermo {
 pub enum Riduzione {
     EsclusaTolta(String),
     CloudTolto(String),
+    /// L'esclusa è ancora nell'elenco, ma ora porta in un altro posto: quello di prima non è più protetto.
+    EsclusaAltrove(Girata),
+    /// Lo stesso per una cartella nel cloud.
+    CloudAltrove(Girata),
     GuardataAggiunta(String),
     DestinazioneNuova { nome: String, percorso: String },
     DestinazioneCambiata { nome: String, percorso: String },
     MenoCopie { erano: u8, sono: u8 },
+}
+
+/// Un percorso che c'è ancora ma porta altrove.
+#[derive(Clone, PartialEq, Eq)]
+pub struct Girata {
+    pub percorso: String,
+    /// `None` se alla conferma non si trovava.
+    pub portava: Option<String>,
+    pub porta: String,
 }
 
 impl fmt::Debug for Riduzione {
@@ -332,6 +411,8 @@ impl fmt::Debug for Riduzione {
         f.write_str(match self {
             Self::EsclusaTolta(_) => "EsclusaTolta",
             Self::CloudTolto(_) => "CloudTolto",
+            Self::EsclusaAltrove(_) => "EsclusaAltrove",
+            Self::CloudAltrove(_) => "CloudAltrove",
             Self::GuardataAggiunta(_) => "GuardataAggiunta",
             Self::DestinazioneNuova { .. } => "DestinazioneNuova",
             Self::DestinazioneCambiata { .. } => "DestinazioneCambiata",
@@ -370,7 +451,7 @@ fn confronta(dati: &Path, byte: &[u8], s: &dyn Sistema) -> (Lettura, Option<Conf
     let lettura = match &prima {
         None => Lettura::Ferma(MotivoFermo::NonConfermata(Box::new(c)), visto),
         Some(prima) => match riduzioni(prima, &c, &oggi) {
-            r if r.is_empty() => Lettura::Pronta(Letta { config: c, veri, allineata: *prima == nuova }),
+            r if r.is_empty() => Lettura::Pronta(Letta { config: c, veri, oggi, allineata: *prima == nuova }),
             r => Lettura::Ferma(MotivoFermo::Ridotta(r), visto),
         },
     };
@@ -481,13 +562,21 @@ fn riduzioni(prima: &Confermata, ora: &ConfigDisco, oggi: &Veri) -> Vec<Riduzion
     let Confermata { config: vecchia, veri, .. } = prima;
     let escluse = forme(&ora.escluse, oggi);
     let cloud = forme(&ora.cloud, oggi);
-    let scoperte = |quali: &[String], da: &[&[Forma<'_>]], quale: fn(String) -> Riduzione| -> Vec<Riduzione> {
-        let coperta = |p: &Forma<'_>| da.iter().copied().flatten().any(|f| f.copre(p));
-        forme(quali, veri).iter().filter(|p| !coperta(p)).map(|p| quale(p.testo.to_owned())).collect()
+    // `suo` è l'elenco dove stava: se il testo c'è ancora, non è stata tolta, ma porta altrove.
+    let scoperte = |quali: &[String], suo: &[Forma<'_>], altro: &[Forma<'_>], tolta: fn(String) -> Riduzione, altrove: fn(Girata) -> Riduzione| -> Vec<Riduzione> {
+        let coperta = |p: &Forma<'_>| suo.iter().chain(altro).any(|f| f.copre(p));
+        let quale = |p: &Forma<'_>| {
+            let ancora = suo.iter().filter(|f| f.testo == p.testo || f.scritta.is_some() && f.scritta == p.scritta);
+            match ancora.filter_map(|f| oggi.get(f.testo)).next() {
+                Some(porta) => altrove(Girata { percorso: p.testo.to_owned(), portava: veri.get(p.testo).cloned(), porta: porta.clone() }),
+                None => tolta(p.testo.to_owned()),
+            }
+        };
+        forme(quali, veri).iter().filter(|p| !coperta(p)).map(quale).collect()
     };
-    let mut r = scoperte(&vecchia.escluse, &[&escluse], Riduzione::EsclusaTolta);
+    let mut r = scoperte(&vecchia.escluse, &escluse, &[], Riduzione::EsclusaTolta, Riduzione::EsclusaAltrove);
     // Una che adesso è esclusa non si legge nemmeno.
-    r.extend(scoperte(&vecchia.cloud, &[&cloud, &escluse], Riduzione::CloudTolto));
+    r.extend(scoperte(&vecchia.cloud, &cloud, &escluse, Riduzione::CloudTolto, Riduzione::CloudAltrove));
     let guardate = forme(&vecchia.guarda, veri);
     r.extend(forme(&ora.guarda, oggi).iter().filter(|g| !guardate.iter().any(|p| g.stessa(p))).map(|g| Riduzione::GuardataAggiunta(g.testo.to_owned())));
     for d in &ora.destinazioni {
@@ -517,43 +606,58 @@ pub fn salva(dati: &Path, c: &ConfigDisco) -> io::Result<()> {
 
 fn salva_con(dati: &Path, c: &ConfigDisco, s: &dyn Sistema) -> io::Result<()> {
     match leggi_con(dati, false, s) {
-        Lettura::Pronta(_) | Lettura::MaiConfigurato => sostituisci(dati, c, s),
+        Lettura::Pronta(_) | Lettura::MaiConfigurato => scrivi_nuova(dati, c, s),
         Lettura::Ferma(..) => Err(io::ErrorKind::InvalidData.into()),
     }
 }
 
 /// Come [`salva`], qualunque cosa ci sia sul disco: solo dopo che la persona ha scelto di ricominciare. Di una
-/// configurazione che non si capisce tiene prima una copia; se la copia non riesce, non sostituisce niente.
+/// configurazione che non si capisce tiene prima una copia, e se era `Ferma` anche dell'ultima confermata, se è diversa: può
+/// essere la sola buona. Se una copia non riesce, non sostituisce niente.
 pub fn sostituisci(dati: &Path, c: &ConfigDisco, s: &dyn Sistema) -> io::Result<()> {
+    if matches!(leggi_con(dati, true, s), Lettura::Ferma(..)) && confermata(dati).is_none_or(|prima| prima.config != *c) {
+        if let Some(byte) = leggi_riprovando(|| fs::read(dati.join(CONFERMATA)))? {
+            tieni_copia(dati, DI_PRIMA, &byte)?;
+        }
+    }
+    scrivi_nuova(dati, c, s)
+}
+
+fn scrivi_nuova(dati: &Path, c: &ConfigDisco, s: &dyn Sistema) -> io::Result<()> {
     let mut config = c.clone();
     let oggi = veri_di(&mut config, s.luoghi());
     let veri = ricorda(&mut config, &oggi, confermata(dati).as_ref());
     scrivi_tutte_e_due(dati, Confermata { versione: VERSIONE, config, veri }, &tieni_copia)
 }
 
+/// Mette da parte dei byte nella cartella dei dati, col nome dato e un numero.
+type Copia<'a> = &'a dyn Fn(&Path, &str, &[u8]) -> io::Result<()>;
+
 /// `copia` mette da parte ciò che non si capisce.
-fn scrivi_tutte_e_due(dati: &Path, nuova: Confermata, copia: &dyn Fn(&Path, &[u8]) -> io::Result<()>) -> io::Result<()> {
+fn scrivi_tutte_e_due(dati: &Path, nuova: Confermata, copia: Copia<'_>) -> io::Result<()> {
     if !nuova.config.coerente() {
         return Err(io::ErrorKind::InvalidInput.into());
     }
     let json = serde_json::to_vec_pretty(&nuova.config).map_err(|_| io::ErrorKind::InvalidInput)?;
     if let Some(byte) = leggi_riprovando(|| fs::read(dati.join(FILE)))? {
         if !capisci(&byte).is_ok_and(|c: ConfigDisco| c.coerente()) {
-            copia(dati, &byte)?;
+            copia(dati, ROTTO, &byte)?;
         }
     }
     scrivi_atomico(&dati.join(FILE), &json)?;
     scrivi_confermata(dati, &nuova)
 }
 
-/// Mette da parte una configurazione che non si capisce, in `disco.json.rotto-<n>`, mai sopra un altro file.
-fn tieni_copia(dati: &Path, byte: &[u8]) -> io::Result<()> {
-    use std::io::Write;
+/// Mette da parte dei byte in `<nome>-<n>`, mai sopra un altro file; se una copia uguale c'è già, basta quella. La scrittura è
+/// atomica: interrotta, non lascia un pezzo che sembra una copia.
+fn tieni_copia(dati: &Path, nome: &str, byte: &[u8]) -> io::Result<()> {
     for n in 1u32.. {
-        match File::create_new(dati.join(format!("{FILE}.rotto-{n}"))) {
-            Ok(mut copia) => return copia.write_all(byte).and_then(|()| copia.sync_all()),
-            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {}
-            Err(e) => return Err(e),
+        let copia = dati.join(format!("{nome}-{n}"));
+        match fs::read(&copia) {
+            Ok(gia) if gia == byte => return Ok(()),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return scrivi_atomico(&copia, byte),
+            // Un'altra, o qualcosa che non si legge: non si tocca.
+            _ => {}
         }
     }
     Err(io::ErrorKind::AlreadyExists.into())
@@ -645,8 +749,10 @@ const SOLO_QUESTO_PC: &str = "Per ora solo cartelle su questo PC.";
 /// Prova una cartella scelta come destinazione, e la dà pronta da salvare; se no la frase per la persona. Le regole sono
 /// quelle con cui si spostano i file (`disco_azioni::luogo`); prima si guarda ciò che ha una frase sua.
 ///
+/// `letta` è la configurazione sul disco: anche i posti dove le sue protezioni portavano restano vietati (vedi [`protezioni`]).
+///
 /// Crea un file di prova, aspetta il disco e può fermarsi per qualche secondo: va chiamata fuori dal thread dell'interfaccia.
-pub fn valida_destinazione(p: &str, c: &ConfigDisco, s: &dyn Sistema) -> Result<Destinazione, String> {
+pub fn valida_destinazione(p: &str, c: &ConfigDisco, letta: Option<&Letta>, s: &dyn Sistema) -> Result<Destinazione, String> {
     let l = s.luoghi();
     let scelta = Path::new(p);
     let in_rete = || format!("{SOLO_QUESTO_PC} Questa è in rete.");
@@ -682,10 +788,11 @@ pub fn valida_destinazione(p: &str, c: &ConfigDisco, s: &dyn Sistema) -> Result<
         _ => "Questa cartella non c'è, o non si può aprire.",
     })?;
     // Una che manca farebbe rifiutare tutto, e la colpa non sarebbe della destinazione.
-    if let Some(manca) = c.escluse.iter().chain(&c.cloud).find(|e| vera(l, Path::new(e)).is_none()) {
+    let Protezioni { escluse, cloud } = protezioni(c, letta);
+    if let Some(manca) = escluse.percorsi.iter().chain(&cloud.percorsi).find(|e| vera(l, Path::new(e)).is_none()) {
         return Err(format!("Prima va sistemata «{manca}», fra le escluse o nel cloud: non si trova."));
     }
-    guarda_dove(&c.escluse, &c.cloud).map_err(|m| if m == Motivo::NelCloud { nel_cloud } else { "Questa cartella è dentro una che hai escluso." })?;
+    guarda_dove(&escluse.percorsi, &cloud.percorsi).map_err(|m| if m == Motivo::NelCloud { nel_cloud } else { "Questa cartella è dentro una che hai escluso." })?;
     // Ciò che è già a posto non deve tornare fra le cose da riordinare.
     for g in &c.guarda {
         let sua = vera(l, Path::new(g)).map(|(_, c)| c).or_else(|| componenti(Path::new(g)));
@@ -1163,9 +1270,12 @@ mod tests {
     fn giunzione_girata_altrove() {
         type Metti = fn(&mut ConfigDisco, String);
         type Atteso = fn(&Riduzione) -> bool;
+        fn girata(g: &Girata) -> bool {
+            g.percorso.ends_with(r"\strada") && g.portava.as_ref().is_some_and(|p| p.ends_with(r"\vera")) && g.porta.ends_with(r"\altra")
+        }
         let casi: [(Metti, Atteso); 4] = [
-            (|c, p| c.escluse.push(p), |r| matches!(r, Riduzione::EsclusaTolta(_))),
-            (|c, p| c.cloud.push(p), |r| matches!(r, Riduzione::CloudTolto(_))),
+            (|c, p| c.escluse.push(p), |r| matches!(r, Riduzione::EsclusaAltrove(g) if girata(g))),
+            (|c, p| c.cloud.push(p), |r| matches!(r, Riduzione::CloudAltrove(g) if girata(g))),
             (|c, p| c.guarda.push(p), |r| matches!(r, Riduzione::GuardataAggiunta(_))),
             (|c, p| c.destinazioni[0].percorso = p, |r| matches!(r, Riduzione::DestinazioneCambiata { .. })),
         ];
@@ -1215,7 +1325,65 @@ mod tests {
         allinea_confermata(&b.dati(), &l).unwrap();
         assert!(matches!(ridotta_ora(&b)[..], [Riduzione::EsclusaTolta(_)]));
         da_fuori(&b, &piu);
-        assert!(matches!(ridotta_ora(&b)[..], [Riduzione::EsclusaTolta(_)]), "ora porta altrove");
+        assert!(matches!(ridotta_ora(&b)[..], [Riduzione::EsclusaAltrove(_)]), "ora porta altrove");
+    }
+
+    /// Una che alla conferma non si trovava, e ora porta altrove da com'è scritta: c'è ancora, ma non è quella.
+    #[test]
+    fn altrove_senza_sapere_dove_portava() {
+        let b = Banco::nuovo();
+        let c = ConfigDisco { escluse: vec![b.percorso("strada")], ..completa(&b) };
+        salva_con(&b.dati(), &c, &b).unwrap();
+        giunzione(&b.percorso("strada"), &b.cartella("altra"));
+        let girata = Girata { percorso: b.percorso("strada"), portava: None, porta: b.percorso("altra") };
+        assert_eq!(ridotta_ora(&b), [Riduzione::EsclusaAltrove(girata)]);
+    }
+
+    /// Una protezione vale dove porta oggi e dove portava quando è stata confermata.
+    #[test]
+    fn protezioni_di_oggi_e_di_quando_si_e_confermato() {
+        let b = Banco::nuovo();
+        giunzione(&b.percorso("strada"), &b.cartella("vera"));
+        giunzione(&b.percorso("via"), &b.cartella("nuvola vera"));
+        let mut c = completa(&b);
+        c.escluse = vec![b.percorso("strada"), b.cartella("privata").to_uppercase()];
+        c.cloud = vec![b.cartella("nuvola"), b.percorso("via")];
+        salva_con(&b.dati(), &c, &b).unwrap();
+        let attese = |p: &Protezioni| {
+            // Prima i testi, com'erano e in quell'ordine; la seconda è lo stesso posto scritto diverso, e non si ripete.
+            assert_eq!(p.escluse.percorsi, [b.percorso("strada"), b.percorso("privata").to_uppercase(), b.percorso("vera")]);
+            assert_eq!(p.cloud.percorsi, [b.percorso("nuvola"), b.percorso("via"), b.percorso("nuvola vera")]);
+            assert_eq!([0, 1, 2, 3].map(|i| p.escluse.voce(i)), [Some(0), Some(1), Some(0), None]);
+            assert_eq!([0, 1, 2, 3].map(|i| p.cloud.voce(i)), [Some(0), Some(1), Some(1), None]);
+        };
+        let l = letta(&b);
+        attese(&protezioni(&c, Some(&l)));
+        // Sparita: il testo resta, e il posto di prima pure.
+        fs::remove_dir(b.percorso("strada")).unwrap();
+        attese(&protezioni(&c, Some(&letta(&b))));
+        // Girata altrove dopo la lettura: il testo vale per il posto nuovo, e quello di prima resta vietato anche come destinazione.
+        giunzione(&b.percorso("strada"), &b.cartella("altra"));
+        for dove in ["vera", "altra"] {
+            assert!(valida_destinazione(&b.percorso(dove), &c, Some(&l), &b).unwrap_err().contains("hai escluso"), "{dove}");
+        }
+        assert!(valida_destinazione(&b.percorso("nuvola vera"), &c, Some(&l), &b).unwrap_err().contains("cloud"));
+        // Mai configurato, o una tolta in pagina e non ancora salvata: solo ciò che c'è scritto.
+        assert_eq!(protezioni(&c, None).escluse.percorsi, c.escluse);
+        c.escluse.remove(0);
+        assert_eq!(protezioni(&c, Some(&l)).escluse.percorsi, c.escluse);
+    }
+
+    /// Le cartelle da guardare solo dove portavano al confronto: un posto di prima non si legge.
+    #[test]
+    fn guardate_solo_dove_portano() {
+        let b = Banco::nuovo();
+        giunzione(&b.percorso("strada"), &b.cartella("vera"));
+        let c = ConfigDisco { guarda: vec![b.percorso("strada"), b.percorso("scaricati")], ..completa(&b) };
+        salva_con(&b.dati(), &c, &b).unwrap();
+        let (vera, scaricati) = (b.percorso("vera"), b.percorso("scaricati"));
+        assert_eq!(letta(&b).guarda(), [Some(vera.as_str()), Some(scaricati.as_str())]);
+        fs::remove_dir(b.percorso("strada")).unwrap();
+        assert_eq!(letta(&b).guarda(), [None, Some(scaricati.as_str())]);
     }
 
     /// Una protezione che cresce non ferma.
@@ -1249,7 +1417,7 @@ mod tests {
         // La copia non riesce: resta tutto com'è.
         fs::write(b.dati().join(FILE), "{").unwrap();
         let nuova = Confermata { versione: VERSIONE, config: c.clone(), veri: Veri::new() };
-        assert!(scrivi_tutte_e_due(&b.dati(), nuova, &|_, _| Err(io::ErrorKind::StorageFull.into())).is_err());
+        assert!(scrivi_tutte_e_due(&b.dati(), nuova, &|_, _, _| Err(io::ErrorKind::StorageFull.into())).is_err());
         assert_eq!((fs::read_to_string(b.dati().join(FILE)).unwrap().as_str(), nomi(&b.dati()).len()), ("{", 5));
         torna_indietro(&b.dati(), &b).unwrap();
         // Se adesso non si può leggere non si può copiare, e resta tutto com'è.
@@ -1258,6 +1426,64 @@ mod tests {
         assert!(sostituisci(&b.dati(), &c, &b).is_err());
         drop(tenuta);
         assert_eq!((pronta(&b).copie, fs::read(b.dati().join(CONFERMATA)).unwrap()), (3, prima));
+    }
+
+    /// Riprovando, lo stesso contenuto non si copia due volte; e una copia interrotta non lascia niente.
+    #[test]
+    fn copia_una_volta_sola() {
+        let b = Banco::nuovo();
+        let c = completa(&b);
+        salva_con(&b.dati(), &c, &b).unwrap();
+        fs::write(b.dati().join(FILE), "{").unwrap();
+        // La copia riesce, la scrittura no.
+        let tmp = b.dati().join(format!("{FILE}.tmp"));
+        fs::create_dir(&tmp).unwrap();
+        for _ in 0..3 {
+            assert!(torna_indietro(&b.dati(), &b).is_err());
+        }
+        assert_eq!(nomi(&b.dati()), [CONFERMATA, FILE, "disco.json.rotto-1", "disco.json.tmp"]);
+        fs::remove_dir(&tmp).unwrap();
+        // Un contenuto diverso ha la sua, e se non si riesce a scriverla non resta un pezzo col suo nome.
+        fs::write(b.dati().join(FILE), "[").unwrap();
+        let tmp = b.dati().join("disco.json.rotto-2.tmp");
+        fs::create_dir(&tmp).unwrap();
+        assert!(torna_indietro(&b.dati(), &b).is_err());
+        assert_eq!(nomi(&b.dati()), [CONFERMATA, FILE, "disco.json.rotto-1", "disco.json.rotto-2.tmp"]);
+        assert_eq!(fs::read_to_string(b.dati().join(FILE)).unwrap(), "[");
+        fs::remove_dir(&tmp).unwrap();
+        torna_indietro(&b.dati(), &b).unwrap();
+        assert_eq!(fs::read_to_string(b.dati().join("disco.json.rotto-2")).unwrap(), "[");
+        assert_eq!(pronta(&b), c);
+    }
+
+    /// Ricominciando, l'ultima configurazione buona non sparisce.
+    #[test]
+    fn copia_della_confermata_ricominciando() {
+        let b = Banco::nuovo();
+        let c = completa(&b);
+        let nuova = ConfigDisco { escluse: vec![], ..c.clone() };
+        let sul_disco = |nome: &str| fs::read(b.dati().join(nome)).unwrap();
+        // Rovinata, sparita, o con meno protezioni.
+        let rovine: [&dyn Fn(); 3] = [&|| fs::write(b.dati().join(FILE), "{").unwrap(), &|| fs::remove_file(b.dati().join(FILE)).unwrap(), &|| da_fuori(&b, &nuova)];
+        for (n, rovina) in rovine.into_iter().enumerate() {
+            let buona = ConfigDisco { copie: n as u8 + 1, ..c.clone() };
+            // Un salvataggio normale non ne lascia.
+            sostituisci(&b.dati(), &buona, &b).unwrap();
+            let quante = nomi(&b.dati()).len();
+            salva_con(&b.dati(), &buona, &b).unwrap();
+            assert_eq!(nomi(&b.dati()).len(), quante);
+            let confermata = sul_disco(CONFERMATA);
+            rovina();
+            sostituisci(&b.dati(), &nuova, &b).unwrap();
+            assert_eq!(sul_disco(&format!("{DI_PRIMA}-{}", n + 1)), confermata);
+            assert_eq!(pronta(&b), nuova);
+        }
+        // Se non si può copiare, non si sostituisce.
+        fs::write(b.dati().join(FILE), "{").unwrap();
+        fs::write(b.dati().join(CONFERMATA), "altra").unwrap();
+        fs::create_dir(b.dati().join(format!("{DI_PRIMA}-4.tmp"))).unwrap();
+        assert!(sostituisci(&b.dati(), &c, &b).is_err());
+        assert_eq!((sul_disco(FILE), sul_disco(CONFERMATA)), (b"{".to_vec(), b"altra".to_vec()));
     }
 
     #[test]
@@ -1307,10 +1533,10 @@ mod tests {
         let b = Banco::nuovo();
         let c = completa(&b);
         b.cartella("nuova");
-        let d = valida_destinazione(&format!(r"{}\", b.percorso("nuova").to_uppercase()), &c, &b).unwrap();
+        let d = valida_destinazione(&format!(r"{}\", b.percorso("nuova").to_uppercase()), &c, None, &b).unwrap();
         assert_eq!((d.nome.as_str(), d.percorso.as_str(), d.volume), ("nuova", b.percorso("nuova").as_str(), b.volume.borrow().clone()));
         assert!(nomi(Path::new(&b.percorso("nuova"))).is_empty());
-        assert_ne!(valida_destinazione(&d.percorso, &c, &b).unwrap().id, d.id);
+        assert_ne!(valida_destinazione(&d.percorso, &c, None, &b).unwrap().id, d.id);
     }
 
     #[test]
@@ -1334,7 +1560,7 @@ mod tests {
             (vec!["cartella".into(), "C:/a".into(), r"C:\a\..\b".into(), String::new(), format!(r"\\?\{}", b.percorso("archivio")), r"\\.\C:\a".into()], "Questa cartella non si può usare"),
         ] {
             for dove in gruppo {
-                let frase = valida_destinazione(&dove, &c, &b).unwrap_err();
+                let frase = valida_destinazione(&dove, &c, None, &b).unwrap_err();
                 assert!(frase.starts_with(inizio), "{dove}: {frase}");
                 if Path::new(&dove).starts_with(&b.base) && Path::new(&dove).is_dir() {
                     assert!(!nomi(Path::new(&dove)).iter().any(|n| n.contains("prova")), "{dove}");
@@ -1344,12 +1570,12 @@ mod tests {
         }
         frasi.dedup();
         assert_eq!(frasi.len(), 8);
-        assert!(valida_destinazione(&b.percorso("montato"), &c, &b).is_err());
+        assert!(valida_destinazione(&b.percorso("montato"), &c, None, &b).is_err());
         assert!(!Path::new(&b.percorso("manca")).exists(), "non si crea");
         // Se la colpa è di un'esclusa sparita, lo si dice.
         let c = ConfigDisco { escluse: vec![b.percorso("sparita")], ..c };
         b.cartella("nuova");
-        assert!(valida_destinazione(&b.percorso("nuova"), &c, &b).unwrap_err().contains("sparita"));
+        assert!(valida_destinazione(&b.percorso("nuova"), &c, None, &b).unwrap_err().contains("sparita"));
     }
 
     #[test]
@@ -1357,7 +1583,7 @@ mod tests {
         let b = Banco::nuovo();
         let c = completa(&b);
         b.cartella("scaricati/ordinati");
-        assert!(valida_destinazione(&b.percorso("scaricati/ordinati"), &c, &b).is_ok());
+        assert!(valida_destinazione(&b.percorso("scaricati/ordinati"), &c, None, &b).is_ok());
     }
 
     #[test]
@@ -1408,7 +1634,7 @@ mod tests {
         let b = Banco::nuovo();
         let c = completa(&b);
         b.cartella("nuova");
-        let d = valida_destinazione(&b.percorso("nuova"), &c, &b).unwrap();
+        let d = valida_destinazione(&b.percorso("nuova"), &c, None, &b).unwrap();
         assert!(presente(&d, &b));
         let suo = b.volume.borrow().clone();
         for altro in ["{guid-inventato} 0000ABCE", "{guid-diverso} 0000ABCD"] {
@@ -1433,6 +1659,8 @@ mod tests {
         let r = vec![
             Riduzione::EsclusaTolta(segreto()),
             Riduzione::CloudTolto(segreto()),
+            Riduzione::EsclusaAltrove(Girata { percorso: segreto(), portava: Some(segreto()), porta: segreto() }),
+            Riduzione::CloudAltrove(Girata { percorso: segreto(), portava: None, porta: segreto() }),
             Riduzione::GuardataAggiunta(segreto()),
             Riduzione::DestinazioneNuova { nome: segreto(), percorso: segreto() },
             Riduzione::DestinazioneCambiata { nome: segreto(), percorso: segreto() },
@@ -1442,7 +1670,8 @@ mod tests {
             extra.insert("domani".into(), "segreto".into());
         }
         let soli = format!("{:?} {:?}", c.soglie, c.quando);
-        let l = Letta { config: c.clone(), veri: [(segreto(), segreto())].into(), allineata: false };
+        let l = Letta { config: c.clone(), veri: [(segreto(), segreto())].into(), oggi: [(segreto(), segreto())].into(), allineata: false };
+        let soli = format!("{soli} {:?}", protezioni(&c, Some(&l)));
         let ferma = |m| Lettura::Ferma(m, Visto(segreto()));
         let testo = format!("{soli} {d:?} {categoria:?} {:?} {:?} {:?}", Lettura::Pronta(l), ferma(MotivoFermo::Ridotta(r)), ferma(MotivoFermo::NonConfermata(Box::new(c))));
         assert!(!testo.contains("segreto"), "{testo}");

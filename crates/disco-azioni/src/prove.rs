@@ -120,6 +120,8 @@ struct Banco {
     a: Ambiente,
     uscita: Uscita,
     chiuso: Arc<AtomicBool>,
+    /// Quanto si aspetta una conferma.
+    attesa: Duration,
     chiamate: Rc<Cell<u32>>,
 }
 
@@ -153,7 +155,7 @@ impl Banco {
             posto: Box::new(|_, _| Ok(())),
             shell: Box::new(ShellVera),
         };
-        let mut b = Self { _t: t, base, a, uscita: Uscita::default(), chiuso: Arc::default(), chiamate: Rc::default() };
+        let mut b = Self { _t: t, base, a, uscita: Uscita::default(), chiuso: Arc::default(), attesa: Duration::from_secs(60), chiamate: Rc::default() };
         b.shell(
             Box::new(|p, c, atteso| {
                 veto(Mossa::Cestina, p, atteso)?;
@@ -237,7 +239,7 @@ impl Banco {
         let mut uscita = self.uscita.clone();
         let (manda, conferme) = mpsc::channel();
         self.uscita.2.replace(Some(manda));
-        let finito = crate::azioni::esegui(o, &self.a, &mut Canale::nuovo(&mut uscita, self.chiuso.clone(), conferme));
+        let finito = crate::azioni::esegui(o, &self.a, &mut Canale::nuovo(&mut uscita, self.chiuso.clone(), conferme, self.attesa));
         (self.uscita.eventi(), finito)
     }
 
@@ -514,6 +516,51 @@ fn senza_conferma_non_si_tocca() {
     b.intanto(|i| i == 0);
     let (eventi, finito) = b.esegui(&b.installer(&[&uno, &due]));
     assert_eq!((eventi.len(), &eventi[2], finito, uno.exists(), due.exists()), (3, &comincio(1), false, false, true));
+}
+
+/// isola è viva ma non risponde: allo scadere non si tocca niente, lo si dice, e il file dopo non si comincia nemmeno.
+#[test]
+fn conferma_in_ritardo_non_vale() {
+    let mut b = Banco::nuovo();
+    b.attesa = Duration::from_millis(100);
+    let mut tutte: Vec<_> = tre_mosse(&b).into_iter().map(|(f, o)| (vec![f], o)).collect();
+    let (uno, due) = (b.doc("primo", "1"), b.doc("secondo", "2"));
+    tutte.push((vec![uno.clone(), due.clone()], b.installer(&[&uno, &due])));
+    for (file, o) in tutte {
+        let risponde = b.uscita.2.clone();
+        let (fatto, aspetta) = mpsc::channel();
+        b.intanto(move |i| {
+            let (manda, fatto) = (risponde.borrow().clone().unwrap(), fatto.clone());
+            std::thread::spawn(move || {
+                std::thread::sleep(Duration::from_millis(400));
+                let _ = manda.send(i);
+                let _ = fatto.send(());
+            });
+            false
+        });
+        assert_eq!(b.esegui(&o), (vec![comincio(0), no(0, Motivo::NonRiuscito)], false));
+        aspetta.recv().unwrap();
+        assert!(file.iter().all(|f| f.exists()) && b.chiamate.get() == 0);
+        assert!(!b.base.join(r"documenti\nuova").exists());
+        // Il file non è più bloccato.
+        fs::rename(&file[0], file[0].with_extension("x")).unwrap();
+    }
+}
+
+/// Dopo la conferma, dove si mette il file c'è già qualcosa: lo dice il ricontrollo, prima di provare la rinomina.
+#[test]
+fn arrivo_occupato_dopo_la_conferma() {
+    let mut b = Banco::nuovo();
+    let f = b.doc("a", "x");
+    let verso = b.base.join(r"archivio\a");
+    let confermata = Rc::new(Cell::new(false));
+    let (occupato, detto) = (verso.clone(), confermata.clone());
+    let vero = std::mem::replace(&mut b.a.esiste, Box::new(|_| Ok(false)));
+    // Solo per finta: se non lo si richiedesse, la rinomina riuscirebbe.
+    b.a.esiste = Box::new(move |p| if p == occupato && detto.get() { Ok(true) } else { vero(p) });
+    b.intanto(move |_| !confermata.replace(true));
+    assert_eq!(b.fai(&b.sposta(&[&f], "archivio")), [comincio(0), no(0, Motivo::EsisteGia)]);
+    assert!(f.exists() && !verso.exists() && !b.base.join("archivio").exists());
 }
 
 /// Mentre si aspettava la conferma il posto è cambiato: vale ciò che c'è adesso.

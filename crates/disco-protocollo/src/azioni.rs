@@ -7,7 +7,8 @@
 //!
 //! **Dopo `Comincio` si aspetta**: il file si tocca solo quando arriva sullo stdin la sua [`Conferma`](Risposta::Conferma), e ciò che è legato al
 //! percorso si ricontrolla lì. Così isola lo scrive nel registro prima che succeda. Se lo stdin si chiude al posto della
-//! conferma il file non si tocca, e non esce altro.
+//! conferma il file non si tocca, e non esce altro. Se non arriva niente per un minuto il file non si tocca lo stesso: esce
+//! `Rifiutato` con [`Motivo::NonRiuscito`], e il processo finisce senza passare alle voci dopo e senza `Finito`.
 //!
 //! **Lo stdin deve restare aperto**: se si chiude, si finisce il file cominciato e si esce senza `Finito`. Lo stesso se
 //! nessuno legge più lo stdout. Una voce di cui non è uscito niente non è stata toccata.
