@@ -113,7 +113,7 @@ mod tests {
         let (a, b) = (base.join("primo"), base.join("secondo"));
         fs::write(&a, "x").unwrap();
         let f = da_spostare(&a);
-        let detto = |ora_in, perso| Rifiuto { motivo: Motivo::InUso, ora_in, perso };
+        let detto = |ora_in: Option<PathBuf>, perso| Rifiuto { motivo: Motivo::InUso, impronta: ora_in.as_ref().map(|_| crate::prove::sha("x")), ora_in, perso };
         assert_eq!(rifiuto(&f, &a, Motivo::InUso), detto(None, false));
         rinomina(&f, &b).unwrap();
         assert_eq!(rifiuto(&f, &a, Motivo::InUso), detto(Some(b), false));

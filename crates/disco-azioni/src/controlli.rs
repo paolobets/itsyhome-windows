@@ -201,20 +201,37 @@ pub(crate) struct Rifiuto {
     pub motivo: Motivo,
     /// Pieno solo se non è più dov'era e il posto si conosce.
     pub ora_in: Option<PathBuf>,
+    /// Di ciò che c'è in `ora_in`, se si è potuto rileggere.
+    pub impronta: Option<String>,
     /// Non si sa più dov'è.
     pub perso: bool,
 }
 
 impl From<Motivo> for Rifiuto {
     fn from(motivo: Motivo) -> Self {
-        Self { motivo, ora_in: None, perso: false }
+        Self { motivo, ora_in: None, impronta: None, perso: false }
     }
 }
 
-/// Il rifiuto di un file aperto che stava in `era`: dice dov'è adesso.
+/// Il rifiuto di un file aperto che stava in `era`: dice dov'è adesso, e che contenuto ha se non è più lì. Se intanto è stato
+/// eliminato, il motivo è quello.
 pub(crate) fn rifiuto(f: &File, era: &Path, motivo: Motivo) -> Rifiuto {
-    let ora = dove_sta(f);
-    Rifiuto { motivo, perso: ora.is_none(), ora_in: ora.filter(|p| p != era) }
+    if eliminato(f) {
+        return Motivo::EliminatoPerSempre.into();
+    }
+    match dove_sta(f) {
+        Some(ora) if ora == era => motivo.into(),
+        Some(ora) => altrove(f, ora, motivo),
+        None => Rifiuto { perso: true, ..motivo.into() },
+    }
+}
+
+/// Il rifiuto che indica un file aperto, in `ora`. Da `f` si legge se si può: chi lo tiene in esclusiva non lo potrebbe
+/// riaprire; un filo invece non legge, e lo si riapre controllando che sia lui.
+pub(crate) fn altrove(f: &File, ora: PathBuf, motivo: Motivo) -> Rifiuto {
+    let riaperto = || riapri(&ora).ok().filter(|r| sistema::identita(r).is_some_and(|i| sistema::identita(f) == Some(i)));
+    let impronta = impronta_adesso(f, &ora).ok().or_else(|| impronta_adesso(&riaperto()?, &ora).ok());
+    Rifiuto { motivo, ora_in: Some(ora), impronta, perso: false }
 }
 
 /// Riapre nel posto nuovo un file appena mosso, in modo che nessuno lo possa scrivere e lo si possa ancora rinominare.

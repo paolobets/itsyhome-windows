@@ -10,6 +10,7 @@ use disco_protocollo::Richiesta;
 use crate::cestino;
 use crate::ciclo::Canale;
 use crate::controlli::{arrivo, filo, prendi_da_rimettere, prendi_provato, Ambiente, Presa, Preso, Rifiuto};
+use crate::shell::Mossa;
 use crate::sposta;
 
 /// Perché un file non si è mosso.
@@ -82,7 +83,7 @@ fn uno_per_volta<T>(voci: &[T], canale: &mut Canale<'_>, fai: &dyn Fn(&T, usize,
             Ok((dove, impronta)) => _ = canale.scrivi(&EventoAzione::Fatto { indice, ora_in: dove.to_string_lossy().into_owned(), impronta }),
             Err(Fermo::No(r)) => {
                 let ora_in = r.ora_in.map(|p| p.to_string_lossy().into_owned());
-                canale.scrivi(&EventoAzione::Rifiutato { indice, motivo: r.motivo, ora_in });
+                canale.scrivi(&EventoAzione::Rifiutato { indice, motivo: r.motivo, ora_in, impronta: r.impronta });
                 // Il Cestino non ha fatto ciò che prometteva, o il file non si trova più: gli altri non si toccano.
                 if r.motivo == Motivo::EliminatoPerSempre {
                     return canale.rifiuta_da(i + 1, voci.len(), Motivo::SenzaCestino);
@@ -106,7 +107,7 @@ fn cestina(a: &Ambiente, mut preso: Preso, i: usize, canale: &mut Canale<'_>) ->
     (a.posto)(&p, preso.com_era.byte)?;
     preso.allenta()?;
     comincio(canale, i)?;
-    let ora = cestino::con_la_shell(&mut preso, &|atteso| a.shell.cestina(&p, atteso), &|ora| cestino::nel_cestino(a, ora))?;
+    let ora = cestino::con_la_shell(&mut preso, Mossa::Cestina, &|atteso| a.shell.cestina(&p, atteso), &|ora| cestino::nel_cestino(a, ora))?;
     cestino::riguarda(&preso, &ora, true)?;
     Ok((ora, preso.impronta))
 }
@@ -147,7 +148,7 @@ fn rimetti(a: &Ambiente, r: &Richiesta, voce: &DaRimettere, i: usize, canale: &m
     let verso = cartella.dove.join(nome);
     let arrivato = if voce.nel_cestino {
         // Il nome può non essere quello, la cartella sì.
-        let arrivato = cestino::con_la_shell(&mut preso, &|atteso| a.shell.rimetti(ora, &verso, atteso), &|p| p.parent() == Some(&cartella.dove))?;
+        let arrivato = cestino::con_la_shell(&mut preso, Mossa::Rimetti, &|atteso| a.shell.rimetti(ora, &verso, atteso), &|p| p.parent() == Some(&cartella.dove))?;
         // Nel Cestino, senza le sue note, non lo si vedrebbe più: se è cambiato resta qui, e lo si dice.
         cestino::riguarda(&preso, &arrivato, false)?;
         arrivato

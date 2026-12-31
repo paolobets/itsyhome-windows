@@ -34,8 +34,8 @@ use windows::Win32::System::Registry::{RegCloseKey, RegEnumKeyExW, RegGetValueW,
 use windows::Win32::UI::Shell::{SHQueryRecycleBinW, SHQUERYRBINFO};
 use windows_core::{HSTRING, PWSTR};
 
-use crate::controlli::{dove_sta, eliminato, filo, impronta_adesso, riapri, rifiuto, Ambiente, Preso, Rifiuto};
-use crate::shell::{Atteso, Fallita};
+use crate::controlli::{altrove, dove_sta, eliminato, filo, impronta_adesso, riapri, rifiuto, Ambiente, Preso, Rifiuto};
+use crate::shell::{Atteso, Fallita, Mossa};
 use crate::sposta::rinomina;
 
 pub(crate) const BITBUCKET: &str = r"Software\Microsoft\Windows\CurrentVersion\Explorer\BitBucket";
@@ -193,6 +193,7 @@ impl Letture for LettureVere {
 /// `arrivato` dice se un posto è quello voluto.
 pub(crate) fn con_la_shell(
     preso: &mut Preso,
+    mossa: Mossa,
     chiama: &dyn Fn(&Atteso) -> Result<PathBuf, Fallita>,
     arrivato: &dyn Fn(&Path) -> bool,
 ) -> Result<PathBuf, Rifiuto> {
@@ -205,24 +206,31 @@ pub(crate) fn con_la_shell(
         esito = chiama(&atteso);
     }
     let chi_c_e = |p: &Path| filo(p).ok().and_then(|f| sistema::identita(&f));
-    let un_altro = |p: &Path| chi_c_e(p).is_some_and(|i| i != atteso.identita);
-    // Fra il veto e la mossa qualcuno ha messo un altro file con quel nome, ed è lui che la shell ha tolto: si dice dov'è.
-    if let Some(dove) = esito.as_ref().ok().filter(|dove| arrivato(dove) && un_altro(dove)) {
-        return Err(Rifiuto { motivo: Motivo::Cambiato, ora_in: Some(dove.clone()), perso: false });
+    // Prima il nostro file, e poi il racconto: la shell può indicarne un altro. Il nome deve portare proprio a lui.
+    let ora = dove_sta(&preso.filo).filter(|_| !eliminato(&preso.filo));
+    if let Some(ora) = ora.as_ref().filter(|ora| **ora != era && arrivato(ora) && chi_c_e(ora) == Some(atteso.identita)) {
+        return Ok(ora.clone());
     }
     let motivo = esito.as_ref().err().map(|f| f.motivo);
-    if eliminato(&preso.filo) {
-        // La shell dice di non aver fatto niente e con quel nome c'è un altro file: lo ha sostituito un altro programma.
-        let sostituito = motivo.is_some_and(|m| m != Motivo::EliminatoPerSempre) && un_altro(&era);
-        return Err(if sostituito { Motivo::Cambiato } else { Motivo::EliminatoPerSempre }.into());
+    if ora.as_ref() == Some(&era) {
+        // È ancora qui: la shell non può averlo eliminato.
+        return Err(motivo.filter(|m| *m != Motivo::EliminatoPerSempre).unwrap_or(Motivo::NonRiuscito).into());
     }
-    // Il file c'è ancora: la shell non può averlo eliminato.
-    let motivo = motivo.filter(|m| *m != Motivo::EliminatoPerSempre).unwrap_or(Motivo::NonRiuscito);
-    match dove_sta(&preso.filo) {
-        // Anche se la shell ha detto un errore: conta dov'è. Il nome deve portare proprio a questo file.
-        Some(ora) if ora != era && arrivato(&ora) && chi_c_e(&ora) == Some(atteso.identita) => Ok(ora),
-        _ => Err(rifiuto(&preso.filo, &era, motivo)),
+    // Il nostro non è più al suo posto e non è arrivato: fra il veto e la mossa può esserci stato un altro file con quel nome.
+    if let (Mossa::Cestina, Ok(dove)) = (mossa, &esito) {
+        // Nel Cestino i nomi li dà la shell: se lì c'è un altro, è quello che ha tolto. Rimettendo invece può indicare un file
+        // che c'era già.
+        if let Some(f) = filo(dove).ok().filter(|f| arrivato(dove) && sistema::identita(f).is_some_and(|i| i != atteso.identita)) {
+            return Err(altrove(&f, dove.clone(), Motivo::Cambiato));
+        }
     }
+    // Fermata da noi, e con quel nome c'è un altro file: il nostro lo ha eliminato chi ha messo l'altro.
+    let vietata = matches!(esito, Err(Fallita { veto: true, .. }));
+    if vietata && eliminato(&preso.filo) && chi_c_e(&era).is_some_and(|i| i != atteso.identita) {
+        return Err(Motivo::Cambiato.into());
+    }
+    // Se la shell dice di aver eliminato, qui ha eliminato davvero qualcosa: il motivo resta quello, anche se il nostro c'è.
+    Err(rifiuto(&preso.filo, &era, motivo.unwrap_or(Motivo::NonRiuscito)))
 }
 
 /// Dopo la mossa riapre il file nel posto nuovo e rilegge il contenuto: mentre la shell lo muoveva qualcuno può averlo
