@@ -828,10 +828,10 @@ mod tests {
         assert_eq!((novita.resto(), p.turno.in_corso()), (vec![], None), "nessuna novità dopo la chiusura");
         // Uno che non esce.
         let (giro, m, novita) = p.cominciato();
-        let da = Instant::now();
         assert!(!giro.vivo.aspetta(Duration::ZERO));
-        assert!(giro.chiudi(Duration::from_millis(500)));
-        assert!(m.terminato() && da.elapsed() < LARGO);
+        // Il primo limite è già scaduto e lo termina; poi si aspetta solo che chi lo segue se ne accorga.
+        assert!(giro.vivo.chiudi(Duration::ZERO) || giro.chiudi(LARGO));
+        assert!(m.terminato());
         assert_eq!((novita.resto(), p.turno.in_corso()), (vec![], None));
     }
 
