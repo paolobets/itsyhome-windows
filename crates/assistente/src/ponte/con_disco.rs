@@ -21,9 +21,10 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
-use disco_protocollo::azioni::{GenereLotto, Lotto, Motivo, Prova};
+use disco_protocollo::azioni::{GenereLotto, Lotto, Prova};
 use disco_protocollo::{Codice, Contatori, Esito, Quale};
 
 use super::Ponte;
@@ -217,8 +218,8 @@ pub enum Notizia {
     Proposte { proposte: Vec<Proposta>, nuovo: bool },
     Ordine(ComeVa),
     Azioni(NovitaAzioni),
-    /// A modulo spento: le azioni rimaste a metà.
-    Sguardo(NovitaAzioni),
+    /// A modulo spento: di qualche file la persona dovrebbe sapere. Si risponde quando la voce è in Coda, e solo allora lo si segna.
+    Ritrovati(Sender<()>),
 }
 
 /// Che ne è dell'ordine dato al thread dei lavori.
@@ -231,11 +232,12 @@ pub enum ComeVa {
 }
 
 /// Un ordine approvato.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 enum Ordine {
     /// Con la copia che resta.
     Proposta(Box<Proposta>, Option<usize>),
-    Rimetti(u64),
+    /// `nome` è da mostrare.
+    Rimetti { id: u64, nome: String },
 }
 
 struct GiroVisto {
@@ -243,10 +245,11 @@ struct GiroVisto {
     file: u64,
 }
 
-/// Com'è andata con un file, da mostrare.
+/// Com'è andata con un file, o con un ordine che non è partito, da mostrare.
 #[derive(Clone, PartialEq, Eq)]
 pub struct EsitoFile {
-    pub id: u64,
+    /// L'azione del registro, se ce n'è una.
+    pub id: Option<u64>,
     pub nome: String,
     pub frase: String,
 }
@@ -279,11 +282,18 @@ impl Inattivita {
 struct Officina {
     invio: Sender<Lavoro>,
     vivo: Arc<AtomicBool>,
+    filo: JoinHandle<()>,
 }
 
 impl Officina {
-    fn chiedi(&self, l: Lavoro) {
-        let _ = self.invio.send(l);
+    /// Falso se il thread non c'è più.
+    fn chiedi(&self, l: Lavoro) -> bool {
+        self.invio.send(l).is_ok()
+    }
+
+    /// Il thread è finito da solo: la cartella dei dati non va bene, o un errore di isola.
+    fn finita(&self) -> bool {
+        self.filo.is_finished()
     }
 }
 
@@ -313,11 +323,15 @@ struct Dentro {
     /// Gli ordini approvati, nell'ordine; il primo è quello in corso se `in_corso`.
     coda: VecDeque<Ordine>,
     in_corso: bool,
+    /// Al giro prima chi doveva eseguirlo non c'era più.
+    muto: bool,
     /// Quando ritentare il primo.
     ritenta: i64,
     /// La proposta e la copia di cui si aspetta il secondo sì.
     conferma: Option<(String, Option<usize>)>,
     esiti: Vec<EsitoFile>,
+    /// Le azioni che si stanno rimettendo a posto: se tornano `Fatta` non ci si è riusciti.
+    indietro: HashSet<u64>,
     /// L'ultima cosa da dire, se qualcosa non è andata.
     nota: &'static str,
     /// Si sta cercando un file di un'azione rimasta a metà.
@@ -344,9 +358,11 @@ impl Default for Dentro {
             spazio_letto: 0,
             coda: VecDeque::new(),
             in_corso: false,
+            muto: false,
             ritenta: 0,
             conferma: None,
             esiti: Vec::new(),
+            indietro: HashSet::new(),
             nota: "",
             verifico: false,
             inattivita: Inattivita::default(),
@@ -356,10 +372,36 @@ impl Default for Dentro {
 }
 
 impl Dentro {
-    fn chiedi(&self, l: Lavoro) {
-        if let Some(o) = &self.officina {
-            o.chiedi(l);
+    /// Falso se non c'è nessuno a cui chiederlo.
+    fn chiedi(&self, l: Lavoro) -> bool {
+        self.officina.as_ref().is_some_and(|o| o.chiedi(l))
+    }
+
+    fn accoda(&mut self, o: Ordine) {
+        if self.coda.is_empty() {
+            self.nota = "";
         }
+        self.coda.push_back(o);
+    }
+
+    fn aggiungi_esito(&mut self, e: EsitoFile) {
+        self.esiti.retain(|x| *x != e);
+        if self.esiti.len() == ESITI {
+            self.esiti.remove(0);
+        }
+        self.esiti.push(e);
+    }
+
+    /// Un ordine che non si è fatto: quali file, e perché. Ciò che si sapeva prima di quei file resta.
+    fn non_fatto(&mut self, o: &Ordine, frase: &str) {
+        let (id, nome) = match o {
+            Ordine::Rimetti { id, nome } => (Some(*id), nome.clone()),
+            Ordine::Proposta(p, tieni) => {
+                let file = da_togliere(p, *tieni).map(|(f, _)| f).unwrap_or_default();
+                (None, carta::quali_file(&file.iter().map(|f| nome_a_schermo(&f.percorso)).collect::<Vec<_>>()))
+            }
+        };
+        self.aggiungi_esito(EsitoFile { id, nome, frase: frase.into() });
     }
 
     fn vista(&self) -> Vista {
@@ -466,12 +508,11 @@ impl Lavorante {
     fn avvia(m: Arc<Mezzi>, accensione: u64) -> Option<Officina> {
         let (invio, lavori) = mpsc::channel();
         let vivo = Arc::new(AtomicBool::new(true));
-        let officina = Officina { invio: invio.clone(), vivo: vivo.clone() };
         let l = Lavorante {
             m,
             accensione,
-            vivo,
-            invio,
+            vivo: vivo.clone(),
+            invio: invio.clone(),
             dati: PathBuf::new(),
             azioni: None,
             storia: Storia::default(),
@@ -485,8 +526,8 @@ impl Lavorante {
             in_mano: Vec::new(),
             rifiutata: None,
         };
-        std::thread::Builder::new().name("disco-lavori".into()).spawn(move || l.lavora(&lavori)).ok()?;
-        Some(officina)
+        let filo = std::thread::Builder::new().name("disco-lavori".into()).spawn(move || l.lavora(&lavori)).ok()?;
+        Some(Officina { invio, vivo, filo })
     }
 
     fn di(&self, n: Notizia) {
@@ -509,6 +550,11 @@ impl Lavorante {
                     break;
                 }
                 self.fai(lavoro);
+            }
+        } else {
+            // Chi ha chiesto intanto non aspetti per sempre.
+            for _ in lavori.try_iter().filter(|l| matches!(l, Lavoro::Esegui(_))) {
+                self.di(Notizia::Ordine(ComeVa::No(carta::NON_LAVORO)));
             }
         }
         // Il giro cade con `self`, e il motore si ferma. Le azioni finiscono il file che hanno in mano.
@@ -678,6 +724,10 @@ impl Lavorante {
         if visita.is_some() || rifiutata.is_some() {
             self.rifiutata = rifiutata.clone();
         }
+        if rifiutata.is_some() {
+            // A modulo fermo non si propone più niente.
+            self.esito = None;
+        }
         let nuovo = visita.is_some();
         self.di(Notizia::GiroFinito { visita, storia: self.storia, rifiutata });
         if nuovo {
@@ -728,9 +778,11 @@ impl Lavorante {
         let Some(soglia) = self.config.as_ref().map(|(c, _)| c.soglie.spazio_percento) else { return };
         let meno = self.dischi().into_iter().map(|(_, s)| s).min_by_key(|s| s.percento());
         let poco = meno.is_some_and(|s| s.percento() < soglia);
-        let avvisa = poco && self.storia.avvisa_spazio((self.m.adesso)());
-        if avvisa {
-            let _ = self.storia.salva(&self.dati);
+        let prima = self.storia;
+        let mut avvisa = poco && self.storia.avvisa_spazio((self.m.adesso)());
+        if avvisa && self.storia.salva(&self.dati).is_err() {
+            // Senza poterlo ricordare tornerebbe a ogni apertura: lo dice solo la carta, e si riprova al prossimo sguardo.
+            (self.storia, avvisa) = (prima, false);
         }
         self.di(Notizia::Spazio { spazio: meno, poco, avvisa });
     }
@@ -743,7 +795,7 @@ impl Lavorante {
         let perimetro = prepara(&letta, &self.dati, &*s).richiesta;
         let azioni = self.azioni.clone().ok_or(ComeVa::No(carta::non_partita(PercheNo::Fermato)))?;
         let dato = match o {
-            Ordine::Rimetti(id) => {
+            Ordine::Rimetti { id, .. } => {
                 self.in_mano.clear();
                 azioni.rimetti(vec![id], perimetro)
             }
@@ -836,14 +888,26 @@ fn sguardo(m: &Arc<Mezzi>, accensione: u64) {
     let di = m.clone();
     // Se ce ne sono già, il modulo è stato acceso intanto: ci pensa lui.
     let Ok(azioni) = metti_azioni(m, &dati, move |n| match n {
-        NovitaAzioni::Elenco(_) => drop(visto.send(())),
-        n => (di.torna)(accensione, Notizia::Sguardo(n)),
+        NovitaAzioni::DaAvvisare(a) => drop(visto.send(a)),
+        // Risponde dopo che si è finito di scrivere.
+        NovitaAzioni::Elenco(_) => drop(visto.send(Vec::new())),
+        _ => {}
     }) else {
         return;
     };
-    // L'elenco arriva dopo che le azioni a metà sono sciolte. Se intanto qualcuno le chiude, arriva la fine del canale.
-    azioni.elenco();
-    let _ = aspetta.recv();
+    // La risposta arriva dopo che le azioni a metà sono sciolte. Se intanto qualcuno le chiude, arriva la fine del canale.
+    azioni.da_avvisare();
+    let trovate = aspetta.recv().unwrap_or_default();
+    if !trovate.is_empty() {
+        let (in_coda, detto) = mpsc::channel();
+        (di.torna)(accensione, Notizia::Ritrovati(in_coda));
+        // Se isola si chiude prima, o il modulo si accende, non risponde nessuno: resta da dire.
+        if detto.recv().is_ok() {
+            azioni.avvisate(trovate);
+            azioni.elenco();
+            let _ = aspetta.recv();
+        }
+    }
     azioni.chiudi(Duration::ZERO);
 }
 
@@ -900,12 +964,28 @@ impl Ponte {
         let al_lavoro = {
             let mut d = self.disco.dentro.borrow_mut();
             d.riguarda = 0;
-            d.chiedi(Lavoro::Leggi);
-            d.officina.is_some()
+            d.chiedi(Lavoro::Leggi)
         };
         if !al_lavoro {
-            self.disco_modulo(true);
+            self.disco_da_capo();
         }
+    }
+
+    /// Il thread dei lavori ha smesso: se ne avvia un altro. Gli ordini rimasti non si fanno più, e gli esiti restano.
+    fn disco_da_capo(&self) {
+        loop {
+            let in_corso = {
+                let mut d = self.disco.dentro.borrow_mut();
+                if d.coda.is_empty() {
+                    break;
+                }
+                std::mem::replace(&mut d.in_corso, true)
+            };
+            self.disco_ordine_finito(None, if in_corso { carta::NON_SO } else { carta::NON_LAVORO });
+        }
+        let esiti = std::mem::take(&mut self.disco.dentro.borrow_mut().esiti);
+        self.disco_modulo(true);
+        self.disco.dentro.borrow_mut().esiti = esiti;
     }
 
     /// C'è un ordine da finire: niente giri e niente aggiornamenti.
@@ -928,8 +1008,27 @@ impl Ponte {
                 d.chiedi(Lavoro::Spazio);
             }
         }
+        self.disco_senza_risposta();
         self.disco_prossimo_ordine();
         self.disco_muovi();
+    }
+
+    /// Chi eseguiva l'ordine in corso non c'è più, e nessuno dirà com'è andata. Si aspettano due giri: può essere già in arrivo.
+    fn disco_senza_risposta(&self) {
+        let (occupate, uscite) = self.disco.mezzi.borrow().as_ref().map_or((false, false), |m| {
+            // Se non ci sono ancora, le sta avviando il thread dei lavori.
+            blocca(&m.posto).azioni.as_ref().map_or((false, false), |a| (a.occupata(), a.uscita()))
+        });
+        let perso = {
+            let mut d = self.disco.dentro.borrow_mut();
+            let muto = d.in_corso && !occupate && (uscite || d.officina.as_ref().is_none_or(Officina::finita));
+            std::mem::replace(&mut d.muto, muto) && muto
+        };
+        if perso {
+            self.disco.dentro.borrow_mut().muto = false;
+            self.disco_ordine_finito(None, carta::NON_SO);
+            self.disco_mostra();
+        }
     }
 
     fn disco_al_lavoro(&self) -> Option<Arc<Mezzi>> {
@@ -972,7 +1071,9 @@ impl Ponte {
             if let Some(g) = &mut d.giro {
                 g.sospeso = sospeso;
             }
-            d.chiedi(lavoro);
+            if !d.chiedi(lavoro) {
+                (d.giro, d.chiesto, d.riguarda, d.nota) = (None, false, ora + ASPETTA, carta::giro_non_parte(NonParte::NonAvviato));
+            }
             true
         };
         if cambiato {
@@ -990,11 +1091,11 @@ impl Ponte {
             if matches!(d.stato, Stato::Ferma(..) | Stato::Rifiutata(_)) {
                 d.chiedi(Lavoro::Leggi);
             }
-            matches!(d.stato, Stato::SenzaDati(_))
+            // La cartella può essere tornata a posto. Con un ordine in corso si aspetta che finisca.
+            d.officina.as_ref().is_some_and(Officina::finita) || matches!(d.stato, Stato::SenzaDati(_)) && d.coda.is_empty()
         };
         if da_capo {
-            // Il thread dei lavori ha smesso: la cartella può essere tornata a posto.
-            return self.disco_modulo(true);
+            return self.disco_da_capo();
         }
         self.disco_muovi();
         self.disco_mostra();
@@ -1043,7 +1144,7 @@ impl Ponte {
                         Accolta::NonSiPuo
                     } else if p.genere == Genere::Sposta {
                         let p = d.proposte.remove(i);
-                        d.coda.push_back(Ordine::Proposta(Box::new(p), None));
+                        d.accoda(Ordine::Proposta(Box::new(p), None));
                         Accolta::Si
                     } else {
                         d.conferma = Some((chiave.to_owned(), tieni));
@@ -1051,10 +1152,14 @@ impl Ponte {
                     }
                 }
                 (Some(i), no) => {
-                    let p = d.proposte.remove(i);
                     let r = if no == RispostaDisco::No { Risposta::No } else { Risposta::piu_tardi(ora) };
-                    d.chiedi(Lavoro::Rispondi(Box::new(p), r));
-                    Accolta::Si
+                    if d.chiedi(Lavoro::Rispondi(Box::new(d.proposte[i].clone()), r)) {
+                        d.proposte.remove(i);
+                        Accolta::Si
+                    } else {
+                        d.nota = carta::RISPOSTA_NON_PRESA;
+                        Accolta::NonSiPuo
+                    }
                 }
             }
         };
@@ -1072,7 +1177,7 @@ impl Ponte {
             match (chiesta, trovata) {
                 (Some((c, t)), Some(i)) if c == chiave && t == tieni.or(d.proposte[i].tieni) => {
                     let p = d.proposte.remove(i);
-                    d.coda.push_back(Ordine::Proposta(Box::new(p), t));
+                    d.accoda(Ordine::Proposta(Box::new(p), t));
                     Accolta::Si
                 }
                 _ => Accolta::NonCePiu,
@@ -1089,16 +1194,21 @@ impl Ponte {
         self.disco_mostra();
     }
 
-    /// Rimette a posto un'azione del registro. Se non si può, non parte niente e lo si dice.
+    /// Rimette a posto un'azione del registro; `da` è il suo. Se non si può, non parte niente e lo si dice.
     #[allow(dead_code)] // tolto in I2, Task 8
-    pub fn disco_rimetti(&self, id: u64) {
+    pub fn disco_rimetti(&self, id: u64, da: &str) {
         {
             let mut d = self.disco.dentro.borrow_mut();
-            let ordine = Ordine::Rimetti(id);
-            if d.officina.is_none() || d.coda.contains(&ordine) {
+            let ordine = Ordine::Rimetti { id, nome: nome_a_schermo(da) };
+            if d.coda.contains(&ordine) {
                 return;
             }
-            d.coda.push_back(ordine);
+            if d.officina.is_some() {
+                d.accoda(ordine);
+            } else {
+                d.non_fatto(&ordine, carta::NON_LAVORO);
+                d.nota = carta::NON_LAVORO;
+            }
         }
         self.disco_accolta();
     }
@@ -1114,14 +1224,22 @@ impl Ponte {
     fn disco_prossimo_ordine(&self) {
         let Some(m) = self.disco_al_lavoro() else { return };
         let ora = (m.adesso)();
-        let mut d = self.disco.dentro.borrow_mut();
-        // Più lontano di così è cambiato l'orologio.
-        if d.in_corso || (1..=ASPETTA).contains(&(d.ritenta - ora)) {
-            return;
-        }
-        if let Some(o) = d.coda.front().cloned() {
-            (d.in_corso, d.nota) = (true, "");
-            d.chiedi(Lavoro::Esegui(o));
+        let dato = {
+            let mut d = self.disco.dentro.borrow_mut();
+            // Più lontano di così è cambiato l'orologio.
+            if d.in_corso || (1..=ASPETTA).contains(&(d.ritenta - ora)) {
+                return;
+            }
+            let Some(o) = d.coda.front().cloned() else { return };
+            (d.in_corso, d.muto) = (true, false);
+            // Perché non si è fatto quello prima resta: lo si deve poter leggere.
+            if d.nota == carta::ASPETTO {
+                d.nota = "";
+            }
+            d.chiedi(Lavoro::Esegui(o))
+        };
+        if !dato {
+            self.disco_ordine_finito(None, carta::NON_LAVORO);
         }
     }
 
@@ -1183,6 +1301,10 @@ impl Ponte {
                 }
                 if let Some(s) = rifiutata {
                     d.stato = s;
+                    d.proposte.clear();
+                    (d.visita, d.conferma) = (None, None);
+                    drop(d);
+                    self.disco_voce_proposte(false);
                 }
             }
             Notizia::DaRifare => {
@@ -1212,21 +1334,15 @@ impl Ponte {
             }
             Notizia::Ordine(ComeVa::No(perche)) => self.disco_ordine_finito(None, perche),
             Notizia::Azioni(a) => self.disco_azioni(a),
-            Notizia::Sguardo(NovitaAzioni::Cambiata { azione, .. }) => {
-                // `ora_in` c'è anche se è riuscita: da solo non vuol dire niente.
-                let da_controllare = match azione.stato {
-                    StatoAzione::NonSiSa | StatoAzione::Rifiutata(Motivo::EliminatoPerSempre) => true,
-                    StatoAzione::Rifiutata(_) => azione.ora_in.is_some(),
-                    _ => false,
-                };
-                if da_controllare {
-                    let (titolo, dettaglio) = ("Un file toccato da Disco è da controllare", "Accendi Disco per sapere che cosa gli è successo.");
-                    let v = voce_disco(ID_DISCO_RITROVATO, Livello::Attenzione, titolo.into(), dettaglio.into(), Instant::now());
-                    self.metti_voce_tipo(v, Some(TipoAvviso::DiscoProposte), true);
+            Notizia::Ritrovati(in_coda) => {
+                let (titolo, dettaglio) = ("Un file toccato da Disco è da controllare", "Accendi Disco per sapere che cosa gli è successo.");
+                let v = voce_disco(ID_DISCO_RITROVATO, Livello::Attenzione, titolo.into(), dettaglio.into(), Instant::now());
+                self.metti_voce_tipo(v, Some(TipoAvviso::DiscoProposte), true);
+                if self.attese.borrow().contiene(ID_DISCO_RITROVATO) {
+                    let _ = in_coda.send(());
                 }
                 return;
             }
-            Notizia::Sguardo(_) => return,
         }
         self.disco_muovi();
         self.disco_mostra();
@@ -1237,21 +1353,29 @@ impl Ponte {
         match n {
             NovitaAzioni::Cambiata { azione, evento } => {
                 d.verifico = false;
+                let rimettevo = d.indietro.remove(&azione.id);
+                if azione.indietro {
+                    d.indietro.insert(azione.id);
+                }
                 if [carta::NON_SI_SCRIVE, carta::RICEVUTA_NON_SI_LEGGE].contains(&d.nota) {
                     d.nota = "";
                 }
-                if let Some(frase) = carta::com_e_andata(&azione, evento.as_ref()) {
+                let interrotto = rimettevo && azione.stato == StatoAzione::Fatta && evento.is_none();
+                let frase = if interrotto { Some(carta::NON_RIMESSO.into()) } else { carta::com_e_andata(&azione, evento.as_ref()) };
+                if let Some(frase) = frase {
                     let nome = nome_a_schermo(azione.da.rsplit('\\').next().unwrap_or_default());
-                    d.esiti.retain(|e| e.id != azione.id);
-                    if d.esiti.len() == ESITI {
-                        d.esiti.remove(0);
-                    }
-                    d.esiti.push(EsitoFile { id: azione.id, nome, frase });
+                    d.esiti.retain(|e| e.id != Some(azione.id));
+                    d.aggiungi_esito(EsitoFile { id: Some(azione.id), nome, frase });
                 }
             }
             NovitaAzioni::RegistroNonSiScrive { .. } => d.nota = carta::NON_SI_SCRIVE,
             NovitaAzioni::RicevutaNonSiLegge(_) => d.nota = carta::RICEVUTA_NON_SI_LEGGE,
-            NovitaAzioni::Verifico(_) => d.verifico = true,
+            NovitaAzioni::Verifico(a) => {
+                d.verifico = true;
+                if a.indietro {
+                    d.indietro.insert(a.id);
+                }
+            }
             NovitaAzioni::Finita { intera } => {
                 drop(d);
                 self.disco_ordine_finito(Some(true), if intera { "" } else { carta::INTERROTTO });
@@ -1260,15 +1384,22 @@ impl Ponte {
                 drop(d);
                 self.disco_ordine_finito(Some(false), carta::non_partita(p));
             }
-            NovitaAzioni::Elenco(_) => {}
+            NovitaAzioni::Elenco(_) | NovitaAzioni::DaAvvisare(_) => {}
         }
     }
 
-    /// Il primo ordine non è più in corso. `toccati`: se era partito, e i suoi file sono stati guardati.
+    /// Il primo ordine non è più in corso. `toccati`: vero se era partito, e di ogni suo file si è detto com'è andata; se no la
+    /// `nota` resta anche fra gli esiti, coi suoi file.
     fn disco_ordine_finito(&self, toccati: Option<bool>, nota: &'static str) {
         {
             let mut d = self.disco.dentro.borrow_mut();
-            d.coda.pop_front();
+            if !d.in_corso {
+                // Una risposta arrivata quando non la si aspettava più.
+                return;
+            }
+            if let Some(o) = d.coda.pop_front().filter(|_| toccati != Some(true)) {
+                d.non_fatto(&o, nota);
+            }
             (d.in_corso, d.riguarda) = (false, 0);
             if !nota.is_empty() {
                 d.nota = nota;
@@ -1277,7 +1408,6 @@ impl Ponte {
                 d.chiedi(Lavoro::Eseguito { toccati });
             }
         }
-        // Quello dopo toglierebbe la nota: la rimette chi legge la pagina negli esiti.
         self.disco_prossimo_ordine();
         self.aggiornamento_segui();
     }
@@ -1393,7 +1523,7 @@ impl Ponte {
 /// La pagina, finché non ci sono le proposte da guardare (Task 8): a che punto è, e che cosa manca.
 fn pagina(d: &Dentro) -> StatoPaginaUi {
     let imposta = Some((carta::IMPOSTA, "Apri Impostazioni"));
-    let guasto = |(frase, sotto): (String, String)| carta::centro(TipoStatoPaginaUi::FuoriServizio, &frase, &sotto, imposta);
+    let guasto = |(frase, sotto): (String, String)| carta::centro(TipoStatoPaginaUi::FuoriServizio, &frase, format!("{sotto} {}", d.nota).trim_end(), imposta);
     let vuoto = |frase: &str, sotto: &str| {
         let verifico = if d.verifico { "Sto cercando un file di un'azione rimasta a metà." } else { "" };
         let sotto: Vec<_> = [sotto, d.nota, verifico].into_iter().filter(|s| !s.is_empty()).collect();
@@ -1436,7 +1566,7 @@ mod tests {
     use crate::agente_disco::processi::prove::{letta, Finti, Parte, LARGO};
     use crate::agente_disco::prove::Banco;
     use crate::ponte::test::{ponte_di_prova_con, Spegni};
-    use disco_protocollo::azioni::{incarico_da_riga, riga_da_evento_azione, EventoAzione, Ordine as OrdineDato};
+    use disco_protocollo::azioni::{incarico_da_riga, riga_da_evento_azione, EventoAzione, Motivo, Ordine as OrdineDato};
     use disco_protocollo::{comando_da_riga, riga_da_evento, Comando, Evento, Gruppo, Nuvola, Scaricato, VoceFile, VERSIONE};
     use std::rc::Rc;
     use std::sync::atomic::{AtomicI64, AtomicU64, AtomicUsize};
@@ -1455,6 +1585,10 @@ mod tests {
         sistemi: Arc<AtomicUsize>,
         /// Su 100 GB.
         liberi: Arc<AtomicU64>,
+        /// La cartella dei dati non si può usare.
+        senza_dati: Arc<AtomicBool>,
+        /// Il prossimo lavoro va in panico.
+        rotto: Arc<AtomicBool>,
         turno: Turno,
         posto: PostoComune,
         p: Rc<Ponte>,
@@ -1482,12 +1616,15 @@ mod tests {
         let (turno, posto) = (Turno::default(), PostoComune::default());
         let (base, dati) = (b.base.clone(), b.dati());
         let (o, s, l) = (ora.clone(), sistemi.clone(), liberi.clone());
+        let (senza_dati, rotto): (Arc<AtomicBool>, Arc<AtomicBool>) = Default::default();
+        let (senza, si_rompe) = (senza_dati.clone(), rotto.clone());
         p.disco_usa(Mezzi {
             sistema: Arc::new(move || {
                 s.fetch_add(1, Ordering::SeqCst);
+                assert!(!si_rompe.load(Ordering::SeqCst), "rotto apposta");
                 Box::new(Banco::su(base.clone()))
             }),
-            dati: Box::new(move |_| Ok(dati.clone())),
+            dati: Box::new(move |_| if senza.load(Ordering::SeqCst) { Err(ErroreDati::NelCloud) } else { Ok(dati.clone()) }),
             programmi: || Some(Vec::new()),
             spazio: Box::new(move |_| Some(Spazio { libero: l.load(Ordering::SeqCst) * GB, totale: 100 * GB })),
             avviatore: finti.clone(),
@@ -1497,7 +1634,7 @@ mod tests {
             pc: Box::new(|| (Some(true), Some(8 * GB))),
             torna: Box::new(move |g, n| drop(manda.send((g, n)))),
         });
-        Scena { arrivi, finti, ora, sistemi, liberi, turno, posto, p, pillola, _spegni: spegni, _t: t, b }
+        Scena { arrivi, finti, ora, sistemi, liberi, senza_dati, rotto, turno, posto, p, pillola, _spegni: spegni, _t: t, b }
     }
 
     /// Acceso, configurato e pronto.
@@ -1521,6 +1658,13 @@ mod tests {
                 if lei {
                     return;
                 }
+            }
+        }
+
+        /// Ciò che è già arrivato.
+        fn fino_a_vuoto(&self) {
+            while let Ok((g, n)) = self.arrivi.recv_timeout(Duration::from_millis(100)) {
+                self.p.disco_arrivato(g, n);
             }
         }
 
@@ -1660,30 +1804,6 @@ mod tests {
             assert!(Instant::now() < entro, "le azioni restano aperte");
         }
         assert_eq!((s.argomenti(), s.stato()), (0, Stato::DaImpostare));
-        // Che cosa se ne dice: mai il nome.
-        let azione = |stato, ora_in: Option<&str>| {
-            serde_json::from_value::<crate::agente_disco::registro::Azione>(serde_json::json!({
-                "id": 1, "quando": 1, "genere": "installer", "da": r"C:\x\segreto.exe", "a": "", "byte": 1, "impronta": "aa",
-                "stato": stato, "ora_in": ora_in, "oraIn": ora_in, "ordine": 1, "voce": 0
-            }))
-            .unwrap()
-        };
-        let voce = |stato, ora_in: Option<&str>| {
-            let mut a = azione(serde_json::json!("fatta"), None);
-            (a.stato, a.ora_in) = (stato, ora_in.map(str::to_owned));
-            s.p.togli_voce(ID_DISCO_RITROVATO);
-            s.p.disco_arrivato(0, Notizia::Sguardo(NovitaAzioni::Cambiata { azione: Box::new(a), evento: None }));
-            s.voce(ID_DISCO_RITROVATO)
-        };
-        let altrove = Some(r"C:\y\segreto.exe");
-        // Riuscita dice sempre dov'è finito il file: non c'è niente da controllare.
-        for (stato, dove) in [(StatoAzione::Fatta, altrove), (StatoAzione::Rimessa, None), (StatoAzione::Rifiutata(Motivo::InUso), None)] {
-            assert_eq!(voce(stato, dove), None, "{stato:?}");
-        }
-        for (stato, dove) in [(StatoAzione::NonSiSa, None), (StatoAzione::Rifiutata(Motivo::Cambiato), altrove), (StatoAzione::Rifiutata(Motivo::EliminatoPerSempre), None)] {
-            let (titolo, dettaglio) = voce(stato, dove).unwrap_or_else(|| panic!("{stato:?}"));
-            assert!(!format!("{titolo}{dettaglio}").contains("segreto"));
-        }
     }
 
     /// F6: il nono modulo va sulla seconda pagina della Griglia.
@@ -2007,8 +2127,8 @@ mod tests {
     #[test]
     fn rimettere_solo_cio_che_si_puo() {
         let s = pronta();
-        s.p.disco_rimetti(7);
-        s.p.disco_rimetti(7);
+        s.p.disco_rimetti(7, r"C:\inventata\foto.bin");
+        s.p.disco_rimetti(7, r"C:\inventata\foto.bin");
         assert_eq!(s.p.disco.dentro.borrow().coda.len(), 1);
         s.fino(|n| matches!(n, Notizia::Azioni(NovitaAzioni::NonPartita(PercheNo::NonSiRimette))));
         assert_eq!((s.argomenti(), occupato(&s)), (0, false));
@@ -2043,6 +2163,321 @@ mod tests {
         assert!(prima.uscita() && !Arc::ptr_eq(&prima, blocca(&s.posto).azioni.as_ref().unwrap()));
     }
 
+    const SPENTO: &str = r#"{"discoConfigurato":true}"#;
+    /// SHA-256 di «prova».
+    const IMPRONTA: &str = "6258a5e0eb772911d4f92be5b5db0e14511edbe01d1d0ddd1d5a2cb9db9a56ba";
+
+    /// Un'azione rimasta a metà, scritta nel registro da una versione che non segna gli avvisi.
+    fn a_meta(b: &Banco, da: &str, a: &str) {
+        let riga = serde_json::json!({
+            "id": 5, "quando": ORA, "genere": "sposta", "da": da, "a": a, "byte": 5, "impronta": IMPRONTA, "stato": "toccata", "toccata": true, "ordine": 5, "voce": 0
+        });
+        std::fs::write(b.dati().join("disco-registro.jsonl"), format!("{riga}\n")).unwrap();
+    }
+
+    fn lascia_detto(b: &Banco, motivo: Motivo, ora_in: Option<String>) {
+        let evento = EventoAzione::Rifiutato { indice: 0, motivo, ora_in, impronta: None, byte: None, perso: false };
+        let riga = disco_protocollo::azioni::riga_da_ricevuta(&disco_protocollo::azioni::Ricevuta { ordine: 5, evento });
+        std::fs::write(b.dati().join(disco_protocollo::azioni::RICEVUTA), format!("{riga}\n")).unwrap();
+    }
+
+    /// isola si apre col modulo spento. Falso = si richiude prima che ciò che si è trovato arrivi.
+    fn apre(b: &Banco, arriva: bool) -> bool {
+        let s = prova_su(Banco::su(b.base.clone()), SPENTO);
+        s.p.avvia_disco();
+        let entro = Instant::now() + LARGO;
+        loop {
+            let finito = blocca(&s.posto).azioni.as_ref().is_some_and(|a| a.uscita());
+            while let Ok((g, n)) = s.arrivi.try_recv() {
+                if arriva {
+                    s.p.disco_arrivato(g, n);
+                }
+            }
+            if finito {
+                break;
+            }
+            assert!(Instant::now() < entro, "lo sguardo non finisce");
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        let voce = s.voce(ID_DISCO_RITROVATO);
+        assert!(!format!("{voce:?}").contains("segreto"));
+        voce.is_some()
+    }
+
+    /// Una volta sola, anche riaprendo; e di nuovo se si viene a sapere altro.
+    #[test]
+    fn ritrovato_si_dice_una_volta() {
+        let b = Banco::nuovo();
+        a_meta(&b, &b.percorso("segreto.bin"), &b.percorso("la/segreto.bin"));
+        assert_eq!([apre(&b, true), apre(&b, true), apre(&b, true)], [true, false, false]);
+        lascia_detto(&b, Motivo::Cambiato, Some(b.percorso("altrove/segreto.bin")));
+        assert_eq!([apre(&b, true), apre(&b, true)], [true, false]);
+    }
+
+    /// isola si chiude prima che la voce arrivi in Coda: torna.
+    #[test]
+    fn ritrovato_non_si_perde() {
+        for (motivo, ora_in) in [(Motivo::EliminatoPerSempre, None), (Motivo::Cambiato, Some("altrove/segreto.bin"))] {
+            let b = Banco::nuovo();
+            a_meta(&b, &b.percorso("segreto.bin"), "");
+            lascia_detto(&b, motivo, ora_in.map(|p| b.percorso(p)));
+            assert_eq!([apre(&b, false), apre(&b, true), apre(&b, true)], [false, true, false], "{motivo:?}");
+        }
+    }
+
+    /// Il registro non si scrive: si avvisa lo stesso, e finché non si può segnare si ripete.
+    #[test]
+    fn ritrovato_col_registro_che_non_si_scrive() {
+        let b = Banco::nuovo();
+        a_meta(&b, &b.percorso("segreto.bin"), "");
+        lascia_detto(&b, Motivo::EliminatoPerSempre, None);
+        let registro = b.dati().join("disco-registro.jsonl");
+        let sola_lettura = |si| {
+            let mut permessi = std::fs::metadata(&registro).unwrap().permissions();
+            permessi.set_readonly(si);
+            std::fs::set_permissions(&registro, permessi).unwrap();
+        };
+        sola_lettura(true);
+        let detti = [apre(&b, true), apre(&b, true)];
+        sola_lettura(false);
+        assert_eq!((detti, apre(&b, true), apre(&b, true)), ([true, true], true, false));
+    }
+
+    /// Un file già guardato si rilegge solo se qualcosa è cambiato, o se non lo si era potuto leggere.
+    #[test]
+    fn gia_guardato_non_si_rilegge() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let s = prova_su(Banco::nuovo(), SPENTO);
+        s.b.cartella("la");
+        let (da, a) = (s.b.percorso("segreto.bin"), s.b.percorso("la/segreto.bin"));
+        for f in [&da, &a] {
+            std::fs::write(f, "prova").unwrap();
+        }
+        a_meta(&s.b, &da, &a);
+        let m = s.p.disco.mezzi.borrow().clone().unwrap();
+        // Quante volte si va a leggere, e come resta.
+        let guarda = || {
+            let (manda, arrivi) = mpsc::channel();
+            let Ok(azioni) = metti_azioni(&m, &s.b.dati(), move |n| drop(manda.send(n))) else { panic!() };
+            azioni.elenco();
+            let mut letti = 0;
+            loop {
+                match arrivi.recv_timeout(LARGO).unwrap() {
+                    NovitaAzioni::Verifico(_) => letti += 1,
+                    NovitaAzioni::Elenco(e) => {
+                        assert!(azioni.chiudi(LARGO));
+                        return (letti, e.unwrap()[0].stato);
+                    }
+                    _ => {}
+                }
+            }
+        };
+        let preso = std::fs::File::options().read(true).share_mode(0).open(&da).unwrap();
+        assert_eq!([guarda(), guarda()], [(1, StatoAzione::NonSiSa); 2], "finché non si legge si riprova");
+        drop(preso);
+        assert_eq!([guarda(), guarda()], [(1, StatoAzione::NonSiSa), (0, StatoAzione::NonSiSa)]);
+        std::fs::remove_file(&a).unwrap();
+        assert_eq!(guarda(), (1, StatoAzione::Rifiutata(Motivo::NonRiuscito)));
+    }
+
+    /// Le voci degli esiti: nome e frase.
+    fn esiti(s: &Scena) -> Vec<(String, String)> {
+        s.p.disco.dentro.borrow().esiti.iter().map(|e| (e.nome.clone(), e.frase.clone())).collect()
+    }
+
+    fn sotto(s: &Scena) -> String {
+        pagina(&s.p.disco.dentro.borrow()).sotto.to_string()
+    }
+
+    fn approva(s: &Scena, chiave: &str) {
+        s.p.disco_risposta(chiave, RispostaDisco::Si { tieni: None });
+        assert_eq!(s.p.disco_conferma(chiave, None), Accolta::Si);
+    }
+
+    /// Il primo non si fa, e il secondo comincia subito: del primo resta scritto quale file e perché.
+    #[test]
+    fn ordine_non_partito_resta_negli_esiti() {
+        let s = pronta();
+        let mut e = s.doppioni(2);
+        e.doppioni[1].file.iter_mut().for_each(|f| f.modificato -= 30 * GIORNO);
+        s.giro(e);
+        let chiave = |giorni| s.p.disco.dentro.borrow().proposte.iter().find(|p| p.file[0].modificato == ORA - giorni * GIORNO).unwrap().chiave.clone();
+        let (prima, seconda) = (chiave(30), chiave(60));
+        s.ora.store(ORA - 30 * GIORNO + 3600, Ordering::SeqCst);
+        let a = s.finti.nuovo();
+        approva(&s, &prima);
+        approva(&s, &seconda);
+        s.fino(|n| matches!(n, Notizia::Ordine(ComeVa::No(_))));
+        s.rifiuta_tutto(&a);
+        let detti = esiti(&s);
+        assert_eq!(detti[0], ("segreto0.bin".into(), carta::CAMBIATA.into()));
+        assert_eq!((detti.len(), detti[1].0.as_str()), (2, "segreto1.bin"));
+    }
+
+    /// Un ordine solo a modulo fermo, in ogni modo in cui si ferma: resta negli esiti, e la pagina lo dice.
+    #[test]
+    fn ordine_a_modulo_fermo_si_legge() {
+        // Le impostazioni spariscono fra il controllo e il sì.
+        let s = pronta();
+        s.giro(s.doppioni(1));
+        std::fs::remove_file(s.b.dati().join("disco.json")).unwrap();
+        approva(&s, &s.chiavi().remove(0));
+        s.fino(|n| matches!(n, Notizia::Ordine(ComeVa::No(_))));
+        assert!(matches!(s.stato(), Stato::Ferma(..)));
+        assert_eq!(esiti(&s).iter().map(|e| e.0.as_str()).collect::<Vec<_>>(), ["segreto0.bin"]);
+        assert!(esiti(&s)[0].1.contains("non ho toccato niente") && sotto(&s).contains(&esiti(&s)[0].1), "{}", sotto(&s));
+        // Una cartella rifiutata dal motore.
+        let b = Banco::nuovo();
+        letta(&b, |c| c.escluse.push(b.cartella("Privata")));
+        let s = prova_su(b, ACCESO);
+        s.p.avvia_disco();
+        s.fino(|n| matches!(n, Notizia::Spazio { .. }));
+        rifiuta_la_cartella(&s);
+        s.p.disco_rimetti(7, r"C:\inventata\foto.bin");
+        s.fino(|n| matches!(n, Notizia::Azioni(NovitaAzioni::NonPartita(_))));
+        assert!(matches!(s.stato(), Stato::Rifiutata(_)));
+        let no = carta::non_partita(PercheNo::NonSiRimette);
+        assert_eq!(esiti(&s), [("foto.bin".into(), no.into())]);
+        assert!(sotto(&s).contains(no), "{}", sotto(&s));
+    }
+
+    fn rifiuta_la_cartella(s: &Scena) {
+        let m = s.comincia();
+        m.dice(&riga_da_evento(&Evento::Errore { codice: Codice::RadiceRifiutata, quale: Some(Quale::Esclusa(0)) }));
+        m.esce();
+        s.fino(|n| matches!(n, Notizia::GiroFinito { .. }));
+    }
+
+    /// Il tempo passa finché l'ordine non è più in corso.
+    #[track_caller]
+    fn finche_occupato(s: &Scena) {
+        let entro = Instant::now() + Duration::from_secs(5);
+        while occupato(s) {
+            assert!(Instant::now() < entro, "in corso per sempre");
+            while let Ok((g, n)) = s.arrivi.try_recv() {
+                s.p.disco_arrivato(g, n);
+            }
+            s.passa();
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    /// Il thread dei lavori non c'è: un «Rimetti» non resta in corso, e si dice.
+    #[test]
+    fn senza_dati_l_ordine_non_resta_in_corso() {
+        for subito in [true, false] {
+            let b = Banco::nuovo();
+            letta(&b, |_| {});
+            let s = prova_su(b, ACCESO);
+            s.senza_dati.store(true, Ordering::SeqCst);
+            s.p.avvia_disco();
+            if !subito {
+                s.fino(|n| matches!(n, Notizia::Stato { stato: Stato::SenzaDati(_), .. }));
+            }
+            s.p.disco_rimetti(7, r"C:\inventata\foto.bin");
+            finche_occupato(&s);
+            s.fino_a_vuoto();
+            assert_eq!(s.stato(), Stato::SenzaDati(ErroreDati::NelCloud));
+            assert_eq!(esiti(&s).iter().map(|e| e.0.as_str()).collect::<Vec<_>>(), ["foto.bin"]);
+            assert!(sotto(&s).contains(&esiti(&s)[0].1), "{}", sotto(&s));
+            // Riprovando non si perde.
+            s.senza_dati.store(false, Ordering::SeqCst);
+            s.p.disco_controlla_ora();
+            s.fino(|n| matches!(n, Notizia::Spazio { .. }));
+            assert_eq!((s.stato(), esiti(&s).len()), (Stato::Pronta, 1));
+        }
+    }
+
+    #[test]
+    fn panico_l_ordine_non_resta_in_corso() {
+        let s = pronta();
+        s.rotto.store(true, Ordering::SeqCst);
+        s.p.disco_rimetti(7, r"C:\inventata\foto.bin");
+        s.p.disco_rimetti(8, r"C:\inventata\altra.bin");
+        finche_occupato(&s);
+        let detti = esiti(&s);
+        assert_eq!(detti.iter().map(|e| e.0.as_str()).collect::<Vec<_>>(), ["foto.bin", "altra.bin"]);
+        assert!(!detti[0].1.contains("non ho toccato"), "del primo non si sa: {}", detti[0].1);
+        assert!(detti[1].1.contains("non ho toccato"), "{}", detti[1].1);
+        s.rotto.store(false, Ordering::SeqCst);
+        s.p.disco_controlla_ora();
+        s.fino(|n| matches!(n, Notizia::Spazio { .. }));
+        assert_eq!(esiti(&s).len(), 2);
+    }
+
+    fn una(stato: StatoAzione, indietro: bool) -> crate::agente_disco::registro::Azione {
+        let mut a: crate::agente_disco::registro::Azione = serde_json::from_value(serde_json::json!({
+            "id": 5, "quando": 1, "genere": "installer", "da": r"C:\x\foto.bin", "a": "", "byte": 5, "impronta": "aa", "stato": "fatta",
+            "oraIn": r"C:\$Recycle.Bin\$Rfoto.bin", "ordine": 5, "voce": 0
+        }))
+        .unwrap();
+        (a.stato, a.indietro) = (stato, indietro);
+        a
+    }
+
+    /// Il processo cade prima di toccare il file: del «Rimetti» si dice che non è riuscito.
+    #[test]
+    fn rimetti_mai_cominciato_si_dice() {
+        let s = pronta();
+        let cambiata = |stato, indietro| Notizia::Azioni(NovitaAzioni::Cambiata { azione: Box::new(una(stato, indietro)), evento: None });
+        let g = s.p.disco.accensione.get();
+        s.p.disco_arrivato(g, cambiata(StatoAzione::Fatta, false));
+        assert_eq!(esiti(&s), [("foto.bin".into(), "Nel Cestino.".into())]);
+        s.p.disco_arrivato(g, cambiata(StatoAzione::Cominciata, true));
+        s.p.disco_arrivato(g, cambiata(StatoAzione::Fatta, false));
+        assert!(esiti(&s).len() == 1 && esiti(&s)[0].1.starts_with("Non l'ho rimesso a posto"), "{:?}", esiti(&s));
+    }
+
+    /// Finché il registro non si scrive non c'è nessun esito, anche se il processo ha detto «fatto».
+    #[test]
+    fn registro_non_scritto_mai_fatta() {
+        let s = pronta();
+        let evento = Some(EventoAzione::Fatto { indice: 0, ora_in: r"C:\$Recycle.Bin\$Rfoto.bin".into(), impronta: "aa".into() });
+        let n = NovitaAzioni::RegistroNonSiScrive { azione: Box::new(una(StatoAzione::Toccata, false)), evento };
+        s.p.disco_arrivato(s.p.disco.accensione.get(), Notizia::Azioni(n));
+        assert_eq!((esiti(&s), s.p.disco.dentro.borrow().nota), (Vec::new(), carta::NON_SI_SCRIVE));
+    }
+
+    /// A modulo fermo le proposte di prima spariscono da ogni parte, e un sì non trova più niente.
+    #[test]
+    fn cartella_rifiutata_toglie_le_proposte() {
+        let b = Banco::nuovo();
+        letta(&b, |c| c.escluse.push(b.cartella("Privata")));
+        let s = prova_su(b, ACCESO);
+        s.p.avvia_disco();
+        s.fino(|n| matches!(n, Notizia::Spazio { .. }));
+        s.giro(s.doppioni(2));
+        let chiavi = s.chiavi();
+        s.passano(GIORNO);
+        rifiuta_la_cartella(&s);
+        assert_eq!((s.chiavi().len(), s.voce(ID_DISCO_PROPOSTE), s.p.risposte_disco().len()), (0, None, 0));
+        assert_eq!(s.p.disco_risposta(&chiavi[0], RispostaDisco::Si { tieni: None }), Accolta::NonCePiu);
+    }
+
+    /// Se non si può ricordare di aver avvisato, solo la carta: la notifica tornerebbe a ogni apertura.
+    #[test]
+    fn spazio_senza_poterlo_ricordare() {
+        let toast = || crate::sistema::notifiche::CHIAMATE_PROVA.with(Cell::get);
+        let s = pronta();
+        let file = s.b.dati().join("disco-giri.json");
+        let _ = std::fs::remove_file(&file);
+        std::fs::create_dir(&file).unwrap();
+        let prima = toast();
+        s.liberi.store(9, Ordering::SeqCst);
+        let guarda = || {
+            s.passano(OGNI_SPAZIO);
+            let m = s.finti.nuovo();
+            s.passa();
+            drop(m);
+            s.fino(|n| matches!(n, Notizia::Spazio { .. }));
+        };
+        guarda();
+        assert_eq!((toast(), s.voce(ID_DISCO_SPAZIO), s.carta().1.as_str()), (prima, None, "Spazio quasi finito"));
+        std::fs::remove_dir(&file).unwrap();
+        guarda();
+        assert_eq!(toast(), prima + 1, "appena si può");
+    }
+
     /// All'uscita le azioni si chiudono, e non se ne avviano altre.
     #[test]
     fn chiuso_il_posto_non_riparte() {
@@ -2059,7 +2494,7 @@ mod tests {
         use crate::attenzione::ID_AGGIORNAMENTO;
         let b = crate::ponte::con_aggiornamento::test::Banco::nuovo();
         b.pronta("3.1.0");
-        b.p.disco.dentro.borrow_mut().coda.push_back(Ordine::Rimetti(1));
+        b.p.disco.dentro.borrow_mut().coda.push_back(Ordine::Rimetti { id: 1, nome: "a".into() });
         b.p.aggiornamento_segui();
         assert_eq!((b.ui().installa_inerte, b.ui().avviso.as_str()), (true, "Disco sta finendo di spostare un file."));
         assert_eq!(b.voce(ID_AGGIORNAMENTO).unwrap().1, ["Note"]);

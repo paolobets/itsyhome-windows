@@ -11,6 +11,7 @@ use std::fs::{self, File};
 use std::io::{self, Write};
 use std::os::windows::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
+use std::time::UNIX_EPOCH;
 
 use casa_core::config::{leggi_riprovando, scrivi_atomico, Extra};
 use disco::impronte::{completa, esadecimale, Lettura};
@@ -92,8 +93,25 @@ pub struct Azione {
     pub ordine: u64,
     #[serde(default)]
     pub voce: u32,
+    /// Ciò di cui la persona è già stata avvisata a modulo spento. Manca nelle righe di prima, e dopo ogni ordine nuovo.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub detto: Option<Saputo>,
+    /// Com'erano i posti quando li si è letti senza capire dov'è il file ([`traccia`]): finché restano così non si rileggono.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub guardata: Option<String>,
     #[serde(flatten)]
     pub extra: Extra,
+}
+
+/// Ciò che si sa di un file: se cambia, un avviso già dato non basta più.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Saputo {
+    stato: StatoAzione,
+    #[serde(default)]
+    ora_in: Option<String>,
+    #[serde(default)]
+    mosso_in: Option<String>,
 }
 
 impl fmt::Debug for Azione {
@@ -109,6 +127,21 @@ impl fmt::Debug for Azione {
 }
 
 impl Azione {
+    fn saputo(&self) -> Saputo {
+        Saputo { stato: self.stato, ora_in: self.ora_in.clone(), mosso_in: self.mosso_in.clone() }
+    }
+
+    /// Se la persona deve andare a vedere, e non gliel'ha ancora detto nessuno.
+    pub fn da_avvisare(&self) -> bool {
+        let da_controllare = match self.stato {
+            StatoAzione::NonSiSa | StatoAzione::Rifiutata(Motivo::EliminatoPerSempre) => true,
+            StatoAzione::Rifiutata(_) => self.ora_in.is_some(),
+            // `ora_in` c'è anche se è riuscita: da solo non vuol dire niente.
+            StatoAzione::Cominciata | StatoAzione::Toccata | StatoAzione::Fatta | StatoAzione::Rimessa => false,
+        };
+        da_controllare && self.detto.as_ref() != Some(&self.saputo())
+    }
+
     /// L'ordine per riportare il file dov'era. `None` se non è altrove, o se non si sa che cosa c'è là.
     pub fn da_rimettere(&self) -> Option<DaRimettere> {
         let ora_in = self.ora_in.clone()?;
@@ -228,6 +261,8 @@ impl Registro {
                 toccata: false,
                 ordine,
                 voce,
+                detto: None,
+                guardata: None,
                 extra: Extra::new(),
             })
             .collect();
@@ -255,7 +290,7 @@ impl Registro {
             .zip(id)
             .map(|(voce, id)| {
                 let a = self.azioni.iter().find(|a| a.id == *id).filter(|a| a.da_rimettere().is_some())?;
-                Some(Azione { stato: StatoAzione::Cominciata, mosso_in: None, indietro: true, toccata: false, ordine, voce, ..a.clone() })
+                Some(Azione { stato: StatoAzione::Cominciata, mosso_in: None, indietro: true, toccata: false, ordine, voce, detto: None, guardata: None, ..a.clone() })
             })
             .collect::<Option<Vec<_>>>()
             .ok_or(io::ErrorKind::InvalidInput)?;
@@ -346,10 +381,33 @@ impl Registro {
         self.cambia(a)
     }
 
+    /// Segna che la persona è stata avvisata di ciò che si vedeva in `vista`. Se intanto è cambiato non segna niente.
+    pub fn avvisata(&mut self, vista: &Azione) -> io::Result<()> {
+        let Some(a) = self.azioni.iter().find(|a| a.id == vista.id && a.saputo() == vista.saputo()).cloned() else { return Ok(()) };
+        self.annota(Azione { detto: Some(a.saputo()), ..a })
+    }
+
+    /// Segna che il file di un'azione [`StatoAzione::NonSiSa`] si è guardato senza capire, coi posti in questo stato.
+    pub fn guardata(&mut self, id: u64, traccia: String) -> io::Result<()> {
+        let Some(a) = self.azioni.iter().find(|a| a.id == id && a.stato == StatoAzione::NonSiSa).cloned() else { return Ok(()) };
+        self.annota(Azione { guardata: Some(traccia), ..a })
+    }
+
+    /// Da qui in poi non scrive più sul disco: serve a sapere come sarebbe, quando il registro non si scrive.
+    pub fn solo_in_memoria(mut self) -> Self {
+        self.accoda = Box::new(|_, _| Ok(()));
+        self
+    }
+
     /// Finché non è sul disco non vale nemmeno qui: il registro si riapre a ogni ordine, e direbbe un'altra cosa.
     fn cambia(&mut self, mut a: Azione) -> io::Result<()> {
         a.indietro &= a.stato.senza_esito();
         a.mosso_in = a.mosso_in.filter(|_| a.stato.senza_esito());
+        a.guardata = None;
+        self.annota(a)
+    }
+
+    fn annota(&mut self, a: Azione) -> io::Result<()> {
         self.aggiungi(std::slice::from_ref(&a))?;
         self.metti(a);
         Ok(())
@@ -455,25 +513,56 @@ pub enum Dove {
 ///
 /// Legge tutto il file: va chiamata fuori dal thread dell'interfaccia, e mai con un processo delle azioni avviato da isola
 /// ancora in corso.
-pub fn guarda(a: &Azione, s: &dyn Sistema, c: &dyn Controllo) -> Option<Dove> {
-    let altrove = if a.indietro { a.ora_in.as_deref()? } else { &a.a };
-    // Da dove parte e dove arriva questa mossa.
-    let (partenza, arrivo) = if a.indietro { (altrove, a.da.as_str()) } else { (a.da.as_str(), altrove) };
+///
+/// Insieme dice se si è potuto guardare davvero: falso se un posto non si legge o qualcuno lo tiene, e allora si può riprovare.
+pub fn guarda(a: &Azione, s: &dyn Sistema, c: &dyn Controllo) -> (Option<Dove>, bool) {
+    let Some((partenza, arrivo)) = posti(a) else { return (None, true) };
     let (fermo, mosso) = if a.indietro { (Dove::Altrove, Dove::AlSuoPosto) } else { (Dove::AlSuoPosto, Dove::Altrove) };
-    let arrivo = a.mosso_in.as_deref().unwrap_or(arrivo);
     let qui = cerca(partenza, a, s, c);
     if !a.toccata {
-        return (qui == Trovata::Si).then_some(fermo);
+        return ((qui == Trovata::Si).then_some(fermo), qui != Trovata::NonSiSa);
     }
     if a.impronta.is_empty() {
-        return None;
+        return (None, true);
     }
     let la = if arrivo.is_empty() { Trovata::Niente } else { cerca(arrivo, a, s, c) };
-    match (qui, la) {
+    let dove = match (&qui, &la) {
         (Trovata::Si, Trovata::Niente | Trovata::Altro) => Some(fermo),
         (Trovata::Niente, Trovata::Si) => Some(mosso),
         _ => None,
+    };
+    (dove, qui != Trovata::NonSiSa && la != Trovata::NonSiSa)
+}
+
+/// Da dove parte e dove arriva questa mossa. `None` = non è scritto da dove.
+fn posti(a: &Azione) -> Option<(&str, &str)> {
+    let (partenza, arrivo) = if a.indietro { (a.ora_in.as_deref()?, a.da.as_str()) } else { (a.da.as_str(), a.a.as_str()) };
+    Some((partenza, a.mosso_in.as_deref().unwrap_or(arrivo)))
+}
+
+/// Che cosa c'è nei posti di un'azione, senza leggere i file: dimensioni e date. `None` = non si riesce a saperlo.
+pub fn traccia(a: &Azione, s: &dyn Sistema) -> Option<String> {
+    let uno = |percorso: &str| {
+        let p = Path::new(percorso);
+        if percorso.is_empty() || manca(p, s)? {
+            return Some("-".into());
+        }
+        let m = fs::symlink_metadata(p).ok()?;
+        let data = m.modified().ok()?.duration_since(UNIX_EPOCH).ok()?;
+        Some(format!("{}:{}", m.len(), data.as_nanos()))
+    };
+    let (partenza, arrivo) = posti(a)?;
+    Some(format!("{} {}", uno(partenza)?, uno(arrivo)?))
+}
+
+/// Se lì non c'è niente. `None` = non si sa, o è un posto dove non si va a guardare.
+fn manca(p: &Path, s: &dyn Sistema) -> Option<bool> {
+    let l = s.luoghi();
+    // Mai un percorso in rete: il registro è un file, e chiunque lo può scrivere.
+    if componenti(p).is_none() || !p.ancestors().last().is_some_and(l.fissa) {
+        return None;
     }
+    (l.esiste)(p).ok().map(|c_e| !c_e)
 }
 
 #[derive(PartialEq, Eq)]
@@ -487,29 +576,29 @@ enum Trovata {
 
 /// Se lì c'è il file dell'azione. Senza impronta basta la dimensione.
 fn cerca(percorso: &str, a: &Azione, s: &dyn Sistema, c: &dyn Controllo) -> Trovata {
-    let l = s.luoghi();
     let p = Path::new(percorso);
-    // Mai un percorso in rete: il registro è un file, e chiunque lo può scrivere.
-    if componenti(p).is_none() || !p.ancestors().last().is_some_and(l.fissa) {
-        return Trovata::NonSiSa;
-    }
-    match (l.esiste)(p) {
-        Ok(true) => {}
-        Ok(false) => return Trovata::Niente,
-        Err(_) => return Trovata::NonSiSa,
+    match manca(p, s) {
+        Some(false) => {}
+        Some(true) => return Trovata::Niente,
+        None => return Trovata::NonSiSa,
     }
     let Ok(m) = fs::symlink_metadata(p) else { return Trovata::NonSiSa };
     if !m.is_file() || m.len() != a.byte {
         return Trovata::Altro;
     }
     let Ok(modificato) = m.modified() else { return Trovata::NonSiSa };
+    // Un processo delle azioni rimasto da prima finisce il file che ha in mano, e lo tiene aperto. Si guarda anche prima di
+    // leggere: di un file preso si leggerebbe tutto per niente, a ogni apertura.
+    let preso = || File::options().read(true).share_mode(0).open(p).is_err();
+    if preso() {
+        return Trovata::NonSiSa;
+    }
     let t = Trovato { percorso: p.to_owned(), byte: a.byte, modificato, nuvola: Nuvola::No, nascosto: false };
     let Lettura::Fatta(i) = completa(&t, c) else { return Trovata::NonSiSa };
     if !a.impronta.is_empty() && esadecimale(&i) != a.impronta {
         return Trovata::Altro;
     }
-    // Un processo delle azioni rimasto da prima finisce il file che ha in mano, e lo tiene aperto.
-    if File::options().read(true).share_mode(0).open(p).is_err() {
+    if preso() {
         return Trovata::NonSiSa;
     }
     Trovata::Si
@@ -535,6 +624,49 @@ mod tests {
 
     fn nuova(da: &str, a: &str) -> Nuova {
         Nuova { genere: if a.is_empty() { Genere::Doppioni } else { Genere::Sposta }, da: da.into(), a: a.into(), byte: 5, impronta: IMPRONTA.into() }
+    }
+
+    /// Le righe di prima non hanno i campi degli avvisi, e restano leggibili. Dopo un avviso si avvisa solo se cambia ciò che
+    /// si sa, e un ordine nuovo ricomincia da capo.
+    #[test]
+    fn avvisata_finche_non_cambia() {
+        let b = Banco::nuovo();
+        let mut r = apri(&b);
+        let id = r.comincia(vec![nuova(r"C:\a", "")], ORA).unwrap()[0];
+        assert!(!testo(&b).contains("detto") && !testo(&b).contains("guardata"));
+        let come = |b: &Banco| apri(b).azioni()[0].clone();
+        assert!(come(&b).da_avvisare(), "rimasta a metà");
+        let mut r = apri(&b);
+        r.avvisata(&come(&b)).unwrap();
+        assert!(!come(&b).da_avvisare());
+        // Chi arriva con ciò che si sapeva prima non segna niente.
+        let prima = come(&b);
+        let conta = testo(&b).lines().count();
+        r.avvisata(&Azione { stato: StatoAzione::Fatta, ..prima.clone() }).unwrap();
+        assert_eq!(testo(&b).lines().count(), conta);
+        for (stato, ora_in, avvisa) in [
+            (StatoAzione::Fatta, Some(CESTINATO), false),
+            (StatoAzione::Rimessa, None, false),
+            (StatoAzione::Rifiutata(Motivo::InUso), None, false),
+            (StatoAzione::Rifiutata(Motivo::Cambiato), Some(CESTINATO), true),
+            (StatoAzione::Rifiutata(Motivo::EliminatoPerSempre), None, true),
+            (StatoAzione::NonSiSa, Some(CESTINATO), true),
+        ] {
+            assert_eq!(Azione { stato, ora_in: ora_in.map(Into::into), ..prima.clone() }.da_avvisare(), avvisa, "{stato:?}");
+        }
+        assert!(Azione { mosso_in: Some(CESTINATO.into()), ..prima }.da_avvisare(), "si sa un posto in più");
+        // Un «Rimetti» rimasto a metà due volte sono due cose diverse.
+        let mut r = apri(&b);
+        r.cambia(Azione { stato: StatoAzione::Fatta, ora_in: Some(CESTINATO.into()), ..come(&b) }).unwrap();
+        for _ in 0..2 {
+            r.comincia_a_rimettere(&[id]).unwrap();
+            r = apri(&b);
+            assert!(r.azioni()[0].da_avvisare());
+            let vista = r.azioni()[0].clone();
+            r.avvisata(&vista).unwrap();
+            assert!(!come(&b).da_avvisare());
+            r.cambia(Azione { stato: StatoAzione::Fatta, ..come(&b) }).unwrap();
+        }
     }
 
     fn apri(b: &Banco) -> Registro {
@@ -663,7 +795,7 @@ mod tests {
             // Isola si è fermata lì; alla riapertura non si sa.
             let mut r = apri(&b);
             assert_eq!(r.azioni()[0].stato, StatoAzione::NonSiSa);
-            let dove = guarda(&r.azioni()[0], &b, &Sempre);
+            let dove = guarda(&r.azioni()[0], &b, &Sempre).0;
             if let Some(dove) = dove {
                 r.verificata(id, dove).unwrap();
             }
@@ -685,18 +817,18 @@ mod tests {
         let mut r = apri(&b);
         r.comincia(vec![nuova(&qui, "")], ORA).unwrap();
         let a = Azione { toccata: true, ..r.azioni()[0].clone() };
-        assert_eq!(guarda(&a, &b, &Sempre), Some(Dove::AlSuoPosto));
-        assert_eq!(guarda(&Azione { impronta: String::new(), ..a.clone() }, &b, &Sempre), None);
+        assert_eq!(guarda(&a, &b, &Sempre).0, Some(Dove::AlSuoPosto));
+        assert_eq!(guarda(&Azione { impronta: String::new(), ..a.clone() }, &b, &Sempre).0, None);
         for in_rete in [r"R:\f.txt", r"\\server\f.txt", "f.txt"] {
-            assert_eq!(guarda(&Azione { a: in_rete.into(), ..a.clone() }, &b, &Sempre), None);
+            assert_eq!(guarda(&Azione { a: in_rete.into(), ..a.clone() }, &b, &Sempre).0, None);
         }
         // Un processo delle azioni ce l'ha ancora in mano.
         let tenuto = File::options().read(true).share_mode(1).open(&qui).unwrap();
-        assert_eq!(guarda(&a, &b, &Sempre), None);
+        assert_eq!(guarda(&a, &b, &Sempre).0, None);
         drop(tenuto);
         // Nel Cestino il nome lo sceglie Windows: se non è al suo posto non si sa dov'è.
         fs::remove_file(&qui).unwrap();
-        assert_eq!(guarda(&a, &b, &Sempre), None);
+        assert_eq!(guarda(&a, &b, &Sempre).0, None);
     }
 
     #[test]
@@ -757,10 +889,10 @@ mod tests {
             r.comincia_a_rimettere(&[id]).unwrap();
             fs::write(b.percorso(nome), "prova").unwrap();
             // Senza il permesso di toccarlo, è ancora dov'era finito; se è in `da`, non ce l'ha riportato isola.
-            assert_eq!(guarda(apri(&b).azioni().last().unwrap(), &b, &Sempre), resta.then_some(Dove::Altrove));
+            assert_eq!(guarda(apri(&b).azioni().last().unwrap(), &b, &Sempre).0, resta.then_some(Dove::Altrove));
             r.esito(id, &COMINCIO).unwrap();
             let mut r = apri(&b);
-            let dove = guarda(r.azioni().last().unwrap(), &b, &Sempre).unwrap();
+            let dove = guarda(r.azioni().last().unwrap(), &b, &Sempre).0.unwrap();
             r.verificata(id, dove).unwrap();
             let a = r.azioni().last().unwrap();
             assert_eq!((a.stato, a.ora_in.is_some(), a.indietro), (stato, resta, false));
@@ -783,7 +915,7 @@ mod tests {
         r.esito(id[0], &comincio).unwrap();
         let ultima: Azione = serde_json::from_str(testo(&b).lines().last().unwrap()).unwrap();
         assert_eq!((ultima.id, ultima.stato, ultima.toccata, ultima.impronta.as_str()), (id[0], StatoAzione::Toccata, true, IMPRONTA));
-        let guarda_tutte = |r: &Registro| r.azioni().iter().map(|a| guarda(a, &b, &Sempre)).collect::<Vec<_>>();
+        let guarda_tutte = |r: &Registro| r.azioni().iter().map(|a| guarda(a, &b, &Sempre).0).collect::<Vec<_>>();
         assert_eq!(guarda_tutte(&apri(&b)), [Some(Dove::AlSuoPosto); 2]);
         fs::write(&qui, "altro").unwrap();
         assert_eq!(guarda_tutte(&apri(&b))[0], None, "con l'impronta si vede che è un altro");
@@ -861,7 +993,7 @@ mod tests {
             if guasti == 2 {
                 for id in &id {
                     let a = r.azioni().iter().find(|a| a.id == *id).unwrap();
-                    let dove = guarda(a, &b, &Sempre).unwrap();
+                    let dove = guarda(a, &b, &Sempre).0.unwrap();
                     r.verificata(*id, dove).unwrap();
                 }
             }
@@ -1011,7 +1143,7 @@ mod tests {
             let mut r = apri(&b);
             let a = r.azioni()[0].clone();
             assert_eq!((a.stato, a.mosso_in.as_ref(), a.da_rimettere()), (StatoAzione::NonSiSa, Some(arrivo), None));
-            let dove = guarda(&a, &b, &Sempre);
+            let dove = guarda(&a, &b, &Sempre).0;
             assert_eq!(dove.is_some(), atteso.is_some(), "{indietro} {contenuto:?}");
             if let (Some(dove), Some((stato, ora_in))) = (dove, atteso) {
                 r.verificata(id, dove).unwrap();

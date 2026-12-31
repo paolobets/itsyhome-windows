@@ -29,7 +29,7 @@ use disco_protocollo::azioni::{evento_azione_da_riga, riga_da_incarico, riga_da_
 use disco_protocollo::{Codice, Richiesta, RIGA_MASSIMA, VERSIONE};
 
 use super::processi::{blocca, filo, prossima, Avviatore, Chi, FinoAllUscita, NonParte, Turno, Vivo, RIGA_DEL_FIGLIO};
-use super::registro::{guarda, leggi_ricevuta, ripetuto, togli_ricevuta, Azione, Dove, Genere, Nuova, Registro, StatoAzione};
+use super::registro::{guarda, leggi_ricevuta, ripetuto, togli_ricevuta, traccia, Azione, Dove, Genere, Nuova, Registro, StatoAzione};
 use super::Sistema;
 
 /// Ogni quanto si ritenta ciò che è rimasto: un processo di prima ancora vivo, un esito da scrivere.
@@ -81,6 +81,8 @@ impl From<NonParte> for PercheNo {
 pub enum NovitaAzioni {
     /// La risposta a [`Azioni::elenco`]. `None` = il registro non si legge.
     Elenco(Option<Vec<Azione>>),
+    /// La risposta a [`Azioni::da_avvisare`].
+    DaAvvisare(Vec<Azione>),
     /// Com'è adesso un'azione. `evento` è ciò che ha detto il processo, con tutto ciò che il registro non tiene: il motivo di
     /// un file di cui non si sa più niente, o che si è perso un altro file. `None` = l'ha capito isola.
     Cambiata { azione: Box<Azione>, evento: Option<EventoAzione> },
@@ -110,6 +112,8 @@ enum Arrivo {
     // Da isola.
     Fai(Cosa),
     Elenco,
+    DaAvvisare,
+    Avvisate(Vec<Azione>),
     Ferma,
     Chiudi,
     // Dal processo.
@@ -201,7 +205,7 @@ impl Azioni {
 
     /// Un ordine per volta: di uno rifiutato qui non arriva nessuna novità.
     fn chiedi(&self, cosa: Cosa) -> Result<(), NonParte> {
-        if self.smetti.load(Ordering::SeqCst) {
+        if self.smetti.load(Ordering::SeqCst) || self.uscita() {
             return Err(NonParte::Chiuso);
         }
         if self.occupata.swap(true, Ordering::SeqCst) {
@@ -210,14 +214,26 @@ impl Azioni {
         self.invio.send(Arrivo::Fai(cosa)).map_err(|_| NonParte::Chiuso)
     }
 
-    /// Se un ordine accettato non è ancora finito.
+    /// Se un ordine accettato non è ancora finito. Senza il suo thread non finirebbe mai.
     pub fn occupata(&self) -> bool {
-        self.occupata.load(Ordering::SeqCst)
+        self.occupata.load(Ordering::SeqCst) && !self.uscita()
     }
 
     /// Chiede tutte le azioni del registro: arrivano con [`NovitaAzioni::Elenco`].
     pub fn elenco(&self) {
         let _ = self.invio.send(Arrivo::Elenco);
+    }
+
+    /// Chiede le azioni di cui la persona non sa ancora niente e dovrebbe: arrivano con [`NovitaAzioni::DaAvvisare`], dopo che
+    /// si è guardato com'è finito ciò che era a metà. Solo senza ordini in corso.
+    pub fn da_avvisare(&self) {
+        let _ = self.invio.send(Arrivo::DaAvvisare);
+    }
+
+    /// La persona è stata avvisata di queste: finché non cambia ciò che se ne sa non tornano in [`da_avvisare`](Self::da_avvisare).
+    /// Se il registro non si scrive tornano. Solo senza ordini in corso.
+    pub fn avvisate(&self, azioni: Vec<Azione>) {
+        let _ = self.invio.send(Arrivo::Avvisate(azioni));
     }
 
     /// Il suo thread non c'è più.
@@ -272,6 +288,17 @@ struct Attore {
 
 impl Attore {
     fn lavora(mut self) {
+        self.finche_serve();
+        // Un ordine arrivato mentre si chiudeva: chi l'ha dato deve sapere che non si fa.
+        while let Ok(arrivo) = self.arrivi.try_recv() {
+            if matches!(arrivo, Arrivo::Fai(_)) {
+                self.occupata.store(false, Ordering::SeqCst);
+                (self.dille)(NovitaAzioni::NonPartita(PercheNo::Fermato));
+            }
+        }
+    }
+
+    fn finche_serve(&mut self) {
         self.riguarda();
         while !self.smetti.load(Ordering::SeqCst) {
             // Se non è rimasto niente si dorme.
@@ -286,6 +313,8 @@ impl Attore {
                     (self.dille)(com_e_finita);
                 }
                 Ok(Arrivo::Elenco) => self.elenco(),
+                Ok(Arrivo::DaAvvisare) => (self.dille)(NovitaAzioni::DaAvvisare(self.da_avvisare().unwrap_or_default())),
+                Ok(Arrivo::Avvisate(azioni)) => self.avvisate(&azioni),
                 Err(RecvTimeoutError::Timeout) => self.riguarda(),
                 Ok(Arrivo::Chiudi) | Err(RecvTimeoutError::Disconnected) => return,
                 // Non c'è niente da fermare, e nessun processo che parli.
@@ -300,6 +329,32 @@ impl Attore {
 
     fn elenco(&self) {
         (self.dille)(NovitaAzioni::Elenco(self.apri().ok().map(|r| r.azioni().to_vec())));
+    }
+
+    /// Conta anche ciò che si sa e non si è riusciti a scrivere. Con un processo delle azioni ancora vivo non si sa niente.
+    fn da_avvisare(&self) -> io::Result<Vec<Azione>> {
+        let r = self.apri()?;
+        if !r.azioni().iter().any(Azione::da_avvisare) && !self.dati.join(RICEVUTA).exists() {
+            return Ok(Vec::new());
+        }
+        let _blocco = Blocco::delle_azioni(&self.dati).map_err(|_| io::ErrorKind::Other)?;
+        let mut r = r.solo_in_memoria();
+        let _ = r.dalla_ricevuta(&leggi_ricevuta(&self.dati)?.unwrap_or_default()).1;
+        for (id, dove) in &self.guardate {
+            if let Some(dove) = dove {
+                let _ = r.verificata(*id, *dove);
+            }
+        }
+        Ok(r.azioni().iter().filter(|a| a.da_avvisare()).cloned().collect())
+    }
+
+    fn avvisate(&self, azioni: &[Azione]) {
+        let Ok(mut r) = self.apri() else { return };
+        for a in azioni {
+            if self.insisti(|| r.avvisata(a)).is_err() {
+                return;
+            }
+        }
     }
 
     fn riguarda(&mut self) {
@@ -324,16 +379,23 @@ impl Attore {
             let gia = self.guardate.get(&a.id).copied();
             let dove = match gia {
                 Some(dove) => dove,
+                // Guardato in un'altra apertura, e da allora non è cambiato niente: non si rilegge.
+                None if a.guardata.is_some() && a.guardata == traccia(&a, &*self.sistema) => None,
                 None => {
                     (self.dille)(NovitaAzioni::Verifico(Box::new(a.clone())));
-                    let dove = guarda(&a, &*self.sistema, &Finche(self.smetti.clone()));
+                    let com_era = traccia(&a, &*self.sistema);
+                    let (dove, si_legge) = guarda(&a, &*self.sistema, &Finche(self.smetti.clone()));
                     if self.smetti.load(Ordering::SeqCst) {
                         return Err(io::ErrorKind::Interrupted.into());
                     }
-                    self.guardate.insert(a.id, dove);
+                    if let Some(t) = com_era.filter(|_| dove.is_none() && si_legge) {
+                        // Se non si scrive, alla prossima apertura si rilegge.
+                        let _ = r.guardata(a.id, t);
+                    }
                     dove
                 }
             };
+            self.guardate.insert(a.id, dove);
             match dove.map(|dove| r.verificata(a.id, dove)) {
                 Some(Ok(())) => {
                     self.guardate.insert(a.id, None);
@@ -504,7 +566,7 @@ impl Attore {
                 Ok(Arrivo::Detto(EventoAzione::Pronto { versione: VERSIONE })) if vivo.aperto() => return Ok(()),
                 Ok(Arrivo::Elenco) => self.elenco(),
                 Ok(Arrivo::Ferma | Arrivo::Chiudi) => return Err(PercheNo::Fermato),
-                Ok(Arrivo::Fai(_)) => {}
+                Ok(Arrivo::Fai(_) | Arrivo::DaAvvisare | Arrivo::Avvisate(_)) => {}
                 Ok(Arrivo::Zitto) => {
                     // Chi aspetta la fine la deve trovare ancora.
                     let _ = self.manda.send(Arrivo::Zitto);
@@ -540,7 +602,7 @@ impl Attore {
                 }
                 Ok(Arrivo::Elenco) => (self.dille)(NovitaAzioni::Elenco(Some(r.azioni().to_vec()))),
                 Ok(Arrivo::Ferma | Arrivo::Chiudi | Arrivo::Storto) => vivo.chiudi_stdin(),
-                Ok(Arrivo::Fai(_)) => {}
+                Ok(Arrivo::Fai(_) | Arrivo::DaAvvisare | Arrivo::Avvisate(_)) => {}
                 Ok(Arrivo::Zitto) | Err(_) => return intera,
             }
         }
@@ -831,6 +893,26 @@ mod tests {
         a.esce();
         assert_eq!(s.novita.prossima(), NovitaAzioni::NonPartita(PercheNo::Registro));
         s.sola_lettura(false);
+    }
+
+    /// Chiuse mentre l'ordine aspetta ancora: non restano occupate, e lo dicono.
+    #[test]
+    fn chiuse_prima_di_cominciare_non_restano_occupate() {
+        let dati = tempfile::tempdir().unwrap();
+        let (al_novita, novita) = Novita::nuove();
+        let (via, aspetta) = mpsc::channel::<()>();
+        let sistema = move || {
+            aspetta.recv().unwrap();
+            Box::new(Banco::nuovo()) as Box<dyn Sistema>
+        };
+        let m = Mezzi { dati: dati.path().to_owned(), sistema: Box::new(sistema), avviatore: Arc::new(Finti::default()), turno: Turno::default(), adesso: || ORA, riprova: RIPROVA, insisti: Duration::ZERO };
+        let azioni = Azioni::avvia(m, al_novita).unwrap();
+        azioni.rimetti(vec![1], super::super::richiesta(vec![])).unwrap();
+        assert!(!azioni.chiudi(Duration::ZERO) && azioni.occupata());
+        via.send(()).unwrap();
+        assert!(azioni.chiudi(LARGO));
+        assert!(!azioni.occupata(), "«Installa» aspetterebbe per sempre");
+        assert_eq!(novita.prossima(), NovitaAzioni::NonPartita(PercheNo::Fermato));
     }
 
     #[test]

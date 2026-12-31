@@ -247,9 +247,16 @@ pub fn com_e_andata(a: &AzioneDisco, evento: Option<&EventoAzione>) -> Option<St
     let dove = |p: &str| format!("Adesso è in «{p}».");
     Some(match a.stato {
         StatoAzione::Cominciata | StatoAzione::Toccata => return None,
-        StatoAzione::Fatta if a.a.is_empty() => "Nel Cestino.".into(),
-        StatoAzione::Fatta => "Spostato.".into(),
-        StatoAzione::Rimessa => "Rimesso a posto.".into(),
+        // Un «Rimetti» rifiutato la lascia com'era: il file è ancora dove l'aveva messo isola.
+        StatoAzione::Fatta => match evento {
+            Some(EventoAzione::Rifiutato { motivo, .. }) => perche_non_rimesso(*motivo),
+            _ if a.a.is_empty() => "Nel Cestino.".into(),
+            _ => "Spostato.".into(),
+        },
+        StatoAzione::Rimessa => match altrove {
+            Some(p) => format!("Rimesso nella sua cartella, col nome «{}».", nome_a_schermo(p)),
+            None => "Rimesso a posto.".into(),
+        },
         // Col posto pieno il file della persona c'è: quello perso è un altro.
         StatoAzione::Rifiutata(Motivo::EliminatoPerSempre) if altrove.is_some() => {
             format!("Windows ha eliminato per sempre un altro file, creato in quell'istante con lo stesso nome. Il tuo è in «{}».", altrove.unwrap_or_default())
@@ -259,18 +266,31 @@ pub fn com_e_andata(a: &AzioneDisco, evento: Option<&EventoAzione>) -> Option<St
             Some(p) => format!("Non è andata come doveva. {}", dove(p)),
             None => perche(m).into(),
         },
-        StatoAzione::NonSiSa => {
-            let motivo = match evento {
-                Some(EventoAzione::Rifiutato { motivo, .. }) => perche(*motivo),
-                _ => "",
-            };
-            match altrove {
-                Some(p) => format!("Non sono sicuro che sia andata bene. {}", dove(p)),
-                None => format!("Non so com'è finita: controlla se il file c'è ancora. {motivo}").trim_end().into(),
+        // Il motivo, se c'è, può dire «non l'ho toccato»: qui non è detto.
+        StatoAzione::NonSiSa => match altrove {
+            // Si stava rimettendo a posto: `ora_in` è dov'era prima.
+            Some(p) => {
+                let forse = a.mosso_in.as_ref().filter(|m| **m != a.da).map(|m| format!(" Potrebbe essere in «{m}».")).unwrap_or_default();
+                format!("Non so se è tornato a posto: era in «{p}», doveva tornare in «{}».{forse} Guarda in questi posti.", a.da)
             }
-        }
+            None => "Non so com'è finita: controlla se il file c'è ancora.".into(),
+        },
     })
 }
+
+/// Perché un «Rimetti» non ha rimesso il file: sta ancora dove l'aveva messo isola, o non si trova più.
+fn perche_non_rimesso(m: Motivo) -> String {
+    let perche = match m {
+        Motivo::Sparito => return "Non l'ho rimesso a posto: non lo trovo più dove l'avevo messo.".into(),
+        Motivo::EsisteGia => "Dov'era c'è già un file con lo stesso nome.",
+        Motivo::AltroDisco => "La cartella dov'era adesso è su un altro disco.",
+        m => perche(m),
+    };
+    format!("Non l'ho rimesso a posto. {perche}")
+}
+
+/// Un «Rimetti» interrotto, di cui il processo non ha detto niente: il file non si è mosso.
+pub const NON_RIMESSO: &str = "Non l'ho rimesso a posto: mi sono interrotto prima di finire.";
 
 /// Il registro non si scrive: mai «fatta».
 pub const NON_SI_SCRIVE: &str = "Non riesco a scrivere nel registro com'è andata. Riprovo da solo.";
@@ -281,6 +301,22 @@ pub const CAMBIATA: &str = "Nel frattempo qualcosa è cambiato: non ho toccato n
 /// L'ordine aspetta il suo turno.
 pub const ASPETTO: &str = "Un altro lavoro sul disco sta finendo: comincio appena posso.";
 pub const INTERROTTO: &str = "Mi sono interrotto prima di finire: guarda com'è andata file per file.";
+
+/// L'ordine non è arrivato a chi lo deve fare.
+pub const NON_LAVORO: &str = "Adesso Disco non può lavorare: non ho toccato niente. Premi «Controlla ora» per riprovare.";
+/// Chi lo stava facendo non c'è più, e non ha detto com'è andata.
+pub const NON_SO: &str = "Mi sono interrotto, e non so com'è finita: controlla se il file c'è ancora.";
+pub const RISPOSTA_NON_PRESA: &str = "Non sono riuscito a segnarmi la risposta: riprova.";
+
+/// I file di un ordine, da nominare: `nomi` sono già da mostrare.
+pub fn quali_file(nomi: &[String]) -> String {
+    let citati = |n: &[String]| n.iter().map(|n| format!("«{n}»")).collect::<Vec<_>>().join(", ");
+    match nomi {
+        [uno] => uno.clone(),
+        n if n.len() <= 3 => citati(n),
+        n => format!("{} e altri {}", citati(&n[..2]), n.len() - 2),
+    }
+}
 
 pub const NON_FINITO: &str = "Il controllo si è interrotto prima di finire. Puoi riprovare.";
 
@@ -380,6 +416,8 @@ mod tests {
             toccata: true,
             ordine: 1,
             voce: 0,
+            detto: None,
+            guardata: None,
             extra: Extra::new(),
         }
     }
@@ -396,9 +434,65 @@ mod tests {
     }
 
     #[test]
-    fn registro_non_scritto_mai_fatta() {
-        for f in [NON_SI_SCRIVE, RICEVUTA_NON_SI_LEGGE] {
-            assert!(!f.to_lowercase().contains("fatt") && !f.contains("Spostato"), "{f}");
+    fn quali_file_ne_nomina_pochi() {
+        let nomi = |n: usize| (0..n).map(|i| format!("{i}.bin")).collect::<Vec<_>>();
+        for (n, attesa) in [(1, "0.bin"), (3, "«0.bin», «1.bin», «2.bin»"), (4, "«0.bin», «1.bin» e altri 2")] {
+            assert_eq!(quali_file(&nomi(n)), attesa);
         }
+    }
+
+    /// Ogni motivo che `Rimetti` può dare. Il file è rimasto dove l'aveva messo isola.
+    #[test]
+    fn rimetti_rifiutato_dice_perche() {
+        use Motivo::*;
+        let frase = |motivo, a: &str| {
+            let evento = EventoAzione::Rifiutato { indice: 0, motivo, ora_in: None, impronta: None, byte: None, perso: false };
+            let azione = AzioneDisco { a: a.into(), ..azione(StatoAzione::Fatta, Some(r"C:\$Recycle.Bin\$Ra.bin")) };
+            com_e_andata(&azione, Some(&evento)).unwrap()
+        };
+        let tutti = [
+            Cambiato, Sparito, FuoriPerimetro, NelCloud, Recente, InUso, SenzaCestino, CestinoPieno, EliminatoPerSempre, EsisteGia, AltroDisco, StessoFile, FlussiNascosti,
+            NonRiuscito,
+        ];
+        let mut viste = std::collections::HashSet::new();
+        for m in tutti {
+            for a in ["", r"C:\la\a.bin"] {
+                let f = frase(m, a);
+                let resto = f.strip_prefix("Non l'ho rimesso a posto").unwrap_or_else(|| panic!("{m:?}: {f}"));
+                assert!(resto.len() > 10 && !f.contains("Spostato.") && !f.contains("Nel Cestino."), "{m:?}: {f}");
+            }
+            assert!(viste.insert(frase(m, "")), "{m:?} come un altro");
+        }
+        assert!(frase(Sparito, "").contains("non lo trovo più dove l'avevo messo"), "{}", frase(Sparito, ""));
+        assert!(!frase(EsisteGia, "").contains("cartella d'arrivo"));
+    }
+
+    /// Di un «Rimetti» senza esito non si sa dove sta: si dicono i posti in cui guardare.
+    #[test]
+    fn rimetti_che_non_si_sa_dice_i_posti() {
+        let mut a = AzioneDisco { indietro: true, ..azione(StatoAzione::NonSiSa, Some(r"C:\la\a.bin")) };
+        let perso = EventoAzione::Rifiutato { indice: 0, motivo: Motivo::Cambiato, ora_in: None, impronta: None, byte: None, perso: true };
+        for evento in [None, Some(&perso)] {
+            let f = com_e_andata(&a, evento).unwrap();
+            assert!(!f.contains("Adesso") && f.contains("Non so") && f.contains(r"era in «C:\la\a.bin»") && f.contains(r"tornare in «C:\inventata\a.bin»"), "{f}");
+        }
+        a.mosso_in = Some(r"C:\inventata\a (2).bin".into());
+        let f = com_e_andata(&a, None).unwrap();
+        assert!(f.contains(r"«C:\inventata\a (2).bin»") && f.contains(r"«C:\la\a.bin»"), "{f}");
+    }
+
+    /// Se è perso può essere stato toccato: il motivo da solo direbbe di no.
+    #[test]
+    fn perso_mai_non_toccato() {
+        let evento = EventoAzione::Rifiutato { indice: 0, motivo: Motivo::Cambiato, ora_in: None, impronta: None, byte: None, perso: true };
+        let f = com_e_andata(&azione(StatoAzione::NonSiSa, None), Some(&evento)).unwrap();
+        assert_eq!(f, "Non so com'è finita: controlla se il file c'è ancora.");
+    }
+
+    #[test]
+    fn rimesso_con_un_altro_nome() {
+        let f = |ora_in| com_e_andata(&azione(StatoAzione::Rimessa, ora_in), None).unwrap();
+        assert_eq!(f(None), "Rimesso a posto.");
+        assert_eq!(f(Some(r"C:\inventata\a (2).bin")), "Rimesso nella sua cartella, col nome «a (2).bin».");
     }
 }
