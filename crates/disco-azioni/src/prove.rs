@@ -839,6 +839,43 @@ fn stesso_file() {
     // Se ha più nomi, chi resta va bene lo stesso.
     let g = b.doc("g", "x");
     assert_eq!(b.fai(&b.doppioni(&[&g], &resta)).len(), 2);
+    // O9: con più nomi non si tocca nemmeno un installer, e non si sposta.
+    b.chiamate.set(0);
+    b.rifiuta(&b.installer(&[&f]), Motivo::StessoFile);
+    b.rifiuta(&b.sposta(&[&f], r"documenti\b"), Motivo::StessoFile);
+    assert!(f.exists() && !b.base.join(r"documenti\b").exists());
+}
+
+/// Quanto costa rileggere un file dopo la mossa, col Cestino finto e file appena scritti, quindi già in memoria:
+/// `cargo test --release tempi_della_doppia_lettura -- --ignored --nocapture`.
+#[test]
+#[ignore = "misura: scrive 1,8 GB di file temporanei"]
+fn tempi_della_doppia_lettura() {
+    for mb in [1, 100, 500] {
+        let mut b = Banco::nuovo();
+        let segni = Rc::new(RefCell::new(Vec::new()));
+        let (pronto, mossa) = (segni.clone(), segni.clone());
+        b.intanto(move |_| {
+            pronto.borrow_mut().push(Instant::now());
+            true
+        });
+        b.cestina_cosi(move |p, c| {
+            let dove = nel_cestino_finto(p, c);
+            mossa.borrow_mut().push(Instant::now());
+            dove
+        });
+        let contenuto = "x".repeat(mb << 20);
+        for n in 0..3 {
+            let f = b.doc(&format!("{n}.bin"), &contenuto);
+            let o = b.installer(&[&f]);
+            segni.borrow_mut().clear();
+            let da = Instant::now();
+            assert!(matches!(b.fai(&o)[..], [EventoAzione::Comincio { .. }, EventoAzione::Fatto { .. }]));
+            let fine = Instant::now();
+            let [pronto, mosso] = segni.borrow()[..] else { panic!("due momenti") };
+            println!("{mb} MB: prima della mossa {:?}, conferma e mossa {:?}, rilettura {:?}, tutto {:?}", pronto - da, mosso - pronto, fine - mosso, fine - da);
+        }
+    }
 }
 
 #[test]
