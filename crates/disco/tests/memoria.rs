@@ -1,4 +1,4 @@
-//! Quanta memoria usa un giro grande: al più 150 MB privati. Non gira da sola, crea fino a 200.000 file. A mano,
+//! Quanta memoria usa un giro grande: al più 150 MB privati. Non gira da sola, crea fino a 450.000 file. A mano,
 //! con almeno 4 GB liberi e senza compilazioni in corso, un caso per volta:
 //!
 //! ```text
@@ -25,12 +25,12 @@ use std::process::{Child, Command, Stdio};
 use std::sync::mpsc::{self, RecvTimeoutError};
 use std::time::{Duration, Instant, SystemTime};
 
-use disco_protocollo::{evento_da_riga, riga_da_comando, Comando, Esito, Evento, Richiesta, FILE_PER_GRUPPO, ORE_RECENTE, SCARICATI_MASSIMI};
+use disco_protocollo::{evento_da_riga, riga_da_comando, Comando, Esito, Evento, Richiesta, FILE_PER_GRUPPO, GRUPPI_MASSIMI, ORE_RECENTE, SCARICATI_MASSIMI};
 use windows_sys::Win32::System::ProcessStatus::{K32GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS};
 
 const MEMORIA_MASSIMA: usize = 150 * 1024 * 1024;
 /// Oltre, il giro non finisce più.
-const ATTESA: Duration = Duration::from_secs(15 * 60);
+const ATTESA: Duration = Duration::from_secs(30 * 60);
 /// Quante impronte tiene l'indice: `VOCI_MASSIME` in `indice.rs`.
 const INDICE_PIENO: usize = 450_000;
 
@@ -42,6 +42,10 @@ struct Caso {
     per_cartella: usize,
     /// Voci di file che non ci sono più, già nell'indice.
     voci: usize,
+    /// In quanti gruppi di doppioni si dividono i file.
+    gruppi: usize,
+    /// Quanti giri di fila sugli stessi file: dal secondo le impronte sono già nell'indice.
+    giri: usize,
 }
 
 /// Se la prova si ferma prima, il processo si chiude.
@@ -100,7 +104,8 @@ fn insieme(c: &Caso, fai: impl Fn(usize) + Sync) {
     });
 }
 
-/// File da un byte, tutti uguali: è il gruppo più grande possibile. La data è vecchia, se no si salterebbero.
+/// File da un byte, tutti uguali: è il gruppo più grande possibile. Se i gruppi sono di più, ognuno ha la sua lunghezza e gli
+/// scaricati ne fanno uno loro. La data è vecchia, se no si salterebbero.
 fn crea_file(radice: &Path, c: &Caso) {
     let vecchia = SystemTime::now() - Duration::from_secs(72 * 3600);
     for inizio in (0..c.file).step_by(c.per_cartella) {
@@ -110,7 +115,8 @@ fn crea_file(radice: &Path, c: &Caso) {
     insieme(c, |n| {
         let p = percorso(radice, c, n);
         let mut f = File::create_new(&p).unwrap();
-        f.write_all(b"x").unwrap();
+        let lungo = if n >= c.file || c.gruppi == 1 { 1 } else { 2 + n % c.gruppi };
+        f.write_all(&vec![b'x'; lungo]).unwrap();
         if n >= c.file {
             let mut zona = p.into_os_string();
             zona.push(":Zone.Identifier");
@@ -152,6 +158,18 @@ fn misura(c: Caso) {
     let lunghezza = percorso(&file, &c, 0).as_os_str().len();
     println!("{} file e {SCARICATI} scaricati, {} per cartella, {} voci: creati in {:.0?}, percorsi di circa {lunghezza} caratteri", c.file, c.per_cartella, c.voci, da.elapsed());
 
+    for n in 1..=c.giri {
+        println!("giro {n} di {}", c.giri);
+        giro(&file, &dati, &c, n);
+    }
+    // Se la prova si ferma prima li toglie `TempDir`, uno per volta.
+    let da = Instant::now();
+    insieme(&c, |n| fs::remove_file(percorso(&file, &c, n)).unwrap());
+    t.close().unwrap();
+    println!("cancellati in {:.0?}", da.elapsed());
+}
+
+fn giro(file: &Path, dati: &Path, c: &Caso, numero: usize) {
     let exe = esempio();
     let costruito = fs::metadata(&exe).unwrap().modified().unwrap().elapsed().unwrap_or_default();
     println!("{} costruito {:.0} minuti fa", exe.display(), costruito.as_secs_f64() / 60.0);
@@ -171,9 +189,9 @@ fn misura(c: Caso) {
     // Dove stanno davvero: `dati` non può essere scritta con un nome corto.
     let testo = |p: &Path| fs::canonicalize(p).unwrap().to_str().unwrap().trim_start_matches(r"\\?\").to_owned();
     let avvia = Comando::Avvia(Richiesta {
-        radici: vec![testo(&file)],
+        radici: vec![testo(file)],
         escluse: vec![],
-        dati: testo(&dati),
+        dati: testo(dati),
         minimo_byte: 1,
         cloud: vec![],
         parole_versione: vec![],
@@ -208,12 +226,6 @@ fn misura(c: Caso) {
         mb(m.PeakPagefileUsage), mb(m.PeakWorkingSetSize), m.PageFaultCount, all_esito.as_secs_f64(), durata.as_secs_f64()
     );
     let righe = BufReader::new(File::open(dati.join("disco-indice.jsonl")).unwrap()).lines().count();
-    // Se la prova si ferma prima li toglie `TempDir`, uno per volta.
-    let da = Instant::now();
-    insieme(&c, |n| fs::remove_file(percorso(&file, &c, n)).unwrap());
-    t.close().unwrap();
-    println!("cancellati in {:.0?}", da.elapsed());
-
     // Se il giro avesse saltato qualcosa, la misura non varrebbe.
     assert_eq!(codice, Some(0));
     assert!(e.completo && e.versioni.is_empty(), "{e:?}");
@@ -221,10 +233,12 @@ fn misura(c: Caso) {
     assert_eq!((n.file, n.solo_cloud, n.negati, n.recenti, n.cambiati, n.nomi_illeggibili), ((c.file + SCARICATI) as u64, 0, 0, 0, 0, 0));
     assert_eq!((e.scaricati.len(), e.scaricati_fuori), (SCARICATI_MASSIMI, (SCARICATI - SCARICATI_MASSIMI) as u64));
     assert!(e.scaricati.iter().all(|s| s.sito.as_deref() == Some("scaricamenti.inventati.example")));
-    assert_eq!(e.doppioni.iter().map(|g| g.file.len()).collect::<Vec<_>>(), [FILE_PER_GRUPPO]);
-    assert_eq!(e.doppioni_fuori, (c.file + SCARICATI - FILE_PER_GRUPPO) as u64);
+    let gruppi = if c.gruppi == 1 { 1 } else { (c.gruppi + 1).min(GRUPPI_MASSIMI) };
+    assert_eq!(e.doppioni.iter().map(|g| g.file.len()).collect::<Vec<_>>(), vec![FILE_PER_GRUPPO; gruppi]);
+    assert_eq!(e.doppioni_fuori, (c.file + SCARICATI - gruppi * FILE_PER_GRUPPO) as u64);
     // Durante il giro le voci dei file spariti tengono il posto; alla fine si dimenticano.
-    assert_eq!(righe, (c.file + SCARICATI).min(INDICE_PIENO - c.voci));
+    let spariti = if numero == 1 { c.voci } else { 0 };
+    assert_eq!(righe, (c.file + SCARICATI).min(INDICE_PIENO - spariti));
     assert!(m.PeakPagefileUsage > 0 && m.PeakPagefileUsage <= MEMORIA_MASSIMA, "{:.1} MB", mb(m.PeakPagefileUsage));
 }
 
@@ -232,24 +246,39 @@ fn misura(c: Caso) {
 #[test]
 #[ignore = "si lancia a mano"]
 fn pochi_file() {
-    misura(Caso { file: 3_000, per_cartella: 1_000, voci: 2_000 });
+    misura(Caso { file: 3_000, per_cartella: 1_000, voci: 2_000, gruppi: 1, giri: 2 });
+    misura(Caso { file: 1_000, per_cartella: 1_000, voci: 2_000, gruppi: 10, giri: 1 });
 }
 
 /// Il cancello: tutti da confrontare, tutti uguali, e l'indice già pieno.
 #[test]
 #[ignore = "si lancia a mano, con 4 GB liberi"]
 fn tanti_file() {
-    misura(Caso { file: 200_000, per_cartella: 1_000, voci: INDICE_PIENO });
+    misura(Caso { file: 200_000, per_cartella: 1_000, voci: INDICE_PIENO, gruppi: 1, giri: 1 });
 }
 
 #[test]
 #[ignore = "si lancia a mano, con 4 GB liberi"]
 fn una_cartella_sola() {
-    misura(Caso { file: 100_000, per_cartella: 100_000, voci: 0 });
+    misura(Caso { file: 100_000, per_cartella: 100_000, voci: 0, gruppi: 1, giri: 1 });
 }
 
 #[test]
 #[ignore = "si lancia a mano, con 4 GB liberi"]
 fn indice_pieno() {
-    misura(Caso { file: 50_000, per_cartella: 1_000, voci: INDICE_PIENO });
+    misura(Caso { file: 50_000, per_cartella: 1_000, voci: INDICE_PIENO, gruppi: 1, giri: 1 });
+}
+
+/// L'esito più grande: tutti i gruppi che ci stanno, tutti pieni, con l'impronta di ogni file, e l'indice già pieno.
+#[test]
+#[ignore = "si lancia a mano, con 4 GB liberi"]
+fn molti_gruppi() {
+    misura(Caso { file: 50_000, per_cartella: 1_000, voci: INDICE_PIENO, gruppi: GRUPPI_MASSIMI, giri: 1 });
+}
+
+/// Il giro di ogni giorno (R37): le impronte dei file ci sono già tutte, e riempiono l'indice.
+#[test]
+#[ignore = "si lancia a mano, con 4 GB liberi: crea 450.000 file e dura un'ora"]
+fn secondo_giro() {
+    misura(Caso { file: INDICE_PIENO - SCARICATI, per_cartella: 1_000, voci: 0, gruppi: 1, giri: 2 });
 }

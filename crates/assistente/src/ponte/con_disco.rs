@@ -2323,6 +2323,7 @@ pub(crate) mod tests {
 
     mod impostazioni;
     mod insieme;
+    mod misure;
 
     /// Le finestre per scegliere una cartella chieste e ancora senza risposta.
     type Domande = Arc<Mutex<Vec<Box<dyn FnOnce(Option<PathBuf>) + Send>>>>;
