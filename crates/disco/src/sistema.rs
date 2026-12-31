@@ -500,12 +500,8 @@ mod tests {
         (come.Hydration.Primary, come.Population.Primary) = (CF_HYDRATION_POLICY_FULL, CF_POPULATION_POLICY_FULL);
         // SAFETY: i testi finiscono con uno zero e, come le strutture, vivono per tutta la chiamata.
         let registrata = unsafe { CfRegisterSyncRoot(percorso.as_ptr(), &chi, &come, CF_REGISTER_FLAG_NONE) };
-        if registrata != 0 {
-            // Un Windows senza il filtro dei file nel cloud: lì non si sa, e non è mai un sì.
-            eprintln!("NON GIRA: CfRegisterSyncRoot {registrata:#x}");
-            assert!(!matches!(sincronizzata(&radice), Ok(true)));
-            return;
-        }
+        // Se non si registra non si è provato niente: su GitHub Actions è un errore, non una prova riuscita.
+        assert_eq!(registrata, 0, "NON GIRA: CfRegisterSyncRoot {registrata:#x}");
         let viste = [&radice, &sotto, &fuori].map(|c| sincronizzata(c).ok());
         // SAFETY: come sopra.
         assert_eq!(unsafe { CfUnregisterSyncRoot(percorso.as_ptr()) }, 0);
