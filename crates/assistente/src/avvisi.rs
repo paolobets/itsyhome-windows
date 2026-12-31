@@ -857,6 +857,14 @@ pub(crate) mod test {
 
     const FONTI_ND: [Option<FonteNd>; 3] = [None, Some(FonteNd::Focus), Some(FonteNd::Altro)];
 
+    /// I2: le proposte solo in Coda, lo spazio nella pillola per 20 s e in Windows.
+    #[test]
+    fn regole_di_serie_di_disco() {
+        let regola = |t| (predefinita(t).dove, predefinita(t).per.durata().as_secs());
+        assert_eq!(regola(TipoAvviso::DiscoProposte).0, Dove::Coda);
+        assert_eq!(regola(TipoAvviso::DiscoSpazio), (Dove::PillolaWindows, 20));
+    }
+
     #[test]
     fn elenco_chiuso_e_id_stabili() {
         let attesi = [

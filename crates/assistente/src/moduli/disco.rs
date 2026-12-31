@@ -92,6 +92,8 @@ pub fn riassunto(v: &Vista) -> Riassunto {
                 liberi if v.proposte > 0 => carta(Tono::Calmo, quante(v.proposte), liberi.as_deref().unwrap_or("Da guardare")),
                 _ if v.controllato => sotto(IN_ORDINE),
                 // Quello che si sapeva prima di chiudere isola non si tiene: «tutto in ordine» sarebbe un'invenzione.
+                // Da titolo, senza lo spazio, la frase intera non ci sta.
+                _ if v.spazio.is_none() => sotto("Da controllare"),
                 _ => sotto("Ancora da controllare"),
             };
             // «Guarda» resta: lo spazio che finisce conta di più.
@@ -339,6 +341,11 @@ mod tests {
             (Vista { giro: Some(true), ..pronto() }, Tono::Calmo, "92 GB", "Tutto in ordine"),
             (Vista { azione: true, proposte: 3, ..pronto() }, Tono::Attivo, "3 proposte", "Sistemo i file"),
             (Vista { spazio: None, ..pronto() }, Tono::Calmo, "Tutto in ordine", ""),
+            // Appena acceso, o se nessun disco dice quanto spazio ha.
+            (Vista { spazio: None, controllato: false, ..pronto() }, Tono::Calmo, "Da controllare", ""),
+            (Vista { spazio: None, controllato: false, giro: Some(false), ..pronto() }, Tono::Attivo, "Da controllare", "Controllo in corso"),
+            (Vista { proposte: 8888, ..pronto() }, Tono::Calmo, "8888 proposte", "92 GB liberi"),
+            (Vista { spazio: Some(Spazio { libero: 888 << 20, totale: 500 * GB }), ..poco }, Tono::Guarda, "888 MB liberi", "Spazio quasi finito"),
         ] {
             assert_eq!(carta(&v), (tono, titolo.to_owned(), sec.to_owned()), "{v:?}");
         }

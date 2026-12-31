@@ -23,7 +23,7 @@ use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
-use disco_protocollo::azioni::{GenereLotto, Lotto, Prova};
+use disco_protocollo::azioni::{GenereLotto, Lotto, Motivo, Prova};
 use disco_protocollo::{Codice, Contatori, Esito, Quale};
 
 use super::Ponte;
@@ -1213,8 +1213,14 @@ impl Ponte {
             Notizia::Ordine(ComeVa::No(perche)) => self.disco_ordine_finito(None, perche),
             Notizia::Azioni(a) => self.disco_azioni(a),
             Notizia::Sguardo(NovitaAzioni::Cambiata { azione, .. }) => {
-                if azione.ora_in.is_some() || azione.stato == StatoAzione::NonSiSa {
-                    let (titolo, dettaglio) = ("Un file spostato da Disco è da controllare", "Accendi Disco per sapere dov'è.");
+                // `ora_in` c'è anche se è riuscita: da solo non vuol dire niente.
+                let da_controllare = match azione.stato {
+                    StatoAzione::NonSiSa | StatoAzione::Rifiutata(Motivo::EliminatoPerSempre) => true,
+                    StatoAzione::Rifiutata(_) => azione.ora_in.is_some(),
+                    _ => false,
+                };
+                if da_controllare {
+                    let (titolo, dettaglio) = ("Un file toccato da Disco è da controllare", "Accendi Disco per sapere che cosa gli è successo.");
                     let v = voce_disco(ID_DISCO_RITROVATO, Livello::Attenzione, titolo.into(), dettaglio.into(), Instant::now());
                     self.metti_voce_tipo(v, Some(TipoAvviso::DiscoProposte), true);
                 }
@@ -1430,7 +1436,7 @@ mod tests {
     use crate::agente_disco::processi::prove::{letta, Finti, Parte, LARGO};
     use crate::agente_disco::prove::Banco;
     use crate::ponte::test::{ponte_di_prova_con, Spegni};
-    use disco_protocollo::azioni::{incarico_da_riga, riga_da_evento_azione, EventoAzione, Motivo, Ordine as OrdineDato};
+    use disco_protocollo::azioni::{incarico_da_riga, riga_da_evento_azione, EventoAzione, Ordine as OrdineDato};
     use disco_protocollo::{comando_da_riga, riga_da_evento, Comando, Evento, Gruppo, Nuvola, Scaricato, VoceFile, VERSIONE};
     use std::rc::Rc;
     use std::sync::atomic::{AtomicI64, AtomicU64, AtomicUsize};
@@ -1662,13 +1668,22 @@ mod tests {
             }))
             .unwrap()
         };
-        let mut a = azione(serde_json::json!("fatta"), None);
-        s.p.disco_arrivato(0, Notizia::Sguardo(NovitaAzioni::Cambiata { azione: Box::new(a.clone()), evento: None }));
-        assert_eq!(s.voce(ID_DISCO_RITROVATO), None);
-        a.ora_in = Some(r"C:\y\segreto.exe".into());
-        s.p.disco_arrivato(0, Notizia::Sguardo(NovitaAzioni::Cambiata { azione: Box::new(a), evento: None }));
-        let (titolo, dettaglio) = s.voce(ID_DISCO_RITROVATO).expect("la voce");
-        assert!(!format!("{titolo}{dettaglio}").contains("segreto"));
+        let voce = |stato, ora_in: Option<&str>| {
+            let mut a = azione(serde_json::json!("fatta"), None);
+            (a.stato, a.ora_in) = (stato, ora_in.map(str::to_owned));
+            s.p.togli_voce(ID_DISCO_RITROVATO);
+            s.p.disco_arrivato(0, Notizia::Sguardo(NovitaAzioni::Cambiata { azione: Box::new(a), evento: None }));
+            s.voce(ID_DISCO_RITROVATO)
+        };
+        let altrove = Some(r"C:\y\segreto.exe");
+        // Riuscita dice sempre dov'è finito il file: non c'è niente da controllare.
+        for (stato, dove) in [(StatoAzione::Fatta, altrove), (StatoAzione::Rimessa, None), (StatoAzione::Rifiutata(Motivo::InUso), None)] {
+            assert_eq!(voce(stato, dove), None, "{stato:?}");
+        }
+        for (stato, dove) in [(StatoAzione::NonSiSa, None), (StatoAzione::Rifiutata(Motivo::Cambiato), altrove), (StatoAzione::Rifiutata(Motivo::EliminatoPerSempre), None)] {
+            let (titolo, dettaglio) = voce(stato, dove).unwrap_or_else(|| panic!("{stato:?}"));
+            assert!(!format!("{titolo}{dettaglio}").contains("segreto"));
+        }
     }
 
     /// F6: il nono modulo va sulla seconda pagina della Griglia.
@@ -1749,6 +1764,19 @@ mod tests {
         assert_eq!((s.argomenti(), occupato(&s)), (1, false));
         assert_eq!(s.p.disco.dentro.borrow().nota, carta::CAMBIATA);
         assert_eq!(s.carta().1, "Ancora da controllare");
+        // Stesse cartelle, ma ricalcolando manca proprio quella: non se ne prende un'altra al suo posto.
+        let s = pronta();
+        let mut e = s.doppioni(2);
+        e.doppioni[1].file.iter_mut().for_each(|f| f.modificato -= 30 * GIORNO);
+        s.giro(e);
+        let nuova = |p: &Proposta| p.file[0].modificato == ORA - 30 * GIORNO;
+        let chiave = s.p.disco.dentro.borrow().proposte.iter().find(|p| nuova(p)).unwrap().chiave.clone();
+        s.ora.store(ORA - 30 * GIORNO + 3600, Ordering::SeqCst);
+        s.p.disco_risposta(&chiave, RispostaDisco::Si { tieni: None });
+        assert_eq!(s.p.disco_conferma(&chiave, None), Accolta::Si);
+        s.fino(|n| matches!(n, Notizia::Ordine(_) | Notizia::Azioni(_)));
+        assert_eq!((s.argomenti(), occupato(&s), s.p.disco.dentro.borrow().nota), (1, false, carta::CAMBIATA));
+        assert_eq!(s.chiavi().len(), 1);
     }
 
     /// Un'azione approvata chiude il giro, e finché non finisce non ne parte un altro.
@@ -1839,14 +1867,25 @@ mod tests {
         assert!(matches!(s.stato(), Stato::Ferma(MotivoFermo::Manca, _)));
         s.passa();
         assert_eq!((s.argomenti(), s.carta().0), (0, "Fermo".into()));
+        // Sparita con delle proposte in vista: spariscono anche loro, e un sì non trova più niente.
+        let s = pronta();
+        s.giro(s.doppioni(1));
+        let chiave = s.chiavi().remove(0);
+        std::fs::remove_file(s.b.dati().join("disco.json")).unwrap();
+        s.p.disco_impostato();
+        s.fino(|n| matches!(n, Notizia::Stato { stato: Stato::Ferma(..), .. }));
+        assert_eq!((s.chiavi().len(), s.voce(ID_DISCO_PROPOSTE)), (0, None));
+        assert_eq!(s.p.disco_risposta(&chiave, RispostaDisco::Si { tieni: None }), Accolta::NonCePiu);
     }
 
     /// Due giri con proposte: una voce sola in Coda, e fra uno e l'altro cala e basta.
     #[test]
     fn riepilogo_una_voce_per_giro() {
         let s = pronta();
+        let toast = crate::sistema::notifiche::CHIAMATE_PROVA.with(Cell::get);
         s.giro(s.doppioni(3));
         assert_eq!(s.voce(ID_DISCO_PROPOSTE).unwrap().0, "3 proposte");
+        assert_eq!(crate::sistema::notifiche::CHIAMATE_PROVA.with(Cell::get), toast, "solo in Coda");
         assert_eq!(s.carta(), ("3 proposte".into(), "92 GB liberi".into()));
         let chiavi = s.chiavi();
         assert_eq!(s.p.disco_risposta(&chiavi[0], RispostaDisco::No), Accolta::Si);
