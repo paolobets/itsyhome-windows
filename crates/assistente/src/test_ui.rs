@@ -11995,6 +11995,7 @@ mod accessibilita {
             .filter(|r| r.0 >= 34.0 + 346.0 - 0.5)
             .collect();
         assert!(!nel_dettaglio_prima.is_empty(), "il pulsante del terminale nel dettaglio");
+        let prima = std::time::Instant::now();
         let rx = ponte.permesso_di_prova(1, "s2", 10);
         lascia_girare(&p);
         fine_arrivo();
@@ -12008,6 +12009,7 @@ mod accessibilita {
         assert!(!c_e(&p, casella), "la casella sospesa non si vede");
         tasto(&p, Key::RightArrow);
         assert_eq!(etichetta_col_fuoco(&p), "Consenti");
+        ponte.riarmato_di_prova(prima);
         con_modificatori(&p, &[Key::Control], Key::Return);
         assert_eq!(rx.try_recv(), Err(std::sync::mpsc::TryRecvError::Empty), "nei 600 ms Ctrl+Invio non consente");
         avanza(700);

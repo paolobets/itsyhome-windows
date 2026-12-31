@@ -582,7 +582,7 @@ pub fn quanto(byte: u64) -> String {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::super::config::Destinazione;
     use super::super::prove::{nomi, Banco};
     use super::*;
@@ -1011,23 +1011,42 @@ mod tests {
         assert!(c.len() == 2 && c[0] != c[1]);
     }
 
-    /// Duecentomila voci: se ognuna si confrontasse con tutte ci vorrebbero minuti.
+    /// Quante volte più del dovuto costano `volte` cose per una: circa 1 se il costo è in proporzione, `volte` se cresce col quadrato.
+    /// `f` misura il lavoro su tante cose quante gliene si dicono. Le poche si misurano `volte` volte di seguito: le due misure durano
+    /// uguale, una accanto all'altra, e un PC carico le rallenta tutte e due. Vale il giro migliore, e ci si ferma al primo sotto `limite`.
+    pub(crate) fn di_troppo(poche: usize, volte: usize, limite: f64, f: impl Fn(usize) -> std::time::Duration) -> f64 {
+        let mut migliore = f64::MAX;
+        for _ in 0..5 {
+            let piccole: std::time::Duration = (0..volte).map(|_| f(poche)).sum();
+            migliore = migliore.min(f(poche * volte).as_secs_f64() / piccole.as_secs_f64());
+            if migliore < limite {
+                break;
+            }
+        }
+        migliore
+    }
+
+    /// Trentamila voci costano come trenta volte mille: se ognuna si confrontasse con tutte, molto di più.
     #[test]
     fn tante_voci() {
-        let mut e = Esito::default();
-        for i in 0..50_000 {
-            e.scaricati.push(installer(&format!("{i}.exe"), 1, &format!("P{i}"), "1"));
-            e.doppioni.push(copie(&format!("{i}"), 1, &[&format!(r"C:\a\{i}"), &format!(r"C:\b\{i}")]));
-        }
-        e.versioni.push(Gruppo { file: (0..50_000).map(|i| voce(&format!(r"C:\v\{i}"), 1)).collect(), byte_recuperabili: 0 });
-        let installati: Vec<_> = (0..50_000).map(|i| programma(&format!("P{i}"), "1")).collect();
-        let mut r = Risposte::default();
-        let da = std::time::Instant::now();
-        let p = proposte(&e, &config(), &r, &installati, ORA, &intorno());
-        assert_eq!((p.len(), p[0].file.len()), (10, 50_000));
-        r.rispondi(&p[0], Risposta::No, ORA);
-        proposte(&e, &config(), &r, &installati, ORA, &intorno());
-        assert!(da.elapsed().as_secs() < 30, "{:?}", da.elapsed());
+        let troppo = di_troppo(1_000, 30, 1.7, |n| {
+            let mut e = Esito::default();
+            for i in 0..n {
+                e.scaricati.push(installer(&format!("{i}.exe"), 1, &format!("P{i}"), "1"));
+                e.doppioni.push(copie(&format!("{i}"), 1, &[&format!(r"C:\a\{i}"), &format!(r"C:\b\{i}")]));
+            }
+            e.versioni.push(Gruppo { file: (0..n).map(|i| voce(&format!(r"C:\v\{i}"), 1)).collect(), byte_recuperabili: 0 });
+            let installati: Vec<_> = (0..n).map(|i| programma(&format!("P{i}"), "1")).collect();
+            let mut r = Risposte::default();
+            let da = std::time::Instant::now();
+            let p = proposte(&e, &config(), &r, &installati, ORA, &intorno());
+            assert_eq!((p.len(), p[0].file.len()), (10, n));
+            r.rispondi(&p[0], Risposta::No, ORA);
+            proposte(&e, &config(), &r, &installati, ORA, &intorno());
+            da.elapsed()
+        });
+        println!("tante_voci: {troppo:.2}");
+        assert!(troppo < 1.7, "trenta volte le voci, {troppo:.2} volte il tempo dovuto");
     }
 
     #[test]

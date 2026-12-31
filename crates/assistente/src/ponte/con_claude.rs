@@ -2152,6 +2152,14 @@ impl Ponte {
         self.claude_apri_risposta(impronta);
     }
 
+    /// Dopo `prima` la guardia di Rust si è spostata di `ARMAMENTO_CONSENTI`, e da qui resta chiusa finché non si chiama
+    /// `arma_di_prova`: su un PC carico i 600 ms veri passerebbero fra una riga e l'altra della prova.
+    pub(crate) fn riarmato_di_prova(&self, prima: Instant) {
+        let arm = self.claude_armamento.borrow();
+        assert!(arm.dal.get() >= prima + ARMAMENTO_CONSENTI, "«Consenti» si arma dopo 600 ms");
+        arm.dal.set(Instant::now() + Duration::from_secs(3600));
+    }
+
     /// «Consenti» armato: la guardia di Rust conta da adesso (il tempo finto di Slint non la muove).
     pub(crate) fn arma_di_prova(&self) {
         self.claude_armamento.borrow().dal.set(Instant::now());
