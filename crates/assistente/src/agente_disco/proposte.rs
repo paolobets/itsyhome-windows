@@ -24,6 +24,7 @@ use ring::digest;
 use serde::{Deserialize, Serialize};
 
 use super::config::{tieni_copia, Categoria, ConfigDisco};
+use super::registro::SALTO;
 
 const FILE: &str = "disco-risposte.json";
 /// Le copie di un file delle risposte che non si capisce.
@@ -165,6 +166,8 @@ impl Data {
 pub struct Risposte {
     /// Per [`segno`].
     date: BTreeMap<String, Data>,
+    /// Se si sa che cosa c'era sul disco: se no, salvando si aggiunge.
+    lette: bool,
 }
 
 /// Ciò che c'è in `disco-risposte.json`. Nessun nome né percorso.
@@ -182,12 +185,19 @@ impl fmt::Debug for Risposte {
 
 impl Risposte {
     /// Legge quelle salvate in `dati`, la cartella di [`cartella_dati`](super::cartella_dati), senza le scadute. Se il file manca
-    /// o non si legge si riparte senza: al più si richiede qualcosa. Non scrive niente.
+    /// o non si legge si riparte senza: al più si richiede qualcosa. Non scrive niente. Se il file è bloccato aspetta fino a
+    /// mezzo secondo: va chiamata fuori dal thread dell'interfaccia.
     pub fn leggi(dati: &Path, ora: i64) -> Self {
-        let byte = leggi_riprovando(|| fs::read(dati.join(FILE))).ok().flatten();
-        let mut r = Self { date: byte.and_then(|b| capisci(&b)).unwrap_or_default() };
-        r.pulisci(ora);
-        r
+        let letto = leggi_riprovando(|| fs::read(dati.join(FILE)));
+        let lette = letto.is_ok();
+        let mut date = letto.ok().flatten().and_then(|b| capisci(&b)).unwrap_or_default();
+        // Come nel registro: un orologio sbagliato farebbe sembrare scaduto tutto. Si pulisce solo qui, prima di ogni risposta
+        // nuova, che avrebbe la data di quell'orologio.
+        let ultima = date.values().map(|d| d.quando).max().unwrap_or(ora);
+        if (ultima..=ultima.saturating_add(SALTO)).contains(&ora) {
+            date.retain(|_, d| d.vale(ora));
+        }
+        Self { date, lette }
     }
 
     /// Ricorda la risposta a tutti i file di una proposta.
@@ -195,23 +205,21 @@ impl Risposte {
         self.date.extend(p.file.iter().map(|f| (segno(p.genere, f), Data { quando: ora, risposta })));
     }
 
-    /// Le salva, senza le scadute. Ciò che c'è sul disco e qui manca resta, perché leggendo poteva essere bloccato; di un file
-    /// che non si capisce tiene prima una copia. Con un errore il file resta com'era, e le risposte valgono finché isola è
-    /// aperta. Un solo thread per volta.
-    pub fn salva(&mut self, dati: &Path, ora: i64) -> io::Result<()> {
+    /// Le salva. Se leggendo il file era bloccato, ciò che c'è sul disco e qui manca resta; di un file che non si capisce tiene
+    /// prima una copia. Con un errore il file resta com'era, e le risposte valgono finché isola è aperta. Un solo thread per
+    /// volta, e fuori da quello dell'interfaccia: aspetta il disco, e un file bloccato fino a mezzo secondo.
+    pub fn salva(&mut self, dati: &Path) -> io::Result<()> {
         if let Some(byte) = leggi_riprovando(|| fs::read(dati.join(FILE)))? {
             match capisci(&byte) {
+                Some(_) if self.lette => {}
                 Some(altre) => altre.into_iter().for_each(|(s, d)| _ = self.date.entry(s).or_insert(d)),
                 None => tieni_copia(dati, ROTTO, &byte)?,
             }
         }
-        self.pulisci(ora);
         let json = serde_json::to_vec(&SulDisco { versione: VERSIONE, risposte: self.date.clone() }).map_err(|_| io::ErrorKind::InvalidData)?;
-        scrivi_atomico(&dati.join(FILE), &json)
-    }
-
-    fn pulisci(&mut self, ora: i64) {
-        self.date.retain(|_, d| d.vale(ora));
+        scrivi_atomico(&dati.join(FILE), &json)?;
+        self.lette = true;
+        Ok(())
     }
 
     fn a(&self, genere: Genere, f: &Prova, ora: i64) -> Option<Risposta> {
@@ -262,7 +270,9 @@ impl Impronta {
     }
 }
 
-/// Come si ricorda la risposta a un file: finché il contenuto è quello, ovunque stia.
+/// Come si ricorda la risposta a un file, ovunque stia: finché il contenuto è quello, se c'è l'impronta; se no finché sono quelle
+/// la dimensione e la data. Il motore non dà l'impronta degli scaricati: due con la stessa dimensione e la stessa data al
+/// secondo condividono la risposta. Al più si propone un file di meno.
 fn segno(genere: Genere, f: &Prova) -> String {
     let mut i = Impronta::nuova(genere);
     i.contenuto(f);
@@ -306,7 +316,8 @@ fn lettera(percorso: &str) -> Option<char> {
 }
 
 /// Che cosa proporre, dalla più utile: con un'unità sotto la soglia di spazio prima chi ne libera lì, poi per peso. Al più
-/// dieci. `installati` sono i programmi di questo PC, `ora` è in secondi Unix.
+/// dieci; le versioni, che non hanno azioni, solo nei posti che restano. `installati` sono i programmi di questo PC, vuoto se
+/// non si sa; `ora` è in secondi Unix.
 pub fn proposte(e: &Esito, c: &ConfigDisco, r: &Risposte, installati: &[Programma], ora: i64, intorno: &Intorno) -> Vec<Proposta> {
     let mut giro = Giro { r, ora, presi: HashSet::new() };
     let mut tutte: Vec<Proposta> = giro.installer(e, installati).into_iter().collect();
@@ -315,7 +326,7 @@ pub fn proposte(e: &Esito, c: &ConfigDisco, r: &Risposte, installati: &[Programm
     tutte.extend(giro.sposta(e, c, intorno));
     tutte.extend(e.versioni.iter().filter_map(|g| giro.versioni(g)));
     let piene = intorno.libero.iter().filter(|(_, percento)| *percento < c.soglie.spazio_percento).map(|(l, _)| l.to_ascii_uppercase()).collect();
-    tutte.sort_by_cached_key(|p| (Reverse(p.libera(&piene)), Reverse(p.byte), p.genere, p.chiave.clone()));
+    tutte.sort_by_cached_key(|p| (p.genere == Genere::Versioni, Reverse(p.libera(&piene)), Reverse(p.byte), p.genere, p.chiave.clone()));
     tutte.truncate(MASSIME);
     tutte
 }
@@ -478,7 +489,8 @@ fn uguale(nome: &str) -> String {
     nome.trim().to_lowercase()
 }
 
-/// Le parti numeriche di una versione, senza gli zeri che non contano. `None` se c'è altro: non si può confrontare.
+/// Le parti numeriche di una versione, senza gli zeri che non contano. `None` se c'è altro, o solo zeri, che è ciò che resta
+/// scritto quando chi fa il programma non mette la versione: non si può confrontare.
 fn parti(versione: &str) -> Option<Vec<&str>> {
     let parte = |p: &str| !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit());
     let mut parti: Vec<&str> = versione.trim().split('.').collect();
@@ -489,7 +501,7 @@ fn parti(versione: &str) -> Option<Vec<&str>> {
     while parti.last().is_some_and(|p| p.is_empty()) {
         parti.pop();
     }
-    Some(parti)
+    (!parti.is_empty()).then_some(parti)
 }
 
 /// Come numeri, di qualunque lunghezza.
@@ -498,13 +510,16 @@ fn confronta(a: &[&str], b: &[&str]) -> std::cmp::Ordering {
     come_numeri(a).cmp(&come_numeri(b))
 }
 
+/// Caratteri che si vedono come uno spazio e per Unicode non lo sono: Braille vuoto, riempitivi Hangul, nota vuota.
+const VUOTI: [char; 6] = ['\u{2800}', '\u{3164}', '\u{FFA0}', '\u{115F}', '\u{1160}', '\u{1D159}'];
+
 /// Il nome di un file da mostrare, dal suo percorso: su una riga, senza i caratteri che cambiano come si legge, e accorciato in
 /// mezzo se è lungo. L'estensione è sempre quella vera. Per agire si usa il percorso, mai questo.
 pub fn nome_a_schermo(p: &str) -> String {
     let nome = p.rsplit('\\').next().unwrap_or(p);
     // Anche i segni deprecati e quelli delle note a margine, che `testo_pulito` lascia.
     let nome: String = nome.chars().filter(|c| !matches!(c, '\u{206A}'..='\u{206F}' | '\u{FFF9}'..='\u{FFFB}')).collect();
-    let nome = testo_pulito(&nome);
+    let nome = testo_pulito(&nome.replace(VUOTI, " "));
     if nome.is_empty() {
         return "(nome illeggibile)".into();
     }
@@ -702,14 +717,14 @@ mod tests {
             let e = Esito { scaricati: vec![installer("a.exe", 1, "Attrezzo", file)], ..Default::default() };
             generi(&proposte(&e, &config(), &Risposte::default(), &[programma("Attrezzo", installata)], ORA, &intorno())) == [Genere::Installer]
         };
-        for (installata, file) in [("3.10", "3.9"), ("3.10", "3.10.0"), ("3.10.0.0", "3.10"), ("3.9", "3.9"), ("4", "3.99.1"), (" 1.02 ", "1.2"), ("1.99999999999999999999999", "1.99999999999999999999998"), ("0", "0.0")] {
+        for (installata, file) in [("3.10", "3.9"), ("3.10", "3.10.0"), ("3.10.0.0", "3.10"), ("3.9", "3.9"), ("4", "3.99.1"), (" 1.02 ", "1.2"), ("1.99999999999999999999999", "1.99999999999999999999998")] {
             assert!(proposto(installata, file), "{installata} {file}");
         }
         for (installata, file) in [("3.9", "3.10"), ("3.10", "3.10.1"), ("1.99999999999999999999998", "1.99999999999999999999999")] {
             assert!(!proposto(installata, file), "{installata} {file}");
         }
         // Non si possono confrontare, da una parte o dall'altra, nemmeno se sono uguali.
-        for strana in ["3.10-beta", "v3.10", "3,10", "", "3..1", ".3", "3.", "3 10", "٣"] {
+        for strana in ["3.10-beta", "v3.10", "3,10", "", "3..1", ".3", "3.", "3 10", "٣", "0", "0.0", "0.0.0.0", "00"] {
             assert!(!proposto(strana, "1") && !proposto("99", strana) && !proposto(strana, strana), "{strana}");
         }
         // Due programmi con lo stesso nome: ne basta uno.
@@ -903,6 +918,19 @@ mod tests {
         assert_eq!(nuove(&e).iter().map(|p| p.byte / MB).collect::<Vec<_>>(), [15, 14, 13, 12, 11, 10, 9, 8, 7, 6]);
     }
 
+    /// Le versioni non hanno azioni: dopo tutte le altre, per quanto pesino, e solo nei posti che restano.
+    #[test]
+    fn versioni_per_ultime() {
+        let mut e = Esito { versioni: vec![versioni(&[(r"C:\v\x v2", 900 * MB), (r"C:\v\x", 900 * MB)])], ..Default::default() };
+        for i in 1..=9u64 {
+            e.doppioni.push(copie(&format!("{i}"), i, &[&format!(r"C:\a\{i}"), &format!(r"C:\b\{i}")]));
+        }
+        let p = nuove(&e);
+        assert_eq!((p.len(), p[9].genere), (10, Genere::Versioni));
+        e.scaricati.push(scaricato("a.pdf", 1));
+        assert!(nuove(&e).iter().all(|p| p.genere != Genere::Versioni));
+    }
+
     /// Con poco spazio prima chi ne libera su quell'unità, anche se pesa meno; se no conta solo il peso.
     #[test]
     fn spazio_sotto_soglia() {
@@ -980,22 +1008,54 @@ mod tests {
     fn risposte_salvate_e_rilette() {
         let b = Banco::nuovo();
         let mut r = Risposte::leggi(&b.dati(), ORA);
-        assert!(r == Risposte::default() && nomi(&b.dati()).is_empty(), "leggere non scrive");
+        assert!(r.date.is_empty() && nomi(&b.dati()).is_empty(), "leggere non scrive");
         let p = nuove(&tutto());
         r.rispondi(&p[0], Risposta::No, ORA);
         r.rispondi(&p[1], Risposta::piu_tardi(ORA), ORA);
-        r.salva(&b.dati(), ORA).unwrap();
+        r.salva(&b.dati()).unwrap();
         assert_eq!(nomi(&b.dati()), [FILE]);
         assert!(Risposte::leggi(&b.dati(), ORA) == r);
         let testo = fs::read_to_string(b.dati().join(FILE)).unwrap();
         assert!(!testo.contains("attrezzo") && !testo.contains("carte") && !testo.contains("aa\""), "{testo}");
-        // Scaduti: «Più tardi» dopo sette giorni, «No» dopo dodici mesi. Si puliscono anche sul disco.
-        for (ora, quante) in [(ORA + PIU_TARDI - 1, 2), (ORA + PIU_TARDI, 1), (ORA + 365 * GIORNO, 1), (ORA + TENUTA, 0)] {
+        // «Più tardi» scade dopo sette giorni, «No» dopo dodici mesi, se intanto si è risposto ad altro. Anche sul disco.
+        let rilette = |ora: i64| {
             let mut r = Risposte::leggi(&b.dati(), ora);
-            assert_eq!(r.date.len(), quante);
-            r.salva(&b.dati(), ora).unwrap();
-            assert!(Risposte::leggi(&b.dati(), ORA) == r);
+            r.salva(&b.dati()).unwrap();
+            assert!(Risposte::leggi(&b.dati(), ORA).date == r.date);
+            r
+        };
+        assert_eq!([rilette(ORA + PIU_TARDI - 1).date.len(), rilette(ORA + PIU_TARDI).date.len()], [2, 1]);
+        r = rilette(ORA + PIU_TARDI);
+        r.rispondi(&p[2], Risposta::No, ORA + TENUTA - 30 * GIORNO);
+        r.salva(&b.dati()).unwrap();
+        assert_eq!(rilette(ORA + TENUTA - 1).date.len(), 2);
+        let ultime = rilette(ORA + TENUTA);
+        assert_eq!((ultime.date.len(), ultime.a(Genere::Sposta, &p[2].file[0], ORA + TENUTA)), (1, Some(Risposta::No)));
+    }
+
+    /// Con un orologio sbagliato le risposte scadute non valgono, ma non si buttano: tornato giusto, ci sono ancora.
+    #[test]
+    fn orologio_sbagliato_non_butta_le_risposte() {
+        let b = Banco::nuovo();
+        let p = nuove(&tutto());
+        let mut r = Risposte::default();
+        r.rispondi(&p[0], Risposta::No, ORA);
+        r.rispondi(&p[1], Risposta::piu_tardi(ORA), ORA);
+        r.salva(&b.dati()).unwrap();
+        let quante = |ora: i64| Risposte::leggi(&b.dati(), ora).date.len();
+        // Più di sessanta giorni dopo l'ultima risposta, o prima di lei, può essere l'orologio.
+        assert_eq!([quante(ORA + SALTO), quante(ORA + SALTO + 1), quante(ORA - 1), quante(ORA - 30 * GIORNO)], [1, 2, 2, 2]);
+        // Avanti di anni, si risponde e si salva più volte.
+        let poi = ORA + 10 * TENUTA;
+        let mut r = Risposte::leggi(&b.dati(), poi);
+        assert_eq!(r.a(Genere::Installer, &p[0].file[0], poi), None);
+        for altra in &p[2..] {
+            r.rispondi(altra, Risposta::No, poi);
+            r.salva(&b.dati()).unwrap();
         }
+        let r = Risposte::leggi(&b.dati(), ORA + 60);
+        assert_eq!(r.a(Genere::Installer, &p[0].file[0], ORA + 60), Some(Risposta::No));
+        assert_eq!(r.a(Genere::Doppioni, &p[1].file[0], ORA + 60), Some(Risposta::piu_tardi(ORA)));
     }
 
     #[test]
@@ -1005,17 +1065,17 @@ mod tests {
         for (n, rovina) in ["", "{", r#"{"versione":2,"risposte":{}}"#, r#"{"versione":1}"#].into_iter().enumerate() {
             fs::write(b.dati().join(FILE), rovina).unwrap();
             let mut r = Risposte::leggi(&b.dati(), ORA);
-            assert!(r == Risposte::default());
+            assert!(r.date.is_empty());
             assert_eq!(fs::read_to_string(b.dati().join(FILE)).unwrap(), rovina);
             r.rispondi(&p[0], Risposta::No, ORA);
-            r.salva(&b.dati(), ORA).unwrap();
+            r.salva(&b.dati()).unwrap();
             assert_eq!(fs::read_to_string(b.dati().join(format!("{ROTTO}-{}", n + 1))).unwrap(), rovina);
             assert!(Risposte::leggi(&b.dati(), ORA) == r);
         }
         // Se la copia non riesce non si copre niente.
         fs::write(b.dati().join(FILE), "[").unwrap();
         fs::create_dir(b.dati().join(format!("{ROTTO}-5.tmp"))).unwrap();
-        assert!(Risposte::default().salva(&b.dati(), ORA).is_err());
+        assert!(Risposte::default().salva(&b.dati()).is_err());
         assert_eq!(fs::read_to_string(b.dati().join(FILE)).unwrap(), "[");
     }
 
@@ -1027,10 +1087,10 @@ mod tests {
         let mut prima = Risposte::default();
         prima.rispondi(&p[0], Risposta::No, ORA);
         prima.rispondi(&p[1], Risposta::No, ORA);
-        prima.salva(&b.dati(), ORA).unwrap();
+        prima.salva(&b.dati()).unwrap();
         let mut r = Risposte::default();
         r.rispondi(&p[1], Risposta::piu_tardi(ORA), ORA);
-        r.salva(&b.dati(), ORA).unwrap();
+        r.salva(&b.dati()).unwrap();
         assert_eq!(r.a(Genere::Installer, &p[0].file[0], ORA), Some(Risposta::No));
         assert_eq!(r.a(Genere::Doppioni, &p[1].file[0], ORA), Some(Risposta::piu_tardi(ORA)));
     }
@@ -1044,6 +1104,9 @@ mod tests {
             ("C:\\x\\foto.pdf                                   .exe", "foto.pdf .exe"),
             ("C:\\x\\a\u{2028}b.txt", "a b.txt"),
             (r"C:\x\relazione è 日本.pdf", "relazione è 日本.pdf"),
+            ("C:\\x\\foto.pdf\u{2800}\u{2800}\u{2800}\u{3164}\u{a0}\u{2003}\u{200A}\u{FFA0}\u{3000}.exe", "foto.pdf .exe"),
+            ("C:\\x\\a\u{115F}\u{1160}\u{1D159}b.txt", "a b.txt"),
+            ("C:\\x\\\u{2800}\u{3164}", "(nome illeggibile)"),
             ("Attrezzo", "Attrezzo"),
             ("C:\\x\\\u{202E}\u{200B}", "(nome illeggibile)"),
             ("", "(nome illeggibile)"),

@@ -27,7 +27,7 @@ const FILE: &str = "disco-registro.jsonl";
 /// Dodici mesi, contando anche l'anno bisestile.
 const TENUTA: i64 = 366 * 24 * 3600;
 /// Se dall'ultima azione è passato più tempo di così, può essere l'orologio: non si butta niente.
-const SALTO: i64 = 60 * 24 * 3600;
+pub(super) const SALTO: i64 = 60 * 24 * 3600;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]

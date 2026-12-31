@@ -1,6 +1,7 @@
 //! Il processo: legge un ordine da stdin, lo esegue, riferisce su stdout ed esce.
 //!
-//! In uscita: 0 = ordine finito, o stdin chiuso; 2 = ordine non valido; 1 = guasto interno, o nessuno legge più lo stdout.
+//! In uscita: 0 = ordine finito, stdin chiuso, o conferma scaduta (allora manca `Finito`); 2 = ordine non valido;
+//! 1 = guasto interno, o nessuno legge più lo stdout.
 //! Un file confermato si finisce sempre, senza un tempo massimo: uscire a metà lascerebbe il registro senza risposta. La
 //! conferma invece si aspetta al più [`ATTESA`]: poi il file resta com'è, lo si dice e si esce senza passare al successivo.
 

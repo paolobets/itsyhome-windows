@@ -648,16 +648,20 @@ fn scrivi_tutte_e_due(dati: &Path, nuova: Confermata, copia: Copia<'_>) -> io::R
     scrivi_confermata(dati, &nuova)
 }
 
+/// Quante copie diverse di uno stesso file si tengono.
+const COPIE_MASSIME: u32 = 100;
+
 /// Mette da parte dei byte in `<nome>-<n>`, mai sopra un altro file; se una copia uguale c'è già, basta quella. La scrittura è
-/// atomica: interrotta, non lascia un pezzo che sembra una copia.
+/// atomica: interrotta, non lascia un pezzo che sembra una copia. Al più [`COPIE_MASSIME`] nomi; se uno non si legge, errore subito.
 pub(super) fn tieni_copia(dati: &Path, nome: &str, byte: &[u8]) -> io::Result<()> {
-    for n in 1u32.. {
+    for n in 1..=COPIE_MASSIME {
         let copia = dati.join(format!("{nome}-{n}"));
         match fs::read(&copia) {
             Ok(gia) if gia == byte => return Ok(()),
             Err(e) if e.kind() == io::ErrorKind::NotFound => return scrivi_atomico(&copia, byte),
-            // Un'altra, o qualcosa che non si legge: non si tocca.
-            _ => {}
+            Err(e) => return Err(e),
+            // Un'altra: non si tocca.
+            Ok(_) => {}
         }
     }
     Err(io::ErrorKind::AlreadyExists.into())
@@ -1454,6 +1458,25 @@ mod tests {
         torna_indietro(&b.dati(), &b).unwrap();
         assert_eq!(fs::read_to_string(b.dati().join("disco.json.rotto-2")).unwrap(), "[");
         assert_eq!(pronta(&b), c);
+    }
+
+    /// Al più cento copie, e un errore che non sia «c'è già» ferma subito.
+    #[test]
+    fn copie_con_un_limite() {
+        let b = Banco::nuovo();
+        for n in 1..100 {
+            fs::write(b.dati().join(format!("x-{n}")), n.to_string()).unwrap();
+        }
+        tieni_copia(&b.dati(), "x", b"nuova").unwrap();
+        assert_eq!(fs::read(b.dati().join("x-100")).unwrap(), b"nuova");
+        assert_eq!(tieni_copia(&b.dati(), "x", b"un'altra").unwrap_err().kind(), io::ErrorKind::AlreadyExists);
+        assert_eq!(nomi(&b.dati()).len(), 100);
+        // Una già tenuta basta ancora.
+        tieni_copia(&b.dati(), "x", b"7").unwrap();
+        // Una cartella con quel nome non si legge: non si prova col nome dopo.
+        fs::create_dir(b.dati().join("y-1")).unwrap();
+        assert!(tieni_copia(&b.dati(), "y", b"a").is_err());
+        assert!(!b.dati().join("y-2").exists());
     }
 
     /// Ricominciando, l'ultima configurazione buona non sparisce.

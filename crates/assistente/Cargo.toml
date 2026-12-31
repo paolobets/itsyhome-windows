@@ -83,6 +83,8 @@ windows-sys = { version = "0.52", features = [
     "Win32_System_Ole",
     # Suono senza toast (H2, Task 4): solo le costanti SND_*
     "Win32_Media_Audio",
+    # Programmi installati (I2, Task 5): RegEnumKeyExW, RegQueryInfoKeyW.
+    "Win32_System_Registry",
 ] }
 # Registro: avvio con il sistema e identificativo dei toast (solo HKCU); i programmi installati, in sola lettura.
 windows-registry = "0.6"
