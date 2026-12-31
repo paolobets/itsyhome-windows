@@ -163,7 +163,7 @@ pub const AGENDA: Identita = Identita { id: "agenda", nome: "Agenda", nome_breve
 pub const MAIL: Identita = Identita { id: "mail", nome: "Mail", nome_breve: "Mail", icona: "mail", pagina: false };
 
 /// L'agente disco (I2): solo su Windows, in fondo. Spento finché la persona non lo accende (`modulo::acceso_di_serie`).
-#[cfg(any(windows, test))]
+#[cfg(windows)]
 pub const DISCO: Identita = Identita { id: "disco", nome: "Disco", nome_breve: "Disco", icona: "disco", pagina: true };
 
 /// I moduli che esistono su questo sistema, nell'ordine predefinito (Agenti → Focus → Musica →

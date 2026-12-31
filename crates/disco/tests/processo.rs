@@ -7,7 +7,7 @@ use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::mpsc::{self, Receiver};
 use std::time::{Duration, Instant, SystemTime};
 
-use disco_protocollo::{evento_da_riga, riga_da_comando, Comando, Esito, Evento, Quale, Richiesta, ORE_RECENTE, VERSIONE};
+use disco_protocollo::{evento_da_riga, riga_da_comando, Comando, Esito, Evento, Richiesta, ORE_RECENTE, VERSIONE};
 
 /// Largo: il motore gira a priorità bassa, e la CI è lenta.
 const ATTESA: Duration = Duration::from_secs(60);
@@ -174,7 +174,7 @@ fn quello_vero_rifiuta_appdata() {
     let eventi = m.eventi();
     eventi.pronto();
     m.manda(&avvia);
-    assert!(eventi.prossimo() == Some(Evento::Errore { codice: disco_protocollo::Codice::RadiceRifiutata, quale: Some(Quale::Radice(0)) }), "{}", sotto.is_some());
+    assert!(eventi.prossimo() == Some(Evento::Errore { codice: disco_protocollo::Codice::RadiceRifiutata, quale: Some(disco_protocollo::Quale::Radice(0)) }), "{}", sotto.is_some());
     assert_eq!(m.esce(), (Some(2), String::new()));
     assert!(!t.path().join("dati").join("disco-indice.jsonl").exists());
 }

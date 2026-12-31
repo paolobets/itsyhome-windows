@@ -952,10 +952,11 @@ pub(crate) mod test {
     fn con_un_azione_in_corso_non_si_installa_all_avvio() {
         let b = Banco::nuovo();
         let (nome, prima) = (unico("al-lavoro"), b.stato());
-        let inizio = inizia(Some(&b.c), &[], istanza::prendi(&nome).unwrap(), || true, |_, _| panic!("installa"), |_| panic!("riprende l'istanza"));
-        assert_eq!(non_riuscito(&inizio), Some(NonRiuscito { versione: Some(v(NUOVA)), motivo: Motivo::AlLavoro }));
-        assert_eq!(b.stato(), prima);
-        drop(inizio);
+        {
+            let inizio = inizia(Some(&b.c), &[], istanza::prendi(&nome).unwrap(), || true, |_, _| panic!("installa"), |_| panic!("riprende l'istanza"));
+            assert_eq!(non_riuscito(&inizio), Some(NonRiuscito { versione: Some(v(NUOVA)), motivo: Motivo::AlLavoro }));
+            assert_eq!(b.stato(), prima);
+        }
         assert_eq!(b.inizia("", &unico("al-lavoro-dopo"), TORNATO).1, [v(NUOVA)]);
         // Senza niente da installare non lo si chiede nemmeno.
         let inizio = inizia(Some(&b.c), &[], istanza::prendi(&unico("niente")).unwrap(), || panic!("guarda"), |_, _| panic!("installa"), |_| panic!("riprende"));
