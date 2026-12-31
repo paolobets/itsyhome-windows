@@ -185,6 +185,7 @@ impl fmt::Debug for Quando {
 impl ConfigDisco {
     /// Quella da cui parte la guida della prima accensione: le cartelle di Windows che stanno su questo PC, nessuna esclusa
     /// e nessuna destinazione.
+    #[allow(dead_code)] // tolto in I2, Task 9
     pub fn di_serie(s: &dyn Sistema) -> Self {
         let mut guarda: Vec<String> = Vec::new();
         for quale in [CartellaNota::Download, CartellaNota::Desktop, CartellaNota::Documenti, CartellaNota::Immagini, CartellaNota::Video] {
@@ -412,11 +413,7 @@ impl fmt::Debug for Riduzione {
 
 /// Legge la configurazione da `dati`, la cartella di [`cartella_dati`](super::cartella_dati). `configurato` è
 /// `disco_configurato` di `assistente.json`; se dice di no ma i file ci sono, valgono i file.
-pub fn leggi(dati: &Path, configurato: bool) -> Lettura {
-    leggi_con(dati, configurato, &SistemaVero::default())
-}
-
-pub(super) fn leggi_con(dati: &Path, configurato: bool, s: &dyn Sistema) -> Lettura {
+pub fn leggi_con(dati: &Path, configurato: bool, s: &dyn Sistema) -> Lettura {
     let byte = match leggi_riprovando(|| fs::read(dati.join(FILE))) {
         Ok(Some(byte)) => byte,
         Ok(None) if !configurato && matches!(dati.join(CONFERMATA).try_exists(), Ok(false)) => return Lettura::MaiConfigurato,
@@ -589,6 +586,7 @@ fn riduzioni(prima: &Confermata, ora: &ConfigDisco, oggi: &Veri) -> Vec<Riduzion
 /// la tocca: prima si sceglie. Con un errore può essere rimasta sul disco quella nuova, ma mai come confermata.
 /// Solo un thread per volta, e su una configurazione appena riletta: chi salva quella che aveva in memoria toglierebbe
 /// un'esclusa aggiunta da fuori intanto.
+#[allow(dead_code)] // tolto in I2, Task 9
 pub fn salva(dati: &Path, c: &ConfigDisco) -> io::Result<()> {
     salva_con(dati, c, &SistemaVero::default())
 }
@@ -603,6 +601,7 @@ pub(super) fn salva_con(dati: &Path, c: &ConfigDisco, s: &dyn Sistema) -> io::Re
 /// Come [`salva`], qualunque cosa ci sia sul disco: solo dopo che la persona ha scelto di ricominciare. Di una
 /// configurazione che non si capisce tiene prima una copia, e se era `Ferma` anche dell'ultima confermata, se è diversa: può
 /// essere la sola buona. Se una copia non riesce, non sostituisce niente.
+#[allow(dead_code)] // tolto in I2, Task 8
 pub fn sostituisci(dati: &Path, c: &ConfigDisco, s: &dyn Sistema) -> io::Result<()> {
     if matches!(leggi_con(dati, true, s), Lettura::Ferma(..)) && confermata(dati).is_none_or(|prima| prima.config != *c) {
         if let Some(byte) = leggi_riprovando(|| fs::read(dati.join(CONFERMATA)))? {
@@ -663,7 +662,7 @@ fn scrivi_confermata(dati: &Path, c: &Confermata) -> io::Result<()> {
 
 /// Porta la confermata al passo di una configurazione `Pronta` con qualche protezione in più, cambiata da fuori o rimasta a
 /// metà di un salvataggio: se no, toglierla di nuovo da fuori non si vedrebbe. Scrive proprio ciò che si è confrontato, senza
-/// rileggere `disco.json`. Va chiamata subito dopo ogni [`leggi`], prima di ogni altra scrittura.
+/// rileggere `disco.json`. Va chiamata subito dopo ogni [`leggi_con`], prima di ogni altra scrittura.
 pub fn allinea_confermata(dati: &Path, l: &Letta) -> io::Result<()> {
     if l.allineata {
         return Ok(());
@@ -683,6 +682,7 @@ pub enum Conferma {
 /// La persona conferma ciò che ha visto, quando la lettura era `Ferma` per [`MotivoFermo::Ridotta`] o
 /// [`MotivoFermo::NonConfermata`]. Vale solo se `disco.json` è identico e i suoi percorsi portano dove portavano. Scrive solo
 /// la confermata.
+#[allow(dead_code)] // tolto in I2, Task 8
 pub fn conferma(dati: &Path, visto: &Visto, s: &dyn Sistema) -> io::Result<Conferma> {
     if let Some(byte) = leggi_riprovando(|| fs::read(dati.join(FILE)))? {
         if let (Lettura::Ferma(_, adesso), Some(nuova)) = confronta(dati, &byte, s) {
@@ -697,6 +697,7 @@ pub fn conferma(dati: &Path, visto: &Visto, s: &dyn Sistema) -> io::Result<Confe
 
 /// La persona rivuole l'ultima configurazione confermata, qualunque cosa ci sia adesso in `disco.json`. Un percorso che
 /// allora portava altrove si riscrive col posto che aveva: si riprende la cartella, non la strada.
+#[allow(dead_code)] // tolto in I2, Task 8
 pub fn torna_indietro(dati: &Path, s: &dyn Sistema) -> io::Result<ConfigDisco> {
     let Confermata { mut config, veri, .. } = confermata(dati).ok_or(io::ErrorKind::InvalidData)?;
     let oggi = veri_di(&mut config, s.luoghi());
@@ -717,6 +718,7 @@ pub fn torna_indietro(dati: &Path, s: &dyn Sistema) -> io::Result<ConfigDisco> {
 
 /// Le cartelle delicate da proporre come escluse quando si aggiunge `cartella`: quelle che ci sono, se dentro c'è tutta la
 /// cartella dell'utente (O12).
+#[allow(dead_code)] // tolto in I2, Task 9
 pub fn escluse_consigliate(cartella: &str, s: &dyn Sistema) -> Vec<String> {
     let l = s.luoghi();
     let (Some((utente, sua)), Some((_, scelta))) = (s.nota(CartellaNota::Utente).and_then(|p| vera(l, &p)), vera(l, Path::new(cartella))) else {
@@ -745,6 +747,7 @@ const SOLO_QUESTO_PC: &str = "Per ora solo cartelle su questo PC.";
 /// `letta` è la configurazione sul disco: anche i posti dove le sue protezioni portavano restano vietati (vedi [`protezioni`]).
 ///
 /// Crea un file di prova, aspetta il disco e può fermarsi per qualche secondo: va chiamata fuori dal thread dell'interfaccia.
+#[allow(dead_code)] // tolto in I2, Task 9
 pub fn valida_destinazione(p: &str, c: &ConfigDisco, letta: Option<&Letta>, s: &dyn Sistema) -> Result<Destinazione, String> {
     let l = s.luoghi();
     let scelta = Path::new(p);

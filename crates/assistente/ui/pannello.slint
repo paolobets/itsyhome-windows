@@ -221,6 +221,9 @@ export component Pannello inherits Window {
     in property <StatoPaginaUi> agenda-stato;
     in property <[RigaAgendaUi]> agenda-righe;
     in property <string> agenda-nota;
+    // La pagina Disco (I2, Task 7), da `moduli::disco`: per ora la testata e a che punto è.
+    in property <SintesiUi> disco-sintesi;
+    in property <StatoPaginaUi> disco-stato;
     // La riga col fuoco, che resta quella anche mentre il fuoco è nella testata (`agenda-su-testata`). Si
     // legge sempre in `agenda-fuoco-valido`. Rust la sposta quando le righe cambiano, perché resti sullo
     // stesso impegno.
@@ -1299,6 +1302,11 @@ export component Pannello inherits Window {
         : agenda-pieno ? agenda-impegno(max(0, min(agenda-fuoco, agenda-righe.length - 1)))
         : agenda-stato-azione ? 0
         : agenda-testata ? -1 : -2;
+    // La pagina Disco (I2, Task 7): 0 il pulsante dello stato, -1 quello della testata, -2 niente. Si entra dal corpo.
+    property <bool> disco-stato-azione: disco-stato.azione-testo != "";
+    property <bool> disco-testata: disco-sintesi.azione-testo != "";
+    property <bool> disco-su-testata;
+    property <int> disco-fuoco: disco-testata && (disco-su-testata || !disco-stato-azione) ? -1 : disco-stato-azione ? 0 : -2;
     pure function agenda-impegno(i: int) -> int {
         return agenda-righe[i].genere == 0 ? i + 1 : i;
     }
@@ -1360,7 +1368,8 @@ export component Pannello inherits Window {
                     || storico-cerca-mostrato))
                 || (vista == "pc" && misure-fuoco-valido > -2)
                 // (Senza titolo Rust non ha ancora scritto la pagina: come per i Comandi, sopra.)
-                || (vista == "agenda" && (agenda-sintesi.titolo == "" || agenda-fuoco-valido > -2));
+                || (vista == "agenda" && (agenda-sintesi.titolo == "" || agenda-fuoco-valido > -2))
+                || (vista == "disco" && (disco-sintesi.titolo == "" || disco-fuoco > -2));
         }
         if (z == Zona.volume) {
             // Senza uscita audio il pulsante non c'è.
@@ -1416,6 +1425,10 @@ export component Pannello inherits Window {
                 agenda-su-testata = false;
                 return;
             }
+        }
+        if (zona == Zona.contenuto && vista == "disco" && disco-testata && disco-stato-azione && disco-fuoco == (avanti ? -1 : 0)) {
+            disco-su-testata = !avanti;
+            return;
         }
         // Una pagina appena aperta dalla barra (A6): Tab dal dock entra nel corpo, dal primo bersaglio
         // (il filtro scelto, o l'azione dello stato), come in un elenco di schede; non salta alla
@@ -1573,6 +1586,7 @@ export component Pannello inherits Window {
         if (zona == Zona.contenuto && vista == "agenda") {
             agenda-su-testata = false;
         }
+        disco-su-testata = false;
         if (zona == Zona.contenuto && vista == "agenti" && !elenco-pieno) {
             fuoco-stato = !avanti && elenco-stato-azione2 ? 1 : 0;
         }
@@ -2182,6 +2196,7 @@ export component Pannello inherits Window {
         misure-fuoco = 0;
         agenda-fuoco = 1;
         agenda-su-testata = false;
+        disco-su-testata = false;
         fuoco-coda-riga = 0;
         // Il fuoco si posa sulla prima riga entrando: l'àncora è lei (non una di una visita prima).
         ancora-fuoco-coda();
@@ -2484,6 +2499,12 @@ export component Pannello inherits Window {
         }
     }
 
+    function attiva-disco() {
+        if (disco-fuoco > -2) {
+            root.azione-pagina("disco", disco-fuoco == -1 ? disco-sintesi.azione-id : disco-stato.azione-id, "");
+        }
+    }
+
     // «Provo…» c'è ma non si preme.
     function attiva-stato-agenda() {
         if (agenda-stato-azione && !agenda-stato.azione-occupata) {
@@ -2537,6 +2558,9 @@ export component Pannello inherits Window {
             freccia-misure(k);
         } else if (zona == Zona.contenuto && vista == "agenda") {
             freccia-agenda(k);
+        } else if (zona == Zona.contenuto && vista == "disco") {
+            // ↓ dalla testata al corpo.
+            disco-su-testata = disco-su-testata && k != Key.DownArrow;
         } else if (zona == Zona.contenuto && vista == "agenti") {
             freccia-agenti(k);
         } else if (zona == Zona.contenuto && vista == "focus") {
@@ -2611,6 +2635,8 @@ export component Pannello inherits Window {
             attiva-misure();
         } else if (vista == "agenda") {
             attiva-agenda();
+        } else if (vista == "disco") {
+            attiva-disco();
         } else if (vista == "hiris") {
             // L'unico bersaglio è «Torna alla Panoramica».
             fuoco-dock = scheda-panoramica();
@@ -3564,6 +3590,41 @@ export component Pannello inherits Window {
                     }
                 }
 
+                // La pagina Disco (I2, Task 7): la testata e lo stato.
+                if vista == "disco": Rectangle {
+                    width: parent.width;
+                    height: parent.height;
+
+                    TestataPagina {
+                        x: 0;
+                        y: 0;
+                        width: parent.width;
+                        titolo: root.disco-sintesi.titolo;
+                        sotto: root.disco-sintesi.sotto;
+                        tono: root.disco-sintesi.tono;
+                        azione-testo: root.disco-sintesi.azione-testo;
+                        azione-icona: root.disco-sintesi.azione-icona;
+                        fuoco-azione: da-tastiera && zona == Zona.contenuto && vista == "disco" && root.disco-fuoco == -1;
+                        azione => {
+                            da-tastiera = false;
+                            root.azione-pagina("disco", root.disco-sintesi.azione-id, "");
+                        }
+                    }
+
+                    StatoPagina {
+                        x: 0;
+                        y: 48px;
+                        width: parent.width;
+                        height: parent.height - self.y;
+                        stato: root.disco-stato;
+                        con-fuoco: da-tastiera && zona == Zona.contenuto && vista == "disco" && root.disco-fuoco == 0;
+                        azione => {
+                            da-tastiera = false;
+                            root.azione-pagina("disco", root.disco-stato.azione-id, "");
+                        }
+                    }
+                }
+
                 // La pagina Agenda (H3, Task 6): la testata, poi gli impegni o lo stato; in fondo i
                 // calendari che non si leggono.
                 if vista == "agenda": Rectangle {
@@ -3792,7 +3853,7 @@ export component Pannello inherits Window {
     // fuoco è del campo: a `tasti` lo dà `chiudi-ricerca`.
     property <bool> bersaglio: zona == Zona.silenzio ? ha-zona(Zona.silenzio)
         : zona == Zona.attesa ? ha-zona(Zona.attesa)
-        : zona == Zona.contenuto ? ha-zona(Zona.contenuto) && (vista == "panoramica" || vista == "agenti" || vista == "pc" || vista == "coda" || vista == "agenda"
+        : zona == Zona.contenuto ? ha-zona(Zona.contenuto) && (vista == "panoramica" || vista == "agenti" || vista == "pc" || vista == "coda" || vista == "agenda" || vista == "disco"
             || pagina-comandi || (vista == "focus" && focus-pieno))
         : zona == Zona.volume ? volume-disponibile
         : true;

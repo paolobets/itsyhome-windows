@@ -58,6 +58,9 @@ pub(crate) mod con_guardiano;
 // L'Agenda (H3, Task 5): come l'account Google, qui sotto.
 #[cfg(any(windows, test))]
 mod con_agenda;
+// L'agente disco (I2, Task 7): solo su Windows, prove comprese, come `agente_disco`.
+#[cfg(windows)]
+pub mod con_disco;
 // La Mail (H3, Task 7): come l'Agenda.
 #[cfg(any(windows, test))]
 mod con_mail;
@@ -773,6 +776,9 @@ pub struct Ponte {
     agenda_righe: Rc<VecModel<crate::RigaAgendaUi>>,
     #[cfg(any(windows, test))]
     agenda_errore: Cell<&'static str>,
+    /// L'agente disco (I2): fuori da `moduli_vivi`, che chi scrive le voci e la carta deve poter leggere.
+    #[cfg(windows)]
+    disco: con_disco::Disco,
     /// Il filtro scelto della pagina Casa (`None`: quello iniziale), quello dei modelli scritti
     /// (un filtro diverso riporta il fuoco sulla prima card) e quello chiesto prima che la pagina si
     /// apra (la carta Casa con le luci accese: «Luci accese»), consumato dalla prima scrittura e
@@ -1197,6 +1203,8 @@ pub fn collega(
         agenda_righe: Rc::new(VecModel::default()),
         #[cfg(any(windows, test))]
         agenda_errore: Cell::new(""),
+        #[cfg(windows)]
+        disco: Default::default(),
         filtro_casa: RefCell::new(None),
         filtro_mostrato: RefCell::new(String::new()),
         filtro_richiesto: RefCell::new(None),
@@ -3226,6 +3234,10 @@ impl Ponte {
         #[cfg(any(windows, test))]
         if voce == crate::attenzione::ID_MAIL {
             return self.mail_azione_voce(pulsante);
+        }
+        #[cfg(windows)]
+        if voce.starts_with(crate::attenzione::PREFISSO_DISCO) {
+            return self.disco_azione_voce(voce, pulsante);
         }
         // L'aggiornamento di isola (H4).
         #[cfg(any(windows, test))]

@@ -38,9 +38,11 @@ pub mod notifiche;
 pub mod primo_piano;
 // I programmi installati (I2, Task 5): li usa solo l'agente disco, che c'è solo su Windows.
 #[cfg(windows)]
-#[allow(dead_code)] // tolto in I2, Task 7
 pub mod programmi;
 pub mod radio;
+// Corrente, memoria e spazio (I2, Task 7): per l'agente disco.
+#[cfg(windows)]
+pub mod risorse;
 pub mod ritirata;
 // Lo schermo bloccato (H3, Task 7): lo chiede solo la lettura della Mail, su Windows.
 #[cfg(windows)]

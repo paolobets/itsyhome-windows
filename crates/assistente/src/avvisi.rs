@@ -38,11 +38,13 @@ pub enum TipoAvviso {
     GoogleRicollega,
     AgendaEvento,
     MailNuove,
+    DiscoProposte,
+    DiscoSpazio,
     DocumentiRevisione,
 }
 
 /// Tutti i tipi, nell'ordine delle righe.
-pub const TUTTI: [TipoAvviso; 22] = {
+pub const TUTTI: [TipoAvviso; 24] = {
     use TipoAvviso::*;
     [
         Permesso,
@@ -66,6 +68,8 @@ pub const TUTTI: [TipoAvviso; 22] = {
         GoogleRicollega,
         AgendaEvento,
         MailNuove,
+        DiscoProposte,
+        DiscoSpazio,
         DocumentiRevisione,
     ]
 };
@@ -101,6 +105,8 @@ impl TipoAvviso {
             GoogleRicollega => "google-ricollega",
             AgendaEvento => "agenda-evento",
             MailNuove => "mail-nuove",
+            DiscoProposte => "disco-proposte",
+            DiscoSpazio => "disco-spazio",
             DocumentiRevisione => "documenti-revisione",
         }
     }
@@ -134,6 +140,8 @@ impl TipoAvviso {
             GoogleRicollega => "Ricollega Google",
             AgendaEvento => "Impegno tra poco",
             MailNuove => "Nuove mail",
+            DiscoProposte => "Proposte di Disco",
+            DiscoSpazio => "Spazio in esaurimento",
             DocumentiRevisione => "Revisione pronta",
         }
     }
@@ -151,6 +159,7 @@ impl TipoAvviso {
             GoogleRicollega => "ACCOUNT GOOGLE",
             AgendaEvento => "AGENDA",
             MailNuove => "MAIL",
+            DiscoProposte | DiscoSpazio => "DISCO",
             DocumentiRevisione => "DOCUMENTI",
         }
     }
@@ -169,6 +178,7 @@ impl TipoAvviso {
             GoogleRicollega => "google",
             AgendaEvento => "agenda",
             MailNuove => "mail",
+            DiscoProposte | DiscoSpazio => "disco",
             DocumentiRevisione => "documenti",
         }
     }
@@ -179,9 +189,9 @@ impl TipoAvviso {
         match self {
             Permesso => Livello::Bloccante,
             ClaudeAspetta | ClaudeErrore | ClaudeLimiti | ClaudeSpesa | CollegamentoAttenzione | CasaIrraggiungibile
-            | BatteriaScarica | AggiornamentoFallito | GoogleRicollega | AgendaEvento => Livello::Attenzione,
+            | BatteriaScarica | AggiornamentoFallito | GoogleRicollega | AgendaEvento | DiscoSpazio => Livello::Attenzione,
             ClaudeFinito | ClaudeSpesaInsolita | CollegamentoInformazione | NotificheCasa | BatteriaBassa | Cuffie
-            | FocusFinito | Scorciatoia | AggiornamentoPronto | MailNuove | DocumentiRevisione => Livello::Informazione,
+            | FocusFinito | Scorciatoia | AggiornamentoPronto | MailNuove | DiscoProposte | DocumentiRevisione => Livello::Informazione,
         }
     }
 
@@ -199,7 +209,7 @@ impl TipoAvviso {
     /// Le sorgenti di questi tipi esistono solo su Windows.
     pub fn solo_windows(self) -> bool {
         use TipoAvviso::*;
-        matches!(self, Cuffie | Scorciatoia | AggiornamentoPronto | AggiornamentoFallito | GoogleRicollega | AgendaEvento | MailNuove)
+        matches!(self, Cuffie | Scorciatoia | AggiornamentoPronto | AggiornamentoFallito | GoogleRicollega | AgendaEvento | MailNuove | DiscoProposte | DiscoSpazio)
     }
 }
 
@@ -320,10 +330,10 @@ pub fn predefinita(t: TipoAvviso) -> Regola {
     use TipoAvviso::*;
     let dove = match t {
         Permesso | ClaudeAspetta | ClaudeErrore | ClaudeLimiti | ClaudeSpesa | CollegamentoAttenzione | CasaIrraggiungibile
-        | BatteriaScarica | AggiornamentoFallito | GoogleRicollega | AgendaEvento => Dove::PillolaWindows,
+        | BatteriaScarica | AggiornamentoFallito | GoogleRicollega | AgendaEvento | DiscoSpazio => Dove::PillolaWindows,
         ClaudeFinito | FocusFinito | MailNuove | DocumentiRevisione => Dove::Pillola,
         NotificheCasa => Dove::Windows,
-        ClaudeSpesaInsolita | CollegamentoInformazione | BatteriaBassa | Cuffie | Scorciatoia | AggiornamentoPronto => Dove::Coda,
+        ClaudeSpesaInsolita | CollegamentoInformazione | BatteriaBassa | Cuffie | Scorciatoia | AggiornamentoPronto | DiscoProposte => Dove::Coda,
     };
     let per = match t {
         MailNuove => DurataLarga::S5,
@@ -347,7 +357,7 @@ pub fn scelte_dove(t: TipoAvviso) -> &'static [Dove] {
 pub struct Regole {
     pub notifiche_windows: bool,
     pub suoni: bool,
-    per_tipo: [Regola; 22],
+    per_tipo: [Regola; 24],
 }
 
 impl Default for Regole {
@@ -871,9 +881,11 @@ pub(crate) mod test {
             "google-ricollega",
             "agenda-evento",
             "mail-nuove",
+            "disco-proposte",
+            "disco-spazio",
             "documenti-revisione",
         ];
-        assert_eq!(TUTTI.len(), 22);
+        assert_eq!(TUTTI.len(), 24);
         let id: Vec<&str> = TUTTI.iter().map(|t| t.id()).collect();
         assert_eq!(id, attesi);
         for (i, t) in TUTTI.iter().enumerate() {
@@ -903,18 +915,19 @@ pub(crate) mod test {
             TipoAvviso::GoogleRicollega,
             TipoAvviso::AgendaEvento,
             TipoAvviso::MailNuove,
+            TipoAvviso::DiscoProposte,
             TipoAvviso::DocumentiRevisione,
         ]
         .iter()
         .map(|t| t.gruppo())
         .collect();
-        assert_eq!(gruppi, ["AGENTI", "CASA", "PC", "FOCUS", "SISTEMA", "ACCOUNT GOOGLE", "AGENDA", "MAIL", "DOCUMENTI"]);
+        assert_eq!(gruppi, ["AGENTI", "CASA", "PC", "FOCUS", "SISTEMA", "ACCOUNT GOOGLE", "AGENDA", "MAIL", "DISCO", "DOCUMENTI"]);
         let moduli: Vec<&str> = [TipoAvviso::Permesso, TipoAvviso::FocusFinito, TipoAvviso::Scorciatoia, TipoAvviso::AggiornamentoPronto, TipoAvviso::GoogleRicollega]
             .iter()
             .map(|t| t.modulo())
             .collect();
         assert_eq!(moduli, ["agenti", "focus", "sistema", "isola", "google"]);
-        // I fatti sono due; i tipi solo Windows sette (H3: Google e i suoi; H4: l'aggiornamento); non
+        // I fatti sono due; i tipi solo Windows nove (H3: Google e i suoi; H4: l'aggiornamento; I2: Disco); non
         // ancora acceso uno.
         assert_eq!(TUTTI.iter().filter(|t| t.e_fatto()).count(), 2);
         assert!(TipoAvviso::ClaudeFinito.e_fatto() && TipoAvviso::FocusFinito.e_fatto());
@@ -928,7 +941,9 @@ pub(crate) mod test {
                 TipoAvviso::AggiornamentoFallito,
                 TipoAvviso::GoogleRicollega,
                 TipoAvviso::AgendaEvento,
-                TipoAvviso::MailNuove
+                TipoAvviso::MailNuove,
+                TipoAvviso::DiscoProposte,
+                TipoAvviso::DiscoSpazio
             ]
         );
         assert_eq!(TUTTI.iter().filter(|t| !t.disponibile()).count(), 1);
@@ -942,7 +957,7 @@ pub(crate) mod test {
             assert_eq!(v.livello, atteso.livello(), "il livello del tipo è quello della voce: {}", v.id);
         }
         // Ogni tipo acceso che si ricava da una voce è coperto. Focus finito nasce da un fatto; i tipi di
-        // Google, Agenda, Mail e aggiornamento li dice chi mette la voce (H3, D18).
+        // Google, Agenda, Mail, Disco e aggiornamento li dice chi mette la voce (H3, D18).
         let detti = [
             TipoAvviso::FocusFinito,
             TipoAvviso::AggiornamentoPronto,
@@ -950,6 +965,8 @@ pub(crate) mod test {
             TipoAvviso::GoogleRicollega,
             TipoAvviso::AgendaEvento,
             TipoAvviso::MailNuove,
+            TipoAvviso::DiscoProposte,
+            TipoAvviso::DiscoSpazio,
         ];
         for t in TUTTI.iter().filter(|t| t.disponibile() && !detti.contains(t)) {
             assert!(voci.iter().any(|(_, a)| a == t), "nessuna voce vera per {:?}", t);
@@ -982,6 +999,8 @@ pub(crate) mod test {
     #[test]
     fn tipi_nuovi_mai_dal_prefisso() {
         let nuovi = [
+            TipoAvviso::DiscoProposte,
+            TipoAvviso::DiscoSpazio,
             TipoAvviso::AggiornamentoPronto,
             TipoAvviso::AggiornamentoFallito,
             TipoAvviso::GoogleRicollega,
@@ -989,7 +1008,7 @@ pub(crate) mod test {
             TipoAvviso::MailNuove,
             TipoAvviso::DocumentiRevisione,
         ];
-        let mut id: Vec<String> = ["isola.aggiornamento", "isola.aggiornamento-fallito", "aggiornamento.x", "google.x", "agenda.x", "mail.x", "documenti.x"].iter().map(|s| (*s).to_owned()).collect();
+        let mut id: Vec<String> = ["isola.aggiornamento", "isola.aggiornamento-fallito", "aggiornamento.x", "google.x", "agenda.x", "mail.x", "disco.proposte", "disco.x", "documenti.x"].iter().map(|s| (*s).to_owned()).collect();
         id.extend(TUTTI.iter().map(|t| t.id().to_owned()));
         for i in &id {
             for livello in [Livello::Bloccante, Livello::Attenzione, Livello::Informazione] {
@@ -1387,7 +1406,7 @@ pub(crate) mod test {
         let righe_su_windows = righe(&r, tutti_presenti, None, true);
         let tipi: Vec<TipoAvviso> = righe_su_windows.iter().map(|x| x.tipo).collect();
         let attesi: Vec<TipoAvviso> = TUTTI.iter().copied().filter(|t| t.disponibile()).collect();
-        assert_eq!(attesi.len(), 21);
+        assert_eq!(attesi.len(), 23);
         assert_eq!(tipi, attesi);
         let intestazioni: Vec<(TipoAvviso, &str)> = righe_su_windows.iter().filter_map(|x| x.intestazione.map(|i| (x.tipo, i))).collect();
         assert_eq!(
@@ -1400,20 +1419,22 @@ pub(crate) mod test {
                 (Scorciatoia, "SISTEMA"),
                 (GoogleRicollega, "ACCOUNT GOOGLE"),
                 (AgendaEvento, "AGENDA"),
-                (MailNuove, "MAIL")
+                (MailNuove, "MAIL"),
+                (DiscoProposte, "DISCO")
             ]
         );
         assert!(righe_su_windows.iter().all(|x| !x.aperta), "nessuna riga aperta");
         // Il Focus spento: niente «Focus finito» né gruppo FOCUS.
         let senza_focus = righe(&r, |t| t.modulo() != "focus", None, true);
         assert!(senza_focus.iter().all(|x| x.tipo != FocusFinito && x.intestazione != Some("FOCUS")));
-        assert_eq!(senza_focus.len(), 20);
+        assert_eq!(senza_focus.len(), 22);
         // Fuori da Windows: niente cuffie, scorciatoia, Google, Agenda né Mail, ma il Focus esiste ovunque.
         let altrove = righe(&r, tutti_presenti, None, false);
         let tipi: Vec<TipoAvviso> = altrove.iter().map(|x| x.tipo).collect();
         assert!(!tipi.contains(&Cuffie) && !tipi.contains(&Scorciatoia));
         assert!(!tipi.contains(&AggiornamentoPronto) && !tipi.contains(&AggiornamentoFallito));
         assert!(!tipi.contains(&GoogleRicollega) && !tipi.contains(&AgendaEvento) && !tipi.contains(&MailNuove));
+        assert!(!tipi.contains(&DiscoProposte) && !tipi.contains(&DiscoSpazio));
         assert!(tipi.contains(&FocusFinito));
         assert!(altrove.iter().all(|x| x.intestazione != Some("SISTEMA") && !x.con_suono), "fuori da Windows nessun «Suono»");
         // La riga aperta e i controlli che mostra.

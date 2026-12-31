@@ -2,7 +2,6 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 #[cfg(windows)]
-#[allow(dead_code)] // tolto in I2, Task 7
 mod agente_disco;
 mod arbitro;
 mod attenzione;
@@ -224,6 +223,12 @@ fn main() -> Result<(), slint::PlatformError> {
     // La Mail (H3, Task 7, solo Windows): come l'Agenda.
     #[cfg(windows)]
     ponte.avvia_mail();
+    // L'agente disco (I2, solo Windows): da spento non parte niente.
+    #[cfg(windows)]
+    {
+        ponte.disco_usa(ponte::con_disco::Mezzi::veri());
+        ponte.avvia_disco();
+    }
     // La Musica (G1.4, solo Windows): il servizio media parte ora se è accesa nelle Impostazioni.
     #[cfg(windows)]
     ponte.avvia_musica();
@@ -396,7 +401,10 @@ fn main() -> Result<(), slint::PlatformError> {
     ponte::con_claude::spegni();
     ponte::spegni();
     sorgenti_lati::spegni();
-    // Il motore dell'agente disco esce; un'azione finisce il file che ha in mano, anche dopo che isola si è chiusa.
+    // Prima le azioni, che scrivono nel registro com'è andata: un'azione finisce il file che ha in mano, anche dopo che isola
+    // si è chiusa. Poi il motore dell'agente disco.
+    #[cfg(windows)]
+    ponte::con_disco::chiudi_azioni(agente_disco::processi::PAZIENZA);
     #[cfg(windows)]
     agente_disco::processi::turno().chiudi(agente_disco::processi::PAZIENZA);
     drop(apertura);
@@ -409,7 +417,10 @@ fn main() -> Result<(), slint::PlatformError> {
         drop(casa);
         let installa = |v, lascia: &mut dyn FnMut()| aggiornamento.installa(v, lascia);
         #[cfg(windows)]
-        let chiudi = |resta: std::time::Duration| agente_disco::processi::turno().chiudi(agente_disco::processi::PAZIENZA.min(resta)) && !al_lavoro();
+        let chiudi = |resta: std::time::Duration| {
+            let entro = agente_disco::processi::PAZIENZA.min(resta);
+            ponte::con_disco::chiudi_azioni(entro) && agente_disco::processi::turno().chiudi(entro) && !al_lavoro()
+        };
         #[cfg(not(windows))]
         let chiudi = |_| !al_lavoro();
         aggiorna::installa_all_uscita(v, istanza, aggiorna::ATTESA_PROCESSI, chiudi, installa, |v, motivo| aggiornamento.annota(v, motivo), |argomenti| aggiornamento.riavvia(argomenti));

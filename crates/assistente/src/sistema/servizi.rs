@@ -529,6 +529,12 @@ impl Servizi {
         // Il controllo degli aggiornamenti (H4, D7): quasi sempre due confronti.
         #[cfg(windows)]
         self.ponte.aggiornamento_giro();
+        // L'agente disco (I2): spento, o senza niente da fare, sono pochi confronti.
+        #[cfg(windows)]
+        {
+            let schermo_intero = self.isteresi.borrow().nascosta();
+            self.ponte.disco_giro(inattivita::durata(), Some(schermo_intero));
+        }
     }
 
     fn controlla_schermo_intero(&self) {

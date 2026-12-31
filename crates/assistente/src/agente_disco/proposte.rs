@@ -16,15 +16,16 @@ use std::io;
 use std::path::Path;
 
 use casa_core::config::{leggi_riprovando, scrivi_atomico};
-use disco::perimetro::componenti;
+use disco::perimetro::{componenti, risolto};
 use disco_protocollo::azioni::Prova;
 use disco_protocollo::{Esito, Gruppo, Nuvola, VoceFile, ORE_RECENTE};
 use gestione_protocollo::testo_pulito;
 use ring::digest;
 use serde::{Deserialize, Serialize};
 
-use super::config::{tieni_copia, Categoria, ConfigDisco};
+use super::config::{presente, tieni_copia, Categoria, ConfigDisco};
 use super::registro::SALTO;
+use super::{CartellaNota, Sistema};
 
 const FILE: &str = "disco-risposte.json";
 /// Le copie di un file delle risposte che non si capisce.
@@ -95,6 +96,18 @@ pub struct Intorno {
     pub di_passaggio: Option<[String; 2]>,
     /// Gli `id` delle destinazioni che ci sono davvero ([`presente`](super::config::presente)).
     pub presenti: Vec<String>,
+}
+
+impl Intorno {
+    /// Ciò che non arriva da chi chiama. Interroga i dischi: fuori dal thread dell'interfaccia.
+    pub fn di(c: &ConfigDisco, s: &dyn Sistema, libero: Vec<(char, u8)>) -> Self {
+        let dove = |quale| s.nota(quale).and_then(|p| risolto((s.luoghi().risolvi)(&p).ok()?)).and_then(|(p, _)| p.to_str().map(str::to_owned));
+        Self {
+            libero,
+            di_passaggio: dove(CartellaNota::Download).zip(dove(CartellaNota::Desktop)).map(|(a, b)| [a, b]),
+            presenti: c.destinazioni.iter().filter(|d| presente(d, s)).map(|d| d.id.clone()).collect(),
+        }
+    }
 }
 
 impl fmt::Debug for Proposta {

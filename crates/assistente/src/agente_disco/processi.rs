@@ -260,6 +260,7 @@ impl Posto {
 }
 
 impl Turno {
+    #[cfg(test)]
     pub fn in_corso(&self) -> Option<Chi> {
         blocca(&self.0).in_corso().map(|v| v.chi)
     }

@@ -144,6 +144,8 @@ pub struct Storia {
     tentativo: i64,
     /// Quanti di fila sono finiti male.
     falliti: u8,
+    /// Quando si è avvisato che lo spazio sta per finire: resta qui perché riaprendo isola non si ripeta.
+    spazio: i64,
 }
 
 impl Storia {
@@ -164,7 +166,7 @@ impl Storia {
     pub fn segna(&mut self, com_e_finito: &NovitaGiro, ora: i64) {
         match com_e_finito {
             NovitaGiro::Avanzamento { .. } => {}
-            NovitaGiro::Esito(_) => *self = Self { ultimo: ora, ..Self::default() },
+            NovitaGiro::Esito(_) => *self = Self { ultimo: ora, spazio: self.spazio, ..Self::default() },
             NovitaGiro::Rifiutato { .. } | NovitaGiro::SessioneChiusa => self.tentativo = ora,
             NovitaGiro::Interrotto => {
                 self.tentativo = ora;
@@ -182,6 +184,16 @@ impl Storia {
     pub fn fermo(&self) -> bool {
         self.falliti >= FALLITI_MASSIMI
     }
+
+    /// Segna che si avvisa adesso dello spazio che sta per finire. Falso se lo si è già fatto da meno di un giorno.
+    pub fn avvisa_spazio(&mut self, ora: i64) -> bool {
+        // Come in `dovuto`: un'ora molto nel futuro è di un orologio sbagliato, e non vale.
+        let nuovo = self.spazio <= 0 || !(-CORREZIONE..GIORNO).contains(&ora.saturating_sub(self.spazio));
+        if nuovo {
+            self.spazio = ora;
+        }
+        nuovo
+    }
 }
 
 #[cfg(test)]
@@ -197,7 +209,7 @@ mod tests {
         Quando { inattivo_minuti: 10, solo_a_corrente: true, extra: Extra::new() }
     }
 
-    const FATTI: Storia = Storia { ultimo: ORA, tentativo: 0, falliti: 0 };
+    const FATTI: Storia = Storia { ultimo: ORA, tentativo: 0, falliti: 0, spazio: 0 };
 
     /// Si può partire, e il giro è dovuto.
     fn buona<'a>(quando: &'a Quando, storia: &'a Storia) -> Situazione<'a> {
@@ -355,13 +367,13 @@ mod tests {
     #[test]
     fn orologio_indietro() {
         let q = quando();
-        for storia in [Storia { ultimo: ORA + RITENTA, ..FATTI }, Storia { ultimo: i64::MAX, tentativo: i64::MAX, falliti: 1 }] {
+        for storia in [Storia { ultimo: ORA + RITENTA, ..FATTI }, Storia { ultimo: i64::MAX, tentativo: i64::MAX, falliti: 1, spazio: 0 }] {
             assert_eq!(mossa(&buona(&q, &storia), ORA), Mossa::Avvia);
             let mut dopo = storia;
             dopo.segna(&NovitaGiro::Esito(Esito::default()), ORA);
             assert!(niente(mossa(&buona(&q, &dopo), ORA + 1)));
         }
-        let guasta = Storia { ultimo: i64::MIN, tentativo: i64::MIN, falliti: 0 };
+        let guasta = Storia { ultimo: i64::MIN, tentativo: i64::MIN, falliti: 0, spazio: i64::MIN };
         assert_eq!(mossa(&buona(&q, &guasta), ORA), Mossa::Avvia);
     }
 

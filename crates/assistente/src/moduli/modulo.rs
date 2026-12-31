@@ -44,17 +44,23 @@ pub trait Modulo: Any {
     fn fatti_visti(&mut self) {}
 }
 
-/// I moduli che si possono spegnere (D4): solo i nuovi, Focus, Musica, Agenda e Mail. Agenti, Casa, PC e
+/// I moduli che si possono spegnere (D4): solo i nuovi, Focus, Musica, Agenda, Mail e Disco. Agenti, Casa, PC e
 /// Collegamenti restano sempre accesi (spegnere Agenti spegnerebbe i permessi di Claude): in F6 si
 /// ordinano come gli altri, e basta.
 pub fn spegnibile(id: &str) -> bool {
-    matches!(id, "focus" | "musica" | "agenda" | "mail")
+    matches!(id, "focus" | "musica" | "agenda" | "mail" | "disco")
+}
+
+/// Se un modulo che la configurazione non nomina è acceso. Disco no (I2): legge i file della persona, quindi lo accende
+/// lei, e chi aggiorna isola lo trova spento.
+pub fn acceso_di_serie(id: &str) -> bool {
+    id != "disco"
 }
 
 /// Il modulo è acceso secondo la configurazione: quelli che non si spengono sempre; gli altri
-/// come dice la prima voce che li nomina, accesi se nessuna li nomina.
+/// come dice la prima voce che li nomina, o [`acceso_di_serie`] se nessuna li nomina.
 pub fn attivo(config: &[ConfigModulo], id: &str) -> bool {
-    !spegnibile(id) || config.iter().find(|c| c.id == id).is_none_or(|c| c.attivo)
+    !spegnibile(id) || config.iter().find(|c| c.id == id).map_or(acceso_di_serie(id), |c| c.attivo)
 }
 
 /// Gli interruttori del giro di benvenuto: un modulo spegnibile fra quelli dati (per il
@@ -98,6 +104,7 @@ fn descrizione(id: &str) -> &'static str {
         "musica" => "Cosa suona sul PC, nella Panoramica e nella pillola.",
         "agenda" => "Il prossimo impegno di Google Calendar, nella Panoramica e nella pillola.",
         "mail" => "Quante mail hai da leggere in Gmail, nella Panoramica.",
+        "disco" => "Tiene in ordine il PC e libera spazio.",
         "agenti" => "Le sessioni di Claude Code e i permessi da dare.",
         "casa" => "Luci, clima e scene di Home Assistant.",
         "pc" => "Processore, memoria, rete e volume di questo PC.",
@@ -116,13 +123,13 @@ mod test {
     fn spegnibili_solo_i_nuovi() {
         assert!(spegnibile("musica"));
         assert!(spegnibile("focus"));
-        assert!(spegnibile("agenda") && spegnibile("mail"));
+        assert!(spegnibile("agenda") && spegnibile("mail") && spegnibile("disco"));
         for id in ["agenti", "casa", "pc", "collegamenti", "claude", "", "prova1"] {
             assert!(!spegnibile(id), "«{id}» resta sempre acceso");
         }
     }
 
-    /// Acceso di serie; spento solo se la configurazione lo dice e il modulo si può spegnere.
+    /// Acceso di serie, tranne Disco; spento solo se la configurazione lo dice e il modulo si può spegnere.
     #[test]
     fn attivo_dalla_configurazione() {
         let voce = |id: &str, attivo| ConfigModulo { id: id.into(), fissato: true, attivo, extra: Extra::new() };
@@ -130,6 +137,13 @@ mod test {
         assert!(!attivo(&[voce("musica", false)], "musica"));
         assert!(attivo(&[voce("musica", true), voce("musica", false)], "musica"), "vale la prima voce");
         assert!(attivo(&[voce("agenti", false), voce("casa", false)], "agenti"), "Agenti non si spegne");
+        // Un file di prima, coi moduli di prima: Disco resta spento, anche se se ne cambia un altro.
+        let di_prima = ["agenti", "focus", "musica", "casa", "pc", "collegamenti", "agenda", "mail"].map(|id| voce(id, true));
+        assert!(!attivo(&[], "disco") && !attivo(&di_prima, "disco"));
+        for dopo in [crate::moduli::registro::con_attivo(&di_prima, disponibili(), "musica", false), crate::moduli::registro::sposta(&di_prima, disponibili(), "mail", true)] {
+            assert!(!attivo(&dopo, "disco") && attivo(&dopo, "mail"));
+        }
+        assert!(attivo(&[voce("disco", true)], "disco"));
     }
 
     /// F6, D7: tutti i moduli, anche gli spenti, nell'ordine scelto; l'interruttore solo a chi si spegne; ognuno
@@ -160,13 +174,13 @@ mod test {
     }
 
     /// Gli interruttori esistono solo per i moduli spegnibili disponibili, nell'ordine predefinito:
-    /// Focus, Musica, Agenda e Mail su Windows, il solo Focus altrove (D1).
+    /// Focus, Musica, Agenda, Mail e Disco su Windows, il solo Focus altrove (D1).
     #[test]
     fn interruttori_dei_moduli_spegnibili() {
         let tutti = interruttori(&[], disponibili());
         let spento = interruttori(&[ConfigModulo { id: "musica".into(), fissato: true, attivo: false, extra: Extra::new() }], disponibili());
         let ids: Vec<&str> = tutti.iter().map(|i| i.id.as_str()).collect();
-        assert_eq!(ids, if cfg!(windows) { vec!["focus", "musica", "agenda", "mail"] } else { vec!["focus"] });
+        assert_eq!(ids, if cfg!(windows) { vec!["focus", "musica", "agenda", "mail", "disco"] } else { vec!["focus"] });
         assert_eq!((tutti[0].nome.as_str(), tutti[0].acceso), ("Focus", true));
         assert_eq!(tutti[0].descrizione, "Timer e modalità per concentrarti.");
         if cfg!(windows) {
@@ -176,6 +190,7 @@ mod test {
             assert_eq!(tutti[2].descrizione, "Il prossimo impegno di Google Calendar, nella Panoramica e nella pillola.");
             assert_eq!((tutti[3].nome.as_str(), tutti[3].acceso), ("Mail", true));
             assert_eq!(tutti[3].descrizione, "Quante mail hai da leggere in Gmail, nella Panoramica.");
+            assert_eq!((tutti[4].nome.as_str(), tutti[4].acceso), ("Disco", false));
             assert!(spento[0].acceso && !spento[1].acceso && spento[2].acceso && spento[3].acceso, "spenta solo la Musica");
         } else {
             assert!(spento[0].acceso);

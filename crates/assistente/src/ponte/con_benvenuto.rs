@@ -665,7 +665,7 @@ pub(crate) mod test {
                 ("documenti", "Documenti", "Crea e rivedi documenti con Claude."),
                 ("disco", "Disco", "Tiene in ordine il PC e libera spazio."),
             ]
-            .map(|(id, nome, descrizione)| crate::InterruttoreModuloUi { id: id.into(), nome: nome.into(), descrizione: descrizione.into(), acceso: true });
+            .map(|(id, nome, descrizione)| crate::InterruttoreModuloUi { id: id.into(), nome: nome.into(), descrizione: descrizione.into(), acceso: id != "disco" });
             let veri: Vec<_> = self.ponte.interruttori_moduli.iter().collect();
             assert!(veri.iter().all(|m| voci.contains(m)), "le righe a mano sono quelle vere: {veri:?}");
             self.ponte.interruttori_moduli.set_vec(voci[..n].to_vec());
@@ -847,7 +847,7 @@ pub(crate) mod test {
         b.avanti(PASSO_MODULI);
         let p = b.pannello();
         let nomi: Vec<String> = p.get_benvenuto_moduli().iter().map(|m| m.nome.to_string()).collect();
-        assert_eq!(nomi, if cfg!(windows) { vec!["Focus", "Musica", "Agenda", "Mail"] } else { vec!["Focus"] });
+        assert_eq!(nomi, if cfg!(windows) { vec!["Focus", "Musica", "Agenda", "Mail", "Disco"] } else { vec!["Focus"] });
         assert_eq!(p.get_benvenuto().testo.contains("si collegano a Google dalle Impostazioni"), cfg!(windows));
         let interruttore = || {
             let quello = |e: &ElementHandle| e.accessible_role() == Some(AccessibleRole::Switch);

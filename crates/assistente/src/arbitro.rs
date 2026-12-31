@@ -252,7 +252,7 @@ mod test {
             Fonte::Casa => "casa",
             Fonte::Pc => "pc",
             Fonte::Claude => "agenti",
-            Fonte::Google | Fonte::Agenda | Fonte::Mail | Fonte::Isola | Fonte::Prova => "coda",
+            Fonte::Google | Fonte::Agenda | Fonte::Mail | Fonte::Disco | Fonte::Isola | Fonte::Prova => "coda",
         };
         Voce { fonte, destinazione, ..voce(id, livello, creata) }
     }

@@ -55,6 +55,16 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
   - **Il processo delle azioni non si termina mai**: si aspetta che finisca il file che ha in mano. Tiene un suo file di blocco: finché lavora, anche da un'apertura di prima, non partono né un giro né un'altra azione né un aggiornamento. Un aggiornamento aspetta al più tre minuti: poi si riapre la versione di prima, e quella nuova resta pronta.
   - **Un giro parte da solo** dopo 10 minuti senza tastiera né mouse, con la corrente, senza Focus né schermo intero e con almeno 2 GB di memoria libera; ciò che non si sa vale «non adesso». Tornando al PC si sospende. È uno al giorno, sempre completo: rilegge solo i file cambiati. Di quelli saltati se ne recupera uno solo. «Controlla ora» guarda solo la memoria, e riprende anche un giro messo in pausa a mano.
   - **Dopo tre giri di fila finiti male** non ne parte più nessuno da solo, nemmeno riaprendo isola, finché non si chiede «Controlla ora».
+- **Il modulo Disco** (`assistente`): è il nono modulo, solo su Windows, **spento finché non lo accendi** in Impostazioni › Isola › Moduli, anche per chi aggiorna. Da spento non legge niente e non avvia niente. Le cartelle da guardare non si possono ancora scegliere e la pagina dice soltanto a che punto è: arrivano dopo.
+  - **La carta** dice quante proposte ci sono e quanto spazio resta; senza proposte, «Tutto in ordine». Dopo aver riaperto isola dice «Ancora da controllare» fino al controllo seguente, perché le proposte non si salvano.
+  - **Se qualcosa non torna si ferma e lo dice**: le impostazioni sparite o cambiate da fuori, una cartella esclusa che non si trova, col suo nome.
+  - **Controlla una volta al giorno**, quando non usi il PC, è attaccato alla corrente, non c'è un Focus né un'app a schermo intero e c'è memoria libera. Si sospende appena torni. Se Windows riporta indietro l'ora dell'ultimo tasto premuto, l'attesa ricomincia da zero.
+  - **Una cosa per volta**: prima di spostare un file il controllo si chiude, le impostazioni si rileggono e la proposta si ricalcola. Se non è più quella che hai visto non si tocca niente. Se il posto è occupato, l'ordine aspetta.
+  - **Per il Cestino servono due sì**, dati nella pagina. Da avvisi, ricerca e pillola non si approva niente.
+  - **Due avvisi nuovi**: «Proposte di Disco», un riepilogo per controllo, solo nella Coda; «Spazio in esaurimento», nella pillola e nelle notifiche di Windows, al più una volta al giorno anche riaprendo isola. Mai nomi di file.
+  - **«Nessun doppione» solo se ha letto tutto**; se no dice quanti file non si sono potuti leggere.
+  - **«Installa» aspetta** se Disco sta finendo di spostare un file. All'uscita si aspetta prima il registro delle azioni, poi il motore.
+  - **Un file rimasto a metà di uno spostamento** si cerca all'avvio anche a modulo spento, se Disco era stato impostato: se è finito altrove un avviso lo dice, senza nominarlo.
 
 ### Changed (I2: agente disco, pagina)
 - **Una data nel nome da sola non fa una versione**: «elenco 2026-11-01» ed «elenco 2026-12-01» sono documenti diversi, come le scansioni e le foto con la data nel nome. Lo restano anche con un segno in più dopo la data; «elenco 2026-11-01» ed «elenco 2026-11-01 (1)» invece sono versioni, e così «documento v1 2026-11-01» e «documento v2 2026-12-01».

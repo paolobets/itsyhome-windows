@@ -455,6 +455,12 @@ impl Ponte {
         .ok()
     }
 
+    /// Un Focus è cominciato e non è finito, anche se è in pausa. A modulo spento no.
+    #[cfg(windows)]
+    pub(super) fn focus_in_corso(&self) -> bool {
+        self.focus().is_some_and(|m| m.corsa().is_some())
+    }
+
     /// Dopo ogni cambio del Focus, fuori dal prestito: gli effetti, il salvataggio (solo se cambia:
     /// `aggiorna_config` non scrive nulla di uguale), la carta (solo se il riassunto cambia), la
     /// pillola e la sveglia singola.

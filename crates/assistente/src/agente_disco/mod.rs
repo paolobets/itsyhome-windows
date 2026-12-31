@@ -191,7 +191,7 @@ pub mod prove {
     /// `R:` è in rete, `E:` una chiavetta: non si cercano mai. `sistema-finto` è di Windows, `fat` ha un altro file system,
     /// `montato` è un altro disco.
     pub struct Banco {
-        _t: tempfile::TempDir,
+        _t: Option<tempfile::TempDir>,
         pub base: PathBuf,
         luoghi: Luoghi,
         pub volume: RefCell<String>,
@@ -202,6 +202,11 @@ pub mod prove {
         pub fn nuovo() -> Self {
             let t = tempfile::tempdir().unwrap();
             let base = risolto(sistema::percorso_risolto(t.path()).unwrap()).unwrap().0;
+            Self { _t: Some(t), ..Self::su(base) }
+        }
+
+        /// Un altro sulla cartella di uno che c'è già.
+        pub fn su(base: PathBuf) -> Self {
             let dentro = base.clone();
             let luoghi = Luoghi {
                 sistema: Ok(vec![base.join("sistema-finto")]),
@@ -217,7 +222,7 @@ pub mod prove {
                 volume_di_lettera: |p| !ha(p, "montato"),
                 nel_cestino: |c| c.iter().any(|n| n == "cestino-finto"),
             };
-            Self { _t: t, base, luoghi, volume: RefCell::new("{guid-inventato} 0000ABCD".into()), note: HashMap::new() }
+            Self { _t: None, base, luoghi, volume: RefCell::new("{guid-inventato} 0000ABCD".into()), note: HashMap::new() }
         }
 
         /// Crea la cartella e ne dà il percorso.

@@ -193,6 +193,11 @@ impl Ponte {
                 self.google_modulo_da_capo(id);
                 self.mail_segui();
             }
+            // Disco spento: il giro si ferma, un'azione finisce il file che ha in mano, le voci spariscono.
+            #[cfg(windows)]
+            if id == crate::moduli::DISCO.id {
+                self.disco_modulo(acceso);
+            }
             // Un permesso che manca conta solo per un modulo acceso.
             #[cfg(any(windows, test))]
             self.google_riempi_aperta();
@@ -285,7 +290,7 @@ impl Ponte {
 
     /// Avvia o ferma il modulo con una vita propria che ha questo id (G1.4: la Musica). Per un
     /// modulo senza (i quattro di F1) non c'è niente da fare.
-    fn avvia_o_ferma(&self, id: &str, acceso: bool) {
+    pub(super) fn avvia_o_ferma(&self, id: &str, acceso: bool) {
         if let Some(m) = self.moduli_vivi.borrow_mut().iter_mut().find(|m| m.identita().id == id) {
             if acceso {
                 m.avvia();
@@ -851,6 +856,8 @@ impl Ponte {
             ("agenda", _) => self.agenda_azione(azione),
             #[cfg(any(windows, test))]
             ("mail", _) => self.mail_azione(azione),
+            #[cfg(windows)]
+            ("disco", _) => self.disco_azione(azione),
             // Le azioni dei moduli vivi le esegue il modulo (la Musica: avvia/pausa, solo con una
             // sessione).
             _ => {
@@ -918,6 +925,8 @@ impl Ponte {
             ("focus", _) => self.focus_esegui(azione, riga, ora),
             #[cfg(any(windows, test))]
             ("agenda", _) => self.agenda_azione_pagina(azione, riga),
+            #[cfg(windows)]
+            ("disco", _) => self.disco_azione(azione),
             _ => eprintln!("azione di pagina sconosciuta: {modulo} {azione}"),
         }
     }
@@ -948,8 +957,8 @@ mod test {
         let p = Pannello::new().expect("pannello");
         ponte.moduli_nel_pannello(&p);
         let ids: Vec<String> = p.get_moduli().iter().map(|m| m.id.to_string()).collect();
-        // L'ordine predefinito: su Windows c'è anche la Musica, dopo Agenti (G1).
-        assert_eq!(ids, crate::moduli::disponibili().iter().map(|m| m.id).collect::<Vec<_>>());
+        // L'ordine predefinito: su Windows c'è anche la Musica, dopo Agenti (G1); Disco no, è spento di serie.
+        assert_eq!(ids, crate::moduli::disponibili().iter().filter(|m| crate::moduli::modulo::acceso_di_serie(m.id)).map(|m| m.id).collect::<Vec<_>>());
         // Claude non collegato: «Non collegato» (vuoto), primo a parità di priorità con la casa calma.
         assert_eq!(p.get_moduli().row_data(0).map(|m| m.titolo.to_string()).as_deref(), Some("Non collegato"));
         assert_eq!(p.get_tono_isola(), TonoModuloUi::Vuoto);

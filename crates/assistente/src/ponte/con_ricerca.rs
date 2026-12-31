@@ -205,6 +205,8 @@ impl Ponte {
         r.extend(self.risposte_pc());
         #[cfg(any(windows, test))]
         r.extend(self.risposte_agenda());
+        #[cfg(windows)]
+        r.extend(self.risposte_disco());
         r
     }
 
@@ -448,8 +450,8 @@ mod test {
         p.cerca("luce");
         assert_eq!(ids(&p), ["hiris"], "nessun dato dalla casa");
         p.cerca("");
-        // I moduli del registro (su Windows anche la Musica, G1).
-        let moduli: Vec<String> = crate::moduli::disponibili().iter().map(|m| m.id.to_owned()).collect();
+        // I moduli del registro (su Windows anche la Musica, G1), tranne Disco, spento di serie.
+        let moduli: Vec<String> = crate::moduli::disponibili().iter().filter(|m| crate::moduli::modulo::acceso_di_serie(m.id)).map(|m| m.id.to_owned()).collect();
         assert_eq!(ids(&p), moduli, "i moduli ci sono sempre");
     }
 

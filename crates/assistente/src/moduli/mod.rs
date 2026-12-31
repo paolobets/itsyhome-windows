@@ -15,6 +15,8 @@ pub mod agenti;
 pub mod aggiornato;
 pub mod casa;
 pub mod collegamenti;
+#[cfg(windows)]
+pub mod disco;
 pub mod focus;
 pub mod fuori_servizio;
 // Il guardiano del Focus esiste solo su Windows (G3, C13); nei test si compila ovunque.
@@ -157,11 +159,15 @@ pub const AGENDA: Identita = Identita { id: "agenda", nome: "Agenda", nome_breve
 #[cfg(any(windows, test))]
 pub const MAIL: Identita = Identita { id: "mail", nome: "Mail", nome_breve: "Mail", icona: "mail", pagina: false };
 
+/// L'agente disco (I2): solo su Windows, in fondo. Spento finché la persona non lo accende (`modulo::acceso_di_serie`).
+#[cfg(any(windows, test))]
+pub const DISCO: Identita = Identita { id: "disco", nome: "Disco", nome_breve: "Disco", icona: "disco", pagina: true };
+
 /// I moduli che esistono su questo sistema, nell'ordine predefinito (Agenti → Focus → Musica →
 /// Casa…, decisione di Paolo dell'11/12).
 pub fn disponibili() -> &'static [&'static Identita] {
     #[cfg(windows)]
-    return &[&AGENTI, &FOCUS, &MUSICA, &CASA, &PC, &COLLEGAMENTI, &AGENDA, &MAIL];
+    return &[&AGENTI, &FOCUS, &MUSICA, &CASA, &PC, &COLLEGAMENTI, &AGENDA, &MAIL, &DISCO];
     #[cfg(not(windows))]
     return &[&AGENTI, &FOCUS, &CASA, &PC, &COLLEGAMENTI];
 }

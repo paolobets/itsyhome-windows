@@ -66,6 +66,7 @@ const NON_IN_PROVA: &str = "In prova non si installa.";
 const NON_LETTE: &str = "Le impostazioni non si sono lette: per ora non si installa.";
 const APPENA_AGGIORNATA: &str = "isola si è appena aggiornata: i controlli riprendono fra poco, o al prossimo avvio.";
 const CLAUDE_ASPETTA: &str = "Installa quando Claude non aspetta";
+const DISCO_ASPETTA: &str = "Disco sta finendo di spostare un file";
 const SI_PERDE: &str = "Perdi le correzioni arrivate dopo, anche di sicurezza.";
 const RISPOSTE_APERTE: &str = "Le risposte aperte a Claude si chiudono: rispondi dal terminale.";
 const SENZA_RETE: &str = "Non riesco a raggiungere GitHub. Riprovo più tardi.";
@@ -213,6 +214,9 @@ enum Blocco {
     NonOra,
     /// Claude aspetta un permesso.
     Permesso,
+    /// L'agente disco ha un ordine da finire (I2).
+    #[cfg_attr(not(windows), allow(dead_code))]
+    Disco,
     /// Un lavoro sta usando le stesse cartelle.
     Lavoro,
     /// Isola si sta già chiudendo per installare.
@@ -926,9 +930,18 @@ impl Ponte {
             Some(Blocco::NonOra)
         } else if !self.claude_permessi.borrow().is_empty() {
             Some(Blocco::Permesso)
+        } else if self.disco_da_finire() {
+            Some(Blocco::Disco)
         } else {
             a.lavoro.get().map(|_| Blocco::Lavoro)
         }
+    }
+
+    fn disco_da_finire(&self) -> bool {
+        #[cfg(windows)]
+        return self.disco_occupato();
+        #[cfg(not(windows))]
+        false
     }
 
     /// Se la voce ha «Installa». Un lavoro in corso dura poco: il clic, se serve, porta alla pagina.
@@ -1134,6 +1147,7 @@ impl Ponte {
             (Some(Blocco::Permesso), _) if pronta.is_none() && precedente.is_some() => {
                 "Claude aspetta un permesso: per ora non si torna indietro.".into()
             }
+            (Some(Blocco::Disco), _) if pronta.is_some() || precedente.is_some() => format!("{DISCO_ASPETTA}."),
             (_, Detto::SenzaRete) => SENZA_RETE.into(),
             (_, Detto::Inattesa) => INATTESA.into(),
             (_, Detto::SenzaSpazio(v)) => format!("Sul disco non c'è spazio per la {v}. Riprovo più tardi."),

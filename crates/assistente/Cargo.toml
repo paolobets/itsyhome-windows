@@ -85,6 +85,8 @@ windows-sys = { version = "0.52", features = [
     "Win32_Media_Audio",
     # Programmi installati (I2, Task 5): RegEnumKeyExW, RegQueryInfoKeyW.
     "Win32_System_Registry",
+    # Corrente collegata (I2, Task 7): GetSystemPowerStatus.
+    "Win32_System_Power",
 ] }
 # Registro: avvio con il sistema e identificativo dei toast (solo HKCU); i programmi installati, in sola lettura.
 windows-registry = "0.6"

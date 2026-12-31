@@ -5214,6 +5214,11 @@ mod accessibilita {
 
     // ─── F6, Task 7: la tessera in prestito ───
 
+    /// Accesi anche quelli spenti di serie (Disco), nello stesso ordine.
+    fn tutti_accesi(moduli: &[&'static crate::moduli::Identita]) -> Vec<casa_core::config::ConfigModulo> {
+        moduli.iter().map(|m| casa_core::config::ConfigModulo { id: m.id.into(), fissato: true, attivo: true, extra: Default::default() }).collect()
+    }
+
     /// Il pulsante «in prestito», se si vede: fuori dalla tessera ospite non c'è.
     fn segni_prestito(p: &Pannello) -> Vec<(f32, f32, f32, f32)> {
         ElementHandle::find_by_element_id(p, "Panoramica::prestito-el").map(|e| misura(&e)).filter(|m| m.2 > 0.0).collect()
@@ -5235,7 +5240,7 @@ mod accessibilita {
             moduli.retain(|m| m.id != ospite.id);
             moduli.truncate(4);
             moduli.push(ospite);
-            ponte.usa_registro(Registro::con_moduli(&[], &moduli));
+            ponte.usa_registro(Registro::con_moduli(&tutti_accesi(&moduli), &moduli));
             // Aprendo, i moduli veri rileggono i loro dati: il tono di prova si dà dopo, e si decide di nuovo.
             let p = orologio_dal_ponte(&ponte, None);
             ponte.tono_di_prova(ospite.id, Tono::Guarda);
@@ -5403,7 +5408,7 @@ mod accessibilita {
         moduli.retain(|m| m.id != cede.id && m.id != ospite.id);
         moduli.truncate(3);
         moduli.extend([cede, ospite]);
-        ponte.usa_registro(Registro::con_moduli(&[], &moduli));
+        ponte.usa_registro(Registro::con_moduli(&tutti_accesi(&moduli), &moduli));
         let p = orologio_dal_ponte(ponte, None);
         ponte.tono_di_prova(cede.id, Tono::Calmo);
         ponte.tono_di_prova(ospite.id, Tono::Guarda);
@@ -20406,6 +20411,42 @@ mod avvisi {
     }
 }
 
+/// La pagina Disco (I2, Task 7), per ora la testata e lo stato: tastiera e Narrator.
+#[cfg(windows)]
+#[test]
+fn pagina_disco_tastiera_e_narrator() {
+    use crate::TipoStatoPaginaUi;
+    use slint::platform::Key;
+    use crate::moduli::disco::{centro, sintesi, Punto, Vista};
+    let (p, eventi) = pannello_comandi("disco", vec![], vec![], vec![]);
+    let scrivi = |v: Vista, stato| {
+        p.set_disco_sintesi(sintesi(&v));
+        p.set_disco_stato(stato);
+        slint::platform::update_timers_and_animations();
+    };
+    // Da impostare: un pulsante solo, quello dello stato.
+    let imposta = Some((crate::moduli::disco::IMPOSTA, "Apri Impostazioni"));
+    scrivi(Vista::default(), centro(TipoStatoPaginaUi::PrimoAvvio, "Disco non è ancora impostato", "Finché non scegli non leggo niente.", imposta));
+    tasto(&p, Key::DownArrow);
+    assert_eq!(etichetta_col_fuoco(&p), "Apri Impostazioni");
+    tasto(&p, Key::Return);
+    assert_eq!(*eventi.borrow(), ["azione-pagina disco disco.imposta"]);
+    eventi.borrow_mut().clear();
+    // Fermo: anche la testata ha il suo. Maiusc+Tab ci va, Tab ne torna.
+    scrivi(Vista { punto: Punto::Fermo, ..Default::default() }, centro(TipoStatoPaginaUi::FuoriServizio, "Non trovo la cartella", "", imposta));
+    tasto(&p, Key::Backtab);
+    assert_eq!(etichetta_col_fuoco(&p), "Controlla ora");
+    tasto(&p, Key::Return);
+    assert_eq!(*eventi.borrow(), ["azione-pagina disco disco.controlla"]);
+    eventi.borrow_mut().clear();
+    tasto(&p, Key::Tab);
+    assert_eq!(etichetta_col_fuoco(&p), "Apri Impostazioni");
+    // Pronto: resta la testata.
+    scrivi(Vista { punto: Punto::Pronto, ..Default::default() }, centro(TipoStatoPaginaUi::Vuoto, "Ancora da controllare", "", None));
+    tasto(&p, Key::Return);
+    assert_eq!(*eventi.borrow(), ["azione-pagina disco disco.controlla"]);
+}
+
 /// La pagina Agenda (H3, Task 6).
 mod agenda {
     use super::{etichetta_col_fuoco, tasto};
@@ -21152,7 +21193,8 @@ mod benvenuto {
             righe.set_row_data(altra, crate::InterruttoreModuloUi { acceso: false, ..righe.row_data(altra).unwrap() });
             passa(50);
             assert_eq!(righe_ordinate(&p, 5, 36.0).0, resta, "un'altra riga non conta");
-            for acceso in [false, true] {
+            let prima = righe.row_data(posto_).unwrap().acceso;
+            for acceso in [!prima, prima] {
                 rotella(&p, delta);
                 assert_eq!(righe_ordinate(&p, 5, 36.0).0, resta);
                 tasto(&p, tasto_);
@@ -21224,7 +21266,7 @@ mod benvenuto {
         assert_eq!(righe_ordinate(&p, 5, 36.0), ferma, "e torna");
         trascina(2, -14.0);
         assert!(posto(&del_giro(&p, &["Interruttore"])[0])[1] < ferma.1 - 4.0, "scorre anche di poco");
-        assert!(p.get_benvenuto_moduli().iter().all(|m| m.acceso));
+        assert!(p.get_benvenuto_moduli().iter().all(|m| m.acceso == (m.id != "disco")));
     }
 
     /// La barretta dell'elenco sta 5 px a destra delle righe, dentro l'isola, e solo se l'elenco scorre.
@@ -21311,7 +21353,7 @@ mod benvenuto {
     /// cui si leggono.
     #[test]
     fn ordine_di_tab() {
-        let moduli: &[&str] = if cfg!(windows) { &["Focus", "Musica", "Agenda", "Mail"] } else { &["Focus"] };
+        let moduli: &[&str] = if cfg!(windows) { &["Focus", "Musica", "Agenda", "Mail", "Disco"] } else { &["Focus"] };
         let avvio = if cfg!(windows) { "Avvia isola con Windows" } else { "Avvia isola con il sistema" };
         let fine = ["Salta il giro", "Indietro", "Avanti"];
         for (passo, ordine) in [

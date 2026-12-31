@@ -155,7 +155,7 @@ impl Ponte {
             // L'aggiornamento di isola (H4, D16) c'è solo su Windows, nelle prove comprese.
             "isola" => cfg!(windows),
             // Moduli solo di Windows: altrove il registro non li ha.
-            id @ ("agenda" | "mail") => {
+            id @ ("agenda" | "mail" | "disco") => {
                 let nel_registro = self.registro.borrow().moduli().iter().any(|m| m.id == id);
                 nel_registro && self.casa.con_config(|c| attivo(&c.moduli, id))
             }
@@ -1179,14 +1179,14 @@ mod test {
     }
 
     /// H2-3: la «Prova» dalla finestra vale solo per un tipo che ha una riga adesso: un id
-    /// sconosciuto, un tipo non ancora acceso, il Focus, l'Agenda o la Mail spenti non fanno nulla.
+    /// sconosciuto, un tipo non ancora acceso, il Focus, l'Agenda, la Mail o Disco spenti non fanno nulla.
     #[test]
     fn prova_solo_per_i_tipi_con_una_riga() {
         let (_s, p, _pillola, _d) = ponte_di_prova();
         p.cambia_modulo_attivo("focus", false);
         p.cambia_modulo_attivo("agenda", false);
         p.cambia_modulo_attivo("mail", false);
-        for id in ["boh", "", "PERMESSO", "documenti-revisione", "mail-nuove", "agenda-evento", "focus-finito", "prova.permesso"] {
+        for id in ["boh", "", "PERMESSO", "documenti-revisione", "mail-nuove", "disco-proposte", "disco-spazio", "agenda-evento", "focus-finito", "prova.permesso"] {
             p.prova_dalla_finestra(id);
             assert_eq!(p.prova_in_arrivo.get(), None, "{id:?}");
             assert!(!p.sveglia_prova.running(), "{id:?}");

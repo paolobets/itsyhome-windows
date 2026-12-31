@@ -67,6 +67,9 @@ pub enum Fonte {
     Agenda,
     #[cfg_attr(not(windows), allow(dead_code))]
     Mail,
+    /// L'agente disco (I2): solo su Windows.
+    #[cfg_attr(not(windows), allow(dead_code))]
+    Disco,
     /// Isola stessa (H4, D16): il suo aggiornamento.
     #[cfg_attr(not(windows), allow(dead_code))]
     Isola,
@@ -85,6 +88,7 @@ impl Fonte {
             Fonte::Google => "google",
             Fonte::Agenda => "agenda",
             Fonte::Mail => "mail",
+            Fonte::Disco => "disco",
             Fonte::Isola => "isola",
             Fonte::Prova => "prova",
         }
@@ -732,6 +736,35 @@ pub fn voce_mail(titolo: String, dove: &str, ora: Instant) -> Voce {
         creata: ora,
         permesso: None,
         destinazione: "panoramica",
+        raggruppa_come: None,
+    }
+}
+
+/// Il riepilogo di un giro dell'agente disco (I2): una voce sola, che il giro dopo sostituisce.
+#[cfg(windows)]
+pub const ID_DISCO_PROPOSTE: &str = "disco.proposte";
+#[cfg(windows)]
+pub const ID_DISCO_SPAZIO: &str = "disco.spazio";
+/// A modulo spento: un'azione rimasta a metà è stata ritrovata.
+#[cfg(windows)]
+pub const ID_DISCO_RITROVATO: &str = "disco.ritrovato";
+#[cfg(windows)]
+pub const PREFISSO_DISCO: &str = "disco.";
+
+/// Una voce dell'agente disco. Mai nomi di file né percorsi, e nessun pulsante che approvi qualcosa: si apre la pagina.
+#[cfg(windows)]
+pub fn voce_disco(id: &str, livello: Livello, titolo: String, dettaglio: String, ora: Instant) -> Voce {
+    let apri = if id == ID_DISCO_RITROVATO { Pulsante::new(PULSANTE_IMPOSTAZIONI, "Impostazioni") } else { Pulsante::new(PULSANTE_APRI, "Apri") };
+    Voce {
+        id: id.into(),
+        livello,
+        fonte: Fonte::Disco,
+        titolo,
+        dettaglio,
+        pulsanti: vec![apri, Pulsante::new(PULSANTE_HO_CAPITO, crate::coda::VERBO_TOGLI)],
+        creata: ora,
+        permesso: None,
+        destinazione: "disco",
         raggruppa_come: None,
     }
 }

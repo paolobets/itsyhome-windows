@@ -346,6 +346,7 @@ pub fn icona_fonte(f: Fonte) -> Image {
         Fonte::Claude => "agenti",
         Fonte::Google | Fonte::Mail => "mail",
         Fonte::Agenda => "agenda",
+        Fonte::Disco => "disco",
         Fonte::Isola | Fonte::Prova => "avviso",
     })
 }

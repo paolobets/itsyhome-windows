@@ -453,6 +453,10 @@ impl Registro {
         if id == "isola" {
             return "isola";
         }
+        // La voce di un file ritrovato c'è anche a modulo spento.
+        if id == "disco" {
+            return "Disco";
+        }
         self.identita(id).map_or("Prova", |m| m.nome)
     }
 }
