@@ -4284,6 +4284,29 @@ pub(crate) mod tests {
             assert!(p.get_disco_avviso().contains("cartella che avevi scelto"), "{}", p.get_disco_avviso());
         }
 
+        /// m1: una copia premuta su una proposta e rilasciata su quella che ha preso il posto non sceglie niente.
+        #[test]
+        fn copia_premuta_prima_del_cambio() {
+            for cambia in [true, false] {
+                let s = pronta();
+                let di = |k: &str| proposta(k, Genere::Doppioni, ["Documenti", "Download", "Desktop"].iter().map(|c| vera(&format!(r"{c}\{k}.pdf"), 1, 9)).collect());
+                s.p.disco.dentro.borrow_mut().proposte = vec![di("prima"), di("dopo")];
+                let p = sulla_pagina(&s);
+                tempo(20);
+                let voce = ElementQuery::from_root(&p).match_descendants().match_predicate(|e| e.accessible_role() == Some(AccessibleRole::RadioButton)).find_all().remove(1);
+                let (pos, lato) = (voce.absolute_position(), voce.size());
+                let position = slint::LogicalPosition::new(pos.x + 40.0, pos.y + lato.height / 2.0);
+                p.window().dispatch_event(WindowEvent::PointerMoved { position });
+                p.window().dispatch_event(WindowEvent::PointerPressed { position, button: PointerEventButton::Left });
+                if cambia {
+                    s.p.disco.dentro.borrow_mut().proposte.remove(0);
+                    s.p.disco_mostra();
+                }
+                p.window().dispatch_event(WindowEvent::PointerReleased { position, button: PointerEventButton::Left });
+                assert_eq!(s.p.disco.dentro.borrow().copie.len(), usize::from(!cambia), "cambia {cambia}");
+            }
+        }
+
         /// m2: dopo «Cambia» da tastiera il fuoco è sulle cartelle.
         #[test]
         fn cambia_da_tastiera_va_alle_cartelle() {

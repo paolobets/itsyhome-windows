@@ -147,13 +147,16 @@ component VoceDisco inherits Rectangle {
     callback premuta-da-narratore();
     callback in-vista(length, length);
 
+    // Che cosa si vede, e che cosa si vedeva premendo: il rigo resta anche se la proposta cambia.
+    in property <string> di-chi;
+    property <string> premuta-su;
     property <bool> sceglibile: root.voce.tipo == DiscoVoceTipo.scelta;
     property <length> rientro: root.voce.tipo == DiscoVoceTipo.testo ? 0px : 24px;
 
     height: max(root.voce.tipo == DiscoVoceTipo.testo ? 20px : 22px, testo-el.preferred-height + (root.voce.tipo == DiscoVoceTipo.testo ? 2px : 6px));
 
     function premi() {
-        if (root.sceglibile) {
+        if (root.sceglibile && root.premuta-su == root.di-chi) {
             root.premuta();
         }
     }
@@ -219,6 +222,11 @@ component VoceDisco inherits Rectangle {
         accessible-checkable: true;
         accessible-checked: root.voce.scelta;
         accessible-action-default => { root.premuta-da-narratore(); }
+        pointer-event(e) => {
+            if (e.kind == PointerEventKind.down) {
+                root.premuta-su = root.di-chi;
+            }
+        }
         clicked => { root.premi(); }
 
         // Dentro chi ha il nome: Narrator legge questa voce, non il riquadro.
@@ -438,6 +446,7 @@ component DettaglioDisco inherits Rectangle {
             elenco-voci := VerticalLayout {
                 for v[i] in root.voci: VoceDisco {
                     voce: v;
+                    di-chi: root.di-chi;
                     con-fuoco: root.fuoco == 5 && root.fuoco-voce == i;
                     premuta => { root.voce(v.id + "@" + root.di-chi); }
                     premuta-da-narratore => { root.narratore-voce(i); }
