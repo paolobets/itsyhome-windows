@@ -20574,7 +20574,8 @@ mod disco {
         assert!(etichetta_col_fuoco(&p).starts_with(r"Tieni C:\"), "{}", etichetta_col_fuoco(&p));
         tasto(&p, Key::DownArrow);
         tasto(&p, Key::Space);
-        assert_eq!(*eventi.borrow(), [("disco.voce".into(), "c1@copie#c0".into())]);
+        assert!(p.get_disco_dettaglio().segno.starts_with("copie#c0~"));
+        assert_eq!(*eventi.borrow(), [("disco.voce".into(), format!("c1@{}", p.get_disco_dettaglio().segno))]);
     }
 
     #[test]

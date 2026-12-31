@@ -1325,8 +1325,12 @@ export component Pannello inherits Window {
             : n == 3 ? disco-avviso != "" && disco-avviso-riprova : n == 4 ? disco-vista == DiscoVistaUi.elenco && disco-righe.length > 0
             : n == 5 ? disco-dettaglio.sceglibili > 0 : n >= 6 && n <= 9 && disco-pulsanti.length > n - 6 && disco-pulsanti[n - 6].id != "";
     }
-    // Se quel posto non c'è più si va dove non si risponde a niente, e mai su «Confermo».
-    property <int> disco-fuoco-valido: disco-ha(disco-fuoco) ? disco-fuoco : disco-ha(4) ? 4 : disco-ha(2) ? 2 : disco-ha(0) ? 0
+    // Se quel posto non c'è più si va dove non si risponde a niente, e mai su «Confermo». Letto l'elenco delle impostazioni
+    // «Scorri» se ne va: resta lì accanto «Ricomincia…», che chiede un altro sì; se non c'è, il filtro.
+    property <int> disco-fuoco-valido: disco-ha(disco-fuoco) ? disco-fuoco
+        : disco-fuoco >= 6 && disco-vista == DiscoVistaUi.scelta && disco-ha(7) && disco-pulsanti[1].id == "disco.da-capo" ? 7
+        : disco-fuoco >= 6 && disco-vista == DiscoVistaUi.scelta && disco-ha(0) ? 0
+        : disco-ha(4) ? 4 : disco-ha(2) ? 2 : disco-ha(0) ? 0
         : disco-ha(6) && disco-pulsanti[0].id != "disco.confermo" ? 6 : disco-ha(7) && disco-pulsanti[1].id != "disco.confermo" ? 7 : -2;
     // Il segno di ciò che si vedeva quando il fuoco è andato dov'è: ogni risposta porta questo, non quello del momento in cui
     // si preme.
@@ -2573,6 +2577,9 @@ export component Pannello inherits Window {
             disco-vai(7);
         } else if (stessa && disco-fuoco == 5 && disco-ha(5)) {
             disco-vai(5);
+        } else if (stessa && disco-fuoco >= 6 && disco-ha(disco-fuoco) && !disco-pulsanti[disco-fuoco - 6].risponde) {
+            // Un comando che non tocca niente: «Pausa» diventa «Riprendi», «Vedi i file» resta.
+            disco-vai(disco-fuoco);
         } else {
             disco-voce-fuoco = disco-dettaglio.prima;
             disco-vai(min(4, disco-fuoco));

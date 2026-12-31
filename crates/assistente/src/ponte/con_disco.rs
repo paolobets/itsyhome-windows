@@ -529,7 +529,7 @@ struct Sguardo {
     da_controllare: bool,
     /// Che cosa c'è a schermo, e di chi è: una risposta vale solo se porta questo segno, e solo per questa chiave.
     mostrato: (String, String),
-    /// Il segno dell'elenco di impostazioni che si è visto tutto.
+    /// La chiave dell'elenco di impostazioni che si è visto tutto.
     letta: String,
 }
 
@@ -1774,14 +1774,15 @@ impl Ponte {
             vista::LETTO => {
                 // Dietro un pannello chiuso non lo si è visto.
                 let a_schermo = self.pannello.borrow().upgrade().is_some_and(|p| p.get_aperto());
-                if riga.is_empty() || a_schermo && self.disco_mostrato(riga).is_some() {
-                    self.disco.sguardo.borrow_mut().letta = riga.to_owned();
+                let chi = if riga.is_empty() { Some(String::new()) } else { self.disco_mostrato(riga).filter(|_| a_schermo) };
+                if let Some(chi) = chi {
+                    self.disco.sguardo.borrow_mut().letta = chi;
                     self.scrivi_pagina_disco();
                 }
             }
             vista::CONFERMO => {
                 // Solo ciò che si è visto tutto.
-                let letta = { let s = self.disco.sguardo.borrow(); !s.letta.is_empty() && s.letta == s.mostrato.0 };
+                let letta = !riga.is_empty() && self.disco.sguardo.borrow().letta == riga;
                 if letta {
                     self.disco_imposta(Scelta::Conferma);
                 }
@@ -1993,6 +1994,7 @@ impl Ponte {
 fn sospendi(p: &mut vista::Pagina) {
     p.pulsanti.iter_mut().filter(|b| vista::agisce(&b.id)).for_each(|b| b.spento = true);
     (p.avviso, p.riprova) = (carta::PERMESSO_PRIMA.into(), false);
+    p.firma();
 }
 
 /// La proposta che si guarda: quella scelta, o chi ne ha preso il posto.
@@ -2023,6 +2025,7 @@ fn pagina(d: &Dentro, s: &mut Sguardo, ora: i64) -> vista::Pagina {
     .filter(|n| !n.is_empty())
     .collect();
     (p.avviso, p.riprova) = (note.join(" "), d.non_scritta);
+    p.firma();
     p
 }
 
@@ -2063,7 +2066,8 @@ fn pagina_proposte(d: &Dentro, s: &mut Sguardo, ora: i64) -> vista::Pagina {
                 Some((QualeCartella::Cloud, _)) => vec![vista::pulsante(vista::DOVE_E, "Indica dov'è ora", Bianco), vista::pulsante(vista::NON_PIU, "Toglile il segno", Neutro)],
                 _ => vec![imposta()],
             };
-            return vista::centro("rifiutata", &frase, &sotto, pulsanti);
+            // Lo stesso pulsante per un'altra cartella è un'altra risposta.
+            return vista::centro(&format!("rifiutata-{}", vista::impronta(&(&frase, &sotto))), &frase, &sotto, pulsanti);
         }
         Stato::Pronta => {}
     }
@@ -2082,7 +2086,7 @@ fn pagina_proposte(d: &Dentro, s: &mut Sguardo, ora: i64) -> vista::Pagina {
         let (dettaglio, voci, pulsanti) = vista::proposta(p, &come);
         return vista::Pagina {
             vista: DiscoVistaUi::Elenco,
-            righe: vista::righe(&d.proposte.iter().enumerate().map(|(i, p)| vista::riga_proposta(i, p)).collect::<Vec<_>>()),
+            righe: vista::righe(&d.proposte.iter().enumerate().map(|(i, p)| vista::riga_proposta(i, p, d.altrove.get(&p.chiave))).collect::<Vec<_>>()),
             scelta: posto,
             piede: format!("{ultimo} {visto}").trim().into(),
             dettaglio,
@@ -3316,7 +3320,7 @@ pub(crate) mod tests {
     }
 
     /// Tutti gli stati della pagina, con dati inventati: li provano e li fotografano le prove dell'interfaccia.
-    pub(crate) fn stati() -> Vec<(&'static str, vista::Pagina)> {
+    fn casi() -> Vec<(&'static str, Dentro, Sguardo)> {
         let visto = match leggi_con(&Banco::nuovo().dati(), true, &Banco::nuovo()) {
             Lettura::Ferma(_, v) => v,
             _ => panic!("doveva mancare"),
@@ -3371,7 +3375,7 @@ pub(crate) mod tests {
         let mut falliti = Storia::default();
         (0..9).for_each(|_| falliti.segna(&NovitaGiro::Interrotto, ORA));
         let zero = Sguardo::default;
-        let casi: Vec<(&'static str, Dentro, Sguardo)> = vec![
+        vec![
             ("prima-accensione", Dentro::default(), zero()),
             ("senza-dati", Dentro { stato: Stato::SenzaDati(ErroreDati::NelCloud), ..pronto() }, zero()),
             ("fermo-manca", ferma(MotivoFermo::Manca), zero()),
@@ -3387,6 +3391,7 @@ pub(crate) mod tests {
             ("guardata-rifiutata", rifiutata(QualeCartella::Guardata, "Lavori"), zero()),
             ("sposta", Dentro { mete: mete(), ..quattro() }, zero()),
             ("sposta-cambia", Dentro { mete: mete(), ..quattro() }, Sguardo { cambia: "sposta".into(), ..guarda("sposta") }),
+            ("sposta-altrove", Dentro { mete: mete(), altrove: HashMap::from([("sposta".into(), arrivo("arc", "Archivio"))]), ..quattro() }, zero()),
             ("installer", quattro(), guarda("installer")),
             ("installer-conferma", Dentro { conferma: Some(("installer".into(), None)), ..quattro() }, guarda("installer")),
             ("doppioni", quattro(), guarda("copie")),
@@ -3419,14 +3424,18 @@ pub(crate) mod tests {
             ("risposta-non-scritta", Dentro { non_scritta: true, ..quattro() }, zero()),
             ("fatto", Dentro { registro: Some(storia()), ..quattro() }, fatto()),
             ("fatto-spostati", Dentro { registro: Some(storia()), ..quattro() }, Sguardo { riga: [Default::default(), ("a20".into(), 1)], ..fatto() }),
+            ("fatto-si-rimette", Dentro { registro: Some(storia()), coda: VecDeque::from([(1, Ordine::Rimetti((20..25).map(|i| (i, String::new())).collect()))]), in_corso: true, ..quattro() }, Sguardo { riga: [Default::default(), ("a20".into(), 1)], ..fatto() }),
             ("fatto-in-parte", Dentro { registro: Some(misto), ..pronto() }, fatto()),
             ("fatto-da-controllare", Dentro { registro: Some(persa), ..pronto() }, fatto()),
             ("fatto-non-partito", Dentro { esiti: vec![EsitoFile { id: None, nome: "Programma-1-setup.exe".into(), frase: carta::CAMBIATA.into() }], registro: Some(storia()), ..pronto() }, fatto()),
             ("fatto-niente", pronto(), fatto()),
             ("fatto-illeggibile", Dentro { registro: None, illeggibile: true, ..pronto() }, fatto()),
             ("permesso", quattro(), zero()),
-        ];
-        let mut tutti: Vec<_> = casi.into_iter().map(|(n, d, mut s)| (n, pagina(&d, &mut s, ORA))).collect();
+        ]
+    }
+
+    pub(crate) fn stati() -> Vec<(&'static str, vista::Pagina)> {
+        let mut tutti: Vec<_> = casi().into_iter().map(|(n, d, mut s)| (n, pagina(&d, &mut s, ORA))).collect();
         sospendi(&mut tutti.last_mut().unwrap().1);
         tutti
     }
@@ -3666,13 +3675,14 @@ pub(crate) mod tests {
         let testi = || slint::Model::iter(&p.get_disco_voci()).map(|v| v.testo.to_string()).collect::<String>();
         assert!(testi().contains("Nel Cestino"), "{}", testi());
         clic(&p, posto_di(&p, "Rimetti a posto").expect("il pulsante"), true);
-        assert!(posto_di(&p, "Rimetti a posto").is_none(), "lo si sta facendo");
+        let spento = || slint::Model::row_data(&p.get_disco_pulsanti(), 0).is_some_and(|b| b.id == vista::RIMETTI && b.spento);
+        assert!(spento(), "lo si sta facendo: resta al suo posto, spento");
         // Il registro vero non la conosce: l'ordine non parte.
         s.fino(|n| matches!(n, Notizia::Azioni(_, NovitaAzioni::NonPartita(PercheNo::NonSiRimette))));
         mostra(&a);
         assert!(testi().contains(carta::non_partita(PercheNo::NonSiRimette)), "{}", testi());
         assert!(p.get_disco_avviso().contains(carta::non_partita(PercheNo::NonSiRimette)));
-        assert!(posto_di(&p, "Rimetti a posto").is_some(), "si può riprovare");
+        assert!(posto_di(&p, "Rimetti a posto").is_some() && !spento(), "si può riprovare");
         // E quando il processo dice di no, il suo perché.
         let g = s.p.disco.accensione.get();
         for (stato, indietro) in [(StatoAzione::Cominciata, true), (StatoAzione::Fatta, false)] {
@@ -3708,10 +3718,13 @@ pub(crate) mod tests {
     fn vedi_i_file_senza_aprirli() {
         let s = pronta();
         s.p.disco.dentro.borrow_mut().proposte = vec![installer(), Proposta { file: vec![vera(r"Download\sparito.exe", 1, 9)], ..Proposta { chiave: "via".into(), ..installer() } }];
-        let _p = sulla_pagina(&s);
+        let p = sulla_pagina(&s);
         for (riga, chiave) in [("p0", "installer"), ("p1", "via"), ("p1", "nessuna"), ("p1", r"C:\Windows\notepad.exe")] {
             s.p.disco_azione_pagina(vista::RIGA, riga);
-            s.p.disco_azione_pagina(vista::VEDI, chiave);
+            let vede = segno(&p);
+            let (di_chi, comandi) = vede.split_once('~').unwrap();
+            assert_eq!(di_chi, if riga == "p0" { "installer" } else { "via" });
+            s.p.disco_azione_pagina(vista::VEDI, &format!("{chiave}~{comandi}"));
         }
         s.fino(|n| matches!(n, Notizia::Nota(_)));
         assert_eq!(s.p.disco.dentro.borrow().nota, carta::NON_SI_APRE);
@@ -4046,19 +4059,233 @@ pub(crate) mod tests {
             assert_eq!(quante_proposte(&s), (2, 0), "niente è partito");
         }
 
+        /// Un gruppo spostato, e il suo «Rimetti» in corso.
+        fn si_sta_rimettendo() -> Scena {
+            let s = pronta();
+            {
+                let mut d = s.p.disco.dentro.borrow_mut();
+                let mut a = azione(20, 2, "sposta", "fattura.pdf", StatoAzione::Fatta);
+                a.a = format!(r"{CASA}\Documenti\Fatture\fattura.pdf");
+                a.ora_in = Some(a.a.clone());
+                d.coda = VecDeque::from([(1, Ordine::Rimetti(vec![(20, a.da.clone())]))]);
+                (d.registro, d.in_corso) = (Some(vec![a]), true);
+            }
+            s.p.disco.sguardo.borrow_mut().fatto = true;
+            s
+        }
+
+        /// Il «Rimetti» finisce senza riuscire: il registro è quello di prima.
+        fn finito(s: &Scena) {
+            {
+                let mut d = s.p.disco.dentro.borrow_mut();
+                d.coda.clear();
+                d.in_corso = false;
+            }
+            s.p.disco_mostra();
+        }
+
+        /// N1: finito un «Rimetti», ciò che si stava premendo non ne dà un altro.
+        #[test]
+        fn vedi_i_file_non_diventa_rimetti() {
+            for su in ["Vedi i file", "Rimetti a posto"] {
+                for strada in ["mouse", "tastiera", "Narrator"] {
+                    let s = si_sta_rimettendo();
+                    let p = sulla_pagina(&s);
+                    s.p.disco.sguardo.borrow_mut().fatto = true;
+                    s.p.disco_mostra();
+                    tempo(20);
+                    let quello = trova(&p, su).unwrap();
+                    let (pos, lato) = (quello.absolute_position(), quello.size());
+                    let position = slint::LogicalPosition::new(pos.x + lato.width / 2.0, pos.y + lato.height / 2.0);
+                    match strada {
+                        "mouse" => {
+                            p.window().dispatch_event(WindowEvent::PointerMoved { position: slint::LogicalPosition::new(position.x - 2.0, position.y) });
+                            p.window().dispatch_event(WindowEvent::PointerMoved { position });
+                            p.window().dispatch_event(WindowEvent::PointerPressed { position, button: PointerEventButton::Left });
+                        }
+                        _ => fuoco_su(&p, su),
+                    }
+                    finito(&s);
+                    match strada {
+                        "mouse" => p.window().dispatch_event(WindowEvent::PointerReleased { position, button: PointerEventButton::Left }),
+                        "tastiera" => tasto(&p, Key::Return),
+                        _ => quello.invoke_accessible_default_action(),
+                    }
+                    assert_eq!(s.p.disco.dentro.borrow().coda.len(), 0, "{strada} su «{su}»: è partito un altro Rimetti");
+                    tempo(500);
+                    assert!(acceso(&p, "Rimetti a posto"), "ora si può");
+                }
+            }
+            // Intanto resta al suo posto, spento. Finito, chi lo vuole davvero lo preme.
+            let s = si_sta_rimettendo();
+            let p = sulla_pagina(&s);
+            s.p.disco.sguardo.borrow_mut().fatto = true;
+            s.p.disco_mostra();
+            assert!(!acceso(&p, "Rimetti a posto"));
+            finito(&s);
+            tempo(20);
+            fuoco_su(&p, "Rimetti a posto");
+            tasto(&p, Key::Return);
+            assert_eq!(s.p.disco.dentro.borrow().coda.len(), 1);
+        }
+
+        /// La regola: sotto lo stesso segno ogni posto ha lo stesso comando, acceso o spento allo stesso modo. Fa eccezione solo
+        /// ciò che cambia perché la persona ha letto fino in fondo: «Confermo» si accende e «Scorri» se ne va, e il posto resta vuoto.
+        #[test]
+        fn lo_stesso_segno_gli_stessi_comandi() {
+            // Tutti gli stati, con e senza un «Rimetti» in corso, un permesso davanti, l'elenco letto.
+            let mut viste: Vec<(String, vista::Pagina)> = Vec::new();
+            for rimette in [false, true] {
+                for (nome, mut d, mut s) in casi() {
+                    if rimette {
+                        let quali: Vec<_> = d.registro.iter().flatten().map(|a| (a.id, a.da.clone())).collect();
+                        d.coda.push_back((9, Ordine::Rimetti(quali)));
+                    }
+                    let p = pagina(&d, &mut s, ORA);
+                    let mut sospesa = p.clone();
+                    sospendi(&mut sospesa);
+                    viste.extend([(format!("{nome}, rimette {rimette}"), p.clone()), (format!("{nome}, rimette {rimette}, sospesa"), sospesa)]);
+                    if p.dettaglio.da_leggere {
+                        viste.push((format!("{nome}, rimette {rimette}, letta"), p.letta()));
+                    }
+                }
+            }
+            let comandi = |p: &vista::Pagina| -> Vec<(usize, String, String, bool)> {
+                let spento = |b: &crate::DiscoPulsanteUi| b.spento && (b.id != vista::CONFERMO || p.dettaglio.perche.is_empty());
+                p.pulsanti.iter().enumerate().filter(|(_, b)| !b.id.is_empty() && b.id != vista::SCORRI).map(|(i, b)| (i, b.id.to_string(), b.testo.to_string(), spento(b))).collect()
+            };
+            let mut sbagliati = Vec::new();
+            for (i, (a, pa)) in viste.iter().enumerate() {
+                assert!(!pa.dettaglio.segno.is_empty(), "{a}");
+                // Fuori dai pulsanti del dettaglio non c'è niente che tocchi file o impostazioni: il segno non serve.
+                assert!(!vista::risponde(&pa.sintesi.azione_id) && pa.sintesi.azione_id != vista::VEDI, "{a}: {}", pa.sintesi.azione_id);
+                if let Some(p) = pa.pulsanti.iter().position(|b| b.id == vista::SCORRI) {
+                    assert_eq!(p, pa.pulsanti.len() - 1, "{a}: «Scorri» è l'ultimo, nessuno ne prende il posto");
+                }
+                for (b, pb) in &viste[i + 1..] {
+                    if pa.dettaglio.segno == pb.dettaglio.segno && comandi(pa) != comandi(pb) {
+                        sbagliati.push(format!("{a} / {b}: {:?} {:?}", comandi(pa), comandi(pb)));
+                    }
+                }
+            }
+            assert!(sbagliati.is_empty(), "{sbagliati:#?}");
+        }
+
+        /// «Toglila dall'elenco» parla di una cartella: per un'altra è un altro segno, anche se il pulsante è lo stesso.
+        #[test]
+        fn un_altra_cartella_un_altro_segno() {
+            let di = |quale, nome: &str| {
+                let stato = Stato::Rifiutata(Some((quale, nome.into())));
+                pagina(&Dentro { stato, ..pronto() }, &mut Sguardo::default(), ORA).dettaglio.segno
+            };
+            for quale in [QualeCartella::Esclusa, QualeCartella::Cloud] {
+                assert_eq!(di(quale, "Privato"), di(quale, "Privato"));
+                assert_ne!(di(quale, "Privato"), di(quale, "Lavori"));
+            }
+        }
+
+        /// Un comando della testata premuto e rilasciato su quello che ne ha preso il posto non fa niente.
+        #[test]
+        fn testata_premuta_prima_del_cambio() {
+            let s = due_spostamenti();
+            let p = sulla_pagina(&s);
+            let (x, y) = posto_di(&p, "Controlla ora").unwrap();
+            let position = slint::LogicalPosition::new(x, y);
+            p.window().dispatch_event(WindowEvent::PointerMoved { position });
+            p.window().dispatch_event(WindowEvent::PointerPressed { position, button: PointerEventButton::Left });
+            s.p.disco.dentro.borrow_mut().giro = Some(GiroVisto { sospeso: None, file: 1 });
+            s.p.disco_mostra();
+            assert_eq!(p.get_disco_sintesi().azione_testo, "Pausa");
+            p.window().dispatch_event(WindowEvent::PointerReleased { position, button: PointerEventButton::Left });
+            assert!(s.p.disco.dentro.borrow().giro.as_ref().unwrap().sospeso.is_none(), "il clic era per «Controlla ora»");
+            tempo(20);
+            clic(&p, posto_di(&p, "Sospendi il controllo").unwrap(), true);
+            assert!(s.p.disco.dentro.borrow().giro.as_ref().unwrap().sospeso.is_some(), "premuta davvero risponde");
+        }
+
+        /// Un comando che non tocca niente, e cambia sotto il fuoco, lo tiene: «Pausa» e «Riprendi».
+        #[test]
+        fn pausa_e_riprendi_tengono_il_fuoco() {
+            let s = pronta();
+            s.p.disco.dentro.borrow_mut().giro = Some(GiroVisto { sospeso: None, file: 1 });
+            let p = sulla_pagina(&s);
+            fuoco_su(&p, "Pausa");
+            tasto(&p, Key::Return);
+            tempo(20);
+            assert_eq!(etichetta_col_fuoco(&p), "Riprendi");
+        }
+
+        /// N2: la riga dice dove vanno davvero.
+        #[test]
+        fn la_riga_segue_la_cartella_scelta() {
+            let due = vec![fatture(), Proposta { chiave: "altra".into(), dove: Some(arrivo("con", r"Documenti\Contabilità")), ..fatture() }];
+            let altrove = HashMap::from([("sposta".to_owned(), arrivo("arc", "Archivio"))]);
+            let mete = HashMap::from([("sposta".to_owned(), vec![arrivo("arc", "Archivio")])]);
+            for proposte in [due, vec![fatture()]] {
+                let p = pagina(&Dentro { proposte, altrove: altrove.clone(), mete: mete.clone(), ..quattro() }, &mut guarda("sposta"), ORA);
+                assert!(p.dettaglio.titolo.ends_with("in Archivio"), "{}", p.dettaglio.titolo);
+                let r = &p.righe[0];
+                assert!(r.nome.contains("Archivio") && !r.nome.contains("Fatture"), "{}", r.nome);
+                assert!(r.narratore.contains("Archivio") && !r.narratore.contains("Fatture"), "{}", r.narratore);
+            }
+        }
+
+        /// N3: tante righe uguali in «Fatto» costano in proporzione.
+        #[test]
+        fn tante_righe_uguali() {
+            let troppo = crate::agente_disco::proposte::tests::di_troppo(40, 10, 2.5, |n| {
+                let r: Vec<_> = (1..=n as u64).map(|i| azione(i, i, "installer", "uguale.exe", StatoAzione::Fatta)).collect();
+                let righe: Vec<_> = vista::gruppi(&r, ORA).iter().map(|g| vista::riga_fatto(g, ORA)).collect();
+                let da = std::time::Instant::now();
+                let nomi: HashSet<_> = vista::righe(&righe).into_iter().map(|r| r.nome.to_string()).collect();
+                assert_eq!(nomi.len(), n, "tutte diverse");
+                da.elapsed()
+            });
+            assert!(troppo < 2.5, "dieci volte le righe, {troppo:.1} volte il tempo dovuto");
+        }
+
+        /// N4: letto l'elenco con «Scorri», il fuoco va dove un altro Invio non fa danni, e non torna in cima alla pagina.
+        #[test]
+        fn dopo_l_ultimo_scorri() {
+            let tante = Stato::Ferma(MotivoFermo::Ridotta((0..12).map(|i| Riduzione::GuardataAggiunta(format!(r"D:\Lavori {i}"))).collect()), visto());
+            for (stato, atteso) in [(non_confermata(8), "Ricomincia…"), (tante, "Proposte")] {
+                let s = pronta();
+                let p = sulla_pagina(&s);
+                arriva_stato(&s, stato);
+                tempo(20);
+                tempo(500);
+                fuoco_su(&p, "Scorri");
+                for _ in 0..30 {
+                    if trova(&p, "Scorri").is_some() {
+                        tasto(&p, Key::Return);
+                        tempo(200);
+                    }
+                }
+                assert!(acceso(&p, "Confermo"), "visto tutto");
+                assert!(etichetta_col_fuoco(&p).starts_with(atteso), "{atteso}: {}", etichetta_col_fuoco(&p));
+                tasto(&p, Key::Return);
+                s.fino_a_vuoto();
+                assert!(matches!(s.stato(), Stato::Ferma(..)), "un Invio di troppo non scrive le impostazioni");
+            }
+        }
+
         /// C1 in Rust: vale la chiave che si vedeva, non una qualunque che c'è.
         #[test]
         fn la_risposta_porta_la_chiave_vista() {
             let s = due_spostamenti();
-            let _p = sulla_pagina(&s);
+            let p = sulla_pagina(&s);
+            let vede = segno(&p);
+            assert!(vede.starts_with("una~"), "{vede}");
             for azione in [vista::SI, vista::NO, vista::TARDI, vista::CONFERMA] {
                 for chiave in ["tre", "nessuna", ""] {
-                    s.p.disco_azione_pagina(azione, chiave);
+                    s.p.disco_azione_pagina(azione, &vede.replace("una", chiave));
                     assert_eq!(quante_proposte(&s), (3, 0), "{azione} per «{chiave}» mentre si vede «una»");
                 }
             }
             s.p.disco_azione_pagina(vista::SI, "una");
-            s.p.disco_azione_pagina(vista::SI, "una");
+            assert_eq!(quante_proposte(&s), (3, 0), "senza i comandi che si vedevano non vale");
+            s.p.disco_azione_pagina(vista::SI, &vede);
+            s.p.disco_azione_pagina(vista::SI, &vede);
             assert_eq!(quante_proposte(&s), (2, 1));
         }
 
@@ -4118,7 +4345,7 @@ pub(crate) mod tests {
                 clic(&p, posto_di(&p, "Confermo").unwrap(), true);
                 fuoco_su(&p, "Confermo");
                 tasto(&p, Key::Return);
-                s.p.disco_azione_pagina(vista::CONFERMO, &p.get_disco_dettaglio().chiave);
+                s.p.disco_azione_pagina(vista::CONFERMO, &segno(&p));
                 assert!(ferma(&s), "{strada}: spento non risponde");
                 match strada {
                     "rotella" => {
@@ -4143,7 +4370,7 @@ pub(crate) mod tests {
                 assert!(acceso(&p, "Confermo"), "{strada}: visto tutto");
                 assert!(!si_legge(&p, "visto tutto l'elenco"));
                 // L'elenco cambia: si ricomincia.
-                let prima = p.get_disco_dettaglio().chiave;
+                let prima = segno(&p);
                 arriva_stato(&s, non_confermata(4));
                 tempo(20);
                 tempo(500);

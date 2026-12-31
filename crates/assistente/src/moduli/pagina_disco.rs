@@ -266,6 +266,23 @@ pub fn scelta(chiave: &str, frase: &str, sotto: &str, cambiate: &[String], pulsa
 }
 
 impl Pagina {
+    /// Mette nel segno i comandi che si vedono: posto, nome, accesi o spenti. Così nessun posto cambia comando sotto lo stesso
+    /// segno, e chi ha premuto per quello di prima non risponde a quello nuovo. Va chiamata dopo ogni modifica ai pulsanti.
+    /// Non conta ciò che cambia leggendo l'elenco fino in fondo, che è la persona a farlo: «Scorri», e «Confermo» spento finché
+    /// non si è letto.
+    pub fn firma(&mut self) {
+        let da_leggere = !self.dettaglio.perche.is_empty();
+        let comandi: Vec<_> = self
+            .pulsanti
+            .iter()
+            .enumerate()
+            .filter(|(_, b)| !b.id.is_empty() && b.id != SCORRI)
+            .map(|(i, b)| (i, b.id.as_str(), b.testo.as_str(), b.spento && !(da_leggere && b.id == CONFERMO)))
+            .collect();
+        let che = self.dettaglio.segno.split('~').next().unwrap_or_default();
+        self.dettaglio.segno = format!("{che}~{}", impronta(&comandi)).into();
+    }
+
     /// L'elenco si è visto tutto.
     pub fn letta(mut self) -> Self {
         self.pulsanti.retain(|b| b.id != SCORRI);
@@ -371,13 +388,16 @@ fn distingui(quanti: usize, livelli: &[&dyn Fn(usize) -> String]) -> Vec<String>
         }
         if salgono.is_empty() {
             let mut n = 0;
+            let mut presi: HashSet<String> = testi.iter().cloned().collect();
             for i in uguali {
+                let t = livelli[a[i]](i);
                 testi[i] = std::iter::repeat_with(|| {
                     n += 1;
-                    format!("{} ({n})", livelli[a[i]](i))
+                    format!("{t} ({n})")
                 })
-                .find(|t| !testi.contains(t))
+                .find(|t| !presi.contains(t))
                 .unwrap_or_default();
+                presi.insert(testi[i].clone());
             }
             return testi;
         }
@@ -445,6 +465,8 @@ pub struct Riga {
     detto: String,
     /// Che cosa la distingue da una uguale: in breve e per intero.
     accanto: (String, String),
+    /// `accanto` si dice anche se la riga è la sola così.
+    sempre: bool,
 }
 
 /// Le righe, nessuna uguale a un'altra, ognuna larga quanto il suo posto.
@@ -463,14 +485,25 @@ pub fn righe(r: &[Riga]) -> Vec<DiscoRigaUi> {
         let posto = (LARGO_RIGA - largo(&format!("{}{} — ", r[i].testo, r[i].valore))) * if r[i].percorso.is_empty() { 1.0 } else { 0.5 };
         scritta(i, &format!(" — {}", nel_mezzo(&r[i].accanto.0, Stile::NomeBloccante, posto.max(40.0))))
     };
-    let base = |i: usize| scritta(i, "");
-    // Se nemmeno il luogo basta si contano, col numero dentro lo spazio.
+    let base = |i: usize| if r[i].sempre { accanto(i) } else { scritta(i, "") };
+    // Se nemmeno il luogo basta si contano, col numero dentro lo spazio: quante uguali ci sono fin lì.
+    let quante = std::cell::OnceCell::new();
     let contate = |i: usize| {
-        let n = (0..=i).filter(|j| accanto(*j) == accanto(i)).count();
-        scritta(i, &format!(" ({n})"))
+        let quante: &Vec<usize> = quante.get_or_init(|| {
+            let mut viste: HashMap<String, usize> = HashMap::new();
+            (0..r.len())
+                .map(|j| {
+                    let n = viste.entry(accanto(j)).or_default();
+                    *n += 1;
+                    *n
+                })
+                .collect()
+        });
+        scritta(i, &format!(" ({})", quante[i]))
     };
     let testi = distingui(r.len(), &[&base, &accanto, &contate]);
-    let detti = distingui(r.len(), &[&|i| r[i].detto.clone(), &|i| format!("{}{}{}", r[i].detto, if r[i].accanto.1.is_empty() { "" } else { ", " }, r[i].accanto.1)]);
+    let detto = |i: usize| format!("{}{}{}", r[i].detto, if r[i].accanto.1.is_empty() { "" } else { ", " }, r[i].accanto.1);
+    let detti = distingui(r.len(), &[&|i| if r[i].sempre { detto(i) } else { r[i].detto.clone() }, &detto]);
     r.iter()
         .zip(testi.into_iter().zip(detti))
         .map(|(r, (nome, detto))| DiscoRigaUi {
@@ -548,7 +581,8 @@ pub struct Scelta<'a> {
     pub conferma: bool,
 }
 
-pub fn riga_proposta(i: usize, p: &Proposta) -> Riga {
+/// `altrove`: la cartella scelta per questa volta, che la riga dice sempre.
+pub fn riga_proposta(i: usize, p: &Proposta, altrove: Option<&Arrivo>) -> Riga {
     let n = p.file.len();
     let primo = p.file.first().map_or("", |f| f.percorso.as_str());
     let da = cartella_di(primo);
@@ -560,13 +594,13 @@ pub fn riga_proposta(i: usize, p: &Proposta) -> Riga {
         Genere::Sposta => (DiscoIconaUi::Documento, format!("{} in {}", file(n), nome(da, 130.0)), false),
     };
     let detto = if citato { format!("{testo}«{}»", nome_intero(primo)) } else { testo.clone() };
-    let accanto = match &p.dove {
+    let accanto = match altrove.or(p.dove.as_ref()) {
         // Le cartelle d'arrivo sono ciò che distingue due spostamenti dallo stesso posto.
         Some(d) if p.genere == Genere::Sposta => (format!("verso {}", nome_a_schermo(&d.cartella)), format!("verso {}", percorso_pulito(&d.cartella))),
         // Nella riga c'è posto per una cartella sola.
         _ => (nome_a_schermo(da), format!("in {}", percorso_pulito(da))),
     };
-    Riga { id: format!("p{i}"), icona, valore: quanto(p.byte), testo, percorso: if citato { primo.into() } else { String::new() }, detto, accanto }
+    Riga { id: format!("p{i}"), icona, valore: quanto(p.byte), testo, percorso: if citato { primo.into() } else { String::new() }, detto, accanto, sempre: altrove.is_some() }
 }
 
 /// I file che un sì toglierebbe, e quanto pesano.
@@ -848,11 +882,12 @@ pub fn riga_fatto(g: &Gruppo<'_>, adesso: i64) -> Riga {
         testo,
         percorso: String::new(),
         accanto: (nome_intero(primo), percorso_pulito(primo)),
+        sempre: false,
     }
 }
 
 /// Il dettaglio di un gruppo. `frase`: com'è andata l'azione col numero, se lo si è appena saputo. `rimetti`: falso se lo si sta
-/// già facendo.
+/// già facendo: il pulsante resta al suo posto, spento.
 pub fn fatto(g: &Gruppo<'_>, frase: impl Fn(u64) -> Option<String>, rimetti: bool, adesso: i64, casa: &str) -> (DiscoDettaglioUi, Vec<DiscoVoceUi>, Vec<DiscoPulsanteUi>) {
     let n = g.azioni.len();
     let ora = g.azioni.iter().map(|a| a.quando).max().unwrap_or_default();
@@ -906,9 +941,10 @@ pub fn fatto(g: &Gruppo<'_>, frase: impl Fn(u64) -> Option<String>, rimetti: boo
     }
     d.nota = note.join(" ").into();
     let mut pulsanti = Vec::new();
-    if rimetti && !quali.is_empty() {
+    if !quali.is_empty() {
         let testo = if quali.len() == n { "Rimetti a posto".into() } else { format!("Rimetti a posto {} di {n}", quali.len()) };
-        pulsanti.push(pulsante_di(RIMETTI, &testo, Neutro, &format!("{titolo}, da {}", d.da_intero)));
+        let che = if rimetti { format!("{titolo}, da {}", d.da_intero) } else { "è già chiesto".into() };
+        pulsanti.push(DiscoPulsanteUi { spento: !rimetti, ..pulsante_di(RIMETTI, &testo, Neutro, &che) });
     }
     if !da_mostrare.is_empty() {
         pulsanti.push(pulsante(VEDI, "Vedi i file", Neutro));
@@ -919,7 +955,7 @@ pub fn fatto(g: &Gruppo<'_>, frase: impl Fn(u64) -> Option<String>, rimetti: boo
 /// Ciò che non è nemmeno partito: nel registro non c'è.
 pub fn riga_non_fatto(i: usize, nome: &str) -> Riga {
     let testo = format!("Non fatto: {}", nel_mezzo(nome, Stile::NomeBloccante, 180.0));
-    Riga { id: format!("n{i}"), icona: DiscoIconaUi::Documento, valore: String::new(), testo, percorso: String::new(), detto: format!("Non fatto: {nome}"), accanto: Default::default() }
+    Riga { id: format!("n{i}"), icona: DiscoIconaUi::Documento, valore: String::new(), testo, percorso: String::new(), detto: format!("Non fatto: {nome}"), accanto: Default::default(), sempre: false }
 }
 
 pub fn non_fatto(i: usize, nome: &str, frase: &str) -> DiscoDettaglioUi {
@@ -966,7 +1002,7 @@ mod tests {
             for (conferma, cambia) in [(false, false), (true, false), (false, true)] {
                 testi += &format!("{:?}", proposta(&p, &Scelta { mete: std::slice::from_ref(&arrivo), conferma, cambia, ..Default::default() }));
             }
-            testi += &format!("{:?}", righe(&[riga_proposta(0, &p)]));
+            testi += &format!("{:?}", righe(&[riga_proposta(0, &p, None)]));
         }
         let girata = Girata { percorso: male.into(), portava: Some(male.into()), porta: male.into() };
         for m in [
