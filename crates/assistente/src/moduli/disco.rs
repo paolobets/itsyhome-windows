@@ -387,6 +387,9 @@ fn perche_non_rimesso(m: Motivo) -> String {
 /// Un «Rimetti» interrotto, di cui il processo non ha detto niente: il file non si è mosso.
 pub const NON_RIMESSO: &str = "Non l'ho rimesso a posto: mi sono interrotto prima di finire.";
 
+/// Un «Rimetti» ritirato prima che cominciasse.
+pub const RIMETTI_RITIRATO: &str = "Non l'ho rimesso a posto: l'hai annullato prima che cominciassi.";
+
 /// Il registro non si scrive: mai «fatta».
 pub const NON_SI_SCRIVE: &str = "Non riesco a scrivere nel registro com'è andata. Riprovo da solo.";
 pub const RICEVUTA_NON_SI_LEGGE: &str = "Non riesco ancora a sapere com'è andata. Riprovo da solo.";

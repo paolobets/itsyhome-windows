@@ -269,9 +269,9 @@ impl Pagina {
     /// Mette nel segno i comandi che si vedono: posto, nome, accesi o spenti. Così nessun posto cambia comando sotto lo stesso
     /// segno, e chi ha premuto per quello di prima non risponde a quello nuovo. Va chiamata dopo ogni modifica ai pulsanti.
     /// Non conta ciò che cambia leggendo l'elenco fino in fondo, che è la persona a farlo: «Scorri», e «Confermo» spento finché
-    /// non si è letto.
-    pub fn firma(&mut self) {
-        let da_leggere = !self.dettaglio.perche.is_empty();
+    /// non si è letto. `sospesa`: è spento comunque, letto o no.
+    pub fn firma(&mut self, sospesa: bool) {
+        let da_leggere = !sospesa && !self.dettaglio.perche.is_empty();
         let comandi: Vec<_> = self
             .pulsanti
             .iter()

@@ -1331,16 +1331,25 @@ impl Ponte {
             if d.coda.len() <= usize::from(d.in_corso) {
                 return;
             }
-            if let Some((_, Ordine::Proposta(p, ..))) = d.coda.pop_back() {
-                if !d.proposte.iter().any(|q| q.chiave == p.chiave) {
-                    d.proposte.insert(0, *p);
-                }
-            }
+            let ritirato = d.coda.pop_back().map(|(_, o)| o);
             if d.coda.is_empty() {
                 (d.ritenta, d.riguarda) = (0, 0);
                 if d.nota == carta::ASPETTO {
                     d.nota = "";
                 }
+            }
+            match ritirato {
+                Some(Ordine::Proposta(p, ..)) => {
+                    if !d.proposte.iter().any(|q| q.chiave == p.chiave) {
+                        d.proposte.insert(0, *p);
+                    }
+                }
+                // Fra le proposte non torna niente: si dice qui, e accanto ai suoi file.
+                Some(o @ Ordine::Rimetti(_)) => {
+                    d.non_fatto(&o, carta::RIMETTI_RITIRATO);
+                    d.nota = carta::RIMETTI_RITIRATO;
+                }
+                None => {}
             }
         }
         self.disco_accolta();
@@ -1994,7 +2003,7 @@ impl Ponte {
 fn sospendi(p: &mut vista::Pagina) {
     p.pulsanti.iter_mut().filter(|b| vista::agisce(&b.id)).for_each(|b| b.spento = true);
     (p.avviso, p.riprova) = (carta::PERMESSO_PRIMA.into(), false);
-    p.firma();
+    p.firma(true);
 }
 
 /// La proposta che si guarda: quella scelta, o chi ne ha preso il posto.
@@ -2025,7 +2034,7 @@ fn pagina(d: &Dentro, s: &mut Sguardo, ora: i64) -> vista::Pagina {
     .filter(|n| !n.is_empty())
     .collect();
     (p.avviso, p.riprova) = (note.join(" "), d.non_scritta);
-    p.firma();
+    p.firma(false);
     p
 }
 
@@ -3836,6 +3845,34 @@ pub(crate) mod tests {
         s.p.disco.dentro.borrow_mut().in_corso = false;
     }
 
+    /// Un «Rimetti» in coda ritirato, da solo o fermando quello in corso, si dice: in fondo alla pagina e accanto ai suoi file.
+    #[test]
+    fn rimetti_ritirato_si_dice() {
+        for ferma in [false, true] {
+            let s = pronta();
+            let p = sulla_pagina(&s);
+            {
+                let mut d = s.p.disco.dentro.borrow_mut();
+                d.registro = Some(vec![azione(20, 2, "installer", "Programma-1-setup.exe", StatoAzione::Fatta)]);
+                if ferma {
+                    d.coda.push_back((8, Ordine::Rimetti(vec![(7, "altro.bin".into())])));
+                    d.in_corso = true;
+                } else {
+                    d.ritenta = ORA + ASPETTA;
+                }
+                d.coda.push_back((9, Ordine::Rimetti(vec![(20, "Programma-1-setup.exe".into())])));
+            }
+            s.p.disco.sguardo.borrow_mut().fatto = true;
+            s.p.disco_azione_pagina(if ferma { vista::FERMA_ORDINE } else { vista::RITIRA }, "");
+            assert_eq!(s.p.disco.dentro.borrow().coda.len(), usize::from(ferma));
+            assert_eq!(p.get_disco_avviso(), carta::RIMETTI_RITIRATO);
+            let voci: Vec<String> = slint::Model::iter(&p.get_disco_voci()).map(|v| v.testo.to_string()).collect();
+            assert!(voci.iter().any(|v| v.contains(carta::RIMETTI_RITIRATO)), "{voci:?}");
+            s.p.disco.dentro.borrow_mut().coda.clear();
+            s.p.disco.dentro.borrow_mut().in_corso = false;
+        }
+    }
+
     /// m10: la richiesta resta anche se la cartella dei dati per un momento non c'è, e l'attesa si dice.
     #[test]
     fn controlla_ora_che_aspetta_dice_perche() {
@@ -4134,7 +4171,7 @@ pub(crate) mod tests {
         #[test]
         fn lo_stesso_segno_gli_stessi_comandi() {
             // Tutti gli stati, con e senza un «Rimetti» in corso, un permesso davanti, l'elenco letto.
-            let mut viste: Vec<(String, vista::Pagina)> = Vec::new();
+            let mut viste: Vec<(String, vista::Pagina, bool)> = Vec::new();
             for rimette in [false, true] {
                 for (nome, mut d, mut s) in casi() {
                     if rimette {
@@ -4144,31 +4181,52 @@ pub(crate) mod tests {
                     let p = pagina(&d, &mut s, ORA);
                     let mut sospesa = p.clone();
                     sospendi(&mut sospesa);
-                    viste.extend([(format!("{nome}, rimette {rimette}"), p.clone()), (format!("{nome}, rimette {rimette}, sospesa"), sospesa)]);
+                    viste.extend([(format!("{nome}, rimette {rimette}"), p.clone(), false), (format!("{nome}, rimette {rimette}, sospesa"), sospesa.clone(), true)]);
                     if p.dettaglio.da_leggere {
-                        viste.push((format!("{nome}, rimette {rimette}, letta"), p.letta()));
+                        let letta = p.letta();
+                        let mut letta_sospesa = letta.clone();
+                        sospendi(&mut letta_sospesa);
+                        assert_eq!(letta_sospesa.dettaglio.segno, sospesa.dettaglio.segno, "{nome}: leggere non cambia il segno nemmeno da sospesa");
+                        viste.extend([(format!("{nome}, rimette {rimette}, letta"), letta, false), (format!("{nome}, rimette {rimette}, letta e sospesa"), letta_sospesa, true)]);
                     }
                 }
             }
-            let comandi = |p: &vista::Pagina| -> Vec<(usize, String, String, bool)> {
-                let spento = |b: &crate::DiscoPulsanteUi| b.spento && (b.id != vista::CONFERMO || p.dettaglio.perche.is_empty());
+            let comandi = |p: &vista::Pagina, sospesa: bool| -> Vec<(usize, String, String, bool)> {
+                let spento = |b: &crate::DiscoPulsanteUi| b.spento && (sospesa || b.id != vista::CONFERMO || p.dettaglio.perche.is_empty());
                 p.pulsanti.iter().enumerate().filter(|(_, b)| !b.id.is_empty() && b.id != vista::SCORRI).map(|(i, b)| (i, b.id.to_string(), b.testo.to_string(), spento(b))).collect()
             };
             let mut sbagliati = Vec::new();
-            for (i, (a, pa)) in viste.iter().enumerate() {
+            for (i, (a, pa, sa)) in viste.iter().enumerate() {
                 assert!(!pa.dettaglio.segno.is_empty(), "{a}");
                 // Fuori dai pulsanti del dettaglio non c'è niente che tocchi file o impostazioni: il segno non serve.
                 assert!(!vista::risponde(&pa.sintesi.azione_id) && pa.sintesi.azione_id != vista::VEDI, "{a}: {}", pa.sintesi.azione_id);
                 if let Some(p) = pa.pulsanti.iter().position(|b| b.id == vista::SCORRI) {
                     assert_eq!(p, pa.pulsanti.len() - 1, "{a}: «Scorri» è l'ultimo, nessuno ne prende il posto");
                 }
-                for (b, pb) in &viste[i + 1..] {
-                    if pa.dettaglio.segno == pb.dettaglio.segno && comandi(pa) != comandi(pb) {
-                        sbagliati.push(format!("{a} / {b}: {:?} {:?}", comandi(pa), comandi(pb)));
+                for (b, pb, sb) in &viste[i + 1..] {
+                    if pa.dettaglio.segno == pb.dettaglio.segno && comandi(pa, *sa) != comandi(pb, *sb) {
+                        sbagliati.push(format!("{a} / {b}: {:?} {:?}", comandi(pa, *sa), comandi(pb, *sb)));
                     }
                 }
             }
             assert!(sbagliati.is_empty(), "{sbagliati:#?}");
+        }
+
+        /// N5: con un permesso di Claude davanti l'elenco si legge, e resta letto.
+        #[test]
+        fn letto_anche_con_un_permesso_davanti() {
+            let s = pronta();
+            let p = sulla_pagina(&s);
+            let _decisione = s.p.permesso_di_prova(1, "s1", 1);
+            arriva_stato(&s, una_cambiata());
+            tempo(20);
+            let prima = segno(&p);
+            for _ in 0..4 {
+                tempo(500);
+                assert_eq!(segno(&p), prima, "leggere non cambia il segno");
+                assert_eq!(s.p.disco.sguardo.borrow().letta, p.get_disco_dettaglio().chiave.as_str(), "resta letto");
+                assert!(!acceso(&p, "Confermo"), "prima si risponde a Claude");
+            }
         }
 
         /// «Toglila dall'elenco» parla di una cartella: per un'altra è un altro segno, anche se il pulsante è lo stesso.
