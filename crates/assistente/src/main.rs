@@ -391,6 +391,9 @@ fn main() -> Result<(), slint::PlatformError> {
     ponte::con_claude::spegni();
     ponte::spegni();
     sorgenti_lati::spegni();
+    // Il motore dell'agente disco esce; un'azione finisce il file che ha in mano, anche dopo che isola si è chiusa.
+    #[cfg(windows)]
+    agente_disco::processi::turno().chiudi(agente_disco::processi::PAZIENZA);
     drop(apertura);
     // «Installa»: può durare più di 90 secondi. Le finestre sono già nascoste e i servizi fermi; qui si
     // lasciano ponte, pillola e casa, e l'istanza unica appena lo scambio è nostro. Se la versione nuova
@@ -400,7 +403,11 @@ fn main() -> Result<(), slint::PlatformError> {
         drop(pillola);
         drop(casa);
         let installa = |v, lascia: &mut dyn FnMut()| aggiornamento.installa(v, lascia);
-        aggiorna::installa_all_uscita(v, istanza, installa, |v, motivo| aggiornamento.annota(v, motivo), |argomenti| aggiornamento.riavvia(argomenti));
+        #[cfg(windows)]
+        let chiudi = || agente_disco::processi::turno().chiudi(agente_disco::processi::PAZIENZA);
+        #[cfg(not(windows))]
+        let chiudi = || true;
+        aggiorna::installa_all_uscita(v, istanza, chiudi, installa, |v, motivo| aggiornamento.annota(v, motivo), |argomenti| aggiornamento.riavvia(argomenti));
     }
     esito
 }

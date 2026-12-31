@@ -381,13 +381,18 @@ fn lascia(istanza: &mut Option<Istanza>) {
 
 /// «Installa», a isola già spenta. L'istanza si lascia quando lo dice `installa`, e in ogni caso prima
 /// di riavviare: l'isola nuova la trova libera.
+///
+/// `chiudi` chiude i processi dell'agente disco e dice se non ce n'è più nessuno: usano lo stesso programma, e uno può avere
+/// un file in mano. Finché non sono usciti non si installa, quanto ci vuole: a ogni giro aspetta lei.
 pub fn installa_all_uscita(
     v: Versione,
     istanza: Istanza,
+    mut chiudi: impl FnMut() -> bool,
     installa: impl FnOnce(Versione, &mut dyn FnMut()) -> EsitoInstalla,
     annota: impl FnOnce(Versione, Motivo),
     riavvia: impl FnOnce(&[String]),
 ) {
+    while !chiudi() {}
     let mut mia = Some(istanza);
     let esito = installa(v, &mut || lascia(&mut mia));
     lascia(&mut mia);
@@ -922,10 +927,17 @@ pub(crate) mod test {
             let nome = unico("uscita");
             let mut argomenti = None;
             let mut annotato = None;
+            // Un'azione sui file ancora in corso: l'aggiornamento aspetta.
+            let ancora = std::cell::Cell::new(3);
             installa_all_uscita(
                 v(NUOVA),
                 istanza::prendi(&nome).unwrap(),
+                || {
+                    ancora.set(ancora.get() - 1);
+                    ancora.get() == 0
+                },
                 |quale, lascia| {
+                    assert_eq!(ancora.get(), 0, "installato con un'azione in corso");
                     assert_eq!(quale, v(NUOVA));
                     #[cfg(windows)]
                     assert!(istanza::prendi(&nome).is_none(), "lasciata prima che lo scambio fosse nostro");

@@ -414,6 +414,10 @@ mod sorgente {
         ),
         // Le risposte già date.
         ("assistente/src/agente_disco/proposte.rs", &[("scrivi_atomico", 2)]),
+        // Questo stesso programma, col primo argomento del motore o delle azioni.
+        ("assistente/src/agente_disco/processi.rs", &[("Command", 3)]),
+        // Quando si sono fatti gli ultimi giri: solo numeri.
+        ("assistente/src/agente_disco/quando.rs", &[("scrivi_atomico", 2)]),
         // Una riga in fondo, e la pulizia dei dodici mesi.
         ("assistente/src/agente_disco/registro.rs", &[("scrivi_atomico", 2), (".append(", 1), ("create*", 1)]),
     ];

@@ -4,8 +4,13 @@
 //! 1 = guasto interno, o nessuno legge più lo stdout.
 //! Un file confermato si finisce sempre, senza un tempo massimo: uscire a metà lascerebbe il registro senza risposta. La
 //! conferma invece si aspetta al più [`ATTESA`]: poi il file resta com'è, lo si dice e si esce senza passare al successivo.
+//!
+//! Finché lavora tiene un suo file di blocco nella cartella dei dati di isola: se isola si chiude e si riapre, sa che c'è
+//! ancora. È il solo file che scrive lì. Se non lo può prendere rifiuta tutto.
 
 use std::io::{self, BufRead, Write};
+#[cfg(windows)]
+use std::path::Path;
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{mpsc, Arc};
@@ -13,7 +18,13 @@ use std::time::Duration;
 #[cfg(any(windows, test))]
 use std::time::Instant;
 
+#[cfg(windows)]
+use disco::indice::Blocco;
 use disco::motore::prossima;
+#[cfg(windows)]
+use disco::perimetro::{componenti, risolto};
+#[cfg(windows)]
+use disco::sistema::{percorso_risolto, unita_fissa};
 use disco_protocollo::azioni::{ordine_da_riga, riga_da_evento_azione, risposta_da_riga, EventoAzione, Motivo, Ordine, Risposta};
 use disco_protocollo::VERSIONE;
 
@@ -38,7 +49,33 @@ pub fn esegui(ingresso: impl BufRead + Send + 'static, uscita: impl Write) -> i3
 
 #[cfg(windows)]
 fn lavoro(ordine: &Ordine, canale: &mut Canale<'_>) -> bool {
-    crate::azioni::esegui(ordine, &crate::controlli::Ambiente::vero(), canale)
+    da_solo(ordine, canale, |canale| crate::azioni::esegui(ordine, &crate::controlli::Ambiente::vero(), canale))
+}
+
+/// Fa `lavora` tenendo il blocco; se non lo può prendere rifiuta tutto, senza toccare niente.
+#[cfg(windows)]
+fn da_solo(ordine: &Ordine, canale: &mut Canale<'_>, lavora: impl FnOnce(&mut Canale<'_>) -> bool) -> bool {
+    let dati = match ordine {
+        Ordine::Cestina { lotto, .. } | Ordine::Sposta { lotto, .. } => &lotto.perimetro.dati,
+        Ordine::Rimetti { perimetro, .. } => &perimetro.dati,
+    };
+    match blocco(Path::new(dati)) {
+        Some(_blocco) => lavora(canale),
+        None => canale.avanti() && canale.rifiuta_da(0, quanti(ordine), Motivo::NonRiuscito),
+    }
+}
+
+/// Il blocco, se la cartella è su un'unità fissa e scritta per dove porta davvero, come la vuole il motore. `None` anche se ce
+/// l'ha un altro processo.
+#[cfg(windows)]
+fn blocco(dati: &Path) -> Option<Blocco> {
+    // Prima l'unità: chiedere di una cartella in rete sveglierebbe chi sta in rete.
+    componenti(dati)?;
+    if !dati.ancestors().last().is_some_and(unita_fissa) {
+        return None;
+    }
+    let (vera, _) = risolto(percorso_risolto(dati).ok()?)?;
+    if vera == dati { Blocco::delle_azioni(dati).ok() } else { None }
 }
 
 /// Fuori da Windows non si tocca niente.
@@ -48,7 +85,6 @@ fn lavoro(ordine: &Ordine, canale: &mut Canale<'_>) -> bool {
 }
 
 /// Quante voci ha l'ordine.
-#[cfg(any(test, not(windows)))]
 fn quanti(ordine: &Ordine) -> usize {
     match ordine {
         Ordine::Cestina { lotto, .. } | Ordine::Sposta { lotto, .. } => lotto.file.len(),
@@ -184,8 +220,12 @@ fn ascolta(mut ingresso: impl BufRead, manda: &mpsc::Sender<Option<Ordine>>, con
 mod tests {
     use super::*;
     use disco_protocollo::azioni::{evento_azione_da_riga, riga_da_risposta, riga_da_ordine, Risposta, DaRimettere};
+    #[cfg(windows)]
+    use disco_protocollo::Codice;
     use disco_protocollo::Richiesta;
     use std::io::{BufReader, Read};
+    #[cfg(windows)]
+    use std::path::PathBuf;
 
     /// Uno stdin che resta aperto finché c'è chi manda.
     struct Aperto(mpsc::Receiver<Vec<u8>>, Vec<u8>);
@@ -227,6 +267,41 @@ mod tests {
         let codice = esegui_con(ingresso, &mut uscita, ATTESA, |o, c| c.rifiuta_da(0, quanti(o), Motivo::NonRiuscito));
         let no = |indice| EventoAzione::Rifiutato { indice, motivo: Motivo::NonRiuscito, ora_in: None, impronta: None, byte: None, perso: false };
         assert_eq!((codice, eventi(&uscita)), (0, vec![PRONTO, no(0), no(1), EventoAzione::Finito]));
+    }
+
+    /// Un altro processo delle azioni ancora vivo, o una cartella che non va: non si tocca niente.
+    #[cfg(windows)]
+    #[test]
+    fn un_processo_per_volta() {
+        let t = tempfile::tempdir().unwrap();
+        let qui = risolto(percorso_risolto(t.path()).unwrap()).unwrap().0;
+        let con = |dati: &Path| {
+            let Ok(Ordine::Rimetti { voci, mut perimetro }) = ordine_da_riga(due_voci().trim_end()) else { panic!() };
+            perimetro.dati = dati.to_str().unwrap().to_owned();
+            let (_aperto, ingresso) = aperto(&(riga_da_ordine(&Ordine::Rimetti { voci, perimetro }) + "\n"));
+            let (mut uscita, mut lavorato) = (Vec::new(), false);
+            let codice = esegui_con(ingresso, &mut uscita, ATTESA, |o, c| {
+                da_solo(o, c, |_| {
+                    assert_eq!(Blocco::delle_azioni(dati).err(), Some(Codice::MotoreGiaAperto), "intanto lo tiene lui");
+                    lavorato = true;
+                    true
+                })
+            });
+            assert_eq!(codice, 0);
+            (lavorato, eventi(&uscita))
+        };
+        let no = |indice| EventoAzione::Rifiutato { indice, motivo: Motivo::NonRiuscito, ora_in: None, impronta: None, byte: None, perso: false };
+        let rifiutato = || (false, vec![PRONTO, no(0), no(1), EventoAzione::Finito]);
+        assert_eq!(con(&qui), (true, vec![PRONTO, EventoAzione::Finito]));
+        let altro = Blocco::delle_azioni(&qui).unwrap();
+        assert_eq!(con(&qui), rifiutato());
+        drop(altro);
+        // Finito uno, ne può partire un altro.
+        assert!(con(&qui).0);
+        std::fs::create_dir(qui.join("vera")).unwrap();
+        for storta in [PathBuf::new(), "relativa".into(), qui.join("manca"), qui.join("vera").join(".."), qui.join("VERA"), r"\\inventato\x".into()] {
+            assert_eq!(con(&storta), rifiutato(), "{storta:?}");
+        }
     }
 
     #[cfg(not(windows))]

@@ -1,7 +1,8 @@
 //! Le impronte complete già calcolate, per non rileggere al giro dopo i file che non sono cambiati.
 //!
 //! È l'unica scrittura del motore: `disco-indice.jsonl` nella cartella `dati`, il suo temporaneo mentre
-//! si riscrive, e `disco-motore.blocco`, vuoto, che fa lavorare un motore per volta.
+//! si riscrive, e `disco-motore.blocco`, vuoto, che fa lavorare un motore per volta. Con le stesse regole c'è
+//! `disco-azioni.blocco`, del processo delle azioni.
 //!
 //! Una riga JSON per file. Si aggiunge in coda appena un'impronta è pronta, così un giro interrotto non la perde;
 //! [`Indice::chiudi`] toglie poi le righe superate, e [`Indice::chiudi_senza_spariti`] anche quelle dei file che un
@@ -40,6 +41,7 @@ const NOME: &str = "disco-indice.jsonl";
 /// Nome fisso: uno lasciato da un arresto si butta, non si accumula.
 const TEMPORANEO: &str = "disco-indice.tmp";
 const BLOCCO: &str = "disco-motore.blocco";
+const BLOCCO_AZIONI: &str = "disco-azioni.blocco";
 /// Un indice più grande si butta e si ricomincia: le righe che servono ci stanno, il resto si è accumulato.
 const BYTE_MASSIMI: u64 = 256 * 1024 * 1024;
 /// Quanto si insiste se il blocco o l'indice è preso: un antivirus o una copia di riserva lo tengono per un attimo, un motore a lungo.
@@ -143,8 +145,8 @@ fn righe_di(mut r: impl BufRead, mut f: impl FnMut(&[u8]) -> io::Result<()>) -> 
     Ok(())
 }
 
-/// Finché esiste nessun altro motore lavora con la stessa cartella `dati`: due si toglierebbero a vicenda il
-/// temporaneo. Il file resta, vuoto: conta solo chi lo tiene aperto.
+/// Finché esiste nessun altro motore, o nessun altro processo delle azioni, lavora con la stessa cartella `dati`: due motori
+/// si toglierebbero a vicenda il temporaneo. Il file resta, vuoto: conta solo chi lo tiene aperto.
 pub struct Blocco {
     _aperto: File,
 }
@@ -152,14 +154,23 @@ pub struct Blocco {
 impl Blocco {
     /// `MotoreGiaAperto` se ce l'ha un altro, ancora dopo un secondo; `DatiNonScrivibili` se non si può creare.
     pub fn prendi(dati: &Path) -> Result<Self, Codice> {
-        let percorso = dati.join(BLOCCO);
+        Self::su(&dati.join(BLOCCO))
+    }
+
+    /// Quello del processo delle azioni, con gli stessi codici. Lo prende anche isola: se è libero, di quei processi non ne
+    /// resta nessuno.
+    pub fn delle_azioni(dati: &Path) -> Result<Self, Codice> {
+        Self::su(&dati.join(BLOCCO_AZIONI))
+    }
+
+    fn su(percorso: &Path) -> Result<Self, Codice> {
         // Aprire un collegamento creerebbe un file altrove.
-        if fs::symlink_metadata(&percorso).is_ok_and(|m| !m.is_file()) {
+        if fs::symlink_metadata(percorso).is_ok_and(|m| !m.is_file()) {
             return Err(Codice::DatiNonScrivibili);
         }
         let mut come = File::options();
         come.write(true).create(true).truncate(false);
-        insisti(|| da_solo(come.clone(), &percorso), |e| *e == Codice::MotoreGiaAperto).map(|aperto| Self { _aperto: aperto })
+        insisti(|| da_solo(come.clone(), percorso), |e| *e == Codice::MotoreGiaAperto).map(|aperto| Self { _aperto: aperto })
     }
 }
 
@@ -691,6 +702,17 @@ mod tests {
         fs::create_dir(t.path().join("altrove")).unwrap();
         collega(&t.path().join(BLOCCO), &t.path().join("altrove"));
         assert_eq!(Blocco::prendi(t.path()).err(), Some(Codice::DatiNonScrivibili));
+    }
+
+    /// Motore e azioni hanno ognuno il suo: per loro il turno lo tiene isola.
+    #[test]
+    fn blocco_delle_azioni_a_parte() {
+        let t = tempfile::tempdir().unwrap();
+        let _motore = Blocco::prendi(t.path()).unwrap();
+        let azioni = Blocco::delle_azioni(t.path()).unwrap();
+        assert_eq!(Blocco::delle_azioni(t.path()).err(), Some(Codice::MotoreGiaAperto));
+        drop(azioni);
+        drop(Blocco::delle_azioni(t.path()).unwrap());
     }
 
     /// Un antivirus che tiene l'indice per un attimo non ferma il giro; se lo tiene a lungo non si può scrivere.

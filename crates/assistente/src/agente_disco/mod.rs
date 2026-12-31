@@ -2,7 +2,10 @@
 //!
 //! - [`config`]: `disco.json`, la copia confermata, e che cosa va bene come destinazione;
 //! - [`proposte`]: che cosa suggerire, e le risposte già date;
-//! - [`registro`]: ogni azione sui file, da prima che cominci.
+//! - [`registro`]: ogni azione sui file, da prima che cominci;
+//! - [`processi`]: avviare il motore e parlarci, un processo per volta;
+//! - [`azioni`]: ordinare un'azione e scriverla nel registro mentre avviene;
+//! - [`quando`]: quando parte un giro, e quando si sospende.
 //!
 //! Qui non si sposta e non si elimina nessun file dell'utente: lo fa solo `disco-azioni`, in un altro processo. Lo controlla
 //! `fuori_da_disco_azioni_nessuna_eliminazione`, in `disco`. I percorsi stanno nei file della cartella dati e nelle frasi
@@ -14,8 +17,11 @@
 //! - `KF_FLAG_DONT_VERIFY` (ne-shlobj_core-known_folder_flag): non controlla che la cartella ci sia, cosa che su una
 //!   cartella in rete «might take longer». Se c'è lo guardiamo noi, e solo sui dischi del PC.
 
+pub mod azioni;
 pub mod config;
+pub mod processi;
 pub mod proposte;
+pub mod quando;
 pub mod registro;
 
 use std::cell::OnceCell;

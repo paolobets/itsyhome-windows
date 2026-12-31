@@ -427,7 +427,7 @@ pub fn leggi(dati: &Path, configurato: bool) -> Lettura {
     leggi_con(dati, configurato, &SistemaVero::default())
 }
 
-fn leggi_con(dati: &Path, configurato: bool, s: &dyn Sistema) -> Lettura {
+pub(super) fn leggi_con(dati: &Path, configurato: bool, s: &dyn Sistema) -> Lettura {
     let byte = match leggi_riprovando(|| fs::read(dati.join(FILE))) {
         Ok(Some(byte)) => byte,
         Ok(None) if !configurato && matches!(dati.join(CONFERMATA).try_exists(), Ok(false)) => return Lettura::MaiConfigurato,
@@ -604,7 +604,7 @@ pub fn salva(dati: &Path, c: &ConfigDisco) -> io::Result<()> {
     salva_con(dati, c, &SistemaVero::default())
 }
 
-fn salva_con(dati: &Path, c: &ConfigDisco, s: &dyn Sistema) -> io::Result<()> {
+pub(super) fn salva_con(dati: &Path, c: &ConfigDisco, s: &dyn Sistema) -> io::Result<()> {
     match leggi_con(dati, false, s) {
         Lettura::Pronta(_) | Lettura::MaiConfigurato => scrivi_nuova(dati, c, s),
         Lettura::Ferma(..) => Err(io::ErrorKind::InvalidData.into()),

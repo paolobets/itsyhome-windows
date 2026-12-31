@@ -47,6 +47,12 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
   - **Mai un file delle ultime 24 ore**, né uno spostamento su un altro disco o di ciò che è già al suo posto.
   - **«No» vale finché il file non cambia**, al più dodici mesi, e «Più tardi» sette giorni: per ogni file, così uno scaricato in più non fa tornare gli altri. Le risposte si salvano senza nomi né percorsi; se il file delle risposte si rovina si riparte senza, tenendone una copia.
   - **I nomi si mostrano come sono davvero**: senza i caratteri che fanno sembrare un programma un documento, e con l'estensione vera anche quando si accorciano.
+- **L'avvio dei processi e gli orari** (`assistente`, `disco-azioni`, `disco`): isola sa avviare il motore e il processo delle azioni, parlarci e chiuderli, e decidere quando. Nessuno li avvia ancora: non si vede niente. Solo su Windows.
+  - **Un processo per volta**: mai due giri insieme, mai un'azione durante un giro. Se il programma sul disco è di un'altra versione, non gli si chiede niente.
+  - **Prima il registro, poi il file**: l'ordine parte solo dopo che è scritto, e ogni file si conferma solo dopo averlo segnato. Se il registro non si scrive ci si ferma.
+  - **Il processo delle azioni non si termina mai**: si aspetta che finisca il file che ha in mano. Anche un aggiornamento aspetta. Tiene un suo file di blocco: se isola si riapre mentre lavora ancora, aspetta che finisca prima di guardare com'è andata.
+  - **Un giro parte da solo** dopo 10 minuti senza tastiera né mouse, con la corrente, senza Focus né schermo intero e con almeno 2 GB di memoria libera; ciò che non si sa vale «non adesso». Tornando al PC si sospende. Uno leggero al giorno e uno profondo la settimana; di quelli saltati se ne recupera uno solo. «Controlla ora» guarda solo la memoria.
+  - **Dopo tre giri di fila finiti male** non ne parte più nessuno da solo, nemmeno riaprendo isola, finché non si chiede «Controlla ora».
 
 ### Changed (I2: agente disco, pagina)
 - **Una data nel nome da sola non fa una versione**: «elenco 2026-11-01» ed «elenco 2026-12-01» sono documenti diversi, come le scansioni e le foto con la data nel nome. Lo restano anche con un segno in più dopo la data; «elenco 2026-11-01» ed «elenco 2026-11-01 (1)» invece sono versioni, e così «documento v1 2026-11-01» e «documento v2 2026-12-01».
