@@ -18,7 +18,7 @@ use crate::agente_disco::ErroreDati;
 use crate::sistema::risorse::Spazio;
 use crate::SintesiUi;
 
-/// «Apri le Impostazioni»: per ora la pagina delle Impostazioni, dal Task 9 la sezione di Disco.
+/// «Apri le Impostazioni», sulla sezione di Disco.
 pub const IMPOSTA: &str = "disco.imposta";
 /// «Controlla ora».
 pub const CONTROLLA: &str = "disco.controlla";
@@ -292,9 +292,9 @@ pub enum QualeCartella {
     Cloud,
 }
 
-/// Il motore ha rifiutato una cartella. `nome` è già da mostrare.
+/// Il motore ha rifiutato una cartella, qui col suo percorso.
 pub fn cartella_rifiutata(quale: Option<(QualeCartella, String)>) -> (String, String) {
-    match quale {
+    match quale.map(|(q, p)| (q, nome_a_schermo(&p))) {
         Some((QualeCartella::Esclusa, n)) => {
             (format!("Non trovo la cartella esclusa «{n}»"), "Finché non so dove sta non controllo niente, per non leggere ciò che volevi tenere fuori.".into())
         }

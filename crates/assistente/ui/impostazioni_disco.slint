@@ -1,0 +1,587 @@
+// Impostazioni › Disco (I2, Task 9). Che cosa c'è a schermo lo scrive Rust (`ponte/con_disco/impostazioni.rs`): qui si disegna
+// una pagina qualsiasi fatta di campi, righe e pulsanti.
+//
+// Ogni comando ha un segno, scritto da Rust, che dice che cosa fa, a quale voce e di quali impostazioni; da qui torna solo
+// quello. Un segno vuoto vuol dire che il comando non c'è. Se il segno cambia sotto il dito, il clic cominciato prima non vale.
+import { Tema } from "tema.slint";
+import { Anello, TipoPulsante, Scelta, CampoTesto, Interruttore } from "componenti.slint";
+import { Icone } from "icone.slint";
+import { Bottone, EtichettaGruppo, Scorrevole, Testata, EsitoVivo } from "impostazioni_comuni.slint";
+
+export struct DiscoImpCampo {
+    etichetta: string,
+    descrizione: string,
+    testo: string,
+    errore: string,
+}
+
+export struct DiscoImpRiga {
+    // Il titolo del gruppo che comincia da questa riga.
+    gruppo: string,
+    nome: string,
+    sotto: string,
+    avviso: string,
+    // Tutta la riga è un comando: apre un'altra pagina.
+    apre: string,
+    // Fino a due pulsanti: il testo, il nome per Narrator e il segno.
+    uno-testo: string,
+    uno-nome: string,
+    uno: string,
+    due-testo: string,
+    due-nome: string,
+    due: string,
+    interruttore: string,
+    acceso: bool,
+    // Il selettore della destinazione, e la voce scelta fra `destinazioni`.
+    scelta: string,
+    scelta-nome: string,
+    indice: int,
+    // La conferma aperta al posto della riga.
+    domanda: string,
+    conseguenza: string,
+    si-testo: string,
+    si: string,
+    no: string,
+}
+
+export global DiscoImp {
+    // Quale pagina è: cambiando si ricomincia dall'alto.
+    in property <string> chiave;
+    in property <int> volta;
+    in property <string> indietro;
+    in property <string> segno-indietro;
+    in property <string> titolo;
+    in property <string> spiegazione;
+    in property <[DiscoImpCampo]> campi;
+    in property <[DiscoImpRiga]> righe;
+    in property <[string]> destinazioni;
+    in property <string> vuoto;
+    in property <string> nota;
+    in property <string> aggiungi;
+    in property <string> segno-aggiungi;
+    in property <string> secondario;
+    in property <string> segno-secondario;
+    in property <string> primario;
+    in property <string> segno-primario;
+    in property <bool> primario-spento;
+    in property <string> esito;
+    in property <bool> esito-errore;
+    in property <bool> occupato;
+    // Il segno di chi deve prendere il fuoco, o `campo0`: chi lo prende lo azzera.
+    in-out property <string> fuoco;
+
+    // La sezione si vede o no; `col-fuoco`: l'ha chiesta un'altra parte di isola.
+    callback aperta(si: bool, col-fuoco: bool);
+    callback comando(segno: string);
+    callback scegli(segno: string, voce: int);
+    callback scritto(campo: int, testo: string);
+    // Esc: vero se c'era qualcosa da chiudere.
+    callback esci() -> bool;
+}
+
+// Un pulsante della pagina. Senza un movimento del mouse dopo che è comparso, o è cambiato, il clic non vale.
+component Comando inherits Bottone {
+    in property <string> segno;
+    // Il sì a una domanda: la prima azione di Narrator porta solo il fuoco.
+    in property <bool> risponde;
+    callback in-vista();
+
+    chiede-movimento: true;
+    comparsa: root.segno;
+    narratore-a-parte: root.risponde;
+    chiede-fuoco: root.segno != "" && DiscoImp.fuoco == root.segno;
+    // Il fuoco dato alla nascita non passa da `fuoco-preso`.
+    property <bool> preso: root.has-focus && DiscoImp.fuoco != "" && DiscoImp.fuoco == root.segno;
+    function azzera() {
+        if (root.preso) {
+            DiscoImp.fuoco = "";
+            root.in-vista();
+        }
+    }
+    changed preso => { root.azzera(); }
+    init => { root.azzera(); }
+    fuoco-preso => { root.in-vista(); }
+    premuto => { DiscoImp.comando(root.segno); }
+    premuto-da-narratore => {
+        if (root.has-focus) {
+            DiscoImp.comando(root.segno);
+        } else {
+            root.focus();
+        }
+    }
+}
+
+// Una riga che apre un'altra pagina.
+component RigaApre inherits FocusScope {
+    in property <DiscoImpRiga> riga;
+    callback in-vista();
+    property <string> premuto-su;
+    property <bool> vuole: root.riga.apre != "" && DiscoImp.fuoco == root.riga.apre;
+    function prendi() {
+        if (root.vuole) {
+            root.focus();
+            DiscoImp.fuoco = "";
+        }
+    }
+    changed vuole => { root.prendi(); }
+    init => { root.prendi(); }
+
+    height: max(56px, corpo.preferred-height);
+    focus-on-click: false;
+    accessible-role: button;
+    accessible-label: root.riga.nome;
+    accessible-description: root.riga.avviso != "" ? root.riga.sotto + " " + root.riga.avviso : root.riga.sotto;
+    accessible-action-default => { DiscoImp.comando(root.riga.apre); }
+    changed has-focus => {
+        if (self.has-focus) {
+            root.in-vista();
+        }
+    }
+    key-pressed(evento) => {
+        if (evento.modifiers.alt || evento.modifiers.control || evento.modifiers.meta || evento.modifiers.shift) {
+            return reject;
+        }
+        if (evento.text == Key.Return || evento.text == Key.Space) {
+            DiscoImp.comando(root.riga.apre);
+            return accept;
+        }
+        return reject;
+    }
+
+    Rectangle {
+        border-radius: Tema.raggio-xl;
+        background: area.has-hover ? Tema.g2 : Tema.g1;
+        border-width: Tema.filo-1;
+        border-color: Tema.filo;
+    }
+
+    corpo := HorizontalLayout {
+        padding-left: 16px;
+        padding-right: 14px;
+        padding-top: 10px;
+        padding-bottom: 10px;
+        spacing: 12px;
+
+        VerticalLayout {
+            horizontal-stretch: 1;
+            alignment: center;
+            spacing: 3px;
+
+            Text {
+                text: root.riga.nome;
+                overflow: elide;
+                font-weight: 500;
+                font-size: Tema.testo-medio;
+                color: Tema.testo;
+                accessible-role: none;
+            }
+
+            if root.riga.sotto != "": Text {
+                text: root.riga.sotto;
+                wrap: word-wrap;
+                font-size: Tema.testo-piccolo;
+                color: Tema.testo-tenue;
+                accessible-role: none;
+            }
+
+            if root.riga.avviso != "": Text {
+                text: root.riga.avviso;
+                wrap: word-wrap;
+                font-size: Tema.testo-piccolo;
+                color: Tema.aspetta;
+                accessible-role: none;
+            }
+        }
+
+        VerticalLayout {
+            alignment: center;
+
+            Image {
+                width: 16px;
+                height: 16px;
+                source: Icone.destra;
+                colorize: Tema.testo-tenue;
+                accessible-role: none;
+            }
+        }
+    }
+
+    area := TouchArea {
+        mouse-cursor: pointer;
+        pointer-event(e) => {
+            if (e.kind == PointerEventKind.down) {
+                root.premuto-su = root.riga.apre;
+            }
+        }
+        clicked => {
+            if (root.premuto-su == root.riga.apre) {
+                DiscoImp.comando(root.riga.apre);
+            }
+        }
+    }
+
+    // Dentro: l'elenco che scorre taglierebbe ciò che esce.
+    if root.has-focus: Anello { raggio: Tema.raggio-xl; dentro: true; }
+}
+
+// La domanda aperta al posto di una riga.
+component RigaConferma inherits Rectangle {
+    in property <DiscoImpRiga> riga;
+    callback in-vista();
+
+    height: corpo.preferred-height;
+    border-radius: Tema.raggio-menu;
+    background: Tema.menu-fondo;
+    border-width: Tema.filo-1;
+    border-color: Tema.pericolo-filo;
+    accessible-role: groupbox;
+    accessible-label: root.riga.domanda;
+
+    corpo := VerticalLayout {
+        padding-left: 16px;
+        padding-right: 14px;
+        padding-top: 10px;
+        padding-bottom: 10px;
+        spacing: 4px;
+
+        Text {
+            text: root.riga.domanda;
+            wrap: word-wrap;
+            font-weight: 500;
+            font-size: Tema.testo-medio;
+            color: Tema.testo;
+        }
+
+        Text {
+            text: root.riga.conseguenza;
+            wrap: word-wrap;
+            font-size: Tema.testo-corpo;
+            color: Tema.testo-2;
+        }
+
+        HorizontalLayout {
+            alignment: end;
+            padding-top: 4px;
+            spacing: 8px;
+
+            Comando {
+                testo: "Annulla";
+                segno: root.riga.no;
+                in-vista => { root.in-vista(); }
+            }
+
+            Comando {
+                testo: root.riga.si-testo;
+                tipo: TipoPulsante.pericolo;
+                segno: root.riga.si;
+                risponde: true;
+                in-vista => { root.in-vista(); }
+            }
+        }
+    }
+}
+
+// Una riga coi suoi comandi a destra; il selettore, se c'è, sotto.
+component RigaComandi inherits Rectangle {
+    in property <DiscoImpRiga> riga;
+    callback in-vista();
+    property <length> alto-scelta: root.riga.scelta != "" ? 32px + 10px : 0px;
+
+    height: corpo.preferred-height + root.alto-scelta;
+    border-radius: Tema.raggio-xl;
+    background: Tema.g1;
+    border-width: Tema.filo-1;
+    border-color: Tema.filo;
+    accessible-role: groupbox;
+    accessible-label: root.riga.nome;
+
+    corpo := HorizontalLayout {
+        y: 0px;
+        height: self.preferred-height;
+        padding-left: 16px;
+        padding-right: 14px;
+        padding-top: 10px;
+        padding-bottom: 10px;
+        spacing: 8px;
+
+        VerticalLayout {
+            horizontal-stretch: 1;
+            alignment: center;
+            spacing: 3px;
+
+            Text {
+                text: root.riga.nome;
+                overflow: elide;
+                font-weight: 500;
+                font-size: Tema.testo-medio;
+                color: Tema.testo;
+            }
+
+            // A capo e mai tagliato: di un percorso conta anche la fine. Un percorso è una parola sola, e si spezza dov'è;
+            // i tipi di file di una categoria no.
+            if root.riga.sotto != "" && root.riga.scelta == "": Text {
+                text: root.riga.sotto;
+                wrap: char-wrap;
+                font-size: Tema.testo-piccolo;
+                color: Tema.testo-tenue;
+            }
+
+            if root.riga.sotto != "" && root.riga.scelta != "": Text {
+                text: root.riga.sotto;
+                wrap: word-wrap;
+                font-size: Tema.testo-piccolo;
+                color: Tema.testo-tenue;
+            }
+
+            if root.riga.avviso != "": Text {
+                text: root.riga.avviso;
+                wrap: word-wrap;
+                font-size: Tema.testo-piccolo;
+                color: Tema.aspetta;
+            }
+        }
+
+        if root.riga.interruttore != "": VerticalLayout {
+            alignment: center;
+
+            Interruttore {
+                acceso: root.riga.acceso;
+                con-tastiera: true;
+                nome: root.riga.nome;
+                comparsa: root.riga.interruttore;
+                chiede-fuoco: DiscoImp.fuoco == root.riga.interruttore;
+                commutato => { DiscoImp.comando(root.riga.interruttore); }
+                fuoco-preso => {
+                    if (DiscoImp.fuoco == root.riga.interruttore) {
+                        DiscoImp.fuoco = "";
+                    }
+                    root.in-vista();
+                }
+            }
+        }
+
+        if root.riga.uno != "": VerticalLayout {
+            alignment: center;
+
+            Comando {
+                testo: root.riga.uno-testo;
+                nome-accessibile: root.riga.uno-nome;
+                segno: root.riga.uno;
+                in-vista => { root.in-vista(); }
+            }
+        }
+
+        if root.riga.due != "": VerticalLayout {
+            alignment: center;
+
+            Comando {
+                testo: root.riga.due-testo;
+                nome-accessibile: root.riga.due-nome;
+                segno: root.riga.due;
+                in-vista => { root.in-vista(); }
+            }
+        }
+    }
+
+    if root.riga.scelta != "": Scelta {
+        x: 16px;
+        y: corpo.height;
+        width: root.width - 30px;
+        etichetta: root.riga.scelta-nome;
+        voci: DiscoImp.destinazioni;
+        indice: root.riga.indice;
+        comparsa: root.riga.scelta;
+        scelto(i) => { DiscoImp.scegli(root.riga.scelta, i); }
+        fuoco-preso => { root.in-vista(); }
+    }
+}
+
+export component PaginaDisco inherits Rectangle {
+    // Un salvataggio che dura si dice; uno svelto non deve lampeggiare.
+    property <bool> lento;
+    Timer {
+        interval: 400ms;
+        running: DiscoImp.occupato && !root.lento;
+        triggered => { root.lento = true; }
+    }
+    property <bool> occupato: DiscoImp.occupato;
+    changed occupato => { root.lento = false; }
+    property <int> volta: DiscoImp.volta;
+    changed volta => { lista.torna-su(); }
+
+    VerticalLayout {
+        spacing: 10px;
+
+        if DiscoImp.segno-indietro != "": HorizontalLayout {
+            alignment: start;
+
+            Comando {
+                testo: DiscoImp.indietro;
+                nome-accessibile: "Indietro";
+                segno: DiscoImp.segno-indietro;
+            }
+        }
+
+        // La spiegazione va a capo: tagliata non direbbe che cosa si sta per fare.
+        VerticalLayout {
+            spacing: 2px;
+
+            Text {
+                text: DiscoImp.titolo;
+                wrap: word-wrap;
+                font-weight: 700;
+                font-size: Tema.testo-valore;
+                color: Tema.testo;
+            }
+
+            Text {
+                text: DiscoImp.spiegazione;
+                wrap: word-wrap;
+                font-size: Tema.testo-corpo;
+                color: Tema.testo-tenue;
+            }
+        }
+
+        lista := Scorrevole {
+            // Corto, i comandi gli stanno subito sotto; lungo, scorre lui.
+            min-height: min(80px, self.alto-contenuto);
+            preferred-height: self.alto-contenuto;
+            max-height: self.alto-contenuto;
+            alto-contenuto: colonna.preferred-height + 4px;
+
+            colonna := VerticalLayout {
+                width: parent.width;
+                alignment: start;
+                spacing: 8px;
+                // Posto per l'anello del fuoco dei campi.
+                property <length> attorno: DiscoImp.campi.length > 0 ? 5px : 0px;
+                padding-top: self.attorno;
+                padding-right: self.attorno;
+
+                for c[i] in DiscoImp.campi: blocco := VerticalLayout {
+                    spacing: 4px;
+
+                    campo := CampoTesto {
+                        etichetta: c.etichetta;
+                        larghezza-etichetta: 120px;
+                        descrizione: c.descrizione;
+                        errore: c.errore;
+                        property <string> da-rust: c.testo;
+                        property <bool> vuole: i == 0 && DiscoImp.fuoco == "campo0";
+                        function chiesto() {
+                            if (self.vuole) {
+                                self.prendi-in-fondo();
+                                DiscoImp.fuoco = "";
+                            }
+                        }
+                        changed da-rust => {
+                            if (self.testo != self.da-rust) {
+                                self.testo = self.da-rust;
+                            }
+                        }
+                        changed vuole => { self.chiesto(); }
+                        init => {
+                            self.testo = c.testo;
+                            self.chiesto();
+                        }
+                        modificato => { DiscoImp.scritto(i, self.testo); }
+                        invio => {
+                            if (!DiscoImp.primario-spento) {
+                                DiscoImp.comando(DiscoImp.segno-primario);
+                            }
+                        }
+                        esci => { DiscoImp.esci(); }
+                        fuoco-preso => { lista.porta-in-vista(blocco.y, blocco.height); }
+                    }
+
+                    if c.errore != "" || c.descrizione != "": Text {
+                        text: c.errore != "" ? c.errore : c.descrizione;
+                        wrap: word-wrap;
+                        font-size: Tema.testo-piccolo;
+                        color: c.errore != "" ? Tema.errore : Tema.testo-tenue;
+                        accessible-role: none;
+                    }
+                }
+
+                for r in DiscoImp.righe: posto := VerticalLayout {
+                    spacing: 6px;
+                    function mostra() {
+                        lista.porta-in-vista(self.y, self.height);
+                    }
+
+                    if r.gruppo != "": EtichettaGruppo {
+                        height: 24px;
+                        text: r.gruppo.to-uppercase();
+                        accessible-label: r.gruppo;
+                    }
+
+                    if r.apre != "": RigaApre {
+                        riga: r;
+                        in-vista => { posto.mostra(); }
+                    }
+
+                    if r.domanda != "": RigaConferma {
+                        riga: r;
+                        in-vista => { posto.mostra(); }
+                    }
+
+                    if r.apre == "" && r.domanda == "": RigaComandi {
+                        riga: r;
+                        in-vista => { posto.mostra(); }
+                    }
+                }
+
+                if DiscoImp.vuoto != "": Text {
+                    text: DiscoImp.vuoto;
+                    wrap: word-wrap;
+                    font-size: Tema.testo-corpo;
+                    color: Tema.testo-2;
+                }
+
+                if DiscoImp.nota != "": Text {
+                    text: DiscoImp.nota;
+                    wrap: word-wrap;
+                    font-size: Tema.testo-piccolo;
+                    color: Tema.testo-tenue;
+                }
+            }
+        }
+
+        // Fuori dall'elenco, che può essere lungo.
+        if DiscoImp.segno-aggiungi != "": HorizontalLayout {
+            alignment: start;
+
+            Comando {
+                testo: DiscoImp.aggiungi;
+                segno: DiscoImp.segno-aggiungi;
+            }
+        }
+
+        EsitoVivo {
+            testo: root.lento ? "Salvo…" : DiscoImp.esito;
+            colore: DiscoImp.esito-errore && !root.lento ? Tema.errore : Tema.testo-2;
+        }
+
+        Rectangle {
+            vertical-stretch: 1;
+        }
+
+        if DiscoImp.segno-primario != "" || DiscoImp.segno-secondario != "": HorizontalLayout {
+            alignment: end;
+            spacing: 8px;
+
+            if DiscoImp.segno-secondario != "": Comando {
+                testo: DiscoImp.secondario;
+                segno: DiscoImp.segno-secondario;
+            }
+
+            if DiscoImp.segno-primario != "": Comando {
+                testo: DiscoImp.primario;
+                tipo: TipoPulsante.azione;
+                segno: DiscoImp.segno-primario;
+                inerte: DiscoImp.primario-spento;
+                risponde: true;
+            }
+        }
+    }
+}

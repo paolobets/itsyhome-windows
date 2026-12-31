@@ -55,6 +55,10 @@ pub const SEZIONE_AVVISI: i32 = 8;
 #[cfg(any(windows, test))]
 pub const SEZIONE_GOOGLE: i32 = 9;
 
+/// Impostazioni › Disco (I2, Task 9): dopo Collegamenti, solo su Windows e a modulo acceso.
+#[cfg(any(windows, test))]
+pub const SEZIONE_DISCO: i32 = 10;
+
 /// La versione di Slint che compare in «Informazioni»; il test la tiene uguale a quella del Cargo.toml.
 pub const VERSIONE_SLINT: &str = "1.18.1";
 
@@ -82,6 +86,10 @@ pub const PUNTO_GOOGLE: Punto = Punto { sezione: SEZIONE_GOOGLE, campo: "collega
 /// «Note» e «Installa» della voce «isola 3.1.0 è pronta» (H4): il pulsante che installa.
 #[cfg(any(windows, test))]
 pub const PUNTO_AGGIORNAMENTO: Punto = Punto { sezione: SEZIONE_INFORMAZIONI, campo: "installa" };
+/// «Scegli le cartelle» e «Apri Impostazioni» di Disco: quale pagina mostrare lo sa il ponte.
+#[cfg(any(windows, test))]
+#[cfg_attr(not(windows), allow(dead_code))]
+pub const PUNTO_DISCO: Punto = Punto { sezione: SEZIONE_DISCO, campo: "disco" };
 /// «Aggiungi» e «Modifica» di Collegamenti: l'invito ad aggiungere un collegamento.
 pub const PUNTO_COLLEGAMENTI: Punto = Punto { sezione: SEZIONE_COLLEGAMENTI, campo: "aggiungi-collegamento" };
 

@@ -2354,6 +2354,9 @@ impl Ponte {
         // Impostazioni › Account Google (H3, Task 4), solo dove c'è la cassaforte.
         #[cfg(any(windows, test))]
         self.collega_google(f);
+        // Impostazioni › Disco (I2, Task 9), solo dove c'è il modulo.
+        #[cfg(windows)]
+        self.collega_disco(f);
         // Impostazioni › Informazioni › Aggiornamenti (H4, Task 5); fuori da Windows lo dice Slint.
         #[cfg(any(windows, test))]
         self.collega_informazioni(f);
@@ -2464,6 +2467,8 @@ impl Ponte {
     pub fn finestra_chiusa(&self) {
         #[cfg(any(windows, test))]
         self.google_finestra_chiusa();
+        #[cfg(windows)]
+        self.disco_imp_chiusa();
         #[cfg(any(windows, test))]
         self.aggiornamento_annulla();
         *self.finestra.borrow_mut() = slint::Weak::default();

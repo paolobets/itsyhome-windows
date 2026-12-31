@@ -1,0 +1,169 @@
+// I pezzi comuni alle sezioni delle Impostazioni: li usano impostazioni.slint e impostazioni_disco.slint.
+import { Tema } from "tema.slint";
+import { Pulsante, EtichettaMono, Cursore } from "componenti.slint";
+
+// Pulsante di testo delle Impostazioni: il pulsante comune (componenti.slint), raggiungibile
+// con Tab, con le larghezze di questa finestra.
+export component Bottone inherits Pulsante {
+    largo-min: 72px;
+    margine-testo: 28px;
+}
+
+// Il titolo di un gruppo: `EtichettaMono` (11 px, maiuscolo mono) in `testo-tenue`. Resta un testo
+// per Narrator (il componente comune non lo è: nelle schede il nome lo dà chi le contiene).
+export component EtichettaGruppo inherits EtichettaMono {
+    color: Tema.testo-tenue;
+    vertical-alignment: center;
+    accessible-role: text;
+}
+
+// La card di una riga delle Impostazioni: titolo e descrizione a sinistra, il comando (i figli:
+// interruttore o pulsante) a destra, centrato. La descrizione va a capo: la card è alta almeno 64
+// e cresce con lei.
+export component CardRiga inherits Rectangle {
+    in property <string> titolo;
+    in property <string> descrizione;
+
+    height: max(64px, corpo.preferred-height);
+    border-radius: Tema.raggio-xl;
+    background: Tema.g1;
+    border-width: Tema.filo-1;
+    border-color: Tema.filo;
+
+    corpo := HorizontalLayout {
+        padding-left: 16px;
+        padding-right: 18px;
+        padding-top: 12px;
+        padding-bottom: 14px;
+        spacing: 12px;
+
+        VerticalLayout {
+            horizontal-stretch: 1;
+            alignment: center;
+            spacing: 6px;
+
+            Text {
+                text: titolo;
+                overflow: elide;
+                font-weight: 500;
+                font-size: Tema.testo-medio;
+                color: Tema.testo;
+            }
+
+            if descrizione != "": Text {
+                text: descrizione;
+                wrap: word-wrap;
+                font-size: Tema.testo-piccolo;
+                color: Tema.testo-tenue;
+            }
+        }
+
+        VerticalLayout {
+            alignment: center;
+
+            @children
+        }
+    }
+}
+
+// Una colonna che scorre (elenchi e sezioni lunghe): i figli stanno in una Flickable larga quanto
+// lei e `alto-contenuto` è l'altezza della colonna dei figli (la sua `preferred-height`). La
+// barretta di scorrimento disegnata (il `Cursore` comune, nel margine a destra) si vede solo se il contenuto non
+// sta tutto.
+export component Scorrevole inherits Rectangle {
+    in property <length> alto-contenuto;
+
+    // Tab su un elemento fuori vista: lo porta in vista (`y` e `h` nella colonna).
+    public function porta-in-vista(y: length, h: length) {
+        if (y + lista.content-y < 0) {
+            lista.content-y = -y;
+        } else if (y + h + lista.content-y > lista.height) {
+            lista.content-y = lista.height - y - h;
+        }
+    }
+
+    public function torna-su() {
+        lista.content-y = 0px;
+    }
+
+    lista := Flickable {
+        // Larga quanto la colonna: un riquadro che scorre da sé (l'anteprima di Claude) non la allarga.
+        content-width: self.width;
+        content-height: max(self.height, root.alto-contenuto);
+        interactive: root.alto-contenuto > self.height;
+
+        @children
+    }
+
+    Cursore {
+        x: parent.width + 8px;
+        y-pista: 0px;
+        alto-pista: lista.height;
+        content-y: lista.content-y;
+        alto-contenuto: lista.content-height;
+    }
+}
+
+// La testata di una sezione (Task 11b, voce 8A): il nome e, sotto, una riga che dice a cosa serve;
+// a destra i figli (di norma un pulsante).
+export component Testata inherits Rectangle {
+    in property <string> titolo;
+    in property <string> spiegazione;
+
+    height: 62px;
+
+    VerticalLayout {
+        spacing: 2px;
+
+        // Il nome a sinistra e, a destra, il pulsante; la spiegazione sotto, a tutta larghezza.
+        HorizontalLayout {
+            height: 34px;
+            spacing: 12px;
+
+            Text {
+                horizontal-stretch: 1;
+                text: root.titolo;
+                vertical-alignment: center;
+                overflow: elide;
+                font-weight: 700;
+                font-size: Tema.testo-valore;
+                color: Tema.testo;
+            }
+
+            VerticalLayout {
+                alignment: center;
+
+                @children
+            }
+        }
+
+        Text {
+            text: root.spiegazione;
+            overflow: elide;
+            font-size: Tema.testo-corpo;
+            color: Tema.testo-tenue;
+        }
+    }
+}
+
+// Un esito che Narrator annuncia da solo: il testo c'è sempre, perché si annuncia ciò che cambia. Vuoto non
+// occupa spazio. Senza `clip`: nasconderebbe a Narrator il testo alto zero.
+export component EsitoVivo inherits VerticalLayout {
+    in property <string> testo;
+    in property <color> colore;
+    padding-top: testo == "" ? 0px : 8px;
+
+    Rectangle {
+        height: testo == "" ? 0px : scritta.preferred-height;
+
+        scritta := Text {
+            width: parent.width;
+            height: parent.height;
+            text: testo;
+            wrap: word-wrap;
+            font-size: Tema.testo-corpo;
+            color: colore;
+            accessible-live-region: polite;
+        }
+    }
+}

@@ -28,9 +28,10 @@ use std::time::{Duration, Instant};
 use disco_protocollo::azioni::{GenereLotto, Lotto, Prova};
 use disco_protocollo::{Codice, Contatori, Esito, Quale};
 
+use self::impostazioni::{esegui, Cambio, CartellaScelta, Domanda, Impostazioni, Risultato};
 use super::Ponte;
 use crate::agente_disco::azioni::{self, Azioni, NovitaAzioni, PercheNo};
-use crate::agente_disco::config::{allinea_confermata, conferma, leggi_con, sostituisci, torna_indietro, ConfigDisco, Conferma, Letta, Lettura, MotivoFermo, Quando, Visto};
+use crate::agente_disco::config::{allinea_confermata, conferma, leggi_con, sostituisci, torna_indietro, ConfigDisco, Conferma, Elenco, Letta, Lettura, MotivoFermo, Quando, Visto};
 use crate::agente_disco::processi::{prepara, Avviatore, Giro, Modi, NonParte, NovitaGiro, QuestoProgramma, Turno, PAZIENZA};
 use crate::agente_disco::proposte::{mete, nome_a_schermo, proposte, quanto, Arrivo, Genere, Intorno, Programma, Proposta, Risposta, Risposte};
 use crate::agente_disco::quando::{aspetta, mossa, Attesa, GiroInCorso, Mossa, Situazione, Sospeso, Storia};
@@ -46,6 +47,8 @@ use crate::moduli::{pagina_disco as vista, Identita, Riassunto, DISCO};
 use crate::orologio::adesso_unix;
 use crate::sistema::risorse::{self, Spazio};
 use crate::{DiscoPulsanteTipo, DiscoVistaUi};
+
+mod impostazioni;
 
 /// Ogni quanto si guarda lo spazio, in secondi.
 const OGNI_SPAZIO: i64 = 3600;
@@ -92,6 +95,7 @@ fn chiudi_posto(posto: &PostoComune, entro: Duration) -> bool {
 type CreaSistema = dyn Fn() -> Box<dyn Sistema> + Send + Sync;
 type GuardaPc = dyn Fn() -> (Option<bool>, Option<u64>) + Send + Sync;
 type GuardaSpazio = dyn Fn(&Path) -> Option<Spazio> + Send + Sync;
+type ScegliCartella = dyn Fn(Box<dyn FnOnce(Option<PathBuf>) + Send>) + Send + Sync;
 type TrovaDati = dyn Fn(&dyn Sistema) -> Result<PathBuf, ErroreDati> + Send + Sync;
 
 /// Ciò che serve al thread dei lavori. Nelle prove è finto.
@@ -110,6 +114,8 @@ pub struct Mezzi {
     pub pc: Box<GuardaPc>,
     /// Apre Esplora file sulla cartella che contiene questo file, su un thread suo. Falso se non si apre.
     pub esplora: fn(&str) -> bool,
+    /// Fa scegliere una cartella, su un thread suo: vedi `sistema::scegli_file`.
+    pub scegli: Box<ScegliCartella>,
     /// Porta una notizia a [`Ponte::disco_arrivato`]. Gira su ogni thread.
     pub torna: Box<dyn Fn(u64, Notizia) + Send + Sync>,
 }
@@ -127,6 +133,7 @@ impl Mezzi {
             adesso: Box::new(adesso_unix),
             pc: Box::new(|| (risorse::a_corrente(), risorse::ram_libera())),
             esplora: crate::sistema::esplora::mostra,
+            scegli: Box::new(crate::sistema::scegli_file::scegli_cartella),
             torna: Box::new(|accensione, notizia| {
                 // Dopo la fine del ciclo eventi non c'è più nessuno a cui dirlo.
                 let _ = slint::invoke_from_event_loop(move || {
@@ -169,7 +176,7 @@ pub enum Stato {
     SenzaDati(ErroreDati),
     /// [`Visto`] serve a confermare ciò che si è mostrato.
     Ferma(MotivoFermo, Visto),
-    /// Il motore non accetta una cartella. Il nome è da mostrare.
+    /// Il motore non accetta una cartella, col percorso com'è scritto nelle impostazioni.
     Rifiutata(Option<(QualeCartella, String)>),
     Pronta,
 }
@@ -242,6 +249,11 @@ pub enum Notizia {
     Azioni(u64, NovitaAzioni),
     /// A modulo spento: di qualche file la persona dovrebbe sapere. Si risponde quando la voce è in Coda, e solo allora lo si segna.
     Ritrovati(Sender<()>),
+    /// Com'è andata una lettura o una modifica delle impostazioni, col numero della richiesta.
+    Impostazioni(u64, Box<Risultato>),
+    /// La cartella scelta per le Impostazioni, o per quella che non si trova; col numero della richiesta.
+    ImpostazioniScelta(u64, CartellaScelta),
+    CartellaIndicata(u64, CartellaScelta),
 }
 
 /// La cartella dell'utente, vuota se non si sa. `Debug` non la mostra: ha il nome della persona.
@@ -371,6 +383,8 @@ struct Dentro {
     indietro: HashSet<u64>,
     /// L'ultima cosa da dire, se qualcosa non è andata.
     nota: &'static str,
+    /// Perché non si è potuta cambiare la cartella che non si trova.
+    nota_cartella: String,
     /// Si sta cercando un file di un'azione rimasta a metà.
     verifico: bool,
     /// Le altre cartelle in cui si può spostare ogni proposta, e quella scelta per questa volta.
@@ -419,6 +433,7 @@ impl Default for Dentro {
             esiti: Vec::new(),
             indietro: HashSet::new(),
             nota: "",
+            nota_cartella: String::new(),
             verifico: false,
             mete: HashMap::new(),
             altrove: HashMap::new(),
@@ -512,6 +527,10 @@ pub struct Disco {
     dentro: RefCell<Dentro>,
     /// Ciò che la persona guarda: resta anche se i thread si riavviano.
     sguardo: RefCell<Sguardo>,
+    /// Impostazioni › Disco.
+    impostazioni: RefCell<Impostazioni>,
+    /// La finestra di Windows per scegliere una cartella è aperta.
+    finestra_aperta: Arc<AtomicBool>,
 }
 
 /// Dove sta guardando la persona, nella pagina.
@@ -525,12 +544,32 @@ struct Sguardo {
     cambia: String,
     /// Si sta per ricominciare con le impostazioni di serie.
     da_capo: bool,
+    /// La cartella protetta che non si trova, e che cosa se ne sta per fare: si aspetta la conferma.
+    cartella: Option<Ripiego>,
+    /// Il numero dell'ultima volta che si è chiesto dov'è.
+    indicata: u64,
     /// Si viene dalla voce «è da controllare»: la pagina si apre su «Fatto».
     da_controllare: bool,
     /// Che cosa c'è a schermo, e di chi è: una risposta vale solo se porta questo segno, e solo per questa chiave.
     mostrato: (String, String),
     /// La chiave dell'elenco di impostazioni che si è visto tutto.
     letta: String,
+}
+
+impl Sguardo {
+    /// Ciò che si stava per confermare non vale più, e nemmeno una cartella ancora da scegliere.
+    fn scorda(&mut self) {
+        (self.da_capo, self.cartella) = (false, None);
+        self.indicata += 1;
+    }
+}
+
+/// Che cosa fare di una cartella protetta che non si trova: metterne un'altra al suo posto, o non proteggerla più.
+#[derive(Clone, PartialEq, Eq)]
+struct Ripiego {
+    quale: QualeCartella,
+    percorso: String,
+    nuova: Option<String>,
 }
 
 /// Il modulo fra quelli vivi: la carta, già pronta.
@@ -580,6 +619,8 @@ enum Lavoro {
     Riscrivi,
     /// La scelta della persona sulle impostazioni che si vedevano.
     Imposta(Scelta, Visto),
+    /// Impostazioni › Disco, o la cartella che non si trova.
+    Impostazioni(Box<Domanda>),
     /// Chiede il registro.
     Elenco,
     /// Queste la persona le ha viste.
@@ -766,6 +807,22 @@ impl Lavorante {
             }
             Lavoro::Riscrivi => self.riscrivi(),
             Lavoro::Imposta(scelta, visto) => self.imposta(scelta, &visto),
+            Lavoro::Impostazioni(d) => {
+                let r = esegui(&self.m, &self.dati, &d);
+                match r.scritto {
+                    Some(true) => self.fai(Lavoro::Leggi),
+                    // Le cartelle sono le stesse: il giro in corso continua, e il resto vale dal prossimo.
+                    Some(false) => {
+                        let s = (self.m.sistema)();
+                        if self.leggi(&*s).is_some() {
+                            self.ridi(&*s, false);
+                            self.spazio();
+                        }
+                    }
+                    None => {}
+                }
+                self.di(Notizia::Impostazioni(d.numero, Box::new(r)));
+            }
             Lavoro::Elenco => self.alle_azioni(Azioni::elenco),
             Lavoro::Avvisate(viste) => self.alle_azioni(|a| a.avvisate(viste)),
             Lavoro::FermaAzioni => self.alle_azioni(Azioni::ferma),
@@ -900,7 +957,7 @@ impl Lavorante {
         }
     }
 
-    /// Una cartella delle impostazioni, da mostrare. Il posto è già quello nella configurazione.
+    /// Una cartella delle impostazioni, com'è scritta. Il posto è già quello nella configurazione.
     fn nome_di(&self, quale: Quale) -> Option<(QualeCartella, String)> {
         let (c, _) = self.config.as_ref()?;
         let (tipo, elenco, i) = match quale {
@@ -909,7 +966,7 @@ impl Lavorante {
             Quale::Cloud(i) => (QualeCartella::Cloud, &c.cloud, i),
             Quale::Scaricati(_) | Quale::Sistema => return None,
         };
-        elenco.get(i as usize).map(|p| (tipo, nome_a_schermo(p)))
+        elenco.get(i as usize).map(|p| (tipo, p.clone()))
     }
 
     /// Lo spazio dei dischi guardati, per lettera.
@@ -1114,7 +1171,7 @@ impl Ponte {
         self.disco.accensione.set(accensione);
         // Cade qui l'officina di prima, e il suo thread smette.
         *self.disco.dentro.borrow_mut() = Dentro::default();
-        self.disco.sguardo.borrow_mut().da_capo = false;
+        self.disco.sguardo.borrow_mut().scorda();
         for id in [ID_DISCO_PROPOSTE, ID_DISCO_SPAZIO] {
             self.togli_voce(id);
         }
@@ -1131,11 +1188,11 @@ impl Ponte {
         }
         self.disco_mostra();
         self.aggiornamento_segui();
+        self.disco_imp_da_capo(acceso);
     }
 
     /// Le impostazioni di Disco sono cambiate, o sono state confermate: si rileggono.
-    #[allow(dead_code)] // tolto in I2, Task 9
-    pub fn disco_impostato(&self) {
+    fn disco_impostato(&self) {
         if !self.casa.con_config(|c| attivo(&c.moduli, DISCO.id)) {
             return;
         }
@@ -1283,6 +1340,7 @@ impl Ponte {
         let da_capo = {
             let mut d = self.disco.dentro.borrow_mut();
             d.nota = "";
+            d.nota_cartella.clear();
             d.riguarda = 0;
             d.chiesto = true;
             if matches!(d.stato, Stato::Ferma(..) | Stato::Rifiutata(_)) {
@@ -1510,7 +1568,11 @@ impl Ponte {
                 }
                 drop(d);
                 self.disco_voce_proposte(false);
+                self.disco_imp_segui();
             }
+            Notizia::Impostazioni(n, r) => return self.disco_imp_arrivato(n, *r),
+            Notizia::ImpostazioniScelta(n, s) => return self.disco_imp_scelta(n, s),
+            Notizia::CartellaIndicata(n, s) => self.disco_cartella_indicata(n, s),
             Notizia::Casa(casa) => self.disco.dentro.borrow_mut().casa = casa,
             Notizia::Spazio { spazio, poco, avvisa } => self.disco_spazio(spazio, poco, avvisa, ora),
             Notizia::GiroNonParte(no) => {
@@ -1751,7 +1813,7 @@ impl Ponte {
         match azione {
             vista::FILTRO | vista::RIGA | vista::VOCE | vista::CAMBIA => self.disco_guarda(azione, riga),
             vista::ANNULLA => {
-                self.disco.sguardo.borrow_mut().da_capo = false;
+                self.disco.sguardo.borrow_mut().scorda();
                 self.disco_annulla();
             }
             vista::SI => {
@@ -1807,8 +1869,82 @@ impl Ponte {
                     self.disco_imposta(Scelta::DaCapo);
                 }
             }
+            vista::DOVE_E => self.disco_indica(),
+            vista::NON_PIU => {
+                if let Some((quale, percorso)) = self.disco_non_si_trova() {
+                    self.disco.dentro.borrow_mut().nota_cartella.clear();
+                    let mut s = self.disco.sguardo.borrow_mut();
+                    s.scorda();
+                    s.cartella = Some(Ripiego { quale, percorso, nuova: None });
+                }
+                self.disco_mostra();
+            }
+            vista::RIPIEGO_SI => self.disco_ripiega(),
             _ => self.disco_azione(azione),
         }
+    }
+
+    /// La cartella protetta che si vede, e che non si trova.
+    fn disco_non_si_trova(&self) -> Option<(QualeCartella, String)> {
+        match &self.disco.dentro.borrow().stato {
+            Stato::Rifiutata(Some((q @ (QualeCartella::Esclusa | QualeCartella::Cloud), p))) if !self.bloccante_in_attesa() => Some((*q, p.clone())),
+            _ => None,
+        }
+    }
+
+    /// «Indica dov'è ora»: la scelta della cartella, e poi una conferma.
+    fn disco_indica(&self) {
+        if self.disco_non_si_trova().is_none() {
+            return;
+        }
+        if self.disco.finestra_aperta.load(Ordering::SeqCst) {
+            // Quella aperta vale ancora per chi l'ha chiesta.
+            self.disco.dentro.borrow_mut().nota_cartella = impostazioni::GIA_APERTA.into();
+            return self.disco_mostra();
+        }
+        let numero = {
+            let mut s = self.disco.sguardo.borrow_mut();
+            s.scorda();
+            s.indicata
+        };
+        self.disco.dentro.borrow_mut().nota_cartella.clear();
+        self.disco_scegli_cartella(move |s| Notizia::CartellaIndicata(numero, s));
+        self.disco_mostra();
+    }
+
+    /// Vale solo se la pagina parla ancora di quella cartella, e la persona non ha fatto altro.
+    fn disco_cartella_indicata(&self, numero: u64, scelta: CartellaScelta) {
+        let Some((quale, percorso)) = self.disco_non_si_trova().filter(|_| self.pagina_aperta.get() == Some(DISCO.id)) else { return };
+        let mut s = self.disco.sguardo.borrow_mut();
+        // «C'è già una finestra aperta» non è più vero.
+        self.disco.dentro.borrow_mut().nota_cartella.clear();
+        let Some(nuova) = scelta.0.filter(|_| s.indicata == numero) else { return };
+        match nuova.to_str() {
+            Some(n) => s.cartella = Some(Ripiego { quale, percorso, nuova: Some(n.to_owned()) }),
+            None => self.disco.dentro.borrow_mut().nota_cartella = impostazioni::NON_SI_USA.into(),
+        }
+    }
+
+    /// Il sì della conferma: solo per la cartella che si vede.
+    fn disco_ripiega(&self) {
+        let chiesto = {
+            let mut s = self.disco.sguardo.borrow_mut();
+            let c = s.cartella.take();
+            s.scorda();
+            c
+        };
+        let adesso = self.disco_non_si_trova();
+        if let Some(r) = chiesto.filter(|r| adesso.is_some_and(|(q, p)| q == r.quale && p == r.percorso)) {
+            let elenco = if r.quale == QualeCartella::Cloud { Elenco::Cloud } else { Elenco::Escluse };
+            let cambio = match r.nuova {
+                Some(nuova) => Cambio::Sostituisci(elenco, r.percorso, nuova),
+                None => Cambio::Togli(elenco, r.percorso),
+            };
+            if !self.disco_cambia_cartella(cambio) {
+                self.disco.dentro.borrow_mut().nota = carta::NON_LAVORO;
+            }
+        }
+        self.disco_mostra();
     }
 
     fn disco_ora(&self) -> i64 {
@@ -1822,7 +1958,7 @@ impl Ponte {
             let mut d = self.disco.dentro.borrow_mut();
             let mut s = self.disco.sguardo.borrow_mut();
             d.conferma = None;
-            s.da_capo = false;
+            s.scorda();
             if [carta::NON_SI_APRE, carta::NON_PIU_LI].contains(&d.nota) {
                 d.nota = "";
             }
@@ -1906,7 +2042,7 @@ impl Ponte {
         if self.bloccante_in_attesa() {
             // Chi scrive una voce può essere Disco stesso, ma mai mentre tiene ciò che si vede.
             self.disco.dentro.borrow_mut().conferma = None;
-            self.disco.sguardo.borrow_mut().da_capo = false;
+            self.disco.sguardo.borrow_mut().scorda();
         }
         self.scrivi_pagina_disco();
     }
@@ -1914,8 +2050,10 @@ impl Ponte {
     /// Un'azione della carta, o una che sta anche lì.
     pub(super) fn disco_azione(&self, azione: &str) {
         match azione {
-            carta::IMPOSTA | vista::DOVE_E | vista::NON_PIU => {
-                self.chiedi_impostazioni();
+            carta::IMPOSTA => {
+                // Il motore non vuole una cartella da guardare: si va al suo elenco.
+                let guardata = matches!(&self.disco.dentro.borrow().stato, Stato::Rifiutata(Some((QualeCartella::Guardata, _)) | None));
+                self.disco_apri_impostazioni(guardata.then_some(Elenco::Guarda));
             }
             carta::CONTROLLA => self.disco_controlla_ora(),
             _ => eprintln!("azione di Disco sconosciuta"),
@@ -1928,9 +2066,7 @@ impl Ponte {
             self.disco.sguardo.borrow_mut().da_controllare = true;
         }
         match pulsante {
-            PULSANTE_IMPOSTAZIONI => {
-                self.chiedi_impostazioni();
-            }
+            PULSANTE_IMPOSTAZIONI => self.disco_apri_impostazioni(None),
             PULSANTE_APRI => {
                 let pannello = self.pannello.borrow().upgrade();
                 if let Some(p) = pannello {
@@ -1956,7 +2092,8 @@ impl Ponte {
             let mut d = self.disco.dentro.borrow_mut();
             let mut s = self.disco.sguardo.borrow_mut();
             d.conferma = None;
-            (s.da_capo, s.cambia) = (false, String::new());
+            s.scorda();
+            s.cambia.clear();
             if self.pagina_aperta.get() == Some(DISCO.id) {
                 let da_dire = d.registro.iter().flatten().any(|a| a.da_avvisare() && !d.viste.contains(&a.id));
                 s.fatto = std::mem::take(&mut s.da_controllare) || da_dire;
@@ -2025,6 +2162,7 @@ fn pagina(d: &Dentro, s: &mut Sguardo, ora: i64) -> vista::Pagina {
     p.sintesi = if fatto { carta::sintesi_fatto(&v, d.registro.as_ref().map(|_| gruppi)) } else { carta::sintesi(&v) };
     let note: Vec<&str> = [
         d.nota,
+        &d.nota_cartella,
         if d.non_scritta { carta::RISPOSTA_NON_SCRITTA } else { "" },
         d.attesa.filter(|_| d.chiesto && d.nota.is_empty()).map_or("", carta::perche_aspetta),
         if fatto && d.illeggibile && d.registro.is_some() { "Non riesco a rileggere che cosa ho fatto: qui può mancare qualcosa." } else { "" },
@@ -2069,6 +2207,11 @@ fn pagina_proposte(d: &Dentro, s: &mut Sguardo, ora: i64) -> vista::Pagina {
             return if s.letta == chiave { p.letta() } else { p };
         }
         Stato::Rifiutata(quale) => {
+            if let (Some((q, percorso)), Some(r)) = (quale, &s.cartella) {
+                if (*q, percorso) == (r.quale, &r.percorso) {
+                    return vista::ripiego(*q, percorso, r.nuova.as_deref());
+                }
+            }
             let (frase, sotto) = carta::cartella_rifiutata(quale.clone());
             let pulsanti = match quale {
                 Some((QualeCartella::Esclusa, _)) => vec![vista::pulsante(vista::DOVE_E, "Indica dov'è ora", Bianco), vista::pulsante(vista::NON_PIU, "Non escluderla più", Neutro)],
@@ -2076,7 +2219,7 @@ fn pagina_proposte(d: &Dentro, s: &mut Sguardo, ora: i64) -> vista::Pagina {
                 _ => vec![imposta()],
             };
             // Lo stesso pulsante per un'altra cartella è un'altra risposta.
-            return vista::centro(&format!("rifiutata-{}", vista::impronta(&(&frase, &sotto))), &frase, &sotto, pulsanti);
+            return vista::centro(&format!("rifiutata-{}", vista::impronta(&(&frase, quale.as_ref().map(|(_, p)| p)))), &frase, &sotto, pulsanti);
         }
         Stato::Pronta => {}
     }
@@ -2178,7 +2321,13 @@ pub(crate) mod tests {
     /// Ciò che si sarebbe aperto in Esplora file: di tutte le prove, che usano ognuna la sua cartella.
     static APERTI: Mutex<Vec<String>> = Mutex::new(Vec::new());
 
+    mod impostazioni;
+
+    /// Le finestre per scegliere una cartella chieste e ancora senza risposta.
+    type Domande = Arc<Mutex<Vec<Box<dyn FnOnce(Option<PathBuf>) + Send>>>>;
+
     struct Scena {
+        domande: Domande,
         arrivi: Receiver<(u64, Notizia)>,
         finti: Arc<Finti>,
         ora: Arc<AtomicI64>,
@@ -2223,11 +2372,18 @@ pub(crate) mod tests {
         let (senza, si_rompe) = (senza_dati.clone(), rotto.clone());
         let lento: Arc<Mutex<()>> = Arc::default();
         let aspetta = lento.clone();
+        let (note, ferma) = (b.note.clone(), lento.clone());
+        let domande = Domande::default();
+        let chieste = domande.clone();
         p.disco_usa(Mezzi {
             sistema: Arc::new(move || {
                 s.fetch_add(1, Ordering::SeqCst);
                 assert!(!si_rompe.load(Ordering::SeqCst), "rotto apposta");
-                Box::new(Banco::su(base.clone()))
+                // Non fermo mai chi lo tiene: questo gira solo sui thread dei lavori.
+                drop(blocca(&ferma));
+                let mut su = Banco::su(base.clone());
+                su.note.clone_from(&note);
+                Box::new(su)
             }),
             dati: Box::new(move |_| {
                 drop(blocca(&aspetta));
@@ -2244,9 +2400,13 @@ pub(crate) mod tests {
                 APERTI.lock().unwrap().push(p.to_owned());
                 !p.contains("sparito")
             },
+            scegli: Box::new(move |fatto| {
+                // La finestra non si apre: la prova risponde quando vuole.
+                blocca(&chieste).push(fatto);
+            }),
             torna: Box::new(move |g, n| drop(manda.send((g, n)))),
         });
-        Scena { arrivi, finti, ora, sistemi, liberi, senza_dati, rotto, lento, turno, posto, p, pillola, _spegni: spegni, _t: t, b }
+        Scena { domande, arrivi, finti, ora, sistemi, liberi, senza_dati, rotto, lento, turno, posto, p, pillola, _spegni: spegni, _t: t, b }
     }
 
     /// Acceso, configurato e pronto.
@@ -2512,7 +2672,8 @@ pub(crate) mod tests {
         s.ora.store(ORA - 30 * GIORNO + 3600, Ordering::SeqCst);
         s.p.disco_risposta(&chiave, RispostaDisco::Si { tieni: None });
         assert_eq!(s.p.disco_conferma(&chiave, None), Accolta::Si);
-        s.fino(|n| matches!(n, Notizia::Ordine(..) | Notizia::Azioni(..)));
+        // Le azioni prima di ogni ordine portano lo zero: quella dell'avvio può arrivare anche adesso.
+        s.fino(|n| matches!(n, Notizia::Ordine(..) | Notizia::Azioni(1.., _)));
         assert_eq!((s.argomenti(), occupato(&s), s.p.disco.dentro.borrow().nota), (1, false, carta::CAMBIATA));
         assert_eq!(s.chiavi().len(), 1);
     }
@@ -2583,7 +2744,7 @@ pub(crate) mod tests {
         m.esce();
         s.fino(|n| matches!(n, Notizia::GiroFinito { .. }));
         assert!(!format!("{:?}", s.stato()).contains("Privata"));
-        assert_eq!(s.stato(), Stato::Rifiutata(Some((QualeCartella::Esclusa, "Privata".into()))));
+        assert_eq!(s.stato(), Stato::Rifiutata(Some((QualeCartella::Esclusa, s.b.percorso("Privata")))));
         assert_eq!(s.carta(), ("Fermo".into(), "Serve una tua scelta".into()));
         assert!(vede(&s).dettaglio.titolo.contains("«Privata»"));
         s.passa();
@@ -3384,6 +3545,8 @@ pub(crate) mod tests {
         let mut falliti = Storia::default();
         (0..9).for_each(|_| falliti.segna(&NovitaGiro::Interrotto, ORA));
         let zero = Sguardo::default;
+        let privato = format!(r"{CASA}\Documenti\Privato");
+        let ripiega = |quale, percorso: &str, nuova: Option<&str>| Sguardo { cartella: Some(Ripiego { quale, percorso: percorso.into(), nuova: nuova.map(Into::into) }), ..Default::default() };
         vec![
             ("prima-accensione", Dentro::default(), zero()),
             ("senza-dati", Dentro { stato: Stato::SenzaDati(ErroreDati::NelCloud), ..pronto() }, zero()),
@@ -3398,6 +3561,11 @@ pub(crate) mod tests {
             ("esclusa-mancante", rifiutata(QualeCartella::Esclusa, "Privato"), zero()),
             ("cloud-mancante", rifiutata(QualeCartella::Cloud, "Condivisa"), zero()),
             ("guardata-rifiutata", rifiutata(QualeCartella::Guardata, "Lavori"), zero()),
+            ("esclusa-non-piu", rifiutata(QualeCartella::Esclusa, &privato), ripiega(QualeCartella::Esclusa, &privato, None)),
+            ("esclusa-altrove", rifiutata(QualeCartella::Esclusa, &privato), ripiega(QualeCartella::Esclusa, &privato, Some(r"D:\Archivio\Privato"))),
+            ("cloud-non-piu", rifiutata(QualeCartella::Cloud, r"D:\Condivisa"), ripiega(QualeCartella::Cloud, r"D:\Condivisa", None)),
+            ("cloud-altrove", rifiutata(QualeCartella::Cloud, r"D:\Condivisa"), ripiega(QualeCartella::Cloud, r"D:\Condivisa", Some(r"D:\Lavoro\Condivisa"))),
+            ("esclusa-altrove-rifiutata", Dentro { nota_cartella: super::impostazioni::GIA_APERTA.into(), ..rifiutata(QualeCartella::Esclusa, &privato) }, zero()),
             ("sposta", Dentro { mete: mete(), ..quattro() }, zero()),
             ("sposta-cambia", Dentro { mete: mete(), ..quattro() }, Sguardo { cambia: "sposta".into(), ..guarda("sposta") }),
             ("sposta-altrove", Dentro { mete: mete(), altrove: HashMap::from([("sposta".into(), arrivo("arc", "Archivio"))]), ..quattro() }, zero()),

@@ -393,6 +393,10 @@ impl Ponte {
         if let Some(f) = self.finestra.borrow().upgrade().filter(|f| f.get_focus_acceso() != focus) {
             f.set_focus_acceso(focus);
         }
+        #[cfg(windows)]
+        if let Some(f) = self.finestra.borrow().upgrade() {
+            f.set_disco_acceso(self.casa.con_config(|c| attivo(&c.moduli, crate::moduli::DISCO.id)));
+        }
         self.riempi_avvisi_aperta();
     }
 

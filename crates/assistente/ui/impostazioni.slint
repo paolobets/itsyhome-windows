@@ -20,6 +20,7 @@
 // - Agenti (era «Claude»): il collegamento con Claude Code, la chiave da amministratore e gli avvisi.
 // - Account Google (H3, Task 4; solo su Windows): il file del client, «Collega Google» (che in attesa
 //   del browser dice «Annulla»), «Scollega», l'esito e quanto prima avvisare di un impegno.
+// - Disco (I2, Task 9; solo a modulo acceso, su Windows): impostazioni_disco.slint.
 // - Sistema: «Avvia isola con Windows» e «Mostra l'icona nell'area di notifica» (spenta di serie).
 // - Informazioni: nome, versione, «© Paolo Bets», il riquadro AboutSlint (la licenza Slint
 //   royalty-free 2.0, punto 2(a), chiede proprio quel widget in una schermata «Informazioni») e
@@ -45,75 +46,13 @@ import { AboutSlint, Palette } from "std-widgets.slint";
 import { Anello, Fuoco, Pulsante, TipoPulsante, EtichettaMono, Scelta, Cursore, CampoTesto as Campo, Filtro, Interruttore, PulsanteIcona, Tastiera } from "componenti.slint";
 import { Icone } from "icone.slint";
 import { Personaggio } from "faccia.slint";
+import { Bottone, EtichettaGruppo, CardRiga, Scorrevole, Testata, EsitoVivo } from "impostazioni_comuni.slint";
+import { DiscoImp, DiscoImpRiga, DiscoImpCampo, PaginaDisco } from "impostazioni_disco.slint";
 
-export { AmbienteUi, TonoUi, RigaDispositivoUi, TipoRigaUi, CollegamentoUi }
+export { AmbienteUi, TonoUi, RigaDispositivoUi, TipoRigaUi, CollegamentoUi, DiscoImp, DiscoImpRiga, DiscoImpCampo }
 
 // Il contenuto della sezione Casa: l'elenco delle case (gli «ambienti» della configurazione) o il modulo.
 enum ModoAmbienti { elenco, modulo }
-
-// Pulsante di testo delle Impostazioni: il pulsante comune (componenti.slint), raggiungibile
-// con Tab, con le larghezze di questa finestra.
-component Bottone inherits Pulsante {
-    largo-min: 72px;
-    margine-testo: 28px;
-}
-
-// Il titolo di un gruppo: `EtichettaMono` (11 px, maiuscolo mono) in `testo-tenue`. Resta un testo
-// per Narrator (il componente comune non lo è: nelle schede il nome lo dà chi le contiene).
-component EtichettaGruppo inherits EtichettaMono {
-    color: Tema.testo-tenue;
-    vertical-alignment: center;
-    accessible-role: text;
-}
-
-// La card di una riga delle Impostazioni: titolo e descrizione a sinistra, il comando (i figli:
-// interruttore o pulsante) a destra, centrato. La descrizione va a capo: la card è alta almeno 64
-// e cresce con lei.
-component CardRiga inherits Rectangle {
-    in property <string> titolo;
-    in property <string> descrizione;
-
-    height: max(64px, corpo.preferred-height);
-    border-radius: Tema.raggio-xl;
-    background: Tema.g1;
-    border-width: Tema.filo-1;
-    border-color: Tema.filo;
-
-    corpo := HorizontalLayout {
-        padding-left: 16px;
-        padding-right: 18px;
-        padding-top: 12px;
-        padding-bottom: 14px;
-        spacing: 12px;
-
-        VerticalLayout {
-            horizontal-stretch: 1;
-            alignment: center;
-            spacing: 6px;
-
-            Text {
-                text: titolo;
-                overflow: elide;
-                font-weight: 500;
-                font-size: Tema.testo-medio;
-                color: Tema.testo;
-            }
-
-            if descrizione != "": Text {
-                text: descrizione;
-                wrap: word-wrap;
-                font-size: Tema.testo-piccolo;
-                color: Tema.testo-tenue;
-            }
-        }
-
-        VerticalLayout {
-            alignment: center;
-
-            @children
-        }
-    }
-}
 
 // I pulsanti di Claude Code nella sua card: «Scollega» (da collegato) e «Collega Claude Code» /
 // «Aggiorna il collegamento» con la tinta d'azione. La card li mette accanto al testo o sotto.
@@ -146,40 +85,6 @@ component ComandiClaude inherits HorizontalLayout {
 
 // I comandi di una riga di «MODULI» (F6).
 enum ComandoModulo { su, giu, interruttore }
-
-// Una colonna che scorre (elenchi e sezioni lunghe): i figli stanno in una Flickable larga quanto
-// lei e `alto-contenuto` è l'altezza della colonna dei figli (la sua `preferred-height`). La
-// barretta di scorrimento disegnata (il `Cursore` comune, nel margine a destra) si vede solo se il contenuto non
-// sta tutto.
-component Scorrevole inherits Rectangle {
-    in property <length> alto-contenuto;
-
-    // Tab su un elemento fuori vista: lo porta in vista (`y` e `h` nella colonna).
-    public function porta-in-vista(y: length, h: length) {
-        if (y + lista.content-y < 0) {
-            lista.content-y = -y;
-        } else if (y + h + lista.content-y > lista.height) {
-            lista.content-y = lista.height - y - h;
-        }
-    }
-
-    lista := Flickable {
-        // Larga quanto la colonna: un riquadro che scorre da sé (l'anteprima di Claude) non la allarga.
-        content-width: self.width;
-        content-height: max(self.height, root.alto-contenuto);
-        interactive: root.alto-contenuto > self.height;
-
-        @children
-    }
-
-    Cursore {
-        x: parent.width + 8px;
-        y-pista: 0px;
-        alto-pista: lista.height;
-        content-y: lista.content-y;
-        alto-contenuto: lista.content-height;
-    }
-}
 
 // Una sezione nella colonna di sinistra: un `Filtro` (alto 32, col suo segno) dentro un FocusScope
 // che porta il fuoco e dice a Narrator di essere una scheda (il `Filtro` dentro tace: un nome solo).
@@ -525,70 +430,6 @@ component ConfermaInLinea inherits FocusScope {
             nome-accessibile: "Rimuovi «" + root.nome + "»";
             chiede-movimento: true;
             premuto => { root.conferma(); }
-        }
-    }
-}
-
-// La testata di una sezione (Task 11b, voce 8A): il nome e, sotto, una riga che dice a cosa serve;
-// a destra i figli (di norma un pulsante).
-component Testata inherits Rectangle {
-    in property <string> titolo;
-    in property <string> spiegazione;
-
-    height: 62px;
-
-    VerticalLayout {
-        spacing: 2px;
-
-        // Il nome a sinistra e, a destra, il pulsante; la spiegazione sotto, a tutta larghezza.
-        HorizontalLayout {
-            height: 34px;
-            spacing: 12px;
-
-            Text {
-                horizontal-stretch: 1;
-                text: root.titolo;
-                vertical-alignment: center;
-                overflow: elide;
-                font-weight: 700;
-                font-size: Tema.testo-valore;
-                color: Tema.testo;
-            }
-
-            VerticalLayout {
-                alignment: center;
-
-                @children
-            }
-        }
-
-        Text {
-            text: root.spiegazione;
-            overflow: elide;
-            font-size: Tema.testo-corpo;
-            color: Tema.testo-tenue;
-        }
-    }
-}
-
-// Un esito che Narrator annuncia da solo: il testo c'è sempre, perché si annuncia ciò che cambia. Vuoto non
-// occupa spazio. Senza `clip`: nasconderebbe a Narrator il testo alto zero.
-component EsitoVivo inherits VerticalLayout {
-    in property <string> testo;
-    in property <color> colore;
-    padding-top: testo == "" ? 0px : 8px;
-
-    Rectangle {
-        height: testo == "" ? 0px : scritta.preferred-height;
-
-        scritta := Text {
-            width: parent.width;
-            height: parent.height;
-            text: testo;
-            wrap: word-wrap;
-            font-size: Tema.testo-corpo;
-            color: colore;
-            accessible-live-region: polite;
         }
     }
 }
@@ -1116,6 +957,22 @@ component RigaScelta inherits Rectangle {
 
 export component FinestraImpostazioni inherits Window {
     in property <AggiornamentoUi> aggiornamento;
+    // Il modulo Disco è acceso: solo allora c'è la sua sezione, e solo aprendola se ne legge qualcosa.
+    in property <bool> disco-acceso;
+    property <bool> disco-in-vista: sezione == 10 && disco-acceso;
+    property <bool> disco-chiesto: disco-in-vista && campo-chiesto == "disco";
+    changed disco-in-vista => { DiscoImp.aperta(disco-in-vista, false); }
+    changed disco-chiesto => {
+        if (disco-chiesto) {
+            campo-chiesto = "";
+            DiscoImp.aperta(true, true);
+        }
+    }
+    changed disco-acceso => {
+        if (!disco-acceso && sezione == 10) {
+            sezione = 3;
+        }
+    }
     callback aggiornamento-controlla();
     callback aggiornamento-riprova();
     callback aggiornamento-installa();
@@ -1404,16 +1261,16 @@ export component FinestraImpostazioni inherits Window {
     // Gli identificativi delle sezioni (non cambiano): 0 Home Assistant, 1 Dispositivi, 2
     // Collegamenti, 3 Isola, 4 Agenti (Claude Code e le chiavi), 5 Sistema, 6 Informazioni, 7 Focus
     // (G3.5, solo con `con-focus`), 8 Avvisi (H2, Task 5, D18: ovunque), 9 Account Google (H3, D8:
-    // solo con `con-focus`, cioè su Windows).
+    // solo con `con-focus`, cioè su Windows), 10 Disco (I2: solo a modulo acceso, su Windows).
     in-out property <int> sezione: 0;
-    property <[string]> nomi-sezioni: ["Casa", "Dispositivi", "Collegamenti", "Isola", "Agenti", "Sistema", "Informazioni", "Focus", "Avvisi", "Account Google"];
+    property <[string]> nomi-sezioni: ["Casa", "Dispositivi", "Collegamenti", "Isola", "Agenti", "Sistema", "Informazioni", "Focus", "Avvisi", "Account Google", "Disco"];
     // L'ordine in cui si mostrano (Giro grafico, Task 11b, voce 8A: per frequenza): Isola, subito
     // dopo Avvisi (D18) e, dove c'è, Focus (D21); sotto «MODULI» Agenti, Account Google
-    // (dove c'è), Casa, Dispositivi, Collegamenti; poi, dopo un filo, Sistema e Informazioni. `posto-sezione` è l'inverso: il
+    // (dove c'è), Casa, Dispositivi, Collegamenti e, acceso, Disco; poi, dopo un filo, Sistema e Informazioni. `posto-sezione` è l'inverso: il
     // posto di ogni identificativo (senza Focus, 7 e 9 non si mostrano mai: il loro posto è
     // quello di Isola).
-    property <[int]> ordine-sezioni: con-focus ? [3, 8, 7, 4, 9, 0, 1, 2, 5, 6] : [3, 8, 4, 0, 1, 2, 5, 6];
-    property <[int]> posto-sezione: con-focus ? [5, 6, 7, 0, 3, 8, 9, 2, 1, 4] : [3, 4, 5, 0, 2, 6, 7, 0, 1, 0];
+    property <[int]> ordine-sezioni: disco-acceso ? [3, 8, 7, 4, 9, 0, 1, 2, 10, 5, 6] : con-focus ? [3, 8, 7, 4, 9, 0, 1, 2, 5, 6] : [3, 8, 4, 0, 1, 2, 5, 6];
+    property <[int]> posto-sezione: disco-acceso ? [5, 6, 7, 0, 3, 9, 10, 2, 1, 4, 8] : con-focus ? [5, 6, 7, 0, 3, 8, 9, 2, 1, 4] : [3, 4, 5, 0, 2, 6, 7, 0, 1, 0];
     // Avvisi: la riga da cui il fuoco riparte quando Esc la chiude (il suo «›») e la richiesta.
     property <string> avviso-fuoco;
     property <int> richiesta-avviso;
@@ -1481,7 +1338,8 @@ export component FinestraImpostazioni inherits Window {
     preferred-height: 520px;
     min-width: 600px;
     // La colonna delle sezioni non scorre: con dieci voci (Windows) finisce entro 470.
-    min-height: 470px;
+    // Con Disco acceso la colonna ha una voce in più.
+    min-height: disco-acceso ? 510px : 470px;
     default-font-family: Tema.carattere;
     default-font-weight: 500;
     background: Tema.nero;
@@ -1836,6 +1694,8 @@ export component FinestraImpostazioni inherits Window {
                     aggiornamento-chiudi-conferma();
                 } else if (sezione == 9 && google-conferma) {
                     google-chiudi-conferma();
+                } else if (sezione == 10 && DiscoImp.esci()) {
+                    // Un livello in meno: l'ha già chiuso Rust.
                 } else if (sezione == 2 && conferma-c-id != "") {
                     annulla-elimina-collegamento();
                 } else if (sezione == 0 && conferma-id != "") {
@@ -3330,6 +3190,9 @@ export component FinestraImpostazioni inherits Window {
                         }
                     }
                 }
+
+                // ─── Disco (I2, Task 9) ───
+                if disco-in-vista: PaginaDisco { }
 
                 // ─── Account Google (H3, Task 4) ───
                 if sezione == 9 && con-focus: google := Scorrevole {

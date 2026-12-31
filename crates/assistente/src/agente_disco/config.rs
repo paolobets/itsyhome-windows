@@ -21,14 +21,15 @@ use std::path::Path;
 use std::time::{Duration, Instant};
 
 use casa_core::config::{leggi_riprovando, scrivi_atomico, Extra};
-use disco::perimetro::{adatto, componenti, risolto, Componenti};
+use disco::perimetro::{adatto, componenti, risolto, Componenti, Perimetro};
 use disco_azioni::luogo::{arrivo, Luoghi};
 use disco_protocollo::azioni::Motivo;
+use disco_protocollo::{Quale, Richiesta};
 use serde::{Deserialize, Deserializer, Serialize};
 use windows::Win32::Foundation::GENERIC_WRITE;
 use windows::Win32::Storage::FileSystem as win;
 
-use super::{richiesta, CartellaNota, Sistema, SistemaVero};
+use super::{richiesta, CartellaNota, Sistema};
 
 const FILE: &str = "disco.json";
 const CONFERMATA: &str = "disco-confermata.json";
@@ -39,10 +40,10 @@ const DI_PRIMA: &str = "disco-confermata.json.prima";
 const VERSIONE: u32 = 1;
 
 const COPIE: (u8, u8) = (1, 3);
-const DOPPIONI_KB: (u32, u32) = (1, 1024 * 1024);
+pub const DOPPIONI_KB: (u32, u32) = (1, 1024 * 1024);
 /// Oltre la metà del disco l'avviso di spazio sarebbe sempre acceso.
-const SPAZIO_PERCENTO: (u8, u8) = (1, 50);
-const MINUTI: (u16, u16) = (1, 240);
+pub const SPAZIO_PERCENTO: (u8, u8) = (1, 50);
+pub const MINUTI: (u16, u16) = (1, 240);
 
 #[derive(Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -185,7 +186,6 @@ impl fmt::Debug for Quando {
 impl ConfigDisco {
     /// Quella da cui parte la guida della prima accensione: le cartelle di Windows che stanno su questo PC, nessuna esclusa
     /// e nessuna destinazione.
-    #[allow(dead_code)] // tolto in I2, Task 9
     pub fn di_serie(s: &dyn Sistema) -> Self {
         let mut guarda: Vec<String> = Vec::new();
         for quale in [CartellaNota::Download, CartellaNota::Desktop, CartellaNota::Documenti, CartellaNota::Immagini, CartellaNota::Video] {
@@ -223,13 +223,17 @@ impl ConfigDisco {
     /// Se si può usare senza dubbi: ogni `id` indica una cosa sola, e nessuna sottocartella esce dalla sua destinazione.
     fn coerente(&self) -> bool {
         let unici = |id: Vec<&String>| id.iter().enumerate().all(|(i, uno)| !uno.is_empty() && !id[..i].contains(uno));
-        // Le regole dei nomi sono quelle di un percorso intero; `join` butterebbe via la destinazione, se `sotto` ne fosse uno.
-        let dentro = |sotto: &str| sotto.is_empty() || componenti(Path::new(&format!(r"C:\{sotto}"))).is_some();
         self.versione == VERSIONE
             && unici(self.destinazioni.iter().map(|d| &d.id).collect())
             && unici(self.categorie.iter().map(|c| &c.id).collect())
-            && self.categorie.iter().all(|c| !c.sotto.starts_with('\\') && dentro(&c.sotto))
+            && self.categorie.iter().all(|c| sotto_valida(&c.sotto))
     }
+}
+
+/// Se una sottocartella resta dentro la sua destinazione. Le regole dei nomi sono quelle di un percorso intero; `join`
+/// butterebbe via la destinazione, se `sotto` ne fosse uno.
+pub fn sotto_valida(sotto: &str) -> bool {
+    sotto.is_empty() || !sotto.starts_with('\\') && componenti(Path::new(&format!(r"C:\{sotto}"))).is_some()
 }
 
 /// Le categorie di partenza (spec §5 bis): `id`, nome, estensioni.
@@ -263,6 +267,7 @@ pub struct Letta {
     oggi: Veri,
     /// La confermata dice già le stesse cose.
     allineata: bool,
+    visto: Visto,
 }
 
 impl fmt::Debug for Letta {
@@ -274,6 +279,11 @@ impl fmt::Debug for Letta {
 impl Letta {
     pub fn config(&self) -> &ConfigDisco {
         &self.config
+    }
+
+    /// Per sapere, prima di salvare una modifica, se è ancora ciò che la persona aveva davanti.
+    pub fn visto(&self) -> &Visto {
+        &self.visto
     }
 
     /// Dove porta ogni cartella da guardare, nel loro ordine, com'era al confronto: si legge solo lì. `None` = non si trova.
@@ -437,7 +447,7 @@ fn confronta(dati: &Path, byte: &[u8], s: &dyn Sistema) -> (Lettura, Option<Conf
     let lettura = match &prima {
         None => Lettura::Ferma(MotivoFermo::NonConfermata(Box::new(c)), visto),
         Some(prima) => match riduzioni(prima, &c, &oggi) {
-            r if r.is_empty() => Lettura::Pronta(Letta { config: c, veri, oggi, allineata: *prima == nuova }),
+            r if r.is_empty() => Lettura::Pronta(Letta { config: c, veri, oggi, allineata: *prima == nuova, visto }),
             r => Lettura::Ferma(MotivoFermo::Ridotta(r), visto),
         },
     };
@@ -586,19 +596,14 @@ fn riduzioni(prima: &Confermata, ora: &ConfigDisco, oggi: &Veri) -> Vec<Riduzion
 /// la tocca: prima si sceglie. Con un errore può essere rimasta sul disco quella nuova, ma mai come confermata.
 /// Solo un thread per volta, e su una configurazione appena riletta: chi salva quella che aveva in memoria toglierebbe
 /// un'esclusa aggiunta da fuori intanto.
-#[allow(dead_code)] // tolto in I2, Task 9
-pub fn salva(dati: &Path, c: &ConfigDisco) -> io::Result<()> {
-    salva_con(dati, c, &SistemaVero::default())
-}
-
-pub(super) fn salva_con(dati: &Path, c: &ConfigDisco, s: &dyn Sistema) -> io::Result<()> {
+pub fn salva_con(dati: &Path, c: &ConfigDisco, s: &dyn Sistema) -> io::Result<()> {
     match leggi_con(dati, false, s) {
         Lettura::Pronta(_) | Lettura::MaiConfigurato => scrivi_nuova(dati, c, s),
         Lettura::Ferma(..) => Err(io::ErrorKind::InvalidData.into()),
     }
 }
 
-/// Come [`salva`], qualunque cosa ci sia sul disco: solo dopo che la persona ha scelto di ricominciare. Di una
+/// Come [`salva_con`], qualunque cosa ci sia sul disco: solo dopo che la persona ha scelto di ricominciare. Di una
 /// configurazione che non si capisce tiene prima una copia, e se era `Ferma` anche dell'ultima confermata, se è diversa: può
 /// essere la sola buona. Se una copia non riesce, non sostituisce niente.
 pub fn sostituisci(dati: &Path, c: &ConfigDisco, s: &dyn Sistema) -> io::Result<()> {
@@ -715,7 +720,6 @@ pub fn torna_indietro(dati: &Path, s: &dyn Sistema) -> io::Result<ConfigDisco> {
 
 /// Le cartelle delicate da proporre come escluse quando si aggiunge `cartella`: quelle che ci sono, se dentro c'è tutta la
 /// cartella dell'utente (O12).
-#[allow(dead_code)] // tolto in I2, Task 9
 pub fn escluse_consigliate(cartella: &str, s: &dyn Sistema) -> Vec<String> {
     let l = s.luoghi();
     let (Some((utente, sua)), Some((_, scelta))) = (s.nota(CartellaNota::Utente).and_then(|p| vera(l, &p)), vera(l, Path::new(cartella))) else {
@@ -738,14 +742,9 @@ pub fn presente(d: &Destinazione, s: &dyn Sistema) -> bool {
 
 const SOLO_QUESTO_PC: &str = "Per ora solo cartelle su questo PC.";
 
-/// Prova una cartella scelta come destinazione, e la dà pronta da salvare; se no la frase per la persona. Le regole sono
-/// quelle con cui si spostano i file (`disco_azioni::luogo`); prima si guarda ciò che ha una frase sua.
-///
-/// `letta` è la configurazione sul disco: anche i posti dove le sue protezioni portavano restano vietati (vedi [`protezioni`]).
-///
-/// Crea un file di prova, aspetta il disco e può fermarsi per qualche secondo: va chiamata fuori dal thread dell'interfaccia.
-#[allow(dead_code)] // tolto in I2, Task 9
-pub fn valida_destinazione(p: &str, c: &ConfigDisco, letta: Option<&Letta>, s: &dyn Sistema) -> Result<Destinazione, String> {
+/// Una cartella scelta dalla persona, per dove porta davvero, se sta su un disco di questo PC; se no la frase. `da_leggere`: conta
+/// anche il file system, perché ci si legge o ci si scrive.
+fn di_questo_pc(p: &str, da_leggere: bool, s: &dyn Sistema) -> Result<(std::path::PathBuf, Componenti), String> {
     let l = s.luoghi();
     let scelta = Path::new(p);
     let in_rete = || format!("{SOLO_QUESTO_PC} Questa è in rete.");
@@ -763,10 +762,132 @@ pub fn valida_destinazione(p: &str, c: &ConfigDisco, letta: Option<&Letta>, s: &
     if !(l.fissa)(unita) {
         return Err(altro_disco());
     }
-    let (percorso, vera_sua) = vera(l, scelta).ok_or("Questa cartella non c'è, o non si può aprire.")?;
-    if !(l.fissa)(&percorso) || !adatto(&percorso, &l.file_system) {
+    let (percorso, sua) = vera(l, scelta).ok_or("Questa cartella non c'è, o non si può aprire.")?;
+    if !(l.fissa)(&percorso) || da_leggere && !adatto(&percorso, &l.file_system) {
         return Err(altro_disco());
     }
+    Ok((percorso, sua))
+}
+
+/// Gli elenchi di cartelle della configurazione.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Elenco {
+    Guarda,
+    Escluse,
+    Cloud,
+}
+
+impl ConfigDisco {
+    pub fn elenco(&self, quale: Elenco) -> &Vec<String> {
+        match quale {
+            Elenco::Guarda => &self.guarda,
+            Elenco::Escluse => &self.escluse,
+            Elenco::Cloud => &self.cloud,
+        }
+    }
+
+    pub fn elenco_mut(&mut self, quale: Elenco) -> &mut Vec<String> {
+        match quale {
+            Elenco::Guarda => &mut self.guarda,
+            Elenco::Escluse => &mut self.escluse,
+            Elenco::Cloud => &mut self.cloud,
+        }
+    }
+}
+
+/// Prova una cartella scelta per uno dei tre elenchi, e dà il testo da salvare; se no la frase per la persona. Le regole sono
+/// quelle del motore ([`Perimetro`]). Una da guardare si salva per dove porta davvero; le altre com'è scritta la strada, che così
+/// resta protetta anche se un giorno porta altrove. Interroga i dischi: fuori dal thread dell'interfaccia.
+pub fn valida_cartella(p: &str, dove: Elenco, c: &ConfigDisco, s: &dyn Sistema) -> Result<String, String> {
+    let l = s.luoghi();
+    let guarda = dove == Elenco::Guarda;
+    let (percorso, sua) = di_questo_pc(p, guarda, s)?;
+    if guarda && percorso.parent().is_none() {
+        return Err("Un disco intero non si può guardare: scegli una cartella.".into());
+    }
+    let testo = if guarda { percorso.to_str().ok_or("Questa cartella non si può usare.")? } else { p }.to_owned();
+    let gia = |g: &String| vera(l, Path::new(g)).map(|(_, c)| c).or_else(|| componenti(Path::new(g))).is_some_and(|c| c == sua);
+    if c.elenco(dove).iter().any(gia) {
+        return Err("Questa cartella c'è già.".into());
+    }
+    let di_sistema = l.sistema.as_deref().map_err(|_| "Non si riesce a sapere quali cartelle sono di Windows. Riprova più tardi.")?;
+    let sola = vec![testo.clone()];
+    let r = match dove {
+        Elenco::Guarda => richiesta(sola),
+        Elenco::Escluse => Richiesta { escluse: sola, ..richiesta(Vec::new()) },
+        Elenco::Cloud => Richiesta { cloud: sola, ..richiesta(Vec::new()) },
+    };
+    // Senza cartelle da guardare la richiesta non passa mai: conta se il rifiuto parla di questa.
+    match Perimetro::nuovo(&r, di_sistema, l.fissa, l.risolvi, &*l.esiste, l.file_system) {
+        Err(e) if guarda && e.quale == Some(Quale::Radice(0)) => {
+            Err("Questa cartella non si può guardare: è di Windows, dei programmi o dei dati delle app, o sta dentro un progetto Git.".into())
+        }
+        Err(e) if guarda || e.quale.is_some() => Err("Questa cartella non si può usare.".into()),
+        _ => Ok(testo),
+    }
+}
+
+/// Perché una cartella da guardare non si legge.
+#[derive(Clone, PartialEq, Eq)]
+pub enum NonSiLegge {
+    NonSiTrova,
+    /// Sta dentro questa esclusa, com'è scritta.
+    Dentro(String),
+    NonSiPuo,
+}
+
+impl fmt::Debug for NonSiLegge {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::NonSiTrova => "NonSiTrova",
+            Self::Dentro(_) => "Dentro",
+            Self::NonSiPuo => "NonSiPuo",
+        })
+    }
+}
+
+/// Per ogni cartella da guardare, perché non si legge, con le regole del motore. Interroga i dischi.
+pub fn non_si_leggono(c: &ConfigDisco, letta: Option<&Letta>, s: &dyn Sistema) -> Vec<Option<NonSiLegge>> {
+    let l = s.luoghi();
+    let di_sistema = l.sistema.as_deref().unwrap_or_default();
+    let prova = |g: &str, sistema: &[std::path::PathBuf], escluse: Vec<String>| {
+        let r = Richiesta { escluse, ..richiesta(vec![g.to_owned()]) };
+        Perimetro::nuovo(&r, sistema, l.fissa, l.risolvi, &*l.esiste, l.file_system).err()
+    };
+    let escluse = protezioni(c, letta).escluse;
+    // Di ognuna, tutti i posti che protegge; una che non si trova farebbe rifiutare tutto, e non contiene niente.
+    let posti: Vec<(&String, Vec<String>)> = c
+        .escluse
+        .iter()
+        .enumerate()
+        .map(|(i, e)| (e, escluse.percorsi.iter().enumerate().filter(|(j, p)| escluse.voce(*j) == Some(i) && vera(l, Path::new(p)).is_some()).map(|(_, p)| p.clone()).collect()))
+        .collect();
+    let perche = |g: &String| {
+        if vera(l, Path::new(g)).is_none() {
+            return Some(NonSiLegge::NonSiTrova);
+        }
+        if prova(g, di_sistema, Vec::new()).is_some() {
+            return Some(NonSiLegge::NonSiPuo);
+        }
+        posti.iter().find(|(_, p)| !p.is_empty() && prova(g, &[], p.clone()).is_some()).map(|(e, _)| NonSiLegge::Dentro((*e).clone()))
+    };
+    c.guarda.iter().map(perche).collect()
+}
+
+/// Se una cartella delle impostazioni si trova. Non cerca quelle in rete.
+pub fn si_trova(p: &str, s: &dyn Sistema) -> bool {
+    vera(s.luoghi(), Path::new(p)).is_some()
+}
+
+/// Prova una cartella scelta come destinazione, e la dà pronta da salvare; se no la frase per la persona. Le regole sono
+/// quelle con cui si spostano i file (`disco_azioni::luogo`); prima si guarda ciò che ha una frase sua.
+///
+/// `letta` è la configurazione sul disco: anche i posti dove le sue protezioni portavano restano vietati (vedi [`protezioni`]).
+///
+/// Crea un file di prova, aspetta il disco e può fermarsi per qualche secondo: va chiamata fuori dal thread dell'interfaccia.
+pub fn valida_destinazione(p: &str, c: &ConfigDisco, letta: Option<&Letta>, s: &dyn Sistema) -> Result<Destinazione, String> {
+    let l = s.luoghi();
+    let (percorso, vera_sua) = di_questo_pc(p, true, s)?;
     let testo = percorso.to_str().ok_or("Questa cartella non si può usare.")?.to_owned();
 
     // Prima senza le scelte della persona: ciò che si rifiuta qui lo rifiuta Windows, o il cloud.
@@ -800,7 +921,7 @@ pub fn valida_destinazione(p: &str, c: &ConfigDisco, letta: Option<&Letta>, s: &
 }
 
 /// Sedici cifre a caso.
-fn a_caso() -> Option<String> {
+pub fn a_caso() -> Option<String> {
     use ring::rand::{SecureRandom, SystemRandom};
     let mut byte = [0; 8];
     SystemRandom::new().fill(&mut byte).ok()?;
@@ -923,6 +1044,46 @@ mod tests {
         };
         assert_eq!(fs::read(b.dati().join(FILE)).unwrap(), prima);
         r
+    }
+
+    /// Le cartelle da guardare passano per le regole del motore; le protette si salvano com'è scritta la strada.
+    #[test]
+    fn cartelle_da_aggiungere() {
+        let b = Banco::nuovo();
+        let c = completa(&b);
+        for nome in ["nuova", "sistema-finto/dentro", "progetto/.git", "progetto/dentro"] {
+            b.cartella(nome);
+        }
+        giunzione(&b.percorso("collegata"), &b.cartella("vera"));
+        let di = |p: &str, dove| valida_cartella(p, dove, &c, &b);
+        for dove in [Elenco::Guarda, Elenco::Escluse, Elenco::Cloud] {
+            assert_eq!(di(&b.percorso("nuova"), dove), Ok(b.percorso("nuova")));
+            assert_eq!(di(&c.elenco(dove)[0], dove), Err("Questa cartella c'è già.".into()), "{dove:?}");
+            assert_eq!(di(&c.elenco(dove)[0].to_uppercase(), dove), Err("Questa cartella c'è già.".into()), "{dove:?}");
+            for sbagliata in ["", "relativa", r"\\?\C:\a", &b.percorso("mai-vista"), r"R:\Foto"] {
+                assert!(di(sbagliata, dove).is_err(), "{dove:?} {sbagliata}");
+            }
+        }
+        assert_eq!(di(&b.percorso("collegata"), Elenco::Guarda), Ok(b.percorso("vera")));
+        assert_eq!(di(&b.percorso("collegata"), Elenco::Escluse), Ok(b.percorso("collegata")));
+        for no in ["sistema-finto/dentro", "progetto/dentro"] {
+            assert!(di(&b.percorso(no), Elenco::Guarda).unwrap_err().contains("è di Windows"), "{no}");
+        }
+        let radice = b.base.ancestors().last().unwrap().to_str().unwrap();
+        assert!(di(radice, Elenco::Guarda).unwrap_err().contains("Un disco intero"));
+    }
+
+    #[test]
+    fn perche_non_si_leggono() {
+        let b = Banco::nuovo();
+        let mut c = completa(&b);
+        c.guarda = vec![b.cartella("scaricati"), b.cartella("privata/foto"), b.cartella("privata"), b.percorso("sparita"), b.cartella("sistema-finto/x")];
+        // Un'esclusa che non si trova non deve far sembrare sbagliate le altre.
+        c.escluse.push(b.percorso("mai-vista"));
+        let dentro = || Some(NonSiLegge::Dentro(b.percorso("privata")));
+        assert!(non_si_leggono(&c, None, &b) == [None, dentro(), dentro(), Some(NonSiLegge::NonSiTrova), Some(NonSiLegge::NonSiPuo)]);
+        assert!(!format!("{:?}", non_si_leggono(&c, None, &b)).contains("privata"));
+        assert!(si_trova(&b.percorso("privata"), &b) && !si_trova(&b.percorso("sparita"), &b));
     }
 
     #[test]
@@ -1694,7 +1855,7 @@ mod tests {
             extra.insert("domani".into(), "segreto".into());
         }
         let soli = format!("{:?} {:?}", c.soglie, c.quando);
-        let l = Letta { config: c.clone(), veri: [(segreto(), segreto())].into(), oggi: [(segreto(), segreto())].into(), allineata: false };
+        let l = Letta { config: c.clone(), veri: [(segreto(), segreto())].into(), oggi: [(segreto(), segreto())].into(), allineata: false, visto: Visto(segreto()) };
         let soli = format!("{soli} {:?}", protezioni(&c, Some(&l)));
         let ferma = |m| Lettura::Ferma(m, Visto(segreto()));
         let testo = format!("{soli} {d:?} {categoria:?} {:?} {:?} {:?}", Lettura::Pronta(l), ferma(MotivoFermo::Ridotta(r)), ferma(MotivoFermo::NonConfermata(Box::new(c))));

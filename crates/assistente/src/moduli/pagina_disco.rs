@@ -10,7 +10,7 @@ use std::fmt;
 use chrono::{DateTime, Local};
 use slint::{Model, ModelRc, VecModel};
 
-use super::disco::{com_e_andata, percorso_pulito, quali_file, IMPOSTA};
+use super::disco::{com_e_andata, percorso_pulito, quali_file, QualeCartella, IMPOSTA};
 use super::misura::{larghezza, Stile};
 use crate::agente_disco::proposte::{nome_a_schermo, pulisci, quanto, Arrivo, Genere, Proposta};
 use crate::agente_disco::registro::{Azione, Genere as GenereAzione, StatoAzione};
@@ -44,9 +44,10 @@ pub const CONFERMO: &str = "disco.confermo";
 pub const COME_PRIMA: &str = "disco.come-prima";
 pub const DA_CAPO: &str = "disco.da-capo";
 pub const DA_CAPO_SI: &str = "disco.da-capo-si";
-/// Una cartella protetta che non si trova: per ora tutte e due aprono le Impostazioni (Task 9).
+/// Una cartella protetta che non si trova: tutte e due aprono una conferma.
 pub const DOVE_E: &str = "disco.dove-e";
 pub const NON_PIU: &str = "disco.non-piu";
+pub const RIPIEGO_SI: &str = "disco.ripiego-si";
 /// L'elenco con questo segno si è visto tutto, fino in fondo; senza segno, non più.
 pub const LETTO: &str = "disco.letto";
 /// Una schermata più in giù: la fa il pannello, qui non arriva.
@@ -54,7 +55,7 @@ pub const SCORRI: &str = "disco.scorri";
 
 /// Agisce sui file o sulle impostazioni: con un permesso di Claude davanti è spento.
 pub fn agisce(id: &str) -> bool {
-    [SI, CONFERMA, CONFERMO, COME_PRIMA, DA_CAPO, DA_CAPO_SI, RIMETTI].contains(&id)
+    [SI, CONFERMA, CONFERMO, COME_PRIMA, DA_CAPO, DA_CAPO_SI, RIMETTI, DOVE_E, NON_PIU, RIPIEGO_SI].contains(&id)
 }
 
 /// Risponde a ciò che si vede: vale solo col segno che era a schermo.
@@ -304,6 +305,25 @@ pub fn da_capo(quale: &str) -> Pagina {
     );
     p.dettaglio.conferma = true;
     p.dettaglio.segno = format!("da-capo#{quale}!").into();
+    p
+}
+
+/// La conferma per una cartella protetta che non si trova: non proteggerla più, o proteggere `nuova` al suo posto.
+pub fn ripiego(quale: QualeCartella, percorso: &str, nuova: Option<&str>) -> Pagina {
+    let (cloud, nome) = (quale == QualeCartella::Cloud, nome_a_schermo(percorso));
+    let quella = format!("È «{}».", percorso_pulito(percorso));
+    let (frase, sotto, si) = match nuova {
+        Some(n) => {
+            let prima = if cloud { "Quella di prima perde il segno: se torna, i suoi file mi sembreranno solo di questo PC." } else { "Quella di prima non sarà più esclusa: se torna, potrò leggerla." };
+            (format!("Al posto di «{nome}» usare «{}»?", nome_a_schermo(n)), format!("Da «{}» a «{}». {prima}", percorso_pulito(percorso), percorso_pulito(n)), "Usa questa")
+        }
+        None if cloud => (format!("Togliere il segno a «{nome}»?"), format!("{quella} Se torna, i suoi file mi sembreranno solo di questo PC, e potrò proporti di spostarli o toglierli."), "Togli il segno"),
+        None => (format!("Non escludere più «{nome}»?"), format!("{quella} Se torna potrò leggerla, e proporti di spostare o togliere i suoi file."), "Non escluderla più"),
+    };
+    let di = impronta(&(cloud, percorso, nuova));
+    let mut p = centro(&format!("ripiego-{di}"), &frase, &sotto, vec![Default::default(), pulsante(ANNULLA, "Annulla", Neutro), pulsante(RIPIEGO_SI, si, Rosa)]);
+    p.dettaglio.conferma = true;
+    p.dettaglio.segno = format!("ripiego-{di}!").into();
     p
 }
 

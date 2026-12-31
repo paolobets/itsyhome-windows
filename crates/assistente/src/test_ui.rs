@@ -1060,7 +1060,7 @@ fn un_nome_per_grigio() {
 fn sovrapposizioni_raggio_menu() {
     // Giro grafico, Task 11c (FE B7): il menu «⋯», il suo sottomenu «Schermo», il popup di `Scelta`
     // e le sovrapposizioni delle Impostazioni (scelta dell'icona, conferma in linea, conferma nella
-    // card) hanno lo stesso fondo (`menu-fondo`) e lo stesso raggio: `raggio-menu`, non il `raggio-l`
+    // card, conferma di Disco) hanno lo stesso fondo (`menu-fondo`) e lo stesso raggio: `raggio-menu`, non il `raggio-l`
     // o `raggio-m` o `raggio-xl` di chi li ha scritti per primo.
     assert_eq!(lunghezza_del_token(&tema_slint(), "raggio-menu"), 12.0);
     let mut viste = 0;
@@ -1082,7 +1082,7 @@ fn sovrapposizioni_raggio_menu() {
             }
         }
     }
-    assert_eq!(viste, 6, "i sei fondi di sovrapposizione (menu, Schermo, Scelta, SceltaIcona, due conferme)");
+    assert_eq!(viste, 7, "i sette fondi di sovrapposizione (menu, Schermo, Scelta, SceltaIcona, tre conferme)");
     assert!(storte.is_empty(), "sovrapposizioni senza `Tema.raggio-menu`:\n{}", storte.join("\n"));
 }
 

@@ -438,6 +438,9 @@ export component Scelta inherits FocusScope {
     // La voce scelta adesso (-1 = nessuna): la cambia chi riceve `scelto`.
     in property <int> indice;
     in property <bool> attivo: true;
+    // Di che cosa è la scelta adesso. Se cambia a elenco aperto, la voce presa era per un'altra: non vale.
+    in property <string> comparsa;
+    property <string> aperto-su;
     // Quante voci si vedono nell'elenco prima di scorrere.
     in property <int> visibili: 8;
     callback scelto(int);
@@ -484,6 +487,7 @@ export component Scelta inherits FocusScope {
         }
         evidenziata = max(0, min(indice, voci.length - 1));
         aperto = true;
+        aperto-su = comparsa;
         elenco.show();
     }
 
@@ -496,7 +500,7 @@ export component Scelta inherits FocusScope {
 
     function scegli(i: int) {
         chiudi();
-        if (i != indice) {
+        if (i != indice && aperto-su == comparsa) {
             root.scelto(i);
         }
     }
@@ -652,6 +656,9 @@ export component Interruttore inherits Rectangle {
     // Prende il fuoco quando diventa vero (con `con-tastiera`): un «Impostazioni di …» che porta
     // proprio qui (H1, Task 8: «Accendilo» dello storico spento).
     in property <bool> chiede-fuoco;
+    // Di che cosa è adesso: se cambia col mouse premuto, il clic era per un altro e non vale.
+    in property <string> comparsa;
+    property <string> premuto-su;
     callback commutato();
     // Ha preso il fuoco (Tab): chi lo contiene lo porta in vista.
     callback fuoco-preso();
@@ -718,7 +725,16 @@ export component Interruttore inherits Rectangle {
         TouchArea {
             enabled: root.attivo;
             mouse-cursor: root.attivo ? pointer : default;
-            clicked => { root.commutato(); }
+            pointer-event(e) => {
+                if (e.kind == PointerEventKind.down) {
+                    root.premuto-su = root.comparsa;
+                }
+            }
+            clicked => {
+                if (root.premuto-su == root.comparsa) {
+                    root.commutato();
+                }
+            }
         }
 
         if tastiera-el.has-focus: Anello {
