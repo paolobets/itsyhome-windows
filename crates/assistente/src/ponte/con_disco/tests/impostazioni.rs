@@ -701,6 +701,209 @@ fn prima_accensione() {
     assert_eq!((titolo(&f).as_str(), nomi(&f).len()), ("Disco", 7));
 }
 
+/// Prima accensione con Download e Desktop, ancora da cominciare.
+fn da_cominciare() -> Scena {
+    let mut b = Banco::nuovo();
+    for nome in ["Download", "Desktop"] {
+        let p = b.cartella(nome).into();
+        b.note.insert(nome, p);
+    }
+    let s = prova_su(b, DA_IMPOSTARE);
+    s.p.avvia_disco();
+    s
+}
+
+/// Una cartella spenta prima di «Comincia» resta spenta, qualunque cosa faccia rileggere: e «Comincia» non la guarda.
+#[test]
+fn bozza_toccata_resta() {
+    let strade: [(&str, fn(&Scena, FinestraImpostazioni) -> FinestraImpostazioni); 6] = [
+        ("riaperta da un'altra parte", |s, f| {
+            s.p.disco_azione(carta::IMPOSTA);
+            f.global::<DiscoImp>().invoke_aperta(true, true);
+            arriva(s);
+            f
+        }),
+        ("un'altra sezione, e ritorno", |s, f| {
+            f.set_sezione(0);
+            tempo(20);
+            f.set_sezione(SEZIONE_DISCO);
+            tempo(20);
+            arriva(s);
+            f
+        }),
+        ("finestra chiusa e riaperta", |s, f| {
+            s.p.finestra_chiusa();
+            drop(f);
+            aperte(s)
+        }),
+        ("una pagina interna, e ritorno", |s, f| {
+            premi(&f, "Altre impostazioni");
+            premi(&f, "Cartelle da guardare");
+            s.p.disco_imp_da_capo(true);
+            arriva(s);
+            assert_eq!(nomi(&f), ["Desktop"]);
+            premi(&f, "Indietro");
+            premi(&f, "Indietro");
+            f
+        }),
+        ("la cartella dei dati che manca per un po'", |s, f| {
+            s.senza_dati.store(true, Ordering::SeqCst);
+            s.p.disco_imp_da_capo(true);
+            arriva(s);
+            s.senza_dati.store(false, Ordering::SeqCst);
+            premi(&f, "Riprova");
+            arriva(s);
+            f
+        }),
+        ("il modulo ripartito", |s, f| {
+            s.p.disco_modulo(true);
+            arriva(s);
+            f
+        }),
+    ];
+    for (strada, fai) in strade {
+        let s = da_cominciare();
+        let f = aperte(&s);
+        premi(&f, "Download");
+        let f = fai(&s, f);
+        assert_eq!(titolo(&f), "Quali cartelle posso guardare?", "{strada}");
+        assert_eq!((nomi(&f), riga(&f, "Download").acceso, dice(&f).as_str()), (vec!["Download".to_owned(), "Desktop".into()], false, ""), "{strada}");
+        let _m = s.finti.nuovo();
+        conferma_con(&f, "Comincia");
+        arriva(&s);
+        assert_eq!(salvata(&s).guarda, [s.b.percorso("Desktop")], "{strada}");
+    }
+}
+
+/// Una lettura chiesta prima, che arriva dopo la scelta, non la cancella.
+#[test]
+fn lettura_in_ritardo_non_cancella_la_scelta() {
+    let s = da_cominciare();
+    let f = aperte(&s);
+    let fermo = blocca(&s.dischi_lenti);
+    s.p.disco_imp_da_capo(true);
+    premi(&f, "Download");
+    drop(fermo);
+    arriva(&s);
+    assert_eq!((nomi(&f), riga(&f, "Download").acceso), (vec!["Download".to_owned(), "Desktop".into()], false));
+}
+
+/// Se intanto le impostazioni sono arrivate da fuori la bozza non vale più: si dice, e un «Comincia» già in volo non le conferma.
+#[test]
+fn bozza_da_rifare_lo_dice() {
+    for comincia in [false, true] {
+        let s = da_cominciare();
+        let f = aperte(&s);
+        premi(&f, "Download");
+        let vecchio = f.global::<DiscoImp>().get_segno_primario();
+        premi(&f, "Comincia");
+        assert_eq!(etichetta_col_fuoco(&f), "Comincia");
+        let da_fuori = ConfigDisco { guarda: vec![s.b.cartella("altrove"), s.b.percorso("Download")], ..ConfigDisco::di_serie(&s.b) };
+        salva_con(&s.b.dati(), &da_fuori, &s.b).unwrap();
+        let prima = byte(&s);
+        if comincia {
+            premi(&f, "Comincia");
+        } else {
+            s.p.disco_imp_da_capo(true);
+        }
+        arriva(&s);
+        assert_eq!(dice(&f), "Intanto le impostazioni sono cambiate: guarda come sono adesso, e riprova.");
+        assert_eq!(nomi(&f), ["altrove", "Download"], "ciò che c'è, una volta sola");
+        assert!(righe(&f).iter().all(|r| r.acceso));
+        assert_ne!(etichetta_col_fuoco(&f), "Comincia", "un altro Invio non risponde a ciò che non si è visto");
+        f.global::<DiscoImp>().invoke_comando(vecchio);
+        s.fino_a_vuoto();
+        assert_eq!((byte(&s), s.p.casa.con_config(|c| c.disco_configurato)), (prima, false));
+    }
+}
+
+/// Una spenta riaggiunta a mano è una riga sola, accesa; e una spenta dentro una guardata lo dice.
+#[test]
+fn spente_ed_elenco_d_accordo() {
+    let mut b = Banco::nuovo();
+    for nome in ["Download", "Desktop"] {
+        let p = b.cartella(&format!("utente/{nome}")).into();
+        b.note.insert(nome, p);
+    }
+    let s = prova_su(b, DA_IMPOSTARE);
+    s.p.avvia_disco();
+    let f = aperte(&s);
+    premi(&f, "Download");
+    premi(&f, "Aggiungi una cartella…");
+    sceglie(&s, Some(&s.b.percorso("utente/Download")));
+    arriva(&s);
+    assert_eq!((nomi(&f), riga(&f, "Download").acceso), (vec!["Desktop".to_owned(), "Download".into()], true));
+    premi(&f, "Download");
+    assert_eq!(riga(&f, "Download").avviso, "");
+    premi(&f, "Aggiungi una cartella…");
+    sceglie(&s, Some(&s.b.percorso("utente")));
+    arriva(&s);
+    let r = riga(&f, "Download");
+    assert_eq!((r.acceso, r.avviso.as_str()), (false, "La guardo lo stesso: è dentro «utente». Se non vuoi, aggiungila alle escluse."));
+}
+
+/// Una destinazione provata mentre le impostazioni cambiano da fuori: si dice, e si vedono quelle nuove.
+#[test]
+fn provata_su_impostazioni_cambiate() {
+    let s = pronta();
+    let f = aperte(&s);
+    premi(&f, "Destinazioni");
+    premi(&f, "Nuova destinazione…");
+    let mut c = salvata(&s);
+    let p = s.b.cartella("da-fuori");
+    c.destinazioni.push(Destinazione { id: "f".into(), nome: "Da fuori".into(), volume: s.b.volume(Path::new(&p)).unwrap(), percorso: p, extra: Default::default() });
+    salva_con(&s.b.dati(), &c, &s.b).unwrap();
+    premi(&f, "Sfoglia: scegli la cartella");
+    sceglie(&s, Some(&s.b.cartella("archivio")));
+    arriva(&s);
+    assert_eq!(dice(&f), "Intanto le impostazioni sono cambiate: guarda come sono adesso, e riprova.");
+    assert_eq!((titolo(&f).as_str(), nomi(&f)), ("Destinazioni", vec!["Da fuori".to_owned()]));
+}
+
+/// Un interruttore premuto, e una voce presa da un elenco aperto, non valgono se intanto sono di altre impostazioni.
+#[test]
+fn interruttore_e_selettore_cambiati_sotto_il_dito() {
+    let s = da_cominciare();
+    let f = aperte(&s);
+    let dove = centro_di(&f, "Desktop");
+    mouse(&f, dove);
+    giu(&f, dove);
+    premi(&f, "Download");
+    su(&f, dove);
+    tempo(20);
+    assert!(riga(&f, "Desktop").acceso, "il clic era per la bozza di prima");
+    clic_in(&f, dove);
+    assert!(!riga(&f, "Desktop").acceso);
+
+    let s = con(|b, c| {
+        let p = b.cartella("archivio");
+        c.destinazioni = vec![Destinazione { id: "d1".into(), nome: "Archivio".into(), volume: b.volume(Path::new(&p)).unwrap(), percorso: p, extra: Default::default() }];
+    });
+    let f = aperte(&s);
+    premi(&f, "Categorie");
+    let e = riga(&f, &nomi(&f)[0]).scelta_nome.to_string();
+    for cambia in [true, false] {
+        clic_in(&f, centro_di(&f, &e));
+        tempo(300);
+        tasto(&f, Key::DownArrow);
+        if cambia {
+            let mut c = salvata(&s);
+            c.soglie.spazio_percento = 9;
+            salva_con(&s.b.dati(), &c, &s.b).unwrap();
+            s.p.disco_imp_da_capo(true);
+            arriva(&s);
+        }
+        tasto(&f, Key::Return);
+        tempo(20);
+        if cambia {
+            s.fino_a_vuoto();
+        } else {
+            arriva(&s);
+        }
+        assert_eq!(salvata(&s).categorie[0].destinazione.is_some(), !cambia);
+    }
+}
+
 /// «Comincia» che non riesce a salvare: niente è cominciato, e la bozza resta.
 #[test]
 fn comincia_non_salvata() {
@@ -783,7 +986,7 @@ fn chiusa_mentre_si_prova() {
         let s = con(|b, c| c.escluse = vec![b.cartella("privata")]);
         let f = aperte(&s);
         premi(&f, "Cartelle escluse");
-        let fermo = blocca(&s.lento);
+        let fermo = blocca(&s.dischi_lenti);
         if togli {
             premi(&f, "Togli privata");
             conferma_con(&f, "Non escluderla più");
@@ -1016,6 +1219,8 @@ fn si_apre_al_punto_giusto() {
 fn debug_senza_percorsi() {
     let n = Notizia::CartellaIndicata(3, CartellaScelta(Some(r"C:\segreto".into())));
     assert!(!format!("{n:?}").contains("segreto"), "{n:?}");
+    let n = Notizia::Stato { stato: Stato::Rifiutata(Some((QualeCartella::Esclusa, r"C:\segreto".into()))), storia: Storia::default(), quando: None };
+    assert!(!format!("{n:?}").contains("segreto"), "{n:?}");
     let s = con(|b, c| c.escluse = vec![b.cartella("segreto")]);
     let f = finestra(&s);
     f.set_sezione(SEZIONE_DISCO);
@@ -1061,6 +1266,21 @@ fn foto_delle_impostazioni_disco() {
         scatta(&f, "inizio-una-spenta");
         premi(&f, "Altre impostazioni");
         scatta(&f, "inizio-altre");
+        for (nome, pagina) in [("escluse-vuote", "Cartelle escluse"), ("cloud-vuote", "Cartelle nel cloud"), ("destinazioni-vuote", "Destinazioni")] {
+            premi(&f, pagina);
+            scatta(&f, nome);
+            premi(&f, "Indietro");
+        }
+        premi(&f, "Indietro");
+        let sopra = s.b.base.to_string_lossy().into_owned();
+        premi(&f, "Aggiungi una cartella…");
+        sceglie(&s, Some(&sopra));
+        arriva(&s);
+        scatta(&f, "inizio-spenta-dentro");
+        salva_con(&s.b.dati(), &ConfigDisco::di_serie(&s.b), &s.b).unwrap();
+        s.p.disco_imp_da_capo(true);
+        arriva(&s);
+        scatta(&f, "inizio-da-rifare");
 
         // Configurato.
         let s = con(|b, c| {
@@ -1099,6 +1319,12 @@ fn foto_delle_impostazioni_disco() {
         misura(&f, 600.0, 510.0);
         scatta(&f, "categorie-minima");
         misura(&f, 760.0, 640.0);
+        premi(&f, "Togli Documenti");
+        scatta(&f, "categorie-togli");
+        premi(&f, "Annulla");
+        premi(&f, "Modifica Documenti");
+        scatta(&f, "categoria-modifica");
+        premi(&f, "Annulla");
         premi(&f, "Nuova categoria…");
         scatta(&f, "categoria-nuova");
         conferma_con(&f, "Aggiungi");

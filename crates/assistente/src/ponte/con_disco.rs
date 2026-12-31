@@ -2341,6 +2341,8 @@ pub(crate) mod tests {
         rotto: Arc<AtomicBool>,
         /// Finché è preso la cartella dei dati non risponde.
         lento: Arc<Mutex<()>>,
+        /// Lo stesso per chi guarda i dischi. Non insieme all'altro: lo aspetta anche il thread delle azioni, per chiudersi.
+        dischi_lenti: Arc<Mutex<()>>,
         turno: Turno,
         posto: PostoComune,
         p: Rc<Ponte>,
@@ -2372,7 +2374,8 @@ pub(crate) mod tests {
         let (senza, si_rompe) = (senza_dati.clone(), rotto.clone());
         let lento: Arc<Mutex<()>> = Arc::default();
         let aspetta = lento.clone();
-        let (note, ferma) = (b.note.clone(), lento.clone());
+        let dischi_lenti: Arc<Mutex<()>> = Arc::default();
+        let (note, ferma) = (b.note.clone(), dischi_lenti.clone());
         let domande = Domande::default();
         let chieste = domande.clone();
         p.disco_usa(Mezzi {
@@ -2406,7 +2409,7 @@ pub(crate) mod tests {
             }),
             torna: Box::new(move |g, n| drop(manda.send((g, n)))),
         });
-        Scena { domande, arrivi, finti, ora, sistemi, liberi, senza_dati, rotto, lento, turno, posto, p, pillola, _spegni: spegni, _t: t, b }
+        Scena { domande, arrivi, finti, ora, sistemi, liberi, senza_dati, rotto, lento, dischi_lenti, turno, posto, p, pillola, _spegni: spegni, _t: t, b }
     }
 
     /// Acceso, configurato e pronto.
@@ -2674,7 +2677,9 @@ pub(crate) mod tests {
         assert_eq!(s.p.disco_conferma(&chiave, None), Accolta::Si);
         // Le azioni prima di ogni ordine portano lo zero: quella dell'avvio può arrivare anche adesso.
         s.fino(|n| matches!(n, Notizia::Ordine(..) | Notizia::Azioni(1.., _)));
-        assert_eq!((s.argomenti(), occupato(&s), s.p.disco.dentro.borrow().nota), (1, false, carta::CAMBIATA));
+        // Con l'orologio indietro un controllo è di nuovo dovuto, e può partire: ciò che non deve partire sono le azioni.
+        let azioni = blocca(&s.finti.argomenti).iter().filter(|a| *a == "--azioni-disco").count();
+        assert_eq!((azioni, occupato(&s), s.p.disco.dentro.borrow().nota), (0, false, carta::CAMBIATA));
         assert_eq!(s.chiavi().len(), 1);
     }
 
@@ -3565,7 +3570,8 @@ pub(crate) mod tests {
             ("esclusa-altrove", rifiutata(QualeCartella::Esclusa, &privato), ripiega(QualeCartella::Esclusa, &privato, Some(r"D:\Archivio\Privato"))),
             ("cloud-non-piu", rifiutata(QualeCartella::Cloud, r"D:\Condivisa"), ripiega(QualeCartella::Cloud, r"D:\Condivisa", None)),
             ("cloud-altrove", rifiutata(QualeCartella::Cloud, r"D:\Condivisa"), ripiega(QualeCartella::Cloud, r"D:\Condivisa", Some(r"D:\Lavoro\Condivisa"))),
-            ("esclusa-altrove-rifiutata", Dentro { nota_cartella: super::impostazioni::GIA_APERTA.into(), ..rifiutata(QualeCartella::Esclusa, &privato) }, zero()),
+            ("esclusa-altrove-rifiutata", Dentro { nota_cartella: "Per ora solo cartelle su questo PC. Questa è in rete.".into(), ..rifiutata(QualeCartella::Esclusa, &privato) }, zero()),
+            ("esclusa-scelta-aperta", Dentro { nota_cartella: super::impostazioni::GIA_APERTA.into(), ..rifiutata(QualeCartella::Esclusa, &privato) }, zero()),
             ("sposta", Dentro { mete: mete(), ..quattro() }, zero()),
             ("sposta-cambia", Dentro { mete: mete(), ..quattro() }, Sguardo { cambia: "sposta".into(), ..guarda("sposta") }),
             ("sposta-altrove", Dentro { mete: mete(), altrove: HashMap::from([("sposta".into(), arrivo("arc", "Archivio"))]), ..quattro() }, zero()),

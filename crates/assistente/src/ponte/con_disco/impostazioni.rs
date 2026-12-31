@@ -9,7 +9,8 @@
 //! **Il segno.** Ogni comando a schermo ha il suo: dice che cosa fa, a quale voce, e di quali impostazioni. Dall'interfaccia
 //! torna solo quello, mai un percorso, e vale solo se è ancora a schermo.
 //!
-//! **Prima accensione**: finché la persona non preme «Comincia» si lavora su una bozza in memoria. A modulo spento qui non si
+//! **Prima accensione**: finché la persona non preme «Comincia» si lavora su una bozza in memoria. Una rilettura non cancella ciò
+//! che la persona ha cambiato lì, nemmeno chiudendo la finestra; se la bozza va rifatta lo si dice. A modulo spento qui non si
 //! legge niente, nemmeno `disco.json`.
 
 use slint::{ComponentHandle, ModelRc, VecModel};
@@ -300,21 +301,22 @@ pub(super) fn esegui(m: &Mezzi, dati: &Path, d: &Domanda) -> Risultato {
             }
         }
         Cosa::Prova(p, al_posto_di, davanti) => {
-            let letta = if matches!(davanti, Davanti::Bozza(..)) { None } else { rileggi().1 };
-            r.prova = Some(match da_cui(davanti, letta.as_ref()) {
-                None => Err(CAMBIATE.into()),
-                Some(c) => valida_destinazione(p, &c, letta.as_ref(), s).and_then(|mut nuova| {
-                    let altre = c.destinazioni.iter().filter(|a| Some(&a.id) != al_posto_di.as_ref());
-                    if let Some(gia) = altre.into_iter().find(|a| a.percorso == nuova.percorso) {
-                        return Err(format!("Questa cartella è già la destinazione «{}».", pulisci(&gia.nome)));
-                    }
-                    if let Some(id) = al_posto_di {
-                        nuova.id.clone_from(id);
-                    }
-                    let spazio = (m.spazio)(Path::new(&nuova.percorso));
-                    Ok((nuova, spazio))
-                }),
-            });
+            let (adesso, letta) = if matches!(davanti, Davanti::Bozza(..)) { (Letto::Niente, None) } else { rileggi() };
+            let Some(c) = da_cui(davanti, letta.as_ref()) else {
+                (r.letto, r.errore) = (adesso, CAMBIATE.into());
+                return r;
+            };
+            r.prova = Some(valida_destinazione(p, &c, letta.as_ref(), s).and_then(|mut nuova| {
+                let altre = c.destinazioni.iter().filter(|a| Some(&a.id) != al_posto_di.as_ref());
+                if let Some(gia) = altre.into_iter().find(|a| a.percorso == nuova.percorso) {
+                    return Err(format!("Questa cartella è già la destinazione «{}».", pulisci(&gia.nome)));
+                }
+                if let Some(id) = al_posto_di {
+                    nuova.id.clone_from(id);
+                }
+                let spazio = (m.spazio)(Path::new(&nuova.percorso));
+                Ok((nuova, spazio))
+            }));
         }
         Cosa::Comincia(c, visto) => {
             let ancora = match (leggi_con(dati, d.configurato, s), visto) {
@@ -440,8 +442,12 @@ pub(super) struct Impostazioni {
     conferma: Option<Voce>,
     esito: String,
     errore: bool,
-    /// Proposte alla prima accensione, e spente dalla persona, col posto che avevano.
+    /// Proposte alla prima accensione, e spente dalla persona, col posto che avevano. Mai anche fra quelle da guardare.
     spente: Vec<(usize, String)>,
+    /// La persona ha cambiato qualcosa nella bozza.
+    toccata: bool,
+    /// La bozza toccata, mentre non si vede: sezione chiusa, o impostazioni che per ora non si leggono.
+    tenuta: Option<Box<Quadro>>,
     mostrato: HashMap<String, Comando>,
     /// Il comando che prende il fuoco appena c'è.
     fuoco: Option<Comando>,
@@ -463,6 +469,18 @@ impl Impostazioni {
         self.numero += 1;
         self.attende = Some(attende);
         (self.numero, self.serve.clone())
+    }
+
+    /// La bozza cambiata dalla persona, se c'è.
+    fn bozza_toccata(&mut self) -> Option<Box<Quadro>> {
+        let a_schermo = if let Letto::Quadro(q) = &self.letto { Some(q) } else { None };
+        let bozza = a_schermo.cloned().or_else(|| self.tenuta.take());
+        bozza.filter(|q| q.da_cominciare && self.toccata)
+    }
+
+    fn senza_bozza(&mut self) {
+        self.spente.clear();
+        (self.toccata, self.tenuta) = (false, None);
     }
 
     fn dice(&mut self, testo: impl Into<String>, errore: bool) {
@@ -819,10 +837,17 @@ fn posto_destinazione(c: &ConfigDisco, id: Option<&String>) -> i32 {
     id.and_then(|id| c.destinazioni.iter().position(|d| d.id == *id)).map_or(0, |n| n as i32 + 1)
 }
 
+/// Se `p` è `sopra`, o ci sta dentro, com'è scritto.
+fn sta_in(p: &str, sopra: &str) -> bool {
+    let (p, sopra) = (p.to_lowercase(), sopra.to_lowercase());
+    p.strip_prefix(sopra.trim_end_matches('\\')).is_some_and(|resto| resto.is_empty() || resto.starts_with('\\'))
+}
+
 fn inizio(i: &Impostazioni, q: &Quadro, segni: &mut Segni) -> Schermo {
     let mut tutte: Vec<(String, bool, String)> = q.config.guarda.iter().enumerate().map(|(n, p)| (p.clone(), true, perche(q.non_si_leggono.get(n)))).collect();
     for (posto, p) in &i.spente {
-        tutte.insert((*posto).min(tutte.len()), (p.clone(), false, String::new()));
+        let avviso = q.config.guarda.iter().find(|g| sta_in(p, g)).map(|g| format!("La guardo lo stesso: è dentro «{}». Se non vuoi, aggiungila alle escluse.", nome_a_schermo(g)));
+        tutte.insert((*posto).min(tutte.len()), (p.clone(), false, avviso.unwrap_or_default()));
     }
     let mut righe: Vec<DiscoImpRiga> = tutte
         .into_iter()
@@ -1053,11 +1078,17 @@ impl Ponte {
         self.disco_imp_scrivi();
     }
 
-    /// Chiusa la sezione o la finestra, o spento il modulo: ciò che era ancora da provare non si salva più.
+    /// Chiusa la sezione o la finestra, o spento il modulo: ciò che era ancora da provare non si salva più. Una bozza cambiata
+    /// dalla persona aspetta che riapra, finché il modulo è acceso.
     pub(crate) fn disco_imp_chiusa(&self) {
+        let acceso = self.disco_acceso();
         let mut i = self.disco.impostazioni.borrow_mut();
         i.serve.store(false, Ordering::SeqCst);
-        *i = Impostazioni { numero: i.numero + 1, ..Default::default() };
+        let numero = i.numero + 1;
+        *i = match i.bozza_toccata().filter(|_| acceso) {
+            Some(b) => Impostazioni { numero, tenuta: Some(b), toccata: true, spente: std::mem::take(&mut i.spente), ..Default::default() },
+            None => Impostazioni { numero, ..Default::default() },
+        };
     }
 
     /// I thread di Disco sono ripartiti: ciò che si era chiesto a quelli di prima non arriva più.
@@ -1194,6 +1225,10 @@ impl Ponte {
         let mia = {
             let mut i = self.disco.impostazioni.borrow_mut();
             let mia = i.aperta && i.numero == numero;
+            if r.cominciato {
+                i.senza_bozza();
+                i.letto = Letto::Niente;
+            }
             if mia {
                 i.arrivato(r);
             }
@@ -1447,8 +1482,19 @@ impl Impostazioni {
             self.dice(r.detto, false);
         }
         let prima = self.quadro().map(|q| q.visto.clone());
-        if !matches!(r.letto, Letto::Niente) {
-            self.letto = r.letto;
+        let mut rifatta = false;
+        match r.letto {
+            Letto::Niente => {}
+            // La bozza com'è dopo una modifica della persona.
+            Letto::Quadro(q) if q.da_cominciare && salvava && !sbagliato => {
+                self.toccata = true;
+                self.spente.retain(|(_, p)| !q.config.guarda.iter().any(|g| g.to_lowercase() == p.to_lowercase()));
+                self.letto = Letto::Quadro(q);
+            }
+            letto => rifatta = self.riletto(letto),
+        }
+        if rifatta && !sbagliato {
+            self.dice(CAMBIATE, true);
         }
         if self.quadro().is_none() {
             // Ciò che si era detto era di un'altra pagina.
@@ -1460,7 +1506,7 @@ impl Impostazioni {
             self.dove = Dove::Principale;
             self.fuoco = Some(Comando::Vai(Dove::Cartelle(Elenco::Guarda)));
             self.dice("Fatto: comincio a guardare.", false);
-        } else if da_cominciare && prima.is_none() {
+        } else if da_cominciare && (rifatta || prima.is_none()) {
             self.dove = Dove::Inizio;
         } else if !da_cominciare && self.dove == Dove::Inizio {
             self.dove = Dove::Principale;
@@ -1468,6 +1514,11 @@ impl Impostazioni {
         // Un modulo salvato si chiude; uno di impostazioni che nel frattempo sono cambiate non dice più il vero.
         if self.modulo.is_some() && (salvava && !sbagliato || self.quadro().map(|q| &q.visto) != prima.as_ref()) {
             self.lascia_modulo();
+        }
+        if rifatta {
+            // Chi stava per premere «Comincia» non lo prema su ciò che non ha ancora visto.
+            self.conferma = None;
+            self.fuoco = Some(Comando::Aggiungi(Elenco::Guarda));
         }
         if std::mem::take(&mut self.da_fuori) {
             // Il primo comando che c'è.
@@ -1481,8 +1532,29 @@ impl Impostazioni {
         }
     }
 
+    /// Ciò che si è riletto prende il posto di ciò che c'era, ma non di una bozza che la persona ha cambiato e che parte ancora
+    /// dalle stesse impostazioni. Vero se una bozza va rifatta: ciò che si vedeva non è più ciò che c'è.
+    fn riletto(&mut self, letto: Letto) -> bool {
+        let vista = self.quadro().filter(|q| q.da_cominciare).map(|q| q.base.clone());
+        let toccata = self.bozza_toccata();
+        let Letto::Quadro(nuovo) = &letto else {
+            // Per ora non si leggono: la bozza aspetta.
+            (self.letto, self.tenuta) = (letto, toccata);
+            return false;
+        };
+        if let Some(b) = toccata.as_ref().filter(|b| nuovo.da_cominciare && b.visto == nuovo.visto) {
+            self.letto = Letto::Quadro(b.clone());
+            return false;
+        }
+        let rifatta = toccata.is_some() || vista.is_some_and(|v| v != nuovo.base);
+        self.senza_bozza();
+        self.letto = letto;
+        rifatta
+    }
+
     fn commuta(&mut self, p: &String) {
         let Letto::Quadro(q) = &mut self.letto else { return };
+        self.toccata = true;
         if let Some(n) = q.config.guarda.iter().position(|g| g == p) {
             q.config.guarda.remove(n);
             q.non_si_leggono.remove(n);
