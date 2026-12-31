@@ -915,7 +915,7 @@ Mostra a schermo i primi 5 gruppi di doppioni e i primi 5 di versioni (di più c
 
 ---
 
-## I2 — Agente disco (pagina) (codice fino a `6d65cad`)
+## I2 — Agente disco (pagina) (codice fino a `b0ae52c`)
 
 In breve: il nono modulo, Disco. Guarda le cartelle che scegli tu, propone che cosa togliere o spostare, e agisce solo dopo un tuo sì nella pagina. «Eliminare» vuol dire sempre Cestino. È spento finché non lo accendi in Impostazioni › Isola › Moduli.
 
@@ -946,7 +946,8 @@ In breve: il nono modulo, Disco. Guarda le cartelle che scegli tu, propone che c
 **D. Quando qualcosa va storto** (sempre con la cartella di prova)
 - [ ] Chiudere isola durante uno spostamento o un Cestino di molti file: finisce il file che ha in mano e si ferma. Alla riapertura «Fatto» dice il vero file per file.
 - [ ] Spegnimento del PC durante un'azione: alla riaccensione, se c'è qualcosa da controllare, un avviso porta lì. Al più resta un file «non si sa».
-- [ ] A isola chiusa, rovinare `disco.json` (farne prima una copia): Disco si ferma e lo dice, non riparte di serie. Provare «Riprendi quelle di prima», «‹ Indietro», «Ricomincia da capo»: niente cambia fino a «Comincia», e accanto al file resta la copia.
+- [ ] A isola chiusa, rovinare `disco.json` (farne prima una copia): Disco si ferma e lo dice, non riparte di serie. Le Impostazioni mandano alla pagina Disco, che ha due pulsanti. **Qui si scrive subito, senza «Comincia»**: «Rimetti quelle di prima» le rimette al clic; «Ricomincia…» chiede un secondo sì, poi riparte dalle cartelle di Windows, Download compreso (nelle Impostazioni rimettere quella di prova). In tutti e due i casi accanto al file resta la copia di quello rovinato (`disco.json.rotto-1`), e Disco torna a lavorare. Provare prima «Ricomincia…» e poi «Annulla»: non cambia niente.
+- [ ] **Facoltativo, solo prima del punto A**, quando «Comincia» non è mai stato premuto. A isola chiusa mettere un `disco.json` con dentro una parola qualsiasi in `%LOCALAPPDATA%\itsyhome\assistente\data`, poi accendere Disco e aprire Impostazioni › Disco: c'è «Ricomincia da capo», poi le cartelle con «‹ Indietro». Qui invece niente cambia fino a «Comincia». «Riprendi quelle di prima» compare solo se c'è già una configurazione confermata: a questo punto non c'è, e la coprono solo le prove automatiche, come il salvataggio riuscito a metà e il file cambiato mentre si sceglie.
 - [ ] A isola chiusa, togliere a mano una cartella esclusa dal file: la pagina dice che cosa è cambiato, e «Confermo» si accende solo dopo aver visto tutto l'elenco.
 - [ ] Rinominare una cartella esclusa: Disco si ferma e dice quale manca. «Indica dov'è ora» la ritrova.
 
@@ -962,15 +963,16 @@ In breve: il nono modulo, Disco. Guarda le cartelle che scegli tu, propone che c
 - **Che cosa fa oggi**: installer di programmi già installati e doppioni nel Cestino, scaricati spostati per categoria, versioni solo mostrate. I file grandi e fermi, gli altri dischi, la rete e Claude arrivano dopo.
 - **Le proposte non si salvano**: riaperta isola la carta dice «Ancora da controllare» fino al controllo dopo.
 - **Dei doppioni si confronta il contenuto**, non i permessi, la cifratura di Windows o le date: la copia che resta può averli diversi.
-- **Un gruppo di versioni può non avere l'ultima**, se è delle ultime 24 ore; la pagina non lo dice.
-- **In pausa** una cartella può restare aperta: finché dura, Windows può rifiutare di rinominarla. Basta «Ferma».
-- **Fermando un controllo a metà** i doppioni di quel controllo possono mancare; quello dopo riprende da ciò che era già letto.
+- **Un gruppo di versioni può non avere l'ultima**, se è delle ultime 24 ore: la pagina scrive «Escluse le ultime 24 ore».
+- **In pausa** il controllo non tiene aperta nessuna cartella: le puoi rinominare, spostare o togliere. Quando riprende rilegge da capo quella che aveva lasciato a metà.
+- **Fermando un controllo a metà** il suo risultato, anche incompleto, prende il posto di quello di prima: se si era fermato prima di aver confrontato i file, **spariscono anche le proposte di doppioni che vedevi già**, fino al controllo dopo, che riprende da ciò che era già letto. Nessun file si tocca, e la pagina dice che il controllo non è arrivato in fondo. Si corregge in I3, perché cambia il modo in cui il motore parla con isola.
 - La pagina dice quanti file ha guardato, non quanti minuti mancano.
 - Il motore legge solo i programmi `.exe`, non i pacchetti `.msi`: un installer `.msi` non viene mai proposto come già installato.
 - Le parole che indicano una versione e le 24 ore non hanno ancora un'impostazione.
 - **Memoria: tre limiti superati**, e non corretti (vedi «Da decidere», 12). Isola a riposo passa da 9,0 MB a 9,1 col modulo spento e a 9,5 col modulo acceso, contro 0,2 MB in più concessi. Col pannello aperto da 16,1 a 16,4 e a 16,9. Il processore resta come prima. Dopo un controllo si aggiunge il suo risultato: circa 1 MB di solito, quasi 26 nel caso più grande possibile.
 - **Il motore** usa 143 MB con 200.000 file da confrontare, ma 248 con 450.000: il tetto era 150. Succede solo se così tanti file hanno la stessa dimensione di un altro e superano la soglia.
-- **Non misurati**: isola aperta proprio sulla pagina Disco, e quanto costa ricontrollare i file finiti nel Cestino.
+- **Ricontrollare un file finito nel Cestino** costa quanto leggerlo: circa un quarto di secondo ogni 100 MB, misurato con un Cestino finto e file già in memoria.
+- **Non misurata**: isola aperta proprio sulla pagina Disco.
 
 ### Da decidere
 1. **Destinazioni solo sullo stesso disco del file** (D3): per spostare su un altro disco si aspetta I3. Va bene?
