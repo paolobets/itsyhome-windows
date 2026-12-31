@@ -37,8 +37,10 @@ use super::{richiesta, CartellaNota, Sistema};
 
 /// Quanto si lascia a un motore che deve uscire, prima di terminarlo: da solo ci mette meno di due secondi.
 pub const PAZIENZA: Duration = Duration::from_secs(5);
-/// Quanto può restare un motore che ha già dato l'esito, o che non serve più, prima di terminarlo.
+/// Quanto può restare un motore che non serve più, prima di terminarlo.
 pub const GUARDIA: Duration = Duration::from_secs(30);
+/// Lo stesso per uno che ha già dato l'esito: intanto riscrive l'indice, e su un disco lento può volerci di più.
+pub const PULIZIA: Duration = Duration::from_secs(3 * 60);
 /// Una riga più lunga non è un esito vero, che pesa alcuni MB: è un processo guasto, e riempirebbe la memoria.
 pub const RIGA_DEL_FIGLIO: usize = 64 << 20;
 /// Ogni quanto si guarda se un processo che ha già chiuso lo stdout è uscito.
@@ -61,7 +63,7 @@ pub struct Modi {
 
 impl Default for Modi {
     fn default() -> Self {
-        Self { pazienza: PAZIENZA, dopo_esito: GUARDIA, dopo_drop: GUARDIA, riga: RIGA_DEL_FIGLIO, sessione_si_chiude }
+        Self { pazienza: PAZIENZA, dopo_esito: PULIZIA, dopo_drop: GUARDIA, riga: RIGA_DEL_FIGLIO, sessione_si_chiude }
     }
 }
 
@@ -902,6 +904,13 @@ mod tests {
         drop(giro);
         assert_eq!(novita.resto(), []);
         assert!(m.terminato() && p.turno.in_corso().is_none());
+    }
+
+    /// R41: dopo l'esito il motore riscrive l'indice, e su un disco lento può volerci più di mezzo minuto.
+    #[test]
+    fn tempo_per_finire_la_pulizia() {
+        let m = Modi::default();
+        assert_eq!((m.dopo_esito, m.dopo_drop), (Duration::from_secs(180), Duration::from_secs(30)));
     }
 
     /// m2: un processo guasto che scrive senza andare a capo non riempie la memoria.

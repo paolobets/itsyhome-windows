@@ -123,6 +123,8 @@ struct Banco {
     /// Quanto si aspetta una conferma.
     attesa: Duration,
     chiamate: Rc<Cell<u32>>,
+    /// Ciò che è finito nella ricevuta.
+    ricevuta: Rc<RefCell<Vec<EventoAzione>>>,
 }
 
 const TRE_GIORNI: Duration = Duration::from_secs(3 * 24 * 60 * 60);
@@ -155,7 +157,7 @@ impl Banco {
             posto: Box::new(|_, _| Ok(())),
             shell: Box::new(ShellVera),
         };
-        let mut b = Self { _t: t, base, a, uscita: Uscita::default(), chiuso: Arc::default(), attesa: Duration::from_secs(60), chiamate: Rc::default() };
+        let mut b = Self { _t: t, base, a, uscita: Uscita::default(), chiuso: Arc::default(), attesa: Duration::from_secs(60), chiamate: Rc::default(), ricevuta: Rc::default() };
         b.shell(
             Box::new(|p, c, atteso| {
                 veto(Mossa::Cestina, p, atteso)?;
@@ -239,7 +241,11 @@ impl Banco {
         let mut uscita = self.uscita.clone();
         let (manda, conferme) = mpsc::channel();
         self.uscita.2.replace(Some(manda));
-        let finito = crate::azioni::esegui(o, &self.a, &mut Canale::nuovo(&mut uscita, self.chiuso.clone(), conferme, self.attesa));
+        let mut canale = Canale::nuovo(&mut uscita, self.chiuso.clone(), conferme, self.attesa);
+        self.ricevuta.borrow_mut().clear();
+        let ricevuta = self.ricevuta.clone();
+        canale.annota(move |e| ricevuta.borrow_mut().push(e.clone()));
+        let finito = crate::azioni::esegui(o, &self.a, &mut canale);
         (self.uscita.eventi(), finito)
     }
 
@@ -1008,6 +1014,31 @@ fn non_si_rilegge_nel_posto_nuovo() {
     });
     let nel_cestino = b.base.join(r"cestino-finto\$Ra");
     assert_eq!(b.fai(&b.installer(&[&f])), [comincio(0), no_ed_e_in(0, Motivo::NonRiuscito, &nel_cestino, None)]);
+    drop(tenuto.take());
+}
+
+/// R42: dov'è finito si scrive nella ricevuta prima di rileggerlo, che può volerci secondi. isola lo sa solo dall'esito.
+#[test]
+fn posto_scritto_prima_di_rileggere() {
+    let mosso = |ora_in: &Path| EventoAzione::Mosso { indice: 0, ora_in: testo(ora_in) };
+    let mut b = Banco::nuovo();
+    let (f, nel_cestino) = (b.doc("a", "x"), b.base.join(r"cestino-finto\$Ra"));
+    let p = prova(&f);
+    assert_eq!(b.fai(&b.installer(&[&f])), [comincio(0), fatto(0, &nel_cestino, &p)]);
+    assert_eq!(*b.ricevuta.borrow(), [mosso(&nel_cestino), fatto(0, &nel_cestino, &p)]);
+    assert_eq!(b.fai(&b.rimetti(&nel_cestino, &f, true)), [comincio(0), fatto(0, &f, &p)]);
+    assert_eq!(*b.ricevuta.borrow(), [mosso(&f), fatto(0, &f, &p)]);
+    // Non si riesce a rileggerlo: il posto era già scritto.
+    invecchia(&f, SystemTime::now() - TRE_GIORNI);
+    let tenuto = Rc::new(RefCell::new(None));
+    let presa = tenuto.clone();
+    b.cestina_cosi(move |p, c| {
+        *presa.borrow_mut() = Some(File::options().read(true).append(true).open(p).map_err(|_| Motivo::InUso)?);
+        nel_cestino_finto(p, c)
+    });
+    let no = no_ed_e_in(0, Motivo::NonRiuscito, &nel_cestino, None);
+    assert_eq!(b.fai(&b.installer(&[&f])), [comincio(0), no.clone()]);
+    assert_eq!(*b.ricevuta.borrow(), [mosso(&nel_cestino), no]);
     drop(tenuto.take());
 }
 

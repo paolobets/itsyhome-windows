@@ -127,6 +127,7 @@ fn cestina(a: &Ambiente, mut preso: Preso, i: usize, canale: &mut Canale<'_>, an
     // Per ultimo: finché si aspetta, il file non lo può muovere nessuno.
     preso.allenta()?;
     let ora = cestino::con_la_shell(&mut preso, Mossa::Cestina, &|atteso| a.shell.cestina(&p, atteso), &|ora| cestino::nel_cestino(a, ora))?;
+    canale.mosso(i, &ora);
     cestino::riguarda(&preso, &ora, true)?;
     Ok((ora, preso.impronta))
 }
@@ -173,6 +174,7 @@ fn rimetti(a: &Ambiente, r: &Richiesta, voce: &DaRimettere, i: usize, canale: &m
     let arrivato = if voce.nel_cestino {
         // Il nome può non essere quello, la cartella sì.
         let arrivato = cestino::con_la_shell(&mut preso, Mossa::Rimetti, &|atteso| a.shell.rimetti(ora, &verso, atteso), &|p| p.parent() == Some(&cartella.dove))?;
+        canale.mosso(i, &arrivato);
         // Nel Cestino, senza le sue note, non lo si vedrebbe più: se è cambiato resta qui, e lo si dice.
         cestino::riguarda(&preso, &arrivato, false)?;
         arrivato

@@ -152,7 +152,7 @@ impl<'a> Canale<'a> {
     }
 
     #[cfg(windows)]
-    fn annota(&mut self, ricevuta: impl FnMut(&EventoAzione) + 'static) {
+    pub fn annota(&mut self, ricevuta: impl FnMut(&EventoAzione) + 'static) {
         self.ricevuta = Some(Box::new(ricevuta));
     }
 
@@ -167,6 +167,15 @@ impl<'a> Canale<'a> {
             self.rotto = self.dove.write_all(riga.as_bytes()).and_then(|()| self.dove.flush()).is_err();
         }
         !self.rotto
+    }
+
+    /// Il file si è mosso ed è in `ora_in`: prima di rileggerlo lo si scrive nella ricevuta. Se intanto si spegne tutto, dov'è si
+    /// sa lo stesso.
+    #[cfg(windows)]
+    pub fn mosso(&mut self, indice: usize, ora_in: &Path) {
+        if let Some(ricevuta) = &mut self.ricevuta {
+            ricevuta(&EventoAzione::Mosso { indice: indice as u32, ora_in: ora_in.to_string_lossy().into_owned() });
+        }
     }
 
     pub fn avanti(&self) -> bool {
@@ -329,6 +338,7 @@ mod tests {
             fn write(&mut self, b: &[u8]) -> io::Result<usize> {
                 match evento_azione_da_riga(std::str::from_utf8(b).unwrap()).unwrap() {
                     EventoAzione::Pronto { .. } | EventoAzione::Comincio { .. } | EventoAzione::Finito => {}
+                    EventoAzione::Mosso { .. } => panic!("solo nella ricevuta"),
                     _ if self.1 => return Err(io::ErrorKind::BrokenPipe.into()),
                     e => {
                         self.2 += 1;

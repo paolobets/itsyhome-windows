@@ -29,7 +29,7 @@ use disco_protocollo::azioni::{evento_azione_da_riga, riga_da_incarico, riga_da_
 use disco_protocollo::{Codice, Richiesta, RIGA_MASSIMA, VERSIONE};
 
 use super::processi::{blocca, filo, prossima, Avviatore, Chi, FinoAllUscita, NonParte, Turno, Vivo, RIGA_DEL_FIGLIO};
-use super::registro::{guarda, leggi_ricevuta, togli_ricevuta, Azione, Dove, Genere, Nuova, Registro, StatoAzione};
+use super::registro::{guarda, leggi_ricevuta, ripetuto, togli_ricevuta, Azione, Dove, Genere, Nuova, Registro, StatoAzione};
 use super::Sistema;
 
 /// Ogni quanto si ritenta ciò che è rimasto: un processo di prima ancora vivo, un esito da scrivere.
@@ -62,7 +62,9 @@ pub enum PercheNo {
     NonParte(NonParte),
     /// Il registro non si legge o non si scrive.
     Registro,
-    /// Uno dei file da rimettere non è fra quelli che si possono rimettere.
+    /// La ricevuta del processo delle azioni non si legge: può dire dove sono finiti dei file, e prima di muoverne altri serve.
+    Ricevuta,
+    /// Uno dei file da rimettere non è fra quelli che si possono rimettere, o è chiesto due volte.
     NonSiRimette,
     /// Fermato prima di cominciare.
     Fermato,
@@ -85,6 +87,8 @@ pub enum NovitaAzioni {
     /// Com'è andata si sa, ma il registro non si riesce a scrivere: `azione` è com'era. Si riprova da soli, e quando riesce
     /// arriva `Cambiata`, anche dopo la fine dell'ordine. `evento` è come lì.
     RegistroNonSiScrive { azione: Box<Azione>, evento: Option<EventoAzione> },
+    /// Com'è andata potrebbe dirlo la ricevuta del processo delle azioni, ma non si legge. Si riprova da soli, come sopra.
+    RicevutaNonSiLegge(Box<Azione>),
     /// Si sta guardando dov'è il file di un'azione rimasta a metà: può volerci un po', e gli ordini aspettano. Poi arriva
     /// `Cambiata`, anche se non si è capito.
     Verifico(Box<Azione>),
@@ -308,7 +312,7 @@ impl Attore {
         }
         let _blocco = Blocco::delle_azioni(&self.dati).map_err(|_| io::ErrorKind::Other)?;
         // Prima ciò che si sa: i posti si guardano solo per chi non ha lasciato detto niente.
-        self.esiti_rimasti(&mut r)?;
+        self.esiti_rimasti(&mut r).map_err(|_| io::ErrorKind::Other)?;
         let mut tutto = Ok(());
         for a in a_meta(&r) {
             let gia = self.guardate.get(&a.id).copied();
@@ -343,14 +347,14 @@ impl Attore {
     }
 
     /// Porta nel registro gli esiti che non ha ancora, quelli rimasti qui e quelli della ricevuta, e poi la toglie. Va
-    /// chiamata col blocco delle azioni: nessuno ci sta scrivendo.
-    fn esiti_rimasti(&mut self, r: &mut Registro) -> io::Result<()> {
-        let ricevuta = leggi_ricevuta(&self.dati)?;
+    /// chiamata col blocco delle azioni: nessuno ci sta scrivendo. L'errore è [`PercheNo::Ricevuta`] o [`PercheNo::Registro`].
+    fn esiti_rimasti(&mut self, r: &mut Registro) -> Result<(), PercheNo> {
+        let ricevuta = leggi_ricevuta(&self.dati).map_err(|_| PercheNo::Ricevuta)?;
         let c_e = ricevuta.is_some();
         let righe: Vec<Ricevuta> = self.da_scrivere.iter().cloned().chain(ricevuta.unwrap_or_default()).collect();
         let (scritte, esito) = r.dalla_ricevuta(&righe);
         scritte.into_iter().for_each(|(id, evento)| self.cambiata(r, id, Some(evento)));
-        esito?;
+        esito.map_err(|_| PercheNo::Registro)?;
         self.da_scrivere.clear();
         if c_e {
             // Se non ci riesce non fa danni: sono righe di ordini già a posto.
@@ -392,7 +396,7 @@ impl Attore {
         })?;
         let mut r = self.apri().map_err(|_| PercheNo::Registro)?;
         // Con un esito ancora da scrivere non si muove altro.
-        self.esiti_rimasti(&mut r).map_err(|_| PercheNo::Registro)?;
+        self.esiti_rimasti(&mut r)?;
         drop(blocco);
         let (ordine, da_fare) = self.prepara(cosa, &r)?;
         // Il numero vero si sa solo dopo averla scritta: si misura col più lungo.
@@ -426,12 +430,12 @@ impl Attore {
         // Il processo non c'è più e si è letto tutto: prima ciò che ha lasciato scritto, poi di chi è rimasto senza esito si
         // dice che cosa se ne sa. Se il primo passo non riesce, il secondo sarebbe un'invenzione.
         let scritto = match Blocco::delle_azioni(&self.dati) {
-            Ok(_blocco) => self.esiti_rimasti(&mut r).is_ok(),
-            Err(_) => false,
+            Ok(_blocco) => self.esiti_rimasti(&mut r),
+            Err(_) => Err(PercheNo::Registro),
         };
         let in_corso = |a: &Azione| matches!(a.stato, StatoAzione::Cominciata | StatoAzione::Toccata);
         let senza_esito: Vec<u64> = r.azioni().iter().filter(|a| id.contains(&a.id) && in_corso(a)).map(|a| a.id).collect();
-        if scritto {
+        if scritto.is_ok() {
             let _ = self.insisti(|| r.finito(&id));
         }
         drop(uscita);
@@ -439,7 +443,11 @@ impl Attore {
             if !in_corso(a) {
                 self.cambiata(&r, a.id, None);
             } else if !self.da_scrivere.iter().any(|x| (x.ordine, indice(&x.evento)) == (a.ordine, Some(a.voce))) {
-                self.non_si_scrive(&r, a.id, None);
+                if scritto == Err(PercheNo::Ricevuta) {
+                    (self.dille)(NovitaAzioni::RicevutaNonSiLegge(Box::new(a.clone())));
+                } else {
+                    self.non_si_scrive(&r, a.id, None);
+                }
             }
         }
         self.riguarda();
@@ -473,6 +481,9 @@ impl Attore {
             }
             Cosa::Rimetti(id, mut perimetro) => {
                 perimetro.dati = dati;
+                if ripetuto(&id) {
+                    return Err(PercheNo::NonSiRimette);
+                }
                 let voce = |id: &u64| r.azioni().iter().find(|a| a.id == *id)?.da_rimettere();
                 let voci = id.iter().map(voce).collect::<Option<Vec<_>>>().ok_or(PercheNo::NonSiRimette)?;
                 (Ordine::Rimetti { voci, perimetro }, DaFare::Indietro(id))
@@ -563,7 +574,8 @@ impl Attore {
 fn indice(e: &EventoAzione) -> Option<u32> {
     match e {
         EventoAzione::Comincio { indice, .. } | EventoAzione::Fatto { indice, .. } | EventoAzione::Rifiutato { indice, .. } => Some(*indice),
-        EventoAzione::Pronto { .. } | EventoAzione::Finito => None,
+        // `Mosso` sta solo nella ricevuta: detto da chi parla non è un esito.
+        EventoAzione::Pronto { .. } | EventoAzione::Mosso { .. } | EventoAzione::Finito => None,
     }
 }
 
@@ -1052,6 +1064,58 @@ mod tests {
         assert!(!s.ricevuta());
     }
 
+    /// R42: spento mentre rileggeva il file nel Cestino. Riaperta, isola sa dove guardare, e se è lui lo può rimettere.
+    #[test]
+    fn mosso_senza_esito_si_guarda_la() {
+        let s = Scena::dopo(|b, dati| {
+            b.cartella("cestino");
+            let la = b.percorso("cestino/$Rf.txt");
+            fs::write(&la, "prova").unwrap();
+            let mut r = Registro::apri(dati, ORA).unwrap();
+            let id = r.comincia(vec![Nuova { genere: Genere::Installer, da: b.percorso("f.txt"), a: String::new(), byte: 5, impronta: IMPRONTA.into() }], ORA).unwrap();
+            r.esito(id[0], &comincio(0)).unwrap();
+            fs::write(dati.join(RICEVUTA), riga(id[0], EventoAzione::Mosso { indice: 0, ora_in: la })).unwrap();
+        });
+        s.verifico();
+        assert_eq!(s.stato(), (StatoAzione::Fatta, None));
+        assert!(s.elenco()[0].da_rimettere().is_some() && !s.ricevuta());
+    }
+
+    /// n2: è la ricevuta che non si legge, non il registro. Non si muove altro.
+    #[test]
+    fn ricevuta_che_non_si_legge() {
+        let s = Scena::nuova();
+        let a = s.cestina(&vere(&["a"]));
+        comincia(&a, 0);
+        assert_eq!(s.stato().0, StatoAzione::Toccata);
+        let dove = s.dati.path().join(RICEVUTA);
+        fs::create_dir(&dove).unwrap();
+        a.esce();
+        assert!(matches!(s.novita.prossima(), NovitaAzioni::RicevutaNonSiLegge(a) if a.stato == StatoAzione::Toccata));
+        assert_eq!(s.novita.prossima(), NovitaAzioni::Finita { intera: false });
+        s.azioni.cestina(GenereLotto::Installer, lotto(&vere(&["b"]))).unwrap();
+        assert_eq!(s.novita.prossima(), NovitaAzioni::NonPartita(PercheNo::Ricevuta));
+        assert_eq!(blocca(&s.finti.argomenti).len(), 1);
+        fs::remove_dir(&dove).unwrap();
+        s.verifico();
+        assert_eq!(s.stato(), (StatoAzione::NonSiSa, None));
+    }
+
+    /// n3: nemmeno si avvia il processo.
+    #[test]
+    fn rimetti_due_volte_lo_stesso() {
+        let s = Scena::dopo(|_, dati| {
+            let mut r = Registro::apri(dati, ORA).unwrap();
+            let id = r.comincia(vec![Nuova { genere: Genere::Installer, da: r"C:\inventata\a".into(), a: String::new(), byte: 5, impronta: IMPRONTA.into() }], ORA).unwrap();
+            r.esito(id[0], &fatto(0, CESTINATO)).unwrap();
+        });
+        let (prima, id) = (s.registro(), s.elenco()[0].id);
+        s.finti.nuovo().esce();
+        s.azioni.rimetti(vec![id, id], super::super::richiesta(vec![])).unwrap();
+        assert_eq!(s.novita.prossima(), NovitaAzioni::NonPartita(PercheNo::NonSiRimette));
+        assert!(blocca(&s.finti.argomenti).is_empty() && s.registro() == prima);
+    }
+
     /// m7: all'avvio il registro è tenuto da un altro programma.
     #[test]
     fn registro_preso_all_avvio_si_ritenta() {
@@ -1202,7 +1266,7 @@ mod tests {
             // La ricevuta non si può aprire: il processo vero non comincia.
             fs::create_dir(c.b.dati().join(RICEVUTA)).unwrap();
             c.azioni.cestina(GenereLotto::Doppioni, c.lotto("prima/b.txt").1).unwrap();
-            assert_eq!(c.novita.prossima(), NovitaAzioni::NonPartita(PercheNo::Registro));
+            assert_eq!(c.novita.prossima(), NovitaAzioni::NonPartita(PercheNo::Ricevuta));
         }
     }
 

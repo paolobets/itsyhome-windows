@@ -77,6 +77,10 @@ pub struct Azione {
     /// Dove sta il file, se non è in `da`.
     #[serde(default)]
     pub ora_in: Option<String>,
+    /// Dove l'ha visto arrivare il processo delle azioni prima di rileggerlo, se poi non ha detto com'è andata. Che là ci sia
+    /// proprio lui è da verificare: finché non lo fa [`guarda`] non si può rimettere.
+    #[serde(default)]
+    pub mosso_in: Option<String>,
     /// Lo si sta riportando in `da`: riguarda `Cominciata`, `Toccata` e `NonSiSa`.
     #[serde(default)]
     pub indietro: bool,
@@ -219,6 +223,7 @@ impl Registro {
                 impronta,
                 stato: StatoAzione::Cominciata,
                 ora_in: None,
+                mosso_in: None,
                 indietro: false,
                 toccata: false,
                 ordine,
@@ -238,16 +243,19 @@ impl Registro {
         Ok(id)
     }
 
-    /// Lo stesso per riportare dei file dov'erano. Rifiuta tutto se uno non si può rimettere. Le voci dell'ordine sono i loro
-    /// [`Azione::da_rimettere`], chiesti prima.
+    /// Lo stesso per riportare dei file dov'erano. Rifiuta tutto se uno non si può rimettere, o se c'è due volte. Le voci
+    /// dell'ordine sono i loro [`Azione::da_rimettere`], chiesti prima.
     pub fn comincia_a_rimettere(&mut self, id: &[u64]) -> io::Result<()> {
+        if ripetuto(id) {
+            return Err(io::ErrorKind::InvalidInput.into());
+        }
         let ordine = self.prossimo;
         self.prossimo = ordine.saturating_add(1);
         let nuove = (0..)
             .zip(id)
             .map(|(voce, id)| {
                 let a = self.azioni.iter().find(|a| a.id == *id).filter(|a| a.da_rimettere().is_some())?;
-                Some(Azione { stato: StatoAzione::Cominciata, indietro: true, toccata: false, ordine, voce, ..a.clone() })
+                Some(Azione { stato: StatoAzione::Cominciata, mosso_in: None, indietro: true, toccata: false, ordine, voce, ..a.clone() })
             })
             .collect::<Option<Vec<_>>>()
             .ok_or(io::ErrorKind::InvalidInput)?;
@@ -285,14 +293,22 @@ impl Registro {
     /// Segna gli esiti della ricevuta che il registro non ha ancora, e dà quelli scritti. Si ferma al primo errore: gli altri
     /// restano da scrivere. Un esito di un altro ordine non conta, e senza [`StatoAzione::Toccata`] vale solo un rifiuto che
     /// lascia il file dov'è.
+    ///
+    /// Di chi ha solo `Mosso` si segna dove guardare: non è un esito, e fra quelli scritti non c'è.
     pub fn dalla_ricevuta(&mut self, righe: &[Ricevuta]) -> (Vec<(u64, EventoAzione)>, io::Result<()>) {
         let mut scritte = Vec::new();
+        let (mut con_esito, mut mossi) = (HashSet::new(), Vec::new());
         for Ricevuta { ordine, evento } in righe {
             let (indice, resta_li) = match evento {
                 EventoAzione::Fatto { indice, .. } => (*indice, false),
                 EventoAzione::Rifiutato { indice, ora_in, perso, .. } => (*indice, ora_in.is_none() && !perso),
+                EventoAzione::Mosso { indice, ora_in } => {
+                    mossi.push(((*ordine, *indice), ora_in));
+                    continue;
+                }
                 EventoAzione::Pronto { .. } | EventoAzione::Comincio { .. } | EventoAzione::Finito => continue,
             };
+            con_esito.insert((*ordine, indice));
             let sua = |a: &&Azione| *ordine != 0 && (a.ordine, a.voce) == (*ordine, indice) && a.stato.senza_esito() && (a.toccata || resta_li);
             let Some(prima) = self.azioni.iter().find(sua) else { continue };
             // Un esito che dice solo «non si sa» può esserci già.
@@ -302,6 +318,13 @@ impl Registro {
                 return (scritte, Err(e));
             }
             scritte.push((id, evento.clone()));
+        }
+        for (voce, ora_in) in mossi.into_iter().filter(|(voce, _)| voce.0 != 0 && !con_esito.contains(voce)) {
+            let sua = |a: &&Azione| (a.ordine, a.voce) == voce && a.stato.senza_esito() && a.toccata && a.mosso_in.as_ref() != Some(ora_in);
+            let Some(a) = self.azioni.iter().find(sua).cloned() else { continue };
+            if let Err(e) = self.cambia(Azione { mosso_in: Some(ora_in.clone()), ..a }) {
+                return (scritte, Err(e));
+            }
         }
         (scritte, Ok(()))
     }
@@ -315,8 +338,9 @@ impl Registro {
         }
         (a.stato, a.ora_in) = match (dove, a.indietro) {
             (Dove::AlSuoPosto, false) => (StatoAzione::Rifiutata(Motivo::NonRiuscito), None),
-            (Dove::AlSuoPosto, true) => (StatoAzione::Rimessa, None),
-            (Dove::Altrove, false) => (StatoAzione::Fatta, Some(a.a.clone())),
+            // Il nome può non essere quello di prima.
+            (Dove::AlSuoPosto, true) => (StatoAzione::Rimessa, a.mosso_in.take().filter(|p| *p != a.da)),
+            (Dove::Altrove, false) => (StatoAzione::Fatta, Some(a.mosso_in.take().unwrap_or_else(|| a.a.clone()))),
             (Dove::Altrove, true) => (StatoAzione::Fatta, a.ora_in),
         };
         self.cambia(a)
@@ -325,6 +349,7 @@ impl Registro {
     /// Finché non è sul disco non vale nemmeno qui: il registro si riapre a ogni ordine, e direbbe un'altra cosa.
     fn cambia(&mut self, mut a: Azione) -> io::Result<()> {
         a.indietro &= a.stato.senza_esito();
+        a.mosso_in = a.mosso_in.filter(|_| a.stato.senza_esito());
         self.aggiungi(std::slice::from_ref(&a))?;
         self.metti(a);
         Ok(())
@@ -357,10 +382,11 @@ impl Registro {
 /// Come diventa un'azione dopo ciò che ne ha detto il processo. `None` = non ne ha detto niente.
 fn con_evento(mut a: Azione, evento: &EventoAzione) -> Option<Azione> {
     match evento {
-        EventoAzione::Pronto { .. } | EventoAzione::Finito => return None,
+        EventoAzione::Pronto { .. } | EventoAzione::Mosso { .. } | EventoAzione::Finito => return None,
         EventoAzione::Comincio { impronta, .. } => {
             a.stato = StatoAzione::Toccata;
             a.toccata = true;
+            a.mosso_in = None;
             a.impronta = impronta.clone().unwrap_or(a.impronta);
         }
         EventoAzione::Fatto { ora_in, impronta, .. } => {
@@ -399,6 +425,12 @@ pub fn togli_ricevuta(dati: &Path) -> io::Result<()> {
     fs::remove_file(dati.join(RICEVUTA))
 }
 
+/// Se un'azione c'è due volte.
+pub(super) fn ripetuto(id: &[u64]) -> bool {
+    let mut visti = HashSet::new();
+    !id.iter().all(|id| visti.insert(id))
+}
+
 /// Lo stato di un'azione che non ha mosso il file: se lo si riportava indietro è ancora dov'era finito.
 fn ferma(a: &Azione, motivo: Motivo) -> StatoAzione {
     if a.indietro { StatoAzione::Fatta } else { StatoAzione::Rifiutata(motivo) }
@@ -407,7 +439,7 @@ fn ferma(a: &Azione, motivo: Motivo) -> StatoAzione {
 /// Dove si è trovato il file di un'azione.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Dove {
-    /// In `da`.
+    /// In `da`, o dove il processo delle azioni ha detto di averlo riportato.
     AlSuoPosto,
     /// Dove lo si mandava, o da dove lo si riportava indietro.
     Altrove,
@@ -415,7 +447,7 @@ pub enum Dove {
 
 /// Guarda dov'è il file di un'azione [`StatoAzione::NonSiSa`], dalla dimensione e dall'impronta. `None` = non basta: è in
 /// tutti e due i posti, in nessuno, non se ne sa l'impronta, non si legge o qualcuno lo tiene aperto. Che si sia mosso lo dice
-/// solo se dov'era non c'è più niente.
+/// solo se dov'era non c'è più niente. Dove è arrivato lo dice [`Azione::mosso_in`], se c'è.
 ///
 /// Se non si era arrivati a [`StatoAzione::Toccata`] non si è mosso niente: basta che sia ancora dov'era, e il posto dove
 /// doveva andare non si guarda, perché una copia uguale può esserci già da prima. Se dov'era non c'è più, resta `None`: non è
@@ -428,6 +460,7 @@ pub fn guarda(a: &Azione, s: &dyn Sistema, c: &dyn Controllo) -> Option<Dove> {
     // Da dove parte e dove arriva questa mossa.
     let (partenza, arrivo) = if a.indietro { (altrove, a.da.as_str()) } else { (a.da.as_str(), altrove) };
     let (fermo, mosso) = if a.indietro { (Dove::Altrove, Dove::AlSuoPosto) } else { (Dove::AlSuoPosto, Dove::Altrove) };
+    let arrivo = a.mosso_in.as_deref().unwrap_or(arrivo);
     let qui = cerca(partenza, a, s, c);
     if !a.toccata {
         return (qui == Trovata::Si).then_some(fermo);
@@ -939,6 +972,87 @@ mod tests {
         assert!(leggi_ricevuta(&b.dati()).unwrap().is_none());
         fs::create_dir(b.dati().join(RICEVUTA)).unwrap();
         assert!(leggi_ricevuta(&b.dati()).is_err());
+    }
+
+    /// R42: della voce c'è solo `Mosso`. Il posto si tiene, ma vale solo se là c'è proprio lui.
+    #[test]
+    fn mosso_e_da_verificare() {
+        let b = Banco::nuovo();
+        b.cartella("da");
+        b.cartella("cestino");
+        let (qui, la, accanto) = (b.percorso("da/f.txt"), b.percorso("cestino/$Rf.txt"), b.percorso("da/f (2).txt"));
+        // Se lo si riporta indietro, dove è arrivato, che cosa c'è lì, e che cosa se ne capisce.
+        for (indietro, arrivo, contenuto, atteso) in [
+            (false, &la, Some("prova"), Some((StatoAzione::Fatta, Some(&la)))),
+            (false, &la, Some("altro"), None),
+            (false, &la, None, None),
+            (true, &qui, Some("prova"), Some((StatoAzione::Rimessa, None))),
+            (true, &accanto, Some("prova"), Some((StatoAzione::Rimessa, Some(&accanto)))),
+            (true, &accanto, Some("altro"), None),
+        ] {
+            for p in [&qui, &la, &accanto] {
+                let _ = fs::remove_file(p);
+            }
+            let _ = fs::remove_file(b.dati().join(FILE));
+            let mut r = apri(&b);
+            let id = r.comincia(vec![nuova(&qui, "")], ORA).unwrap()[0];
+            r.esito(id, &COMINCIO).unwrap();
+            if indietro {
+                r.esito(id, &fatto(&la)).unwrap();
+                r.comincia_a_rimettere(&[id]).unwrap();
+                r.esito(id, &COMINCIO).unwrap();
+            }
+            if let Some(c) = contenuto {
+                fs::write(arrivo, c).unwrap();
+            }
+            let riga = Ricevuta { ordine: r.azioni()[0].ordine, evento: EventoAzione::Mosso { indice: 0, ora_in: arrivo.clone() } };
+            assert!(r.dalla_ricevuta(std::slice::from_ref(&riga)).0.is_empty(), "non è un esito");
+            // La ricevuta adesso si può togliere: il posto è nel registro.
+            let mut r = apri(&b);
+            let a = r.azioni()[0].clone();
+            assert_eq!((a.stato, a.mosso_in.as_ref(), a.da_rimettere()), (StatoAzione::NonSiSa, Some(arrivo), None));
+            let dove = guarda(&a, &b, &Sempre);
+            assert_eq!(dove.is_some(), atteso.is_some(), "{indietro} {contenuto:?}");
+            if let (Some(dove), Some((stato, ora_in))) = (dove, atteso) {
+                r.verificata(id, dove).unwrap();
+                let a = &r.azioni()[0];
+                assert_eq!((a.stato, a.ora_in.as_ref(), &a.mosso_in), (stato, ora_in, &None));
+                assert_eq!(a.da_rimettere().is_some(), stato == StatoAzione::Fatta);
+            } else {
+                assert_eq!(r.azioni()[0].mosso_in.as_ref(), Some(arrivo), "dove guardare si sa ancora");
+            }
+        }
+    }
+
+    /// Con l'esito, `Mosso` non conta, comunque siano in fila; e senza il permesso non conta mai.
+    #[test]
+    fn mosso_solo_senza_esito() {
+        let b = Banco::nuovo();
+        let mut r = apri(&b);
+        let id = r.comincia(vec![nuova(r"C:\a", ""), nuova(r"C:\b", ""), nuova(r"C:\c", "")], ORA).unwrap();
+        id[..2].iter().for_each(|id| r.esito(*id, &COMINCIO).unwrap());
+        let perso = EventoAzione::Rifiutato { indice: 1, motivo: Motivo::NonRiuscito, ora_in: None, impronta: None, byte: None, perso: true };
+        let riga = |evento| Ricevuta { ordine: id[0], evento };
+        let mosso = |indice| riga(EventoAzione::Mosso { indice, ora_in: CESTINATO.into() });
+        let righe = [mosso(0), riga(fatto(CESTINATO)), mosso(1), riga(perso), mosso(2)];
+        assert_eq!(r.dalla_ricevuta(&righe).0.len(), 2);
+        let scritto = testo(&b);
+        assert!(r.azioni().iter().all(|a| a.mosso_in.is_none()));
+        let mut r = apri(&b);
+        assert!(r.dalla_ricevuta(&righe).0.is_empty());
+        assert_eq!(testo(&b), scritto, "una seconda lettura non scrive niente");
+    }
+
+    /// n3: una voce sola per azione, se no un esito non troverebbe più la sua.
+    #[test]
+    fn rimettere_due_volte_la_stessa() {
+        let b = Banco::nuovo();
+        let mut r = apri(&b);
+        let id = r.comincia(vec![nuova(r"C:\a", "")], ORA).unwrap()[0];
+        r.esito(id, &fatto(CESTINATO)).unwrap();
+        let scritto = testo(&b);
+        assert_eq!(r.comincia_a_rimettere(&[id, id]).unwrap_err().kind(), io::ErrorKind::InvalidInput);
+        assert_eq!((testo(&b), r.azioni()[0].stato), (scritto, StatoAzione::Fatta));
     }
 
     /// Il processo è finito senza dire tutto.

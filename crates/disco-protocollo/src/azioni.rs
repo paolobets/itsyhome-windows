@@ -14,7 +14,8 @@
 //! nessuno legge più lo stdout. Una voce di cui non è uscito niente non è stata toccata.
 //!
 //! **Prima di dire com'è andato un file** il processo lo scrive nella ricevuta ([`RICEVUTA`]), una [`Ricevuta`] per riga: se
-//! isola intanto si è chiusa, lo legge lì quando si riapre.
+//! isola intanto si è chiusa, lo legge lì quando si riapre. Dal Cestino e verso il Cestino ci scrive anche `Mosso`, appena sa
+//! dov'è finito il file e prima di rileggerlo.
 //!
 //! `Debug` non mostra mai percorsi né impronte.
 
@@ -34,7 +35,7 @@ pub struct Incarico {
     pub ordine: Ordine,
 }
 
-/// Una riga della ricevuta: solo `Fatto` e `Rifiutato`.
+/// Una riga della ricevuta: solo `Mosso`, `Fatto` e `Rifiutato`. Se di una voce c'è l'esito, vale quello.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Ricevuta {
     /// [`Incarico::id`].
@@ -112,6 +113,8 @@ pub enum EventoAzione {
         #[serde(default)]
         impronta: Option<String>,
     },
+    /// Solo nella ricevuta: il file si è mosso ed è in `ora_in`, ma non lo si è ancora riletto.
+    Mosso { indice: u32, ora_in: String },
     /// `ora_in` è dove sta davvero. Rimettendo un file dal Cestino il nome può non essere quello chiesto, se proprio in
     /// quel momento ne è nato un altro uguale.
     Fatto { indice: u32, ora_in: String, impronta: String },
@@ -209,6 +212,7 @@ impl fmt::Debug for EventoAzione {
         match self {
             EventoAzione::Pronto { versione } => f.debug_struct("Pronto").field("versione", versione).finish(),
             EventoAzione::Comincio { indice, .. } => f.debug_struct("Comincio").field("indice", indice).finish_non_exhaustive(),
+            EventoAzione::Mosso { indice, .. } => f.debug_struct("Mosso").field("indice", indice).finish_non_exhaustive(),
             EventoAzione::Fatto { indice, .. } => f.debug_struct("Fatto").field("indice", indice).finish_non_exhaustive(),
             EventoAzione::Rifiutato { indice, motivo, ora_in, perso, .. } => {
                 f.debug_struct("Rifiutato").field("indice", indice).field("motivo", motivo).field("ora_in", &ora_in.is_some()).field("perso", perso).finish_non_exhaustive()
@@ -311,6 +315,7 @@ mod tests {
             EventoAzione::Pronto { versione: crate::VERSIONE },
             EventoAzione::Comincio { indice: 0, impronta: None },
             EventoAzione::Comincio { indice: 0, impronta: Some("segreto".into()) },
+            EventoAzione::Mosso { indice: 1, ora_in: "C:\\segreto\n".into() },
             EventoAzione::Fatto { indice: 1, ora_in: "C:\\segreto\n".into(), impronta: "segreto".into() },
             EventoAzione::Finito,
         ];
@@ -352,6 +357,7 @@ mod tests {
         for riga in ["", "{}", r#"{"indice":3}"#, r#"{"tipo":"comincio","indice":3}"#, r#"{"tipo":"conferma"}"#, &riga_da_incarico(&incarichi()[0])] {
             assert_eq!(risposta_da_riga(riga), Err(Codice::RigaNonValida), "{riga}");
         }
+        assert_eq!(riga_da_evento_azione(&EventoAzione::Mosso { indice: 7, ora_in: "là".into() }), r#"{"tipo":"mosso","indice":7,"ora_in":"là"}"#);
         assert_eq!(riga_da_evento_azione(&EventoAzione::Finito), r#"{"tipo":"finito"}"#);
         assert!(riga_da_incarico(&incarichi()[0]).starts_with(r#"{"id":18446744073709551615,"ordine":{"tipo":"cestina","genere":"doppioni","lotto":{"file":[{"percorso":"#));
     }
