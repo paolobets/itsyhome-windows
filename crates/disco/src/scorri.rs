@@ -78,8 +78,8 @@ pub trait Controllo {
     /// In pausa attende; `false` = fermati. Si chiede per ogni cartella e per ogni voce: deve costare poco.
     fn prosegui(&self) -> bool;
 
-    /// Come [`prosegui`](Self::prosegui), ma senza attendere: `None` = in pausa. Lo chiede chi tiene aperto un
-    /// file, per chiuderlo prima di aspettare. Un controllo che può mettere in pausa lo deve scrivere.
+    /// Come [`prosegui`](Self::prosegui), ma senza attendere: `None` = in pausa. Lo chiede chi tiene aperti un file o
+    /// l'elenco di una cartella, per chiuderli prima di aspettare. Un controllo che può mettere in pausa lo deve scrivere.
     fn subito(&self) -> Option<bool> {
         Some(self.prosegui())
     }
@@ -212,6 +212,8 @@ enum Esame {
     Saltata,
     /// Non si può leggere, non si può sapere cos'è, o adesso sta altrove.
     Negata,
+    /// In pausa prima della fine: l'elenco è già chiuso, e quando si riprende si rilegge da capo.
+    InPausa,
     Interrotta,
 }
 
@@ -235,7 +237,15 @@ impl Visita<'_> {
                 return Fine::Fermata;
             }
             let prima = n.negati;
-            match self.leggi(&cartella, *n) {
+            let esame = loop {
+                match self.leggi(&cartella, *n) {
+                    // Mentre si aspetta non è aperto niente: la persona può rinominare questa cartella e quelle sopra. Si rilegge
+                    // una volta per ripresa: con pause più fitte di una lettura si finisce al primo intervallo abbastanza lungo.
+                    Esame::InPausa if self.controllo.prosegui() => {}
+                    esame => break esame,
+                }
+            };
+            match esame {
                 Esame::Letta { file, sotto, contatori } => {
                     *n = contatori;
                     n.cartelle += 1;
@@ -251,7 +261,7 @@ impl Visita<'_> {
                     n.negati += 1;
                     persa |= self.perimetro.radici_esterne().any(|r| r == cartella);
                 }
-                Esame::Interrotta => return Fine::Fermata,
+                Esame::Interrotta | Esame::InPausa => return Fine::Fermata,
             }
             // Qualcosa non si è letto: può essersi staccato il disco. Si guarda subito, perché potrebbe tornare.
             persa = persa || n.negati > prima && !self.radice_risponde(&cartella);
@@ -295,8 +305,10 @@ impl Visita<'_> {
         // I pezzi di un repository bare visti finora, nell'ordine di `BARE`.
         let mut pezzi = [false; 3];
         for voce in voci {
-            if !self.controllo.prosegui() {
-                return Esame::Interrotta;
+            match self.controllo.subito() {
+                Some(true) => {}
+                Some(false) => return Esame::Interrotta,
+                None => return Esame::InPausa,
             }
             let Ok(voce) = voce else {
                 // L'elenco finisce qui: vale ciò che si è visto, purché col resto non sia un repository.
@@ -796,6 +808,142 @@ mod tests {
             assert_eq!(f.n, Contatori { file: 3 * cartelle, cartelle, ..Default::default() }, "{si}");
         }
         assert!(prova.con(&p, &AttributiVeri, &Fino(Cell::new(9)), &elenco_vero).finita);
+    }
+
+    /// In pausa a ogni domanda per cui `quando` è vera. `intanto` è ciò che succede mentre si aspetta, e dice se si riprende.
+    struct Pause<Q, F> {
+        domande: Cell<u32>,
+        in_pausa: Cell<bool>,
+        quando: Q,
+        intanto: F,
+    }
+
+    impl<Q: Fn(u32) -> bool, F: Fn() -> bool> Controllo for Pause<Q, F> {
+        fn prosegui(&self) -> bool {
+            if !self.in_pausa.replace(false) && self.subito().is_some() {
+                return true;
+            }
+            self.in_pausa.set(false);
+            (self.intanto)()
+        }
+
+        fn subito(&self) -> Option<bool> {
+            self.domande.set(self.domande.get() + 1);
+            self.in_pausa.set((self.quando)(self.domande.get()));
+            (!self.in_pausa.get()).then_some(true)
+        }
+    }
+
+    fn pause<Q: Fn(u32) -> bool, F: Fn() -> bool>(quando: Q, intanto: F) -> Pause<Q, F> {
+        Pause { domande: Cell::new(0), in_pausa: Cell::new(false), quando, intanto }
+    }
+
+    /// O32: mentre si aspetta, la cartella che si leggeva e quella che la contiene si rinominano, in qualunque punto si
+    /// sia. Poi si rilegge da capo, e niente si conta due volte.
+    #[test]
+    fn in_pausa_la_cartella_si_lascia() {
+        let prova = Prova::nuova(&["r/s/1", "r/s/2", "r/s/3", "r/s/lontano"]);
+        let p = prova.perimetro(&["r"], &[], &[]);
+        let a = Finti(|m: &Metadata| if m.is_file() && m.len() == 11 { 0x1000 } else { 0 }, |_: &Path| Ok(Reparse::Nessuno));
+        // Due cartelle e cinque voci: sette domande.
+        for quando in 1..=7 {
+            let volte = Cell::new(0);
+            let intanto = || {
+                volte.set(volte.get() + 1);
+                for (da, a) in [("r/s", "r/s2"), ("r", "r2")] {
+                    fs::rename(prova.dove(da), prova.dove(a)).unwrap_or_else(|e| panic!("{da}, domanda {quando}: {e}"));
+                    fs::rename(prova.dove(a), prova.dove(da)).unwrap();
+                }
+                true
+            };
+            let f = prova.con(&p, &a, &pause(|n| n == quando, intanto), &elenco_vero);
+            assert_eq!((volte.get(), f.finita, f.persa), (1, true, false), "{quando}");
+            assert_eq!(f.file, ["r/s/1", "r/s/2", "r/s/3"], "{quando}");
+            assert_eq!(f.n, Contatori { file: 3, cartelle: 2, solo_cloud: 1, ..Default::default() }, "{quando}");
+        }
+    }
+
+    /// Dopo l'attesa valgono gli stessi controlli di prima della lettura: ciò che si era già visto non esce.
+    #[test]
+    fn dopo_la_pausa_si_ricontrolla() {
+        let sparita = |p: &Prova| fs::remove_dir_all(p.dove("r/s")).unwrap();
+        let rinominata = |p: &Prova| fs::rename(p.dove("r/s"), p.dove("altrove")).unwrap();
+        let giunzione = |p: &Prova| {
+            fs::rename(p.dove("r/s"), p.dove("altrove")).unwrap();
+            crate::prove::collega(&p.dove("r/s"), &p.dove("fuori"));
+        };
+        let piu_in_alto = |p: &Prova| {
+            fs::rename(p.dove("r"), p.dove("altrove")).unwrap();
+            crate::prove::collega(&p.dove("r"), &p.dove("fuori"));
+        };
+        let repository = |p: &Prova| fs::write(p.dove("r/s/.git"), "x").unwrap();
+        // La cartella r è già consegnata; s conta fra i negati, salvo i collegamenti e i repository.
+        let casi: [(&str, &dyn Fn(&Prova), u64); 5] =
+            [("sparita", &sparita, 1), ("rinominata", &rinominata, 1), ("giunzione", &giunzione, 0), ("più in alto", &piu_in_alto, 1), ("repository", &repository, 0)];
+        for (caso, cambia, negati) in casi {
+            let prova = Prova::nuova(&["r/s/1", "r/s/2", "fuori/1", "fuori/s/1"]);
+            // r, la voce s, s, la prima voce, la seconda.
+            let c = pause(|n| n == 5, || {
+                cambia(&prova);
+                true
+            });
+            let f = prova.con(&prova.perimetro(&["r"], &[], &[]), &AttributiVeri, &c, &elenco_vero);
+            assert!(f.finita && f.file.is_empty(), "{caso}: {:?}", f.file);
+            assert_eq!(f.n, Contatori { cartelle: 1, negati, ..Default::default() }, "{caso}");
+            match caso {
+                "giunzione" => crate::prove::scollega(&prova.dove("r/s")),
+                "più in alto" => crate::prove::scollega(&prova.dove("r")),
+                _ => {}
+            }
+            assert!(prova.dove("fuori/s/1").exists(), "{caso}");
+        }
+        // Una radice sparita si dice.
+        let prova = Prova::nuova(&["r/1", "r/2"]);
+        let c = pause(|n| n == 3, || fs::rename(prova.dove("r"), prova.dove("altrove")).map(|()| true).unwrap());
+        let f = prova.con(&prova.perimetro(&["r"], &[], &[]), &AttributiVeri, &c, &elenco_vero);
+        assert_eq!((f.finita, f.persa, f.n), (true, true, RADICE_SALTATA));
+    }
+
+    /// Una cartella che non si finisce mai fra una pausa e l'altra: si rilegge una volta per ogni ripresa, mai a vuoto, e
+    /// intanto non esce niente. Finisce al primo intervallo abbastanza lungo, e «fermati» vale subito.
+    #[test]
+    fn pause_frequenti_su_una_cartella_grande() {
+        let voci: Vec<String> = (0..40).map(|n| format!("r/{n}")).collect();
+        let prova = Prova::nuova(&voci.iter().map(String::as_str).collect::<Vec<_>>());
+        let p = prova.perimetro(&["r"], &[], &[]);
+        for riprende in [true, false] {
+            let (attese, letture) = (Cell::new(0), Cell::new(0));
+            let c = pause(|n| attese.get() < 500 && n % 7 == 0, || {
+                attese.set(attese.get() + 1);
+                riprende || attese.get() < 500
+            });
+            let elenco = |cartella: &Path| {
+                letture.set(letture.get() + 1);
+                elenco_vero(cartella)
+            };
+            let f = prova.con(&p, &AttributiVeri, &c, &elenco);
+            // Una lettura all'inizio e una per ripresa.
+            assert_eq!((f.finita, attese.get(), letture.get()), (riprende, 500, 500 + u32::from(riprende)));
+            let quante = u64::from(riprende);
+            assert_eq!(f.n, Contatori { file: 40 * quante, cartelle: quante, ..Default::default() });
+        }
+    }
+
+    /// Quanto dura la lettura che una pausa fa ricominciare: `cargo test tempo_di_una_cartella_grande -- --ignored --nocapture`.
+    #[test]
+    #[ignore = "misura: crea 50.000 file"]
+    fn tempo_di_una_cartella_grande() {
+        let prova = Prova::nuova(&[]);
+        for n in 0..50_000 {
+            fs::write(prova.dove("r").join(format!("{n}.txt")), "").unwrap();
+        }
+        let p = prova.perimetro(&["r"], &[], &[]);
+        for _ in 0..3 {
+            let da = std::time::Instant::now();
+            let f = prova.con(&p, &AttributiVeri, &sempre(), &elenco_vero);
+            assert_eq!(f.n.file, 50_000);
+            println!("50.000 file in una cartella: {:?}", da.elapsed());
+        }
     }
 
     #[test]
