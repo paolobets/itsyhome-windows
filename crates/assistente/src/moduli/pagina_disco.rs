@@ -8,6 +8,7 @@ use std::collections::{HashMap, HashSet};
 use std::fmt;
 
 use chrono::{DateTime, Local};
+use disco_protocollo::ORE_RECENTE;
 use slint::{Model, ModelRc, VecModel};
 
 use super::disco::{com_e_andata, percorso_pulito, quali_file, QualeCartella, IMPOSTA};
@@ -776,7 +777,8 @@ pub fn proposta(p: &Proposta, s: &Scelta<'_>) -> (DiscoDettaglioUi, Vec<DiscoVoc
         Genere::Versioni => {
             let titolo = |nome: String| format!("{n} versioni di «{nome}»");
             (d.titolo, d.titolo_intero) = (titolo(nome(primo, LARGO_TITOLO - 160.0)).into(), titolo(nome_intero(primo)).into());
-            d.testo = "Contenuto diverso: decidi tu.".into();
+            // Il motore non legge i file recenti: quello più nuovo può non essere qui.
+            d.testo = format!("Contenuto diverso: decidi tu. Escluse le ultime {ORE_RECENTE} ore.").into();
             // Se la cartella è una sola la dicono le voci, a chi ascolta: qui servono i tre nomi.
             (d.da, d.da_intero) = Default::default();
             d.nota = apre("Apri la cartella").into();
@@ -1038,6 +1040,18 @@ mod tests {
         // `Debug` li scrive come `\u{202e}` e `\n`.
         for no in ["\u{202E}", "\u{200B}", r"\u{202e}", r"\u{200b}", r"\n"] {
             assert!(!testi.contains(no), "{no:?} in {testi}");
+        }
+    }
+
+    /// O19: chi confronta le versioni deve sapere che l'ultima può mancare. Le altre proposte non ne hanno bisogno.
+    #[test]
+    fn versioni_senza_le_recenti() {
+        let prova = disco_protocollo::azioni::Prova { percorso: r"C:\x\a.txt".into(), byte: 1, modificato: 0, impronta: None };
+        for genere in [Genere::Installer, Genere::Doppioni, Genere::Sposta, Genere::Versioni] {
+            let p = Proposta { chiave: "k".into(), genere, file: vec![prova.clone(), prova.clone()], tieni: None, nel_cloud: vec![], dove: None, byte: 2 };
+            let testo = proposta(&p, &Scelta::default()).0.testo;
+            let frase = format!("Contenuto diverso: decidi tu. Escluse le ultime {ORE_RECENTE} ore.");
+            assert_eq!(testo == frase.as_str(), genere == Genere::Versioni, "{testo}");
         }
     }
 
