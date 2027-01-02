@@ -1689,4 +1689,194 @@ mod gira {
         let Some(_uno) = solo_su_github() else { return };
         resta_al_suo_posto("MaxCapacity", 1, Motivo::CestinoPieno);
     }
+
+    // ---- Che cosa fa la shell con altri flag: si guarda e si stampa, il prodotto non li usa
+
+    use crate::controlli::{eliminato, filo};
+    use std::process::{Command, Stdio};
+    use windows::Win32::Foundation::E_ABORT;
+    use windows::Win32::System::Com::{CoCreateInstance, CoInitializeEx, CLSCTX_ALL, COINIT_APARTMENTTHREADED, COINIT_DISABLE_OLE1DDE};
+    use windows::Win32::UI::Shell::{
+        FileOperation, IFileOperation, IFileOperationProgressSink, IFileOperationProgressSink_Impl, IShellItem, SHCreateItemFromParsingName,
+        FILEOPERATION_FLAGS, FOFX_ADDUNDORECORD, FOFX_EARLYFAILURE, FOFX_RECYCLEONDELETE, FOF_ALLOWUNDO, FOF_NOCONFIRMATION, FOF_NOERRORUI,
+        FOF_NO_CONNECTED_ELEMENTS, FOF_SILENT, FOF_WANTNUKEWARNING,
+    };
+    use windows_core::{implement, Ref, Result as Com, HRESULT, PCWSTR};
+
+    const FLAG: &str = "AZIONI_PROVA_FLAG";
+    const VISTO: &str = "VISTO DALLA SHELL: ";
+    /// Una finestra che nessuno chiude: oltre, il figlio si termina.
+    const AL_PIU: Duration = Duration::from_secs(20);
+
+    fn visto(cosa: &str) {
+        di(&format!("{VISTO}{cosa}"));
+    }
+
+    /// Lascia eliminare, e racconta. Ogni altra mossa la ferma.
+    #[implement(IFileOperationProgressSink, Agile = false)]
+    struct Racconta(Instant);
+
+    #[allow(non_snake_case)]
+    impl IFileOperationProgressSink_Impl for Racconta_Impl {
+        fn StartOperations(&self) -> Com<()> {
+            Ok(())
+        }
+        fn FinishOperations(&self, esito: HRESULT) -> Com<()> {
+            visto(&format!("FinishOperations {:#010x}", esito.0));
+            Ok(())
+        }
+        fn PreRenameItem(&self, _: u32, _: Ref<IShellItem>, _: &PCWSTR) -> Com<()> {
+            Err(E_ABORT.into())
+        }
+        fn PostRenameItem(&self, _: u32, _: Ref<IShellItem>, _: &PCWSTR, _: HRESULT, _: Ref<IShellItem>) -> Com<()> {
+            Ok(())
+        }
+        fn PreMoveItem(&self, _: u32, _: Ref<IShellItem>, _: Ref<IShellItem>, _: &PCWSTR) -> Com<()> {
+            Err(E_ABORT.into())
+        }
+        fn PostMoveItem(&self, _: u32, _: Ref<IShellItem>, _: Ref<IShellItem>, _: &PCWSTR, _: HRESULT, _: Ref<IShellItem>) -> Com<()> {
+            Ok(())
+        }
+        fn PreCopyItem(&self, _: u32, _: Ref<IShellItem>, _: Ref<IShellItem>, _: &PCWSTR) -> Com<()> {
+            Err(E_ABORT.into())
+        }
+        fn PostCopyItem(&self, _: u32, _: Ref<IShellItem>, _: Ref<IShellItem>, _: &PCWSTR, _: HRESULT, _: Ref<IShellItem>) -> Com<()> {
+            Ok(())
+        }
+        fn PreDeleteItem(&self, flag: u32, _: Ref<IShellItem>) -> Com<()> {
+            let nel_cestino = flag & TSF_DELETE_RECYCLE_IF_POSSIBLE.0 as u32 != 0;
+            visto(&format!("PreDeleteItem flag {flag:#x} (RECYCLE_IF_POSSIBLE {}) dopo {} ms", if nel_cestino { "sì" } else { "NO" }, self.0.elapsed().as_millis()));
+            Ok(())
+        }
+        fn PostDeleteItem(&self, flag: u32, _: Ref<IShellItem>, esito: HRESULT, nuovo: Ref<IShellItem>) -> Com<()> {
+            let nuovo = if nuovo.is_some() { "c'è" } else { "MANCA" };
+            visto(&format!("PostDeleteItem {:#010x} flag {flag:#x}, l'elemento nel Cestino {nuovo}", esito.0));
+            Ok(())
+        }
+        fn PreNewItem(&self, _: u32, _: Ref<IShellItem>, _: &PCWSTR) -> Com<()> {
+            Err(E_ABORT.into())
+        }
+        fn PostNewItem(&self, _: u32, _: Ref<IShellItem>, _: &PCWSTR, _: &PCWSTR, _: u32, _: HRESULT, _: Ref<IShellItem>) -> Com<()> {
+            Ok(())
+        }
+        fn UpdateProgress(&self, _: u32, _: u32) -> Com<()> {
+            Ok(())
+        }
+        fn ResetTimer(&self) -> Com<()> {
+            Ok(())
+        }
+        fn PauseTimer(&self) -> Com<()> {
+            Ok(())
+        }
+        fn ResumeTimer(&self) -> Com<()> {
+            Ok(())
+        }
+    }
+
+    /// Non è una prova: è il processo che dà un file inventato alla shell coi flag ricevuti, senza il veto di `ShellVera`.
+    #[test]
+    fn figlio_coi_flag() {
+        let in_prova = |nome| std::env::var_os(nome).filter(|_| std::env::var_os("CI").is_some());
+        let (Some(p), Some(flag)) = (in_prova(FIGLIO), in_prova(FLAG)) else { return };
+        let flag = FILEOPERATION_FLAGS(flag.to_str().unwrap().parse().unwrap());
+        let ascolta: IFileOperationProgressSink = Racconta(Instant::now()).into();
+        // SAFETY: tutto su questo thread, nel suo appartamento, che finisce col processo; i testi finiscono con uno zero.
+        unsafe {
+            CoInitializeEx(None, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE).ok().unwrap();
+            let op: IFileOperation = CoCreateInstance(&FileOperation, None, CLSCTX_ALL).unwrap();
+            op.SetOperationFlags(flag).unwrap();
+            let chi: IShellItem = SHCreateItemFromParsingName(&HSTRING::from(p.as_os_str()), None).unwrap();
+            op.DeleteItem(&chi, &ascolta).unwrap();
+            let esito = op.PerformOperations();
+            visto(&format!("PerformOperations {:#010x}", esito.map_or_else(|e| e.code().0, |()| 0)));
+            visto(&format!("GetAnyOperationsAborted {:?}", op.GetAnyOperationsAborted().map(|b| b.as_bool()).map_err(|e| e.code())));
+        }
+    }
+
+    /// Ciò che ha raccontato il figlio, e `BLOCCATO` se si è dovuto terminare.
+    fn racconto_coi_flag(p: &Path, flag: FILEOPERATION_FLAGS) -> String {
+        let mut figlio = Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "prove::gira::figlio_coi_flag", "--nocapture"])
+            .env(FIGLIO, p)
+            .env(FLAG, flag.0.to_string())
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let da = Instant::now();
+        let fine = loop {
+            match figlio.try_wait().unwrap() {
+                Some(stato) if stato.success() => break String::new(),
+                Some(stato) => break format!("; FIGLIO CADUTO ({stato})"),
+                None if da.elapsed() > AL_PIU => {
+                    // Per maniglia: solo quel processo.
+                    let _ = figlio.kill();
+                    break format!("; BLOCCATO dopo {} s, terminato il processo {}", AL_PIU.as_secs(), figlio.id());
+                }
+                None => std::thread::sleep(Duration::from_millis(20)),
+            }
+        };
+        let uscita = figlio.wait_with_output().unwrap();
+        let errori = String::from_utf8_lossy(&uscita.stderr).into_owned();
+        let visti: Vec<_> = errori.lines().filter_map(|r| r.strip_prefix(VISTO)).collect();
+        format!("{}{fine}", visti.join("; "))
+    }
+
+    /// Dov'è finito il file, guardando lui e non ciò che racconta la shell.
+    fn fine_del_file(filo: &File, era: &Path) -> &'static str {
+        match dove_sta(filo).filter(|_| !eliminato(filo)) {
+            Some(ora) if ora == era => "RESTA al suo posto",
+            Some(ora) if ha(&ora, "$Recycle.Bin") => "è NEL CESTINO",
+            Some(_) => "è altrove",
+            None => "ELIMINATO PER SEMPRE",
+        }
+    }
+
+    /// Nessuno di questi giudica la shell: cade solo se un caso non si è potuto provare. Un caso è una riga `SHELL [...]`.
+    /// «oggi» con `MaxCapacity=1` è il riferimento: deve andare come in `capienza_ridotta`, se no è la sonda a sbagliare.
+    ///
+    /// `SetOperationFlags` (https://learn.microsoft.com/en-us/windows/win32/api/shobjidl_core/nf-shobjidl_core-ifileoperation-setoperationflags,
+    /// letta il 2/1/2027), `FOF_WANTNUKEWARNING`: «Send a warning if a file or folder is being destroyed during a delete
+    /// operation rather than recycled. This flag partially overrides FOF_NOCONFIRMATION.»
+    #[test]
+    fn altri_flag_della_shell() {
+        let Some(_uno) = solo_su_github() else { return };
+        let fermi = FOFX_EARLYFAILURE | FOF_NOERRORUI;
+        let zitti = FOF_SILENT | FOF_NO_CONNECTED_ELEMENTS;
+        let oggi = FOFX_RECYCLEONDELETE | fermi | FOF_NOCONFIRMATION | zitti;
+        let casi = [
+            ("oggi", oggi),
+            ("oggi + WANTNUKEWARNING", oggi | FOF_WANTNUKEWARNING),
+            ("WANTNUKEWARNING senza NOCONFIRMATION", FOFX_RECYCLEONDELETE | fermi | zitti | FOF_WANTNUKEWARNING),
+            // «If this flag is set without FOFX_EARLYFAILURE, any error is treated as if the user had chosen Ignore».
+            ("WANTNUKEWARNING senza NOCONFIRMATION né EARLYFAILURE", FOFX_RECYCLEONDELETE | FOF_NOERRORUI | zitti | FOF_WANTNUKEWARNING),
+            // «This flag is preferred to FOF_ALLOWUNDO».
+            ("oggi + ADDUNDORECORD", oggi | FOFX_ADDUNDORECORD),
+            ("ADDUNDORECORD + WANTNUKEWARNING senza NOCONFIRMATION", FOFX_RECYCLEONDELETE | FOFX_ADDUNDORECORD | fermi | zitti | FOF_WANTNUKEWARNING),
+            ("ALLOWUNDO + WANTNUKEWARNING senza RECYCLEONDELETE", FOF_ALLOWUNDO | fermi | FOF_NOCONFIRMATION | zitti | FOF_WANTNUKEWARNING),
+            ("WANTNUKEWARNING con le finestre", FOFX_RECYCLEONDELETE | zitti | FOF_WANTNUKEWARNING),
+        ];
+        let b = vero();
+        let unita = b.base.ancestors().last().unwrap().to_path_buf();
+        let mut muti = Vec::new();
+        for (scena, impostazione) in [("di serie", None), ("MaxCapacity=1", Some(("MaxCapacity", 1))), ("NukeOnDelete=1", Some(("NukeOnDelete", 1)))] {
+            let _messa = impostazione.map(|(nome, n)| Impostazione::cambia(&unita, nome, n));
+            for (i, (nome, flag)) in casi.iter().enumerate() {
+                let f = b.doc(&format!("{}-{i}.bin", scena.len()), &"x".repeat(3 << 20));
+                let lui = filo(&f).unwrap();
+                let era = dove_sta(&lui).unwrap();
+                let da = Instant::now();
+                let posto = (b.a.posto)(&f, 3 << 20);
+                let quanto = da.elapsed().as_micros();
+                let racconto = racconto_coi_flag(&f, *flag);
+                di(&format!("SHELL [{scena}] [{nome}] flag {:#010x}: {racconto}; il file {}; `posto` prima: {posto:?} in {quanto} µs", flag.0, fine_del_file(&lui, &era)));
+                // Anche un figlio bloccato deve essere arrivato alla shell.
+                if !racconto.contains("PreDeleteItem") && !racconto.contains("PerformOperations") && !racconto.contains("BLOCCATO") {
+                    muti.push(format!("{scena}, {nome}: {racconto}"));
+                }
+            }
+        }
+        assert!(muti.is_empty(), "casi non provati: {muti:?}");
+    }
 }
