@@ -4,8 +4,8 @@
 //! 1 = guasto interno, o nessuno legge più lo stdout.
 //! Un file confermato si finisce sempre: uscire a metà lascerebbe il registro senza risposta. La conferma si aspetta al più
 //! [`ATTESA`]: poi il file resta com'è, lo si dice e si esce senza passare al successivo. Anche la shell che cestina ha un tempo
-//! massimo, perché può fermarsi a chiedere (`cestino::ATTESA_SHELL`): poi si esce allo stesso modo, ma solo col file ripreso in
-//! mano. Se non si riesce a riprenderlo si continua ad aspettarla.
+//! massimo, perché può fermarsi a chiedere (`cestino::ATTESA_SHELL`): poi, o prima se intanto il file è stato scambiato, si esce
+//! allo stesso modo, ma solo col file ripreso in mano. Se non si riesce a riprenderlo si continua ad aspettarla.
 //!
 //! **Uscire con la shell ancora ferma.** `ExitProcess`, che è ciò che fa `std::process::exit`, può bloccarsi: «if you
 //! do not know the state of all threads in your process, it is better to call TerminateProcess than ExitProcess»
@@ -158,8 +158,11 @@ pub(crate) struct Canale<'a> {
     chiuso: Arc<AtomicBool>,
     /// Non legge più nessuno.
     rotto: bool,
-    /// La shell non ha risposto in tempo: dopo questo file si esce, e può essere ancora ferma.
+    /// La shell non ha risposto, o non ancora: dopo questo file si esce, e può essere ancora ferma.
     smesso: bool,
+    /// La persona ha detto di no alla finestra di Windows.
+    #[cfg(windows)]
+    no: bool,
     /// Il tempo massimo per una conferma.
     #[cfg_attr(not(windows), allow(dead_code))]
     attesa: Duration,
@@ -179,7 +182,7 @@ pub(crate) enum Attesa {
 
 impl<'a> Canale<'a> {
     pub fn nuovo(dove: &'a mut dyn Write, chiuso: Arc<AtomicBool>, conferme: mpsc::Receiver<u32>, attesa: Duration) -> Self {
-        Self { dove, conferme, ricevuta: None, chiuso, rotto: false, smesso: false, attesa }
+        Self { dove, conferme, ricevuta: None, chiuso, rotto: false, smesso: false, #[cfg(windows)] no: false, attesa }
     }
 
     #[cfg(windows)]
@@ -215,9 +218,20 @@ impl<'a> Canale<'a> {
         self.smesso = true;
     }
 
+    /// La shell ha finito: si può andare avanti, salvo che la risposta sia stata un «No».
+    #[cfg(windows)]
+    pub fn ha_risposto(&mut self, no: bool) {
+        (self.smesso, self.no) = (false, no);
+    }
+
     #[cfg(windows)]
     pub fn smesso(&self) -> bool {
         self.smesso
+    }
+
+    #[cfg(windows)]
+    pub fn detto_di_no(&self) -> bool {
+        self.no
     }
 
     pub fn avanti(&self) -> bool {
@@ -275,7 +289,7 @@ fn giro(ingresso: impl BufRead + Send + 'static, mut uscita: impl Write, attesa:
         Err(_) => return (FINITO, false),
     };
     match catch_unwind(AssertUnwindSafe(|| lavoro(&ordine, &mut canale))) {
-        // Anche un panico può lasciare indietro la shell.
+        // Anche con un panico la shell può essere rimasta ferma.
         Err(_) => return (GUASTO, canale.smesso),
         Ok(true) => _ = canale.scrivi(&EventoAzione::Finito),
         Ok(false) => {}

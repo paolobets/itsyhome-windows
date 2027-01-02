@@ -212,7 +212,19 @@ fn esegui(
         op.PerformOperations()?;
         Ok(op.GetAnyOperationsAborted().is_ok_and(|b| b.as_bool()))
     })();
+    #[cfg(test)]
+    di_il_codice("operazione", esito.as_ref().map_or_else(|e: &windows_core::Error| e.code(), |_| HRESULT(0)), *esito.as_ref().unwrap_or(&false));
     racconto.0.take().unwrap_or_else(|| Err(senza_racconto(mossa, esito.map_err(|e: windows_core::Error| e.code())).into()))
+}
+
+#[cfg(test)]
+pub(crate) const CODICE: &str = "CODICE DELLA SHELL";
+
+/// Che cosa ha risposto la shell vera, per capire quale codice dà un «No». Solo nelle prove, e sono solo numeri.
+#[cfg(test)]
+fn di_il_codice(di_che_cosa: &str, codice: HRESULT, annullata: bool) {
+    use std::io::Write;
+    let _ = std::io::stderr().write_all(format!("\n{CODICE} ({di_che_cosa}): {:#010x}, annullata: {annullata}\n", codice.0).as_bytes());
 }
 
 /// Perché non è successo niente, se chi ascolta non ha visto la fine. `Ok(true)` = riuscita, ma annullata.
@@ -361,6 +373,8 @@ impl IFileOperationProgressSink_Impl for Ascolta_Impl {
         self.prima(Mossa::Cestina, flag, chi)
     }
     fn PostDeleteItem(&self, _: u32, _: Ref<IShellItem>, esito: HRESULT, nuovo: Ref<IShellItem>) -> Com<()> {
+        #[cfg(test)]
+        di_il_codice("eliminare", esito, annullata(esito));
         self.dopo(esito, nuovo, Motivo::EliminatoPerSempre)
     }
     fn PreNewItem(&self, _: u32, _: Ref<IShellItem>, _: &PCWSTR) -> Com<()> {

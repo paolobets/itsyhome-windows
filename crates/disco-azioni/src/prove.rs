@@ -4,7 +4,9 @@ use std::cell::{Cell, RefCell};
 use std::collections::VecDeque;
 use std::fs::{self, File, FileTimes};
 use std::io::{self, BufRead, Write};
+use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::path::{Path, PathBuf};
+use std::process::{Child, Command, Output, Stdio};
 use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, RecvTimeoutError};
@@ -29,8 +31,9 @@ use crate::luogo::{altre_appdata, Luoghi};
 use crate::shell::{vieta, Atteso, Esito, Fallita, Mossa, Risposta, Shell, ShellVera};
 use crate::sposta::rinomina;
 use windows::Win32::Foundation::GENERIC_READ;
-use windows::Win32::Storage::FileSystem::{DELETE, FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE};
+use windows::Win32::Storage::FileSystem::{ReplaceFileW, DELETE, FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE};
 use windows::Win32::UI::Shell::TSF_DELETE_RECYCLE_IF_POSSIBLE;
+use windows_core::HSTRING;
 
 type Uso = Box<dyn Fn(&Path, &Path, &Atteso) -> Esito>;
 
@@ -47,7 +50,7 @@ struct Copione {
 impl Risposta for Copione {
     fn entro(&self, quanto: Duration) -> Result<Esito, RecvTimeoutError> {
         self.attese.borrow_mut().push(quanto);
-        assert!(self.attese.borrow().len() < 100, "si aspetterebbe per sempre");
+        assert!(self.attese.borrow().len() < 1000, "si aspetterebbe per sempre");
         let passo = self.passi.borrow_mut().pop_front();
         passo.map_or(Err(RecvTimeoutError::Timeout), |p| p())
     }
@@ -259,8 +262,21 @@ impl Banco {
         self.shell(Box::new(move |p, c, _| Ok(cestina(p, c)?)), Box::new(|_, _, _| panic!("non si rimette niente")));
     }
 
+    /// Qui il primo passo è già la scadenza.
     fn lenta(&mut self, passi: impl Fn(&Path, &Path) -> Vec<Passo> + 'static) {
+        self.a.attesa_shell = Duration::from_millis(200);
         self.a.shell = Box::new(Lenta { cestino: self.base.join("cestino-finto"), passi: Box::new(passi), chiamate: self.chiamate.clone(), attese: self.attese.clone() });
+    }
+
+    /// La stessa shell, ma la scadenza è quella vera: ciò che succede nei primi passi succede molto prima.
+    fn lenta_davvero(&mut self, passi: impl Fn(&Path, &Path) -> Vec<Passo> + 'static) {
+        self.lenta(passi);
+        self.a.attesa_shell = ATTESA_SHELL;
+    }
+
+    /// Quanto si sarebbe aspettata la shell in tutto.
+    fn aspettato(&self) -> Duration {
+        self.attese.borrow().iter().sum()
     }
 
     /// Qualcuno tocca il file quando i controlli sono finiti e la shell sta per cominciare.
@@ -323,6 +339,11 @@ impl Banco {
     }
 
     fn esegui_su(&self, o: &Ordine, uscita: &mut dyn Write) -> (Vec<EventoAzione>, bool) {
+        let finito = self.col_canale(uscita, |canale| crate::azioni::esegui(o, &self.a, canale));
+        (self.uscita.eventi(), finito)
+    }
+
+    fn col_canale<T>(&self, uscita: &mut dyn Write, fai: impl FnOnce(&mut Canale<'_>) -> T) -> T {
         self.uscita.0.borrow_mut().clear();
         let (manda, conferme) = mpsc::channel();
         self.uscita.2.replace(Some(manda));
@@ -330,8 +351,7 @@ impl Banco {
         self.ricevuta.borrow_mut().clear();
         let ricevuta = self.ricevuta.clone();
         canale.annota(move |e| ricevuta.borrow_mut().push(e.clone()));
-        let finito = crate::azioni::esegui(o, &self.a, &mut canale);
-        (self.uscita.eventi(), finito)
+        fai(&mut canale)
     }
 
     /// Fa qualcosa fra un `Comincio` e la conferma, che non arriva se dà `false`.
@@ -1073,15 +1093,229 @@ fn il_posto_si_rifa_nel_veto_a_ogni_chiamata() {
 
 // ---- La shell si ferma a chiedere
 
-/// «No»: il file resta, e non la si richiama, se no comparirebbe un'altra finestra.
+/// «No»: il file resta, e non la si richiama, né per lui né per gli altri, se no comparirebbe un'altra finestra.
 #[test]
-fn no_della_persona_non_si_riprova() {
+fn no_della_persona_ferma_il_lotto() {
     let mut b = Banco::nuovo();
     let (uno, due) = (b.doc("uno", "1"), b.doc("due", "2"));
     b.cestina_cosi(|p, c| if p.ends_with("uno") { Err(Motivo::SenzaRisposta) } else { nel_cestino_finto(p, c) });
-    let eventi = b.fai(&b.installer(&[&uno, &due]));
-    assert_eq!((&eventi[..2], eventi.len(), b.chiamate.get()), (&[comincio(0), no(0, Motivo::SenzaRisposta)][..], 4, 2));
-    assert_eq!((letto(&uno), due.exists(), b.tenuti.borrow().len()), ("1".into(), false, 0));
+    let tre = b.doc("tre", "3");
+    let attesi = [comincio(0), no(0, Motivo::SenzaRisposta), no(1, Motivo::SenzaRisposta), no(2, Motivo::SenzaRisposta)];
+    assert_eq!((b.fai(&b.installer(&[&uno, &due, &tre])), b.chiamate.get()), (attesi.into(), 1));
+    assert_eq!((letto(&uno), letto(&due), letto(&tre), b.tenuti.borrow().len()), ("1".into(), "2".into(), "3".into(), 0));
+}
+
+/// Un programma salva come fanno in molti: la versione nuova prende il posto, e la vecchia non c'è più.
+fn salva(p: &Path) {
+    let nuova = p.with_extension("tmp");
+    fs::write(&nuova, "versione nuova").unwrap();
+    // SAFETY: i testi finiscono con uno zero e vivono per tutta la chiamata.
+    unsafe { ReplaceFileW(&HSTRING::from(p), &HSTRING::from(nuova.as_path()), None, Default::default(), None, None) }.unwrap();
+}
+
+/// Mentre la finestra era aperta un programma ha salvato: Windows non ha eliminato niente, e non lo si dice.
+#[test]
+fn no_dopo_un_salvataggio() {
+    let mut b = Banco::nuovo();
+    let (f, due) = (b.doc("a", "vecchio"), b.doc("due", "2"));
+    b.cestina_cosi(|p, _| {
+        salva(p);
+        Err(Motivo::SenzaRisposta)
+    });
+    assert_eq!(b.fai(&b.installer(&[&f, &due])), [comincio(0), no(0, Motivo::Cambiato), no(1, Motivo::SenzaRisposta)]);
+    assert_eq!((letto(&f), letto(&due), b.chiamate.get()), ("versione nuova".into(), "2".into(), 1));
+}
+
+/// Il file non c'è più e al suo posto non c'è niente: il «No» della shell non basta a dire che non è stata lei.
+#[test]
+fn no_ma_il_file_non_c_e_piu() {
+    let mut b = Banco::nuovo();
+    let (f, due) = (b.doc("a", "x"), b.doc("due", "2"));
+    b.cestina_cosi(|p, _| {
+        fs::remove_file(p).unwrap();
+        Err(Motivo::SenzaRisposta)
+    });
+    assert_eq!(b.fai(&b.installer(&[&f, &due])), [comincio(0), no(0, Motivo::EliminatoPerSempre), no(1, Motivo::SenzaCestino)]);
+    assert!(due.exists() && b.chiamate.get() == 1);
+}
+
+/// Nessuno lo può eliminare né rinominare: servirebbe aprirlo così.
+fn e_tenuto(p: &Path) -> bool {
+    p.exists() && apri(p, DELETE.0, (FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE).0, 0).is_err()
+}
+
+/// Un programma salva con la finestra aperta: la shell lavora per nome, e un «Sì» eliminerebbe la versione nuova, mai
+/// controllata. La si tiene, e si esce subito.
+#[test]
+fn salvato_con_la_finestra_aperta() {
+    let mut b = Banco::nuovo();
+    let (f, due) = (b.doc("a", "vecchio"), b.doc("due", "2"));
+    b.lenta_davvero(|p, _| {
+        let p = p.to_path_buf();
+        vec![zitta(), Box::new(move || {
+            salva(&p);
+            Err(RecvTimeoutError::Timeout)
+        })]
+    });
+    assert_eq!(b.esegui(&b.installer(&[&f, &due])), (vec![comincio(0), no(0, Motivo::Cambiato)], false));
+    assert!(b.aspettato() < Duration::from_secs(5) && b.chiamate.get() == 1);
+    assert!(e_tenuto(&f));
+    assert_eq!((letto(&f), letto(&due), b.tenuti.borrow().len()), ("versione nuova".into(), "2".into(), 1));
+}
+
+/// Qualcuno lo rinomina con la finestra aperta, e a volte ne mette un altro al suo posto: si tiene tutto ciò che c'è.
+#[test]
+fn rinominato_con_la_finestra_aperta() {
+    for un_altro in [false, true] {
+        let mut b = Banco::nuovo();
+        let (f, due) = (b.doc("a", "vecchio"), b.doc("due", "2"));
+        let di_lato = b.base.join(r"documenti\a.bak");
+        let li = di_lato.clone();
+        b.lenta_davvero(move |p, _| {
+            let (p, li) = (p.to_path_buf(), li.clone());
+            vec![zitta(), Box::new(move || {
+                fs::rename(&p, li).unwrap();
+                if un_altro {
+                    fs::write(p, "nuovo").unwrap();
+                }
+                Err(RecvTimeoutError::Timeout)
+            })]
+        });
+        let atteso = no_ed_e_in(0, Motivo::SenzaRisposta, &di_lato, Some("vecchio"));
+        assert_eq!(b.esegui(&b.installer(&[&f, &due])), (vec![comincio(0), atteso], false));
+        assert!(b.aspettato() < Duration::from_secs(5) && b.chiamate.get() == 1);
+        assert!(e_tenuto(&di_lato) && f.exists() == un_altro && (!un_altro || e_tenuto(&f)));
+        assert_eq!((letto(&di_lato), b.tenuti.borrow().len(), due.exists()), ("vecchio".into(), 1 + usize::from(un_altro), true));
+    }
+}
+
+/// Il caso normale: è già nel Cestino, la shell sta finendo, e un programma ne crea subito un altro con quel nome. Non è una
+/// rinomina: si aspetta la shell, e il lotto va avanti.
+#[test]
+fn nel_cestino_e_un_altro_con_quel_nome() {
+    let mut b = Banco::nuovo();
+    let (f, due) = (b.doc("a", "vecchio"), b.doc("due", "2"));
+    let (p, p_due) = (prova(&f), prova(&due));
+    b.lenta_davvero(|p, c| {
+        let (p, dove) = (p.to_path_buf(), c.join(format!("$R{}", p.file_name().unwrap().to_str().unwrap())));
+        let ora = dove.clone();
+        vec![
+            Box::new(move || {
+                fs::rename(&p, ora).unwrap();
+                fs::write(p, "nato adesso").unwrap();
+                Err(RecvTimeoutError::Timeout)
+            }),
+            zitta(),
+            zitta(),
+            Box::new(move || Ok(Ok(dove))),
+        ]
+    });
+    let qui = |n: &str| b.base.join("cestino-finto").join(n);
+    assert_eq!(b.fai(&b.installer(&[&f, &due])), [comincio(0), fatto(0, &qui("$Ra"), &p), comincio(1), fatto(1, &qui("$Rdue"), &p_due)]);
+    assert_eq!((letto(&f), b.tenuti.borrow().len(), b.chiamate.get()), ("nato adesso".into(), 0, 2));
+}
+
+/// In movimento, e non si sa dove: si aspetta la shell.
+#[test]
+fn non_si_sa_dove_con_la_finestra_aperta() {
+    let mut b = Banco::nuovo();
+    let f = b.doc("a", "x");
+    let p = prova(&f);
+    let strano = PathBuf::from(format!(r"\\?\{}", testo(&b.base.join("strano."))));
+    b.lenta_davvero(move |p, c| {
+        let (p, strano, dove) = (p.to_path_buf(), strano.clone(), c.join("$Ra"));
+        let li = strano.clone();
+        vec![
+            Box::new(move || {
+                fs::rename(p, li).unwrap();
+                Err(RecvTimeoutError::Timeout)
+            }),
+            zitta(),
+            Box::new(move || {
+                fs::rename(strano, &dove).unwrap();
+                Ok(Ok(dove))
+            }),
+        ]
+    });
+    assert_eq!(b.fai(&b.installer(&[&f])), [comincio(0), fatto(0, &b.base.join(r"cestino-finto\$Ra"), &p)]);
+    assert!(b.tenuti.borrow().is_empty());
+}
+
+/// La shell risponde nell'istante in cui si sta tenendo ciò che c'è: vale ciò che dice, e non si riprova comunque.
+#[test]
+fn risponde_mentre_si_tiene() {
+    for (risposta, motivo) in [
+        // Lo ha eliminato lei, e un programma ne ha creato subito un altro: «cambiato» sarebbe falso.
+        (Motivo::EliminatoPerSempre.into(), Motivo::EliminatoPerSempre),
+        (Motivo::SenzaRisposta.into(), Motivo::Cambiato),
+        (Fallita { motivo: Motivo::Cambiato, veto: true }, Motivo::Cambiato),
+    ] {
+        let mut b = Banco::nuovo();
+        let (f, due) = (b.doc("a", "vecchio"), b.doc("due", "2"));
+        b.lenta_davvero(move |p, _| {
+            let p = p.to_path_buf();
+            vec![
+                Box::new(move || {
+                    fs::remove_file(&p).unwrap();
+                    fs::write(p, "nuovo").unwrap();
+                    Err(RecvTimeoutError::Timeout)
+                }),
+                Box::new(move || Ok(Err(risposta))),
+            ]
+        });
+        assert_eq!(b.esegui(&b.installer(&[&f, &due])), (vec![comincio(0), no(0, motivo)], false));
+        assert!(e_tenuto(&f) && due.exists() && b.chiamate.get() == 1);
+    }
+}
+
+/// Uno dei due non si riesce a tenere: un programma lo ha aperto per sé. Si riprova finché non lo lascia, anche oltre la
+/// scadenza, e intanto l'altro è già tenuto.
+#[test]
+fn si_riprova_a_tenere() {
+    for occupato in ["a", "a.bak"] {
+        let mut b = Banco::nuovo();
+        let f = b.doc("a", "vecchio");
+        let di_lato = b.base.join(r"documenti\a.bak");
+        let (li, chi) = (di_lato.clone(), b.base.join("documenti").join(occupato));
+        b.lenta(move |p, _| {
+            let (p, li, chi) = (p.to_path_buf(), li.clone(), chi.clone());
+            let per_se: Rc<RefCell<Option<File>>> = Rc::default();
+            let lascia = per_se.clone();
+            let p2 = p.clone();
+            vec![
+                Box::new(move || {
+                    fs::rename(&p, li).unwrap();
+                    fs::write(&p, "nuovo").unwrap();
+                    *per_se.borrow_mut() = Some(apri(&chi, DELETE.0, (FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE).0, 0).unwrap());
+                    Err(RecvTimeoutError::Timeout)
+                }),
+                zitta(),
+                zitta(),
+                Box::new(move || {
+                    assert_eq!(e_tenuto(&p2), occupato == "a.bak");
+                    lascia.take();
+                    Err(RecvTimeoutError::Timeout)
+                }),
+            ]
+        });
+        assert_eq!(b.esegui(&b.installer(&[&f])), (vec![comincio(0), no_ed_e_in(0, Motivo::SenzaRisposta, &di_lato, Some("vecchio"))], false));
+        assert!(e_tenuto(&f) && e_tenuto(&di_lato) && b.tenuti.borrow().len() == 2 && b.attese.borrow().len() >= 4);
+    }
+}
+
+/// Un panico mentre la shell può essere ancora ferma: il processo lo sa, e si termina invece di uscire.
+#[test]
+fn panico_con_la_shell_ferma() {
+    let mut b = Banco::nuovo();
+    let f = b.doc("a", "x");
+    b.lenta(|_, _| vec![]);
+    b.a.tieni = Box::new(|_| panic!("inventato"));
+    let o = b.installer(&[&f]);
+    let smesso = b.col_canale(&mut b.uscita.clone(), |c| {
+        assert!(catch_unwind(AssertUnwindSafe(|| crate::azioni::esegui(&o, &b.a, c))).is_err());
+        c.smesso()
+    });
+    assert!(smesso);
 }
 
 /// Uno stdout che, a ogni esito, guarda che nella ricevuta ci sia già.
@@ -1106,11 +1340,13 @@ impl Write for DopoLaRicevuta {
 fn shell_che_non_risponde() {
     let mut b = Banco::nuovo();
     let (uno, due) = (b.doc("uno", "1"), b.doc("due", "2"));
-    b.lenta(|_, _| vec![]);
+    b.lenta_davvero(|_, _| vec![]);
     let mut dove = DopoLaRicevuta(b.uscita.clone(), b.ricevuta.clone(), 0);
     let detto = b.esegui_su(&b.installer(&[&uno, &due]), &mut dove);
     assert_eq!((detto, dove.2), ((vec![comincio(0), no(0, Motivo::SenzaRisposta)], false), 1));
-    assert_eq!((b.chiamate.get(), b.attese.borrow()[0], b.tenuti.borrow().len()), (1, Duration::from_secs(120), 1));
+    assert_eq!((b.chiamate.get(), b.aspettato(), b.tenuti.borrow().len()), (1, Duration::from_secs(120), 1));
+    // Fra un'occhiata e l'altra passa poco.
+    assert!(b.attese.borrow().iter().all(|a| *a <= Duration::from_millis(250)));
     // Il «Sì» premuto adesso: chi elimina o sposta deve poterlo aprire, e non può.
     assert!(fs::remove_file(&uno).is_err() && fs::rename(&uno, uno.with_extension("x")).is_err());
     assert!(apri(&uno, DELETE.0, (FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE).0, 0).is_err());
@@ -1202,7 +1438,7 @@ fn gia_eliminato_allo_scadere() {
     }
 }
 
-/// Al suo posto c'è un altro file: non è lui che si tiene, e non si dice che è rimasto.
+/// Al suo posto c'è un altro file: si tengono tutti e due, e non si dice che è rimasto.
 #[test]
 fn alla_scadenza_c_e_un_altro_file() {
     let mut b = Banco::nuovo();
@@ -1222,7 +1458,7 @@ fn alla_scadenza_c_e_un_altro_file() {
         ]
     });
     assert_eq!(b.esegui(&b.installer(&[&f])), (vec![comincio(0), no_ed_e_in(0, Motivo::SenzaRisposta, &di_lato, Some("vecchio"))], false));
-    assert_eq!((letto(&f), b.tenuti.borrow().len()), ("nuovo".into(), 0));
+    assert_eq!((letto(&f), b.tenuti.borrow().len()), ("nuovo".into(), 2));
 }
 
 /// Il thread della shell è finito senza rispondere: non si sa, e ci si ferma.
@@ -1291,8 +1527,8 @@ fn segui_il_processo(nome: &str, b: &Banco, mut o: Ordine) -> Vec<EventoAzione> 
     fs::create_dir(&dati).unwrap();
     let Ordine::Cestina { lotto, .. } = &mut o else { unreachable!() };
     lotto.perimetro.dati = testo(&dati);
-    let con_tubo = std::process::Stdio::piped;
-    let mut figlio = std::process::Command::new(std::env::current_exe().unwrap())
+    let con_tubo = Stdio::piped;
+    let mut figlio = Command::new(std::env::current_exe().unwrap())
         .args(["--exact", nome, "--nocapture"])
         .env(FERMO, &b.base)
         .stdin(con_tubo())
@@ -1341,6 +1577,44 @@ fn segui_il_processo(nome: &str, b: &Banco, mut o: Ordine) -> Vec<EventoAzione> 
     let scritte: Vec<_> = scritte.lines().filter_map(|r| ricevuta_da_riga(r).ok()).map(|r| r.evento).collect();
     assert_eq!(scritte, eventi[2..], "la ricevuta");
     eventi
+}
+
+/// Ciò che dice un processo di prova quando esce. Oltre `limite` lo termina, per maniglia, e dà `None`: con un thread della
+/// shell fermo può non uscire mai.
+fn uscita_entro(mut figlio: Child, limite: Duration) -> Option<Output> {
+    let fino = Instant::now() + limite;
+    // Scrivono poche righe: nei tubi ci stanno.
+    while figlio.try_wait().unwrap().is_none() {
+        if Instant::now() >= fino {
+            figlio.kill().unwrap();
+            figlio.wait().unwrap();
+            return None;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    Some(figlio.wait_with_output().unwrap())
+}
+
+/// Non è una prova: è un processo che ci mette molto più di quanto lo si aspetta.
+#[test]
+fn figlio_che_non_esce() {
+    if std::env::var_os(FERMO).is_some() {
+        std::thread::sleep(Duration::from_secs(20));
+    }
+}
+
+#[test]
+fn un_figlio_non_si_aspetta_per_sempre() {
+    let figlio = |fermo: bool| {
+        let mut c = Command::new(std::env::current_exe().unwrap());
+        c.args(["--exact", "prove::figlio_che_non_esce"]).stdout(Stdio::piped()).stderr(Stdio::piped());
+        if fermo {
+            c.env(FERMO, "1");
+        }
+        c.spawn().unwrap()
+    };
+    assert!(uscita_entro(figlio(true), Duration::from_secs(1)).is_none());
+    assert!(uscita_entro(figlio(false), Duration::from_secs(60)).is_some_and(|u| u.status.success()));
 }
 
 /// Non è una prova: è il processo delle azioni con una shell finta che non risponde mai.
@@ -1864,13 +2138,13 @@ fn rimetti_solo_cio_che_era() {
 mod gira {
     use super::*;
     use crate::cestino::{Letture, LettureVere, Ramo, BITBUCKET};
+    use crate::shell::CODICE;
     use std::sync::{Mutex, MutexGuard};
     use windows::Win32::Foundation::{ERROR_FILE_NOT_FOUND, ERROR_SUCCESS};
     use windows::Win32::System::Registry::{
         RegCloseKey, RegCreateKeyExW, RegDeleteKeyW, RegDeleteValueW, RegSetValueExW, HKEY, HKEY_CURRENT_USER, KEY_SET_VALUE, REG_CREATED_NEW_KEY,
         REG_DWORD, REG_OPTION_NON_VOLATILE,
     };
-    use windows_core::HSTRING;
 
     const FIGLIO: &str = "AZIONI_PROVA_SHELL";
 
@@ -1982,7 +2256,8 @@ mod gira {
         esito.as_ref().map_or_else(|e| format!("{:?}", e.motivo), |_| "Ok".to_owned())
     }
 
-    /// La shell vera da sola, senza i controlli prima. Col veto intero non deve mai fermarsi a chiedere.
+    /// La shell vera da sola, senza i controlli prima. Col veto intero non deve mai fermarsi a chiedere. Solo in un altro
+    /// processo: se si fermasse, questo potrebbe non uscire più.
     fn da_sola(p: &Path, atteso: &Atteso) -> Esito {
         ShellVera::nuova().cestina(p, atteso).entro(Duration::from_secs(60)).expect("la shell non risponde")
     }
@@ -1996,11 +2271,11 @@ mod gira {
         let prima = prova(&f);
         let (unita, resto) = f.to_str().unwrap().split_once(":\\").unwrap();
         let in_rete = PathBuf::from(format!(r"\\localhost\{unita}$\{resto}"));
-        let atteso = Atteso::adesso(&in_rete).expect("NON GIRA: la condivisione di prova non c'è");
-        let esito = da_sola(&in_rete, &atteso);
-        di(&format!("SENZA CESTINO: {}", detto(&esito)));
+        assert!(Atteso::adesso(&in_rete).is_some(), "NON GIRA: la condivisione di prova non c'è");
+        let esito = in_un_altro_processo(&in_rete);
+        di(&format!("SENZA CESTINO: {esito}"));
         assert!(f.exists(), "il file non c'è più");
-        assert_eq!((detto(&esito), prova(&f)), ("SenzaCestino".to_owned(), prima));
+        assert_eq!((esito, prova(&f)), ("SenzaCestino".to_owned(), prima));
     }
 
     /// Un numero del registro cambiato per una prova: quando esce rimette ciò che c'era, anche se la prova fallisce.
@@ -2075,13 +2350,20 @@ mod gira {
     }
 
     fn in_un_altro_processo(p: &Path) -> String {
-        let esito = std::process::Command::new(std::env::current_exe().unwrap())
+        let figlio = Command::new(std::env::current_exe().unwrap())
             .args(["--exact", "prove::gira::figlio", "--nocapture"])
             .env(FIGLIO, p)
-            .output()
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
             .unwrap();
-        assert!(esito.status.success());
-        esito_in(&String::from_utf8_lossy(&esito.stderr)).expect("il figlio non ha detto niente")
+        // Più di quanto aspetta `da_sola`.
+        let esito = uscita_entro(figlio, Duration::from_secs(90)).expect("il processo con la shell non esce");
+        let errori = String::from_utf8_lossy(&esito.stderr);
+        errori.lines().filter(|r| r.starts_with(CODICE)).for_each(di);
+        assert!(esito.status.success(), "{errori}");
+        esito_in(&errori).expect("il figlio non ha detto niente")
     }
 
     /// Con un'impostazione del Cestino che farebbe eliminare: i controlli prima rifiutano, e il veto della shell da sola anche, per

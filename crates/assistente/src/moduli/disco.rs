@@ -336,7 +336,7 @@ pub fn perche(m: Motivo) -> &'static str {
         Motivo::InUso => "Lo sta usando un altro programma: chiudilo e riprova.",
         Motivo::SenzaCestino => "Su questo disco il Cestino non c'è o è spento: non l'ho toccato.",
         Motivo::CestinoPieno => "Nel Cestino non c'è posto: svuotalo e riprova.",
-        Motivo::EliminatoPerSempre => "Windows l'ha eliminato invece di metterlo nel Cestino: non si può recuperare.",
+        Motivo::EliminatoPerSempre => "Non c'è più, e non è nel Cestino: non si può recuperare.",
         Motivo::EsisteGia => "Nella cartella d'arrivo c'è già un file con questo nome.",
         Motivo::AltroDisco => "La cartella d'arrivo è su un altro disco: non l'ho toccato.",
         Motivo::StessoFile => "Questo file ha più di un nome sul disco: non l'ho toccato.",

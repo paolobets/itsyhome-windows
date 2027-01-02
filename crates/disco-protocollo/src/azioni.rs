@@ -178,7 +178,8 @@ pub enum Motivo {
     StessoFile,
     /// Porta altri dati oltre al contenuto e al segno di Windows sui file scaricati: andrebbero persi senza dirlo.
     FlussiNascosti,
-    /// Windows si è fermato a chiedere e la risposta è stata no, o non è arrivata: il file è al suo posto.
+    /// Windows si è fermato a chiedere e la risposta è stata no, o non è arrivata. Il file è al suo posto, salvo che `ora_in` dica
+    /// dove lo ha spostato qualcun altro. Per gli altri file del lotto: non si sono toccati.
     SenzaRisposta,
     NonRiuscito,
 }

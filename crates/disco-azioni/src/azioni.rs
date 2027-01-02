@@ -12,7 +12,7 @@ use crate::cestino::{self, Detto};
 use crate::ciclo::{Attesa, Canale};
 use crate::controlli::{ancora_permesso, filo, prendi_da_rimettere, prendi_provato, si_riprende_da, Ambiente, Presa, Preso, Rifiuto};
 use crate::luogo::arrivo;
-use crate::shell::Mossa;
+use crate::shell::{Fallita, Mossa};
 use crate::sposta;
 
 /// Perché un file non si è mosso.
@@ -112,6 +112,10 @@ fn uno_per_volta<T>(voci: &[T], canale: &mut Canale<'_>, fai: &dyn Fn(&T, usize,
         if canale.smesso() {
             return false;
         }
+        // Agli altri Windows chiederebbe la stessa cosa.
+        if canale.detto_di_no() {
+            return canale.rifiuta_da(i + 1, voci.len(), Motivo::SenzaRisposta);
+        }
     }
     true
 }
@@ -133,16 +137,20 @@ fn cestina(a: &Ambiente, mut preso: Preso, i: usize, canale: &mut Canale<'_>, an
     (a.posto)(&p, preso.com_era.byte)?;
     // Per ultimo: finché si aspetta, il file non lo può muovere nessuno.
     preso.allenta()?;
-    let scaduta = Cell::new(false);
+    let (in_tempo, no) = (Cell::new(false), Cell::new(false));
+    let nel_cestino = |ora: &Path| cestino::nel_cestino(a, ora);
     let chiama = |preso: &Preso, atteso: &_| {
-        let detto = cestino::aspetta(&*a.shell.cestina(&p, atteso), a.attesa_shell, preso, &*a.tieni);
-        scaduta.set(!matches!(detto, Detto::InTempo(_)));
+        let detto = cestino::aspetta(&*a.shell.cestina(&p, atteso), a.attesa_shell, preso, &nel_cestino, &*a.tieni);
+        in_tempo.set(matches!(detto, Detto::InTempo(_)));
+        no.set(matches!(detto, Detto::InTempo(Err(Fallita { motivo: Motivo::SenzaRisposta, .. }))));
         detto
     };
-    let esito = cestino::con_la_shell(&mut preso, Mossa::Cestina, &chiama, &|ora| cestino::nel_cestino(a, ora));
-    if scaduta.get() {
-        // Comunque sia andata a questo file, la shell non risponde come deve: agli altri non si passa.
-        canale.smetti();
+    // Finché non risponde può essere ferma, anche se qui qualcosa va in panico. Se non risponde in tempo, comunque sia andata a
+    // questo file, agli altri non si passa.
+    canale.smetti();
+    let esito = cestino::con_la_shell(&mut preso, Mossa::Cestina, &chiama, &nel_cestino);
+    if in_tempo.get() {
+        canale.ha_risposto(no.get());
     }
     let ora = esito?;
     canale.mosso(i, &ora);

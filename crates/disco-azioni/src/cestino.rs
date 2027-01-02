@@ -10,6 +10,10 @@
 //! mano, aperto senza condividere l'eliminazione: un «Sì» in ritardo non lo può più eliminare. Se non si riesce a prenderlo la
 //! shell lo sta forse muovendo, e uscire la taglierebbe a metà: si continua ad aspettarla.
 //!
+//! **Intanto qualcuno può salvarlo o rinominarlo**: la shell lavora per nome, e un «Sì» eliminerebbe ciò che ha preso il suo
+//! posto, mai controllato. Lo si guarda ogni [`FRA_LE_PROVE`]; se è successo si tiene subito ciò che c'è con quel nome, e il
+//! nostro dov'è, e si esce come alla scadenza.
+//!
 //! Pagine ufficiali, lette il 30 e 31/12/2026 (https://learn.microsoft.com/en-us/…):
 //! - `SHQueryRecycleBinW` (windows/win32/api/shellapi/nf-shellapi-shqueryrecyclebinw): quanto contiene il Cestino di
 //!   un'unità.
@@ -29,6 +33,7 @@
 //!   barra finale nella domanda, e quanto è grande.
 
 use std::fs::File;
+use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::RecvTimeoutError;
 use std::time::Duration;
@@ -37,7 +42,7 @@ use disco::perimetro::componenti;
 use disco::sistema;
 use disco_protocollo::azioni::Motivo;
 use windows::Win32::Foundation::{ERROR_FILE_NOT_FOUND, ERROR_NO_MORE_ITEMS, ERROR_PATH_NOT_FOUND, ERROR_SUCCESS, GENERIC_READ};
-use windows::Win32::Storage::FileSystem::{GetDiskFreeSpaceExW, FILE_FLAG_OPEN_NO_RECALL, FILE_FLAG_OPEN_REPARSE_POINT, FILE_SHARE_READ, FILE_SHARE_WRITE};
+use windows::Win32::Storage::FileSystem::{GetDiskFreeSpaceExW, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_NO_RECALL, FILE_FLAG_OPEN_REPARSE_POINT, FILE_SHARE_READ, FILE_SHARE_WRITE};
 use windows::Win32::System::Registry::{RegCloseKey, RegEnumKeyExW, RegGetValueW, RegOpenKeyExW, HKEY, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, KEY_READ, RRF_RT_REG_DWORD};
 use windows::Win32::UI::Shell::{SHQueryRecycleBinW, SHQUERYRBINFO};
 use windows_core::{HSTRING, PWSTR};
@@ -53,8 +58,11 @@ const MB: u64 = 1 << 20;
 
 /// Quanto si aspetta la shell, a ogni chiamata per cestinare: il tempo di leggere la finestra di Windows e rispondere.
 pub(crate) const ATTESA_SHELL: Duration = Duration::from_secs(120);
-/// Scaduta, ogni quanto si riprova a riprendere il file.
+/// Mentre si aspetta la shell, ogni quanto si guarda il file; scaduta, ogni quanto si riprova a riprenderlo.
 const FRA_LE_PROVE: Duration = Duration::from_millis(200);
+/// Col file scambiato e tutto già tenuto, quanto si aspetta ancora la risposta: se la shell ha appena eliminato il nostro, e al
+/// suo posto ne è nato un altro, lo sta dicendo.
+const ULTIMA: Duration = Duration::from_secs(2);
 
 /// Non si è potuto sapere.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -206,44 +214,103 @@ pub(crate) enum Detto {
     InTempo(Esito),
     /// Dopo la scadenza, mentre non si riusciva a riprendere il file; o chi doveva rispondere non c'è più.
     Tardi(Esito),
-    /// Scaduta, e la shell può essere ancora ferma: il file è al suo posto, ed è tenuto.
-    Tenuto(Motivo),
+    /// La shell può essere ancora ferma, ma ciò che poteva eliminare è tenuto. Dice com'è il nostro.
+    Tenuto(Rifiuto),
 }
 
-/// Aspetta la shell al più `limite`. Poi vale ciò che arriva prima: il file ripreso, che va a `tieni` e non si lascia più fino
-/// all'uscita, o la risposta.
-pub(crate) fn aspetta(risposta: &dyn Risposta, limite: Duration, preso: &Preso, tieni: &dyn Fn(File)) -> Detto {
-    let nessuno = || Detto::Tardi(Err(Motivo::NonRiuscito.into()));
-    match risposta.entro(limite) {
-        Ok(esito) => return Detto::InTempo(esito),
-        Err(RecvTimeoutError::Disconnected) => return nessuno(),
-        Err(RecvTimeoutError::Timeout) => {}
-    }
-    loop {
-        if let Some(file) = riprendi(preso) {
-            tieni(file);
-            // Può aver risposto proprio adesso: se l'abbiamo fermata noi si sa di più.
-            return Detto::Tenuto(match risposta.entro(Duration::ZERO) {
-                Ok(Err(Fallita { motivo, veto: true })) => motivo,
-                _ => Motivo::SenzaRisposta,
-            });
-        }
-        match risposta.entro(FRA_LE_PROVE) {
-            Ok(esito) => return Detto::Tardi(esito),
-            Err(RecvTimeoutError::Disconnected) => return nessuno(),
-            Err(RecvTimeoutError::Timeout) => {}
-        }
-    }
+/// Dov'è finito il nostro file, se non ce l'ha portato la shell.
+enum Scambiato {
+    /// Non c'è più, e con quel nome ce n'è un altro: un programma ha salvato.
+    Sostituito,
+    /// Rinominato o spostato, e non nel Cestino.
+    Altrove(PathBuf),
 }
 
-/// Riapre il file in modo che nessuno lo possa eliminare né spostare, e controlla che sia ancora lui, al suo posto. Scriverlo
-/// invece si può: qui non conta, e chi lo sta già scrivendo impedirebbe di riprenderlo. Se la shell lo ha già aperto per
-/// muoverlo non riesce.
-fn riprendi(preso: &Preso) -> Option<File> {
+/// `None` = è al suo posto, o nel Cestino, o non si sa: la shell può starlo muovendo.
+fn scambiato(preso: &Preso, nel_cestino: &dyn Fn(&Path) -> bool) -> Option<Scambiato> {
     let era = &preso.com_era.percorso;
-    let condivide = FILE_SHARE_READ.0 | FILE_SHARE_WRITE.0;
-    let file = apri(era, GENERIC_READ.0, condivide, (FILE_FLAG_OPEN_NO_RECALL | FILE_FLAG_OPEN_REPARSE_POINT).0).ok()?;
-    let lui = sistema::identita(&file) == Some(preso.stato.identita) && !eliminato(&file) && dove_sta(&file).as_ref() == Some(era);
+    if eliminato(&preso.filo) {
+        return un_altro_in(era, preso.stato.identita).then_some(Scambiato::Sostituito);
+    }
+    dove_sta(&preso.filo).filter(|ora| ora != era && !nel_cestino(ora)).map(Scambiato::Altrove)
+}
+
+fn chi_c_e(p: &Path) -> Option<(u64, u64)> {
+    filo(p).ok().and_then(|f| sistema::identita(&f))
+}
+
+fn un_altro_in(p: &Path, nostro: (u64, u64)) -> bool {
+    chi_c_e(p).is_some_and(|i| i != nostro)
+}
+
+/// Aspetta la shell al più `limite`, e meno se intanto il file è stato [`scambiato`]. Poi vale ciò che arriva prima: ciò che si è
+/// ripreso, che va a `tieni` e non si lascia più fino all'uscita, o la risposta.
+pub(crate) fn aspetta(risposta: &dyn Risposta, limite: Duration, preso: &Preso, nel_cestino: &dyn Fn(&Path) -> bool, tieni: &dyn Fn(File)) -> Detto {
+    let nessuno = || Detto::Tardi(Err(Motivo::NonRiuscito.into()));
+    let era = &preso.com_era.percorso;
+    let mut resta = limite;
+    let mut scaduta = false;
+    // Ciò che c'è al posto del nostro, già tenuto mentre si prova a tenere anche il nostro.
+    let mut al_suo_posto = None;
+    loop {
+        let quanto = if scaduta { FRA_LE_PROVE } else { resta.min(FRA_LE_PROVE) };
+        match risposta.entro(quanto) {
+            Ok(esito) if scaduta => return Detto::Tardi(esito),
+            Ok(esito) => return Detto::InTempo(esito),
+            Err(RecvTimeoutError::Disconnected) => return nessuno(),
+            Err(RecvTimeoutError::Timeout) => resta = resta.saturating_sub(quanto),
+        }
+        scaduta |= resta.is_zero();
+        let Some(come) = scambiato(preso, nel_cestino) else {
+            al_suo_posto = None;
+            if let Some(file) = scaduta.then(|| riprendi(preso, era)).flatten() {
+                tieni(file);
+                // Può aver risposto proprio adesso: se l'abbiamo fermata noi si sa di più.
+                return Detto::Tenuto(match risposta.entro(Duration::ZERO) {
+                    Ok(Err(Fallita { motivo, veto: true })) => motivo.into(),
+                    _ => Motivo::SenzaRisposta.into(),
+                });
+            }
+            continue;
+        };
+        if al_suo_posto.is_none() {
+            al_suo_posto = match fermo(era) {
+                Ok(file) => Some(file),
+                Err(e) if e.kind() == io::ErrorKind::NotFound => None,
+                Err(_) => continue,
+            };
+        }
+        let nostro = match &come {
+            // Era un altro, e non c'è più nemmeno lui.
+            Scambiato::Sostituito if al_suo_posto.is_none() => continue,
+            Scambiato::Sostituito => None,
+            Scambiato::Altrove(ora) => match riprendi(preso, ora) {
+                Some(file) => Some(file),
+                None => continue,
+            },
+        };
+        al_suo_posto.into_iter().chain(nostro).for_each(tieni);
+        return match risposta.entro(ULTIMA) {
+            Ok(esito) => Detto::Tardi(esito),
+            Err(_) => Detto::Tenuto(match come {
+                Scambiato::Sostituito => Motivo::Cambiato.into(),
+                Scambiato::Altrove(_) => rifiuto(&preso.filo, era, Motivo::SenzaRisposta),
+            }),
+        };
+    }
+}
+
+/// Apre ciò che ha quel nome, anche una cartella, in modo che nessuno lo possa eliminare né spostare. Scriverlo invece si può:
+/// qui non conta, e chi lo sta già scrivendo impedirebbe di tenerlo.
+fn fermo(p: &Path) -> io::Result<File> {
+    let opzioni = FILE_FLAG_OPEN_NO_RECALL | FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_BACKUP_SEMANTICS;
+    apri(p, GENERIC_READ.0, FILE_SHARE_READ.0 | FILE_SHARE_WRITE.0, opzioni.0)
+}
+
+/// Il nostro file, [`fermo`], se è ancora lui e sta in `dove`. Se la shell lo ha già aperto per muoverlo non riesce.
+fn riprendi(preso: &Preso, dove: &Path) -> Option<File> {
+    let file = fermo(dove).ok()?;
+    let lui = sistema::identita(&file) == Some(preso.stato.identita) && !eliminato(&file) && dove_sta(&file).as_deref() == Some(dove);
     lui.then_some(file)
 }
 
@@ -267,10 +334,9 @@ pub(crate) fn con_la_shell(
     }
     let esito = match detto {
         Detto::InTempo(esito) | Detto::Tardi(esito) => esito,
-        // È in mano, al suo posto: non c'è altro da guardare.
-        Detto::Tenuto(motivo) => return Err(motivo.into()),
+        // È in mano: non c'è altro da guardare.
+        Detto::Tenuto(rifiuto) => return Err(rifiuto),
     };
-    let chi_c_e = |p: &Path| filo(p).ok().and_then(|f| sistema::identita(&f));
     // Prima il nostro file, e poi il racconto: la shell può indicarne un altro. Il nome deve portare proprio a lui.
     let ora = dove_sta(&preso.filo).filter(|_| !eliminato(&preso.filo));
     if let Some(ora) = ora.as_ref().filter(|ora| **ora != era && arrivato(ora) && chi_c_e(ora) == Some(atteso.identita)) {
@@ -289,9 +355,10 @@ pub(crate) fn con_la_shell(
             return Err(altrove(&f, dove.clone(), Motivo::Cambiato));
         }
     }
-    // Fermata da noi, e con quel nome c'è un altro file: il nostro lo ha eliminato chi ha messo l'altro.
-    let vietata = matches!(esito, Err(Fallita { veto: true, .. }));
-    if vietata && eliminato(&preso.filo) && chi_c_e(&era).is_some_and(|i| i != atteso.identita) {
+    // Fermata da noi o dalla persona, e con quel nome c'è un altro file: il nostro lo ha eliminato chi ha messo l'altro. Se non
+    // c'è niente no: qualche codice del «No» è ambiguo, e sulla sola parola della shell un'eliminazione non si scarta.
+    let fermata = matches!(esito, Err(Fallita { veto: true, .. } | Fallita { motivo: Motivo::SenzaRisposta, .. }));
+    if fermata && eliminato(&preso.filo) && un_altro_in(&era, atteso.identita) {
         return Err(Motivo::Cambiato.into());
     }
     // Se la shell dice di aver eliminato, qui ha eliminato davvero qualcosa: il motivo resta quello, anche se il nostro c'è.
