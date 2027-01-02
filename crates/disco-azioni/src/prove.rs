@@ -28,7 +28,7 @@ use crate::ciclo::{da_solo, fino_all_uscita, Canale};
 use crate::cestino::{riguarda, ATTESA_SHELL};
 use crate::controlli::{apri, dove_sta, prendi_provato, riapri, volume_del, Ambiente, Presa, Sempre};
 use crate::luogo::{altre_appdata, Luoghi};
-use crate::shell::{vieta, Atteso, Esito, Fallita, Mossa, Risposta, Shell, ShellVera};
+use crate::shell::{vieta, Atteso, Esito, Fallita, Mossa, Risposta, Shell, ShellVera, CODICE};
 use crate::sposta::rinomina;
 use windows::Win32::Foundation::GENERIC_READ;
 use windows::Win32::Storage::FileSystem::{ReplaceFileW, DELETE, FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE};
@@ -1565,11 +1565,13 @@ fn segui_il_processo(nome: &str, b: &Banco, mut o: Ordine) -> Vec<EventoAzione> 
             Err(RecvTimeoutError::Timeout) => {
                 // Per maniglia: solo quel processo.
                 let _ = figlio.kill();
+                ripeti_i_codici(&figlio.wait_with_output().unwrap());
                 panic!("il processo non esce da solo: {eventi:?}");
             }
         }
     }
     let fine = figlio.wait_with_output().unwrap();
+    ripeti_i_codici(&fine);
     chi_legge.join().unwrap();
     let errori = String::from_utf8_lossy(&fine.stderr).into_owned();
     assert!(fine.status.success() && !errori.contains(ANCORA_VIVO), "{:?} {errori}", fine.status);
@@ -1577,6 +1579,13 @@ fn segui_il_processo(nome: &str, b: &Banco, mut o: Ordine) -> Vec<EventoAzione> 
     let scritte: Vec<_> = scritte.lines().filter_map(|r| ricevuta_da_riga(r).ok()).map(|r| r.evento).collect();
     assert_eq!(scritte, eventi[2..], "la ricevuta");
     eventi
+}
+
+/// Che cosa ha risposto la shell vera a un processo di prova: se no resterebbe nel suo stderr.
+fn ripeti_i_codici(fine: &Output) {
+    for riga in String::from_utf8_lossy(&fine.stderr).lines().filter(|r| r.starts_with(CODICE)) {
+        let _ = io::stderr().write_all(format!("\n{riga}\n").as_bytes());
+    }
 }
 
 /// Ciò che dice un processo di prova quando esce. Oltre `limite` lo termina, per maniglia, e dà `None`: con un thread della
@@ -2138,7 +2147,6 @@ fn rimetti_solo_cio_che_era() {
 mod gira {
     use super::*;
     use crate::cestino::{Letture, LettureVere, Ramo, BITBUCKET};
-    use crate::shell::CODICE;
     use std::sync::{Mutex, MutexGuard};
     use windows::Win32::Foundation::{ERROR_FILE_NOT_FOUND, ERROR_SUCCESS};
     use windows::Win32::System::Registry::{
@@ -2361,7 +2369,7 @@ mod gira {
         // Più di quanto aspetta `da_sola`.
         let esito = uscita_entro(figlio, Duration::from_secs(90)).expect("il processo con la shell non esce");
         let errori = String::from_utf8_lossy(&esito.stderr);
-        errori.lines().filter(|r| r.starts_with(CODICE)).for_each(di);
+        ripeti_i_codici(&esito);
         assert!(esito.status.success(), "{errori}");
         esito_in(&errori).expect("il figlio non ha detto niente")
     }
