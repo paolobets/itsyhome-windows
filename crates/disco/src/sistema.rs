@@ -37,7 +37,8 @@
 //!   sincronizzata che contiene un file; la maniglia «only requires READ_ATTRIBUTES access», e «if the file is not
 //!   underneath a cloud files sync root, the API will fail». La pagina non dice con quale errore: è
 //!   `ERROR_CLOUD_FILE_NOT_UNDER_SYNC_ROOT`, 390 in `WinError.h`, visto il 30/12/2026 su una cartella temporanea
-//!   prima e dopo averla registrata come radice. C'è da Windows 10 1709.
+//!   prima e dopo averla registrata come radice. Dove il filtro del cloud non è attaccato al volume risponde invece
+//!   `ERROR_INVALID_FUNCTION`, 1 (GitHub Actions, 2/1/2027). C'è da Windows 10 1709.
 //! - `GetVolumeInformationW` (windows/win32/api/fileapi/nf-fileapi-getvolumeinformationw): il nome del file system,
 //!   «for example, the FAT file system or the NTFS file system»; del volume vuole la cartella d'inizio, e «a trailing
 //!   backslash is required». Quella di `GetVolumePathNameW` ce l'ha.
@@ -479,7 +480,9 @@ mod tests {
         let _ = io::stderr().write_all(format!("\n{cosa}\n").as_bytes());
     }
 
-    /// Che cosa risponde Windows qui, in chiaro: se non è 390, isola non sa e non tocca niente.
+    /// Che cosa risponde Windows qui, in chiaro: se non è 390, isola non sa e non tocca niente. Per ora si stampa e basta:
+    /// dipende dal filtro, e il 2/1/2027 su GitHub Actions, dove non è attaccato a nessun volume, è 1. La radice vera si prova
+    /// in `tests/filtro_cloud.rs`.
     #[cfg(windows)]
     #[test]
     fn cartella_normale_non_e_sincronizzata() {
@@ -487,52 +490,7 @@ mod tests {
         let risposta = risposta_sul_cloud(t.path()).unwrap();
         let detto = format!("CfGetSyncRootInfoByHandle su una cartella normale ({:?}): {risposta:#010x}, {}", file_system(t.path()), io::Error::from_raw_os_error(risposta));
         di(&format!("RISPOSTA: {detto}"));
-        assert_eq!(risposta, 0x8007_0186_u32 as i32, "attesa 0x80070186 (390, non sotto una radice). {detto}");
-        assert!(!sincronizzata(t.path()).unwrap());
-    }
-
-    /// `None` = saltata. Come `solo_su_github` di `aggiornamento`, che da qui non si può usare: le dipendenze sono chiuse.
-    #[cfg(windows)]
-    fn solo_su_github() -> Option<()> {
-        let gira = std::env::var_os("CI").is_some();
-        let che_cosa = if gira { "GIRA" } else { "SALTATO: gira solo su GitHub Actions (registra una radice nel sistema)" };
-        di(&format!("{che_cosa}: {}", std::thread::current().name().unwrap_or_default()));
-        gira.then_some(())
-    }
-
-    /// Una radice vera, registrata su una cartella temporanea e poi tolta. Cambia il sistema: mai sul PC di chi sviluppa.
-    #[cfg(windows)]
-    #[test]
-    fn radice_sincronizzata_vera() {
-        if solo_su_github().is_none() {
-            return;
-        }
-        use windows_sys::Win32::Storage::CloudFilters::*;
-        let t = tempfile::tempdir().unwrap();
-        let (radice, fuori) = (t.path().join("radice"), t.path().join("fuori"));
-        let sotto = radice.join("a").join("b");
-        fs::create_dir_all(&sotto).unwrap();
-        fs::create_dir(&fuori).unwrap();
-        let (nome, percorso) = (largo(Path::new("Prova inventata")).unwrap(), largo(&radice).unwrap());
-        // SAFETY: strutture di soli numeri e puntatori, per cui tutti zeri è un valore valido.
-        let (mut chi, mut come): (CF_SYNC_REGISTRATION, CF_SYNC_POLICIES) = unsafe { std::mem::zeroed() };
-        chi.StructSize = size_of::<CF_SYNC_REGISTRATION>() as u32;
-        (chi.ProviderName, chi.ProviderVersion) = (nome.as_ptr(), nome.as_ptr());
-        come.StructSize = size_of::<CF_SYNC_POLICIES>() as u32;
-        (come.Hydration.Primary, come.Population.Primary) = (CF_HYDRATION_POLICY_FULL, CF_POPULATION_POLICY_FULL);
-        // SAFETY: i testi finiscono con uno zero e, come le strutture, vivono per tutta la chiamata.
-        let registrata = unsafe { CfRegisterSyncRoot(percorso.as_ptr(), &chi, &come, CF_REGISTER_FLAG_NONE) };
-        // Se non si registra non si è provato niente: su GitHub Actions è un errore, non una prova riuscita.
-        assert_eq!(registrata, 0, "NON GIRA: CfRegisterSyncRoot {registrata:#x}");
-        let risposte = [&radice, &sotto, &fuori].map(|c| risposta_sul_cloud(c).map(|r| format!("{r:#010x}")));
-        di(&format!("RISPOSTA: radice, sotto e fuori: {risposte:?}"));
-        let viste = [&radice, &sotto, &fuori].map(|c| sincronizzata(c).ok());
-        // SAFETY: come sopra.
-        assert_eq!(unsafe { CfUnregisterSyncRoot(percorso.as_ptr()) }, 0);
-        assert_eq!(viste[..2], [Some(true); 2]);
-        // Fuori non è mai un sì. Che sia un no non si pretende: un Windows può anche non saperlo.
-        assert_ne!(viste[2], Some(true));
-        assert_ne!(sincronizzata(&sotto).ok(), Some(true));
+        assert_ne!(sincronizzata(t.path()).ok(), Some(true), "{detto}");
     }
 
     #[test]
