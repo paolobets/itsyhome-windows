@@ -2861,10 +2861,14 @@ pub(crate) mod tests {
     #[test]
     fn riacceso_aspetta_chi_lavorava() {
         let s = pronta();
+        // Anche il thread delle azioni chiede di Windows, quando comincia: dopo l'elenco l'ha già fatto.
+        s.fino(|n| matches!(n, Notizia::Azioni(_, NovitaAzioni::Elenco(_))));
         let prima = s.sistemi.load(Ordering::SeqCst);
         let fermo = blocca(&s.dischi_lenti);
         s.p.disco_impostato();
+        let chiesto = Instant::now();
         while s.sistemi.load(Ordering::SeqCst) == prima {
+            assert!(chiesto.elapsed() < LARGO, "il lavoro non è cominciato");
             std::thread::yield_now();
         }
         s.p.cambia_modulo_attivo(DISCO.id, false);
@@ -4688,6 +4692,10 @@ pub(crate) mod tests {
                     tempo(20);
                     s.fino_a_vuoto();
                 }
+            }
+            if matches!(s.stato(), Stato::Ferma(..)) {
+                // Il thread dei lavori può metterci più di quanto si è aspettato: risponde solo a chi chiede.
+                s.fino(|n| matches!(n, Notizia::Stato { .. }));
             }
             assert!(!matches!(s.stato(), Stato::Ferma(..)), "la richiesta è arrivata al thread dei lavori");
         }
