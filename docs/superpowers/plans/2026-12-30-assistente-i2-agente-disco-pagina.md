@@ -311,5 +311,7 @@ Dei paragrafi generici prima dell'elenco: tutto viene dalla configurazione, senz
 3. **Una cartella esclusa rinominata a giro in corso**, dentro una guardata, si legge fino a fine giro (`perimetro.rs`). Va chiuso prima che Claude riceva dei nomi.
 4. **`riavvia` in `aggiorna.rs`**: se Windows non avvia l'eseguibile entro circa 2 secondi isola resta chiusa. Insistere più a lungo, per esempio 30 secondi.
 5. **m12**: `servizi.rs` passa sempre `Some` per lo schermo intero, quindi una lettura non riuscita vale «no» invece di «non si sa».
+6. **M6 del Cestino**: `uno_solo` (`con_disco.rs`) aspetta senza limite il lavoro di prima. Se quello è fermo in una lettura del disco che non torna, la carta resta su «Leggo» e Impostazioni › Disco non risponde fino alla riapertura. Dire almeno nella carta che si aspetta.
+7. **M7 del Cestino**: l'avviso dello spazio si può perdere. Se Disco si spegne subito dopo che la storia è salvata, l'avviso risulta dato e torna solo il giorno dopo; la carta però mostra lo spazio appena si riaccende.
 
 Poi: O8 (permessi, cifratura, date), O18 (consegnare i gruppi appena pronti e, di un giro fermato, non buttare le proposte di prima), i minuti di O34, le impostazioni per parole di versione e ore, l'oplock di O31.
