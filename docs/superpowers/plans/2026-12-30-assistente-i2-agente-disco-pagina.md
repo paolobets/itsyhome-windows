@@ -306,7 +306,7 @@ Dei paragrafi generici prima dell'elenco: tutto viene dalla configurazione, senz
 
 ### Per I3
 **Si comincia da qui**, rilievi della revisione finale rinviati (R53). Nessuno mette file a rischio.
-1. **M3**: `scrivi_atomico` di `casa-core` prova la rinomina una volta sola. Se in quell'istante un antivirus tiene il file, l'avviso dello spazio slitta di un'ora. Riprovare per qualche decimo di secondo, come `leggi_riprovando`. È anche la causa probabile, non provata, della caduta vista una volta di `spazio_una_volta_al_giorno`.
+1. **M3**: `scrivi_atomico` di `casa-core` prova la rinomina una volta sola. Se in quell'istante un antivirus tiene il file, l'avviso dello spazio slitta di un'ora. Riprovare per qualche decimo di secondo, come `leggi_riprovando`. Non era la causa delle cadute di `spazio_una_volta_al_giorno`: lì due thread dei lavori scrivevano insieme, e riprovare non sarebbe bastato (corretto in `58685e0`).
 2. **M6**: il divieto di rete, tubi e altri programmi non copre `disco-azioni/src`. Applicare l'elenco `MAI`, con le eccezioni necessarie.
 3. **Una cartella esclusa rinominata a giro in corso**, dentro una guardata, si legge fino a fine giro (`perimetro.rs`). Va chiuso prima che Claude riceva dei nomi.
 4. **`riavvia` in `aggiorna.rs`**: se Windows non avvia l'eseguibile entro circa 2 secondi isola resta chiusa. Insistere più a lungo, per esempio 30 secondi.
