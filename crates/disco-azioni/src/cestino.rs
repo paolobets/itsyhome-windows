@@ -1,10 +1,10 @@
 //! Se nel Cestino c'è posto, e dov'è finito davvero un file dato alla shell.
 //!
-//! **Perché si guarda prima.** Nessuna pagina di Microsoft garantisce che la shell avvisi quando sta per eliminare per
-//! sempre (vedi `shell`), e a Cestino pieno Windows toglie per sempre i file più vecchi. Quindi si rifiuta se il Cestino è
-//! spento, se non se ne sa abbastanza, o se il file non ci sta insieme a ciò che contiene già. Ciò che si legge qui può
-//! solo far dire di no. Lo stesso conto si rifà dentro il veto della shell, un istante prima della mossa; se sbagliano tutti e
-//! due, Windows chiede alla persona invece di eliminare.
+//! **Perché si guarda prima.** Microsoft dice che con `FOF_WANTNUKEWARNING` la shell avvisa quando sta per eliminare per
+//! sempre (vedi `shell`), ma è una finestra, e chi risponde può dire di sì. E a Cestino pieno Windows toglie per
+//! sempre i file più vecchi. Quindi si rifiuta se il Cestino è spento, se non se ne sa abbastanza, o se il file non ci sta
+//! insieme a ciò che contiene già. Ciò che si legge qui può solo far dire di no. Lo stesso conto si rifà dentro il veto della
+//! shell, un istante prima della mossa; se sbagliano tutti e due, Windows chiede alla persona invece di eliminare.
 //!
 //! **Quella finestra può restare aperta per sempre**: la shell si aspetta al più [`ATTESA_SHELL`]. Poi si esce solo col file in
 //! mano, aperto senza condividere l'eliminazione: un «Sì» in ritardo non lo può più eliminare. Se non si riesce a prenderlo la

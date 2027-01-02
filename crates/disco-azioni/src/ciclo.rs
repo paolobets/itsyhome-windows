@@ -9,7 +9,8 @@
 //!
 //! **Uscire con la shell ancora ferma.** `ExitProcess`, che è ciò che fa `std::process::exit`, può bloccarsi: «if you
 //! do not know the state of all threads in your process, it is better to call TerminateProcess than ExitProcess»
-//! (https://learn.microsoft.com/en-us/windows/win32/api/processthreadsapi/nf-processthreadsapi-exitprocess, letta il 2/1/2027).
+//! (https://learn.microsoft.com/en-us/windows/win32/api/processthreadsapi/nf-processthreadsapi-exitprocess, e accanto
+//! nf-processthreadsapi-terminateprocess, lette il 2/1/2027).
 //! Quindi dopo quella scadenza il processo termina sé stesso, e con lui la finestra: ricevuta e stdout sono già scritti.
 //!
 //! Finché lavora tiene un suo file di blocco nella cartella dei dati di isola: se isola si chiude e si riapre, sa che c'è
