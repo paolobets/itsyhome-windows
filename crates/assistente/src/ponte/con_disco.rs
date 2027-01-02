@@ -108,6 +108,8 @@ pub struct Mezzi {
     pub avviatore: Arc<dyn Avviatore>,
     pub turno: Turno,
     pub posto: PostoComune,
+    /// Lo tiene il thread dei lavori finché vive: due insieme scriverebbero gli stessi file.
+    pub uno_solo: Mutex<()>,
     /// In secondi Unix.
     pub adesso: Box<dyn Fn() -> i64 + Send + Sync>,
     /// Corrente e memoria libera, solo quando servono.
@@ -130,6 +132,7 @@ impl Mezzi {
             avviatore: Arc::new(QuestoProgramma),
             turno: processi::turno(),
             posto: posto(),
+            uno_solo: Mutex::default(),
             adesso: Box::new(adesso_unix),
             pc: Box::new(|| (risorse::a_corrente(), risorse::ram_libera())),
             esplora: crate::sistema::esplora::mostra,
@@ -707,7 +710,10 @@ impl Lavorante {
     }
 
     fn lavora(mut self, lavori: &Receiver<Lavoro>) {
-        if self.comincia() {
+        // Quello di prima, spento, può avere ancora un lavoro in mano: si legge solo ciò che ha finito di scrivere.
+        let m = self.m.clone();
+        let _solo = blocca(&m.uno_solo);
+        if self.vivo() && self.comincia() {
             for lavoro in lavori {
                 if !self.vivo() {
                     break;
@@ -2404,6 +2410,7 @@ pub(crate) mod tests {
             avviatore: avviatore(&finti),
             turno: turno.clone(),
             posto: posto.clone(),
+            uno_solo: Mutex::default(),
             adesso: Box::new(move || o.load(Ordering::SeqCst)),
             pc: Box::new(|| (Some(true), Some(8 * GB))),
             esplora: |p| {
@@ -2847,6 +2854,27 @@ pub(crate) mod tests {
         s.passano(GIORNO);
         guarda(&s);
         assert_eq!(toast(), prima + 2);
+    }
+
+    /// Spento e riacceso mentre un lavoro è a metà: chi viene dopo non legge e non scrive finché quello di prima non ha finito.
+    /// Insieme userebbero gli stessi file, e uno dei due perderebbe ciò che scrive.
+    #[test]
+    fn riacceso_aspetta_chi_lavorava() {
+        let s = pronta();
+        let prima = s.sistemi.load(Ordering::SeqCst);
+        let fermo = blocca(&s.dischi_lenti);
+        s.p.disco_impostato();
+        while s.sistemi.load(Ordering::SeqCst) == prima {
+            std::thread::yield_now();
+        }
+        s.p.cambia_modulo_attivo(DISCO.id, false);
+        s.p.cambia_modulo_attivo(DISCO.id, true);
+        s.fino_a_vuoto();
+        assert_eq!((s.sistemi.load(Ordering::SeqCst), s.stato()), (prima + 1, Stato::Leggo), "lavorano in due");
+        drop(fermo);
+        while s.stato() != Stato::Pronta {
+            s.fino(|n| matches!(n, Notizia::Stato { .. }));
+        }
     }
 
     /// Né nomi né percorsi nelle voci, nella carta e nella ricerca; e nessun pulsante che approvi.
