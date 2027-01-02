@@ -938,6 +938,12 @@ In breve: il nono modulo, Disco. Guarda le cartelle che scegli tu, propone che c
 - [ ] «No» e «Più tardi» su una proposta: al controllo dopo non torna.
 - [ ] Usare il PC mentre controlla: si sospende da solo appena muovi il mouse, se era partito da solo.
 
+**B2. La finestra di Windows sul Cestino** (mai vista finora: da fare insieme, **su un file inventato**)
+Compare solo se i due controlli di isola sul Cestino sbagliano, quindi con isola di solito non si riesce a farla uscire. Si guarda con un programma di prova preparato apposta, mai su un file vero.
+- [ ] Che cosa dice la finestra, e se si capisce che «Sì» elimina per sempre. Compare davanti alle altre o resta dietro?
+- [ ] «No» lascia il file dov'è, identico, e **non compare una seconda finestra**. Lo stesso chiudendola con la X.
+- [ ] Senza rispondere per due minuti la finestra sparisce da sola, il file è ancora lì e la pagina dice «Windows si è fermato a chiedere, o non ha risposto: il file è rimasto dov'è.»
+
 **C. OneDrive vero** (mai provato con cartelle vere)
 - [ ] Una cartella di OneDrive fra quelle guardate: le copie lì si vedono come «nel cloud» e non si possono scegliere per il Cestino.
 - [ ] I file con la nuvoletta restano con la nuvoletta: niente si scarica.
@@ -960,6 +966,7 @@ In breve: il nono modulo, Disco. Guarda le cartelle che scegli tu, propone che c
 
 ### Da sapere
 - **Ubuntu, macOS, Cestino vero e catena intera si vedono solo dopo il push**, su GitHub Actions. Sul PC di sviluppo queste prove si saltano. **Disco non si rilascia finché non sono verdi.**
+- **Contro l'eliminazione per sempre le difese sono tre**: il controllo del Cestino prima, lo stesso controllo un istante prima della mossa, e l'avviso di Windows. Il vecchio secondo controllo da solo non bastava: su GitHub, con un Cestino troppo piccolo per il file, Windows lo eliminava lo stesso.
 - **Che cosa fa oggi**: installer di programmi già installati e doppioni nel Cestino, scaricati spostati per categoria, versioni solo mostrate. I file grandi e fermi, gli altri dischi, la rete e Claude arrivano dopo.
 - **Le proposte non si salvano**: riaperta isola la carta dice «Ancora da controllare» fino al controllo dopo.
 - **Dei doppioni si confronta il contenuto**, non i permessi, la cifratura di Windows o le date: la copia che resta può averli diversi.
@@ -1002,5 +1009,6 @@ Tra parentesi il costo se è sbagliata.
 - **I pulsanti in alto nella pagina rispondono subito**, senza il controllo «hai visto proprio questo?» dei sì: nessuno di loro sposta o elimina (costo: si può fermare un ordine che si voleva tenere, e va ridato).
 - **La prima accensione nelle Impostazioni** (costo: una vista in più nel pannello).
 - **Niente comincia senza «Comincia»**, nemmeno dopo aver ripreso le impostazioni di prima (costo: una schermata in più in un caso raro).
+- **Se Windows non risponde, due minuti e poi isola lascia perdere** quel file e si ferma (costo: un numero; chi risponde «Sì» più tardi non elimina niente).
 - **Il Cestino pieno o spento fa rifiutare**, perché Windows eliminerebbe per sempre (costo: qualche rifiuto di troppo).
 - Due scelte solo interne, che non si vedono: la prova sui tempi confronta due misure invece di un limite fisso, e le impostazioni di Disco stanno in un file di codice a parte.
