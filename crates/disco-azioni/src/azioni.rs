@@ -92,14 +92,12 @@ fn uno_per_volta<T>(voci: &[T], canale: &mut Canale<'_>, fai: &dyn Fn(&T, usize,
                 let ora_in = r.ora_in.map(|p| p.to_string_lossy().into_owned());
                 let (byte, impronta) = r.misura.unzip();
                 canale.scrivi(&EventoAzione::Rifiutato { indice, motivo: r.motivo, ora_in, impronta, byte, perso: r.perso });
-                if canale.smesso() {
-                    return false;
-                }
-                // Il Cestino non ha fatto ciò che prometteva, o il file non si trova più: gli altri non si toccano.
-                if r.motivo == Motivo::EliminatoPerSempre {
+                // Il Cestino non ha fatto ciò che prometteva, o il file non si trova più: gli altri non si toccano. Se la shell può
+                // essere ancora ferma conta quello, qui sotto.
+                if r.motivo == Motivo::EliminatoPerSempre && !canale.smesso() {
                     return canale.rifiuta_da(i + 1, voci.len(), Motivo::SenzaCestino);
                 }
-                if r.perso {
+                if r.perso && !canale.smesso() {
                     return canale.rifiuta_da(i + 1, voci.len(), Motivo::NonRiuscito);
                 }
             }
@@ -110,6 +108,7 @@ fn uno_per_volta<T>(voci: &[T], canale: &mut Canale<'_>, fai: &dyn Fn(&T, usize,
             }
         }
         if canale.smesso() {
+            canale.rifiuta_da(i + 1, voci.len(), Motivo::SenzaRisposta);
             return false;
         }
         // Agli altri Windows chiederebbe la stessa cosa.
@@ -146,7 +145,7 @@ fn cestina(a: &Ambiente, mut preso: Preso, i: usize, canale: &mut Canale<'_>, an
         detto
     };
     // Finché non risponde può essere ferma, anche se qui qualcosa va in panico. Se non risponde in tempo, comunque sia andata a
-    // questo file, agli altri non si passa.
+    // questo file, gli altri si rifiutano senza toccarli.
     canale.smetti();
     let esito = cestino::con_la_shell(&mut preso, Mossa::Cestina, &chiama, &nel_cestino);
     if in_tempo.get() {

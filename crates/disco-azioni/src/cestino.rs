@@ -60,7 +60,7 @@ const MB: u64 = 1 << 20;
 pub(crate) const ATTESA_SHELL: Duration = Duration::from_secs(120);
 /// Mentre si aspetta la shell, ogni quanto si guarda il file; scaduta, ogni quanto si riprova a riprenderlo.
 const FRA_LE_PROVE: Duration = Duration::from_millis(200);
-/// Col file scambiato e tutto già tenuto, quanto si aspetta ancora la risposta: se la shell ha appena eliminato il nostro, e al
+/// Col file scambiato e tutto già tenuto, quanto si aspetta ancora la risposta, guardando sempre se nasce altro: se la shell ha appena eliminato il nostro, e al
 /// suo posto ne è nato un altro, lo sta dicendo.
 const ULTIMA: Duration = Duration::from_secs(2);
 
@@ -274,11 +274,8 @@ pub(crate) fn aspetta(risposta: &dyn Risposta, limite: Duration, preso: &Preso, 
             continue;
         };
         if al_suo_posto.is_none() {
-            al_suo_posto = match fermo(era) {
-                Ok(file) => Some(file),
-                Err(e) if e.kind() == io::ErrorKind::NotFound => None,
-                Err(_) => continue,
-            };
+            let Ok(c_e) = fermo_se_c_e(era) else { continue };
+            al_suo_posto = c_e;
         }
         let nostro = match &come {
             // Era un altro, e non c'è più nemmeno lui.
@@ -289,14 +286,43 @@ pub(crate) fn aspetta(risposta: &dyn Risposta, limite: Duration, preso: &Preso, 
                 None => continue,
             },
         };
+        let mut tenuto_li = al_suo_posto.is_some();
         al_suo_posto.into_iter().chain(nostro).for_each(tieni);
-        return match risposta.entro(ULTIMA) {
-            Ok(esito) => Detto::Tardi(esito),
-            Err(_) => Detto::Tenuto(match come {
-                Scambiato::Sostituito => Motivo::Cambiato.into(),
-                Scambiato::Altrove(_) => rifiuto(&preso.filo, era, Motivo::SenzaRisposta),
-            }),
-        };
+        let mut resta = ULTIMA;
+        loop {
+            match risposta.entro(FRA_LE_PROVE) {
+                Ok(esito) => return Detto::Tardi(esito),
+                Err(RecvTimeoutError::Disconnected) => break,
+                Err(RecvTimeoutError::Timeout) => resta = resta.saturating_sub(FRA_LE_PROVE),
+            }
+            // Chi salva in due passi può mettere il nuovo solo adesso. Se c'è e non si riesce a tenerlo non si esce.
+            if !tenuto_li {
+                match fermo_se_c_e(era) {
+                    Ok(Some(file)) => {
+                        tieni(file);
+                        tenuto_li = true;
+                    }
+                    Ok(None) => {}
+                    Err(_) => continue,
+                }
+            }
+            if resta.is_zero() {
+                break;
+            }
+        }
+        return Detto::Tenuto(match come {
+            Scambiato::Sostituito => Motivo::Sostituito.into(),
+            Scambiato::Altrove(_) => rifiuto(&preso.filo, era, Motivo::SenzaRisposta),
+        });
+    }
+}
+
+/// [`fermo`], o `None` se con quel nome non c'è niente. Un errore vuol dire che qualcosa c'è, e non si riesce a tenerlo.
+fn fermo_se_c_e(p: &Path) -> io::Result<Option<File>> {
+    match fermo(p) {
+        Ok(file) => Ok(Some(file)),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(e),
     }
 }
 
@@ -355,11 +381,12 @@ pub(crate) fn con_la_shell(
             return Err(altrove(&f, dove.clone(), Motivo::Cambiato));
         }
     }
-    // Fermata da noi o dalla persona, e con quel nome c'è un altro file: il nostro lo ha eliminato chi ha messo l'altro. Se non
-    // c'è niente no: qualche codice del «No» è ambiguo, e sulla sola parola della shell un'eliminazione non si scarta.
-    let fermata = matches!(esito, Err(Fallita { veto: true, .. } | Fallita { motivo: Motivo::SenzaRisposta, .. }));
+    // Fermata da noi o dalla persona, o «in uso», che è la versione nuova tenuta da noi; e con quel nome c'è un altro file. Se
+    // non c'è niente no: qualche codice del «No» è ambiguo, e sulla sola parola della shell un'eliminazione non si scarta.
+    // Nemmeno `NonRiuscito` basta: può voler dire «non si sa».
+    let fermata = matches!(esito, Err(Fallita { veto: true, .. } | Fallita { motivo: Motivo::SenzaRisposta | Motivo::InUso, .. }));
     if fermata && eliminato(&preso.filo) && un_altro_in(&era, atteso.identita) {
-        return Err(Motivo::Cambiato.into());
+        return Err(Motivo::Sostituito.into());
     }
     // Se la shell dice di aver eliminato, qui ha eliminato davvero qualcosa: il motivo resta quello, anche se il nostro c'è.
     Err(rifiuto(&preso.filo, &era, motivo.unwrap_or(Motivo::NonRiuscito)))

@@ -49,6 +49,9 @@ const PANICO: &str = "azioni disco: errore interno";
 /// Quanto si aspetta la conferma di un file, tenuto aperto: di norma arriva in pochi millisecondi. Se isola è viva ma non
 /// risponde, il file non può restare bloccato.
 const ATTESA: Duration = Duration::from_secs(60);
+/// Quanto può metterci una riga a passare dallo stdout, quando ci si sta fermando.
+#[cfg(windows)]
+const PIENO: Duration = Duration::from_secs(if cfg!(test) { 2 } else { 10 });
 
 /// Esegue un ordine e dà il codice d'uscita. Va chiamata una volta sola, dal thread principale di un processo che non fa
 /// altro. Chi chiama esca subito dopo: chi legge lo stdin è ancora lì.
@@ -163,6 +166,9 @@ pub(crate) struct Canale<'a> {
     /// La persona ha detto di no alla finestra di Windows.
     #[cfg(windows)]
     no: bool,
+    /// A chi sorveglia lo stdout: `true` = si comincia a scrivere una riga, `false` = scritta.
+    #[cfg(windows)]
+    guardia: Option<mpsc::Sender<bool>>,
     /// Il tempo massimo per una conferma.
     #[cfg_attr(not(windows), allow(dead_code))]
     attesa: Duration,
@@ -182,7 +188,7 @@ pub(crate) enum Attesa {
 
 impl<'a> Canale<'a> {
     pub fn nuovo(dove: &'a mut dyn Write, chiuso: Arc<AtomicBool>, conferme: mpsc::Receiver<u32>, attesa: Duration) -> Self {
-        Self { dove, conferme, ricevuta: None, chiuso, rotto: false, smesso: false, #[cfg(windows)] no: false, attesa }
+        Self { dove, conferme, ricevuta: None, chiuso, rotto: false, smesso: false, #[cfg(windows)] no: false, #[cfg(windows)] guardia: None, attesa }
     }
 
     #[cfg(windows)]
@@ -198,9 +204,36 @@ impl<'a> Canale<'a> {
         if !self.rotto {
             let mut riga = riga_da_evento_azione(e);
             riga.push('\n');
+            #[cfg(windows)]
+            self.sorveglia(true);
             self.rotto = self.dove.write_all(riga.as_bytes()).and_then(|()| self.dove.flush()).is_err();
+            #[cfg(windows)]
+            self.sorveglia(false);
         }
         !self.rotto
+    }
+
+    /// Quando ci si ferma, con uno stdout pieno che nessuno legge non si uscirebbe più: se una riga non passa entro [`PIENO`] il
+    /// processo termina sé stesso. Gli esiti di prima sono già nella ricevuta, e anche quello di quella riga.
+    #[cfg(windows)]
+    fn sorveglia(&mut self, si_scrive: bool) {
+        if !self.smesso && !self.no {
+            return;
+        }
+        let guardia = self.guardia.get_or_insert_with(|| {
+            let (manda, arrivi) = mpsc::channel();
+            let guarda = move || {
+                while let Ok(si_scrive) = arrivi.recv() {
+                    if si_scrive && arrivi.recv_timeout(PIENO) == Err(mpsc::RecvTimeoutError::Timeout) {
+                        termina(GUASTO);
+                    }
+                }
+            };
+            // Se non parte si scrive lo stesso.
+            let _ = std::thread::Builder::new().name("stdout".into()).spawn(guarda);
+            manda
+        });
+        let _ = guardia.send(si_scrive);
     }
 
     /// Il file si è mosso ed è in `ora_in`: prima di rileggerlo lo si scrive nella ricevuta. Se intanto si spegne tutto, dov'è si
@@ -212,7 +245,7 @@ impl<'a> Canale<'a> {
         }
     }
 
-    /// Dopo il file in corso non si va avanti, e non si dice `Finito`.
+    /// Dopo il file in corso non se ne toccano altri, e non si dice `Finito`.
     #[cfg(windows)]
     pub fn smetti(&mut self) {
         self.smesso = true;
@@ -260,9 +293,12 @@ impl<'a> Canale<'a> {
         }
     }
 
-    /// Rifiuta le voci da una in poi. `false` = non legge nessuno.
+    /// Rifiuta le voci da una in poi. `false` = non legge nessuno, ma nella ricevuta ci sono tutte.
     pub fn rifiuta_da(&mut self, da: usize, quante: usize, motivo: Motivo) -> bool {
-        (da..quante).all(|indice| self.scrivi(&EventoAzione::Rifiutato { indice: indice as u32, motivo, ora_in: None, impronta: None, byte: None, perso: false }))
+        for indice in da..quante {
+            self.scrivi(&EventoAzione::Rifiutato { indice: indice as u32, motivo, ora_in: None, impronta: None, byte: None, perso: false });
+        }
+        !self.rotto
     }
 }
 

@@ -342,6 +342,7 @@ pub fn perche(m: Motivo) -> &'static str {
         Motivo::StessoFile => "Questo file ha più di un nome sul disco: non l'ho toccato.",
         Motivo::FlussiNascosti => "Porta con sé altri dati che andrebbero persi: non l'ho toccato.",
         Motivo::SenzaRisposta => "Windows si è fermato a chiedere, o non ha risposto: il file è rimasto dov'è.",
+        Motivo::Sostituito => "Il file di prima non c'è più: al suo posto ce n'è un altro, che non ho toccato.",
         Motivo::NonRiuscito => "Windows non ci è riuscito.",
     }
 }
@@ -596,7 +597,7 @@ mod tests {
         };
         let tutti = [
             Cambiato, Sparito, FuoriPerimetro, NelCloud, Recente, InUso, SenzaCestino, CestinoPieno, EliminatoPerSempre, EsisteGia, AltroDisco, StessoFile, FlussiNascosti,
-            SenzaRisposta, NonRiuscito,
+            SenzaRisposta, Sostituito, NonRiuscito,
         ];
         let mut viste = std::collections::HashSet::new();
         for m in tutti {

@@ -12,8 +12,10 @@
 //!
 //! **Lo stdin deve restare aperto**: se si chiude, si finisce il file cominciato e si esce senza `Finito`. Lo stesso se
 //! nessuno legge più lo stdout. Anche Windows che non risponde mentre cestina ferma tutto: dopo due minuti, se il file è ancora al
-//! suo posto, esce `Rifiutato` con [`Motivo::SenzaRisposta`] e il processo finisce senza passare alle voci dopo e senza `Finito`;
-//! se no lo si aspetta ancora, si dice com'è andata e si finisce allo stesso modo. Una voce di cui non è uscito niente non è stata toccata.
+//! suo posto, esce `Rifiutato` con [`Motivo::SenzaRisposta`]; se no lo si aspetta ancora e si dice com'è andata. Se intanto un
+//! programma lo ha sostituito o rinominato non si aspettano i due minuti. In tutti questi casi le voci dopo non si toccano: esce
+//! per ognuna `Rifiutato` con lo stesso motivo, e poi non esce `Finito`. Se invece la persona ha risposto «No» alla finestra di Windows
+//! le voci dopo si rifiutano allo stesso modo, e `Finito` esce. Una voce di cui non è uscito niente non è stata toccata.
 //!
 //! **Prima di dire com'è andato un file** il processo lo scrive nella ricevuta ([`RICEVUTA`]), una [`Ricevuta`] per riga: se
 //! isola intanto si è chiusa, lo legge lì quando si riapre. Dal Cestino e verso il Cestino ci scrive anche `Mosso`, appena sa
@@ -181,6 +183,8 @@ pub enum Motivo {
     /// Windows si è fermato a chiedere e la risposta è stata no, o non è arrivata. Il file è al suo posto, salvo che `ora_in` dica
     /// dove lo ha spostato qualcun altro. Per gli altri file del lotto: non si sono toccati.
     SenzaRisposta,
+    /// Il file controllato non c'è più, e con quel nome ce n'è un altro, che non si è toccato. Chi abbia tolto il primo non si sa.
+    Sostituito,
     NonRiuscito,
 }
 
@@ -298,7 +302,7 @@ mod tests {
         ordini().into_iter().map(|ordine| Incarico { id: u64::MAX, ordine }).collect()
     }
 
-    const MOTIVI: [(Motivo, &str); 15] = [
+    const MOTIVI: [(Motivo, &str); 16] = [
         (Motivo::Cambiato, "cambiato"),
         (Motivo::Sparito, "sparito"),
         (Motivo::FuoriPerimetro, "fuori_perimetro"),
@@ -313,6 +317,7 @@ mod tests {
         (Motivo::StessoFile, "stesso_file"),
         (Motivo::FlussiNascosti, "flussi_nascosti"),
         (Motivo::SenzaRisposta, "senza_risposta"),
+        (Motivo::Sostituito, "sostituito"),
         (Motivo::NonRiuscito, "non_riuscito"),
     ];
 

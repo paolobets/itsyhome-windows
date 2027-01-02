@@ -848,18 +848,22 @@ mod tests {
         assert_eq!((due.ora_in.as_deref(), due.da_rimettere()), (Some(CESTINATO), None));
     }
 
-    /// Windows si è fermato a chiedere: il file è al suo posto, e non resta niente da controllare.
+    /// Windows si è fermato a chiedere, o al posto del file ce n'è un altro: non resta niente da controllare, nemmeno per gli altri.
     #[test]
-    fn senza_risposta_e_rimasto_li() {
-        let b = Banco::nuovo();
-        let mut r = apri(&b);
-        let id = r.comincia(vec![nuova(r"C:\a", "")], ORA).unwrap()[0];
-        r.esito(id, &COMINCIO).unwrap();
-        r.esito(id, &rifiutato(Motivo::SenzaRisposta)).unwrap();
-        assert!(testo(&b).contains(r#""senza_risposta""#));
-        let riletto = apri(&b);
-        let a = &riletto.azioni()[0];
-        assert_eq!((a.stato, a.ora_in.as_deref(), a.da_avvisare()), (StatoAzione::Rifiutata(Motivo::SenzaRisposta), None, false));
+    fn senza_risposta_o_sostituito() {
+        for (motivo, nome) in [(Motivo::SenzaRisposta, r#""senza_risposta""#), (Motivo::Sostituito, r#""sostituito""#)] {
+            let b = Banco::nuovo();
+            let mut r = apri(&b);
+            let id = r.comincia(vec![nuova(r"C:\a", ""), nuova(r"C:\b", "")], ORA).unwrap();
+            r.esito(id[0], &COMINCIO).unwrap();
+            r.esito(id[0], &rifiutato(motivo)).unwrap();
+            // Gli altri, mai cominciati.
+            r.esito(id[1], &rifiutato(Motivo::SenzaRisposta)).unwrap();
+            assert!(testo(&b).contains(nome));
+            let riletto = apri(&b);
+            let visti: Vec<_> = riletto.azioni().iter().map(|a| (a.stato, a.ora_in.as_deref(), a.da_avvisare())).collect();
+            assert_eq!(visti, [motivo, Motivo::SenzaRisposta].map(|m| (StatoAzione::Rifiutata(m), None, false)));
+        }
     }
 
     #[test]
