@@ -943,7 +943,7 @@ Compare solo se i due controlli di isola sul Cestino sbagliano, quindi con isola
 - [ ] Che cosa dice la finestra, e se si capisce che «Sì» elimina per sempre. Compare davanti alle altre o resta dietro?
 - [ ] «No» lascia il file dov'è, identico, e **non compare una seconda finestra**, nemmeno con più file scelti: gli altri restano dove sono, e la pagina lo dice. Lo stesso chiudendola con la X.
 - [ ] Senza rispondere per due minuti la finestra sparisce da sola, il file è ancora lì e la pagina dice «Windows si è fermato a chiedere, o non ha risposto: il file è rimasto dov'è.»
-- [ ] Con la finestra aperta, salvare il file da un altro programma: la finestra sparisce entro pochi secondi e la versione nuova è intatta.
+- [ ] Con la finestra aperta, salvare il file da un altro programma: la finestra sparisce entro pochi secondi, la versione nuova è intatta e la pagina dice «Il file di prima non c'è più: al suo posto ce n'è un altro, che non ho toccato.»
 
 **C. OneDrive vero** (mai provato con cartelle vere)
 - [ ] Una cartella di OneDrive fra quelle guardate: le copie lì si vedono come «nel cloud» e non si possono scegliere per il Cestino.
