@@ -1,18 +1,24 @@
 //! La shell di Windows: mettere nel Cestino e riprendere da lì.
 //!
-//! Pagine ufficiali, lette il 30 e 31/12/2026 (https://learn.microsoft.com/en-us/windows/win32/api/shobjidl_core/…):
+//! **Tre difese, perché una sola non basta.** Il veto che guarda soltanto `TSF_DELETE_RECYCLE_IF_POSSIBLE` lasciava passare un
+//! file più grande della capienza del Cestino: quel segno c'è lo stesso, e la shell lo elimina per sempre (visto su GitHub
+//! Actions con `MaxCapacity=1`). Quindi: `cestino::posto` prima di chiamare la shell; di nuovo `posto` dentro il veto, a ogni
+//! chiamata; e l'avviso di Windows, `FOF_WANTNUKEWARNING`, se i nostri due controlli sbagliano.
+//!
+//! Pagine ufficiali, lette il 30 e 31/12/2026 e il 2/1/2027 (https://learn.microsoft.com/en-us/windows/win32/api/shobjidl_core/…):
 //! - `IFileOperation` (nn-shobjidl_core-ifileoperation): «can only be applied in a single-threaded apartment».
 //! - `SetOperationFlags` (nf-shobjidl_core-ifileoperation-setoperationflags): `FOFX_RECYCLEONDELETE`, da Windows 8, «send it
 //!   to the Recycle Bin rather than permanently deleting it»; `FOFX_EARLYFAILURE` con `FOF_NOERRORUI` ferma tutto al primo
-//!   errore; `FOF_NOCONFIRMATION` «respond with Yes to All for any dialog box»: anche a «eliminare per sempre?», ed è per
-//!   questo che servono `cestino::posto` e il veto qui sotto; `FOF_NO_CONNECTED_ELEMENTS` «only move the specified files»:
+//!   errore; `FOF_NOCONFIRMATION` «respond with Yes to All for any dialog box»: anche a «eliminare per sempre?»;
+//!   `FOF_WANTNUKEWARNING` «send a warning if a file or folder is being destroyed during a delete operation rather than
+//!   recycled. This flag partially overrides FOF_NOCONFIRMATION»: è una finestra, e la shell aspetta la risposta; `FOF_NO_CONNECTED_ELEMENTS` «only move the specified files»:
 //!   senza, una pagina `.html` si porterebbe dietro la sua cartella; `FOF_RENAMEONCOLLISION` dà un altro nome se quello
 //!   c'è già, invece di coprirlo.
 //! - `PreDeleteItem` (nf-shobjidl_core-ifileoperationprogresssink-predeleteitem): con un errore «the delete operation and all
 //!   subsequent operations […] are canceled».
 //! - `TRANSFER_SOURCE_FLAGS` (ne-shobjidl_core-_transfer_source_flags): `TSF_DELETE_RECYCLE_IF_POSSIBLE`, «recycle on file
-//!   delete, if possible»; `TSF_OVERWRITE_EXIST`. **Che il primo manchi quando il file verrebbe eliminato non è scritto**:
-//!   lo provano solo le prove «GIRA».
+//!   delete, if possible»; `TSF_OVERWRITE_EXIST`. Se il Cestino è spento o non c'è il primo manca, e se è troppo piccolo
+//!   **c'è lo stesso**: non è scritto in nessuna pagina, l'hanno mostrato le prove «GIRA».
 //! - `PostDeleteItem` (nf-shobjidl_core-ifileoperationprogresssink-postdeleteitem): `psiNewlyCreated` è l'elemento nel
 //!   Cestino; «if the item was fully deleted, this value is NULL».
 //! - `ReplaceFileW` (../winbase/nf-winbase-replacefilew), il modo in cui molti programmi salvano: apre il file da sostituire
@@ -20,34 +26,56 @@
 //!   un altro file, mai controllato: lo riconosce [`giudica`].
 //! - `MoveItem` (nf-shobjidl_core-ifileoperation-moveitem) e `PostMoveItem`: il nome dato «might not be the name that you
 //!   asked for, given collisions and other naming rules».
-//! - `PerformOperations` (nf-shobjidl_core-ifileoperation-performoperations): può riuscire anche se si è annullato tutto,
-//!   quindi conta ciò che ha visto chi ascolta.
+//! - `PerformOperations` (nf-shobjidl_core-ifileoperation-performoperations): «if the operation was canceled by the user, this
+//!   method can still return a success code», quindi conta ciò che ha visto chi ascolta; se non ha visto niente lo dice
+//!   `GetAnyOperationsAborted` (nf-shobjidl_core-ifileoperation-getanyoperationsaborted), «stopped either by user action or
+//!   silently by the system».
+//! - I codici `COPYENGINE_E_USER_CANCELLED` e `COPYENGINE_E_CANCELLED` stanno in `windows`, da `sherrors.h`: **una pagina che dica
+//!   quale arriva col «No» non c'è**. Se fosse un altro si riproverebbe una volta, con gli stessi controlli e la stessa finestra.
 
 use std::cell::RefCell;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
-use std::time::SystemTime;
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
+use std::time::{Duration, SystemTime};
 
 use disco::sistema;
 use disco_protocollo::azioni::Motivo;
-use windows::Win32::Foundation::{ERROR_LOCK_VIOLATION, ERROR_SHARING_VIOLATION, E_ABORT};
+use windows::Win32::Foundation::{ERROR_CANCELLED, ERROR_LOCK_VIOLATION, ERROR_SHARING_VIOLATION, E_ABORT};
 use windows::Win32::System::Com::{CoCreateInstance, CoInitializeEx, CoTaskMemFree, CoUninitialize, CLSCTX_ALL, COINIT_APARTMENTTHREADED, COINIT_DISABLE_OLE1DDE};
 use windows::Win32::UI::Shell::{
     FileOperation, IFileOperation, IFileOperationProgressSink, IFileOperationProgressSink_Impl, IShellItem, SHCreateItemFromParsingName,
-    COPYENGINE_E_RECYCLE_BIN_NOT_FOUND, COPYENGINE_E_RECYCLE_FORCE_NUKE, COPYENGINE_E_RECYCLE_PATH_TOO_LONG, COPYENGINE_E_RECYCLE_SIZE_TOO_BIG,
-    COPYENGINE_E_RECYCLE_UNKNOWN_ERROR, COPYENGINE_E_SHARING_VIOLATION_DEST, COPYENGINE_E_SHARING_VIOLATION_SRC, FILEOPERATION_FLAGS,
-    FOFX_EARLYFAILURE, FOFX_RECYCLEONDELETE, FOF_NOCONFIRMATION, FOF_NOERRORUI, FOF_NO_CONNECTED_ELEMENTS, FOF_RENAMEONCOLLISION, FOF_SILENT,
+    COPYENGINE_E_CANCELLED, COPYENGINE_E_RECYCLE_BIN_NOT_FOUND, COPYENGINE_E_RECYCLE_FORCE_NUKE, COPYENGINE_E_RECYCLE_PATH_TOO_LONG,
+    COPYENGINE_E_RECYCLE_SIZE_TOO_BIG, COPYENGINE_E_RECYCLE_UNKNOWN_ERROR, COPYENGINE_E_SHARING_VIOLATION_DEST, COPYENGINE_E_SHARING_VIOLATION_SRC,
+    COPYENGINE_E_USER_CANCELLED, COPYENGINE_S_USER_IGNORED, FILEOPERATION_FLAGS,
+    FOFX_EARLYFAILURE, FOFX_RECYCLEONDELETE, FOF_NOCONFIRMATION, FOF_NOERRORUI, FOF_NO_CONNECTED_ELEMENTS, FOF_RENAMEONCOLLISION, FOF_SILENT, FOF_WANTNUKEWARNING,
     SIGDN_FILESYSPATH, TSF_DELETE_RECYCLE_IF_POSSIBLE, TSF_OVERWRITE_EXIST,
 };
 use windows_core::{implement, Ref, Result as Com, HRESULT, HSTRING, PCWSTR};
 
+use crate::cestino;
 use crate::controlli::filo;
 
-/// Ciò che si chiede alla shell: nelle prove è finta. Tutte e due danno il posto dove il file è finito; chi chiama
-/// controlla.
+/// Dove la shell dice che il file è finito, o perché no. Chi chiama controlla.
+pub(crate) type Esito = Result<PathBuf, Fallita>;
+
+/// L'esito di una chiamata che può non tornare mai: con una finestra aperta la shell aspetta la persona.
+pub(crate) trait Risposta {
+    /// Aspetta al più `quanto`. `Disconnected` = chi doveva rispondere non c'è più.
+    fn entro(&self, quanto: Duration) -> Result<Esito, RecvTimeoutError>;
+}
+
+impl Risposta for Receiver<Esito> {
+    fn entro(&self, quanto: Duration) -> Result<Esito, RecvTimeoutError> {
+        self.recv_timeout(quanto)
+    }
+}
+
+/// Ciò che si chiede alla shell: nelle prove è finta.
 pub(crate) trait Shell {
-    fn cestina(&self, p: &Path, atteso: &Atteso) -> Result<PathBuf, Fallita>;
-    fn rimetti(&self, da: &Path, a: &Path, atteso: &Atteso) -> Result<PathBuf, Fallita>;
+    /// Comincia e torna subito.
+    fn cestina(&self, p: &Path, atteso: &Atteso) -> Box<dyn Risposta>;
+    fn rimetti(&self, da: &Path, a: &Path, atteso: &Atteso) -> Esito;
 }
 
 /// Il file controllato, come dev'essere ancora quando la shell sta per toccarlo. La shell lavora per percorso, e con quel
@@ -82,19 +110,48 @@ impl From<Motivo> for Fallita {
     }
 }
 
-pub(crate) struct ShellVera;
+/// Se nel Cestino del disco di un file c'è posto per tanti byte.
+type Posto = fn(&Path, u64) -> Result<(), Motivo>;
 
-impl Shell for ShellVera {
-    fn cestina(&self, p: &Path, atteso: &Atteso) -> Result<PathBuf, Fallita> {
-        let opzioni = FOFX_RECYCLEONDELETE | FOFX_EARLYFAILURE | FOF_NOERRORUI | FOF_NOCONFIRMATION | FOF_SILENT | FOF_NO_CONNECTED_ELEMENTS;
-        // SAFETY: oggetti COM vivi per tutta la chiamata, sul thread che li ha creati.
-        esegui(p, atteso, opzioni, Mossa::Cestina, |op, chi, ascolta| unsafe { op.DeleteItem(chi, ascolta) })
+pub(crate) struct ShellVera {
+    posto: Posto,
+}
+
+impl ShellVera {
+    pub fn nuova() -> Self {
+        Self { posto: cestino::posto_vero }
     }
 
-    fn rimetti(&self, da: &Path, a: &Path, atteso: &Atteso) -> Result<PathBuf, Fallita> {
+    /// Con un controllo del Cestino finto nel veto: solo nelle prove.
+    #[cfg(test)]
+    pub fn con_posto(posto: Posto) -> Self {
+        Self { posto }
+    }
+}
+
+fn opzioni_per_cestinare() -> FILEOPERATION_FLAGS {
+    FOFX_RECYCLEONDELETE | FOFX_EARLYFAILURE | FOF_NOERRORUI | FOF_NOCONFIRMATION | FOF_WANTNUKEWARNING | FOF_SILENT | FOF_NO_CONNECTED_ELEMENTS
+}
+
+impl Shell for ShellVera {
+    /// Su un thread suo, che nessuno aspetta di unire: se la shell si ferma, chi chiama può ancora uscire.
+    fn cestina(&self, p: &Path, atteso: &Atteso) -> Box<dyn Risposta> {
+        let (manda, risposta) = mpsc::channel();
+        let (p, atteso, posto) = (p.to_path_buf(), *atteso, self.posto);
+        let lavoro = move || {
+            // SAFETY: oggetti COM vivi per tutta la chiamata, sul thread che li ha creati.
+            let esito = esegui(&p, &atteso, opzioni_per_cestinare(), Mossa::Cestina, posto, |op, chi, ascolta| unsafe { op.DeleteItem(chi, ascolta) });
+            let _ = manda.send(esito);
+        };
+        // Se non parte, `manda` cade: chi aspetta lo sa subito.
+        let _ = std::thread::Builder::new().name("cestino".into()).spawn(lavoro);
+        Box::new(risposta)
+    }
+
+    fn rimetti(&self, da: &Path, a: &Path, atteso: &Atteso) -> Esito {
         let (Some(cartella), Some(nome)) = (a.parent(), a.file_name()) else { return Err(Motivo::NonRiuscito.into()) };
         let opzioni = FOFX_EARLYFAILURE | FOF_NOERRORUI | FOF_NOCONFIRMATION | FOF_SILENT | FOF_NO_CONNECTED_ELEMENTS | FOF_RENAMEONCOLLISION;
-        esegui(da, atteso, opzioni, Mossa::Rimetti, |op, chi, ascolta| {
+        esegui(da, atteso, opzioni, Mossa::Rimetti, self.posto, |op, chi, ascolta| {
             let cartella = elemento(cartella)?;
             // SAFETY: come sopra; il nome finisce con uno zero e la shell se lo copia.
             unsafe { op.MoveItem(chi, &cartella, &HSTRING::from(nome), ascolta) }
@@ -140,20 +197,38 @@ fn esegui(
     atteso: &Atteso,
     opzioni: FILEOPERATION_FLAGS,
     mossa: Mossa,
+    posto: Posto,
     dichiara: impl FnOnce(&IFileOperation, &IShellItem, &IFileOperationProgressSink) -> Com<()>,
-) -> Result<PathBuf, Fallita> {
+) -> Esito {
     // Prima degli oggetti COM: si lascia per ultimo.
     let _com = Appartamento::entra().map_err(|e| motivo_di(e.code()))?;
     let racconto = Rc::new(Racconto::default());
-    let ascolta: IFileOperationProgressSink = Ascolta { mossa, percorso: p.to_path_buf(), atteso: *atteso, racconto: racconto.clone() }.into();
+    let ascolta: IFileOperationProgressSink = Ascolta { mossa, percorso: p.to_path_buf(), atteso: *atteso, posto, racconto: racconto.clone() }.into();
     // SAFETY: oggetti COM usati solo su questo thread, dentro il suo appartamento.
     let esito = (|| unsafe {
         let op: IFileOperation = CoCreateInstance(&FileOperation, None, CLSCTX_ALL)?;
         op.SetOperationFlags(opzioni)?;
         dichiara(&op, &elemento(p)?, &ascolta)?;
-        op.PerformOperations()
+        op.PerformOperations()?;
+        Ok(op.GetAnyOperationsAborted().is_ok_and(|b| b.as_bool()))
     })();
-    racconto.0.take().unwrap_or_else(|| Err(esito.err().map_or(Motivo::NonRiuscito, |e| motivo_di(e.code())).into()))
+    racconto.0.take().unwrap_or_else(|| Err(senza_racconto(mossa, esito.map_err(|e: windows_core::Error| e.code())).into()))
+}
+
+/// Perché non è successo niente, se chi ascolta non ha visto la fine. `Ok(true)` = riuscita, ma annullata.
+fn senza_racconto(mossa: Mossa, esito: Result<bool, HRESULT>) -> Motivo {
+    match esito {
+        Ok(true) if mossa == Mossa::Cestina => Motivo::SenzaRisposta,
+        Ok(_) => Motivo::NonRiuscito,
+        Err(e) if mossa == Mossa::Cestina && annullata(e) => Motivo::SenzaRisposta,
+        Err(e) => motivo_di(e),
+    }
+}
+
+/// La persona ha detto di no alla finestra, o l'ha chiusa. Di quale codice arrivi non c'è scritto: questi sono quelli che lo
+/// dicono. Un nostro veto è già segnato, e non passa di qui.
+fn annullata(e: HRESULT) -> bool {
+    [COPYENGINE_E_USER_CANCELLED, COPYENGINE_E_CANCELLED, COPYENGINE_S_USER_IGNORED, ERROR_CANCELLED.to_hresult(), E_ABORT].contains(&e)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -162,7 +237,19 @@ pub(crate) enum Mossa {
     Rimetti,
 }
 
-/// Il veto: la shell può toccare un elemento solo se è la mossa chiesta, se non elimina e non copre, e se al percorso
+/// Il veto intero: [`giudica`], e per il Cestino di nuovo se c'è posto per quel file. Si rifà a ogni chiamata della shell.
+pub(crate) fn vieta(
+    mosse: (Mossa, Mossa),
+    flag: u32,
+    (percorso, atteso): (&Path, &Atteso),
+    visti: (Option<&Path>, Option<Atteso>),
+    posto: &dyn Fn(&Path, u64) -> Result<(), Motivo>,
+) -> Result<(), Motivo> {
+    giudica(mosse, flag, (percorso, atteso), visti)?;
+    if mosse.0 == Mossa::Cestina { posto(percorso, atteso.byte) } else { Ok(()) }
+}
+
+/// La prima parte del veto: la shell può toccare un elemento solo se è la mossa chiesta, se non elimina e non copre, e se al percorso
 /// controllato c'è ancora il file controllato, uguale. `visto` è l'elemento della shell; `ce` ciò che c'è adesso.
 pub(crate) fn giudica(
     (chiesta, vista): (Mossa, Mossa),
@@ -188,7 +275,7 @@ pub(crate) fn giudica(
 
 /// Com'è andata, secondo chi ascolta. Dopo un veto non cambia più.
 #[derive(Default)]
-struct Racconto(RefCell<Option<Result<PathBuf, Fallita>>>);
+struct Racconto(RefCell<Option<Esito>>);
 
 impl Racconto {
     fn veto(&self, motivo: Motivo) {
@@ -199,7 +286,7 @@ impl Racconto {
         self.segna(esito.map_err(Fallita::from));
     }
 
-    fn segna(&self, esito: Result<PathBuf, Fallita>) {
+    fn segna(&self, esito: Esito) {
         let mut detto = self.0.borrow_mut();
         if !matches!(*detto, Some(Err(Fallita { veto: true, .. }))) {
             *detto = Some(esito);
@@ -215,6 +302,7 @@ struct Ascolta {
     mossa: Mossa,
     percorso: PathBuf,
     atteso: Atteso,
+    posto: Posto,
     racconto: Rc<Racconto>,
 }
 
@@ -229,11 +317,13 @@ impl Ascolta {
     fn prima(&self, mossa: Mossa, flag: u32, chi: Ref<'_, IShellItem>) -> Com<()> {
         let visto = chi.as_ref().and_then(posto_di);
         let ce = Atteso::adesso(&self.percorso);
-        giudica((self.mossa, mossa), flag, (&self.percorso, &self.atteso), (visto.as_deref(), ce)).or_else(|m| self.veto(m))
+        vieta((self.mossa, mossa), flag, (&self.percorso, &self.atteso), (visto.as_deref(), ce), &self.posto).or_else(|m| self.veto(m))
     }
 
     fn dopo(&self, esito: HRESULT, nuovo: Ref<'_, IShellItem>, se_manca: Motivo) -> Com<()> {
         self.racconto.dopo(match esito.ok() {
+            // Anche «ignorato», che è una riuscita.
+            _ if self.mossa == Mossa::Cestina && annullata(esito) && nuovo.is_none() => Err(Motivo::SenzaRisposta),
             Err(e) => Err(motivo_di(e.code())),
             Ok(()) => nuovo.as_ref().and_then(posto_di).ok_or(se_manca),
         });
@@ -310,7 +400,6 @@ fn motivo_di(e: HRESULT) -> Motivo {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::time::Duration;
 
     const SI: u32 = TSF_DELETE_RECYCLE_IF_POSSIBLE.0 as u32;
     const SOPRA: u32 = TSF_OVERWRITE_EXIST.0 as u32;
@@ -341,6 +430,55 @@ mod tests {
         assert_eq!(con((Rimetti, Rimetti), SOPRA, Some(p), Some(atteso)), Err(Motivo::EsisteGia));
         for mosse in [(Cestina, Rimetti), (Rimetti, Cestina)] {
             assert_eq!(con(mosse, SI, Some(p), Some(atteso)), Err(Motivo::NonRiuscito));
+        }
+    }
+
+    /// Nel veto si rifà il conto del Cestino, per quel file e dopo il resto. Rimettendo no.
+    #[test]
+    fn veto_col_posto() {
+        use Mossa::{Cestina, Rimetti};
+        let atteso = Atteso { identita: (1, 2), byte: 3, modificato: SystemTime::UNIX_EPOCH };
+        let p = Path::new(r"C:\a\b");
+        for no in [Motivo::CestinoPieno, Motivo::SenzaCestino] {
+            let posto = |q: &Path, byte: u64| {
+                assert_eq!((q, byte), (p, 3));
+                Err(no)
+            };
+            assert_eq!(vieta((Cestina, Cestina), SI, (p, &atteso), (Some(p), Some(atteso)), &posto), Err(no));
+            assert_eq!(vieta((Rimetti, Rimetti), 0, (p, &atteso), (Some(p), Some(atteso)), &posto), Ok(()));
+        }
+        assert_eq!(vieta((Cestina, Cestina), SI, (p, &atteso), (Some(p), Some(atteso)), &|_, _| Ok(())), Ok(()));
+        assert_eq!(vieta((Cestina, Cestina), 0, (p, &atteso), (Some(p), Some(atteso)), &|_, _| panic!("già vietato")), Err(Motivo::SenzaCestino));
+    }
+
+    #[test]
+    fn windows_avvisa_se_sta_per_eliminare() {
+        assert!(opzioni_per_cestinare().contains(FOF_WANTNUKEWARNING) && opzioni_per_cestinare().contains(FOFX_RECYCLEONDELETE));
+    }
+
+    /// Un «No» non è un errore da riprovare; un file in uso sì, e rimettendo non cambia niente.
+    #[test]
+    fn la_persona_ha_detto_di_no() {
+        use Mossa::{Cestina, Rimetti};
+        for e in [COPYENGINE_E_USER_CANCELLED, COPYENGINE_E_CANCELLED, ERROR_CANCELLED.to_hresult(), E_ABORT] {
+            assert_eq!((senza_racconto(Cestina, Err(e)), senza_racconto(Rimetti, Err(e))), (Motivo::SenzaRisposta, Motivo::NonRiuscito));
+        }
+        assert_eq!((senza_racconto(Cestina, Ok(true)), senza_racconto(Cestina, Ok(false)), senza_racconto(Rimetti, Ok(true))), (Motivo::SenzaRisposta, Motivo::NonRiuscito, Motivo::NonRiuscito));
+        assert_eq!(senza_racconto(Cestina, Err(COPYENGINE_E_SHARING_VIOLATION_SRC)), Motivo::InUso);
+        assert_eq!(senza_racconto(Cestina, Err(COPYENGINE_E_RECYCLE_SIZE_TOO_BIG)), Motivo::SenzaCestino);
+        // Ciò che si racconta alla fine di un file.
+        for (mossa, esito, atteso) in [
+            (Cestina, COPYENGINE_E_USER_CANCELLED, Motivo::SenzaRisposta),
+            (Cestina, COPYENGINE_S_USER_IGNORED, Motivo::SenzaRisposta),
+            (Cestina, HRESULT(0), Motivo::EliminatoPerSempre),
+            (Cestina, COPYENGINE_E_SHARING_VIOLATION_SRC, Motivo::InUso),
+            (Rimetti, COPYENGINE_E_USER_CANCELLED, Motivo::NonRiuscito),
+        ] {
+            let racconto = Rc::new(Racconto::default());
+            let atteso_file = Atteso { identita: (1, 2), byte: 3, modificato: SystemTime::UNIX_EPOCH };
+            let a = Ascolta { mossa, percorso: PathBuf::new(), atteso: atteso_file, posto: |_, _| Ok(()), racconto: racconto.clone() };
+            a.dopo(esito, None::<&IShellItem>.into(), if mossa == Cestina { Motivo::EliminatoPerSempre } else { Motivo::NonRiuscito }).unwrap();
+            assert_eq!(racconto.0.take(), Some(Err(atteso.into())), "{mossa:?} {esito:?}");
         }
     }
 

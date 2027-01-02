@@ -1,13 +1,14 @@
 //! Un ordine, un file alla volta: controlli, `Comincio`, conferma, di nuovo i controlli legati al posto, azione, esito. Il
 //! file resta aperto dal primo controllo alla fine, e se qualcosa non torna non si tocca.
 
+use std::cell::Cell;
 use std::path::{Path, PathBuf};
 
 use disco::perimetro::componenti;
 use disco_protocollo::azioni::{DaRimettere, EventoAzione, GenereLotto, Lotto, Motivo, Ordine};
 use disco_protocollo::Richiesta;
 
-use crate::cestino;
+use crate::cestino::{self, Detto};
 use crate::ciclo::{Attesa, Canale};
 use crate::controlli::{ancora_permesso, filo, prendi_da_rimettere, prendi_provato, si_riprende_da, Ambiente, Presa, Preso, Rifiuto};
 use crate::luogo::arrivo;
@@ -91,6 +92,9 @@ fn uno_per_volta<T>(voci: &[T], canale: &mut Canale<'_>, fai: &dyn Fn(&T, usize,
                 let ora_in = r.ora_in.map(|p| p.to_string_lossy().into_owned());
                 let (byte, impronta) = r.misura.unzip();
                 canale.scrivi(&EventoAzione::Rifiutato { indice, motivo: r.motivo, ora_in, impronta, byte, perso: r.perso });
+                if canale.smesso() {
+                    return false;
+                }
                 // Il Cestino non ha fatto ciò che prometteva, o il file non si trova più: gli altri non si toccano.
                 if r.motivo == Motivo::EliminatoPerSempre {
                     return canale.rifiuta_da(i + 1, voci.len(), Motivo::SenzaCestino);
@@ -104,6 +108,9 @@ fn uno_per_volta<T>(voci: &[T], canale: &mut Canale<'_>, fai: &dyn Fn(&T, usize,
                 canale.rifiuta_da(i, i + 1, Motivo::NonRiuscito);
                 return false;
             }
+        }
+        if canale.smesso() {
+            return false;
         }
     }
     true
@@ -126,7 +133,18 @@ fn cestina(a: &Ambiente, mut preso: Preso, i: usize, canale: &mut Canale<'_>, an
     (a.posto)(&p, preso.com_era.byte)?;
     // Per ultimo: finché si aspetta, il file non lo può muovere nessuno.
     preso.allenta()?;
-    let ora = cestino::con_la_shell(&mut preso, Mossa::Cestina, &|atteso| a.shell.cestina(&p, atteso), &|ora| cestino::nel_cestino(a, ora))?;
+    let scaduta = Cell::new(false);
+    let chiama = |preso: &Preso, atteso: &_| {
+        let detto = cestino::aspetta(&*a.shell.cestina(&p, atteso), a.attesa_shell, preso, &*a.tieni);
+        scaduta.set(!matches!(detto, Detto::InTempo(_)));
+        detto
+    };
+    let esito = cestino::con_la_shell(&mut preso, Mossa::Cestina, &chiama, &|ora| cestino::nel_cestino(a, ora));
+    if scaduta.get() {
+        // Comunque sia andata a questo file, la shell non risponde come deve: agli altri non si passa.
+        canale.smetti();
+    }
+    let ora = esito?;
     canale.mosso(i, &ora);
     cestino::riguarda(&preso, &ora, true)?;
     Ok((ora, preso.impronta))
@@ -173,7 +191,7 @@ fn rimetti(a: &Ambiente, r: &Richiesta, voce: &DaRimettere, i: usize, canale: &m
     let verso = cartella.dove.join(nome);
     let arrivato = if voce.nel_cestino {
         // Il nome può non essere quello, la cartella sì.
-        let arrivato = cestino::con_la_shell(&mut preso, Mossa::Rimetti, &|atteso| a.shell.rimetti(ora, &verso, atteso), &|p| p.parent() == Some(&cartella.dove))?;
+        let arrivato = cestino::con_la_shell(&mut preso, Mossa::Rimetti, &|_, atteso| Detto::InTempo(a.shell.rimetti(ora, &verso, atteso)), &|p| p.parent() == Some(&cartella.dove))?;
         canale.mosso(i, &arrivato);
         // Nel Cestino, senza le sue note, non lo si vedrebbe più: se è cambiato resta qui, e lo si dice.
         cestino::riguarda(&preso, &arrivato, false)?;

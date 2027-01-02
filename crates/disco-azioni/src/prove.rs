@@ -1,12 +1,14 @@
 //! Le prove degli ordini interi, con la shell e il Cestino finti, in cartelle temporanee.
 
 use std::cell::{Cell, RefCell};
+use std::collections::VecDeque;
 use std::fs::{self, File, FileTimes};
-use std::io::{self, Write};
+use std::io::{self, BufRead, Write};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{mpsc, Arc};
+use std::sync::mpsc::{self, RecvTimeoutError};
+use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime};
 
 use disco::doppioni::secondi;
@@ -14,18 +16,75 @@ use disco::impronte::{completa, esadecimale, Lettura};
 use disco::perimetro::risolto;
 use disco::scorri::{Attributi, AttributiVeri, OneDrive, Trovato};
 use disco::sistema::{self, Reparse};
-use disco_protocollo::azioni::{evento_azione_da_riga, DaRimettere, EventoAzione, GenereLotto, Lotto, Motivo, Ordine, Prova};
-use disco_protocollo::{Nuvola, Richiesta};
+use disco_protocollo::azioni::{
+    evento_azione_da_riga, ricevuta_da_riga, riga_da_incarico, riga_da_risposta, DaRimettere, EventoAzione, GenereLotto, Incarico, Lotto, Motivo, Ordine, Prova,
+    Risposta as Conferma, RICEVUTA,
+};
+use disco_protocollo::{Nuvola, Richiesta, VERSIONE};
 
-use crate::ciclo::Canale;
-use crate::cestino::riguarda;
+use crate::ciclo::{da_solo, fino_all_uscita, Canale};
+use crate::cestino::{riguarda, ATTESA_SHELL};
 use crate::controlli::{apri, dove_sta, prendi_provato, riapri, volume_del, Ambiente, Presa, Sempre};
 use crate::luogo::{altre_appdata, Luoghi};
-use crate::shell::{giudica, Atteso, Fallita, Mossa, Shell, ShellVera};
+use crate::shell::{vieta, Atteso, Esito, Fallita, Mossa, Risposta, Shell, ShellVera};
+use crate::sposta::rinomina;
 use windows::Win32::Foundation::GENERIC_READ;
+use windows::Win32::Storage::FileSystem::{DELETE, FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE};
 use windows::Win32::UI::Shell::TSF_DELETE_RECYCLE_IF_POSSIBLE;
 
-type Uso = Box<dyn Fn(&Path, &Path, &Atteso) -> Result<PathBuf, Fallita>>;
+type Uso = Box<dyn Fn(&Path, &Path, &Atteso) -> Esito>;
+
+/// Ciò che succede mentre si aspetta la shell, e che cosa si sente.
+type Passo = Box<dyn FnOnce() -> Result<Esito, RecvTimeoutError>>;
+
+/// Una shell che risponde quando vuole, o mai: un passo per ogni volta che la si aspetta. Il tempo non passa davvero: una
+/// scadenza è un passo che dice `Timeout`. Finiti i passi non dice più niente.
+struct Copione {
+    passi: RefCell<VecDeque<Passo>>,
+    attese: Rc<RefCell<Vec<Duration>>>,
+}
+
+impl Risposta for Copione {
+    fn entro(&self, quanto: Duration) -> Result<Esito, RecvTimeoutError> {
+        self.attese.borrow_mut().push(quanto);
+        assert!(self.attese.borrow().len() < 100, "si aspetterebbe per sempre");
+        let passo = self.passi.borrow_mut().pop_front();
+        passo.map_or(Err(RecvTimeoutError::Timeout), |p| p())
+    }
+}
+
+/// Ha risposto subito.
+fn pronta(esito: Esito) -> Box<dyn Risposta> {
+    let (manda, risposta) = mpsc::channel();
+    manda.send(esito).unwrap();
+    Box::new(risposta)
+}
+
+/// Non risponde ancora.
+fn zitta() -> Passo {
+    Box::new(|| Err(RecvTimeoutError::Timeout))
+}
+
+/// Il copione per un file, dato lui e la cartella del Cestino finto.
+type Scrive = Box<dyn Fn(&Path, &Path) -> Vec<Passo>>;
+
+/// La shell che segue un copione per ogni file.
+struct Lenta {
+    cestino: PathBuf,
+    passi: Scrive,
+    chiamate: Rc<Cell<u32>>,
+    attese: Rc<RefCell<Vec<Duration>>>,
+}
+
+impl Shell for Lenta {
+    fn cestina(&self, p: &Path, _: &Atteso) -> Box<dyn Risposta> {
+        self.chiamate.set(self.chiamate.get() + 1);
+        Box::new(Copione { passi: RefCell::new((self.passi)(p, &self.cestino).into()), attese: self.attese.clone() })
+    }
+    fn rimetti(&self, _: &Path, _: &Path, _: &Atteso) -> Esito {
+        panic!("non si rimette niente")
+    }
+}
 
 /// La shell finta: `cestina` riceve il file e la cartella del Cestino finto, `rimetti` da dove e verso dove.
 struct Finta {
@@ -36,20 +95,24 @@ struct Finta {
 }
 
 impl Shell for Finta {
-    fn cestina(&self, p: &Path, atteso: &Atteso) -> Result<PathBuf, Fallita> {
+    fn cestina(&self, p: &Path, atteso: &Atteso) -> Box<dyn Risposta> {
         self.chiamate.set(self.chiamate.get() + 1);
-        (self.cestina)(p, &self.cestino, atteso)
+        pronta((self.cestina)(p, &self.cestino, atteso))
     }
-    fn rimetti(&self, da: &Path, a: &Path, atteso: &Atteso) -> Result<PathBuf, Fallita> {
+    fn rimetti(&self, da: &Path, a: &Path, atteso: &Atteso) -> Esito {
         self.chiamate.set(self.chiamate.get() + 1);
         (self.rimetti)(da, a, atteso)
     }
 }
 
-/// Lo stesso veto della shell vera, su ciò che c'è adesso.
+/// Lo stesso veto della shell vera, su ciò che c'è adesso. Il Cestino no: qui quello vero non si guarda.
 fn veto(mossa: Mossa, p: &Path, atteso: &Atteso) -> Result<(), Fallita> {
+    veto_col(&|_, _| Ok(()), mossa, p, atteso)
+}
+
+fn veto_col(posto: &dyn Fn(&Path, u64) -> Result<(), Motivo>, mossa: Mossa, p: &Path, atteso: &Atteso) -> Result<(), Fallita> {
     let flag = if mossa == Mossa::Cestina { TSF_DELETE_RECYCLE_IF_POSSIBLE.0 as u32 } else { 0 };
-    giudica((mossa, mossa), flag, (p, atteso), (Some(p), Atteso::adesso(p))).map_err(|motivo| Fallita { motivo, veto: true })
+    vieta((mossa, mossa), flag, (p, atteso), (Some(p), Atteso::adesso(p)), posto).map_err(|motivo| Fallita { motivo, veto: true })
 }
 
 fn nel_cestino_finto(p: &Path, cestino: &Path) -> Result<PathBuf, Motivo> {
@@ -125,6 +188,17 @@ struct Banco {
     chiamate: Rc<Cell<u32>>,
     /// Ciò che è finito nella ricevuta.
     ricevuta: Rc<RefCell<Vec<EventoAzione>>>,
+    /// I file ripresi dopo una scadenza: il processo vero li tiene fino all'uscita.
+    tenuti: Rc<RefCell<Vec<File>>>,
+    /// Quanto si è aspettata ogni volta la shell lenta.
+    attese: Rc<RefCell<Vec<Duration>>>,
+}
+
+impl Drop for Banco {
+    fn drop(&mut self) {
+        // Aperti impedirebbero di togliere la cartella.
+        self.tenuti.take();
+    }
 }
 
 const TRE_GIORNI: Duration = Duration::from_secs(3 * 24 * 60 * 60);
@@ -137,6 +211,8 @@ impl Banco {
             fs::create_dir(base.join(c)).unwrap();
         }
         let dentro = base.clone();
+        let tenuti: Rc<RefCell<Vec<File>>> = Rc::default();
+        let mano = tenuti.clone();
         let a = Ambiente {
             luoghi: Luoghi {
                 // La cartella temporanea sta in `AppData`.
@@ -155,9 +231,11 @@ impl Banco {
             adesso: SystemTime::now,
             volume: Box::new(|f| if ha(&dove_sta(f)?, "altro-disco") { Some(7) } else { volume_del(f) }),
             posto: Box::new(|_, _| Ok(())),
-            shell: Box::new(ShellVera),
+            shell: Box::new(ShellVera::nuova()),
+            attesa_shell: ATTESA_SHELL,
+            tieni: Box::new(move |f| mano.borrow_mut().push(f)),
         };
-        let mut b = Self { _t: t, base, a, uscita: Uscita::default(), chiuso: Arc::default(), attesa: Duration::from_secs(60), chiamate: Rc::default(), ricevuta: Rc::default() };
+        let mut b = Self { _t: t, base, a, uscita: Uscita::default(), chiuso: Arc::default(), attesa: Duration::from_secs(60), chiamate: Rc::default(), ricevuta: Rc::default(), tenuti, attese: Rc::default() };
         b.shell(
             Box::new(|p, c, atteso| {
                 veto(Mossa::Cestina, p, atteso)?;
@@ -179,6 +257,10 @@ impl Banco {
 
     fn cestina_cosi(&mut self, cestina: impl Fn(&Path, &Path) -> Result<PathBuf, Motivo> + 'static) {
         self.shell(Box::new(move |p, c, _| Ok(cestina(p, c)?)), Box::new(|_, _, _| panic!("non si rimette niente")));
+    }
+
+    fn lenta(&mut self, passi: impl Fn(&Path, &Path) -> Vec<Passo> + 'static) {
+        self.a.shell = Box::new(Lenta { cestino: self.base.join("cestino-finto"), passi: Box::new(passi), chiamate: self.chiamate.clone(), attese: self.attese.clone() });
     }
 
     /// Qualcuno tocca il file quando i controlli sono finiti e la shell sta per cominciare.
@@ -237,11 +319,14 @@ impl Banco {
 
     /// Esegue e dà gli eventi di questo ordine, e se è finito.
     fn esegui(&self, o: &Ordine) -> (Vec<EventoAzione>, bool) {
+        self.esegui_su(o, &mut self.uscita.clone())
+    }
+
+    fn esegui_su(&self, o: &Ordine, uscita: &mut dyn Write) -> (Vec<EventoAzione>, bool) {
         self.uscita.0.borrow_mut().clear();
-        let mut uscita = self.uscita.clone();
         let (manda, conferme) = mpsc::channel();
         self.uscita.2.replace(Some(manda));
-        let mut canale = Canale::nuovo(&mut uscita, self.chiuso.clone(), conferme, self.attesa);
+        let mut canale = Canale::nuovo(uscita, self.chiuso.clone(), conferme, self.attesa);
         self.ricevuta.borrow_mut().clear();
         let ricevuta = self.ricevuta.clone();
         canale.annota(move |e| ricevuta.borrow_mut().push(e.clone()));
@@ -957,6 +1042,342 @@ fn cambiato_fra_un_tentativo_e_l_altro() {
     sola_lettura(&f, false);
 }
 
+/// Il primo tentativo vuole il file chiuso; fra i due il Cestino si riempie, e lo vede il veto del secondo.
+#[test]
+fn il_posto_si_rifa_nel_veto_a_ogni_chiamata() {
+    for motivo in [Motivo::CestinoPieno, Motivo::SenzaCestino] {
+        let mut b = Banco::nuovo();
+        let (f, due) = (b.doc("a", "xyz"), b.doc("due", "2"));
+        let domande = Rc::new(RefCell::new(Vec::new()));
+        let chieste = domande.clone();
+        b.shell(
+            Box::new(move |p, c, atteso| {
+                let posto = |q: &Path, byte: u64| {
+                    chieste.borrow_mut().push((q.to_path_buf(), byte));
+                    if chieste.borrow().len() == 2 { Err(motivo) } else { Ok(()) }
+                };
+                veto_col(&posto, Mossa::Cestina, p, atteso)?;
+                // Chiede di leggere da solo: col file aperto non riesce.
+                drop(File::options().append(true).open(p).map_err(|_| Motivo::InUso)?);
+                Ok(nel_cestino_finto(p, c)?)
+            }),
+            Box::new(|_, _, _| panic!("non si rimette niente")),
+        );
+        assert_eq!(b.fai(&b.installer(&[&f])), [comincio(0), no(0, motivo)]);
+        assert_eq!((b.chiamate.get(), letto(&f)), (2, "xyz".into()));
+        assert_eq!(*domande.borrow(), [(f.clone(), 3), (f.clone(), 3)]);
+        // Per gli altri si rifà da capo.
+        assert!(matches!(b.fai(&b.installer(&[&due]))[..], [EventoAzione::Comincio { .. }, EventoAzione::Fatto { .. }]));
+    }
+}
+
+// ---- La shell si ferma a chiedere
+
+/// «No»: il file resta, e non la si richiama, se no comparirebbe un'altra finestra.
+#[test]
+fn no_della_persona_non_si_riprova() {
+    let mut b = Banco::nuovo();
+    let (uno, due) = (b.doc("uno", "1"), b.doc("due", "2"));
+    b.cestina_cosi(|p, c| if p.ends_with("uno") { Err(Motivo::SenzaRisposta) } else { nel_cestino_finto(p, c) });
+    let eventi = b.fai(&b.installer(&[&uno, &due]));
+    assert_eq!((&eventi[..2], eventi.len(), b.chiamate.get()), (&[comincio(0), no(0, Motivo::SenzaRisposta)][..], 4, 2));
+    assert_eq!((letto(&uno), due.exists(), b.tenuti.borrow().len()), ("1".into(), false, 0));
+}
+
+/// Uno stdout che, a ogni esito, guarda che nella ricevuta ci sia già.
+struct DopoLaRicevuta(Uscita, Rc<RefCell<Vec<EventoAzione>>>, u32);
+
+impl Write for DopoLaRicevuta {
+    fn write(&mut self, riga: &[u8]) -> io::Result<usize> {
+        let e = evento_azione_da_riga(std::str::from_utf8(riga).unwrap()).unwrap();
+        if matches!(e, EventoAzione::Rifiutato { .. } | EventoAzione::Fatto { .. }) {
+            assert_eq!(self.1.borrow().last(), Some(&e));
+            self.2 += 1;
+        }
+        self.0.write(riga)
+    }
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+/// Non risponde: il file si riprende e resta in mano, lo si dice prima nella ricevuta, e ci si ferma lì.
+#[test]
+fn shell_che_non_risponde() {
+    let mut b = Banco::nuovo();
+    let (uno, due) = (b.doc("uno", "1"), b.doc("due", "2"));
+    b.lenta(|_, _| vec![]);
+    let mut dove = DopoLaRicevuta(b.uscita.clone(), b.ricevuta.clone(), 0);
+    let detto = b.esegui_su(&b.installer(&[&uno, &due]), &mut dove);
+    assert_eq!((detto, dove.2), ((vec![comincio(0), no(0, Motivo::SenzaRisposta)], false), 1));
+    assert_eq!((b.chiamate.get(), b.attese.borrow()[0], b.tenuti.borrow().len()), (1, Duration::from_secs(120), 1));
+    // Il «Sì» premuto adesso: chi elimina o sposta deve poterlo aprire, e non può.
+    assert!(fs::remove_file(&uno).is_err() && fs::rename(&uno, uno.with_extension("x")).is_err());
+    assert!(apri(&uno, DELETE.0, (FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE).0, 0).is_err());
+    assert_eq!((letto(&uno), letto(&due)), ("1".into(), "2".into()));
+    b.tenuti.take();
+    fs::remove_file(&uno).unwrap();
+}
+
+/// Anche alla seconda chiamata, quella col file chiuso: una terza non c'è.
+#[test]
+fn shell_che_non_risponde_la_seconda_volta() {
+    let mut b = Banco::nuovo();
+    let f = b.doc("a", "x");
+    let gia = Cell::new(false);
+    b.lenta(move |_, _| if gia.replace(true) { vec![] } else { vec![Box::new(|| Ok(Err(Motivo::InUso.into())))] });
+    assert_eq!(b.esegui(&b.installer(&[&f])), (vec![comincio(0), no(0, Motivo::SenzaRisposta)], false));
+    assert_eq!((b.chiamate.get(), b.tenuti.borrow().len()), (2, 1));
+    assert!(fs::remove_file(&f).is_err());
+}
+
+/// Risponde proprio mentre scade, dopo che il file è già in mano: non si riprova, e si dice il motivo nostro se c'è.
+#[test]
+fn risposta_arrivata_alla_scadenza() {
+    for (risposta, motivo) in [
+        (Err(Fallita { motivo: Motivo::CestinoPieno, veto: true }), Motivo::CestinoPieno),
+        (Err(Motivo::InUso.into()), Motivo::SenzaRisposta),
+        (Err(Motivo::EliminatoPerSempre.into()), Motivo::SenzaRisposta),
+        (Ok(PathBuf::from(r"C:\inventato")), Motivo::SenzaRisposta),
+    ] {
+        let mut b = Banco::nuovo();
+        let (uno, due) = (b.doc("uno", "1"), b.doc("due", "2"));
+        b.lenta(move |_, _| {
+            let risposta = risposta.clone();
+            vec![zitta(), Box::new(move || Ok(risposta))]
+        });
+        assert_eq!(b.esegui(&b.installer(&[&uno, &due])), (vec![comincio(0), no(0, motivo)], false));
+        assert_eq!((b.chiamate.get(), b.tenuti.borrow().len(), letto(&uno), due.exists()), (1, 1, "1".into(), true));
+    }
+}
+
+/// Alla scadenza il file è già in movimento: non si esce e non si dice «rimasto», si aspetta com'è andata davvero.
+#[test]
+fn in_movimento_alla_scadenza() {
+    for arriva in [true, false] {
+        let mut b = Banco::nuovo();
+        let (uno, due) = (b.doc("uno", "1"), b.doc("due", "2"));
+        let p = prova(&uno);
+        b.lenta(move |p, c| {
+            // Aperto per muoverlo, come fa la shell.
+            let tutto = (FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE).0;
+            let (muove, dove) = (apri(p, DELETE.0, tutto, 0).unwrap(), c.join("$Runo"));
+            vec![zitta(), zitta(), zitta(), Box::new(move || {
+                if arriva {
+                    rinomina(&muove, &dove).unwrap();
+                    return Ok(Ok(dove));
+                }
+                // Lo lascia, e non dice niente: adesso si può riprendere.
+                drop(muove);
+                Err(RecvTimeoutError::Timeout)
+            })]
+        });
+        let nel_cestino = b.base.join(r"cestino-finto\$Runo");
+        let atteso = if arriva { fatto(0, &nel_cestino, &p) } else { no(0, Motivo::SenzaRisposta) };
+        assert_eq!(b.esegui(&b.installer(&[&uno, &due])), (vec![comincio(0), atteso], false));
+        assert_eq!((uno.exists(), nel_cestino.exists(), b.tenuti.borrow().len()), (!arriva, arriva, usize::from(!arriva)));
+        assert!(due.exists() && b.chiamate.get() == 1);
+    }
+}
+
+/// Allo scadere il file non c'è più: non si dice mai che è rimasto.
+#[test]
+fn gia_eliminato_allo_scadere() {
+    for risposta in [Ok(Err(Motivo::EliminatoPerSempre.into())), Err(RecvTimeoutError::Disconnected)] {
+        let mut b = Banco::nuovo();
+        let (uno, due) = (b.doc("uno", "1"), b.doc("due", "2"));
+        b.lenta(move |p, _| {
+            let (p, risposta) = (p.to_path_buf(), risposta.clone());
+            vec![
+                Box::new(move || {
+                    fs::remove_file(p).unwrap();
+                    Err(RecvTimeoutError::Timeout)
+                }),
+                zitta(),
+                Box::new(move || risposta),
+            ]
+        });
+        assert_eq!(b.esegui(&b.installer(&[&uno, &due])), (vec![comincio(0), no(0, Motivo::EliminatoPerSempre)], false));
+        assert_eq!((b.chiamate.get(), b.tenuti.borrow().len(), due.exists()), (1, 0, true));
+    }
+}
+
+/// Al suo posto c'è un altro file: non è lui che si tiene, e non si dice che è rimasto.
+#[test]
+fn alla_scadenza_c_e_un_altro_file() {
+    let mut b = Banco::nuovo();
+    let f = b.doc("a", "vecchio");
+    let di_lato = b.base.join(r"documenti\a.bak");
+    let li = di_lato.clone();
+    b.lenta(move |p, _| {
+        let (p, li) = (p.to_path_buf(), li.clone());
+        vec![
+            Box::new(move || {
+                fs::rename(&p, li).unwrap();
+                fs::write(p, "nuovo").unwrap();
+                Err(RecvTimeoutError::Timeout)
+            }),
+            zitta(),
+            Box::new(|| Ok(Err(Motivo::SenzaRisposta.into()))),
+        ]
+    });
+    assert_eq!(b.esegui(&b.installer(&[&f])), (vec![comincio(0), no_ed_e_in(0, Motivo::SenzaRisposta, &di_lato, Some("vecchio"))], false));
+    assert_eq!((letto(&f), b.tenuti.borrow().len()), ("nuovo".into(), 0));
+}
+
+/// Il thread della shell è finito senza rispondere: non si sa, e ci si ferma.
+#[test]
+fn shell_caduta() {
+    let mut b = Banco::nuovo();
+    let (uno, due) = (b.doc("uno", "1"), b.doc("due", "2"));
+    b.lenta(|_, _| vec![Box::new(|| Err(RecvTimeoutError::Disconnected))]);
+    assert_eq!(b.esegui(&b.installer(&[&uno, &due])), (vec![comincio(0), no(0, Motivo::NonRiuscito)], false));
+    assert!(uno.exists() && due.exists() && b.chiamate.get() == 1);
+}
+
+/// Con un thread vero che muove il file intorno alla scadenza: chiunque arrivi prima, ciò che si dice è ciò che è successo.
+#[test]
+fn la_corsa_dice_sempre_il_vero() {
+    struct Corsa(PathBuf, Cell<u64>);
+    impl Shell for Corsa {
+        fn cestina(&self, p: &Path, _: &Atteso) -> Box<dyn Risposta> {
+            let (manda, risposta) = mpsc::channel();
+            let (p, c, n) = (p.to_path_buf(), self.0.clone(), self.1.get());
+            self.1.set(n + 1);
+            std::thread::spawn(move || {
+                std::thread::sleep(Duration::from_micros(n % 50 * 200));
+                let _ = manda.send(nel_cestino_finto(&p, &c).map_err(Fallita::from));
+            });
+            Box::new(risposta)
+        }
+        fn rimetti(&self, _: &Path, _: &Path, _: &Atteso) -> Esito {
+            panic!("non si rimette niente")
+        }
+    }
+    let mut b = Banco::nuovo();
+    b.a.attesa_shell = Duration::from_millis(5);
+    b.a.shell = Box::new(Corsa(b.base.join("cestino-finto"), Cell::new(0)));
+    for n in 0..100 {
+        let f = b.doc(&format!("{n}"), "x");
+        let nel_cestino = b.base.join(format!(r"cestino-finto\$R{n}"));
+        let (eventi, _) = b.esegui(&b.installer(&[&f]));
+        let dove = (f.exists(), nel_cestino.exists());
+        match &eventi[1] {
+            EventoAzione::Fatto { .. } => assert_eq!(dove, (false, true)),
+            no => assert!(matches!(no, EventoAzione::Rifiutato { ora_in: None, motivo: Motivo::SenzaRisposta | Motivo::InUso, .. }) && dove == (true, false), "{no:?} {dove:?}"),
+        }
+    }
+}
+
+const FERMO: &str = "AZIONI_PROVA_FERMO";
+const ANCORA_VIVO: &str = "ANCORA VIVO";
+
+/// Tutto il processo delle azioni su una cartella temporanea, con questa shell e i nostri controlli del Cestino che dicono
+/// sempre di sì. Non torna, se la shell non risponde entro `attesa`.
+fn processo_intero(base: &Path, shell: Box<dyn Shell>, attesa: Duration) {
+    let mut a = Ambiente::di_prova(base.into());
+    a.attributi = Box::new(PerNome);
+    a.posto = Box::new(|_, _| Ok(()));
+    a.shell = shell;
+    a.attesa_shell = attesa;
+    fino_all_uscita(io::BufReader::new(io::stdin()), io::stdout().lock(), |i, c| da_solo(i, c, |c| crate::azioni::esegui(&i.ordine, &a, c)));
+    let _ = writeln!(io::stderr(), "{ANCORA_VIVO}");
+}
+
+/// Dà l'ordine al processo di prova `nome` e conferma ogni file. Dà i suoi eventi, quando è uscito **da solo**; oltre il limite lo
+/// termina, e la prova cade.
+fn segui_il_processo(nome: &str, b: &Banco, mut o: Ordine) -> Vec<EventoAzione> {
+    let dati = b.base.join("dati");
+    fs::create_dir(&dati).unwrap();
+    let Ordine::Cestina { lotto, .. } = &mut o else { unreachable!() };
+    lotto.perimetro.dati = testo(&dati);
+    let con_tubo = std::process::Stdio::piped;
+    let mut figlio = std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", nome, "--nocapture"])
+        .env(FERMO, &b.base)
+        .stdin(con_tubo())
+        .stdout(con_tubo())
+        .stderr(con_tubo())
+        .spawn()
+        .unwrap();
+    let mut ordini = figlio.stdin.take().unwrap();
+    writeln!(ordini, "{}", riga_da_incarico(&Incarico { id: 7, ordine: o })).unwrap();
+    let (righe, uscita) = (figlio.stdout.take().unwrap(), mpsc::channel());
+    let chi_legge = std::thread::spawn(move || {
+        for riga in io::BufReader::new(righe).lines().map_while(Result::ok) {
+            // La cornice delle prove scrive sullo stesso stdout, anche senza andare a capo.
+            let Some(Ok(e)) = riga.find('{').map(|da| evento_azione_da_riga(&riga[da..])) else { continue };
+            if uscita.0.send(e).is_err() {
+                return;
+            }
+        }
+    });
+    let fino = Instant::now() + Duration::from_secs(60);
+    let mut eventi = Vec::new();
+    // Il canale si chiude quando il processo è uscito.
+    loop {
+        match uscita.1.recv_timeout(fino.saturating_duration_since(Instant::now())) {
+            Ok(e) => {
+                if let EventoAzione::Comincio { indice, .. } = e {
+                    writeln!(ordini, "{}", riga_da_risposta(&Conferma::Conferma { indice })).unwrap();
+                    eventi.push(comincio(indice));
+                } else {
+                    eventi.push(e);
+                }
+            }
+            Err(RecvTimeoutError::Disconnected) => break,
+            Err(RecvTimeoutError::Timeout) => {
+                // Per maniglia: solo quel processo.
+                let _ = figlio.kill();
+                panic!("il processo non esce da solo: {eventi:?}");
+            }
+        }
+    }
+    let fine = figlio.wait_with_output().unwrap();
+    chi_legge.join().unwrap();
+    let errori = String::from_utf8_lossy(&fine.stderr).into_owned();
+    assert!(fine.status.success() && !errori.contains(ANCORA_VIVO), "{:?} {errori}", fine.status);
+    let scritte = fs::read_to_string(dati.join(RICEVUTA)).unwrap();
+    let scritte: Vec<_> = scritte.lines().filter_map(|r| ricevuta_da_riga(r).ok()).map(|r| r.evento).collect();
+    assert_eq!(scritte, eventi[2..], "la ricevuta");
+    eventi
+}
+
+/// Non è una prova: è il processo delle azioni con una shell finta che non risponde mai.
+#[test]
+fn figlio_con_la_shell_ferma() {
+    struct Muta;
+    impl Shell for Muta {
+        fn cestina(&self, _: &Path, _: &Atteso) -> Box<dyn Risposta> {
+            let (manda, risposta) = mpsc::channel();
+            // Un thread fermo, come quello di una finestra aperta.
+            std::thread::spawn(move || {
+                let _manda: mpsc::Sender<Esito> = manda;
+                loop {
+                    std::thread::park();
+                }
+            });
+            Box::new(risposta)
+        }
+        fn rimetti(&self, _: &Path, _: &Path, _: &Atteso) -> Esito {
+            panic!("non si rimette niente")
+        }
+    }
+    let Some(base) = std::env::var_os(FERMO) else { return };
+    processo_intero(Path::new(&base), Box::new(Muta), Duration::from_millis(200));
+}
+
+/// Il processo esce da solo anche se il thread della shell è fermo, e solo allora il file torna libero.
+#[test]
+fn si_esce_con_la_shell_ferma() {
+    let b = Banco::nuovo();
+    let (uno, due) = (b.doc("uno", "1"), b.doc("due", "2"));
+    let eventi = segui_il_processo("prove::figlio_con_la_shell_ferma", &b, b.installer(&[&uno, &due]));
+    assert_eq!(eventi, [EventoAzione::Pronto { versione: VERSIONE }, comincio(0), no(0, Motivo::SenzaRisposta)]);
+    assert_eq!((letto(&uno), letto(&due)), ("1".into(), "2".into()));
+    fs::remove_file(&uno).unwrap();
+}
+
 // ---- Qualcuno tocca il file mentre la shell lavora
 
 /// Un programma salva: rinomina il vecchio, o lo toglie, e ne mette uno nuovo con lo stesso nome. Il nuovo non si tocca.
@@ -1470,13 +1891,13 @@ mod gira {
     struct Contata(Rc<Cell<u32>>);
 
     impl Shell for Contata {
-        fn cestina(&self, p: &Path, atteso: &Atteso) -> Result<PathBuf, Fallita> {
+        fn cestina(&self, p: &Path, atteso: &Atteso) -> Box<dyn Risposta> {
             self.0.set(self.0.get() + 1);
-            ShellVera.cestina(p, atteso)
+            ShellVera::nuova().cestina(p, atteso)
         }
-        fn rimetti(&self, da: &Path, a: &Path, atteso: &Atteso) -> Result<PathBuf, Fallita> {
+        fn rimetti(&self, da: &Path, a: &Path, atteso: &Atteso) -> Esito {
             self.0.set(self.0.get() + 1);
-            ShellVera.rimetti(da, a, atteso)
+            ShellVera::nuova().rimetti(da, a, atteso)
         }
     }
 
@@ -1534,7 +1955,7 @@ mod gira {
         let nel_cestino = arrivo(&b.fai(&b.installer(&[&f])));
         let altro = b.doc("a.txt", "nato dopo");
         b.rifiuta_senza_contare(&b.rimetti(&nel_cestino, &f, true), Motivo::EsisteGia);
-        let esito = ShellVera.rimetti(&nel_cestino, &f, &Atteso::adesso(&nel_cestino).unwrap());
+        let esito = ShellVera::nuova().rimetti(&nel_cestino, &f, &Atteso::adesso(&nel_cestino).unwrap());
         di(&format!("RIPRISTINO SU UN NOME ESISTENTE: {}", detto(&esito)));
         assert_eq!(letto(&altro), "nato dopo");
         // Un altro nome, o il nostro veto: ogni altro errore vorrebbe dire che non si è provato niente.
@@ -1557,8 +1978,13 @@ mod gira {
     }
 
     /// Un esito della shell in una parola, senza percorsi.
-    fn detto(esito: &Result<PathBuf, Fallita>) -> String {
+    fn detto(esito: &Esito) -> String {
         esito.as_ref().map_or_else(|e| format!("{:?}", e.motivo), |_| "Ok".to_owned())
+    }
+
+    /// La shell vera da sola, senza i controlli prima. Col veto intero non deve mai fermarsi a chiedere.
+    fn da_sola(p: &Path, atteso: &Atteso) -> Esito {
+        ShellVera::nuova().cestina(p, atteso).entro(Duration::from_secs(60)).expect("la shell non risponde")
     }
 
     /// Un'unità di rete non ha Cestino: il file resta. È il caso che ferma solo la shell.
@@ -1571,7 +1997,7 @@ mod gira {
         let (unita, resto) = f.to_str().unwrap().split_once(":\\").unwrap();
         let in_rete = PathBuf::from(format!(r"\\localhost\{unita}$\{resto}"));
         let atteso = Atteso::adesso(&in_rete).expect("NON GIRA: la condivisione di prova non c'è");
-        let esito = ShellVera.cestina(&in_rete, &atteso);
+        let esito = da_sola(&in_rete, &atteso);
         di(&format!("SENZA CESTINO: {}", detto(&esito)));
         assert!(f.exists(), "il file non c'è più");
         assert_eq!((detto(&esito), prova(&f)), ("SenzaCestino".to_owned(), prima));
@@ -1631,7 +2057,7 @@ mod gira {
     fn figlio() {
         let Some(p) = std::env::var_os(FIGLIO).filter(|_| std::env::var_os("CI").is_some()) else { return };
         let p = Path::new(&p);
-        di(&format!("{ESITO}{}", detto(&ShellVera.cestina(p, &Atteso::adesso(p).unwrap()))));
+        di(&format!("{ESITO}{}", detto(&da_sola(p, &Atteso::adesso(p).unwrap()))));
     }
 
     const ESITO: &str = "ESITO DELLA SHELL: ";
@@ -1658,7 +2084,8 @@ mod gira {
         esito_in(&String::from_utf8_lossy(&esito.stderr)).expect("il figlio non ha detto niente")
     }
 
-    /// Con un'impostazione del Cestino che farebbe eliminare: i controlli prima rifiutano, e la shell da sola anche.
+    /// Con un'impostazione del Cestino che farebbe eliminare: i controlli prima rifiutano, e il veto della shell da sola anche, per
+    /// lo stesso motivo.
     fn resta_al_suo_posto(nome: &'static str, n: u32, motivo: Motivo) {
         let b = vero();
         let f = b.doc("a.bin", &"x".repeat(3 << 20));
@@ -1674,8 +2101,8 @@ mod gira {
         let esito = in_un_altro_processo(&f);
         drop(messa);
         di(&format!("{nome}={n}: {esito}; il file {}", if f.exists() { "resta" } else { "NON C'È PIÙ" }));
-        assert!(f.exists(), "la seconda difesa non basta: {esito}");
-        assert_eq!((esito.as_str(), prova(&f)), ("SenzaCestino", prima));
+        assert!(f.exists(), "il veto non basta: {esito}");
+        assert_eq!((esito, prova(&f)), (detto(&Err(motivo.into())), prima));
     }
 
     #[test]
@@ -1688,5 +2115,31 @@ mod gira {
     fn capienza_ridotta() {
         let Some(_uno) = solo_su_github() else { return };
         resta_al_suo_posto("MaxCapacity", 1, Motivo::CestinoPieno);
+    }
+
+    /// Non è una prova: è il processo delle azioni con la shell vera, e i nostri due controlli del Cestino che sbagliano.
+    #[test]
+    fn figlio_coi_controlli_sbagliati() {
+        let Some(base) = std::env::var_os(FERMO).filter(|_| std::env::var_os("CI").is_some()) else { return };
+        processo_intero(Path::new(&base), Box::new(ShellVera::con_posto(|_, _| Ok(()))), Duration::from_secs(5));
+    }
+
+    /// Né `posto` prima né quello nel veto fermano un file che non ci sta: lo ferma l'avviso di Windows. Nessuno risponde, e il
+    /// processo esce da solo lasciando il file dov'è, anche dopo che la finestra è sparita con lui.
+    #[test]
+    fn l_avviso_di_windows_ferma_la_shell() {
+        let Some(_uno) = solo_su_github() else { return };
+        let b = vero();
+        let (f, due) = (b.doc("a.bin", &"x".repeat(3 << 20)), b.doc("due.bin", &"y".repeat(3 << 20)));
+        let prima = (prova(&f), prova(&due));
+        let messa = Impostazione::cambia(f.ancestors().last().unwrap(), "MaxCapacity", 1);
+        let da = Instant::now();
+        let eventi = segui_il_processo("prove::gira::figlio_coi_controlli_sbagliati", &b, b.installer(&[&f, &due]));
+        di(&format!("AVVISO DI WINDOWS: {eventi:?} in {} ms; il file {}", da.elapsed().as_millis(), if f.exists() { "resta" } else { "NON C'È PIÙ" }));
+        assert_eq!(eventi, [EventoAzione::Pronto { versione: VERSIONE }, comincio(0), no(0, Motivo::SenzaRisposta)]);
+        // Un attimo dopo l'uscita, con la stessa impostazione.
+        std::thread::sleep(Duration::from_secs(2));
+        drop(messa);
+        assert_eq!((prova(&f), prova(&due)), prima);
     }
 }

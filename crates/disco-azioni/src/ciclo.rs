@@ -1,9 +1,16 @@
 //! Il processo: legge un ordine da stdin, lo esegue, riferisce su stdout ed esce.
 //!
-//! In uscita: 0 = ordine finito, stdin chiuso, o conferma scaduta (allora manca `Finito`); 2 = ordine non valido;
+//! In uscita: 0 = ordine finito, stdin chiuso, o conferma o shell scadute (allora manca `Finito`); 2 = ordine non valido;
 //! 1 = guasto interno, o nessuno legge più lo stdout.
-//! Un file confermato si finisce sempre, senza un tempo massimo: uscire a metà lascerebbe il registro senza risposta. La
-//! conferma invece si aspetta al più [`ATTESA`]: poi il file resta com'è, lo si dice e si esce senza passare al successivo.
+//! Un file confermato si finisce sempre: uscire a metà lascerebbe il registro senza risposta. La conferma si aspetta al più
+//! [`ATTESA`]: poi il file resta com'è, lo si dice e si esce senza passare al successivo. Anche la shell che cestina ha un tempo
+//! massimo, perché può fermarsi a chiedere (`cestino::ATTESA_SHELL`): poi si esce allo stesso modo, ma solo col file ripreso in
+//! mano. Se non si riesce a riprenderlo si continua ad aspettarla.
+//!
+//! **Uscire con la shell ancora ferma.** `ExitProcess`, che è ciò che fa `std::process::exit`, può bloccarsi: «if you
+//! do not know the state of all threads in your process, it is better to call TerminateProcess than ExitProcess»
+//! (https://learn.microsoft.com/en-us/windows/win32/api/processthreadsapi/nf-processthreadsapi-exitprocess, letta il 2/1/2027).
+//! Quindi dopo quella scadenza il processo termina sé stesso, e con lui la finestra: ricevuta e stdout sono già scritti.
 //!
 //! Finché lavora tiene un suo file di blocco nella cartella dei dati di isola: se isola si chiude e si riapre, sa che c'è
 //! ancora. Lì scrive anche la ricevuta degli esiti, prima di dirli. Se una delle due non si può scrivere rifiuta tutto.
@@ -46,7 +53,7 @@ const ATTESA: Duration = Duration::from_secs(60);
 /// altro. Chi chiama esca subito dopo: chi legge lo stdin è ancora lì.
 pub fn esegui(ingresso: impl BufRead + Send + 'static, uscita: impl Write) -> i32 {
     panico_senza_messaggio();
-    esegui_con(ingresso, uscita, ATTESA, lavoro)
+    fino_all_uscita(ingresso, uscita, lavoro)
 }
 
 /// Come [`esegui`], ma senza cartelle di sistema da evitare e senza guardare sopra `base`: ogni cartella temporanea sta in
@@ -55,10 +62,31 @@ pub fn esegui(ingresso: impl BufRead + Send + 'static, uscita: impl Write) -> i3
 #[doc(hidden)]
 pub fn esegui_in_prova(ingresso: impl BufRead + Send + 'static, uscita: impl Write, base: std::path::PathBuf) -> i32 {
     panico_senza_messaggio();
-    esegui_con(ingresso, uscita, ATTESA, |i, canale| {
+    fino_all_uscita(ingresso, uscita, |i, canale| {
         da_solo(i, canale, |canale| crate::azioni::esegui(&i.ordine, &crate::controlli::Ambiente::di_prova(base), canale))
     })
 }
+
+/// Dà il codice d'uscita; se la shell può essere ancora ferma non torna, ed esce da qui.
+pub(crate) fn fino_all_uscita(ingresso: impl BufRead + Send + 'static, uscita: impl Write, lavoro: impl FnOnce(&Incarico, &mut Canale<'_>) -> bool) -> i32 {
+    let (codice, smesso) = giro(ingresso, uscita, ATTESA, lavoro);
+    if smesso {
+        termina(codice);
+    }
+    codice
+}
+
+/// Finisce questo processo senza passare dalle librerie, che potrebbero aspettare un thread fermo.
+#[cfg(windows)]
+fn termina(codice: i32) {
+    use windows::Win32::System::Threading::{GetCurrentProcess, TerminateProcess};
+    // SAFETY: nessun puntatore; la maniglia è quella di questo processo. Se non riesce, chi chiama esce come sempre.
+    let _ = unsafe { TerminateProcess(GetCurrentProcess(), codice as u32) };
+}
+
+/// Fuori da Windows la shell non c'è.
+#[cfg(not(windows))]
+fn termina(_: i32) {}
 
 fn panico_senza_messaggio() {
     // Non `eprintln!`: se lo stderr è chiuso andrebbe in panico anche lui.
@@ -72,7 +100,7 @@ fn lavoro(i: &Incarico, canale: &mut Canale<'_>) -> bool {
 
 /// Fa `lavora` tenendo il blocco, e con la ricevuta aperta; se manca uno dei due rifiuta tutto, senza toccare niente.
 #[cfg(windows)]
-fn da_solo(i: &Incarico, canale: &mut Canale<'_>, lavora: impl FnOnce(&mut Canale<'_>) -> bool) -> bool {
+pub(crate) fn da_solo(i: &Incarico, canale: &mut Canale<'_>, lavora: impl FnOnce(&mut Canale<'_>) -> bool) -> bool {
     let dati = match &i.ordine {
         Ordine::Cestina { lotto, .. } | Ordine::Sposta { lotto, .. } => &lotto.perimetro.dati,
         Ordine::Rimetti { perimetro, .. } => &perimetro.dati,
@@ -129,6 +157,8 @@ pub(crate) struct Canale<'a> {
     chiuso: Arc<AtomicBool>,
     /// Non legge più nessuno.
     rotto: bool,
+    /// La shell non ha risposto in tempo: dopo questo file si esce, e può essere ancora ferma.
+    smesso: bool,
     /// Il tempo massimo per una conferma.
     #[cfg_attr(not(windows), allow(dead_code))]
     attesa: Duration,
@@ -148,7 +178,7 @@ pub(crate) enum Attesa {
 
 impl<'a> Canale<'a> {
     pub fn nuovo(dove: &'a mut dyn Write, chiuso: Arc<AtomicBool>, conferme: mpsc::Receiver<u32>, attesa: Duration) -> Self {
-        Self { dove, conferme, ricevuta: None, chiuso, rotto: false, attesa }
+        Self { dove, conferme, ricevuta: None, chiuso, rotto: false, smesso: false, attesa }
     }
 
     #[cfg(windows)]
@@ -176,6 +206,17 @@ impl<'a> Canale<'a> {
         if let Some(ricevuta) = &mut self.ricevuta {
             ricevuta(&EventoAzione::Mosso { indice: indice as u32, ora_in: ora_in.to_string_lossy().into_owned() });
         }
+    }
+
+    /// Dopo il file in corso non si va avanti, e non si dice `Finito`.
+    #[cfg(windows)]
+    pub fn smetti(&mut self) {
+        self.smesso = true;
+    }
+
+    #[cfg(windows)]
+    pub fn smesso(&self) -> bool {
+        self.smesso
     }
 
     pub fn avanti(&self) -> bool {
@@ -210,28 +251,35 @@ impl<'a> Canale<'a> {
     }
 }
 
-/// `lavoro` esegue l'ordine e dice se è arrivato in fondo.
-pub(crate) fn esegui_con(ingresso: impl BufRead + Send + 'static, mut uscita: impl Write, attesa: Duration, lavoro: impl FnOnce(&Incarico, &mut Canale<'_>) -> bool) -> i32 {
+/// Il codice d'uscita di [`giro`].
+#[cfg(test)]
+fn esegui_con(ingresso: impl BufRead + Send + 'static, uscita: impl Write, attesa: Duration, lavoro: impl FnOnce(&Incarico, &mut Canale<'_>) -> bool) -> i32 {
+    giro(ingresso, uscita, attesa, lavoro).0
+}
+
+/// `lavoro` esegue l'ordine e dice se è arrivato in fondo. Dà il codice d'uscita, e se la shell può essere ancora ferma.
+fn giro(ingresso: impl BufRead + Send + 'static, mut uscita: impl Write, attesa: Duration, lavoro: impl FnOnce(&Incarico, &mut Canale<'_>) -> bool) -> (i32, bool) {
     let chiuso = Arc::new(AtomicBool::new(false));
     let (conferma, conferme) = mpsc::channel();
     let mut canale = Canale::nuovo(&mut uscita, chiuso.clone(), conferme, attesa);
     if !canale.scrivi(&EventoAzione::Pronto { versione: VERSIONE }) {
-        return GUASTO;
+        return (GUASTO, false);
     }
     let (manda, arrivi) = mpsc::channel();
     std::thread::spawn(move || ascolta(ingresso, &manda, &conferma, &chiuso));
     let ordine = match arrivi.recv() {
         Ok(Some(ordine)) => ordine,
-        Ok(None) => return RIFIUTATO,
+        Ok(None) => return (RIFIUTATO, false),
         // Chiuso prima di un ordine.
-        Err(_) => return FINITO,
+        Err(_) => return (FINITO, false),
     };
     match catch_unwind(AssertUnwindSafe(|| lavoro(&ordine, &mut canale))) {
-        Err(_) => return GUASTO,
+        // Anche un panico può lasciare indietro la shell.
+        Err(_) => return (GUASTO, canale.smesso),
         Ok(true) => _ = canale.scrivi(&EventoAzione::Finito),
         Ok(false) => {}
     }
-    if canale.rotto { GUASTO } else { FINITO }
+    (if canale.rotto { GUASTO } else { FINITO }, canale.smesso)
 }
 
 /// Alza la bandierina comunque finisca, anche con un panico.

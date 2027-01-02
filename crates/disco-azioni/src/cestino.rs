@@ -3,7 +3,12 @@
 //! **Perché si guarda prima.** Nessuna pagina di Microsoft garantisce che la shell avvisi quando sta per eliminare per
 //! sempre (vedi `shell`), e a Cestino pieno Windows toglie per sempre i file più vecchi. Quindi si rifiuta se il Cestino è
 //! spento, se non se ne sa abbastanza, o se il file non ci sta insieme a ciò che contiene già. Ciò che si legge qui può
-//! solo far dire di no.
+//! solo far dire di no. Lo stesso conto si rifà dentro il veto della shell, un istante prima della mossa; se sbagliano tutti e
+//! due, Windows chiede alla persona invece di eliminare.
+//!
+//! **Quella finestra può restare aperta per sempre**: la shell si aspetta al più [`ATTESA_SHELL`]. Poi si esce solo col file in
+//! mano, aperto senza condividere l'eliminazione: un «Sì» in ritardo non lo può più eliminare. Se non si riesce a prenderlo la
+//! shell lo sta forse muovendo, e uscire la taglierebbe a metà: si continua ad aspettarla.
 //!
 //! Pagine ufficiali, lette il 30 e 31/12/2026 (https://learn.microsoft.com/en-us/…):
 //! - `SHQueryRecycleBinW` (windows/win32/api/shellapi/nf-shellapi-shqueryrecyclebinw): quanto contiene il Cestino di
@@ -23,25 +28,33 @@
 //! - `GetVolumeNameForVolumeMountPointW` e `GetDiskFreeSpaceExW` (windows/win32/api/fileapi/…): il GUID del volume, con la
 //!   barra finale nella domanda, e quanto è grande.
 
+use std::fs::File;
 use std::path::{Path, PathBuf};
+use std::sync::mpsc::RecvTimeoutError;
+use std::time::Duration;
 
 use disco::perimetro::componenti;
 use disco::sistema;
 use disco_protocollo::azioni::Motivo;
-use windows::Win32::Foundation::{ERROR_FILE_NOT_FOUND, ERROR_NO_MORE_ITEMS, ERROR_PATH_NOT_FOUND, ERROR_SUCCESS};
-use windows::Win32::Storage::FileSystem::GetDiskFreeSpaceExW;
+use windows::Win32::Foundation::{ERROR_FILE_NOT_FOUND, ERROR_NO_MORE_ITEMS, ERROR_PATH_NOT_FOUND, ERROR_SUCCESS, GENERIC_READ};
+use windows::Win32::Storage::FileSystem::{GetDiskFreeSpaceExW, FILE_FLAG_OPEN_NO_RECALL, FILE_FLAG_OPEN_REPARSE_POINT, FILE_SHARE_READ, FILE_SHARE_WRITE};
 use windows::Win32::System::Registry::{RegCloseKey, RegEnumKeyExW, RegGetValueW, RegOpenKeyExW, HKEY, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, KEY_READ, RRF_RT_REG_DWORD};
 use windows::Win32::UI::Shell::{SHQueryRecycleBinW, SHQUERYRBINFO};
 use windows_core::{HSTRING, PWSTR};
 
-use crate::controlli::{altrove, dove_sta, eliminato, filo, misura_adesso, riapri, rifiuto, Ambiente, Preso, Rifiuto};
+use crate::controlli::{altrove, apri, dove_sta, eliminato, filo, misura_adesso, riapri, rifiuto, Ambiente, Preso, Rifiuto};
 use crate::luogo;
-use crate::shell::{Atteso, Fallita, Mossa};
+use crate::shell::{Atteso, Esito, Fallita, Mossa, Risposta};
 use crate::sposta::rinomina;
 
 pub(crate) const BITBUCKET: &str = r"Software\Microsoft\Windows\CurrentVersion\Explorer\BitBucket";
 const CRITERI: &str = r"Software\Microsoft\Windows\CurrentVersion\Policies\Explorer";
 const MB: u64 = 1 << 20;
+
+/// Quanto si aspetta la shell, a ogni chiamata per cestinare: il tempo di leggere la finestra di Windows e rispondere.
+pub(crate) const ATTESA_SHELL: Duration = Duration::from_secs(120);
+/// Scaduta, ogni quanto si riprova a riprendere il file.
+const FRA_LE_PROVE: Duration = Duration::from_millis(200);
 
 /// Non si è potuto sapere.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -74,6 +87,11 @@ pub(crate) fn posto(l: &dyn Letture, p: &Path, byte: u64) -> Result<(), Motivo> 
         Ok(Some(false)) => Err(Motivo::CestinoPieno),
         Ok(None) | Err(NonSiSa) => Err(Motivo::SenzaCestino),
     }
+}
+
+/// [`posto`], col Cestino di questo PC.
+pub(crate) fn posto_vero(p: &Path, byte: u64) -> Result<(), Motivo> {
+    posto(&LettureVere, p, byte)
 }
 
 /// `None` = spento.
@@ -183,23 +201,75 @@ impl Letture for LettureVere {
     }
 }
 
+/// Com'è finita l'attesa della shell.
+pub(crate) enum Detto {
+    InTempo(Esito),
+    /// Dopo la scadenza, mentre non si riusciva a riprendere il file; o chi doveva rispondere non c'è più.
+    Tardi(Esito),
+    /// Scaduta, e la shell può essere ancora ferma: il file è al suo posto, ed è tenuto.
+    Tenuto(Motivo),
+}
+
+/// Aspetta la shell al più `limite`. Poi vale ciò che arriva prima: il file ripreso, che va a `tieni` e non si lascia più fino
+/// all'uscita, o la risposta.
+pub(crate) fn aspetta(risposta: &dyn Risposta, limite: Duration, preso: &Preso, tieni: &dyn Fn(File)) -> Detto {
+    let nessuno = || Detto::Tardi(Err(Motivo::NonRiuscito.into()));
+    match risposta.entro(limite) {
+        Ok(esito) => return Detto::InTempo(esito),
+        Err(RecvTimeoutError::Disconnected) => return nessuno(),
+        Err(RecvTimeoutError::Timeout) => {}
+    }
+    loop {
+        if let Some(file) = riprendi(preso) {
+            tieni(file);
+            // Può aver risposto proprio adesso: se l'abbiamo fermata noi si sa di più.
+            return Detto::Tenuto(match risposta.entro(Duration::ZERO) {
+                Ok(Err(Fallita { motivo, veto: true })) => motivo,
+                _ => Motivo::SenzaRisposta,
+            });
+        }
+        match risposta.entro(FRA_LE_PROVE) {
+            Ok(esito) => return Detto::Tardi(esito),
+            Err(RecvTimeoutError::Disconnected) => return nessuno(),
+            Err(RecvTimeoutError::Timeout) => {}
+        }
+    }
+}
+
+/// Riapre il file in modo che nessuno lo possa eliminare né spostare, e controlla che sia ancora lui, al suo posto. Scriverlo
+/// invece si può: qui non conta, e chi lo sta già scrivendo impedirebbe di riprenderlo. Se la shell lo ha già aperto per
+/// muoverlo non riesce.
+fn riprendi(preso: &Preso) -> Option<File> {
+    let era = &preso.com_era.percorso;
+    let condivide = FILE_SHARE_READ.0 | FILE_SHARE_WRITE.0;
+    let file = apri(era, GENERIC_READ.0, condivide, (FILE_FLAG_OPEN_NO_RECALL | FILE_FLAG_OPEN_REPARSE_POINT).0).ok()?;
+    let lui = sistema::identita(&file) == Some(preso.stato.identita) && !eliminato(&file) && dove_sta(&file).as_ref() == Some(era);
+    lui.then_some(file)
+}
+
 /// Dà alla shell un file [allentato](Preso::allenta) e dice dov'è finito, guardando il file e non ciò che la shell racconta.
-/// Se la shell non sopporta che sia aperto si chiude, si ricontrolla tutto e si riprova una volta; dopo un veto nostro no.
+/// Se la shell non sopporta che sia aperto si chiude, si ricontrolla tutto e si riprova una volta. Mai dopo un veto nostro, un
+/// «No» della persona ([`Motivo::SenzaRisposta`]) o una scadenza: comparirebbe un'altra finestra.
 /// `arrivato` dice se un posto è quello voluto.
 pub(crate) fn con_la_shell(
     preso: &mut Preso,
     mossa: Mossa,
-    chiama: &dyn Fn(&Atteso) -> Result<PathBuf, Fallita>,
+    chiama: &dyn Fn(&Preso, &Atteso) -> Detto,
     arrivato: &dyn Fn(&Path) -> bool,
 ) -> Result<PathBuf, Rifiuto> {
     let atteso = preso.atteso();
     let era = preso.com_era.percorso.clone();
-    let mut esito = chiama(&atteso);
-    let si_riprova = matches!(esito, Err(Fallita { motivo: Motivo::InUso | Motivo::NonRiuscito, veto: false }));
+    let mut detto = chiama(preso, &atteso);
+    let si_riprova = matches!(detto, Detto::InTempo(Err(Fallita { motivo: Motivo::InUso | Motivo::NonRiuscito, veto: false })));
     if si_riprova && !eliminato(&preso.filo) && dove_sta(&preso.filo).as_ref() == Some(&era) {
         preso.lascia().map_err(|m| rifiuto(&preso.filo, &era, m))?;
-        esito = chiama(&atteso);
+        detto = chiama(preso, &atteso);
     }
+    let esito = match detto {
+        Detto::InTempo(esito) | Detto::Tardi(esito) => esito,
+        // È in mano, al suo posto: non c'è altro da guardare.
+        Detto::Tenuto(motivo) => return Err(motivo.into()),
+    };
     let chi_c_e = |p: &Path| filo(p).ok().and_then(|f| sistema::identita(&f));
     // Prima il nostro file, e poi il racconto: la shell può indicarne un altro. Il nome deve portare proprio a lui.
     let ora = dove_sta(&preso.filo).filter(|_| !eliminato(&preso.filo));

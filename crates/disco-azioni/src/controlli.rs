@@ -59,6 +59,10 @@ pub(crate) struct Ambiente {
     pub volume: Domanda<File, Option<u64>>,
     pub posto: Posto,
     pub shell: Box<dyn Shell>,
+    /// Quanto si aspetta la shell quando cestina.
+    pub attesa_shell: Duration,
+    /// Tiene aperto un file ripreso dopo la scadenza, fino all'uscita del processo.
+    pub tieni: Box<dyn Fn(File)>,
 }
 
 impl Ambiente {
@@ -72,8 +76,11 @@ impl Ambiente {
             nell_elenco: Box::new(attributi_nell_elenco),
             adesso: SystemTime::now,
             volume: Box::new(volume_del),
-            posto: Box::new(|p, byte| cestino::posto(&cestino::LettureVere, p, byte)),
-            shell: Box::new(ShellVera),
+            posto: Box::new(cestino::posto_vero),
+            shell: Box::new(ShellVera::nuova()),
+            attesa_shell: cestino::ATTESA_SHELL,
+            // Mai chiuso: lo fa Windows, quando i thread del processo sono già finiti.
+            tieni: Box::new(std::mem::forget),
         }
     }
 
@@ -533,6 +540,25 @@ mod tests {
         fs::rename(&a, &b).unwrap();
         fs::remove_file(&b).unwrap();
         assert!(eliminato(&f));
+    }
+
+    /// Un file ripreso dopo la scadenza non si lascia più, anche quando di tutto il resto non c'è più niente.
+    #[test]
+    fn ripreso_resta_tenuto() {
+        use std::os::windows::io::FromRawHandle;
+        let t = tempfile::tempdir().unwrap();
+        let base = risolto(sistema::percorso_risolto(t.path()).unwrap()).unwrap().0;
+        let p = base.join("a");
+        fs::write(&p, "x").unwrap();
+        let f = apri(&p, GENERIC_READ.0, FILE_SHARE_READ.0, 0).unwrap();
+        let maniglia = f.as_raw_handle();
+        let a = Ambiente::di_prova(base);
+        (a.tieni)(f);
+        drop(a);
+        assert!(fs::remove_file(&p).is_err());
+        // SAFETY: la maniglia è ancora aperta, e qui si chiude una volta sola.
+        drop(unsafe { File::from_raw_handle(maniglia) });
+        fs::remove_file(&p).unwrap();
     }
 
     /// Il filo non intralcia, segue il file, e sa se è stato eliminato.
