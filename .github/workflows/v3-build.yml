@@ -53,8 +53,24 @@ jobs:
       - name: Build assistente e gestione
         run: cargo build -p assistente -p gestione
 
+      # Solo per leggere il registro del giro: quale Windows, e se c'è il filtro dei file nel cloud, da cui dipende la
+      # risposta di `disco::sistema::sincronizzata`. Legge soltanto, e non fa mai fallire il giro.
+      - name: Windows e filtro del cloud (diagnosi)
+        if: runner.os == 'Windows'
+        continue-on-error: true
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Continue'
+          Get-CimInstance Win32_OperatingSystem | Format-List Caption, Version, BuildNumber
+          foreach ($comando in { sc.exe query cldflt }, { sc.exe qc cldflt }, { fltmc.exe filters }, { fltmc.exe instances }) {
+            Write-Output "== $comando"
+            try { & $comando } catch { Write-Output "$_" }
+            Write-Output "uscita: $LASTEXITCODE"
+          }
+          exit 0
+
       - name: Test del workspace
-        run: cargo test --workspace
+        run: cargo test --workspace --no-fail-fast
 
       - name: Clippy (avvisi = errori)
         run: cargo clippy --workspace --all-targets -- -D warnings

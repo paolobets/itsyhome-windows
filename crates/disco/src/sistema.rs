@@ -192,6 +192,12 @@ pub fn file_system(_p: &Path) -> Option<String> {
 /// Cloud Files). Un errore = non si sa. Legge solo i metadati.
 #[cfg(windows)]
 pub fn sincronizzata(cartella: &Path) -> io::Result<bool> {
+    sincronizzata_da(risposta_sul_cloud(cartella)?)
+}
+
+/// L'`HRESULT` com'è. Un errore = la cartella non si apre.
+#[cfg(windows)]
+fn risposta_sul_cloud(cartella: &Path) -> io::Result<i32> {
     use std::os::windows::io::AsRawHandle;
     use windows_sys::Win32::Storage::CloudFilters::{CfGetSyncRootInfoByHandle, CF_SYNC_ROOT_BASIC_INFO, CF_SYNC_ROOT_INFO_BASIC};
 
@@ -208,7 +214,7 @@ pub fn sincronizzata(cartella: &Path) -> io::Result<bool> {
             std::ptr::null_mut(),
         )
     };
-    sincronizzata_da(esito)
+    Ok(esito)
 }
 
 /// Fallisce anche quando la cartella non è sotto nessuna radice: solo quell'errore vuol dire no.
@@ -466,15 +472,31 @@ mod tests {
         assert!(sincronizzata(Path::new("/")).is_err());
     }
 
+    /// Si vede anche quando la prova riesce: `cargo test` nasconde solo ciò che passa da `eprintln!`.
+    #[cfg(windows)]
+    fn di(cosa: &str) {
+        use std::io::Write;
+        let _ = io::stderr().write_all(format!("\n{cosa}\n").as_bytes());
+    }
+
+    /// Che cosa risponde Windows qui, in chiaro: se non è 390, isola non sa e non tocca niente.
+    #[cfg(windows)]
+    #[test]
+    fn cartella_normale_non_e_sincronizzata() {
+        let t = tempfile::tempdir().unwrap();
+        let risposta = risposta_sul_cloud(t.path()).unwrap();
+        let detto = format!("CfGetSyncRootInfoByHandle su una cartella normale ({:?}): {risposta:#010x}, {}", file_system(t.path()), io::Error::from_raw_os_error(risposta));
+        di(&format!("RISPOSTA: {detto}"));
+        assert_eq!(risposta, 0x8007_0186_u32 as i32, "attesa 0x80070186 (390, non sotto una radice). {detto}");
+        assert!(!sincronizzata(t.path()).unwrap());
+    }
+
     /// `None` = saltata. Come `solo_su_github` di `aggiornamento`, che da qui non si può usare: le dipendenze sono chiuse.
-    /// Scrive su stderr senza `eprintln!`, che `cargo test` nasconde quando la prova riesce.
     #[cfg(windows)]
     fn solo_su_github() -> Option<()> {
-        use std::io::Write;
         let gira = std::env::var_os("CI").is_some();
         let che_cosa = if gira { "GIRA" } else { "SALTATO: gira solo su GitHub Actions (registra una radice nel sistema)" };
-        let riga = format!("\n{che_cosa}: {}\n", std::thread::current().name().unwrap_or_default());
-        let _ = io::stderr().write_all(riga.as_bytes());
+        di(&format!("{che_cosa}: {}", std::thread::current().name().unwrap_or_default()));
         gira.then_some(())
     }
 
@@ -502,6 +524,8 @@ mod tests {
         let registrata = unsafe { CfRegisterSyncRoot(percorso.as_ptr(), &chi, &come, CF_REGISTER_FLAG_NONE) };
         // Se non si registra non si è provato niente: su GitHub Actions è un errore, non una prova riuscita.
         assert_eq!(registrata, 0, "NON GIRA: CfRegisterSyncRoot {registrata:#x}");
+        let risposte = [&radice, &sotto, &fuori].map(|c| risposta_sul_cloud(c).map(|r| format!("{r:#010x}")));
+        di(&format!("RISPOSTA: radice, sotto e fuori: {risposte:?}"));
         let viste = [&radice, &sotto, &fuori].map(|c| sincronizzata(c).ok());
         // SAFETY: come sopra.
         assert_eq!(unsafe { CfUnregisterSyncRoot(percorso.as_ptr()) }, 0);
