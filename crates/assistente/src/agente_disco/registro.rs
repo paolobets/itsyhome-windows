@@ -848,6 +848,20 @@ mod tests {
         assert_eq!((due.ora_in.as_deref(), due.da_rimettere()), (Some(CESTINATO), None));
     }
 
+    /// Windows si è fermato a chiedere: il file è al suo posto, e non resta niente da controllare.
+    #[test]
+    fn senza_risposta_e_rimasto_li() {
+        let b = Banco::nuovo();
+        let mut r = apri(&b);
+        let id = r.comincia(vec![nuova(r"C:\a", "")], ORA).unwrap()[0];
+        r.esito(id, &COMINCIO).unwrap();
+        r.esito(id, &rifiutato(Motivo::SenzaRisposta)).unwrap();
+        assert!(testo(&b).contains(r#""senza_risposta""#));
+        let riletto = apri(&b);
+        let a = &riletto.azioni()[0];
+        assert_eq!((a.stato, a.ora_in.as_deref(), a.da_avvisare()), (StatoAzione::Rifiutata(Motivo::SenzaRisposta), None, false));
+    }
+
     #[test]
     fn rimettere() {
         let b = Banco::nuovo();

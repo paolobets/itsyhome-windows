@@ -11,7 +11,9 @@
 //! `Rifiutato` con [`Motivo::NonRiuscito`], e il processo finisce senza passare alle voci dopo e senza `Finito`.
 //!
 //! **Lo stdin deve restare aperto**: se si chiude, si finisce il file cominciato e si esce senza `Finito`. Lo stesso se
-//! nessuno legge più lo stdout. Una voce di cui non è uscito niente non è stata toccata.
+//! nessuno legge più lo stdout. Anche Windows che non risponde mentre cestina ferma tutto: dopo due minuti, se il file è ancora al
+//! suo posto, esce `Rifiutato` con [`Motivo::SenzaRisposta`] e il processo finisce senza passare alle voci dopo e senza `Finito`;
+//! se no lo si aspetta ancora, si dice com'è andata e si finisce allo stesso modo. Una voce di cui non è uscito niente non è stata toccata.
 //!
 //! **Prima di dire com'è andato un file** il processo lo scrive nella ricevuta ([`RICEVUTA`]), una [`Ricevuta`] per riga: se
 //! isola intanto si è chiusa, lo legge lì quando si riapre. Dal Cestino e verso il Cestino ci scrive anche `Mosso`, appena sa
@@ -176,6 +178,8 @@ pub enum Motivo {
     StessoFile,
     /// Porta altri dati oltre al contenuto e al segno di Windows sui file scaricati: andrebbero persi senza dirlo.
     FlussiNascosti,
+    /// Windows si è fermato a chiedere e la risposta è stata no, o non è arrivata: il file è al suo posto.
+    SenzaRisposta,
     NonRiuscito,
 }
 
@@ -293,7 +297,7 @@ mod tests {
         ordini().into_iter().map(|ordine| Incarico { id: u64::MAX, ordine }).collect()
     }
 
-    const MOTIVI: [(Motivo, &str); 14] = [
+    const MOTIVI: [(Motivo, &str); 15] = [
         (Motivo::Cambiato, "cambiato"),
         (Motivo::Sparito, "sparito"),
         (Motivo::FuoriPerimetro, "fuori_perimetro"),
@@ -307,6 +311,7 @@ mod tests {
         (Motivo::AltroDisco, "altro_disco"),
         (Motivo::StessoFile, "stesso_file"),
         (Motivo::FlussiNascosti, "flussi_nascosti"),
+        (Motivo::SenzaRisposta, "senza_risposta"),
         (Motivo::NonRiuscito, "non_riuscito"),
     ];
 
